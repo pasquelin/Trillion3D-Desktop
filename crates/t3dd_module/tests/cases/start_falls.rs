@@ -1,7 +1,7 @@
 //! The ends of a switch-on that falls: a launch that fails cancels every switch-on it began,
 //! each said on its own; a switch-on that fell while its preparation runs, asked on again, is
 //! played at its outcome and forgets the cause of its fall; asked off, its switch-off is said by
-//! its invocation; a job of a preparation refused while the host runs asks no lot more.
+//! its invocation; a job of a preparation refused while the host runs asks one quiet lot.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -375,11 +375,13 @@ static REFUSED: Witness = witness("refused_in_play", &REFUSED_LOG);
 static P_REFUSED: PresentModule = present("refused_in_play", &[], &REFUSED);
 
 /// A switch-on whose job the scheduler refuses while the host runs fails in the lot that posts
-/// it; the « interrupted » of the job dropped asks no lot more: one lot, then rest.
+/// it; the « interrupted » of the job dropped wakes node S3 as any outcome, and the lot it asks
+/// drops it without a word — no failure, no event, nothing recorded —; then node S3 rests.
 #[test]
-fn a_job_refused_in_play_wakes_no_lot_more() -> Outcome {
+fn a_job_refused_in_play_drops_its_outcome_in_one_quiet_lot() -> Outcome {
     let scheduler = scheduler_refusing_preparations()?;
     let (mut host, commands) = said_host(&[&P_REFUSED], false, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -388,7 +390,13 @@ fn a_job_refused_in_play_wakes_no_lot_more() -> Outcome {
     ask(&host, "refused_in_play", true, 51)?;
     assert!(host.board().pending());
     assert_eq!(serve_only(&mut host, &mut ctx).failed, 1);
-    assert!(!host.board().pending(), "the refused job asks a lot more");
+    assert!(host.board().pending(), "the refused job woke nobody");
+    let said = heard.said(&commands).len();
+    let recorded = history(&host).len();
+    assert_eq!(serve_only(&mut host, &mut ctx).failed, 0);
+    assert_eq!(heard.said(&commands).len(), said, "the outcome was said");
+    assert_eq!(history(&host).len(), recorded, "the outcome was recorded");
+    assert!(!host.board().pending(), "a lot more is asked");
     scheduler.stop();
     drop(commands);
     assert!(closed(host), "the host kept its board");

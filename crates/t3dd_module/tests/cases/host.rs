@@ -738,12 +738,17 @@ fn a_refused_preparation_job_leaves_no_stray_outcome() -> Outcome {
     let mut asked_by = Vec::new();
     for (asked, invocation) in [(1, 41), (2, 42)] {
         ask(&host, "refused_job", true, invocation)?;
-        // The refusal: the « interrupted » its job left asks no lot, and drops with the next
-        // work, unsaid.
+        // The refusal leaves its job's « interrupted », which wakes node S3; the next pass
+        // drops it, unsaid.
+        serve(&mut host, &mut ctx);
+        assert!(
+            host.board().pending(),
+            "switch-on {asked}: the refused job woke nobody"
+        );
         serve(&mut host, &mut ctx);
         assert!(
             !host.board().pending(),
-            "switch-on {asked}: a lot more is asked"
+            "switch-on {asked}: an outcome is left"
         );
         asked_by.push([invocation, refused]);
         let said = heard.said(&commands);

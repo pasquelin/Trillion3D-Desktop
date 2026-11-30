@@ -1220,10 +1220,7 @@ impl ModuleHost {
             priority: t3dd_command::JobPriority::Normal,
             blocking: true,
         };
-        // A job refused drops in `spawn_job`, on this thread: its outcome wakes nobody.
-        self.outcomes.handing.store(instance, Ordering::Relaxed);
         let spawned = spawner.spawn_job(Box::new(job), traits);
-        self.outcomes.handing.store(0, Ordering::Relaxed);
         if spawned.is_err() && !again {
             // The absences an earlier life left in the box are said again by the end.
             self.end_life(place, None);

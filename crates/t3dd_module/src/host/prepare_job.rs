@@ -8,10 +8,10 @@
 //! gives the outcome « interrupted » (`module.prepare_interrupted`), and the worker goes back
 //! to its loop. The job holds its outcome until it is given, and a job dropped before —
 //! dropped without running, or its scheduler stopped — gives « interrupted » as it drops. A job
-//! the scheduler refuses as the host hands it over gives it too, but wakes nobody: the switch-on
-//! failed already, and the outcome drops with the next work.
+//! the scheduler refuses as the host hands it over gives it too, and wakes whoever waits as any
+//! outcome does: it is not the outcome of the preparation under way, and the pass it asks drops
+//! it without a word.
 
-use core::sync::atomic::{AtomicU32, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
@@ -54,10 +54,6 @@ pub(crate) struct Outcomes {
     pub(crate) waiter: OnceLock<Thread>,
     /// The board, told that node S3 has work.
     pub(crate) board: Arc<ModuleBoard>,
-    /// The life whose preparation the host is handing the scheduler, 0 when none: a job of
-    /// that life dropped meanwhile was refused, and its « interrupted » wakes nobody — the
-    /// switch-on failed already, in the same pass.
-    pub(crate) handing: AtomicU32,
 }
 
 impl Drop for Outcomes {
@@ -71,11 +67,9 @@ impl Drop for Outcomes {
 }
 
 impl Outcomes {
-    /// Gives `outcome` of the module `name` and wakes whoever waits, unless it is the
-    /// « interrupted » of a job the scheduler refused as the host handed it over.
+    /// Gives `outcome` of the module `name`, then wakes whoever waits, always: the push comes
+    /// before the wake, so the pass or the start it wakes sees the outcome.
     fn give(&self, name: ModuleName, outcome: Outcome) {
-        let refused =
-            outcome.prepared.is_err() && outcome.instance == self.handing.load(Ordering::Relaxed);
         // One place per module present, one preparation at most in flight per module: the
         // queue is never full. Were it so, the outcome is said and dropped, and the module
         // stays in its preparation until it is asked again.
@@ -88,9 +82,6 @@ impl Outcomes {
                 "the preparation of the module {} found no place for its outcome",
                 name.0
             );
-        }
-        if refused {
-            return;
         }
         self.board.wake();
         if let Some(waiter) = self.waiter.get() {
