@@ -750,8 +750,9 @@ fn identity_of(number: u32) -> ClientIdentity {
     }
 }
 
-#[test]
-fn connections_past_the_bound_are_busy() -> Outcome {
+/// An endpoint of one place, taken by a connection that greeted: its socket, and the instant
+/// its test turns at.
+fn one_place_taken() -> Result<(Stepped, UnixStream, Instant), Box<dyn Error>> {
     let settings = LinkSettings {
         max_connections: 1,
         ..LinkSettings::default()
@@ -761,6 +762,12 @@ fn connections_past_the_bound_are_busy() -> Outcome {
     let mut first = stepped.raw()?;
     send_raw(&mut first, &hello(&stepped.token))?;
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    Ok((stepped, first, start))
+}
+
+#[test]
+fn connections_past_the_bound_are_busy() -> Outcome {
+    let (mut stepped, first, start) = one_place_taken()?;
     // Every place taken by a connection that greeted: the next one is refused at once, then
     // its writing ended, and it drains until its client goes.
     let mut second = stepped.raw()?;
@@ -782,21 +789,6 @@ fn connections_past_the_bound_are_busy() -> Outcome {
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     assert!(welcomed(&mut next).is_ok());
     Ok(())
-}
-
-/// An endpoint of one place, taken by a connection that greeted: its socket, and the instant
-/// its test turns at.
-fn one_place_taken() -> Result<(Stepped, UnixStream, Instant), Box<dyn Error>> {
-    let settings = LinkSettings {
-        max_connections: 1,
-        ..LinkSettings::default()
-    };
-    let mut stepped = Stepped::open(settings)?;
-    let start = Instant::now();
-    let mut first = stepped.raw()?;
-    send_raw(&mut first, &hello(&stepped.token))?;
-    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
-    Ok((stepped, first, start))
 }
 
 #[test]
