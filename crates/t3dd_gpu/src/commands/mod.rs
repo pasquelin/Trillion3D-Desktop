@@ -8,7 +8,7 @@ pub(crate) mod status;
 
 use std::sync::Arc;
 
-use t3dd_base::{ErrorMessage, MessageArgs, MessageTemplate};
+use t3dd_base::{ErrorCode, ErrorMessage, MessageArgs, MessageTemplate};
 use t3dd_command::{CommandError, Registry};
 use t3dd_module::{ModuleBoard, ModuleState};
 
@@ -57,13 +57,9 @@ static BLOCKED_ANSWER: MessageTemplate = MessageTemplate::checked(
 /// `missing` otherwise.
 fn refusal_without_state(registry: &Registry, missing: CommandError) -> CommandError {
     match module_state(registry) {
-        Some(ModuleState::Blocked { .. }) => CommandError::new(
-            t3dd_command::codes::UNAVAILABLE,
-            ErrorMessage::Encoded {
-                template: &BLOCKED_ANSWER,
-                args: MessageArgs::EMPTY,
-            },
-        ),
+        Some(ModuleState::Blocked { .. }) => {
+            plain_refusal(t3dd_command::codes::UNAVAILABLE, &BLOCKED_ANSWER)
+        }
         Some(ModuleState::Off) => off_refusal(),
         _ => missing,
     }
@@ -80,10 +76,15 @@ static OFF_ANSWER: MessageTemplate = MessageTemplate::checked(
 
 /// The refusal of a command while the module is off.
 fn off_refusal() -> CommandError {
+    plain_refusal(t3dd_command::codes::MODULE_OFF, &OFF_ANSWER)
+}
+
+/// A refusal of `code` whose text is `template`, which takes no value.
+fn plain_refusal(code: ErrorCode, template: &'static MessageTemplate) -> CommandError {
     CommandError::new(
-        t3dd_command::codes::MODULE_OFF,
+        code,
         ErrorMessage::Encoded {
-            template: &OFF_ANSWER,
+            template,
             args: MessageArgs::EMPTY,
         },
     )

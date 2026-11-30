@@ -118,6 +118,7 @@ impl GpuModule {
             asked: asked.as_str(),
         };
         let held = self.held();
+        let advice = self.absent_advice(asked, &held);
         let held = if held.is_empty() {
             NONE_HELD.to_owned()
         } else {
@@ -127,27 +128,23 @@ impl GpuModule {
             error.code(),
             ErrorMessage::built(
                 &REFUSAL,
-                format!(
-                    "{}; this binary holds: {held}; {}",
-                    text_of(&error),
-                    self.absent_advice(asked)
-                ),
+                format!("{}; this binary holds: {held}; {advice}", text_of(&error)),
                 Vec::new(),
             ),
         )
     }
 
-    /// What the refusal of `asked` advises: the realizations the binary holds, `auto` first
-    /// only when a named value was asked and the binary holds a realization of its platform;
-    /// else, or besides, a binary that holds what was asked.
-    fn absent_advice(&self, asked: BackendChoice) -> String {
+    /// What the refusal of `asked` advises: the realizations the binary holds (`held`), `auto`
+    /// first only when a named value was asked and the binary holds a realization of its
+    /// platform; else, or besides, a binary that holds what was asked.
+    fn absent_advice(&self, asked: BackendChoice, held: &[&'static str]) -> String {
         let wanted = match asked {
             BackendChoice::Auto => PLATFORM_REALIZATION,
             asked => asked.as_str(),
         };
         let auto = (asked != BackendChoice::Auto && !self.platform.is_empty())
             .then_some(BackendChoice::Auto.as_str());
-        let options: Vec<&str> = auto.into_iter().chain(self.held()).collect();
+        let options: Vec<&str> = auto.into_iter().chain(held.iter().copied()).collect();
         if options.is_empty() {
             format!("choose a binary that holds {wanted}")
         } else {
@@ -252,7 +249,6 @@ impl GpuModule {
 fn say_unchosen(realization: BackendChoice, system: &GpuSystem, allow_software: bool) {
     let realization = realization.as_str();
     for (rank, adapter) in system.adapters().iter().enumerate() {
-        let rank = u32::try_from(rank).unwrap_or(u32::MAX);
         match adapter.floor {
             FloorVerdict::Below { missing, reason } => journal!(
                 warn,
