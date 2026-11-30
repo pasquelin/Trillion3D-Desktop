@@ -310,6 +310,9 @@ pub struct Registry {
     /// The one source of identities of the session: each track takes a range of it at its
     /// birth (§3.8.4).
     pub(crate) session_ids: std::sync::Mutex<t3dd_base::IdSource>,
+    /// The last number given to a live source (`take_source_number`), 0 before the first:
+    /// the one authority on these numbers. Moved once per source, never by a frame.
+    pub(crate) source_numbers: AtomicU32,
     /// The reads node 1 plays, by number.
     pub(crate) node1_reads: [Option<CommandId>; crate::commands::NODE1_READS.len()],
     /// The commands by the address of their declaration: a command sent by a system is
@@ -759,6 +762,7 @@ impl RegistryBuilder {
                 t3dd_base::IdSource::new(self.host.session_seed, 0)
                     .map_err(|error| refused(codes::DECLARATION_INVALID, error.to_string()))?,
             ),
+            source_numbers: AtomicU32::new(0),
             node1_reads,
             by_decl,
             player_add,
@@ -794,6 +798,12 @@ impl Drop for Registry {
 /// session at its birth (a track does not create 2⁴⁰ objects).
 const TRACK_ID_RANGE: u64 = 1 << 40;
 
+/// Fixed (structure): the numbers of the live sources stop below the lowest number the
+/// reserved sources hold, so that a source taken is never taken for one of them.
+const SOURCE_NUMBERS_END: u32 = crate::ids::SourceId::ENGINE.number;
+
+const _: () = assert!(SOURCE_NUMBERS_END < crate::ids::SourceId::SYSTEM.number);
+
 /// The key of a declaration: its address, the same for its life.
 pub(crate) fn decl_key(decl: &'static CommandDecl) -> usize {
     core::ptr::from_ref(decl).addr()
@@ -805,6 +815,27 @@ impl Registry {
     pub(crate) fn track_ids(&self) -> Option<t3dd_base::IdSource> {
         let mut ids = self.session_ids.lock().ok()?;
         (ids.remaining() >= TRACK_ID_RANGE).then(|| ids.split(TRACK_ID_RANGE))
+    }
+
+    /// The number of a new live source (a connection at its first greeting, a source of
+    /// the facade), never given twice in the life of the registry: the first is 1, 0 is
+    /// never given, and none reaches the numbers of the reserved sources. `None` once the
+    /// numbers are spent, and at every call after: the count never starts again from 0.
+    /// The caller then refuses what needed the source: a connection receives
+    /// `command.limit_exceeded`.
+    ///
+    /// One atomic update, taken once per source and off every frame; no lock, no
+    /// allocation. Spent, it only reads.
+    pub fn take_source_number(&self) -> Option<u32> {
+        // Relaxed: the update of the one word alone keeps two takes apart; nothing else is
+        // published through it.
+        self.source_numbers
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+                last.checked_add(1)
+                    .filter(|number| *number < SOURCE_NUMBERS_END)
+            })
+            .ok()
+            .and_then(|last| last.checked_add(1))
     }
 
     /// The command of a declaration, by its address.
@@ -1693,4 +1724,81 @@ fn edit_distance(a: &str, b: &str) -> usize {
         core::mem::swap(&mut previous, &mut current);
     }
     previous[b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{Outcome, registry};
+
+    /// The threads that take numbers at once.
+    const TAKERS: usize = 8;
+    /// The numbers each thread asks for.
+    const TAKES_PER_TAKER: usize = 10_000;
+    /// The numbers left when the race for the last ones begins: fewer than the threads ask
+    /// for together, so that they run out during the race.
+    const LEFT_AT_THE_END: u32 = 64;
+
+    /// What the threads took, racing on one registry.
+    fn race(registry: &Registry) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
+        let taken = std::thread::scope(|scope| {
+            let takers: Vec<_> = (0..TAKERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..TAKES_PER_TAKER)
+                            .filter_map(|_| registry.take_source_number())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            takers
+                .into_iter()
+                .map(|taker| taker.join())
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|_| "a taker panicked")?;
+        Ok(taken.into_iter().flatten().collect())
+    }
+
+    #[test]
+    fn source_numbers_never_come_twice() -> Outcome {
+        // A registry just frozen: the threads together take 1 to the count they asked for,
+        // each once, 0 never.
+        let fresh = registry()?;
+        let mut taken = race(&fresh)?;
+        taken.sort_unstable();
+        let asked = u32::try_from(TAKERS * TAKES_PER_TAKER)?;
+        assert!(!taken.contains(&0), "0 is never given");
+        assert_eq!(taken.first(), Some(&1), "the first number is 1");
+        let before = taken.len();
+        taken.dedup();
+        assert_eq!(taken.len(), before, "a number was given twice");
+        assert_eq!(taken, (1..=asked).collect::<Vec<_>>());
+
+        // The race for the last numbers, the count brought near its end (no four billion
+        // takes): exactly the numbers left are given, each once, none of a reserved source,
+        // and none ever after.
+        let nearly_spent = registry()?;
+        let last_before_race = SOURCE_NUMBERS_END - 1 - LEFT_AT_THE_END;
+        nearly_spent
+            .source_numbers
+            .store(last_before_race, Ordering::Relaxed);
+        let mut taken = race(&nearly_spent)?;
+        taken.sort_unstable();
+        assert_eq!(
+            taken,
+            (last_before_race + 1..SOURCE_NUMBERS_END).collect::<Vec<_>>(),
+            "the numbers left, each once, then none"
+        );
+        assert!(
+            race(&nearly_spent)?.is_empty(),
+            "spent, none is given again"
+        );
+        assert_eq!(
+            nearly_spent.source_numbers.load(Ordering::Relaxed),
+            SOURCE_NUMBERS_END - 1,
+            "spent, the count never moves again"
+        );
+        Ok(())
+    }
 }
