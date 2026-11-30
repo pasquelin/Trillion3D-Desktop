@@ -802,12 +802,13 @@ fn sweep(main: MainThreadMarker) {
 
 /// The view a handle names, for the length of the borrow of the handle.
 fn view_of<'h>(pointer: NonNull<c_void>, _handle: &'h WindowHandle<'_>) -> &'h AnyObject {
+    let object = pointer.cast::<AnyObject>();
     // SAFETY: P169 — the pointer comes from a `WindowHandle<'_>`, whose pointers
     // `raw-window-handle` 0.6.2 guarantees "valid, and not dangling, for the lifetime of the
     // handle" (its construction from a raw value is `unsafe`); the reference borrows the handle,
     // so it cannot outlive it. It names an object of Objective-C, a view of the kind of its
     // handle, whose class is checked before any message (P170).
-    unsafe { pointer.cast::<AnyObject>().as_ref() }
+    unsafe { object.as_ref() }
 }
 
 /// Attaches `layer` to the view of `window`, on the main thread (P169, P170): the kind of the
@@ -1422,10 +1423,11 @@ impl BridgeSurface {
         native.setPreferredFrameRateRange(range);
         // SAFETY: P155 — the common modes of the run loops, a constant of Foundation, read once.
         let modes = unsafe { NSRunLoopCommonModes };
+        let main_loop = NSRunLoop::mainRunLoop();
         // SAFETY: P155 — the link is posed on the run loop of the main thread, from the main
         // thread (the marker, P154): the one thread a run loop may be touched from without other
         // care; the mode is the common modes.
-        unsafe { native.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), modes) };
+        unsafe { native.addToRunLoop_forMode(&main_loop, modes) };
         let rank = self.entry;
         let link = Link { native, delegate };
         let placed = with_table(main, |table| {

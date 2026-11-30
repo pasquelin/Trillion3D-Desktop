@@ -51,7 +51,7 @@ use crate::event::QueueEvents;
 use crate::memory::{
     BufferObject, BufferUsage, MemoryKind, NativeObject, TextureObject, TextureUsage,
 };
-use crate::pool::InFlightCount;
+use crate::pool::InFlightParts;
 use crate::queue::{
     FeedbackMark, FeedbackMarks, NOTHING_SUBMITTED, NativeQueue, NativeWait, PoolPlace,
     QueueObject, SubmitToken, feedback_block_work,
@@ -226,6 +226,19 @@ impl CommitFeedback {
         let _kept: *mut block2::Block<FeedbackFn> = RcBlock::into_raw(RcBlock::clone(&self.block));
         FEEDBACK_OBJECTS
     }
+
+    /// The same commit feedback, held a second time: one count more of the options, of the block,
+    /// of the place and of the table of the marks; no message, no allocation.
+    fn retained_again(&self) -> Self {
+        Self {
+            options: Retained::clone(&self.options),
+            block: RcBlock::clone(&self.block),
+            _place: Arc::clone(&self._place),
+            marks: Arc::clone(&self.marks),
+            index: self.index,
+            noted: Cell::new(self.noted.get()),
+        }
+    }
 }
 
 impl core::fmt::Debug for CommitFeedback {
@@ -281,7 +294,10 @@ struct BatchNative {
 // `Sync` itself); under Metal 4, the options of the commits of the parts and their block of
 // feedback, whose closure is `Send + Sync + 'static` and which Metal calls by its own reference
 // (P208, P209). They are owned by one batch, which one worker encodes, then moves whole to the
-// submission, or by one pool, which one worker owns. P174 — not verified (Apple's rule on an
+// submission, or by one pool, which one worker owns; or, for parts let go before they were free to
+// reopen, held a second time (a count more of each object, which the runtime takes and gives back
+// atomically), as their first holder dies, by the guard of their device, which sends them no
+// message and only lets them go once free, or keeps them. P174 — not verified (Apple's rule on an
 // allocator used from several threads is not read): the allocator of Metal 4 moves with them, and
 // only their owner calls it, at the opening of a batch. They move between threads; nothing shares
 // them by reference, so no `Sync`.
@@ -337,9 +353,10 @@ struct BatchParts {
     /// their value, never given back to its surface as an image to present (P153); then sent
     /// back to it, to be kept until its time (P149).
     shown: Option<PresentedImage>,
-    /// Where the device counts what parts keep at their death (`gpu.pool_dropped_in_flight` in
-    /// play, the objects kept at close once its destruction began), added to by their death alone.
-    dropped_in_flight: Arc<InFlightCount>,
+    /// The guard of the device that holds parts let go in play before they are free, and its
+    /// counts (`gpu.pool_dropped_in_flight` in play, the objects kept at close once its
+    /// destruction began), reached by their death alone.
+    in_flight_parts: Arc<InFlightParts>,
 }
 
 impl BatchParts {
@@ -440,32 +457,15 @@ impl BatchParts {
         ProtocolObject::from_ref(&*self.event)
     }
 
-    /// Whether the GPU reached the value of the last submission of these parts: one message to
-    /// their event.
-    #[inline]
-    fn reached(&self) -> bool {
-        self.event.signaledValue() >= self.value
-    }
-
     /// Whether a batch may open with these parts (P38): under Metal 4, once the mark their last
     /// submission noted returned their value (one atomic read), and, for parts that presented an
     /// image, once the GPU reached it too (one message to their event, which gives the image
     /// back); under Metal 3, once the GPU reached it (one message).
     #[inline]
     fn free_to_reopen(&self) -> bool {
-        self.free_to_reopen_with(|| self.reached())
-    }
-
-    /// [`BatchParts::free_to_reopen`], with `reached` telling whether the GPU reached their value,
-    /// asked only when the answer needs it.
-    #[inline]
-    fn free_to_reopen_with(&self, reached: impl FnOnce() -> bool) -> bool {
-        match &self.native.parts {
-            Parts::Metal4 { feedback, .. } => {
-                feedback.returned(self.value) && (self.shown.is_none() || reached())
-            }
-            Parts::Metal3 { .. } => reached(),
-        }
+        self.native
+            .parts
+            .free_to_reopen_at(self.value, self.shown.is_some(), &self.event)
     }
 
     /// The drawable the batch presents, and the time aimed at, if any.
@@ -534,6 +534,97 @@ impl BatchParts {
 }
 
 impl Parts {
+    /// Whether parts whose last submission signals `value` are free to reopen (P38): under Metal
+    /// 4, once the mark that submission noted returned the value (one atomic read), and, for parts
+    /// that `presented` an image, once the GPU reached it too; under Metal 3, once the GPU reached
+    /// it. `reached` tells whether the GPU reached it, asked only when the answer needs it.
+    #[inline]
+    fn free_to_reopen_with(
+        &self,
+        value: u64,
+        presented: bool,
+        reached: impl FnOnce() -> bool,
+    ) -> bool {
+        match self {
+            Self::Metal4 { feedback, .. } => feedback.returned(value) && (!presented || reached()),
+            Self::Metal3 { .. } => reached(),
+        }
+    }
+
+    /// Whether parts whose last submission signals `value` on `event` are free to reopen, by
+    /// [`Parts::free_to_reopen_with`], the value reached read on `event` only when the answer
+    /// needs it (one message): what a batch and the guard ask alike.
+    #[inline]
+    fn free_to_reopen_at(
+        &self,
+        value: u64,
+        presented: bool,
+        event: &ProtocolObject<dyn MTLSharedEvent>,
+    ) -> bool {
+        self.free_to_reopen_with(value, presented, || value_reached(event, value))
+    }
+
+    /// Under Metal 4, whether a commit made with these parts' options awaits its feedback: Metal
+    /// may still call their block. Two atomic reads; none under Metal 3.
+    fn feedback_awaited(&self) -> bool {
+        matches!(self, Self::Metal4 { feedback, .. } if feedback.awaited())
+    }
+
+    /// Whether parts are free to let go (P4, P209): no commit made with their options awaits its
+    /// feedback (two atomic reads under Metal 4, none under Metal 3), and then, asked only if so,
+    /// `free_to_reopen` tells them free to reopen. The one rule of the death of parts and of the
+    /// guard that holds them.
+    #[inline]
+    fn free_to_let_go(&self, free_to_reopen: impl FnOnce() -> bool) -> bool {
+        !self.feedback_awaited() && free_to_reopen()
+    }
+
+    /// The same parts, held a second time: one count more of each native object, no message, no
+    /// allocation.
+    fn retained_again(&self) -> Self {
+        match self {
+            Self::Metal4 {
+                queue,
+                allocator,
+                buffer,
+                pass,
+                attachment,
+                feedback,
+            } => Self::Metal4 {
+                queue: Retained::clone(queue),
+                allocator: Retained::clone(allocator),
+                buffer: Retained::clone(buffer),
+                pass: Retained::clone(pass),
+                attachment: Retained::clone(attachment),
+                feedback: feedback.retained_again(),
+            },
+            Self::Metal3 {
+                queue,
+                buffer,
+                wait_buffer,
+                pass,
+                attachment,
+                fence,
+            } => Self::Metal3 {
+                queue: Retained::clone(queue),
+                buffer: buffer.clone(),
+                wait_buffer: wait_buffer.clone(),
+                pass: Retained::clone(pass),
+                attachment: Retained::clone(attachment),
+                fence: Retained::clone(fence),
+            },
+        }
+    }
+
+    /// Under Metal 4, keeps the options and the block of a commit that awaits its feedback until
+    /// the end of the process (P209). The objects kept.
+    fn keep_awaited_feedback(&self) -> usize {
+        match self {
+            Self::Metal4 { feedback, .. } if feedback.awaited() => feedback.keep(),
+            _ => 0,
+        }
+    }
+
     /// Keeps the command buffers and, under Metal 4, the allocator, which holds their commands,
     /// until the end of the process (P4). The objects kept.
     fn keep_commands(&self) -> usize {
@@ -575,55 +666,119 @@ pub(crate) fn commands_kept_on_this_thread() -> u64 {
     COMMANDS_KEPT_ON_THIS_THREAD.with(Cell::get)
 }
 
+/// Whether the GPU reached `value`, the value of the last submission of a set of parts, on
+/// `event`, the event of their queue: one message to the event.
+#[inline]
+fn value_reached(event: &ProtocolObject<dyn MTLSharedEvent>, value: u64) -> bool {
+    event.signaledValue() >= value
+}
+
 impl Drop for BatchParts {
     /// The parts of a batch open and let go (a fault): it is ended, never committed, and their
-    /// pool, if alive, may make new ones (the weak reference raised, one store). The parts of a
-    /// batch not finished (a spent batch whose pool is dead, or the pool that holds them
-    /// destroyed, while it runs): under Metal 4, until the feedback of its commit came (one atomic
-    /// read), under Metal 3, until the GPU reached its value, its command buffer and, under Metal
-    /// 4, its allocator, which holds its commands, are kept until the end of the process (P4),
-    /// never given back under the GPU or under Metal; the drawable they presented is kept until
-    /// the GPU reached their value. The fence of Metal 3 is the queue's, owned by the device,
-    /// which keeps it while the GPU works (F3). One message to the queue's event. Under
-    /// Metal 4, parts let go while a commit made with their options awaits its feedback keep the
-    /// options and the block until the end of the process: Metal may still call the block (P209);
-    /// two atomic reads. Parts that keep anything are counted once: in play, a set
-    /// (`gpu.pool_dropped_in_flight`, in the counts of the reservoirs); once the destruction of
-    /// their device began, the objects kept ([`crate::kept_at_close`]). Parts that keep nothing
-    /// count nothing. One atomic read and one atomic addition.
+    /// pool, if alive, may make new ones (the weak reference raised, one store). Parts free to
+    /// reopen (an open batch's were, at its opening; else under Metal 4, the feedback of their last
+    /// commit came, one atomic read, under Metal 3 the GPU reached its value, one message), with
+    /// no commit made with their options awaiting its feedback (two atomic reads): let go, the
+    /// drawable they presented back to its surface.
+    ///
+    /// Parts not free (a spent batch whose pool is dead, or the pool that holds them destroyed,
+    /// while it runs; or, under Metal 4, their options in a commit whose feedback has not come):
+    /// their native objects, held a second time (one count more each, no allocation), their place
+    /// with them, go to the guard of the parts awaiting their return of their device, which gives
+    /// them back at a service point once free, never under the GPU or under Metal (P4, P209); the
+    /// drawable they presented goes with them. Counted once, in play, as a set
+    /// (`gpu.pool_dropped_in_flight`). Once the destruction of their device began, never a fault,
+    /// what is not free is kept until the end of the process instead, and counted among the
+    /// objects kept ([`crate::kept_at_close`]). The fence of Metal 3 is the queue's, owned by the
+    /// device, which keeps it while the GPU works (F3). No wait, no allocation.
     fn drop(&mut self) {
-        let mut kept = 0;
-        if let Parts::Metal4 { feedback, .. } = &self.native.parts
-            && feedback.awaited()
-        {
-            kept += feedback.keep();
-        }
-        if self.open {
+        let was_open = self.open;
+        if was_open {
             self.discard();
             // `Release`: what was done with the parts happens before their pool's next opening,
             // which reads the flag with `Acquire`.
             if let Some(pool) = self.lease.upgrade() {
                 pool.parts_out.store(false, Ordering::Release);
             }
-        } else {
-            // One message to the event, read once for both.
-            let reached = self.reached();
-            // Under Metal 4, the value reached does not say Metal gave the memory of the command
-            // buffer back to its allocator: kept until the feedback of their commit came.
-            if !self.free_to_reopen_with(|| reached) {
-                kept += self.native.parts.keep_commands();
-            }
-            if !reached {
-                if let Some(shown) = &self.shown {
-                    keep_forever(&shown.image.0);
-                    kept += 1;
-                }
-            } else if let Some(shown) = self.shown.take() {
-                // The GPU reached their value: back to its surface.
+        }
+        // An open batch's parts were free to reopen at its opening, and still are.
+        if self
+            .native
+            .parts
+            .free_to_let_go(|| was_open || self.free_to_reopen())
+        {
+            // Free with an image presented: the GPU reached their value. Back to its surface.
+            if let Some(shown) = self.shown.take() {
                 shown.done();
             }
+            return;
         }
-        self.dropped_in_flight.count(kept);
+        let awaited = AwaitedParts {
+            native: self.native.retained_again(),
+            event: Retained::clone(&self.event),
+            value: self.value,
+            shown: self.shown.take(),
+        };
+        self.in_flight_parts.hold(awaited);
+    }
+}
+
+/// Parts let go in play before they were free to reopen (§3.10, P4): their native objects held a
+/// second time, which the GPU or Metal may still use, with, under Metal 4, their place (held by
+/// their commit feedback); the event of their queue and the value of their last submission, which
+/// tell them free; and the drawable they presented. Held by the guard of the parts awaiting their
+/// return of their device ([`crate::pool::InFlightParts`]) until free, then let go.
+#[derive(Debug)]
+pub(crate) struct AwaitedParts {
+    native: BatchNative,
+    event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
+    value: u64,
+    shown: Option<PresentedImage>,
+}
+
+impl AwaitedParts {
+    /// Whether they are free now: free to reopen, as parts are, and no commit made with their
+    /// options awaiting its feedback. Under Metal 4, three atomic reads (and one message to the
+    /// event for parts that presented); under Metal 3, one message.
+    pub(crate) fn free(&self) -> bool {
+        let parts = &self.native.parts;
+        parts.free_to_let_go(|| {
+            parts.free_to_reopen_at(self.value, self.shown.is_some(), &self.event)
+        })
+    }
+
+    /// They are free: let go, the drawable they presented back to its surface.
+    pub(crate) fn let_go(mut self) {
+        if let Some(shown) = self.shown.take() {
+            shown.done();
+        }
+    }
+
+    /// Lets go what of them is free and keeps the rest until the end of the process (P4, P209):
+    /// the options and the block of a commit that awaits its feedback; the allocator and the
+    /// command buffers of parts not free to reopen; the drawable presented while the GPU has not
+    /// reached their value. For the destruction of their device, and a guard full. The objects
+    /// kept.
+    pub(crate) fn keep_what_is_busy(mut self) -> usize {
+        let mut kept = self.native.parts.keep_awaited_feedback();
+        // One message to the event, read once for both.
+        let reached = value_reached(&self.event, self.value);
+        if !self
+            .native
+            .parts
+            .free_to_reopen_with(self.value, self.shown.is_some(), || reached)
+        {
+            kept += self.native.parts.keep_commands();
+        }
+        if let Some(shown) = self.shown.take() {
+            if reached {
+                shown.done();
+            } else {
+                keep_forever(&shown.image.0);
+                kept += 1;
+            }
+        }
+        kept
     }
 }
 
@@ -759,8 +914,12 @@ impl CommandPool {
 /// ```
 #[derive(Debug)]
 pub struct NativeBatch {
-    guard: EpochGuard,
+    /// Declared first, so dropped first (fields drop in their order): a batch let go open ends its
+    /// encoder and its command buffer before its guard gives its epoch back, as
+    /// [`CommandPool::discard`] does, so that no object an open encoder names may be given back
+    /// before it is ended.
     parts: Box<BatchParts>,
+    guard: EpochGuard,
 }
 
 /// The parts of a submitted batch, given back to its pool by [`CommandPool::recycle`]. Let go, or
@@ -993,6 +1152,29 @@ const ORIGIN: MTLOrigin = MTLOrigin { x: 0, y: 0, z: 0 };
 /// cut the caller gives between them, which the boundary writes (P139); without one, two such
 /// commands may overlap, a wrong image, never an access outside the ranges of the copy.
 impl BatchNative {
+    /// The native parts `parts`, with no pass open and no cut waiting.
+    fn new(parts: Parts) -> Self {
+        Self {
+            parts,
+            copy: None,
+            render: None,
+            cut: None,
+            opened_a_pass: false,
+            began_with_cut: false,
+            #[cfg(test)]
+            cut_messages: 0,
+            #[cfg(test)]
+            refuse_next_encoder: false,
+        }
+    }
+
+    /// The same native parts, held a second time (one count more of each object, no message, no
+    /// allocation), with no pass open and no cut waiting: for the guard of the parts awaiting
+    /// their return, which only lets them go.
+    fn retained_again(&self) -> Self {
+        Self::new(self.parts.retained_again())
+    }
+
     /// Ends the open pass, if any: under Metal 3, the pass updates the fence of the queue as it
     /// ends, at its widest stage (P139), one message.
     fn end_pass(&mut self) {
@@ -1900,18 +2082,7 @@ impl BridgeDevice {
         pool.shared.sets_made.fetch_add(1, Ordering::Relaxed);
         Ok(Box::new(BatchParts {
             queue: pool.queue,
-            native: BatchNative {
-                parts,
-                copy: None,
-                render: None,
-                cut: None,
-                opened_a_pass: false,
-                began_with_cut: false,
-                #[cfg(test)]
-                cut_messages: 0,
-                #[cfg(test)]
-                refuse_next_encoder: false,
-            },
+            native: BatchNative::new(parts),
             readbacks: ReadChain::new(Arc::clone(self.readback_slots())),
             lease: Arc::downgrade(&pool.shared),
             event,
@@ -1920,7 +2091,7 @@ impl BridgeDevice {
             value: NOTHING_SUBMITTED,
             presenting: None,
             shown: None,
-            dropped_in_flight: self.pool_home().dropped_in_flight(),
+            in_flight_parts: self.pool_home().in_flight_parts(),
         }))
     }
 
@@ -1937,13 +2108,12 @@ impl BridgeDevice {
                 let place = place.ok_or(BridgeError::TableFull)?;
                 let feedback = commit_feedback(place);
                 let pass = MTL4RenderPassDescriptor::new();
+                let attachments = pass.colorAttachments();
                 // SAFETY: P40 — the index of the attachment, `CLEARED_ATTACHMENT`, is below
                 // `APPLE_COLOR_TARGETS_PER_PASS` (checked when the crate compiles), the color
                 // targets every pass descriptor of the floor has: inside the array.
-                let attachment = unsafe {
-                    pass.colorAttachments()
-                        .objectAtIndexedSubscript(CLEARED_ATTACHMENT)
-                };
+                let attachment =
+                    unsafe { attachments.objectAtIndexedSubscript(CLEARED_ATTACHMENT) };
                 Parts::Metal4 {
                     queue: Retained::clone(queue),
                     allocator: self
@@ -1961,13 +2131,12 @@ impl BridgeDevice {
             }
             QueueObject::Metal3 { queue, fence } => {
                 let pass = MTLRenderPassDescriptor::new();
+                let attachments = pass.colorAttachments();
                 // SAFETY: P40 — the index of the attachment, `CLEARED_ATTACHMENT`, is below
                 // `APPLE_COLOR_TARGETS_PER_PASS` (checked when the crate compiles), the color
                 // targets every pass descriptor of the floor has: inside the array.
-                let attachment = unsafe {
-                    pass.colorAttachments()
-                        .objectAtIndexedSubscript(CLEARED_ATTACHMENT)
-                };
+                let attachment =
+                    unsafe { attachments.objectAtIndexedSubscript(CLEARED_ATTACHMENT) };
                 Parts::Metal3 {
                     wait_buffer: None,
                     fence: Retained::clone(fence),
@@ -2159,19 +2328,17 @@ fn commit_run(
         #[cfg(test)]
         mark.count_set();
     }
+    let block = RcBlock::as_ptr(&first.block);
     // SAFETY: P209 — the block is a valid pointer, the one of `first.block`, of the type Metal
     // takes; the parts hold the block and the options as long as a commit that names them may call
-    // it back, and keep both until the end of the process when let go before its feedback, which
-    // their mark tells truly: the parts hold their place, so no other parts arm that mark while
-    // they live, and it is taken again only once it awaits no feedback; its
+    // it back; let go before its feedback, which their mark tells truly, they leave both, with
+    // their place, to the guard of their device, which holds them until it came, or keep both
+    // until the end of the process: the parts, then the guard, hold their place, so no other parts
+    // arm that mark meanwhile, and it is taken again only once it awaits no feedback; its
     // closure is `Send + Sync + 'static` (checked when it is made), holds only a count of the marks
     // and an index read by `get`, and panics nowhere; set once per commit, here, just before the
     // commit that takes it, so never twice without a commit between.
-    unsafe {
-        first
-            .options
-            .addFeedbackHandler(RcBlock::as_ptr(&first.block))
-    };
+    unsafe { first.options.addFeedbackHandler(block) };
     let array = token.array();
     let count = array.len();
     let pointer = NonNull::from(array.as_mut_slice()).cast::<CommandBufferPointer>();
