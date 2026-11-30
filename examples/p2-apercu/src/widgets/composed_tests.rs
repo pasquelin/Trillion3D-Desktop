@@ -266,7 +266,7 @@ fn a_row_pressed_keeps_the_pointer_until_released_and_a_loss_of_the_focus_lets_i
     let mut tree = ScrolledTree::default();
     // The eye of the second row (shown: it is not a fifth).
     let eye = |row: i64| {
-        let end = rect.w - look.scroll_room - look.tab_padding - look.control_inline / 2;
+        let end = rect.w - look.scroll_room - look.row_padding - look.control_inline / 2;
         (end as f32, on_row(&look, rect, row).1)
     };
     let mut play = |event| tree.event(event, &look, rect, &forest);
@@ -287,7 +287,7 @@ fn a_row_pressed_keeps_the_pointer_until_released_and_a_loss_of_the_focus_lets_i
     );
     // The chevron of the first row (a branch open), pressed, out to the next row and back.
     let chevron = (
-        (rect.x + look.tab_padding + look.glyph_small / 2) as f32,
+        (rect.x + look.row_padding + look.glyph_small / 2) as f32,
         on_row(&look, rect, 0).1,
     );
     play(Event::Down(chevron, NONE));
@@ -313,7 +313,7 @@ fn the_empty_room_of_the_chevron_of_a_leaf_chooses_its_row() {
     let forest = Forest::new(30);
     let mut tree = ScrolledTree::default();
     // The third row is a leaf two deep.
-    let start = rect.x + look.tab_padding + 2 * look.indent;
+    let start = rect.x + look.row_padding + 2 * look.indent;
     let chevron_room = (
         (start + look.glyph_small / 2) as f32,
         on_row(&look, rect, 2).1,
@@ -402,7 +402,7 @@ fn a_tree_folds_by_a_chevron_scrolls_by_the_wheel_and_asks_its_menu() {
     let mut tree = ScrolledTree::default();
     let play = |tree: &mut ScrolledTree, event| tree.event(event, &look, rect, &forest);
     let chevron = (
-        (look.tab_padding + look.glyph_small / 2) as f32,
+        (look.row_padding + look.glyph_small / 2) as f32,
         on_row(&look, rect, 0).1,
     );
     let [down, up] = click(chevron);
@@ -466,6 +466,127 @@ fn a_tree_folds_by_a_chevron_scrolls_by_the_wheel_and_asks_its_menu() {
                 on_row(&look, rect, 5).1 as i64
             )
         )
+    );
+}
+
+/// One open branch and its leaves under it, a source that knows the parent of each row; it counts
+/// the rows read.
+struct Broad {
+    count: usize,
+    reads: Cell<usize>,
+}
+
+impl Branches for Broad {
+    fn count(&self) -> usize {
+        self.count
+    }
+
+    fn row(&self, index: usize) -> TreeSpec<'_> {
+        self.reads.set(self.reads.get() + 1);
+        TreeSpec {
+            depth: usize::from(index > 0),
+            branch: (index == 0).then_some(true),
+            icon: None,
+            name: LEAVES[index % LEAVES.len()],
+            suffix: "",
+            chosen: false,
+            shown: None,
+        }
+    }
+
+    fn parent(&self, index: usize) -> Option<usize> {
+        (index > 0).then_some(0)
+    }
+}
+
+#[test]
+fn a_row_hidden_is_struck_through_and_a_name_cut_is_for_a_tooltip() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = tree_rect(&look);
+    // The first row of the forest is hidden (a fifth), a branch at the root named « Sol ».
+    let forest = Forest::new(30);
+    let tree = ScrolledTree::default();
+    let mut canvas = canvas(300, 400);
+    tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
+    let name_x =
+        rect.x + look.row_padding + look.glyph_small + look.gap / 2 + look.glyph_row + look.gap / 2;
+    let middle = text.centred(Style::Row, rect.y, look.control) + text.line_height(Style::Row) / 2;
+    let struck = (name_x..rect.right())
+        .filter(|x| canvas.pixel(*x, middle) == Some(look.muted))
+        .count();
+    let width = text.width(Style::Row, "Sol");
+    assert!(
+        struck + 1 >= usize::try_from(width).unwrap_or(0),
+        "{struck} of {width} pixels struck"
+    );
+    // A narrow tree cuts « Lumière du soleil » (the third row): its whole name is for a tooltip;
+    // a wide one does not.
+    let third = on_row(&look, rect, 2);
+    for (width, cut) in [(120, Some(2)), (600, None)] {
+        let rect = Rect::new(0, 0, width, rect.h);
+        let mut tree = ScrolledTree::default();
+        tree.event(Event::Move((10.0, third.1), NONE), &look, rect, &forest);
+        assert_eq!(
+            tree.cut_under((&text, &look), rect, &forest),
+            cut,
+            "{width}"
+        );
+    }
+}
+
+#[test]
+fn left_from_the_last_of_a_hundred_thousand_children_asks_its_parent_of_the_source() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let broad = Broad {
+        count: 100_000,
+        reads: Cell::new(0),
+    };
+    let mut tree = ScrolledTree::default();
+    tree.event(Event::Key(Key::End, NONE), &look, rect, &broad);
+    broad.reads.set(0);
+    assert_eq!(
+        tree.event(Event::Key(Key::Left, NONE), &look, rect, &broad),
+        TreeIntent::Row(
+            0,
+            RowIntent::Choose {
+                extend: false,
+                add: false
+            }
+        )
+    );
+    assert!(broad.reads.get() <= 2, "{} rows read", broad.reads.get());
+}
+
+#[test]
+fn a_tree_scrolled_under_a_pointer_that_stays_lights_the_eye_now_under_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let mut tree = ScrolledTree::default();
+    let side = look.control_inline;
+    let end = rect.w - look.scroll_room - look.row_padding;
+    let eye = ((end - side / 2) as f32, on_row(&look, rect, 1).1);
+    // The ground of the eye of the row seen at `row`, beside its glyph.
+    let ground = |canvas: &Canvas, row: i64| {
+        canvas.pixel(
+            end - side + look.edge * 2,
+            on_row(&look, rect, row).1 as i64,
+        )
+    };
+    tree.event(Event::Move(eye, NONE), &look, rect, &forest);
+    tree.event(Event::Wheel(eye, look.control as f32), &look, rect, &forest);
+    let mut canvas = canvas(300, 400);
+    tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
+    assert_eq!(
+        ground(&canvas, 1),
+        Some(look.elevated),
+        "the eye under the pointer is lit"
+    );
+    assert_ne!(
+        ground(&canvas, 0),
+        Some(look.elevated),
+        "the eye scrolled away from the pointer is not"
     );
 }
 
@@ -737,22 +858,75 @@ fn a_panel_says_when_what_is_seen_changed_and_only_then() {
             NONE,
         )
     };
-    assert_eq!(play(&mut panel, line(0, 0)), ShelfIntent::Changed);
-    assert_eq!(
-        play(&mut panel, line(0, 2)),
-        ShelfIntent::None,
-        "the same line under the pointer"
-    );
-    assert_eq!(play(&mut panel, line(1, 0)), ShelfIntent::Changed);
+    // A line takes no hover: the pointer that crosses the lines changes nothing seen, and the
+    // thing under it is still named, for its tooltip.
+    assert_eq!(play(&mut panel, line(0, 0)), ShelfIntent::None);
+    assert_eq!(panel.hovered(), Some((0, 0)));
+    assert_eq!(play(&mut panel, line(1, 0)), ShelfIntent::None);
+    assert_eq!(panel.hovered(), Some((0, 1)));
     let below = Event::Move((150.0, (rect.bottom() + 40) as f32), NONE);
-    assert_eq!(play(&mut panel, below), ShelfIntent::Changed);
     assert_eq!(play(&mut panel, below), ShelfIntent::None);
+    assert_eq!(panel.hovered(), None);
     // A fold is seen.
     let head = (150.0, (body + look.control / 2) as f32);
     play(&mut panel, Event::Down(head, NONE));
     assert_eq!(
         play(&mut panel, Event::Up(head, NONE)),
         ShelfIntent::Changed
+    );
+    // Pressed on a head, released on another: neither folds.
+    let Some(second) = panel.part_rect(&look, (rect, false), &shelf, ShelfPart::Head(1)) else {
+        panic!("the second head is seen");
+    };
+    play(&mut panel, Event::Down(head, NONE));
+    play(&mut panel, Event::Move(center(second), NONE));
+    assert_eq!(
+        play(&mut panel, Event::Up(center(second), NONE)),
+        ShelfIntent::None
+    );
+}
+
+#[test]
+fn a_line_of_things_takes_no_hover_and_its_sentence_reads_on_the_accent_when_lit() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, _) = panel_rect(&look);
+    let shelf = shelf(0);
+    let mut panel = Shelves::new(3, 64);
+    let Some(first) = panel.part_rect(&look, (rect, false), &shelf, ShelfPart::Thing(0, 0)) else {
+        panic!("the first thing is seen");
+    };
+    let draw = |panel: &mut Shelves| {
+        let mut canvas = canvas(300, 600);
+        panel.draw(&mut canvas, (&text, &look), rect, &shelf, "");
+        canvas
+    };
+    let at_rest = draw(&mut panel);
+    panel.event(
+        Event::Move(center(first), NONE),
+        (&text, &look),
+        rect,
+        &shelf,
+    );
+    assert!(
+        draw(&mut panel).bytes() == at_rest.bytes(),
+        "the line under the pointer is drawn as at rest"
+    );
+    panel.event(
+        Event::Down(center(first), NONE),
+        (&text, &look),
+        rect,
+        &shelf,
+    );
+    let lit = draw(&mut panel);
+    // The sentence is the second line of words, under the title: some of its ink is the text's.
+    let title_end = first.y + (first.h + text.line_height(Style::Row)) / 2;
+    let inked = (title_end..first.bottom())
+        .flat_map(|y| (first.x..first.right()).map(move |x| (x, y)))
+        .filter(|(x, y)| lit.pixel(*x, *y) == Some(look.text))
+        .count();
+    assert!(
+        inked > 0,
+        "the sentence of the line lit is in the ink of the text"
     );
 }
 
@@ -1134,11 +1308,16 @@ fn a_head_of_columns_kept_wider_than_its_room_writes_nothing_past_it() {
     };
     let columns = [kept("Nom du fichier"), kept("Taille"), kept("Modifié le")];
     let rect = Rect::new(0, 0, 150, look.control);
-    let mut canvas = canvas(400, look.control as u32);
-    let ground = canvas.pixel(399, 0);
-    ColumnHead::default().draw(&mut canvas, &text, &look, rect, &columns);
-    let past = (rect.right()..400).all(|x| (0..rect.h).all(|y| canvas.pixel(x, y) == ground));
+    let mut drawn = canvas(400, look.control as u32);
+    let ground = drawn.pixel(399, 0);
+    ColumnHead::default().draw(&mut drawn, &text, &look, rect, &columns);
+    let past = (rect.right()..400).all(|x| (0..rect.h).all(|y| drawn.pixel(x, y) == ground));
     assert!(past, "nothing past its head");
+    // Laid out once by the caller for the head and its rows, it draws the same.
+    let mut laid = canvas(400, look.control as u32);
+    let spans = ColumnHead::spans(&columns, rect);
+    ColumnHead::default().draw_spans(&mut laid, (&text, &look), rect, (&columns, &spans));
+    assert!(laid.bytes() == drawn.bytes(), "the same head");
 }
 
 #[test]
@@ -1689,6 +1868,60 @@ fn form_line(look: &Look, index: i64) -> PropertyLine {
 }
 
 #[test]
+fn a_form_bounds_its_numbers_takes_the_default_for_a_value_of_another_kind_and_says_what_is_missing()
+ {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = (Rect::new(0, 0, 400, 600), 0);
+    // A default past its bounds, a value given of another kind, a name required left empty.
+    let fields = [
+        FormField {
+            default: FormValue::Number(50.0),
+            ..FIELDS[1]
+        },
+        FormField {
+            default: FormValue::Text("pas un nombre"),
+            ..FIELDS[2]
+        },
+        FIELDS[3],
+    ];
+    let mut form = Form::new(
+        &fields,
+        &[FormValue::Number(70.0), FormValue::Text("7")],
+        &look,
+    );
+    assert_eq!(
+        form.value(0),
+        Some(FormValue::Number(10.0)),
+        "within its bounds"
+    );
+    assert_eq!(
+        form.value(1),
+        Some(FormValue::Number(0.0)),
+        "a text for a number: the empty number"
+    );
+    // At its default, bounded: the button that puts it back has nothing to put back.
+    let reset = center(form_line(&look, 0).action(&look, 1));
+    for event in click(reset) {
+        assert_eq!(
+            form.event_form(event, (&text, &look), rect, &fields),
+            FormIntent::None
+        );
+    }
+    // The name required is empty: the form says it, and its field shows it.
+    assert_eq!(form.missing(&fields), Some(2));
+    let mut drawn = canvas(400, 200);
+    form.draw(&mut drawn, (&text, &look), rect, &fields);
+    let name = form_line(&look, 2).control;
+    assert_eq!(drawn.pixel(name.x + name.w / 2, name.y), Some(look.danger));
+    let typed = center(name);
+    for event in click(typed) {
+        form.event_form(event, (&text, &look), rect, &fields);
+    }
+    form.event_form(Event::Text("Lune"), (&text, &look), rect, &fields);
+    assert_eq!(form.missing(&fields), None);
+}
+
+#[test]
 fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = (Rect::new(0, 0, 400, 600), 0);
@@ -1975,6 +2208,47 @@ fn a_long_list_of_models_reads_only_its_lines_in_view_and_draws_again_without_al
     assert_eq!(play(Event::Key(Key::Enter, NONE)), ModelIntent::None);
     choice.draw(&mut canvas, (&text, &look), tiny, (&none, None), "Aucun");
     choice.draw_surface(&mut canvas, (&text, &look), &none, "", (2, 2));
+}
+
+#[test]
+fn a_search_among_models_reads_them_once_and_keeps_the_keys_after_tab_or_a_press_in_its_margin() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, line) = model_places(&look);
+    let models = studio(5_000);
+    let mut choice = ModelChoice::new(64);
+    choice.event_field(
+        Event::Key(Key::Down, NONE),
+        (&text, &look),
+        (rect, &models),
+        (0, 0),
+    );
+    let size = model_size(&choice, &look, rect, &models);
+    let in_list = |choice: &mut ModelChoice, event| {
+        choice.event_surface(event, (&text, &look), &models, size)
+    };
+    // « a » holds two names of five: the search, then far down the lines found.
+    in_list(&mut choice, Event::Text("a"));
+    let rows = (200 * look.tile_row) as f32;
+    in_list(&mut choice, Event::Wheel(line(0), rows));
+    let mut list = super::test_kit::canvas(size.0 as u32, size.1 as u32);
+    models.reads.set(0);
+    choice.draw_surface(&mut list, (&text, &look), &models, "", size);
+    let in_view = usize::try_from(look.flyout_height / look.tile_row + 3).unwrap_or(0);
+    assert!(
+        models.reads.get() <= in_view,
+        "{} read: the models found before the view are not read again",
+        models.reads.get()
+    );
+    // Tab, then a press in the margin of the frame: what is typed still searches.
+    for event in [Event::Key(Key::Tab, NONE), Event::Down((1.0, 1.0), NONE)] {
+        in_list(&mut choice, event);
+        assert!(choice.is_open());
+    }
+    in_list(&mut choice, Event::Text("zzz"));
+    assert!(
+        model_size(&choice, &look, rect, &models).1 < size.1,
+        "nothing holds « azzz »: the list shrinks"
+    );
 }
 
 /// Twelve pages of a window of settings, the second holding two pages under it.

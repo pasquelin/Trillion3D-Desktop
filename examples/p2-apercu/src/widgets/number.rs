@@ -162,6 +162,9 @@ pub(crate) enum Shown {
     Follows,
 }
 
+/// What is seen of the field of a number: its value, and the face of its text.
+pub(super) type NumberFace = (u64, (bool, bool, bool, (usize, usize, usize)));
+
 /// A press on the field, until it is released.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Press {
@@ -222,6 +225,12 @@ impl NumberField {
     /// Whether it is being edited.
     pub(crate) fn is_editing(&self) -> bool {
         self.field.is_editing()
+    }
+
+    /// What is seen of it: its value, and the face of its text (edited, its caret and its
+    /// selection). Two equal faces draw the same.
+    pub(super) fn face(&self) -> NumberFace {
+        (self.value.to_bits(), self.field.face())
     }
 
     /// The text last copied or cut.
@@ -314,13 +323,7 @@ impl NumberField {
                     return Intent::Committed(self.value);
                 }
                 // A click: the field is edited, the caret where it was clicked.
-                // Values that differ, or none: the typing starts empty, never on a value unseen.
-                let formatted = format(self.value, spec, look);
-                let shown = match self.shown {
-                    Shown::Value | Shown::Follows => formatted.as_str(),
-                    Shown::Mixed | Shown::Unset => "",
-                };
-                self.field.set(shown);
+                self.set_typed_from(spec, look);
                 let room = value_room(rect, spec, look, text);
                 self.field.start(room, look, text, point.0);
                 Intent::None
@@ -330,6 +333,29 @@ impl NumberField {
             }
             _ => Intent::None,
         }
+    }
+
+    /// Puts in its text what the typing starts from: its value written, or nothing for values
+    /// that differ or none, never a value unseen.
+    fn set_typed_from(&mut self, spec: &NumberSpec, look: &Look) {
+        let formatted = format(self.value, spec, look);
+        let shown = match self.shown {
+            Shown::Value | Shown::Follows => formatted.as_str(),
+            Shown::Mixed | Shown::Unset => "",
+        };
+        self.field.set(shown);
+    }
+
+    /// Begins its editing, all its text selected, as Tab reaches it from the field before; nothing
+    /// when it cannot be played.
+    pub(crate) fn start_typing(&mut self, spec: &NumberSpec, look: &Look) {
+        if self.disabled || self.is_editing() {
+            return;
+        }
+        self.press = None;
+        self.before = self.value;
+        self.set_typed_from(spec, look);
+        self.field.start_selected();
     }
 
     /// Takes `event` while the text is edited: the arrows step the value, the rest is the field

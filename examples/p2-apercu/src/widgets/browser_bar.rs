@@ -330,6 +330,18 @@ impl BrowserBar {
             view: true,
         });
         let tools = room(folds);
+        if tools > rect.w {
+            // Not even « ⋯ » holds: the search alone, in what there is, never a tool past the
+            // start of the bar on its neighbour.
+            return Parts {
+                search: Rect::new(rect.x, rect.y + (rect.h - side) / 2, rect.w.max(0), side),
+                order: None,
+                view: None,
+                sizes: None,
+                more: None,
+                folds,
+            };
+        }
         let width = match lay {
             BarLay::Inline => rect.w - tools,
             BarLay::Header => (rect.w - tools).min(wide),
@@ -389,6 +401,14 @@ impl BrowserBar {
             BarPart::Larger => parts.sizes.map(|sizes| sizes[1]),
             BarPart::More => parts.more,
         }
+    }
+
+    /// The buttons of smaller and larger tiles that cannot play at the side of `view`: smaller at
+    /// the least, larger at the greatest.
+    fn bound_sizes(&mut self, look: &Look, view: &BarView<'_>) {
+        let (_, least, greatest) = look.tile;
+        self.sizes[0].disabled = view.tile <= least;
+        self.sizes[1].disabled = view.tile >= greatest;
     }
 
     /// What is seen of the bar: two equal faces draw the same.
@@ -480,9 +500,7 @@ impl BrowserBar {
             }
         }
         if let Some(sizes) = parts.sizes {
-            let (_, least, greatest) = look.tile;
-            self.sizes[0].disabled = view.tile <= least;
-            self.sizes[1].disabled = view.tile >= greatest;
+            self.bound_sizes(look, view);
             for (larger, (state, at)) in self.sizes.iter_mut().zip(sizes).enumerate() {
                 if state.event(event, at) == Intent::Pressed {
                     return BarIntent::Tile(Self::resized(look, view.tile, larger == 1));
@@ -511,6 +529,9 @@ impl BrowserBar {
             self.view.draw(canvas, text, look, at, (&VIEWS, chosen));
         }
         if let Some(sizes) = parts.sizes {
+            // The side may have changed from elsewhere (the menu « ⋯ », a command) since the last
+            // event: the buttons that cannot play are drawn as they are now.
+            self.bound_sizes(look, view);
             for ((state, at), icon) in self.sizes.iter().zip(sizes).zip([Icon::Minus, Icon::Plus]) {
                 let host = (ToolHost::Header, icon);
                 ToolButton::draw_kept(

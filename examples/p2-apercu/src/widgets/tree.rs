@@ -15,7 +15,9 @@
 
 use super::pointer::Pointer;
 use super::scroll::{Rows, Scroller};
-use super::{ButtonState, Event, Intent, Key, Look, Rect, TextField, ToolButton, ToolHost, paint};
+use super::{
+    ButtonState, Event, Intent, Key, Look, Mods, Rect, TextField, ToolButton, ToolHost, paint,
+};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
@@ -99,7 +101,7 @@ impl TreeRow {
     ) -> RowParts {
         let action = action.is_some();
         let depth = i64::try_from(spec.depth).unwrap_or(0);
-        let start = rect.x + look.tab_padding + depth * look.indent;
+        let start = rect.x + look.row_padding + depth * look.indent;
         let chevron = Rect::new(start, rect.y, look.glyph_small, rect.h);
         let glyph = Rect::new(
             chevron.right() + look.gap / 2,
@@ -108,7 +110,7 @@ impl TreeRow {
             look.glyph_row,
         );
         let side = look.control_inline;
-        let mut end = rect.right() - look.tab_padding;
+        let mut end = rect.right() - look.row_padding;
         let mut button = |shown: bool| {
             shown.then(|| {
                 let place = Rect::new(end - side, rect.y + (rect.h - side) / 2, side, side);
@@ -126,6 +128,28 @@ impl TreeRow {
             eye,
             action,
         }
+    }
+
+    /// The width the name of `spec` has in the room of the name at `name`, and the width of its
+    /// suffix at the end of that room if it is drawn: a suffix that does not hold there is left
+    /// out, never drawn over the glyph and the chevron.
+    fn name_room(text: &Text, look: &Look, name: Rect, spec: &TreeSpec<'_>) -> (i64, Option<i64>) {
+        if spec.suffix.is_empty() {
+            return (name.w, None);
+        }
+        let width = text.width(Style::Readout, spec.suffix);
+        if width > name.w {
+            return (name.w, None);
+        }
+        ((name.w - width - look.gap).max(0), Some(width))
+    }
+
+    /// Whether the name of the row at `rect` showing `spec` is cut to fit: its whole name is then
+    /// for a tooltip.
+    pub(crate) fn name_cut(text: &Text, look: &Look, rect: Rect, spec: &TreeSpec<'_>) -> bool {
+        let name = Self::parts(look, rect, (spec, None)).name;
+        let (room, _) = Self::name_room(text, look, name, spec);
+        text.width(Style::Row, spec.name) > room
     }
 
     /// The room of the name of the row at `rect`: where the field of a rename goes.
@@ -216,13 +240,7 @@ impl TreeRow {
     ) {
         let parts = Self::parts(look, rect, (spec, action));
         if spec.chosen {
-            paint::rounded(
-                canvas,
-                rect,
-                look.radius_small,
-                Some(look.accent_soft),
-                None,
-            );
+            paint::chosen(canvas, look, rect, look.radius_small);
         }
         let hidden = spec.shown == Some(false);
         let ink = if hidden { look.muted } else { look.text };
@@ -257,42 +275,43 @@ impl TreeRow {
                 tint,
             );
         }
-        let mut name_end = parts.name.right();
-        let width = text.width(Style::Readout, spec.suffix);
-        // A suffix that does not hold in the room of the name is left out, never drawn over the
-        // glyph and the chevron.
-        if !spec.suffix.is_empty() && width <= parts.name.w {
+        let (room, suffix) = Self::name_room(text, look, parts.name, spec);
+        if let Some(width) = suffix {
             let top = text.centred(Style::Readout, rect.y, rect.h);
             text.draw(
                 canvas,
-                (name_end - width, top),
+                (parts.name.right() - width, top),
                 Style::Readout,
                 look.muted,
                 spec.suffix,
             );
-            name_end -= width + look.gap;
         }
         match rename {
             Some(field) => {
                 let room = Rect::new(
                     parts.name.x,
                     rect.y + look.edge,
-                    (name_end - parts.name.x).max(0),
+                    room,
                     rect.h - 2 * look.edge,
                 );
                 field.draw(canvas, text, look, room, "");
             }
             None => {
                 let top = text.centred(Style::Row, rect.y, rect.h);
-                text.draw_within(
+                let end = text.draw_within(
                     canvas,
                     (parts.name.x, top),
                     Style::Row,
                     ink,
                     spec.name,
-                    (name_end - parts.name.x).max(0),
+                    room,
                     Cut::End,
                 );
+                if hidden {
+                    // A row hidden is struck through, across its name, at the middle of its line.
+                    let middle = top + text.line_height(Style::Row) / 2;
+                    canvas.fill(parts.name.x, middle, end - parts.name.x, look.edge, ink);
+                }
             }
         }
         if let (Some(eye), Some(shown)) = (parts.eye, spec.shown) {
@@ -325,6 +344,13 @@ pub(crate) trait Branches {
     fn count(&self) -> usize;
     /// What the row at `index` shows.
     fn row(&self, index: usize) -> TreeSpec<'_>;
+    /// The row of the branch the row at `index` lies in, if any. By default the rows above it are
+    /// read up to the first one less deep: a source that knows its parents says it at once, and
+    /// Left from the last of a hundred thousand children then reads one row, not all of them.
+    fn parent(&self, index: usize) -> Option<usize> {
+        let depth = self.row(index).depth;
+        (0..index).rev().find(|at| self.row(*at).depth < depth)
+    }
 }
 
 /// What a tree means.
@@ -378,6 +404,19 @@ impl ScrolledTree {
         self.lead
     }
 
+    /// The row under the pointer in the tree at `rect` showing `branches`, if its name is cut to
+    /// fit: the caller shows its whole name in a tooltip.
+    pub(crate) fn cut_under<B: Branches + ?Sized>(
+        &self,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        branches: &B,
+    ) -> Option<usize> {
+        let rows = self.rows(look, rect, branches);
+        let (index, _) = self.under.filter(|(index, _)| *index < rows.count)?;
+        TreeRow::name_cut(text, look, rows.place(index), &branches.row(index)).then_some(index)
+    }
+
     /// The row the key `key` walks to from `from`, of `branches`.
     fn walk<B: Branches + ?Sized>(branches: &B, from: Option<usize>, key: Key) -> Option<usize> {
         let last = branches.count().checked_sub(1)?;
@@ -392,10 +431,7 @@ impl ScrolledTree {
                 let child = (from + 1).min(last);
                 (row.branch == Some(true) && branches.row(child).depth > row.depth).then_some(child)
             }
-            (Key::Left, Some(from)) => {
-                let depth = branches.row(from).depth;
-                (0..from).rev().find(|at| branches.row(*at).depth < depth)
-            }
+            (Key::Left, Some(from)) => branches.parent(from),
             _ => None,
         }
     }
@@ -410,6 +446,21 @@ impl ScrolledTree {
     ) -> TreeIntent {
         let rows = self.rows(look, rect, branches);
         if self.scroll.event(event, look, rect, rows.content()) {
+            // Scrolled under a pointer that stays: the row under it is another one.
+            if let Event::Wheel(point, _) = event
+                && !self.pressed
+            {
+                let rows = Rows {
+                    offset: self.scroll.offset,
+                    ..rows
+                };
+                self.under = rows.at(point).map(|index| {
+                    let mut row = TreeRow::default();
+                    let moved = Event::Move(point, Mods::NONE);
+                    row.event(moved, look, rows.place(index), &branches.row(index));
+                    (index, row)
+                });
+            }
             return TreeIntent::None;
         }
         // The bar bounded the place within the same content and height: no need to bound it again.

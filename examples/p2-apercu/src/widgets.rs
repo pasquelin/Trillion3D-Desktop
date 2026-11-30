@@ -144,7 +144,7 @@ pub(crate) use combo::{Combo, ComboIntent};
 pub(crate) use crumbs::Crumbs;
 pub(crate) use dialog::{Dialog, DialogIntent, DialogKind, DialogWords};
 pub(crate) use drop::{DropIntent, DropTone, DropZone, Landing};
-pub(crate) use empty::EmptyState;
+pub(crate) use empty::{Align, EmptyState};
 pub(crate) use field::{FieldKind, TextField};
 pub(crate) use form::{Form, FormField, FormIntent, FormKind, FormValue};
 pub(crate) use menu::{Choices, Level, Menu, MenuEntry, MenuItem};
@@ -244,16 +244,28 @@ pub(crate) struct Mods {
     pub(crate) command: bool,
     /// Option on a Mac, Alt elsewhere.
     pub(crate) alt: bool,
+    /// Control on a Mac, where it is a key of its own beside Command; never set where Control
+    /// stands for Command.
+    pub(crate) control: bool,
 }
 
 impl Mods {
     /// No key held. The keys are added one by one (`Mods::NONE.with_shift(…)`), so that a key
-    /// told apart later (Control from Command on a Mac) changes no caller.
+    /// told apart later changes no caller.
     pub(crate) const NONE: Self = Self {
         shift: false,
         command: false,
         alt: false,
+        control: false,
     };
+
+    /// The same, Control held when `held`, where it is a key of its own beside Command (a Mac).
+    pub(crate) const fn with_control(self, held: bool) -> Self {
+        Self {
+            control: held,
+            ..self
+        }
+    }
 
     /// The same, Shift held when `held`.
     pub(crate) const fn with_shift(self, held: bool) -> Self {
@@ -560,6 +572,8 @@ pub(crate) struct Look {
     pub(crate) tab_close: i64,
     /// One step of indent of a tree.
     pub(crate) indent: i64,
+    /// The space inside a line of a list across, and around the tile of a line.
+    pub(crate) row_padding: i64,
     /// The share of a line of property its name takes, in thousandths, and the most it takes.
     pub(crate) label_share: (i64, i64),
     /// The buttons the end of a line of property keeps room for.
@@ -651,8 +665,6 @@ const FURNITURE_SHADOW: Pixel = [0, 0, 0, 64];
 const ACCENT_HOVER: Pixel = rgb(0x2a, 0x58, 0xc2);
 /// Default (setting): the opacity of what cannot be played, 40 %.
 const DISABLED_OPACITY: u8 = 102;
-/// Default (setting): the raised surface under a flat button of the title bar, 60 %.
-const GHOST_HOVER: u8 = 153;
 /// Default (setting): the milliseconds a bar of scrolling that shows only while scrolling stays
 /// after the last scroll (the chart does not say it).
 const SCROLL_LINGER: u64 = 1000;
@@ -729,6 +741,7 @@ impl Look {
             tab_padding: px(4.0),
             tab_close: px(18.0),
             indent: px(theme::INDENT),
+            row_padding: px(4.0),
             label_share: ((theme::LABEL_SHARE * 1000.0) as i64, px(theme::LABEL_MAX)),
             line_actions: 2,
             readout_width: px(56.0),
@@ -761,9 +774,8 @@ impl Look {
             tile_row: px(44.0),
             tile: (px(96.0), px(64.0), px(208.0)),
             tile_tint: theme::TILE_SHARE,
-            ghost_hover: GHOST_HOVER,
-            // The chart does not say it: the gap, until the theme names it.
-            window_grip: px(theme::GAP),
+            ghost_hover: theme::GHOST_HOVER,
+            window_grip: px(theme::WINDOW_GRIP),
             tile_step: px(24.0),
             header_search: (px(280.0), px(140.0)),
             drop_edge: (theme::EDGE_PIXELS.max(px(1.0)), px(2.0)),
@@ -870,15 +882,22 @@ pub(crate) fn write_number(
 pub(crate) fn read_number(text: &str, sign: char, current: f64) -> Option<f64> {
     use std::fmt::Write as _;
     let mut plain = Small::new();
+    // Whether a space came after a figure: a figure after it would part thousands, never read.
+    let mut spaced_figure = false;
     for character in text.chars() {
         let character = match character {
             '\u{2212}' => '-',
             decimal if decimal == sign => '.',
             ',' => return None,
-            space if space.is_whitespace() => continue,
+            space if space.is_whitespace() => {
+                spaced_figure |= plain.as_str().ends_with(|kept: char| kept.is_ascii_digit());
+                continue;
+            }
+            figure if figure.is_ascii_digit() && spaced_figure => return None,
             other if other.is_ascii() => other,
             _ => return None,
         };
+        spaced_figure = false;
         plain.write_char(character).ok()?;
     }
     let bytes = plain.as_str().as_bytes();

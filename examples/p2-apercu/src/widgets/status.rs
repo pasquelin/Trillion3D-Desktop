@@ -4,9 +4,10 @@
 //! its words. A press on its face opens it, a press on its face again closes it; Escape, a press
 //! away or the focus lost close it; a press on a line gives it.
 
+use super::progress::draw_flyout_task;
 use super::scroll::{Rows, Scroller};
 use super::surface::{Closes, Side, Surface, SurfaceKeys};
-use super::{Event, Intent, Key, Look, Rect, draw_task, paint};
+use super::{Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::text::{Cut, Style, Text};
 
@@ -146,7 +147,9 @@ impl StatusFlyout {
                 row.h,
             );
             match lines[index] {
-                (words, Some(done)) => draw_task(canvas, (text, look), inner, (words, done)),
+                (words, Some(done)) => {
+                    draw_flyout_task(canvas, (text, look), inner, (words, done));
+                }
                 (words, None) => {
                     let top = text.centred(Style::Row, inner.y, inner.h);
                     text.draw_within(

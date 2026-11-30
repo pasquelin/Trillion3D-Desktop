@@ -150,9 +150,23 @@ fn a_line_of_property_keeps_its_columns_and_its_reset_plays_only_when_the_value_
     assert_eq!(line.label.w, 90, "30 % of the line");
     let wide = PropertyLine::at(&look, Rect::new(0, 0, 1000, look.control));
     assert_eq!(wide.label.w, 200, "200 points at most");
-    assert_eq!(line.actions.right(), 300);
+    // The actions reach into the margin of the end: their glyphs end where the fields end.
+    let bleed = (look.control - look.glyph_row) / 2;
+    assert_eq!(line.actions.right(), 300 + bleed);
+    let glyph_end = line.action(&look, 1).right() - (look.control_inline - look.glyph_row) / 2;
+    assert_eq!(
+        glyph_end, 300,
+        "the glyph of the last action ends with the row"
+    );
     assert_eq!(line.actions.w, 2 * look.control);
     assert!(line.control.right() < line.actions.x && line.control.x > line.label.right());
+    // Too narrow for its actions: they shrink, never over the column of the name.
+    let narrow = PropertyLine::at(&look, Rect::new(0, 0, 60, look.control));
+    assert!(narrow.actions.x > narrow.label.right());
+    // A name cut in its column is for a tooltip.
+    let text = text(1.0);
+    assert!(line.label_cut(&text, &look, "Un nom de propriété bien trop long", false));
+    assert!(!wide.label_cut(&text, &look, "Nom", true));
     let mut reset = ResetButton::default();
     let button = line.action(&look, 1);
     let mut intents = Vec::new();
@@ -242,6 +256,92 @@ fn a_locked_vector_keeps_its_proportions_step_by_step_through_zero_and_after_esc
 }
 
 #[test]
+fn tab_validates_an_axis_and_types_the_next_and_a_press_on_the_padlock_validates_first() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.01, 2);
+    let rect = Rect::new(0, 0, 330, look.control);
+    let mut vector = VectorField::new([1.0, 2.0, 4.0], true);
+    let play = |vector: &mut VectorField, event| vector.event(event, rect, &spec, &look, &text);
+    for event in click((30.0, 10.0)) {
+        play(&mut vector, event);
+    }
+    assert_eq!(vector.editing(), Some(0));
+    play(&mut vector, Event::Key(Key::Letter('a'), COMMAND));
+    play(&mut vector, Event::Text("3"));
+    assert_eq!(
+        play(&mut vector, Event::Key(Key::Tab, NONE)),
+        VectorIntent::Axis(0, Intent::Committed(3.0))
+    );
+    assert_eq!(vector.editing(), Some(1), "Tab types the next axis");
+    // Its value is all selected: what is typed replaces it.
+    assert_eq!(
+        play(&mut vector, Event::Text("5")),
+        VectorIntent::Axis(1, Intent::Changed(5.0))
+    );
+    play(&mut vector, Event::Key(Key::Tab, NONE.with_shift(true)));
+    assert_eq!(vector.editing(), Some(0), "Shift and Tab, the one before");
+    play(&mut vector, Event::Key(Key::Tab, NONE.with_shift(true)));
+    assert_eq!(vector.editing(), None, "before the first, the focus leaves");
+    assert_eq!(vector.values(), [3.0, 5.0, 4.0]);
+    // A press on the padlock while an axis is typed validates it before it turns.
+    for event in click((30.0, 10.0)) {
+        play(&mut vector, event);
+    }
+    let lock = (
+        (330 - look.control_inline / 2) as f32,
+        (look.control / 2) as f32,
+    );
+    let [down, up] = click(lock);
+    assert_eq!(
+        play(&mut vector, down),
+        VectorIntent::Axis(0, Intent::Committed(3.0))
+    );
+    assert_eq!(play(&mut vector, up), VectorIntent::Locked(true));
+}
+
+#[test]
+fn a_vector_shows_an_axis_whose_values_differ_and_cannot_be_played_whole() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.01, 2);
+    let rect = Rect::new(0, 0, 330, look.control);
+    let mut vector = VectorField::new([1.0, 2.0, 4.0], true);
+    let mut drawn = |vector: &mut VectorField| {
+        let mut canvas = canvas(330, look.control as u32);
+        vector.draw(&mut canvas, &text, &look, &spec, rect);
+        canvas.bytes().to_vec()
+    };
+    let plain = drawn(&mut vector);
+    vector.set_shown(1, Shown::Mixed);
+    assert!(
+        drawn(&mut vector) != plain,
+        "the second axis shows its values differ"
+    );
+    vector.set_disabled(true);
+    for event in click((30.0, 10.0)) {
+        assert_eq!(
+            vector.event(event, rect, &spec, &look, &text),
+            VectorIntent::None
+        );
+    }
+    assert_eq!(
+        vector.editing(),
+        None,
+        "a vector that cannot be played is not typed"
+    );
+    let lock = (
+        (330 - look.control_inline / 2) as f32,
+        (look.control / 2) as f32,
+    );
+    for event in click(lock) {
+        assert_eq!(
+            vector.event(event, rect, &spec, &look, &text),
+            VectorIntent::None,
+            "nor its padlock turned"
+        );
+    }
+}
+
+#[test]
 fn a_color_typed_then_undone_or_validated_unreadable_comes_back_to_the_color_of_before() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = Rect::new(10, 10, 220, look.control);
@@ -270,34 +370,38 @@ fn a_color_typed_then_undone_or_validated_unreadable_comes_back_to_the_color_of_
 }
 
 #[test]
-fn a_drag_in_the_picker_cut_by_the_loss_of_the_focus_ends_with_its_color() {
+fn a_drag_in_the_picker_cut_by_the_loss_of_the_focus_ends_and_the_picker_keeps_its_color() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = Rect::new(20, 20, 200, look.control);
     let mut field = ColorField::new(rgb(40, 80, 160), None);
     let swatch = Rect::new(rect.x, rect.y, look.swatch.0, rect.h);
-    let [down, up] = click(center(swatch));
-    field.event_field(down, rect, &look, &text);
-    field.event_field(up, rect, &look, &text);
-    let Some(surface) = field.surface(&look, rect) else {
-        panic!("open");
-    };
-    let size = surface.size;
+    for event in click(center(swatch)) {
+        field.event_field(event, rect, &look, &text);
+    }
+    let window = (ColorField::window_size(&look), PICKER_WORDS);
+    let size = window.0;
     let middle = ((size.0 / 2) as f32, (look.gap + 40) as f32);
     let corner = ((size.0 - look.gap - 1) as f32, look.gap as f32);
-    field.event_surface(Event::Down(middle, NONE), (&text, &look), size);
+    field.event_window(Event::Down(middle, NONE), (&text, &look), window);
     let ColorIntent::Changed(dragged) =
-        field.event_surface(Event::Move(corner, NONE), (&text, &look), size)
+        field.event_window(Event::Move(corner, NONE), (&text, &look), window)
     else {
         panic!("the drag changes the color");
     };
     assert_eq!(
-        field.event_surface(Event::FocusLost, (&text, &look), size),
-        ColorIntent::Committed(dragged),
-        "the color dragged is kept, as the setting will be"
+        field.event_window(Event::FocusLost, (&text, &look), window),
+        ColorIntent::None,
+        "the drag ends, the picker stays open"
     );
-    assert!(
-        field.surface(&look, rect).is_none(),
-        "and the picker closes"
+    assert_eq!(
+        field.event_window(Event::Move(middle, NONE), (&text, &look), window),
+        ColorIntent::None,
+        "a move after it drags nothing"
+    );
+    assert_eq!(
+        field.close_window(),
+        ColorIntent::Committed(dragged),
+        "the color dragged is kept"
     );
 }
 
@@ -445,10 +549,9 @@ fn a_channel_typed_in_the_picker_changes_the_color() {
     for event in click((20.0, 20.0)) {
         field.event_field(event, rect, &look, &text);
     }
-    let Some(size) = field.surface(&look, rect).map(|surface| surface.size) else {
-        panic!("the picker is open");
-    };
-    // The field of red, first of the row under the band of hues, in the pixels of the surface.
+    assert!(field.is_open(), "the picker is open");
+    let window = (ColorField::window_size(&look), PICKER_WORDS);
+    // The field of red, first of the row under the band of hues, in the pixels of the window.
     let row = look.gap * 3 + 140 + 12;
     let red = ((look.gap + 30) as f32, (row + look.control / 2) as f32);
     let mut last = ColorIntent::None;
@@ -459,7 +562,7 @@ fn a_channel_typed_in_the_picker_changes_the_color() {
         Event::Text("200"),
         Event::Key(Key::Enter, NONE),
     ] {
-        let intent = field.event_surface(event, (&text, &look), size);
+        let intent = field.event_window(event, (&text, &look), window);
         if intent != ColorIntent::None {
             last = intent;
         }
@@ -467,7 +570,7 @@ fn a_channel_typed_in_the_picker_changes_the_color() {
     assert_eq!(last, ColorIntent::Changed(rgb(200, 0, 0)));
     assert!(field.is_open(), "the picker stays open");
     assert_eq!(
-        field.event_surface(Event::FocusLost, (&text, &look), size),
+        field.close_window(),
         ColorIntent::Committed(rgb(200, 0, 0)),
         "final when the picker closes"
     );
@@ -1040,7 +1143,7 @@ fn a_tree_row_with_a_button_at_its_end_presses_it_without_choosing_the_row() {
     let plus = Some(Icon::Plus);
     let side = look.control_inline;
     let button = Rect::new(
-        rect.right() - look.tab_padding - side,
+        rect.right() - look.row_padding - side,
         (rect.h - side) / 2,
         side,
         side,
@@ -1086,12 +1189,27 @@ fn a_tree_row_with_a_button_at_its_end_presses_it_without_choosing_the_row() {
 }
 
 #[test]
+fn a_row_of_a_tree_keeps_the_space_of_a_line_of_a_list_not_of_a_tab() {
+    let look = Look {
+        tab_padding: 0,
+        ..Look::chart(1.0)
+    };
+    let rect = Rect::new(0, 0, 300, look.control);
+    let parts = TreeRow::parts(&look, rect, (&ROW, None));
+    assert_eq!(parts.chevron.x, look.row_padding + look.indent);
+    assert_eq!(
+        parts.eye.map(|eye| eye.right()),
+        Some(rect.right() - look.row_padding)
+    );
+}
+
+#[test]
 fn a_tree_row_folds_shows_chooses_and_asks_to_be_renamed() {
     let look = Look::chart(1.0);
     let rect = Rect::new(0, 0, 300, look.control);
     let mut row = TreeRow::default();
     let chevron = (
-        (look.tab_padding + look.indent + look.glyph_small / 2) as f32,
+        (look.row_padding + look.indent + look.glyph_small / 2) as f32,
         (look.control / 2) as f32,
     );
     row.event(Event::Down(chevron, NONE), &look, rect, &ROW);
@@ -1100,7 +1218,7 @@ fn a_tree_row_folds_shows_chooses_and_asks_to_be_renamed() {
         RowIntent::Fold(true)
     );
     let eye = (
-        (rect.right() - look.tab_padding - look.control_inline / 2) as f32,
+        (rect.right() - look.row_padding - look.control_inline / 2) as f32,
         (look.control / 2) as f32,
     );
     row.event(Event::Down(eye, NONE), &look, rect, &ROW);
@@ -1207,6 +1325,68 @@ fn a_field_of_a_file_opens_its_list_searches_chooses_and_plays_its_buttons() {
         play(&mut field, Event::Key(Key::Escape, NONE)),
         AssetIntent::Closed
     );
+}
+
+#[test]
+fn a_file_gone_with_a_long_name_still_says_it_is_gone() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 300, look.control);
+    let gone = AssetSpec {
+        name: Some("un nom de fichier bien trop long pour tenir dans le champ.hdr"),
+        missing: true,
+        ..ASSET
+    };
+    let mut canvas = canvas(300, look.control as u32);
+    AssetField::new().draw(&mut canvas, &text, &look, rect, &gone);
+    // Between the glyph and the chevron, the name in the color of danger, then the word in the
+    // muted grey: some of its ink is grey, lighter than the field.
+    let side = look.control_inline;
+    let field_end = rect.right() - 3 * (side + look.gap / 2) + look.gap / 2 - look.gap;
+    let from = look.field_padding + look.glyph_row + look.gap;
+    let to = field_end - look.field_padding - look.glyph_small - look.gap;
+    let grey = |pixel: [u8; 4]| {
+        pixel[0].abs_diff(pixel[1]) < 12
+            && pixel[1].abs_diff(pixel[2]) < 12
+            && pixel[0] > look.surface[0].saturating_add(40)
+    };
+    let worded = (from..to)
+        .flat_map(|x| (0..rect.h).map(move |y| (x, y)))
+        .filter(|(x, y)| canvas.pixel(*x, *y).is_some_and(grey))
+        .count();
+    assert!(worded > 0, "the word that says the file is gone is written");
+}
+
+#[test]
+fn a_field_of_a_file_says_its_list_closed_when_made_unplayable_and_asks_its_menu() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(10, 10, 300, look.control);
+    let mut field = AssetField::new();
+    let play = |field: &mut AssetField, event| {
+        field.event_field(event, (&text, &look), (rect, &ASSET), &ASSETS)
+    };
+    for event in click((40.0, 20.0)) {
+        play(&mut field, event);
+    }
+    assert!(field.is_open());
+    field.disabled = true;
+    assert_eq!(
+        play(&mut field, Event::Move((40.0, 20.0), NONE)),
+        AssetIntent::Closed
+    );
+    assert!(!field.is_open());
+    field.disabled = false;
+    assert_eq!(
+        play(&mut field, Event::Secondary((40.0, 20.0), NONE)),
+        AssetIntent::Menu((40, 20))
+    );
+    // Over the first button, which cannot take now: the tooltip names it and says why.
+    let side = look.control_inline;
+    let first = (
+        (rect.right() - 3 * (side + look.gap / 2) + look.gap / 2 + side / 2) as f32,
+        (rect.y + rect.h / 2) as f32,
+    );
+    play(&mut field, Event::Move(first, NONE));
+    assert_eq!(field.button_over(), Some(0));
 }
 
 #[test]
@@ -1451,6 +1631,14 @@ fn a_trail_opens_a_folder_before_the_last_and_gives_way_at_its_start() {
         play(&mut crumbs, narrow, Event::Up(first, NONE)),
         Intent::None
     );
+    // A last folder wider than the whole trail is cut at its end, never drawn past it.
+    let long = ["Projet", "Un dossier au nom bien trop long pour la place"];
+    let room = Rect::new(0, 0, 120, look.control);
+    let mut cut = super::test_kit::canvas(600, 40);
+    let ground = cut.pixel(599, 39);
+    Crumbs::default().draw(&mut cut, &text, &look, room, &long);
+    let past = (room.right()..600).all(|x| (0..40).all(|y| cut.pixel(x, y) == ground));
+    assert!(past, "nothing past the trail");
 }
 
 const TOOLS: [ToolItem<'static>; 5] = [

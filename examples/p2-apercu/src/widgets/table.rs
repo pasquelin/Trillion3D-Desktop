@@ -187,6 +187,18 @@ impl ColumnHead {
         columns: &[Column<'_>],
     ) {
         let spans = Self::spans(columns, rect);
+        self.draw_spans(canvas, (text, look), rect, (columns, &spans));
+    }
+
+    /// Draws the head at `rect` of `columns` laid at `spans` ([`Self::spans`] of the same
+    /// columns and rectangle, which the rows under it share): the columns laid out once for both.
+    pub(crate) fn draw_spans(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (columns, spans): (&[Column<'_>], &[Option<(i64, i64)>; MAX_COLUMNS]),
+    ) {
         let style = look.menu_style;
         let top = text.centred(style, rect.y, rect.h);
         // The titles cut at the head, as the lines are at the body: columns kept past its width
@@ -303,20 +315,16 @@ impl Table {
         (rect, offset): (Rect, i64),
         (columns, cells): (&[Column<'_>], &C),
     ) {
+        // The head stands across the same width as the rows: one lay of the columns for both.
         let spans = ColumnHead::spans(columns, rect);
         let (head, rows) = Self::parts(look, (rect, offset), cells.rows());
-        self.head.draw(canvas, text, look, head, columns);
+        self.head
+            .draw_spans(canvas, (text, look), head, (columns, &spans));
         let before = paint::clip(canvas, rows.view);
         for row in rows.seen() {
             let line = rows.place(row);
             if self.chosen == Some(row) {
-                paint::rounded(
-                    canvas,
-                    line,
-                    look.radius_small,
-                    Some(look.accent_soft),
-                    None,
-                );
+                paint::chosen(canvas, look, line, look.radius_small);
             }
             for (index, column) in columns.iter().enumerate().take(MAX_COLUMNS) {
                 let Some((left, width)) = spans[index] else {

@@ -320,6 +320,14 @@ fn a_simple_expression_typed_is_worked_out_and_one_that_is_not_brings_back_the_v
         assert_eq!(read_number("-(1,5+2)*2e1", ',', 3.0), Some(-70.0));
     });
     assert_eq!(counted.count_total, 0, "{counted:?}");
+    // The point is always a decimal sign; nothing parts thousands, a space no more than a comma;
+    // a space around a sign of an expression is still read.
+    assert_eq!(read_number("1.5", ',', 0.0), Some(1.5));
+    assert_eq!(read_number("1.5", '.', 0.0), Some(1.5));
+    for thousands in ["1 000", "1\u{202f}000", "1,000"] {
+        assert_eq!(read_number(thousands, '.', 0.0), None, "{thousands}");
+    }
+    assert_eq!(read_number("2 * 3", '.', 0.0), Some(6.0));
 }
 
 #[test]
@@ -698,6 +706,34 @@ fn a_flat_button_of_a_menu_is_clear_at_rest_and_raised_under_the_pointer() {
         drawn(&button, &mut canvas),
         Some(raised),
         "raised under the pointer"
+    );
+    // With a glyph before its word: the glyph where the word was, the word after it, and the
+    // width counts it.
+    let glyph = Rect::new(
+        rect.x + look.button_padding,
+        rect.y + (rect.h - look.glyph_row) / 2,
+        look.glyph_row,
+        look.glyph_row,
+    );
+    let inked = |canvas: &Canvas| {
+        (glyph.x..glyph.right())
+            .flat_map(|x| (glyph.y..glyph.bottom()).map(move |y| (x, y)))
+            .filter(|(x, y)| canvas.pixel(*x, *y) != Some(raised))
+            .count()
+    };
+    let mut plain = MenuButton::default();
+    plain.event_button(Event::Move(center(rect), NONE), rect, &lines);
+    canvas.fill(0, 0, 200, 40, look.chassis);
+    plain.draw_flat_with(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        (Some(crate::icons::Icon::Folder), ""),
+    );
+    assert!(inked(&canvas) > 0, "the glyph is drawn at the start");
+    assert_eq!(
+        MenuButton::flat_width(&text, &look, (true, "Mon projet")),
+        MenuButton::width(&text, &look, "Mon projet") + look.glyph_row + look.gap / 2
     );
 }
 
@@ -1147,7 +1183,7 @@ fn every_glyph_of_a_control_is_kept_by_the_text_and_drawn_again_with_no_allocati
                 (&text, &look),
                 Rect::new(0, 0, 200, 60),
                 &tile,
-                (false, false),
+                false,
             );
         },
     ];
@@ -1699,4 +1735,17 @@ fn a_number_dragged_over_a_thousand_values_draws_without_allocating() {
     });
     assert_eq!(counted.count_total, 0, "{counted:?}");
     assert!(field.value() > 1.0);
+}
+
+#[test]
+fn a_shortcut_captured_with_control_keeps_it_apart_from_command() {
+    let rect = Rect::new(0, 0, 200, 28);
+    let mut capture = KeyCapture::default();
+    capture.event(Event::Key(Key::Enter, NONE), rect);
+    let control = NONE.with_control(true);
+    assert_eq!(
+        capture.event(Event::Key(Key::Letter('k'), control), rect),
+        CaptureIntent::Captured(Key::Letter('k'), control)
+    );
+    assert_ne!(control, COMMAND, "Control is not Command");
 }

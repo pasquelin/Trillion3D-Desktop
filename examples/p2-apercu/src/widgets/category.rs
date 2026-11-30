@@ -49,8 +49,8 @@ pub(crate) trait Catalog {
 pub(crate) enum ShelfIntent {
     /// Nothing to do, and nothing seen changed: no need to draw it again.
     None,
-    /// Nothing to do, but what is seen changed (a hover, a fold, a scroll, the caret): draw it
-    /// again.
+    /// Nothing to do, but what is seen changed (a fold, a scroll, the caret, the light let go):
+    /// draw it again.
     Changed,
     /// The search changed: read it with [`Shelves::query`].
     Searched,
@@ -168,13 +168,12 @@ impl<C: Catalog + ?Sized> Lines for Categories<'_, C> {
     }
 }
 
-/// What is seen of a panel besides its things: two equal faces draw the same.
+/// What is seen of a panel besides its things: two equal faces draw the same. The thing under the
+/// pointer is not in it: a line takes no hover.
 type Face = (
     (bool, bool, bool, (usize, usize, usize)),
     Scroller,
     Option<(usize, usize)>,
-    Option<(usize, usize)>,
-    Option<usize>,
     u32,
     Select,
 );
@@ -188,12 +187,10 @@ pub(crate) struct Shelves {
     heads: Vec<SectionHead>,
     /// The place of its body and its bar.
     scroll: Scroller,
-    /// The thing under the pointer.
+    /// The thing under the pointer, for its tooltip: not drawn.
     hover: Option<(usize, usize)>,
     /// The thing lit.
     lit: Option<(usize, usize)>,
-    /// The head the main button went down on.
-    pressed: Option<usize>,
     /// The folds made, counted: a fold is seen.
     folds: u32,
     /// The list of the categories.
@@ -216,7 +213,6 @@ impl Shelves {
             scroll: Scroller::default(),
             hover: None,
             lit: None,
-            pressed: None,
             folds: 0,
             list: Select::default(),
             shown: None,
@@ -234,7 +230,8 @@ impl Shelves {
         self.lit
     }
 
-    /// The thing under the pointer, greyed or not: the one its tooltip names.
+    /// The thing under the pointer, greyed or not: the one its tooltip names. Read after each
+    /// event: a change of it alone changes nothing seen, and gives no [`ShelfIntent::Changed`].
     pub(crate) fn hovered(&self) -> Option<(usize, usize)> {
         self.hover
     }
@@ -464,21 +461,35 @@ impl Shelves {
         start.and(self.lit)
     }
 
-    /// What lies under `point` in the body at `body` showing `catalog`: a head or a thing.
+    /// What lies under `point` in the body at `body` showing `catalog`, a head or a thing, and
+    /// where.
     fn under<C: Catalog + ?Sized>(
         &self,
         look: &Look,
         (catalog, body): (&C, Rect),
         point: (f32, f32),
-    ) -> Option<Place> {
+    ) -> Option<(Place, Rect)> {
         let mut under = None;
         self.walk(look, (catalog, body, false), |place, rect| {
             if body.contains(point) && rect.contains(point) {
-                under = Some(place);
+                under = Some((place, rect));
             }
             under.is_some()
         });
         under
+    }
+
+    /// The thing under `point` in the body at `body` showing `catalog`, if a thing is there.
+    fn thing_under<C: Catalog + ?Sized>(
+        &self,
+        look: &Look,
+        (catalog, body): (&C, Rect),
+        point: (f32, f32),
+    ) -> Option<(usize, usize)> {
+        match self.under(look, (catalog, body), point) {
+            Some((Place::Item(category, index), _)) => Some((category, index)),
+            _ => None,
+        }
     }
 
     /// Follows `catalog` as it changes: a category added has its head (folded open), and what is
@@ -522,9 +533,7 @@ impl Shelves {
         (
             self.search.face(),
             self.scroll,
-            self.hover,
             self.lit,
-            self.pressed,
             self.folds,
             self.list,
         )
@@ -598,6 +607,27 @@ impl Shelves {
         }
     }
 
+    /// Gives the pointer's `event` to the heads: to the one under the pointer at its row, if any
+    /// (`head`), to the others as away from them, so that a press on one and a release on another
+    /// fold neither. A head folded or unfolded is counted.
+    fn play_heads(&mut self, event: Event<'_>, look: &Look, head: Option<(usize, Rect)>) {
+        // A head is folded by its click alone: no title, no switch.
+        let spec = SectionSpec {
+            title: "",
+            aside: "",
+            enable: None,
+        };
+        for (category, state) in self.heads.iter_mut().enumerate() {
+            let row = match head {
+                Some((under, row)) if under == category => row,
+                _ => Rect::default(),
+            };
+            if let Intent::Opened | Intent::Closed = state.event(event, row, look, &spec) {
+                self.folds = self.folds.wrapping_add(1);
+            }
+        }
+    }
+
     /// Takes `event` for the panel at `rect` showing `catalog`, with the list of its categories
     /// if `all` (the words of its first line) is given.
     fn play<C: Catalog + ?Sized>(
@@ -627,16 +657,13 @@ impl Shelves {
         if self.scroll.event(event, look, body, content) {
             // Scrolled under a pointer that stays: the line under it is another one.
             if let Event::Wheel(point, _) = event {
-                self.hover = match self.under(look, (catalog, body), point) {
-                    Some(Place::Item(category, index)) => Some((category, index)),
-                    _ => None,
-                };
+                self.hover = self.thing_under(look, (catalog, body), point);
             }
             return ShelfIntent::None;
         }
         if event == Event::FocusLost {
-            self.pressed = None;
             self.hover = None;
+            self.play_heads(event, look, None);
         }
         match event {
             Event::Key(key @ (Key::Up | Key::Down), _) => {
@@ -674,23 +701,12 @@ impl Shelves {
         // A head folds on a click released on the head it went down on; none folds while a search
         // holds every section open.
         let head = match under {
-            Some(Place::Head(category)) if !self.searching() => Some(category),
+            Some((Place::Head(category), row)) if !self.searching() => Some((category, row)),
             _ => None,
         };
-        match event {
-            Event::Down(..) => self.pressed = head,
-            Event::Up(..) => {
-                if let Some(category) = self.pressed.take().filter(|down| Some(*down) == head)
-                    && let Some(head) = self.heads.get_mut(category)
-                {
-                    head.open = !head.open;
-                    self.folds = self.folds.wrapping_add(1);
-                }
-            }
-            _ => {}
-        }
+        self.play_heads(event, look, head);
         let under = match under {
-            Some(Place::Item(category, index)) => Some((category, index)),
+            Some((Place::Item(category, index), _)) => Some((category, index)),
             _ => None,
         };
         match event {
@@ -802,7 +818,7 @@ impl Shelves {
             Rect::new(rect.x, rect.y, rect.w, body.y - rect.y),
         );
         let searching = self.searching();
-        let (hover, lit) = (self.hover, self.lit);
+        let lit = self.lit;
         let heads = &self.heads;
         let rest = SectionHead::new(true);
         let mut first = true;
@@ -831,7 +847,7 @@ impl Shelves {
                     let at = Some((category, index));
                     let spec = catalog.item(category, index);
                     if catalog.playable(category, index) {
-                        draw_tile_line(canvas, (text, look), row, &spec, (lit == at, hover == at));
+                        draw_tile_line(canvas, (text, look), row, &spec, lit == at);
                     } else {
                         draw_greyed_line(canvas, (text, look), row, &spec);
                     }

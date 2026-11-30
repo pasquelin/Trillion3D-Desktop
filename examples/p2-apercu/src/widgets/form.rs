@@ -102,11 +102,53 @@ pub(crate) struct Form {
     picker: Option<usize>,
 }
 
-/// The value of `value` as a number, or zero.
-fn number(value: FormValue<'_>) -> f64 {
-    match value {
-        FormValue::Number(number) => number,
-        _ => 0.0,
+/// Fixed (format): the color of a field of a color whose schema gives none of its kind.
+const NO_COLOR: Pixel = [0, 0, 0, 0];
+
+/// Whether `value` is of the kind of the field `kind`.
+fn fits(kind: FormKind<'_>, value: FormValue<'_>) -> bool {
+    matches!(
+        (kind, value),
+        (FormKind::Switch, FormValue::On(_))
+            | (FormKind::Number(_), FormValue::Number(_))
+            | (FormKind::Text(_), FormValue::Text(_))
+            | (FormKind::Choice(_), FormValue::Choice(_))
+            | (FormKind::Color, FormValue::Color(_))
+    )
+}
+
+impl<'a> FormField<'a> {
+    /// Its default as its control holds it: the default of the schema when it is of the kind of
+    /// the field, else the empty value of that kind (a schema that gives a text for a number
+    /// shows nothing it did not mean); a number within its bounds.
+    fn default_value(&self) -> FormValue<'a> {
+        let value = if fits(self.kind, self.default) {
+            self.default
+        } else {
+            match self.kind {
+                FormKind::Switch => FormValue::On(false),
+                FormKind::Number(_) => FormValue::Number(0.0),
+                FormKind::Text(_) => FormValue::Text(""),
+                FormKind::Choice(_) => FormValue::Choice(0),
+                FormKind::Color => FormValue::Color(NO_COLOR),
+            }
+        };
+        self.bounded(value)
+    }
+
+    /// `value` within the bounds of the field: a number on its step and in its bounds.
+    fn bounded(&self, value: FormValue<'a>) -> FormValue<'a> {
+        match (self.kind, value) {
+            (FormKind::Number(spec), FormValue::Number(number)) => {
+                FormValue::Number(spec.constrain(number))
+            }
+            _ => value,
+        }
+    }
+
+    /// Whether `value` leaves the field required empty.
+    fn left_empty(&self, value: Option<FormValue<'_>>) -> bool {
+        self.required && matches!(value, Some(FormValue::Text("")))
     }
 }
 
@@ -131,38 +173,32 @@ impl Form {
             .iter()
             .enumerate()
             .map(|(index, field)| {
-                let value = values.get(index).copied().unwrap_or(field.default);
-                match field.kind {
-                    FormKind::Switch => {
-                        Control::Switch(Toggle::new(), matches!(value, FormValue::On(true)))
-                    }
-                    FormKind::Number(spec) => {
+                // A value given of another kind than its field is the default's.
+                let value = values
+                    .get(index)
+                    .copied()
+                    .filter(|value| fits(field.kind, *value))
+                    .map_or_else(|| field.default_value(), |value| field.bounded(value));
+                match (field.kind, value) {
+                    (FormKind::Number(spec), FormValue::Number(number)) => {
                         let rail = slider_of(&spec, most);
                         Control::Number(
-                            NumberField::new(number(value)),
+                            NumberField::new(number),
                             rail.map(|rail| (Slider::default(), rail)),
                         )
                     }
-                    FormKind::Text(capacity) => {
-                        let typed = match value {
-                            FormValue::Text(typed) => typed,
-                            _ => "",
-                        };
+                    (FormKind::Text(capacity), FormValue::Text(typed)) => {
                         Control::Text(TextField::new(FieldKind::Text, typed, capacity))
                     }
-                    FormKind::Choice(_) => {
-                        let chosen = match value {
-                            FormValue::Choice(chosen) => chosen,
-                            _ => 0,
-                        };
+                    (FormKind::Choice(_), FormValue::Choice(chosen)) => {
                         Control::Choice(Select::default(), chosen)
                     }
-                    FormKind::Color => {
-                        let color = match value {
-                            FormValue::Color(color) => color,
-                            _ => [0, 0, 0, 255],
-                        };
+                    (FormKind::Color, FormValue::Color(color)) => {
                         Control::Color(Box::new(ColorField::new(color, None)))
+                    }
+                    // The switch: the value fits its field, every other kind is above.
+                    (_, value) => {
+                        Control::Switch(Toggle::new(), matches!(value, FormValue::On(true)))
                     }
                 }
             })
@@ -196,6 +232,16 @@ impl Form {
             (Some(Control::Color(field)), FormValue::Color(value)) => field.set(value),
             _ => {}
         }
+    }
+
+    /// The first field of `fields` the schema requires and that is left empty: the caller refuses
+    /// the form while there is one (its field shows its edge in the color of danger).
+    pub(crate) fn missing(&self, fields: &[FormField<'_>]) -> Option<usize> {
+        fields
+            .iter()
+            .enumerate()
+            .find(|(index, field)| field.left_empty(self.value(*index)))
+            .map(|(index, _)| index)
     }
 
     /// The lines of `fields` (those that have a control) in `rect` scrolled by `offset`.
@@ -443,12 +489,13 @@ impl Form {
             return FormIntent::None;
         };
         let line = Self::line(look, rows, index);
-        let differs = self.value(index) != Some(field.default);
+        let default = field.default_value();
+        let differs = self.value(index) != Some(default);
         if event.is_pointer()
             && let Some(reset) = self.resets.get_mut(index)
             && reset.event(event, line.action(look, 1), differs) == Intent::Pressed
         {
-            self.set(index, field.default);
+            self.set(index, default);
             return FormIntent::Committed(index);
         }
         let Some(control) = self.controls.get_mut(index) else {
@@ -552,10 +599,12 @@ impl Form {
                 field.name
             };
             line.draw_label(canvas, text, look, starred, None);
-            let differs = self.value(index) != Some(field.default);
+            let value = self.value(index);
+            let differs = value != Some(field.default_value());
             if let Some(reset) = self.resets.get(index) {
                 reset.draw_kept(canvas, (text, look), line.action(look, 1), differs);
             }
+            let left_empty = field.left_empty(value);
             let rect = line.control;
             match (&mut self.controls[index], field.kind) {
                 (Control::Switch(toggle, on), _) => {
@@ -569,7 +618,11 @@ impl Form {
                     }
                     None => number.draw(canvas, text, look, &spec, rect),
                 },
-                (Control::Text(field), _) => field.draw(canvas, text, look, rect, ""),
+                (Control::Text(field), _) => {
+                    // A field required left empty says so, except while it is being typed into.
+                    field.alert = left_empty && !field.is_editing();
+                    field.draw(canvas, text, look, rect, "");
+                }
                 (Control::Choice(select, chosen), FormKind::Choice(options)) => {
                     let label = options.get(*chosen).copied().unwrap_or("");
                     select.draw(canvas, text, look, rect, label);

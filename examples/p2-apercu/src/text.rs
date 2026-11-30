@@ -847,8 +847,8 @@ impl Text {
         top + (height - self.line_height(style)) / 2
     }
 
-    /// The ellipsis drawn.
-    fn ellipsis(&self) -> &'static str {
+    /// The ellipsis drawn: the one sign of a text cut or of what gives way, whatever the font.
+    pub(crate) fn ellipsis(&self) -> &'static str {
         if self.smooth.is_some() {
             ELLIPSIS
         } else {

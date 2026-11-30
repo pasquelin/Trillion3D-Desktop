@@ -1,10 +1,11 @@
 //! The field of a vector: its values side by side in equal columns, a gap between them, each the
 //! field of a number with the band of its axis (x red, y green, z blue) and its letter kept for
 //! who does not see the color. A padlock, when asked, keeps the proportions: one value changed,
-//! the others follow by the same ratio.
+//! the others follow by the same ratio. Tab validates a value and types the next.
 
 use super::{
-    ButtonState, Event, Intent, Look, NumberField, NumberSpec, Rect, ToolButton, ToolHost,
+    ButtonState, Event, Intent, Key, Look, NumberField, NumberSpec, Rect, Shown, ToolButton,
+    ToolHost,
 };
 use crate::canvas::Canvas;
 use crate::icons::Icon;
@@ -67,6 +68,29 @@ impl VectorField {
         }
     }
 
+    /// Shows the value of the axis `axis` as `shown`: values that differ over what is chosen, or
+    /// none, or inherited.
+    pub(crate) fn set_shown(&mut self, axis: usize, shown: Shown) {
+        if let Some(field) = self.fields.get_mut(axis) {
+            field.shown = shown;
+        }
+    }
+
+    /// Makes the whole field playable or not: its three values and its padlock.
+    pub(crate) fn set_disabled(&mut self, disabled: bool) {
+        for field in &mut self.fields {
+            field.disabled = disabled;
+        }
+        if let Some(lock) = self.lock.as_mut() {
+            lock.disabled = disabled;
+        }
+    }
+
+    /// The axis whose value is being typed, if any.
+    pub(crate) fn editing(&self) -> Option<usize> {
+        self.fields.iter().position(NumberField::is_editing)
+    }
+
     /// The field of each value and the padlock, in `rect`.
     fn parts(&self, look: &Look, rect: Rect) -> ([Rect; 3], Option<Rect>) {
         let lock = self.lock.map(|_| {
@@ -109,6 +133,18 @@ impl VectorField {
             return VectorIntent::Locked(self.locked);
         }
         let before = self.values();
+        // Tab goes from one axis to the next, Shift and Tab to the one before; past the ends, the
+        // focus leaves the field, for the caller to move.
+        let tabbed = match event {
+            Event::Key(Key::Tab, mods) => self.editing().and_then(|axis| {
+                if mods.shift {
+                    axis.checked_sub(1)
+                } else {
+                    Some(axis + 1).filter(|next| *next < self.fields.len())
+                }
+            }),
+            _ => None,
+        };
         let mut meant = VectorIntent::None;
         for (axis, (field, field_rect)) in self.fields.iter_mut().zip(fields).enumerate() {
             let axis_spec = Self::axis_spec(spec, look, axis);
@@ -116,6 +152,11 @@ impl VectorField {
             if intent != Intent::None && meant == VectorIntent::None {
                 meant = VectorIntent::Axis(axis, intent);
             }
+        }
+        if let Some(next) = tabbed
+            && self.editing().is_none()
+        {
+            self.fields[next].start_typing(&Self::axis_spec(spec, look, next), look);
         }
         if let (true, VectorIntent::Axis(axis, intent)) = (self.locked, meant) {
             // The others follow the values at the start of the gesture or of the typing, never

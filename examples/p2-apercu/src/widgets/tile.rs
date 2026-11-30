@@ -2,8 +2,8 @@
 //! a title, a sentence under it: the actors to place, the nodes of a palette, the kinds of a new
 //! document) and the grid of tiles (the content browser in icons: a picture square, its name
 //! under it, cut with an ellipsis, renamed in place by the one field of text). The line or tile
-//! chosen is on the soft accent, the one under the pointer on the surface; a second click or
-//! Enter opens; the arrows move in the grid.
+//! chosen is on the soft accent; the tile of a grid under the pointer is on the surface, a line
+//! takes no hover; a second click or Enter opens; the arrows move in the grid.
 
 use super::scroll::Rows;
 use super::{Event, Key, Look, Rect, TextField, paint};
@@ -56,30 +56,27 @@ fn draw_tile(
     );
 }
 
-/// Draws the ground of a tile or a line at `place`: the soft accent if chosen, the surface if
-/// under the pointer.
+/// Draws the ground of a tile of a grid at `place`: the soft accent if chosen, the surface if
+/// under the pointer. A line of a list takes no ground under the pointer.
 fn draw_ground(canvas: &mut Canvas, look: &Look, place: Rect, (chosen, hover): (bool, bool)) {
-    let ground = if chosen {
-        look.accent_soft
+    if chosen {
+        paint::chosen(canvas, look, place, look.radius_middle);
     } else if hover {
-        look.surface
-    } else {
-        return;
-    };
-    paint::rounded(canvas, place, look.radius_middle, Some(ground), None);
+        paint::rounded(canvas, place, look.radius_middle, Some(look.surface), None);
+    }
 }
 
-/// Draws a line with a tile at `line`, on its ground if it is chosen or under the pointer: the one
-/// line of a thing to add, wherever it is listed.
+/// Draws a line with a tile at `line`, on the soft accent if it is `chosen` (none under the
+/// pointer: a line of a list takes no hover): the one line of a thing to add, wherever it is
+/// listed.
 pub(super) fn draw_tile_line(
     canvas: &mut Canvas,
     (text, look): (&Text, &Look),
     line: Rect,
     spec: &TileSpec<'_>,
-    lit: (bool, bool),
+    chosen: bool,
 ) {
-    draw_ground(canvas, look, line, lit);
-    draw_line(canvas, (text, look), line, spec, false);
+    draw_line(canvas, (text, look), line, spec, (chosen, false));
 }
 
 /// Draws a line with a tile at `line` that cannot be played (a thing that cannot be added yet):
@@ -90,18 +87,22 @@ pub(super) fn draw_greyed_line(
     line: Rect,
     spec: &TileSpec<'_>,
 ) {
-    draw_line(canvas, (text, look), line, spec, true);
+    draw_line(canvas, (text, look), line, spec, (false, true));
 }
 
-/// Draws a line with a tile at `line`, faded if `disabled`.
+/// Draws a line with a tile at `line`, on the soft accent if `chosen` (its sentence then in the
+/// ink of the text: the muted ink does not read on the accent), faded if `disabled`.
 fn draw_line(
     canvas: &mut Canvas,
     (text, look): (&Text, &Look),
     line: Rect,
     spec: &TileSpec<'_>,
-    disabled: bool,
+    (chosen, disabled): (bool, bool),
 ) {
-    let inset = look.tab_padding;
+    if chosen {
+        paint::chosen(canvas, look, line, look.radius_middle);
+    }
+    let inset = look.row_padding;
     let side = line.h - 2 * inset;
     draw_tile(
         canvas,
@@ -133,7 +134,7 @@ fn draw_line(
             canvas,
             (x, top + title),
             look.menu_style,
-            look.faded(look.muted, disabled),
+            look.faded(if chosen { look.text } else { look.muted }, disabled),
             spec.sentence,
             room,
             Cut::End,
@@ -345,15 +346,15 @@ impl Tiles {
         let before = paint::clip(canvas, rect);
         for (index, spec) in specs.iter().enumerate().take(end).skip(first) {
             let place = Self::place(text, look, (rect, offset), lay, index);
-            let lit = (self.chosen == Some(index), self.hover == Some(index));
-            draw_ground(canvas, look, place, lit);
+            let chosen = self.chosen == Some(index);
             let field = match renamed.as_mut() {
                 Some((at, field)) if *at == index => Some(&mut **field),
                 _ => None,
             };
             match lay {
-                TileLay::Lines => draw_line(canvas, (text, look), place, spec, false),
+                TileLay::Lines => draw_tile_line(canvas, (text, look), place, spec, chosen),
                 TileLay::Grid(side) => {
+                    draw_ground(canvas, look, place, (chosen, self.hover == Some(index)));
                     Self::draw_cell(canvas, (text, look), (place, side), spec, field)
                 }
             }
