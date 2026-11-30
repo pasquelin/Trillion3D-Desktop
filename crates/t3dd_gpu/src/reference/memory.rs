@@ -66,6 +66,8 @@ fn ring_generation(word: u64) -> u64 {
 /// The upload ring of a device of the reference backend: see the module.
 pub(super) struct ReferenceRing {
     region_bytes: u64,
+    /// The step of the offsets of its slices: `GpuLimits::upload_align_bytes` of its profile.
+    align: u64,
     /// Per region: its state, its generation, the count of its live slices.
     words: Box<[AtomicU64]>,
     /// Per region: the bytes taken from its start.
@@ -96,13 +98,14 @@ impl Drop for LiveSlice<'_> {
 impl ReferenceRing {
     /// The ring of a device sized by `sizes`: one region per image in flight, its bytes
     /// reserved now, never touched before a slice is written.
-    fn new(sizes: &ObjectSizes) -> Self {
+    fn new(sizes: &ObjectSizes, align: u32) -> Self {
         let regions = usize::try_from(sizes.images_in_flight).unwrap_or(usize::MAX);
         let bytes = sizes
             .upload_bytes_per_image
             .saturating_mul(u64::from(sizes.images_in_flight));
         Self {
             region_bytes: sizes.upload_bytes_per_image,
+            align: u64::from(align.max(1)),
             words: (0..regions)
                 .map(|_| AtomicU64::new(ring_word(CLOSED, 0)))
                 .collect(),
@@ -204,25 +207,30 @@ impl ReferenceRing {
             }
         }
         let live = LiveSlice(word);
-        let mut start = position.load(Ordering::Relaxed);
-        let end = loop {
+        let base = u64::from(region) * self.region_bytes;
+        let mut taken = position.load(Ordering::Relaxed);
+        let (start, end) = loop {
+            // The offset in the ring's buffer is a multiple of the step, whatever the base of
+            // the region.
+            let start = (base + taken).next_multiple_of(self.align) - base;
             let Some(end) = start
                 .checked_add(bytes)
                 .filter(|&end| end <= self.region_bytes)
             else {
                 return Err(GpuError::UploadFull {
                     asked: bytes,
-                    left: self.region_bytes.saturating_sub(start),
+                    left: self
+                        .region_bytes
+                        .saturating_sub(start.min(self.region_bytes)),
                 });
             };
             // Relaxed: the count, raised with acquire, already orders this slice after the
             // opening; the position only has to be taken once, which the exchange proves.
-            match position.compare_exchange_weak(start, end, Ordering::Relaxed, Ordering::Relaxed) {
-                Ok(_) => break end,
-                Err(now) => start = now,
+            match position.compare_exchange_weak(taken, end, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break (start, end),
+                Err(now) => taken = now,
             }
         };
-        let base = u64::from(region) * self.region_bytes;
         let span = usize::try_from(base + start).unwrap_or(usize::MAX)
             ..usize::try_from(base + end).unwrap_or(usize::MAX);
         {
@@ -250,7 +258,7 @@ pub(super) fn objects_of(
             &sizes,
             profile.memory.budget_bytes,
         ),
-        ReferenceRing::new(&sizes),
+        ReferenceRing::new(&sizes, profile.limits.upload_align_bytes),
     )
 }
 

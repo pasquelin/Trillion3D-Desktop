@@ -136,12 +136,6 @@ pub const UPLOAD_BYTES_HIGHEST: u64 = 1 << 30;
 pub const UPLOAD_PERMILLE_LOWEST: u32 = 1;
 /// Setting bound (gpu.upload.memory_permille): the most share of the budget.
 pub const UPLOAD_PERMILLE_HIGHEST: u32 = 200;
-/// Setting bound (gpu.upload.chunk_bytes): the smallest chunk a recorder takes, 4 KiB.
-pub const UPLOAD_CHUNK_LOWEST: u64 = 4 << 10;
-/// Setting bound (gpu.upload.chunk_bytes): the largest, 16 MiB.
-pub const UPLOAD_CHUNK_HIGHEST: u64 = 16 << 20;
-/// Setting default (gpu.upload.chunk_bytes): 64 KiB.
-pub const UPLOAD_CHUNK_DEFAULT: u64 = 64 << 10;
 
 /// The settings `gpu.upload.*`: the ring the processor writes small data through.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -164,14 +158,6 @@ pub struct GpuUploadSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(resource("upload_ring"), reason = "the ring is reserved for its regions"))]
     pub memory_permille: u32,
-
-    /// The chunk a recorder takes from a region at once.
-    #[reflect(range(UPLOAD_CHUNK_LOWEST..=UPLOAD_CHUNK_HIGHEST), unit = "bytes")]
-    #[setting(default = UPLOAD_CHUNK_DEFAULT, machine = none,
-              origin = "to_measure: bench/gpu-enregistrement",
-              sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(resource("upload_ring"), reason = "the chunks are cut when the ring is made"))]
-    pub chunk_bytes: u64,
 }
 
 /// Setting bound (gpu.retire.capacity): the fewest requests the queue of retirements holds.
@@ -385,8 +371,6 @@ pub struct ObjectSizes {
     pub dedicated_min_bytes: u64,
     /// The bytes of one region of the upload ring.
     pub upload_bytes_per_image: u64,
-    /// The bytes of a chunk of the upload ring.
-    pub upload_chunk_bytes: u64,
     /// The requests of the queue of retirements.
     pub retire_capacity: u32,
     /// The bytes of the neutral buffer.
@@ -457,10 +441,6 @@ impl ObjectOptions {
             block_bytes,
             dedicated_min_bytes,
             upload_bytes_per_image,
-            upload_chunk_bytes: self
-                .upload
-                .chunk_bytes
-                .clamp(UPLOAD_CHUNK_LOWEST, UPLOAD_CHUNK_HIGHEST),
             retire_capacity: self
                 .retire
                 .capacity

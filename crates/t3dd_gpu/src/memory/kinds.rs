@@ -137,6 +137,39 @@ pub enum TextureFormat {
 const TEXEL_BYTES: [u64; 6] = [4, 4, 8, 16, 4, 4];
 
 impl TextureFormat {
+    /// Every format, in the order of the variants.
+    pub const ALL: [TextureFormat; TEXEL_BYTES.len()] = [
+        Self::Rgba8Unorm,
+        Self::Bgra8Unorm,
+        Self::Rgba16Float,
+        Self::Rgba32Float,
+        Self::R32Float,
+        Self::Depth32Float,
+    ];
+
+    /// The least common multiple of `bytes` and of the bytes of a texel of every format: an
+    /// offset that is a multiple of it suits a copy of `bytes`' alignment and a copy from a
+    /// buffer to a texture of any format. No power of two is assumed; `bytes` is not zero.
+    pub const fn texel_multiple(bytes: u64) -> u64 {
+        /// The greatest common divisor of `a` and `b`, by Euclid's algorithm.
+        const fn divisor(mut a: u64, mut b: u64) -> u64 {
+            while b != 0 {
+                let rest = a % b;
+                a = b;
+                b = rest;
+            }
+            a
+        }
+        let mut multiple = bytes;
+        let mut index = 0;
+        while index < Self::ALL.len() {
+            let texel = Self::ALL[index].texel_bytes();
+            multiple = multiple / divisor(multiple, texel) * texel;
+            index += 1;
+        }
+        multiple
+    }
+
     /// The bytes of one texel.
     pub const fn texel_bytes(self) -> u64 {
         TEXEL_BYTES[self as usize]

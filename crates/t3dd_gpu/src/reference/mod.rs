@@ -12,6 +12,7 @@ use core::any::Any;
 use t3dd_collections::{NameError, intern};
 
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
+use crate::memory::kinds::TextureFormat;
 use crate::model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
@@ -69,6 +70,19 @@ pub const ALL_LINKS: [LinkSet; Technique::COUNT] = [LinkSet::ALL; Technique::COU
 /// tables a simulated device reserves at its opening stay the smallest ones.
 const SIMULATED_BUDGET_BYTES: u64 = BLOCK_BYTES_LOWEST * BLOCKS_PER_BUDGET_DEFAULT as u64;
 
+/// Fixed (standard): the alignment of a copy between buffers, the strictest the APIs ask: the
+/// offsets and the sizes of such a copy are multiples of 4 bytes.
+const BUFFER_COPY_ALIGNMENT: u64 = 4;
+
+/// The alignment of a slice of the upload ring of a simulated adapter: the least common
+/// multiple of a copy between buffers and of the texels of every format of the model,
+/// computed, never written.
+const SIMULATED_UPLOAD_ALIGN: u32 = {
+    let align = TextureFormat::texel_multiple(BUFFER_COPY_ALIGNMENT);
+    assert!(align <= u32::MAX as u64);
+    align as u32
+};
+
 /// A simulated profile of the column `column` that carries `links`: the paths of that column,
 /// on the processor. Its limits are those of no hardware, the most each field holds (Fixed
 /// (structure): the reference backend has no limit of its own), WebGPU's simulated profile
@@ -97,6 +111,7 @@ pub fn simulated_profile(
             max_texture_2d_side: u32::MAX,
             max_group_threads: u32::MAX,
             descriptor_bytes: 0,
+            upload_align_bytes: SIMULATED_UPLOAD_ALIGN,
         },
     }
 }

@@ -901,7 +901,7 @@ fn rewrite_before_submit_refused_after_submission() {
     let chunk = device
         .take_upload_chunk(0, 100, &mut no_write)
         .unwrap_or_else(|error| panic!("a chunk: {error}"));
-    assert_eq!(chunk.bytes, device.objects.sizes.upload_chunk_bytes);
+    assert_eq!(chunk.bytes, 100, "exactly the bytes asked");
     assert_eq!(ring.check_rewrite(0, chunk.offset, 100), Ok(()));
     assert!(matches!(
         ring.check_rewrite(0, ring.region_bytes() - 1, 2),
@@ -923,6 +923,57 @@ fn rewrite_before_submit_refused_after_submission() {
     assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
 }
 
+/// The alignment of the slices of the upload ring of `device`, read on its profile.
+fn upload_align(device: &GpuDevice) -> u64 {
+    u64::from(device.capabilities().profile().limits.upload_align_bytes)
+}
+
+#[test]
+fn small_uploads_take_their_exact_bytes() {
+    let device = device(&DeviceOptions::default());
+    let align = upload_align(&device);
+    assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+    let first = device
+        .take_upload_chunk(0, 5, &mut no_write)
+        .unwrap_or_else(|error| panic!("a chunk: {error}"));
+    let second = device
+        .take_upload_chunk(0, 3, &mut no_write)
+        .unwrap_or_else(|error| panic!("a chunk: {error}"));
+    assert_eq!((first.bytes, second.bytes), (5, 3));
+    assert_eq!(second.offset, (first.offset + 5).next_multiple_of(align));
+}
+
+#[test]
+fn upload_offsets_follow_the_profile_alignment() {
+    // A profile whose step is no power of two.
+    let mut profile = simulated_profile(ApiFamily::Vulkan, ALL_LINKS);
+    profile.limits.upload_align_bytes = 12;
+    let adapter = simulated_adapter(
+        AdapterId(1),
+        AdapterKind::Discrete,
+        FloorVerdict::Meets,
+        profile,
+    )
+    .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"));
+    let device = device_on(
+        Box::new(ReferenceBackend::new(vec![adapter])),
+        &DeviceOptions::default(),
+    );
+    for region in [0, 1] {
+        assert_eq!(
+            device.begin_upload_region(region),
+            Ok(RegionOutcome::Opened)
+        );
+        for bytes in [5, 7, 1, 12, 13] {
+            let chunk = device
+                .take_upload_chunk(region, bytes, &mut no_write)
+                .unwrap_or_else(|error| panic!("a chunk: {error}"));
+            assert_eq!(chunk.offset % 12, 0, "{chunk:?}");
+            assert_eq!(chunk.bytes, bytes);
+        }
+    }
+}
+
 /// A writer that writes nothing: the slice lent is left as it was.
 fn no_write(_: &mut [MaybeUninit<u8>]) {}
 
@@ -930,18 +981,22 @@ fn no_write(_: &mut [MaybeUninit<u8>]) {}
 fn a_full_region_refuses_and_keeps_its_position() {
     let device = device(&DeviceOptions::default());
     let ring = device.upload_ring();
+    let align = upload_align(&device);
     device
         .begin_upload_region(1)
         .unwrap_or_else(|error| panic!("opened: {error}"));
     let whole = ring.region_bytes();
     let first = device
-        .take_upload_chunk(1, whole - 1, &mut no_write)
+        .take_upload_chunk(1, whole - align, &mut no_write)
         .unwrap_or_else(|error| panic!("a chunk: {error}"));
     assert_eq!(first.offset, whole);
     let mut called = false;
     assert_eq!(
-        device.take_upload_chunk(1, 2, &mut |_| called = true),
-        Err(GpuError::UploadFull { asked: 2, left: 1 })
+        device.take_upload_chunk(1, align + 1, &mut |_| called = true),
+        Err(GpuError::UploadFull {
+            asked: align + 1,
+            left: align
+        })
     );
     assert!(!called, "a refused chunk is never lent");
     assert_eq!(ring.refused(), 1);
@@ -960,7 +1015,8 @@ const WRITERS: u32 = 4;
 fn upload_slices_never_overlap_on_every_backend() {
     let device = device(&DeviceOptions::default());
     let ring = device.upload_ring();
-    let chunk = device.objects.sizes.upload_chunk_bytes;
+    // Slices of a multiple of the alignment, so that they tile the region exactly.
+    let chunk = upload_align(&device) * 4_096;
     let whole = ring.region_bytes();
     let main = device.queues().native(QueueRole::Main);
     assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
@@ -968,7 +1024,7 @@ fn upload_slices_never_overlap_on_every_backend() {
     // even asked with a value reached; and the layer leaves an open region alone.
     let mut inside = None;
     let first = device
-        .take_upload_chunk(1, 1, &mut |slice| {
+        .take_upload_chunk(1, chunk, &mut |slice| {
             let reached = NativeWait {
                 queue: main,
                 value: 0,

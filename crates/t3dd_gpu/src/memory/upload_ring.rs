@@ -54,7 +54,6 @@ struct Region {
 pub struct UploadRing {
     native: NativeSlot,
     region_bytes: u64,
-    chunk_bytes: u64,
     regions: Box<[Region]>,
     /// The chunks refused for want of room.
     refused: AtomicU64,
@@ -86,7 +85,6 @@ impl UploadRing {
         Ok(Self {
             native,
             region_bytes: sizes.upload_bytes_per_image,
-            chunk_bytes: sizes.upload_chunk_bytes,
             regions: (0..images)
                 .map(|_| Region {
                     state: AtomicU8::new(IDLE),
@@ -205,9 +203,10 @@ impl GpuDevice {
         Ok(outcome)
     }
 
-    /// Takes a chunk of at least `bytes` (one chunk of `gpu.upload.chunk_bytes`, or more for a
-    /// larger write) from the open region `region` and lends it to `write` for the time of the
-    /// call: the bytes are not initialized, `write` writes those it sends. From any thread,
+    /// Takes exactly `bytes` from the open region `region`, at an offset the realization aligns
+    /// on `GpuLimits::upload_align_bytes`, and lends them to `write` for the time of the call:
+    /// the bytes are not initialized, `write` writes those it sends. No chunk is kept from one
+    /// upload to the next. From any thread,
     /// without a lock; what it pays is in the documentation of the module.
     ///
     /// # Errors
@@ -227,12 +226,8 @@ impl GpuDevice {
                 what: "a chunk of a region not open",
             });
         }
-        let wanted = bytes.max(ring.chunk_bytes);
-        match self.backend_ref().upload_write(region, wanted, write) {
-            Ok(offset) => Ok(UploadChunk {
-                offset,
-                bytes: wanted,
-            }),
+        match self.backend_ref().upload_write(region, bytes, write) {
+            Ok(offset) => Ok(UploadChunk { offset, bytes }),
             Err(GpuError::UploadFull { left, .. }) => {
                 ring.refused.fetch_add(1, Ordering::Relaxed);
                 Err(GpuError::UploadFull { asked: bytes, left })
@@ -246,7 +241,6 @@ impl core::fmt::Debug for UploadRing {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("UploadRing")
             .field("region_bytes", &self.region_bytes)
-            .field("chunk_bytes", &self.chunk_bytes)
             .field("regions", &self.regions.len())
             .finish_non_exhaustive()
     }
