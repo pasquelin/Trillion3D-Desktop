@@ -598,6 +598,79 @@ fn facts_of_a_stopped_module_go_absent() -> Outcome {
     Ok(())
 }
 
+/// A member of the family the publishing giver publishes.
+const PUBLISHED_MEMBER: &str = "platform.a11y.high_contrast";
+
+/// A module that gives `os` and the family `platform.a11y.*`, and publishes `os` and one member
+/// from its preparation.
+struct PublishingGiver;
+
+impl ModuleDefinition for PublishingGiver {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        GIVER.declare()
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let out = context.facts_out();
+        out.publish(GIVEN, FactValue::Text(Box::from(PUBLISHED_OS)))?;
+        out.publish(PUBLISHED_MEMBER, FactValue::Bool(true))?;
+        GIVER.prepare(context)
+    }
+}
+
+static PUBLISHING_GIVER: PublishingGiver = PublishingGiver;
+static P_PUBLISHING_GIVER: PresentModule = present("facade", &[], &PUBLISHING_GIVER);
+
+/// A module stopped where the registry of the settings is not lent — the stop of the host —
+/// still makes absent each fact it gives and each member of a family it published; once the
+/// registry takes them, its facts move a generation and read absent.
+#[test]
+fn facts_of_a_module_stopped_without_the_registry_go_absent() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = settings_service(&[], &[], FactSet::new(), &[])?;
+    let (mut host, mut world) =
+        installed(&[&P_PUBLISHING_GIVER], &mut service, &scheduler, &commands)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let mut published = FactSet::new();
+    host.board().take_facts(&mut published);
+    put_facts(&mut service, &commands, published);
+    assert_eq!(
+        service.registry().facts().get(PUBLISHED_MEMBER),
+        &FactValue::Bool(true)
+    );
+    let before = service.registry().facts_generation();
+    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    let mut taken = FactSet::new();
+    host.board().take_facts(&mut taken);
+    let mut absent: Vec<(&str, &FactValue)> = taken.iter().collect();
+    absent.sort_by_key(|(name, _)| *name);
+    assert_eq!(
+        absent,
+        [
+            (GIVEN, &FactValue::Absent),
+            (PUBLISHED_MEMBER, &FactValue::Absent)
+        ]
+    );
+    put_facts(&mut service, &commands, taken);
+    assert!(service.registry().facts_generation() > before);
+    for name in [GIVEN, PUBLISHED_MEMBER] {
+        assert_eq!(
+            service.registry().facts().get(name),
+            &FactValue::Absent,
+            "{name}"
+        );
+    }
+    scheduler.stop();
+    Ok(())
+}
+
 /// A module that publishes `os` from its preparation.
 struct Publisher;
 
