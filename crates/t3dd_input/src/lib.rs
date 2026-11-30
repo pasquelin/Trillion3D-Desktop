@@ -51,8 +51,9 @@ pub mod codes {
     use t3dd_base::ErrorCode;
 
     t3dd_base::error_code!(
-        /// The injection queue is full: the events of the call that did not fit are refused;
-        /// retry after the next step.
+        /// The injection queue is full, a warning: the event of the call that did not fit and
+        /// those after it are not injected, and the answer says those that passed; retry
+        /// after the next step.
         pub RING_FULL = "input.ring_full"
     );
     t3dd_base::error_code!(

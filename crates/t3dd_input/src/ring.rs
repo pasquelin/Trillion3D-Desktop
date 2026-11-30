@@ -147,10 +147,15 @@ impl StampRules {
         }
     }
 
-    /// Changes the rules, as the module reads them at the service point that receives them: a
-    /// producer dates its next event by them. Two atomic writes.
-    pub(crate) fn set(&self, use_system: bool, max_skew_ms: u32) {
+    /// Changes `input.os_timestamp`, as the module reads it at the service point that receives
+    /// it: a producer dates its next event by it. One atomic write.
+    pub(crate) fn set_use_system(&self, use_system: bool) {
         self.use_system.store(use_system, Ordering::Relaxed);
+    }
+
+    /// Changes `input.timestamp.max_skew_ms`, as the module reads it at the service point that
+    /// receives it: a producer dates its next event by it. One atomic write.
+    pub(crate) fn set_max_skew_ms(&self, max_skew_ms: u32) {
         self.max_skew_ns
             .store(u64::from(max_skew_ms) * NS_PER_MS, Ordering::Relaxed);
     }
@@ -356,16 +361,19 @@ impl InputShared {
         self.producers.len()
     }
 
-    /// Changes the rules of the focus, as the module reads them at the service point that
-    /// receives them: `input.focus_loss.release` for the next loss of focus;
-    /// `input.background` in the word « presses are accepted », its bit only, which a producer
-    /// off the main thread reads at its next event (the rings of the main thread and of the
-    /// raw input at their next change of focus). One atomic write, and a second only when the
-    /// bit changes: the module is its one writer, so the read before it sees its last write.
-    pub(crate) fn set_focus_rules(&self, focus: FocusRules) {
-        self.focus_loss_release
-            .store(focus.release, Ordering::Relaxed);
-        let keep = focus.background == Background::Keep;
+    /// Changes `input.focus_loss.release`, as the module reads it at the service point that
+    /// receives it: for the next loss of focus. One atomic write.
+    pub(crate) fn set_focus_release(&self, release: bool) {
+        self.focus_loss_release.store(release, Ordering::Relaxed);
+    }
+
+    /// Changes `input.background`, as the module reads it at the service point that receives
+    /// it: its bit only, in the word « presses are accepted », which a producer off the main
+    /// thread reads at its next event (the rings of the main thread and of the raw input at
+    /// their next change of focus). One atomic read, and a write only when the bit changes: the
+    /// module is its one writer, so the read sees its last write.
+    pub(crate) fn set_background(&self, background: Background) {
+        let keep = background == Background::Keep;
         if (self.presses.load(Ordering::Relaxed) & KEEP_BIT != 0) == keep {
             return;
         }

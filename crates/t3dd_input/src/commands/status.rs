@@ -14,7 +14,7 @@ use crate::devices::{DeviceKind, DeviceState, DeviceView, InputDeviceId, InputPa
 use crate::inject::InjectionPort;
 use crate::producer::ProducerKind;
 use crate::record::InputKind;
-use crate::ring::{FocusRules, InputShared};
+use crate::ring::InputShared;
 use crate::settings::OsTimestamp;
 
 /// The name of the state of the module, as its installation registers it: its stable name.
@@ -35,14 +35,9 @@ pub(crate) struct InputState {
     pub(crate) read_retries: u32,
     /// `input.inject.max_events`.
     pub(crate) max_events: u32,
-    /// `input.os_timestamp`.
+    /// `input.os_timestamp`, which `input.status` says.
     #[reflect(skip)]
     pub(crate) os_timestamp: OsTimestamp,
-    /// `input.timestamp.max_skew_ms`.
-    pub(crate) max_skew_ms: u32,
-    /// `input.focus_loss.release` and `input.background`.
-    #[reflect(skip)]
-    pub(crate) focus: FocusRules,
     /// The name of the path of each producer of the kit of a console, as its maker gives it.
     #[reflect(skip)]
     pub(crate) kit_paths: Box<[&'static str]>,

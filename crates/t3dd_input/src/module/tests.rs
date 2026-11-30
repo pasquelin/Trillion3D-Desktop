@@ -5,7 +5,7 @@ use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::num::NonZeroUsize;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
@@ -22,7 +22,11 @@ use t3dd_module::{
     ModuleHostValues, ModuleState, OfferLease, PrepareContext, PrepareInputs, PreparedModule,
     PresentModule, RunningModule, ServeLent, ServiceContext, StartOutput, StopContext,
 };
-use t3dd_settings::{FactSet, SettingSetValue};
+use t3dd_settings::commands::SettingsService;
+use t3dd_settings::{
+    EntryValue, FactSet, ReplyOutcome, SettingSetValue, SettingTarget, SettingValue,
+    SettingsBuilder, SettingsEntry, Source, WriteRequest,
+};
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
 
 use super::*;
@@ -136,6 +140,20 @@ fn host_facts() -> HostFacts {
 fn empty_commands() -> Outcome<Arc<Registry>> {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
     let builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+    Ok(Arc::new(builder.freeze()?))
+}
+
+/// The frozen registry of the commands the modules of `host` declare, the board of the host
+/// published with it, as the facade builds it.
+fn commands_of(host: &ModuleHost) -> Outcome<Arc<Registry>> {
+    let values = CommandSettingsValues::with_rules(None, 1 << 30);
+    let mut builder = RegistryBuilder::new(DIRECTORY, &values, host_facts());
+    for (_, declared) in host.declarations() {
+        for set in declared.command_sets() {
+            builder.add_set(set)?;
+        }
+    }
+    builder.publish(Box::new(host.board()))?;
     Ok(Arc::new(builder.freeze()?))
 }
 
@@ -473,11 +491,7 @@ fn host_with_commands(
 ) -> Outcome<(ModuleHost, Arc<Registry>)> {
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[present], DIRECTORY, values(), clock)?;
-    let values = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &values, host_facts());
-    builder.add_set(&crate::commands::SET)?;
-    builder.publish(Box::new(host.board()))?;
-    let registry = Arc::new(builder.freeze()?);
+    let registry = commands_of(&host)?;
     prepare(&mut host, scheduler, &registry, settings, true)?;
     Ok((host, registry))
 }
@@ -749,92 +763,237 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
     Ok(())
 }
 
+/// The ring of the window the lender of the tests took, for the test to write on as the module
+/// `window` does.
+static LENT_WINDOW: Mutex<Option<OfferLease>> = Mutex::new(None);
+
+/// A module that requires `input`, takes the ring of the window and lends it to the test.
+struct WindowLender;
+
+impl ModuleDefinition for WindowLender {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.takes("input", WINDOW_RING);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let lease = context.take_offer("input", WINDOW_RING)?;
+        *LENT_WINDOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(lease);
+        Ok(Box::new(Lent))
+    }
+}
+
+/// The lender prepared or running: the test holds the ring.
+struct Lent;
+
+impl PreparedModule for Lent {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for Lent {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+static LENDER: WindowLender = WindowLender;
+static P_LENDER: PresentModule = present("window", &["input"], &LENDER);
+
+/// Fixed (structure): the source of calls the settings service of the tests keeps for its
+/// saves, which no test makes.
+const SAVES_SOURCE: u32 = 7;
+
+/// Fixed (structure): the invocation of the writes of settings of the tests, which no command
+/// makes.
+const WRITE_INVOCATION: u64 = 1;
+
+/// The settings service of a tool, its registry holding the sets of the module, frozen.
+fn input_settings() -> Outcome<SettingsService> {
+    let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Tool, HostProfile::Headless);
+    for set in SETTING_SETS {
+        builder.add_set(ModuleName("input"), set)?;
+    }
+    let (registry, _) = builder.freeze()?;
+    let compiler = registry.profile_compiler();
+    Ok(SettingsService::new(
+        registry,
+        compiler,
+        CallSource::interface(SAVES_SOURCE).id(),
+    ))
+}
+
+/// Writes `value` to the setting `name` from the session in a pass of `service`, then gives
+/// the pass to a service point of `host`, as node S3 takes it: the sets of the module it told.
+fn change(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    service: &mut SettingsService,
+    commands: &Registry,
+    (name, value): (&str, SettingValue),
+) -> Outcome<u32> {
+    let written = service.apply(
+        WRITE_INVOCATION,
+        SettingsEntry::Write(WriteRequest {
+            target: SettingTarget::Name(Box::from(name)),
+            value: EntryValue::Value(value),
+            source: Source::Session,
+            dry_run: false,
+        }),
+    );
+    if !matches!(written, ReplyOutcome::Written(Ok(_))) {
+        return Err(format!("{name}: {written:?}").into());
+    }
+    service.close_pass(commands);
+    let report = host.serve(
+        ctx,
+        ServeLent {
+            settings: Some(service),
+            budget: None,
+        },
+    );
+    Ok(report.settings_told)
+}
+
+/// The times of the system the ring of the window refused, as `input.status` says them.
+fn window_stamps_rejected(world: &World) -> Outcome<u64> {
+    world
+        .resource::<InputState>()?
+        .status()
+        .producers
+        .iter()
+        .find(|producer| producer.producer == "window")
+        .map(|producer| producer.stamp_rejected)
+        .ok_or_else(|| "the ring of the window in input.status".into())
+}
+
+/// Fixed (structure): how much earlier than its receipt the tests date a time of the system,
+/// in nanoseconds: within the default of `input.timestamp.max_skew_ms`, past the 1 ms the test
+/// writes.
+const EARLY_NS: u64 = 2_000_000;
+
+/// A time received at `at` nanoseconds that the system dated `EARLY_NS` earlier.
+fn early(at: u64) -> EventTime {
+    EventTime {
+        received: t3dd_base::Nanos(at),
+        system: Some(t3dd_base::Nanos(at - EARLY_NS)),
+    }
+}
+
 #[test]
 fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
-    let defaults = Values::default();
-    let sizes = defaults.ring_sizes()?;
-    let shared = Arc::new(InputShared::new(
-        defaults.shape()?,
-        defaults.stamps(),
-        defaults.focus(),
-        sizes,
-        0,
-    ));
-    let mut rings = InputRings::new(Arc::clone(&shared), sizes);
-    let port = rings
-        .open_injection(&[t3dd_collections::intern("injected-0")?])
-        .ok_or("the injection opens")?
-        .map_err(|error| format!("{error:?}"))?;
-    let mut state = InputState {
-        shared,
-        port,
-        clock: MonotonicClock::start(),
-        read_retries: defaults.base.read_retries,
-        max_events: defaults.inject.max_events,
-        os_timestamp: defaults.base.os_timestamp,
-        max_skew_ms: defaults.timestamp.max_skew_ms,
-        focus: defaults.focus(),
-        kit_paths: Box::new([]),
+    let scheduler = scheduler()?;
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[&P_INPUT, &P_LENDER], DIRECTORY, values(), clock)?;
+    let commands = commands_of(&host)?;
+    prepare(&mut host, &scheduler, &commands, &[], true)?;
+    let mut service = input_settings()?;
+    let mut world = new_world(types_of(&host))?;
+    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
     };
-    let mut window = rings.open_producer(ProducerKind::Window).ok_or("open")?;
-    let mut raw = rings.open_producer(ProducerKind::Raw).ok_or("open")?;
-    let keyboard = raw
+    install(&mut host, &mut ctx)?;
+    let mut lease = LENT_WINDOW
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .ok_or("the ring of the window lent")?;
+    let window = lease
+        .value_mut()
+        .downcast_mut::<ProducerRing>()
+        .ok_or("the ring of the window")?;
+    let keyboard = window
         .attach(
             DeviceKind::Keyboard,
-            InputPath::RawInput,
+            InputPath::WindowEvents,
             t3dd_collections::intern("keyboard")?,
             NO_WINDOW,
             EventTime::received(t3dd_base::Nanos(1)),
         )
         .map_err(|refusal| format!("{refusal:?}"))?;
-    // Every rule changed at once, as the service point gives them.
-    apply(
-        &mut state,
-        &InputBaseSettings {
-            os_timestamp: OsTimestamp::Reception,
-            background: crate::settings::Background::Keep,
-            read_retries: 9,
-            ..InputBaseSettings::default()
-        },
-    );
-    apply(&mut state, &InputFocusLossSettings { release: false });
-    apply(
-        &mut state,
-        &InputInjectSettings {
-            max_events: 7,
-            ..InputInjectSettings::default()
-        },
-    );
-    assert_eq!((state.read_retries, state.max_events), (9, 7));
-    // The focus falls: with `keep`, presses are still written; without the release, nothing
-    // is released.
-    raw.front(
+    // By default, the time of the system is taken within the skew.
+    window.front(
         keyboard,
         NO_WINDOW,
         InputKind::Key,
         2,
         true,
-        EventTime::received(t3dd_base::Nanos(2)),
+        early(10_000_000),
     );
+    assert_eq!(window_stamps_rejected(ctx.world)?, 0);
+    // `input.timestamp.max_skew_ms` changed alone: the same time is refused, so the time of
+    // the system is still read, and by the new skew.
+    let skew = ("input.timestamp.max_skew_ms", SettingValue::Unsigned(1));
+    assert_eq!(
+        change(&mut host, &mut ctx, &mut service, &commands, skew)?,
+        1
+    );
+    window.front(
+        keyboard,
+        NO_WINDOW,
+        InputKind::Key,
+        3,
+        true,
+        early(20_000_000),
+    );
+    assert_eq!(window_stamps_rejected(ctx.world)?, 1);
+    // Every other rule, each by its service point.
+    for written in [
+        ("input.os_timestamp", SettingValue::Choice(1)),
+        ("input.background", SettingValue::Choice(1)),
+        ("input.read_retries", SettingValue::Unsigned(9)),
+        ("input.focus_loss.release", SettingValue::Bool(false)),
+        ("input.inject.max_events", SettingValue::Unsigned(7)),
+    ] {
+        assert_eq!(
+            change(&mut host, &mut ctx, &mut service, &commands, written)?,
+            1
+        );
+    }
+    {
+        let state = ctx.world.resource::<InputState>()?;
+        assert_eq!((state.read_retries, state.max_events), (9, 7));
+        assert!(
+            state
+                .status()
+                .producers
+                .iter()
+                .all(|producer| producer.time_source == "reception")
+        );
+    }
+    // `reception`: the time of the system is not read, so none is refused.
+    window.front(
+        keyboard,
+        NO_WINDOW,
+        InputKind::Key,
+        4,
+        true,
+        early(30_000_000),
+    );
+    assert_eq!(window_stamps_rejected(ctx.world)?, 1);
+    // The focus falls: with `keep`, presses are still written; without the release, nothing
+    // held is released.
     assert!(window.set_process_focus(false));
     assert_eq!(
-        raw.focus_lost(NO_WINDOW, EventTime::received(t3dd_base::Nanos(3)))
+        window
+            .focus_lost(NO_WINDOW, EventTime::received(t3dd_base::Nanos(40_000_000)))
             .released,
         0
     );
-    // `reception`: the system's time is not taken, even within the skew.
-    let time = EventTime {
-        received: t3dd_base::Nanos(10),
-        system: Some(t3dd_base::Nanos(9)),
-    };
-    raw.front(keyboard, NO_WINDOW, InputKind::Key, 3, true, time);
-    let mut seen = Vec::new();
-    rings.drain(t3dd_base::Nanos(20), &mut |record| {
-        if record.kind == InputKind::Key {
-            seen.push((record.code, record.at_ns));
-        }
-    });
-    assert_eq!(seen, [(2, 2), (3, 10)]);
+    drop(lease);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
     Ok(())
 }
 
@@ -870,11 +1029,13 @@ fn input_off_costs_nothing() -> Outcome {
     let clock = MonotonicClock::start();
     let mut absent = ModuleHost::declare(&[&P_WINDOW_ALONE], DIRECTORY, values(), clock)?;
     assert_eq!(absent.state_of("input"), None);
-    let commands = empty_commands()?;
+    let commands = commands_of(&absent)?;
     prepare(&mut absent, &scheduler, &commands, &[], false)?;
     assert!(commands.find("input.status").is_none());
-    // Chosen and switched off.
+    // Chosen and switched off: its commands are declared all the same.
     let mut host = ModuleHost::declare(&[&P_STAYS_OFF], DIRECTORY, values(), clock)?;
+    let commands = commands_of(&host)?;
+    assert!(commands.find("input.status").is_some());
     prepare(&mut host, &scheduler, &commands, &[], false)?;
     let mut world = new_world(types_of(&host))?;
     let mut ctx = ServiceContext {
@@ -1000,4 +1161,23 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     assert_eq!(scheduler.thread_list().len(), threads);
     scheduler.stop();
     Ok(())
+}
+
+#[test]
+fn a_refusal_of_the_preparation_keeps_the_text_of_its_cause() {
+    let thread = TaskError::TooManyThreads {
+        places: "the dedicated threads",
+    };
+    let refused = thread_refused(&thread);
+    assert_eq!(refused.code, thread.code());
+    let said = refused.message.to_string();
+    assert!(
+        said.contains("every place for the dedicated threads"),
+        "{said}"
+    );
+    let name = NameError::TableFull;
+    let refused = unnamed(&name);
+    assert_eq!(refused.code, name.code());
+    let said = refused.message.to_string();
+    assert!(said.contains("every 32-bit name number"), "{said}");
 }

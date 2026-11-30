@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ErrorCode, HasErrorCode};
-use t3dd_collections::intern;
+use t3dd_collections::{NameError, intern};
 use t3dd_ecs::World;
 use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
@@ -21,12 +21,13 @@ use t3dd_module::{
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
-use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec};
+use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, TaskError};
 
 use crate::board::BoardShape;
 use crate::codes;
 use crate::commands::status::STATE_RESOURCE;
 use crate::commands::{self, INPUT_RESOURCES, InputState};
+use crate::inject::InputError;
 use crate::producer::{InputProducerMaker, LentRing, PLATFORM_PRODUCERS_MOST, ProducerKind};
 use crate::record::{AXIS_CODES, BUTTON_CODES};
 use crate::ring::{FocusRules, InputRings, InputShared, RingSizes, StampRules};
@@ -56,6 +57,20 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
 /// number.
 const PLATFORM_THREAD: &str = "t3dd-input-platform";
 
+/// The codes of the buttons of a slot of the board, `BUTTON_CODES`, never zero: checked when
+/// the crate builds.
+const SLOT_BUTTON_CODES: NonZeroU16 = match NonZeroU16::new(BUTTON_CODES) {
+    Some(codes) => codes,
+    None => panic!("a slot of the board holds one button code at least"),
+};
+
+/// The absolute axes of a slot of the board, `AXIS_CODES`, never zero: checked when the crate
+/// builds.
+const SLOT_AXES: NonZeroU16 = match NonZeroU16::new(AXIS_CODES) {
+    Some(axes) => axes,
+    None => panic!("a slot of the board holds one axis at least"),
+};
+
 /// The module `input`, over the makers of the producers of the kit of a console the host gives
 /// (none off a console). The crate writes its one value (`MODULE`).
 pub struct InputModule {
@@ -83,7 +98,6 @@ pub static MODULE: InputModule = InputModule::new(&[]);
 
 /// The values of the settings of the module, as its preparation was given them: a set the host
 /// did not give reads its declared default.
-#[derive(Default)]
 struct Values {
     base: InputBaseSettings,
     devices: InputDevicesSettings,
@@ -129,19 +143,13 @@ impl Values {
             .devices
             .max
             .checked_add(self.inject.devices)
-            .and_then(NonZeroU16::new);
-        match (
+            .and_then(NonZeroU16::new)
+            .ok_or_else(|| out_of_bounds("input.devices.max, input.inject.devices"))?;
+        Ok(BoardShape {
             slots,
-            NonZeroU16::new(BUTTON_CODES),
-            NonZeroU16::new(AXIS_CODES),
-        ) {
-            (Some(slots), Some(button_codes), Some(axes)) => Ok(BoardShape {
-                slots,
-                button_codes,
-                axes,
-            }),
-            _ => Err(out_of_bounds("input.devices.max, input.inject.devices")),
-        }
+            button_codes: SLOT_BUTTON_CODES,
+            axes: SLOT_AXES,
+        })
     }
 
     /// The rules of the time: `input.os_timestamp`, `input.timestamp.max_skew_ms`.
@@ -198,6 +206,41 @@ fn refusal(code: ErrorCode, what: &'static str) -> EngineError {
     )
 }
 
+/// The refusal of the name of an injected device: the code and the text of `error` kept.
+fn unnamed(error: &NameError) -> EngineError {
+    EngineError::new(
+        error.code(),
+        t3dd_base::message!(
+            "the preparation of the module input could not name an injected device: {error}",
+            error = error.to_string()
+        ),
+    )
+}
+
+/// The refusal of the injected devices: the code of `error` kept. The door refuses them only
+/// when the table has no slot for them.
+fn not_attached(error: InputError) -> EngineError {
+    EngineError::new(
+        error.code(),
+        t3dd_base::message!(
+            "the preparation of the module input could not attach the injected devices: the table of the devices has no slot for them";
+            hint = "give input.devices.max and input.inject.devices values within their bounds"
+        ),
+    )
+}
+
+/// The refusal of the thread of a producer of the kit: the code and the text of `error` kept.
+fn thread_refused(error: &TaskError) -> EngineError {
+    EngineError::new(
+        error.code(),
+        t3dd_base::message!(
+            "the preparation of the module input could not start the thread of a producer of the kit: {error}",
+            error = error.to_string();
+            hint = "raise task.max_dedicated_threads, or give the module fewer producers of a kit"
+        ),
+    )
+}
+
 impl ModuleDefinition for InputModule {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
@@ -238,11 +281,11 @@ impl ModuleDefinition for InputModule {
         let names = (0..values.inject.devices)
             .map(|n| intern(&format!("{INJECTED_NAME}{n}")))
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| refusal(error.code(), "the name of an injected device"))?;
+            .map_err(|error| unnamed(&error))?;
         let port = rings
             .open_injection(&names)
             .ok_or_else(|| open_twice("the door of the injection"))?
-            .map_err(|error| refusal(error.code(), "the injected devices"))?;
+            .map_err(not_attached)?;
         let window = rings
             .open_producer(ProducerKind::Window)
             .ok_or_else(|| open_twice("the ring of the window"))?;
@@ -258,8 +301,6 @@ impl ModuleDefinition for InputModule {
             read_retries: values.base.read_retries,
             max_events: values.inject.max_events,
             os_timestamp: values.base.os_timestamp,
-            max_skew_ms: values.timestamp.max_skew_ms,
-            focus: values.focus(),
             kit_paths: self
                 .platform
                 .iter()
@@ -280,7 +321,9 @@ fn open_twice(what: &'static str) -> EngineError {
 /// host closes after its stop: it asks each to stop, and never waits for it.
 #[derive(Default)]
 struct Kit {
-    _lent: Vec<LentRing>,
+    /// The home of the ring of each producer, which nothing reads: held here, it lives as long
+    /// as the module, between two lives of its thread.
+    homes: Vec<LentRing>,
 }
 
 impl Kit {
@@ -310,8 +353,8 @@ impl Kit {
         context
             .opener()
             .spawn_dedicated_indexed(spec, u32::from(index), lent.body(maker.make()))
-            .map_err(|error| refusal(error.code(), "the thread of a producer of the kit"))?;
-        self._lent.push(lent);
+            .map_err(|error| thread_refused(&error))?;
+        self.homes.push(lent);
         Ok(())
     }
 }
@@ -351,34 +394,26 @@ impl PreparedModule for Prepared {
 }
 
 /// Applies the values of the set `set` that take effect at the service point that receives
-/// them, at node S3, off the frame: the rules of the time and of the focus, which the
-/// producers and the rings read at their next event or their next change of focus; the bound
-/// of the reads of the axes and of the events of a call, which the commands read. A set whose
-/// values wait for a restart of the module changes nothing here.
+/// them, at node S3, off the frame: the rules of the time and of the focus, each written where
+/// the producers and the rings read it, at their next event or their next change of focus; the
+/// bound of the reads of the axes and of the events of a call, which the commands read. A set
+/// whose values wait for a restart of the module changes nothing here.
 fn apply(state: &mut InputState, values: &dyn SettingSetValue) {
     if let Some(base) = value_as::<InputBaseSettings>(values) {
         state.os_timestamp = base.os_timestamp;
-        state.focus.background = base.background;
         state.read_retries = base.read_retries;
-        apply_stamps(state);
-        state.shared.set_focus_rules(state.focus);
+        state
+            .shared
+            .stamps
+            .set_use_system(base.os_timestamp == OsTimestamp::Auto);
+        state.shared.set_background(base.background);
     } else if let Some(timestamp) = value_as::<InputTimestampSettings>(values) {
-        state.max_skew_ms = timestamp.max_skew_ms;
-        apply_stamps(state);
+        state.shared.stamps.set_max_skew_ms(timestamp.max_skew_ms);
     } else if let Some(focus_loss) = value_as::<InputFocusLossSettings>(values) {
-        state.focus.release = focus_loss.release;
-        state.shared.set_focus_rules(state.focus);
+        state.shared.set_focus_release(focus_loss.release);
     } else if let Some(inject) = value_as::<InputInjectSettings>(values) {
         state.max_events = inject.max_events;
     }
-}
-
-/// Writes the rules of the time the state holds where the producers read them.
-fn apply_stamps(state: &InputState) {
-    state
-        .shared
-        .stamps
-        .set(state.os_timestamp == OsTimestamp::Auto, state.max_skew_ms);
 }
 
 /// Takes the state of the module out of `world`: whether it was there.
