@@ -261,7 +261,7 @@ pub(crate) fn attach(
     // number published read; then every enlistment of priming up to it played, before the
     // handle is given (§3.11).
     let published = crate::priming::placed::<crate::atomics::Hardware>(shared.priming.published());
-    crate::priming::play_born(shared, place, published);
+    super::caller::unmarked_task(|| crate::priming::play_born(shared, place, published));
     Ok(attached)
 }
 
@@ -334,7 +334,7 @@ impl AttachedThread {
                     .load(Ordering::Acquire),
             )
         {
-            crate::priming::play_asked(&self.shared, place);
+            super::caller::unmarked_task(|| crate::priming::play_asked(&self.shared, place));
         }
     }
 
@@ -727,7 +727,7 @@ impl AttachedThread {
             if kept_time {
                 // It kept time: what is due runs now, whoever keeps time from here on.
                 if let Some((kind, payload)) = shared.sleep.take_due(shared.clock.now()) {
-                    run_due(shared, place, arena, kind, payload);
+                    super::caller::unmarked_task(|| run_due(shared, place, arena, kind, payload));
                     arena.end_stage(None);
                     emptied = false;
                 }
@@ -840,7 +840,7 @@ fn keep_time(shared: &Shared, place: usize, arena: &mut WorkerArena) -> bool {
     serve_perf_hint(shared);
     match shared.sleep.take_due(shared.clock.now()) {
         Some((kind, payload)) => {
-            run_due(shared, place, arena, kind, payload);
+            super::caller::unmarked_task(|| run_due(shared, place, arena, kind, payload));
             arena.end_stage(None);
             true
         }

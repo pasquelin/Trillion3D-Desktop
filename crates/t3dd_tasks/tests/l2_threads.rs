@@ -1477,15 +1477,23 @@ thread_local! {
         const { core::cell::Cell::new(None) };
 }
 
-/// A task bound to the first attachment of the test thread: it asks the second one to wait.
-fn wait_from_task(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+/// Asks the second attachment of this thread, if it has one, to wait, and notes what it gave.
+fn wait_from_second() {
     let waited = SECOND.with(|second| {
         second
             .borrow_mut()
             .as_mut()
             .map(|(second, held)| second.wait_task(*held))
     });
-    WAITED.set(waited);
+    if waited.is_some() {
+        WAITED.set(waited);
+    }
+}
+
+/// A task run by the first attachment of the test thread — bound to it, or a timer it runs as
+/// the keeper of time: it asks the second one to wait.
+fn wait_from_task(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    wait_from_second();
 }
 
 static WAIT_FROM_TASK: TaskKind = TaskKind {
@@ -1610,6 +1618,95 @@ fn wait_on_worker_refused() {
             scheduler.spawn_boxed(Band::Service, TaskTraits::default(), Box::new(|_| {}))?;
         assert!(until(|| scheduler.is_finished(after)));
         assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// EX-9, §3.10: a timer is a task — run by an attached thread as the keeper of time (no worker
+/// of service), the timer asks another attachment of the same thread to wait for a task still
+/// held: refused at once by `task.wait_inside_task`, no thread asleep.
+#[test]
+fn wait_inside_timer_task_refused() {
+    within(|| {
+        let mut config = quiet_config();
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let release = Arc::new(AtomicBool::new(false));
+        let let_go = LetGo(Arc::clone(&release));
+        // The task the wait would wait for: held on the worker of frame.
+        let held = hold(&scheduler, Band::Frame, &release)?;
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("keeper"), CoreOccupancy::Sleeping)?;
+        let second = scheduler
+            .attach_current_thread(AttachedRole::Participant("second"), CoreOccupancy::Sleeping)?;
+        SECOND.set(Some((second, held)));
+        // Due now: the next pump of this thread runs it, as the keeper of time.
+        scheduler.wake_service_at(
+            scheduler.clock().now(),
+            &WAIT_FROM_TASK,
+            TaskPayload::default(),
+        );
+        assert!(me.pump(NanoDuration(u64::MAX)).ran >= 1);
+        assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
+        assert!(!scheduler.is_finished(held));
+        assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
+        drop(let_go);
+        let Some((mut second, held)) = SECOND.take() else {
+            panic!("the second attachment is kept");
+        };
+        assert_eq!(second.wait_task(held)?, WaitReport::Done);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A priming task that asks the second attachment of the thread that plays it to wait.
+fn wait_from_priming(_payload: TaskPayload) -> Result<(), t3dd_base::ErrorCode> {
+    wait_from_second();
+    Ok(())
+}
+
+static WAIT_FROM_PRIMING: t3dd_tasks::PrimingKind = t3dd_tasks::PrimingKind {
+    name: "test.wait_from_priming",
+    run: wait_from_priming,
+};
+
+/// EX-9, §3.10, §3.11: a priming task is a task — played by a thread at its attach, it asks
+/// another attachment of the same thread to wait for a task still held: refused at once by
+/// `task.wait_inside_task`, no thread asleep.
+#[test]
+fn wait_inside_priming_task_refused() {
+    within(|| {
+        let mut config = quiet_config();
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(2);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let release = Arc::new(AtomicBool::new(false));
+        let let_go = LetGo(Arc::clone(&release));
+        let held = hold(&scheduler, Band::Deferred, &release)?;
+        let _enlisted = scheduler.enlist_priming(t3dd_tasks::PrimingSpec {
+            kind: &WAIT_FROM_PRIMING,
+            payload: TaskPayload::default(),
+            module: t3dd_base::ModuleName("test"),
+        })?;
+        // Attached first, it plays the priming task with no second attachment: nothing waits.
+        let second = scheduler
+            .attach_current_thread(AttachedRole::Participant("second"), CoreOccupancy::Sleeping)?;
+        assert_eq!(WAITED.take(), None);
+        SECOND.set(Some((second, held)));
+        // Attached next, this place plays it at its attach, and the second attachment is asked.
+        let _me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
+        assert!(!scheduler.is_finished(held));
+        assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
+        drop(let_go);
+        let Some((mut second, held)) = SECOND.take() else {
+            panic!("the second attachment is kept");
+        };
+        assert_eq!(second.wait_task(held)?, WaitReport::Done);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
