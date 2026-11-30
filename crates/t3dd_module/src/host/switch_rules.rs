@@ -328,6 +328,8 @@ pub(crate) enum RuleFault {
     FallOnWithdrawn,
     /// RF21: the drop of the host says a module that ran unchanged.
     DropSaysRunningUnchanged,
+    /// RF22: a switch-off does not undo the switch-ons waiting on its own module.
+    ListBothSenses,
     /// RF23: a switch-off of a module that never ran, answered at its end, is said done.
     OffOfUnstartedSaidDone,
     /// RF24: the dependents of a failed start end in the order of the sort.
@@ -870,7 +872,14 @@ impl SwitchRules {
                 self.name(place, module);
             }
             let cancelled = self.codes.start_cancelled;
-            self.undo(module, SwitchKind::Enable, cancelled, out);
+            fault!(
+                self,
+                ListBothSenses,
+                if module != x {
+                    self.undo(module, SwitchKind::Enable, cancelled, out);
+                },
+                self.undo(module, SwitchKind::Enable, cancelled, out)
+            );
         }
         if self.phase(x) == RulePhase::Off && fault!(self, DisableOfOffLeft, false, true) {
             let head = self.unchanged(kind, ChangeCause::Command { invocation });
@@ -1354,6 +1363,12 @@ impl SwitchRules {
         } else {
             it.disables = it.disables.saturating_add(1);
         }
+        // The rule (v) of each sense undoes the other on the module it joins: a list holds the
+        // requests of one sense, so the lists hold half the places of the commands at most.
+        debug_assert!(
+            it.enables == 0 || it.disables == 0,
+            "a list holds one sense"
+        );
     }
 
     /// Empties the list of the module at `module`.
@@ -2096,8 +2111,10 @@ mod tests {
         host.rest_and_check();
     }
 
+    /// The request undone and left unanswered still waits, of the sense its module no longer
+    /// has: S sees it at the step, before the rest would.
     #[test]
-    #[should_panic(expected = "nothing waits for ever")]
+    #[should_panic(expected = "a list holds one sense, seen by the test")]
     fn an_undone_request_left_unanswered_is_found() {
         let host = two_modules(Some(RuleFault::UndoneLeftUnanswered));
         suite(host, &[on(0), off(0), on(0), Letter::Pass]);
@@ -2215,6 +2232,13 @@ mod tests {
     fn a_bound_counting_both_senses_is_found() {
         let host = two_modules(Some(RuleFault::BoundBothSenses));
         suite(host, &[on(0), Letter::Pass, off(0), off(0), on(0)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a list holds one sense")]
+    fn a_list_holding_both_senses_is_found() {
+        let host = two_modules(Some(RuleFault::ListBothSenses));
+        suite(host, &[on(0), off(0), Letter::Pass]);
     }
 
     #[test]

@@ -527,7 +527,7 @@ pub(super) struct TestHost {
     next_invocation: u64,
     /// The decider's answers, by invocation, and the targets of the requests not answered.
     said: BTreeMap<u64, Said>,
-    asked: BTreeMap<u64, usize>,
+    asked: BTreeMap<u64, (usize, Direction)>,
     /// The published state, as the changes the decider gives say it (I2).
     table: Vec<StateByte>,
     out: Effects,
@@ -676,7 +676,7 @@ impl TestHost {
         }
         .word();
         self.queue.push_back((place, invocation, word));
-        self.asked.insert(invocation, module);
+        self.asked.insert(invocation, (module, kind.sense()));
     }
 
     /// A request refused by its command, before any deposit: both say it.
@@ -831,6 +831,24 @@ impl TestHost {
                     self.played
                 );
             }
+        }
+        // S: a request applied and not answered waits on its module, whose list holds the sense
+        // of its demand alone — save a module whose imposed end waits for its act.
+        for (&invocation, &(target, sense)) in &self.asked {
+            let queued = self.queue.iter().any(|&(_, it, _)| it == invocation);
+            if queued || self.rules.ending(target).is_some() {
+                continue;
+            }
+            let demand = if self.rules.asked(target) {
+                Direction::On
+            } else {
+                Direction::Off
+            };
+            assert!(
+                sense == demand,
+                "a list holds one sense, seen by the test: {invocation} on {target}, after {:?}",
+                self.played
+            );
         }
     }
 
@@ -1012,7 +1030,7 @@ impl TestHost {
             self.queue.is_empty(),
             "nothing waits for ever: a request is still queued, after {played:?}"
         );
-        for (&invocation, &target) in &self.asked {
+        for (&invocation, &(target, _)) in &self.asked {
             assert!(
                 !self.closed && self.behind_blocked(target),
                 "nothing waits for ever: {invocation} has no answer, after {played:?}"
