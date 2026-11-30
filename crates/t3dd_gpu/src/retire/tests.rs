@@ -17,7 +17,9 @@ use crate::backend::objects::{
 };
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
 use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
-use crate::commands::memory::{MemoryGroup, MemoryGrouping, ResourceEntry, ResourceSort};
+use crate::commands::memory::{
+    ENTRIES_BUILT, MemoryGroup, MemoryGrouping, ResourceEntry, ResourceSort,
+};
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
 use crate::memory::heap::{TrimReport, named_part};
@@ -1217,8 +1219,15 @@ fn a_full_page_of_resources_builds_no_next_entry() {
     let objects = |out: &[ResourceEntry]| out.iter().map(|entry| entry.object).collect::<Vec<_>>();
     // A page full of the buffers: its cursor at the next resource, of the next sort.
     let account = Some(test_account());
+    let built = || ENTRIES_BUILT.with(core::cell::Cell::get);
+    let before = built();
     let cursor = device.resource_list(None, account, 0, PAGE, &mut out);
     assert_eq!(objects(&out), buffers);
+    assert_eq!(
+        built() - before,
+        u32::try_from(PAGE).unwrap_or(u32::MAX),
+        "the entries of the page, and not the next"
+    );
     let next = cursor.unwrap_or_else(|| panic!("a resource is left"));
     assert_eq!(
         device.resource_list(None, account, next, PAGE, &mut out),
@@ -1799,7 +1808,7 @@ fn large_then_small(device: &GpuDevice) -> (RangeBuffer, [(RangeId, Vec<u8>); 2]
             .take_range(bytes, 1)
             .unwrap_or_else(|| panic!("a range"));
         let pattern: Vec<u8> = (0..bytes)
-            .map(|at| u8::try_from(at % u64::from(u8::MAX)).unwrap_or(0) + 1)
+            .map(|at| u8::try_from((at + bytes) % u64::from(u8::MAX)).unwrap_or(0) + 1)
             .collect();
         ranges
             .write(range, 0, &pattern)
@@ -2274,6 +2283,26 @@ fn a_refused_creation_leaves_the_blocks_as_they_were() {
         Err(GpuError::UseAfterDestroy { .. })
     ));
     device.objects.heaps.unmark(block.raw());
+    // Still among the empty ones, as a trim counts them.
+    assert_eq!(
+        device.trim(true).given_back_bytes,
+        device.objects.sizes.block_bytes
+    );
+    // The range the refused creation took is back in its block: the next one takes the block
+    // from its start.
+    let again = device
+        .create_buffer(&buffer_desc(4_096), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let placement = device
+        .resource(DeviceObject::Buffer(again))
+        .and_then(|entry| entry.placement)
+        .unwrap_or_else(|| panic!("in a block"));
+    assert_eq!((placement.heap, placement.offset), (block, 0));
+    device
+        .destroy(DeviceObject::Buffer(again))
+        .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    pass_every_queue(&device);
+    assert_eq!(device.serve_objects().released, 1);
     // The block is still among the empty ones: a trim gives it back.
     assert_eq!(
         device.trim(false).given_back_bytes,
@@ -2358,6 +2387,31 @@ fn trim_retries_only_a_full_queue() {
     assert_eq!(refused, 1);
     assert_eq!(watch.refused.load(Ordering::Relaxed), 1);
     assert_eq!(device.memory_report().blocks, 1, "the block stays open");
+}
+
+#[test]
+fn a_full_queue_makes_the_service_point_trim_again() {
+    let mut options = DeviceOptions::default();
+    options.objects.retire.capacity = RETIRE_CAPACITY_LOWEST;
+    let device = device(&options);
+    an_emptied_block(&device);
+    fill_the_retire_queue(&device);
+    let used = device
+        .backend_ref()
+        .memory()
+        .used_bytes
+        .unwrap_or_else(|| panic!("the reference backend says what it allocated"));
+    reference(&device).set_budget(used);
+    // Critical, the queue of retirements full: the block refused, the flag raised again.
+    assert_eq!(device.serve_objects().trim.refused_blocks, 1);
+    // The queue passed: a later service point trims again, and gives the block back, with no
+    // trim asked by hand.
+    pass_every_queue(&device);
+    let given_back: u64 = (0..CRITICAL_SERVICE_POINTS)
+        .map(|_| device.serve_objects().trim.given_back_bytes)
+        .sum();
+    assert_eq!(given_back, device.objects.sizes.block_bytes);
+    assert_eq!(device.memory_report().blocks, 0);
 }
 
 /// Makes objects by `make` until a refusal, at most `bound` and one more: how many were made,

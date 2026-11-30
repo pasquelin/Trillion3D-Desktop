@@ -9,7 +9,21 @@ use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
 use crate::memory::kinds::{DeviceObject, MemoryKind, Placement};
 use crate::model::handles::{BufferId, HeapId, TextureId};
-use crate::retire::{Backing, Held, ResourceInfo};
+use crate::retire::{Backing, HeapInfo, Held, ResourceInfo};
+
+/// A resource held that passes the filter of its account: what an entry is built from.
+enum Passing {
+    /// A buffer or a texture, named by its object.
+    Resource(Held<ResourceInfo>, DeviceObject),
+    /// A heap.
+    Heap(Held<HeapInfo>),
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For the tests: the entries of resources this thread built.
+    pub(crate) static ENTRIES_BUILT: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
 use crate::settings::memory::CardLimited;
 
 /// The sort of a resource, as the commands filter it.
@@ -234,32 +248,6 @@ impl GpuDevice {
             .find_map(|index| Some((self.entry_at(sort, index, account)?, index)))
     }
 
-    /// The slot of the first resource of `sort` held in the slot `from` or after, of `account`
-    /// when given: nothing of it built, its placement never read.
-    fn slot_from(
-        &self,
-        sort: ResourceSort,
-        from: u32,
-        account: Option<MemoryAccount>,
-    ) -> Option<u32> {
-        let objects = &self.objects;
-        let passes = |held: MemoryAccount| account.is_none_or(|account| account == held);
-        (from..self.slots_of(sort)).find(|&index| match sort {
-            ResourceSort::Buffer => objects
-                .buffers
-                .held_at(index)
-                .is_some_and(|held| passes(held.info.account)),
-            ResourceSort::Texture => objects
-                .textures
-                .held_at(index)
-                .is_some_and(|held| passes(held.info.account)),
-            ResourceSort::Heap => objects
-                .heaps
-                .held_at(index)
-                .is_some_and(|held| passes(held.info.account)),
-        })
-    }
-
     /// The slots of the table of `sort`.
     fn slots_of(&self, sort: ResourceSort) -> u32 {
         let objects = &self.objects;
@@ -270,14 +258,25 @@ impl GpuDevice {
         }
     }
 
-    /// The resource of `sort` held in the slot `index`, of `account` when given: one of
-    /// another account is left before anything of it is built.
-    fn entry_at(
+    /// The slot of the first resource of `sort` held in the slot `from` or after, of `account`
+    /// when given: nothing of it built, its placement never read.
+    fn slot_from(
+        &self,
+        sort: ResourceSort,
+        from: u32,
+        account: Option<MemoryAccount>,
+    ) -> Option<u32> {
+        (from..self.slots_of(sort)).find(|&index| self.passing(sort, index, account).is_some())
+    }
+
+    /// What the slot `index` of `sort` holds, of `account` when given: one of another account
+    /// is left before anything of it is read past its account.
+    fn passing(
         &self,
         sort: ResourceSort,
         index: u32,
         account: Option<MemoryAccount>,
-    ) -> Option<ResourceEntry> {
+    ) -> Option<Passing> {
         let objects = &self.objects;
         let passes = |held: MemoryAccount| account.is_none_or(|account| account == held);
         match sort {
@@ -287,7 +286,7 @@ impl GpuDevice {
                 .filter(|held| passes(held.info.account))
                 .map(|held| {
                     let object = DeviceObject::Buffer(BufferId::from_raw(held.handle));
-                    self.resource_entry(held, object, sort)
+                    Passing::Resource(held, object)
                 }),
             ResourceSort::Texture => objects
                 .textures
@@ -295,13 +294,29 @@ impl GpuDevice {
                 .filter(|held| passes(held.info.account))
                 .map(|held| {
                     let object = DeviceObject::Texture(TextureId::from_raw(held.handle));
-                    self.resource_entry(held, object, sort)
+                    Passing::Resource(held, object)
                 }),
             ResourceSort::Heap => objects
                 .heaps
                 .held_at(index)
                 .filter(|held| passes(held.info.account))
-                .map(|held| ResourceEntry {
+                .map(Passing::Heap),
+        }
+    }
+
+    /// The resource of `sort` held in the slot `index`, of `account` when given, built: one of
+    /// another account is left before anything of it is built.
+    fn entry_at(
+        &self,
+        sort: ResourceSort,
+        index: u32,
+        account: Option<MemoryAccount>,
+    ) -> Option<ResourceEntry> {
+        let entry = self
+            .passing(sort, index, account)
+            .map(|passing| match passing {
+                Passing::Resource(held, object) => self.resource_entry(held, object, sort),
+                Passing::Heap(held) => ResourceEntry {
                     object: DeviceObject::Heap(HeapId::from_raw(held.handle)),
                     sort,
                     name: held.info.name,
@@ -312,8 +327,13 @@ impl GpuDevice {
                     held_by: held.dependants,
                     placement: None,
                     block: held.info.block.is_some(),
-                }),
+                },
+            });
+        #[cfg(test)]
+        if entry.is_some() {
+            ENTRIES_BUILT.with(|built| built.set(built.get() + 1));
         }
+        entry
     }
 
     /// The entry of a buffer or a texture held, named `object`.

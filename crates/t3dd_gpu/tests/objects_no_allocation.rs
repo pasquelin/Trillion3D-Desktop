@@ -157,6 +157,8 @@ const DESTROYED: u32 = 8;
 /// the head and the neutral values of the views, then the views and the heap they put back,
 /// then the texture and the buffer the views put back, then the trim of the block they emptied.
 const SERVICE_POINTS: u32 = 4;
+/// The service points of a round before the GPU reached it: one, which finds the head waiting.
+const SERVICE_POINTS_BEFORE: u32 = 1;
 /// The budget of a critical round: one byte, which any byte in use passes, whatever the
 /// thresholds.
 const CRITICAL_BUDGET_BYTES: u64 = 1;
@@ -517,5 +519,8 @@ fn retire_without_allocation() {
     }
     assert_eq!(window.allocated_bytes(), 0, "bytes allocated once warm");
     // Each service point of the rounds found the second one it asked running.
-    assert!(NESTED.load(Ordering::Relaxed) >= COUNTED_ROUNDS * SERVICE_POINTS);
+    assert_eq!(
+        NESTED.load(Ordering::Relaxed),
+        (WARM_ROUNDS + COUNTED_ROUNDS) * (SERVICE_POINTS_BEFORE + SERVICE_POINTS)
+    );
 }
