@@ -168,7 +168,8 @@ impl GpuDevice {
 
     /// The resources held, of `sort` when given, of `account` when given, from `cursor` (0 for
     /// the first), at most `limit`, written into `out` (cleared first): the cursor of the next
-    /// page, none after the last.
+    /// page, at the next resource that passes the filters; none when no resource is left. A
+    /// resource of another account is never built, its placement never read.
     pub fn resource_list(
         &self,
         sort: Option<ResourceSort>,
@@ -189,15 +190,13 @@ impl GpuDevice {
                 index = 0;
                 continue;
             }
-            while let Some((entry, next)) = self.entry_from(walked, index) {
+            while let Some((entry, at)) = self.entry_from(walked, index, account) {
                 if out.len() == limit {
                     let rank = u64::try_from(rank).unwrap_or(u64::MAX);
-                    return Some(rank << CURSOR_SORT_SHIFT | u64::from(index));
+                    return Some(rank << CURSOR_SORT_SHIFT | u64::from(at));
                 }
-                index = next;
-                if account.is_none_or(|account| account == entry.account) {
-                    out.push(entry);
-                }
+                index = at + 1;
+                out.push(entry);
             }
             index = 0;
         }
@@ -213,45 +212,70 @@ impl GpuDevice {
             DeviceObject::View(_) | DeviceObject::Sampler(_) => return None,
         };
         // Its own slot alone is read, never the slots after it.
-        let entry = self.entry_at(sort, handle.index())?;
+        let entry = self.entry_at(sort, handle.index(), None)?;
         (entry.object == object).then_some(entry)
     }
 
-    /// The first resource of `sort` held in the slot `from` or after, and the slot after it.
-    fn entry_from(&self, sort: ResourceSort, from: u32) -> Option<(ResourceEntry, u32)> {
+    /// The first resource of `sort` held in the slot `from` or after, of `account` when given,
+    /// and its slot.
+    fn entry_from(
+        &self,
+        sort: ResourceSort,
+        from: u32,
+        account: Option<MemoryAccount>,
+    ) -> Option<(ResourceEntry, u32)> {
         let objects = &self.objects;
         let capacity = match sort {
             ResourceSort::Buffer => objects.buffers.capacity(),
             ResourceSort::Texture => objects.textures.capacity(),
             ResourceSort::Heap => objects.heaps.capacity(),
         };
-        (from..capacity).find_map(|index| Some((self.entry_at(sort, index)?, index + 1)))
+        (from..capacity).find_map(|index| Some((self.entry_at(sort, index, account)?, index)))
     }
 
-    /// The resource of `sort` held in the slot `index`.
-    fn entry_at(&self, sort: ResourceSort, index: u32) -> Option<ResourceEntry> {
+    /// The resource of `sort` held in the slot `index`, of `account` when given: one of
+    /// another account is left before anything of it is built.
+    fn entry_at(
+        &self,
+        sort: ResourceSort,
+        index: u32,
+        account: Option<MemoryAccount>,
+    ) -> Option<ResourceEntry> {
         let objects = &self.objects;
+        let passes = |held: MemoryAccount| account.is_none_or(|account| account == held);
         match sort {
-            ResourceSort::Buffer => objects.buffers.held_at(index).map(|held| {
-                let object = DeviceObject::Buffer(BufferId::from_raw(held.handle));
-                self.resource_entry(held, object, sort)
-            }),
-            ResourceSort::Texture => objects.textures.held_at(index).map(|held| {
-                let object = DeviceObject::Texture(TextureId::from_raw(held.handle));
-                self.resource_entry(held, object, sort)
-            }),
-            ResourceSort::Heap => objects.heaps.held_at(index).map(|held| ResourceEntry {
-                object: DeviceObject::Heap(HeapId::from_raw(held.handle)),
-                sort,
-                name: held.info.name,
-                bytes: held.info.bytes,
-                kind: held.info.kind,
-                account: held.info.account,
-                retiring: held.retiring,
-                held_by: held.dependants,
-                placement: None,
-                block: held.info.block.is_some(),
-            }),
+            ResourceSort::Buffer => objects
+                .buffers
+                .held_at(index)
+                .filter(|held| passes(held.info.account))
+                .map(|held| {
+                    let object = DeviceObject::Buffer(BufferId::from_raw(held.handle));
+                    self.resource_entry(held, object, sort)
+                }),
+            ResourceSort::Texture => objects
+                .textures
+                .held_at(index)
+                .filter(|held| passes(held.info.account))
+                .map(|held| {
+                    let object = DeviceObject::Texture(TextureId::from_raw(held.handle));
+                    self.resource_entry(held, object, sort)
+                }),
+            ResourceSort::Heap => objects
+                .heaps
+                .held_at(index)
+                .filter(|held| passes(held.info.account))
+                .map(|held| ResourceEntry {
+                    object: DeviceObject::Heap(HeapId::from_raw(held.handle)),
+                    sort,
+                    name: held.info.name,
+                    bytes: held.info.bytes,
+                    kind: held.info.kind,
+                    account: held.info.account,
+                    retiring: held.retiring,
+                    held_by: held.dependants,
+                    placement: None,
+                    block: held.info.block.is_some(),
+                }),
         }
     }
 
@@ -296,23 +320,40 @@ impl GpuDevice {
     }
 }
 
-/// Adds `group` to the group of its key in `out`, or appends it.
-fn add_to(out: &mut Vec<MemoryGroup>, group: MemoryGroup) {
-    let found = out.iter_mut().find_map(|held| match (held, group) {
-        (MemoryGroup::Kind(kind, bytes), MemoryGroup::Kind(key, _)) if *kind == key => Some(bytes),
-        (MemoryGroup::Account(account, bytes), MemoryGroup::Account(key, _)) if *account == key => {
-            Some(bytes)
+impl MemoryGroup {
+    /// Its key, in the order the groups are kept: the rank of the kind, the number of the
+    /// account, the handle of the heap.
+    fn key(&self) -> (u8, u64) {
+        match self {
+            Self::Kind(kind, _) => (0, u64::try_from(kind.rank()).unwrap_or(u64::MAX)),
+            Self::Account(account, _) => (1, u64::from(account.raw())),
+            Self::Heap(heap, _) => {
+                let raw = heap.raw();
+                (
+                    2,
+                    u64::from(raw.index()) << u32::BITS | u64::from(raw.generation().get()),
+                )
+            }
         }
-        (MemoryGroup::Heap(heap, bytes), MemoryGroup::Heap(key, _)) if *heap == key => Some(bytes),
-        _ => None,
-    });
-    let added = match group {
-        MemoryGroup::Kind(_, bytes)
-        | MemoryGroup::Account(_, bytes)
-        | MemoryGroup::Heap(_, bytes) => bytes,
-    };
-    match found {
-        Some(bytes) => *bytes = bytes.saturating_add(added),
-        None => out.push(group),
+    }
+
+    /// Its bytes.
+    fn bytes(&mut self) -> &mut u64 {
+        match self {
+            Self::Kind(_, bytes) | Self::Account(_, bytes) | Self::Heap(_, bytes) => bytes,
+        }
+    }
+}
+
+/// Adds `group` to the group of its key in `out`, kept sorted by key: a binary search per
+/// resource, an insertion per group.
+fn add_to(out: &mut Vec<MemoryGroup>, mut group: MemoryGroup) {
+    let added = *group.bytes();
+    match out.binary_search_by_key(&group.key(), MemoryGroup::key) {
+        Ok(found) => {
+            let bytes = out[found].bytes();
+            *bytes = bytes.saturating_add(added);
+        }
+        Err(at) => out.insert(at, group),
     }
 }

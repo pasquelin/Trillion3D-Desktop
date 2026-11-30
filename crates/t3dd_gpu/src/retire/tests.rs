@@ -17,7 +17,7 @@ use crate::backend::objects::{
 };
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
 use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
-use crate::commands::memory::ResourceSort;
+use crate::commands::memory::{MemoryGroup, MemoryGrouping, ResourceSort};
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
 use crate::memory::heap::{TrimReport, named_part};
@@ -988,7 +988,7 @@ fn a_service_point_asked_meanwhile_says_what_waits() {
 fn the_list_of_resources_pages_and_filters() {
     let device = device(&DeviceOptions::default());
     let other = declare_account("test.gpu.other").unwrap_or_else(|_| panic!("an account"));
-    let mine: Vec<_> = (0..5)
+    let mine: Vec<_> = (0..6)
         .map(|_| {
             device
                 .create_buffer(&buffer_desc(256), None)
@@ -1002,27 +1002,51 @@ fn the_list_of_resources_pages_and_filters() {
     device
         .create_buffer(&theirs, None)
         .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let texture = device
+        .create_texture(&texture_desc(16), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let heap = device
+        .create_heap(&HeapDesc {
+            bytes: 64 << 10,
+            kind: MemoryKind::Device,
+            account: test_account(),
+            name: test_name(),
+        })
+        .unwrap_or_else(|error| panic!("a heap: {error}"));
     let mut out = Vec::new();
-    let mut seen = Vec::new();
-    let mut cursor = Some(0);
-    while let Some(from) = cursor {
-        cursor = device.resource_list(
-            Some(ResourceSort::Buffer),
-            Some(test_account()),
-            from,
-            2,
-            &mut out,
-        );
-        assert!(out.len() <= 2);
-        seen.extend(out.iter().map(|entry| entry.object));
-    }
-    let expected: Vec<_> = mine
+    // Every page of the walk, bounded by the resources there are: a cursor that does not move
+    // fails here, never loops.
+    let mut pages = |sort: Option<ResourceSort>| {
+        let mut seen = Vec::new();
+        let mut cursor = Some(0);
+        for _ in 0..=device.objects.buffers.capacity() {
+            let Some(from) = cursor else {
+                break;
+            };
+            cursor = device.resource_list(sort, Some(test_account()), from, 2, &mut out);
+            // A cursor leads to a page that holds something.
+            assert!((1..=2).contains(&out.len()), "a page of {}", out.len());
+            seen.extend(out.iter().map(|entry| entry.object));
+        }
+        assert_eq!(cursor, None, "the walk ends");
+        seen
+    };
+    let buffers: Vec<_> = mine
         .iter()
         .map(|&buffer| DeviceObject::Buffer(buffer))
         .collect();
     assert_eq!(
-        seen, expected,
+        pages(Some(ResourceSort::Buffer)),
+        buffers,
         "every buffer of the account, once, in order"
+    );
+    // Every sort: the buffers, then the texture, then the heap, the blocks of another account.
+    let mut every = buffers;
+    every.extend([DeviceObject::Texture(texture), DeviceObject::Heap(heap)]);
+    assert_eq!(pages(None), every);
+    assert_eq!(
+        pages(Some(ResourceSort::Texture)),
+        vec![DeviceObject::Texture(texture)]
     );
     // A page of nothing gives no cursor, so that no caller loops.
     assert_eq!(device.resource_list(None, None, 0, 0, &mut out), None);
@@ -1909,6 +1933,64 @@ fn every_table_fills_to_its_own_bound() {
     });
     assert_eq!(made, sampler_slots);
     full(refused, "gpu.table.sampler_slots");
+}
+
+#[test]
+fn the_levels_past_the_bits_of_an_extent_count_one_texel_each() {
+    let mut desc = texture_desc(4);
+    let texel = desc.format.texel_bytes();
+    // Every level walked one by one: the extents halved, never under one texel.
+    let walked = |levels: u32| -> u64 {
+        (0..levels)
+            .map(|level| {
+                let side = |extent: u32| u64::from(extent.checked_shr(level).unwrap_or(0).max(1));
+                side(desc.width) * side(desc.height)
+            })
+            .sum()
+    };
+    for mips in [1, 3, u32::BITS, u32::BITS + 5] {
+        desc.mips = mips;
+        assert_eq!(desc.packed_bytes(), walked(mips) * texel, "{mips} levels");
+    }
+    // A count of levels no file should hold: a texel per level past the bits, at once.
+    desc.mips = u32::MAX;
+    let past = u64::from(u32::MAX - u32::BITS);
+    assert_eq!(desc.packed_bytes(), (walked(u32::BITS) + past) * texel);
+}
+
+#[test]
+fn the_memory_groups_by_its_key_in_order() {
+    let device = device(&DeviceOptions::default());
+    let other = declare_account("test.gpu.grouped").unwrap_or_else(|_| panic!("an account"));
+    let accounts = [test_account(), other];
+    let bytes = 256;
+    for round in 0..3 {
+        for account in accounts {
+            let desc = BufferDesc {
+                account,
+                ..buffer_desc(bytes << round)
+            };
+            device
+                .create_buffer(&desc, None)
+                .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        }
+    }
+    let each = bytes + (bytes << 1) + (bytes << 2);
+    let mut out = Vec::new();
+    // One group per account, its bytes summed, the groups in the order of their numbers.
+    device.memory_by(MemoryGrouping::Account, &mut out);
+    let mut expected: Vec<_> = accounts
+        .iter()
+        .map(|&account| MemoryGroup::Account(account, each))
+        .collect();
+    expected.sort_unstable_by_key(|group| match group {
+        MemoryGroup::Account(account, _) => account.raw(),
+        _ => 0,
+    });
+    assert_eq!(out, expected);
+    // One kind for them all.
+    device.memory_by(MemoryGrouping::Kind, &mut out);
+    assert_eq!(out, vec![MemoryGroup::Kind(MemoryKind::Device, each * 2)]);
 }
 
 #[test]
