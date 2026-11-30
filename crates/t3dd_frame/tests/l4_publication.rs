@@ -127,16 +127,26 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
     assert_eq!(slot.steps().len(), 0);
     fill(&mut slot, &mut case, 1_000);
     assert_eq!(slot.publication().transforms().grown(), grown);
-    // A lane made past the highest mark is made with the room of the case it takes: the case
-    // gets that room back in the exchange.
+    // A lane made past the highest mark is made with room for the records of the case it
+    // takes, not for the peak the case once grew to: the case gets that room in the exchange.
     let mut fresh = FrameSlot::new(TRACK, 4);
     fresh.restart(TickIndex(0));
-    let mut roomy = FrameBuffer::new(account, 100);
+    let mut roomy = FrameBuffer::new(account, 1_000);
+    for row in 0..100_u32 {
+        roomy.push(TransformRecord::new(
+            row,
+            flags::APPEARED,
+            WorldPosition::ORIGIN,
+            Quat::IDENTITY,
+            Vec3::ONE,
+        ));
+    }
     fresh
         .publication_mut()
         .transforms_mut()
         .exchange(&mut roomy);
-    assert!(roomy.capacity() >= 100);
+    assert!(roomy.is_empty());
+    assert!((100..1_000).contains(&roomy.capacity()), "{}", roomy.capacity());
 }
 
 /// The value of the set of the tests in a copy.
