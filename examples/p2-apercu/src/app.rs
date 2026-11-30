@@ -225,13 +225,24 @@ enum Open {
     Test,
 }
 
-/// The system's box to choose a folder, open.
+/// What a box of files of the system is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileAsk {
+    /// A folder to open as a project.
+    Project,
+    /// Files to import.
+    Import,
+    /// Where to save the scene.
+    SaveAs,
+}
+
+/// A box of files of the system, open, and what it was asked for.
 #[derive(Debug)]
 enum Picking {
     /// The system's box, whose answer comes later.
-    Box(Pending<Option<std::path::PathBuf>>),
+    Box(Pending<Option<Vec<std::path::PathBuf>>>, FileAsk),
     /// While the self-test runs, which answers it itself.
-    Test,
+    Test(FileAsk),
 }
 
 /// A drag under way.
@@ -388,8 +399,8 @@ struct Running {
     asked: Option<(Question, Asker)>,
     question: Option<Open>,
     asker: Asker,
-    /// Whether the system's box to choose a folder was asked, and the box open.
-    folder_asked: bool,
+    /// The box of files of the system asked, and the box open.
+    file_asked: Option<FileAsk>,
     picking: Option<Picking>,
     /// The colour of the entity chosen before the picker of its colour changed it, while it does.
     colour_before: Option<[u8; 3]>,
@@ -1229,7 +1240,7 @@ impl Running {
         if let Intent::Chosen(line) = intent {
             match shell::project_ask(line, self.inputs.recent_projects.len()) {
                 Some(shell::ProjectAsk::Play(action)) => self.call(action, Source::Menu),
-                Some(shell::ProjectAsk::Folder) => self.folder_asked = true,
+                Some(shell::ProjectAsk::Folder) => self.file_asked = Some(FileAsk::Project),
                 None => {}
             }
         }
@@ -1237,47 +1248,76 @@ impl Running {
         self.woken = true;
     }
 
-    /// Shows the system's box to choose a folder, when one was asked: the one function every box
-    /// passes through. While the self-test runs (`testing`), none is shown: the test answers it.
-    fn follow_folder(&mut self, testing: bool) {
-        if !std::mem::take(&mut self.folder_asked) {
+    /// Shows the box of files of the system asked, if one was: the one place every box of files
+    /// is shown from, never waited for. While the self-test runs (`testing`), none is shown: the
+    /// test answers it.
+    fn follow_files(&mut self, testing: bool) {
+        let Some(ask) = self.file_asked.take() else {
             return;
-        }
-        let title = Label::OpenProject.text(self.language);
+        };
+        let (kind, title) = match ask {
+            FileAsk::Project => (asks::FileBox::Folder, Label::OpenProject),
+            FileAsk::Import => (asks::FileBox::Files, Label::ImportFiles),
+            FileAsk::SaveAs => (asks::FileBox::Save, Label::SaveSceneAs),
+        };
+        let words = (title.text(self.language), panels::SCENE_NAME);
         self.picking = Some(if testing {
-            Picking::Test
+            Picking::Test(ask)
         } else {
-            Picking::Box(asks::folder(&self.window, title))
+            Picking::Box(asks::files(kind, &self.window, words), ask)
         });
     }
 
-    /// Reads the folder the system's box answered, if it did.
-    fn read_folder(&mut self) {
+    /// Reads the paths the box of files of the system answered, if it did.
+    fn read_files(&mut self) {
         let answer = match self.picking.as_mut() {
-            Some(Picking::Box(pending)) => pending.answer(),
+            Some(Picking::Box(pending, _)) => pending.answer(),
             _ => None,
         };
         if let Some(chosen) = answer {
-            self.take_folder(chosen);
+            self.take_files(chosen);
         }
     }
 
-    /// The folder chosen in the system's box (none: the box was cancelled): the engine opens no
-    /// project yet, so it joins the recent projects of the chooser, the last first.
-    fn take_folder(&mut self, chosen: Option<std::path::PathBuf>) {
-        self.picking = None;
+    /// The paths chosen in the box of files open (none: it was cancelled). A folder: the engine
+    /// opens no project yet, so it joins the recent projects of the chooser, the last first.
+    /// Files to import, a place to save: the engine does neither yet, and the log says so.
+    fn take_files(&mut self, chosen: Option<Vec<std::path::PathBuf>>) {
+        let ask = match self.picking.take() {
+            Some(Picking::Box(_, ask) | Picking::Test(ask)) => ask,
+            None => return,
+        };
         self.woken = true;
-        let Some(name) = chosen
-            .as_deref()
-            .and_then(std::path::Path::file_name)
-            .map(|name| name.to_string_lossy().into_owned())
-        else {
+        let Some(chosen) = chosen.filter(|paths| !paths.is_empty()) else {
             return;
         };
-        let recent = &mut self.inputs.recent_projects;
-        recent.retain(|known| *known != name);
-        recent.insert(0, name);
-        recent.truncate(shell::RECENT_MOST);
+        let what = match ask {
+            FileAsk::Project => {
+                let Some(name) = chosen
+                    .first()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                else {
+                    return;
+                };
+                let recent = &mut self.inputs.recent_projects;
+                recent.retain(|known| *known != name);
+                recent.insert(0, name);
+                recent.truncate(shell::RECENT_MOST);
+                return;
+            }
+            FileAsk::Import => Label::ImportFiles,
+            FileAsk::SaveAs => Label::SaveSceneAs,
+        };
+        let count = chosen.len().to_string();
+        self.log.noted(
+            [
+                what.text(self.language),
+                &count,
+                Label::NotYet.text(self.language),
+            ],
+            true,
+        );
     }
 
     /// Gives `event` to the bar of the content browser, and plays what it means.
@@ -1545,6 +1585,11 @@ impl Running {
                 }
                 None => self.config_page = Some(PageId::Shortcuts),
             }
+        }
+        match row {
+            Some(shell::Row::Import) => self.file_asked = Some(FileAsk::Import),
+            Some(shell::Row::SaveAs) => self.file_asked = Some(FileAsk::SaveAs),
+            _ => {}
         }
         let action = row.and_then(|row| row.action(&self.session.editor));
         if let Some(action) = action {
@@ -1934,7 +1979,13 @@ impl Running {
                     return false;
                 };
                 let was_open = field.is_open();
-                let intent = field.event_field(event, rect, &self.inputs.look, &self.text);
+                // Its picker open, the keys the main window has go to it (Escape puts back).
+                let intent = if was_open && !event.is_pointer() {
+                    let size = self.surface.size();
+                    field.event_surface(event, (&self.text, &self.inputs.look), size)
+                } else {
+                    field.event_field(event, rect, &self.inputs.look, &self.text)
+                };
                 // Its value typed in the field keeps the focus; its picker closed gives it back.
                 let closed = was_open && !field.is_open();
                 self.layer_stale = true;
@@ -2576,7 +2627,7 @@ impl App {
             asked: None,
             question: None,
             asker: Asker::Settings,
-            folder_asked: false,
+            file_asked: None,
             picking: None,
             colour_before: None,
             windows: Vec::with_capacity(WindowKind::ALL.len()),
@@ -3625,12 +3676,12 @@ impl App {
                 }
                 Ok(())
             }
-            Gesture::Folder(chosen) => {
+            Gesture::FileBox(chosen) => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 if running.picking.is_none() {
-                    return Err("no box to choose a folder open".to_owned());
+                    return Err("no box of files open".to_owned());
                 }
-                running.take_folder(chosen.map(std::path::PathBuf::from));
+                running.take_files(chosen.map(|path| vec![std::path::PathBuf::from(path)]));
                 Ok(())
             }
             Gesture::DialogButton(index) => {
@@ -4663,8 +4714,8 @@ impl ApplicationHandler<Wake> for App {
         if let Some(running) = self.running.as_mut() {
             running.follow_question(testing);
             running.read_answer();
-            running.follow_folder(testing);
-            running.read_folder();
+            running.follow_files(testing);
+            running.read_files();
         }
         // What the controls open over the content follows them, in windows of its own.
         if let Some(running) = self.running.as_mut()

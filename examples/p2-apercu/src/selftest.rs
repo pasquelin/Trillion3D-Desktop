@@ -185,9 +185,9 @@ pub(crate) enum Gesture {
     Swatch,
     /// Clicks the middle of this piece of the main window, as the mouse would.
     ClickPiece(Hit),
-    /// The system's box to choose a folder answers this folder (none: cancelled), as a person
-    /// choosing in it would.
-    Folder(Option<&'static str>),
+    /// The system's box of files open answers this path (none: cancelled), as a person choosing
+    /// in it would.
+    FileBox(Option<&'static str>),
     /// Presses the « + » of the line of the collections of the content browser.
     NewCollection,
     /// Presses the bar of the content browser until a menu of it opens (its order).
@@ -917,7 +917,7 @@ impl SelfTest {
             ),
             step(Gesture::ChooseInSurface(4), Expect::Picking(true)),
             step(
-                Gesture::Folder(Some("Projects/Rivage")),
+                Gesture::FileBox(Some("Projects/Rivage")),
                 Expect::Recent("Rivage"),
             ),
             step(
@@ -925,7 +925,15 @@ impl SelfTest {
                 Expect::Surface(Some(Owner::Project)),
             ),
             step(Gesture::ChooseInSurface(6), Expect::Picking(true)),
-            step(Gesture::Folder(None), Expect::Picking(false)),
+            step(Gesture::FileBox(None), Expect::Picking(false)),
+            // « Importer des fichiers… » and « Enregistrer la scène sous… » ask the system's
+            // box; what is chosen, the engine does not do yet: the log says so.
+            step(Gesture::SystemMenu(Row::Import), Expect::Picking(true)),
+            step(Gesture::FileBox(Some("Textures/rock.png")), Expect::Refused),
+            step(Gesture::SystemMenu(Row::SaveAs), Expect::Picking(true)),
+            step(Gesture::FileBox(None), Expect::Picking(false)),
+            step(Gesture::SystemMenu(Row::SaveAs), Expect::Picking(true)),
+            step(Gesture::FileBox(Some("Scenes/Main copy")), Expect::Refused),
             step(
                 Gesture::ClickPiece(Hit::Project),
                 Expect::Surface(Some(Owner::Project)),
