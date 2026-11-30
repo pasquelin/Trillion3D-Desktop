@@ -1153,24 +1153,36 @@ pub(crate) fn files(
         x += control;
     }
     x += inset;
-    for icon in [
+    // What the end of the head holds, from the end: close, fold, the list and the icons, the
+    // order, the folders hidden. Before it, the steps of the folders, then the search, which
+    // keeps its width when there is room, shrinks to the room left and gives way when even its
+    // least does not fit; the steps give way too when the panel is narrower still.
+    let tail = paint.p(6.0) + 5 * control + paint.p(theme::SORT_WIDTH) + 4 * inset;
+    let steps = [
         Icon::ArrowLeft,
         Icon::ArrowRight,
         Icon::ArrowUp,
         Icon::Filter,
-    ] {
-        paint.tool(
-            Rect::new(x, y, control, control),
-            Hit::Inert(0),
-            icon,
-            ToolHost::Header,
-            inert,
-        );
-        x += control;
+    ];
+    let steps_width = 4 * control + inset;
+    if x + steps_width + tail <= head.right() {
+        for icon in steps {
+            paint.tool(
+                Rect::new(x, y, control, control),
+                Hit::Inert(0),
+                icon,
+                ToolHost::Header,
+                inert,
+            );
+            x += control;
+        }
+        x += inset;
     }
-    x += inset;
-    let search = paint.p(theme::HEADER_SEARCH);
-    paint.search(Rect::new(x, y, search, control), 3);
+    let room = head.right() - tail - inset - x;
+    let search = paint.p(theme::HEADER_SEARCH).min(room);
+    if search >= paint.p(theme::COLUMN_LEAST) {
+        paint.search(Rect::new(x, y, search, control), 3);
+    }
     // From the end: close, fold, the list (on), the icons, the order, the folders hidden.
     let mut right = head.right() - paint.p(6.0);
     right -= control;
@@ -1222,13 +1234,16 @@ pub(crate) fn files(
     paint.note(sort, Hit::Act(Action::Sort(!descending)));
     paint.select(sort, order, false);
     right -= control + inset;
-    paint.tool(
-        Rect::new(right, y, control, control),
-        Hit::Inert(0),
-        Icon::EyeOff,
-        ToolHost::Header,
-        inert,
-    );
+    // The folders hidden, first to give way when the head is too narrow for it.
+    if right >= x {
+        paint.tool(
+            Rect::new(right, y, control, control),
+            Hit::Inert(0),
+            Icon::EyeOff,
+            ToolHost::Header,
+            inert,
+        );
+    }
     // The tree of the folders.
     let foot = paint.p(theme::STATUS_BAR);
     let area = Rect::new(body.x, body.y, body.width, body.height - foot);
