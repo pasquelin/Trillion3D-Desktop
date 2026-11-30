@@ -1868,6 +1868,60 @@ fn form_line(look: &Look, index: i64) -> PropertyLine {
 }
 
 #[test]
+fn a_form_bounds_its_numbers_takes_the_default_for_a_value_of_another_kind_and_says_what_is_missing()
+ {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = (Rect::new(0, 0, 400, 600), 0);
+    // A default past its bounds, a value given of another kind, a name required left empty.
+    let fields = [
+        FormField {
+            default: FormValue::Number(50.0),
+            ..FIELDS[1]
+        },
+        FormField {
+            default: FormValue::Text("pas un nombre"),
+            ..FIELDS[2]
+        },
+        FIELDS[3],
+    ];
+    let mut form = Form::new(
+        &fields,
+        &[FormValue::Number(70.0), FormValue::Text("7")],
+        &look,
+    );
+    assert_eq!(
+        form.value(0),
+        Some(FormValue::Number(10.0)),
+        "within its bounds"
+    );
+    assert_eq!(
+        form.value(1),
+        Some(FormValue::Number(0.0)),
+        "a text for a number: the empty number"
+    );
+    // At its default, bounded: the button that puts it back has nothing to put back.
+    let reset = center(form_line(&look, 0).action(&look, 1));
+    for event in click(reset) {
+        assert_eq!(
+            form.event_form(event, (&text, &look), rect, &fields),
+            FormIntent::None
+        );
+    }
+    // The name required is empty: the form says it, and its field shows it.
+    assert_eq!(form.missing(&fields), Some(2));
+    let mut drawn = canvas(400, 200);
+    form.draw(&mut drawn, (&text, &look), rect, &fields);
+    let name = form_line(&look, 2).control;
+    assert_eq!(drawn.pixel(name.x + name.w / 2, name.y), Some(look.danger));
+    let typed = center(name);
+    for event in click(typed) {
+        form.event_form(event, (&text, &look), rect, &fields);
+    }
+    form.event_form(Event::Text("Lune"), (&text, &look), rect, &fields);
+    assert_eq!(form.missing(&fields), None);
+}
+
+#[test]
 fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = (Rect::new(0, 0, 400, 600), 0);

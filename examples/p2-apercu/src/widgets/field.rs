@@ -39,6 +39,9 @@ pub(crate) struct TextField {
     style: Option<Style>,
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
+    /// Whether what it holds is refused (a field required left empty): its edge in the color of
+    /// danger.
+    pub(crate) alert: bool,
 }
 
 impl TextField {
@@ -73,6 +76,7 @@ impl TextField {
             over_clear: false,
             style: None,
             disabled: false,
+            alert: false,
         }
     }
 
@@ -295,7 +299,8 @@ impl TextField {
     ) {
         let disabled = self.disabled;
         if self.kind != FieldKind::Bare {
-            paint::field_frame(canvas, look, rect, disabled, None);
+            let edge = self.alert.then_some(look.danger);
+            paint::field_frame(canvas, look, rect, disabled, edge);
         }
         let inner = self.inner(rect, look);
         if self.kind == FieldKind::Search {
