@@ -15,13 +15,7 @@ use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, FocusRules, InputRings, InputShared, ProducerRing, RingSizes};
 use crate::ring::{StampRules, Written};
 use crate::settings::Background;
-use crate::test_support::threads_only_scheduler;
-
-type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-/// Fixed (structure): the looks the test gives a life of a thread to end. Only a life that
-/// never ends reaches it: a slow machine does not change the result.
-const LOOKS: usize = 100_000_000;
+use crate::test_support::{LOOKS, Outcome, threads_only_scheduler};
 
 /// A producer of one life: without a device, it attaches a keyboard; then it presses its key;
 /// one panics once it wrote.

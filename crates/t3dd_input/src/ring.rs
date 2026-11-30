@@ -773,7 +773,8 @@ impl ProducerRing {
     /// bytes, one record each, one after the other at one instant, each but the last flagged
     /// `TEXT_CONTINUES` (a bit of a byte written anyway). Written whole, or counted whole as
     /// one overflow: one look at the free places of the ring per text, never per key. A
-    /// keystroke (one to four bytes) is one record; an empty text writes nothing.
+    /// keystroke (one to four bytes) is one record; an empty text is no event: it writes
+    /// nothing, is neither dated nor counted, and its device is not checked.
     pub fn text(
         &mut self,
         device: InputDeviceId,
@@ -1620,11 +1621,10 @@ mod tests {
         InputKind, InputRecord, NO_WINDOW, RecordFlags, TEXT_PIECE_BYTES, TouchPhase,
     };
     use crate::settings::Background;
-
-    type Outcome = Result<(), Box<dyn std::error::Error>>;
+    use crate::test_support::Outcome;
 
     /// Rings of `records` records over a board of four slots.
-    fn rings(records: usize, max_skew_ms: u32) -> Result<InputRings, Box<dyn std::error::Error>> {
+    fn rings(records: usize, max_skew_ms: u32) -> Outcome<InputRings> {
         let sizes = RingSizes {
             records: NonZeroUsize::new(records).ok_or("no records")?,
             touch_points: NonZeroU16::new(2).ok_or("no places")?,
@@ -1640,7 +1640,7 @@ mod tests {
     }
 
     /// The door of the injection over `rings`, with one injected device.
-    fn open_injection(rings: &mut InputRings) -> Result<InjectionPort, Box<dyn std::error::Error>> {
+    fn open_injection(rings: &mut InputRings) -> Outcome<InjectionPort> {
         Ok(rings
             .open_injection(&[intern("agent")?])
             .ok_or("the injection opens once")?
@@ -1681,7 +1681,7 @@ mod tests {
         ring: &mut ProducerRing,
         kind: DeviceKind,
         path: InputPath,
-    ) -> Result<InputDeviceId, Box<dyn std::error::Error>> {
+    ) -> Outcome<InputDeviceId> {
         Ok(ring
             .attach(kind, path, intern("trial device")?, 1, at(1))
             .map_err(|refusal| format!("{refusal:?}"))?)
@@ -2052,7 +2052,7 @@ mod tests {
     fn two_pads(
         rings: &mut InputRings,
         ring: &mut ProducerRing,
-    ) -> Result<(InputDeviceId, InputDeviceId), Box<dyn std::error::Error>> {
+    ) -> Outcome<(InputDeviceId, InputDeviceId)> {
         let first = device(ring, DeviceKind::Gamepad, InputPath::Gilrs)?;
         let second = device(ring, DeviceKind::Gamepad, InputPath::Gilrs)?;
         drained(rings, 1);

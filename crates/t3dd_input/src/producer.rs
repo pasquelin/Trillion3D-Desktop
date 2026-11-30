@@ -137,8 +137,8 @@ impl LentRing {
     /// The place of `ring`, holding it.
     pub(crate) fn new(ring: ProducerRing) -> Self {
         let place = BoundedQueue::new(NonZeroUsize::MIN);
-        // A new place of one takes its one ring.
-        let _ = place.push(ring);
+        let placed = place.push(ring).is_ok();
+        debug_assert!(placed, "a new place of one takes its one ring");
         Self {
             place: Arc::new(place),
         }
