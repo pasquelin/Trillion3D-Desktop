@@ -3,8 +3,8 @@
 //! still prepares, run no lot. (A switch undone by the shortcut: `generations.rs`.)
 
 use super::common::{
-    Latch, Latched, Log, Outcome, TRACK, Witness, ask, behind, closed, commands, launch_target,
-    prepared_host, present, scheduler, serve_only, until, witness, world,
+    Latch, Latched, Log, Outcome, TRACK, Witness, ask, behind, closed, commands, launch_in_force,
+    launch_target, prepared_host, present, scheduler, serve_only, until, witness, world,
 };
 use t3dd_module::{ModuleHost, ModuleState, PresentModule, ServeReport, ServiceContext};
 
@@ -38,15 +38,13 @@ static P_ORDINARY: PresentModule = present("ordinary", &[], &ORDINARY);
 /// the module cannot be installed before its outcome, which wakes node S3 itself.
 #[test]
 fn an_ordinary_switch_on_runs_two_lots() -> Outcome {
-    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
-    let ordinary_latch = ORDINARY_LATCH.held();
     let scheduler = scheduler()?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let ordinary_latch = ORDINARY_LATCH.held();
     let commands = commands()?;
     let mut host = prepared_host(&[&P_ORDINARY], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let launch = host.launch_recipe(launch_target(&world)?, 0)?;
-    host.graphs_in_force(launch.generation());
-    host.board().give_recipe_back(launch);
+    launch_in_force(&mut host, &world)?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,

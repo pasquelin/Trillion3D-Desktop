@@ -17,7 +17,7 @@ use t3dd_module::{
 use t3dd_settings::{FactSet, FactValue};
 
 /// The fact the tests give: one whose provider, in the facts the engine knows, is `facade`.
-const GIVEN: &str = "os";
+pub(super) const GIVEN: &str = "os";
 
 /// A fact of the same provider the witness does not declare.
 const NOT_DECLARED: &str = "arch";
@@ -170,7 +170,7 @@ impl ModuleDefinition for Silent {
 }
 
 static SILENT: Silent = Silent;
-static P_SILENT: PresentModule = present("facade", &[], &SILENT);
+pub(super) static P_SILENT: PresentModule = present("facade", &[], &SILENT);
 
 /// A module that gives a fact and publishes nothing leaves the board at rest: nothing waits,
 /// and a thousand gatherings of the facts each pay the one load of the flag of the board — no
@@ -262,8 +262,11 @@ fn a_family_declared_over_exact_lines_is_admitted() {
 /// What the keeper of the outbox kept from each of its preparations, in order.
 static KEPT_BY_LIFE: Mutex<Vec<FactOutbox>> = Mutex::new(Vec::new());
 
-/// A module that keeps the outbox of each of its lives and publishes nothing by itself.
-struct OutboxKeeper;
+/// A module that keeps in `kept` the outbox of each of its lives and publishes nothing by
+/// itself.
+pub(super) struct OutboxKeeper {
+    pub(super) kept: &'static Mutex<Vec<FactOutbox>>,
+}
 
 impl ModuleDefinition for OutboxKeeper {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
@@ -276,7 +279,7 @@ impl ModuleDefinition for OutboxKeeper {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        KEPT_BY_LIFE
+        self.kept
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(context.facts_out().clone());
@@ -284,7 +287,9 @@ impl ModuleDefinition for OutboxKeeper {
     }
 }
 
-static OUTBOX_KEEPER: OutboxKeeper = OutboxKeeper;
+static OUTBOX_KEEPER: OutboxKeeper = OutboxKeeper {
+    kept: &KEPT_BY_LIFE,
+};
 static P_OUTBOX_KEEPER: PresentModule = present("facade", &[], &OUTBOX_KEEPER);
 
 /// The outbox of a life that stopped refuses to publish, and what it published before the

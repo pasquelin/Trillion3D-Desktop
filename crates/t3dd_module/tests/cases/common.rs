@@ -1249,6 +1249,15 @@ pub fn launch_target(world: &World) -> Outcome<OwnedStepTarget> {
     })
 }
 
+/// The recipe of the launch of `host` for `world`, its graphs said in force, then given back,
+/// compiled, as the facade does.
+pub fn launch_in_force(host: &mut ModuleHost, world: &World) -> Outcome {
+    let launch = host.launch_recipe(launch_target(world)?, 0)?;
+    host.graphs_in_force(launch.generation());
+    host.board().give_recipe_back(launch);
+    Ok(())
+}
+
 /// A host of `present` and the world that reads the sets of `service`: every module asked on
 /// under `all_on`, none otherwise, and the recipe of the launch taken with those sets.
 pub fn launched(

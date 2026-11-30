@@ -241,7 +241,7 @@ static FIRST_COUNTED: Counted = Counted {
 static P_FIRST_COUNTED: PresentModule = present("tuned", &[], &FIRST_COUNTED);
 
 /// The width the test of the first change writes.
-const WRITTEN_WIDTH: u64 = 12;
+pub(super) const WRITTEN_WIDTH: u64 = 12;
 
 /// The first set a pass changes reaches its module, and the lot that tells it allocates
 /// nothing: the room of the ranks was reserved at the recipe of the launch.

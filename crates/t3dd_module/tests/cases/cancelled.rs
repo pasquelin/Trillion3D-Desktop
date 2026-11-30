@@ -19,9 +19,9 @@ static P_STOPPED: PresentModule = present("held_back", &[], &STOPPED);
 /// host.
 #[test]
 fn the_stop_of_the_host_records_the_failure_kept_for_a_preparation() -> Outcome {
-    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
-    let stopped_latch = STOPPED_LATCH.held();
     let scheduler = scheduler()?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let stopped_latch = STOPPED_LATCH.held();
     let (mut host, commands) = said_host(&[&P_STOPPED], false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {

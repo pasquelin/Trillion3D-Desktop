@@ -29,9 +29,9 @@ const CARD: &str = "test_card";
 const WATCH_PAUSE: Duration = Duration::from_millis(1);
 
 /// What a blocked module keeps: a number, and a count of its drops.
-struct Kept {
-    number: u32,
-    dropped: &'static AtomicUsize,
+pub(super) struct Kept {
+    pub(super) number: u32,
+    pub(super) dropped: &'static AtomicUsize,
 }
 
 impl Drop for Kept {

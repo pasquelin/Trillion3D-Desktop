@@ -9,20 +9,17 @@ use super::common::{
     Latch, Outcome, TRACK, ask, behind, closed, commands, launched, present, scheduler, serve_with,
     settings_service, write_setting,
 };
-use super::settings::TunedSettings;
+use super::settings::{TunedSettings, WRITTEN_WIDTH};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
+    RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
     FactSet, FieldBits, SettingRef, SettingSetDecl, SettingSetValue, SettingValue, Settings,
 };
-
-/// The width the test writes while the module prepares.
-const WRITTEN_WIDTH: u64 = 12;
 
 /// A module that declares the set of its setting `width`, whose preparation waits for its
 /// latch, and that keeps every width it is told, in order.
@@ -105,9 +102,9 @@ static P_HELD: PresentModule = present("tuned", &[], &HELD);
 /// the older copy of its world.
 #[test]
 fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
-    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
-    let held_latch = HELD_LATCH.held();
     let scheduler = scheduler()?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let held_latch = HELD_LATCH.held();
     let commands = commands()?;
     let mut service =
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
@@ -124,9 +121,13 @@ fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
         "tuned.width",
         SettingValue::Unsigned(WRITTEN_WIDTH),
     );
-    // The pass of the change: the module still prepares, nothing is told.
-    serve_with(&mut host, &mut ctx, &mut service);
-    assert_eq!(host.board().state_of("tuned"), Some(ModuleState::Starting));
+    // The pass of the change: the module still prepares, nothing is installed nor told.
+    let report = serve_with(&mut host, &mut ctx, &mut service);
+    assert_eq!(
+        (report.installed, report.settings_told),
+        (0, 0),
+        "{report:?}"
+    );
     held_latch.open();
     // The preparation ran, its outcome given: the next pass installs it, no set changed.
     assert!(behind(&scheduler)?);
@@ -170,9 +171,9 @@ static P_TRACKWISE: PresentModule = present("trackwise", &[], &TRACKWISE);
 /// pass, the common ones — never the value of its world, then the common one over it.
 #[test]
 fn a_set_per_world_is_told_the_same_at_install_and_by_the_pass() -> Outcome {
-    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
-    let trackwise_latch = TRACKWISE_LATCH.held();
     let scheduler = scheduler()?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let trackwise_latch = TRACKWISE_LATCH.held();
     let commands = commands()?;
     let mut service = settings_service(
         &[("trackwise", TrackwiseSettings::DECL)],

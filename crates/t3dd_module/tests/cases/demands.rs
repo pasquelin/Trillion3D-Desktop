@@ -81,9 +81,9 @@ const CROSSED_OFF: u64 = 33;
 /// module stays off.
 #[test]
 fn disable_during_preparation_says_both() -> Outcome {
-    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
-    let crossed_latch = CROSSED_LATCH.held();
     let scheduler = scheduler()?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let crossed_latch = CROSSED_LATCH.held();
     let (mut host, commands) = said_host(&[&P_CROSSED], false, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
     let mut world = world()?;
@@ -138,9 +138,9 @@ static P_NEXT: PresentModule = present("next_service", &[], &NEXT);
 /// preparation runs until node S3 posts it, then it runs.
 #[test]
 fn preparation_is_posted_at_the_next_service() -> Outcome {
-    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
-    let next_latch = NEXT_LATCH.held();
     let scheduler = scheduler()?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let next_latch = NEXT_LATCH.held();
     let commands = commands()?;
     let mut host = prepared_host(&[&P_NEXT], false, &scheduler, &commands)?;
     let mut world = world()?;
@@ -178,9 +178,9 @@ static P_TWICE: PresentModule = present("twice", &[], &TWICE);
 /// starting.)
 #[test]
 fn a_second_enable_posts_no_second_preparation() -> Outcome {
-    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
-    let twice_latch = TWICE_LATCH.held();
     let scheduler = scheduler()?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let twice_latch = TWICE_LATCH.held();
     let commands = commands()?;
     let mut host = prepared_host(&[&P_TWICE], false, &scheduler, &commands)?;
     let mut world = world()?;
@@ -235,9 +235,9 @@ const KID_INVOCATION: u64 = 36;
 /// failure.
 #[test]
 fn a_failed_requirement_fails_its_dependents() -> Outcome {
-    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
-    let kid_latch = KID_LATCH.held();
     let scheduler = scheduler()?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let kid_latch = KID_LATCH.held();
     let (mut host, commands) = said_host(&[&P_PARENT, &P_KID], false, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
     let mut world = world()?;

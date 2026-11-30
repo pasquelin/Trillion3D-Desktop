@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use super::common::{
     DIRECTORY, Latch, Latched, Log, Outcome, Step, TRACK, Witness, ask, behind, board_registry,
-    closed, commands, journal_lines_after, launch_target, points_with_work, prepared_host, present,
-    result, scheduler, serve_only, until, values, witness, world,
+    closed, commands, journal_lines_after, launch_in_force, launch_target, points_with_work,
+    prepared_host, present, result, scheduler, serve_only, until, values, witness, world,
 };
 use t3dd_base::MonotonicClock;
 use t3dd_ecs::AuthorityCheck;
@@ -416,10 +416,7 @@ fn a_quick_off_then_on_keeps_the_module_systems() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_QUICK_BASE, &P_QUICK_TOP], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let launch = host.launch_recipe(launch_target(&world)?, 0)?;
-    host.graphs_in_force(launch.generation());
-    // Compiled and in force: the facade gives the recipe of the launch back.
-    host.board().give_recipe_back(launch);
+    launch_in_force(&mut host, &world)?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -530,15 +527,13 @@ fn compile_posted(host: &ModuleHost) -> Outcome<u64> {
 /// without it.
 #[test]
 fn a_request_during_preparation_is_in_the_next_recipe() -> Outcome {
-    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
-    let held_latch = HELD_LATCH.held();
     let scheduler = scheduler()?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let held_latch = HELD_LATCH.held();
     let commands = commands()?;
     let mut host = prepared_host(&[&P_HELD, &P_NEXT], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let launch = host.launch_recipe(launch_target(&world)?, 0)?;
-    host.graphs_in_force(launch.generation());
-    host.board().give_recipe_back(launch);
+    launch_in_force(&mut host, &world)?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,

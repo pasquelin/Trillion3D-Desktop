@@ -3,9 +3,10 @@
 //! scheduler refuses ends a life that keeps saying the facts of the life before it absent.
 
 use super::common::{
-    Inert, Outcome, TRACK, ask, closed, commands, hold_job_places, prepared_host, present,
-    scheduler, serve, serve_until, serve_with, settings_service, world,
+    Outcome, TRACK, ask, closed, commands, hold_job_places, prepared_host, present, scheduler,
+    serve, serve_until, serve_with, settings_service, world,
 };
+use super::facts::{GIVEN, P_SILENT};
 use super::settings::TunedSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
@@ -84,31 +85,6 @@ fn an_installation_whose_first_notice_panics_is_a_failure() -> Outcome {
     Ok(())
 }
 
-/// The fact the module of the test gives, one the engine knows.
-const GIVEN: &str = "os";
-
-/// A module that gives `GIVEN`, without publishing it.
-struct Giver;
-
-impl ModuleDefinition for Giver {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.fact(GIVEN);
-        Ok(declared)
-    }
-
-    fn prepare(
-        &self,
-        _context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(Inert))
-    }
-}
-
-static GIVER: Giver = Giver;
-/// Named as the provider of `os` among the facts the engine knows.
-static P_GIVER: PresentModule = present("facade", &[], &GIVER);
-
 /// A module stopped, whose facts said absent are not gathered yet, switched on again while the
 /// scheduler refuses its preparation: the life the refusal ends says them absent again, so that
 /// the gathering still finds them.
@@ -116,7 +92,7 @@ static P_GIVER: PresentModule = present("facade", &[], &GIVER);
 fn a_refused_preparation_keeps_the_absences_of_the_life_before() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
-    let mut host = prepared_host(&[&P_GIVER], true, &scheduler, &commands)?;
+    let mut host = prepared_host(&[&P_SILENT], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,

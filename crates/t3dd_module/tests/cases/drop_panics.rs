@@ -88,9 +88,9 @@ static P_LATE: PresentModule = present("fused_late", &[], &LATE);
 /// panics; node S3 goes on, and the module is off.
 #[test]
 fn a_drop_that_panics_at_an_outcome_is_caught() -> Outcome {
-    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
-    let late_gate = LATE_GATE.held();
     let scheduler = scheduler()?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let late_gate = LATE_GATE.held();
     let commands = commands()?;
     let mut host = prepared_host(&[&P_LATE], false, &scheduler, &commands)?;
     let mut world = world()?;

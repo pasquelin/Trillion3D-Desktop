@@ -43,7 +43,12 @@ fn the_last_cause_outlives_the_history() -> Outcome {
     host.board()
         .history()
         .read_after(0, |_, change| recorded.push(change.place));
-    assert_eq!(recorded.len(), 1, "the history keeps one change");
+    let kept = u32::try_from(
+        host.board()
+            .place_of("kept_last")
+            .ok_or("the module kept")?,
+    )?;
+    assert_eq!(recorded, [kept], "the history keeps the last change only");
     let described: ModuleDescription = result(
         &commands,
         "module.describe",

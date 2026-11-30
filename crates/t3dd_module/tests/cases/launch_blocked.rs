@@ -3,6 +3,7 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use super::blocked::Kept;
 use super::common::{
     DIRECTORY, Fault, Log, Outcome, Step, Witness, closed, commands, prepare_every, present,
     scheduler, values, witness,
@@ -12,17 +13,6 @@ use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
     PresentModule, codes,
 };
-
-/// What a module blocked at the launch keeps: it counts its drops.
-struct Kept {
-    drops: &'static AtomicUsize,
-}
-
-impl Drop for Kept {
-    fn drop(&mut self) {
-        self.drops.fetch_add(1, Ordering::Relaxed);
-    }
-}
 
 /// A module whose preparation says it blocked, keeping a `Kept`.
 struct BlocksAtLaunch {
@@ -41,7 +31,10 @@ impl ModuleDefinition for BlocksAtLaunch {
         Err(context.blocked(
             "test_launch_card",
             t3dd_base::message!("no card of the tests at the launch"),
-            Some(Box::new(Kept { drops: self.drops })),
+            Some(Box::new(Kept {
+                number: 0,
+                dropped: self.drops,
+            })),
         ))
     }
 }

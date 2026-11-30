@@ -3,10 +3,10 @@
 //! undone afterwards still takes the shortcut, with no recipe built.
 
 use super::common::{
-    Log, Outcome, TRACK, Witness, ask, closed, commands, launch_target, prepared_host, present,
-    scheduler, serve, serve_only, witness, world,
+    Log, Outcome, Step, TRACK, Witness, ask, closed, commands, launch_in_force, prepared_host,
+    present, scheduler, serve, serve_only, until, witness, world,
 };
-use t3dd_module::{ModuleState, PresentModule, ServiceContext, codes};
+use t3dd_module::{PresentModule, ServiceContext, codes};
 
 static STAYING_LOG: Log = Log::new();
 static STAYING: Witness = witness("staying", &STAYING_LOG);
@@ -24,9 +24,7 @@ fn a_refusal_that_fails_nothing_leaves_no_recipe_in_flight() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_STAYING, &P_LEAVING], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let launch = host.launch_recipe(launch_target(&world)?, 0)?;
-    host.graphs_in_force(launch.generation());
-    host.board().give_recipe_back(launch);
+    launch_in_force(&mut host, &world)?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -49,10 +47,8 @@ fn a_refusal_that_fails_nothing_leaves_no_recipe_in_flight() -> Outcome {
         host.board().generation_in_force(),
         host.board().wanted_generation()
     );
-    assert_eq!(
-        host.board().state_of("leaving"),
-        Some(ModuleState::Starting)
-    );
+    // Its preparation posted by that pass: the launch prepared it once, the pass again.
+    assert!(until(|| LEAVING_LOG.of(Step::Prepare).len() == 2));
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())
