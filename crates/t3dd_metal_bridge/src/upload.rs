@@ -18,6 +18,7 @@ use core::mem::MaybeUninit;
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
+use crossbeam_utils::CachePadded;
 use objc2::rc::Retained;
 use objc2_metal::MTLBuffer;
 
@@ -126,7 +127,9 @@ impl RegionWord {
     }
 }
 
-/// A region of the ring: its word, and the bytes taken in its turn.
+/// A region of the ring: its word, and the bytes taken in its turn. Each holds a line of cache of
+/// its own in the ring ([`CachePadded`], the size of the line of the target): the reopening of a
+/// region, or the slices of another, never dirty the line the recorders of this one share.
 #[derive(Debug)]
 struct Region {
     /// Its [`RegionWord`].
@@ -212,8 +215,8 @@ pub struct UploadRing {
     base: AtomicPtr<u8>,
     /// The bytes of each region, a multiple of [`UPLOAD_SLICE_ALIGNMENT`].
     region_bytes: usize,
-    /// Each region: its word, and the bytes taken in its turn.
-    regions: Box<[Region]>,
+    /// Each region: its word, and the bytes taken in its turn, on its own line of cache.
+    regions: Box<[CachePadded<Region>]>,
 }
 
 impl BridgeDevice {
@@ -254,9 +257,11 @@ impl BridgeDevice {
             base: AtomicPtr::new(base),
             region_bytes,
             regions: (0..regions.get())
-                .map(|_| Region {
-                    word: AtomicU64::new(RegionWord::CLOSED.0),
-                    position: AtomicUsize::new(0),
+                .map(|_| {
+                    CachePadded::new(Region {
+                        word: AtomicU64::new(RegionWord::CLOSED.0),
+                        position: AtomicUsize::new(0),
+                    })
                 })
                 .collect(),
         })
@@ -668,6 +673,34 @@ mod tests {
             16,
             "the alignment told is the one applied"
         );
+    }
+
+    /// `upload_regions_hold_a_line_of_cache_each` (§3.8): no two regions of a ring share a line of
+    /// cache, of the size the library gives for the target: the starts of two regions next to each
+    /// other are a whole line apart, and each starts on a line. On each path.
+    #[test]
+    fn upload_regions_hold_a_line_of_cache_each() {
+        let line = core::mem::align_of::<CachePadded<()>>();
+        for (adapter, api) in paths() {
+            let opened = open(adapter, &options(api)).must();
+            let ring = opened
+                .device
+                .create_upload_ring(&ring_desc(), REGIONS)
+                .must();
+            let starts: Vec<usize> = ring
+                .regions
+                .iter()
+                .map(|region| core::ptr::from_ref::<Region>(region).addr())
+                .collect();
+            assert!(
+                starts.iter().all(|start| start % line == 0),
+                "{api:?}: a region off its line"
+            );
+            assert!(
+                starts.windows(2).all(|pair| pair[1] - pair[0] >= line),
+                "{api:?}: two regions on one line of {line} bytes"
+            );
+        }
     }
 
     /// `upload_slice_feeds_a_wide_texture_copy` (§3.8): a slice is the source of a copy to a
