@@ -200,6 +200,9 @@ pub(crate) enum Gesture {
     ReplaceShortcut,
     /// Drags across the square of the picker of a colour open in its window.
     DragPicker,
+    /// Walks down the list open of the field of a file of this place to its foot with the arrow,
+    /// and takes it with Enter: « Parcourir… ».
+    BrowseAsset(u8),
     /// Presses this key in the window of the picker of a colour open.
     PickerKey(Key),
     /// The button of the system that closes the window of the picker of a colour.
@@ -857,6 +860,14 @@ impl SelfTest {
                 Expect::Surface(Some(Owner::Asset(0))),
             ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
+            // « Parcourir… » at the foot of its list asks the system's box of files; the file
+            // chosen, the engine does not take yet: the log says so.
+            step(
+                Gesture::ClickPiece(Hit::Asset(0)),
+                Expect::Surface(Some(Owner::Asset(0))),
+            ),
+            step(Gesture::BrowseAsset(0), Expect::Picking(true)),
+            step(Gesture::FileBox(Some("Skies/dawn.hdr")), Expect::Refused),
             step(
                 Gesture::Click(Action::Panel(PanelId::GameMode, true)),
                 Expect::Panel(PanelId::GameMode, true),

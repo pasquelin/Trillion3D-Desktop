@@ -29,7 +29,7 @@ use crate::session::Session;
 use crate::text::{Cut, Style, Text};
 use crate::widgets::WindowHead;
 use crate::widgets::{
-    self, Button, ButtonKind, ButtonState, CaptureIntent, Chip, ColorField, ColorIntent,
+    self, AlertLine, Button, ButtonKind, ButtonState, CaptureIntent, Chip, ColorField, ColorIntent,
     DialogWords, EmptyState, Event, FieldKind, Intent, Key, KeyCapture, Look, Mods, NavIntent,
     NavList, NavPage, NumberField, NumberSpec, Rect, ResetButton, ScrollBar, SectionHead,
     SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
@@ -169,7 +169,8 @@ struct Conflict {
     combination: (Key, Mods),
     /// The words of the warning (the name of the command that holds it).
     words: String,
-    replace: ButtonState,
+    /// The line of the warning and its button that replaces.
+    replace: AlertLine,
 }
 
 /// What a capture of a shortcut shows, for the self-test.
@@ -1183,18 +1184,20 @@ impl Config {
         }
     }
 
-    /// The words and the button of the warning of a combination held, if the view shows it.
-    fn conflict_parts(&self, text: &Text, look: &Look) -> Option<(Rect, Rect)> {
+    /// The line of the warning of a combination held, if the view shows it.
+    fn conflict_row(&self, text: &Text, look: &Look) -> Option<Rect> {
         let (_, rect) = self
             .visible
             .iter()
             .find(|(item, _)| *item == Item::Conflict)?;
-        Some(conflict_parts(
-            text,
-            look,
-            *rect,
-            Label::ShortcutReplace.text(self.language),
-        ))
+        Some(SettingLine::alert_row(text, look, *rect))
+    }
+
+    /// The words and the button of the warning of a combination held, if the view shows it.
+    fn conflict_parts(&self, text: &Text, look: &Look) -> Option<(Rect, Rect)> {
+        let row = self.conflict_row(text, look)?;
+        let replace = Label::ShortcutReplace.text(self.language);
+        Some(AlertLine::parts(text, look, row, replace))
     }
 
     /// The combination of the warning replaces the shortcut of its line: the command that held
@@ -1255,7 +1258,7 @@ impl Config {
                 holder,
                 combination: (key, mods),
                 words,
-                replace: ButtonState::default(),
+                replace: AlertLine::default(),
             });
             self.show(text, look);
         }
@@ -1449,11 +1452,12 @@ impl Config {
                     self.row_event(index, event, line.control, (text, look));
                 }
                 Item::Conflict => {
-                    let Some((_, button)) = self.conflict_parts(text, look) else {
+                    let Some(row) = self.conflict_row(text, look) else {
                         continue;
                     };
+                    let replace = Label::ShortcutReplace.text(self.language);
                     let pressed = self.conflict.as_mut().is_some_and(|conflict| {
-                        conflict.replace.event(event, button) == Intent::Pressed
+                        conflict.replace.event(event, (text, look), row, replace) == Intent::Pressed
                     });
                     if pressed {
                         self.replace_shortcut(text, look);
@@ -1774,23 +1778,12 @@ impl Config {
                 Item::Conflict => {
                     let replace = Label::ShortcutReplace.text(self.language);
                     if let Some(conflict) = &self.conflict {
-                        let (words, button) = conflict_parts(text, look, rect, replace);
-                        let top = text.centred(look.menu_style, words.y, words.h);
-                        widgets::draw_alert(
+                        let row = SettingLine::alert_row(text, look, rect);
+                        conflict.replace.draw(
                             canvas,
-                            text,
-                            look,
-                            (words.x, top),
-                            words.w,
-                            &conflict.words,
-                        );
-                        Button::draw(
-                            canvas,
-                            text,
-                            look,
-                            button,
-                            (replace, ButtonKind::Neutral),
-                            &conflict.replace,
+                            (text, look),
+                            row,
+                            (&conflict.words, replace),
                         );
                     }
                 }
@@ -2155,31 +2148,6 @@ impl Config {
             );
         }
     }
-}
-
-/// The words and the button `replace` of the warning of a combination held, at `rect`: the words
-/// from the start of the line, the button under the end of the control.
-fn conflict_parts(text: &Text, look: &Look, rect: Rect, replace: &str) -> (Rect, Rect) {
-    let line = SettingLine::at(
-        text,
-        look,
-        Rect::new(
-            rect.x,
-            rect.y - look.setting_padding,
-            rect.w,
-            rect.h + look.setting_padding,
-        ),
-    );
-    let control = line.control;
-    let width = Button::width(text, look, replace).min(control.w);
-    let button = Rect::new(control.right() - width, control.y, width, control.h);
-    let words = Rect::new(
-        line.label.x,
-        control.y,
-        (button.x - look.gap - line.label.x).max(0),
-        control.h,
-    );
-    (words, button)
 }
 
 /// The line among `rows` whose shortcut holds `combination`, other than the line `editing`, whose

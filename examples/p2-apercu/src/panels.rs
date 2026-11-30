@@ -1795,6 +1795,9 @@ impl Lines<'_> {
             .flatten();
         let spec = asset_spec(place, paint.language, chosen);
         if let Some(field) = paint.inputs.assets.get_mut(usize::from(place)) {
+            // The line at the foot of its list that asks the system's box of files, in the
+            // language of the window.
+            field.set_browse(Some(Label::BrowseFile.text(paint.language)));
             field.draw(
                 paint.canvas,
                 paint.text,

@@ -235,6 +235,8 @@ enum FileAsk {
     Import,
     /// Where to save the scene.
     SaveAs,
+    /// The file of a field of a file (its « Parcourir… »).
+    Asset,
 }
 
 /// A box of files of the system, open, and what it was asked for.
@@ -1137,10 +1139,15 @@ impl Running {
 
     /// What the field of a file of place `place` meant: a file of example chosen is kept.
     fn take_asset(&mut self, place: u8, intent: widgets::AssetIntent) {
-        if let widgets::AssetIntent::Chosen(index) = intent
-            && let Some(chosen) = self.inputs.asset_chosen.get_mut(usize::from(place))
-        {
-            *chosen = Some(index);
+        match intent {
+            widgets::AssetIntent::Chosen(index) => {
+                if let Some(chosen) = self.inputs.asset_chosen.get_mut(usize::from(place)) {
+                    *chosen = Some(index);
+                }
+            }
+            // « Parcourir… »: the system's box of files.
+            widgets::AssetIntent::Browse => self.file_asked = Some(FileAsk::Asset),
+            _ => {}
         }
     }
 
@@ -1468,6 +1475,7 @@ impl Running {
             FileAsk::Project => (asks::FileBox::Folder, Label::OpenProject),
             FileAsk::Import => (asks::FileBox::Files, Label::ImportFiles),
             FileAsk::SaveAs => (asks::FileBox::Save, Label::SaveSceneAs),
+            FileAsk::Asset => (asks::FileBox::Files, Label::BrowseFile),
         };
         let words = (title.text(self.language), panels::SCENE_NAME);
         self.picking = Some(if testing {
@@ -1517,6 +1525,7 @@ impl Running {
             }
             FileAsk::Import => Label::ImportFiles,
             FileAsk::SaveAs => Label::SaveSceneAs,
+            FileAsk::Asset => Label::BrowseFile,
         };
         let count = chosen.len().to_string();
         self.log.noted(
@@ -4151,6 +4160,21 @@ impl App {
                 ] {
                     running.give_picker(event);
                 }
+                Ok(())
+            }
+            Gesture::BrowseAsset(place) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.focus != Some(Hit::Asset(place)) {
+                    return Err("the field of a file has not the focus".to_owned());
+                }
+                let files = crate::sample_data::ASSET_FILES
+                    .get(usize::from(place))
+                    .map_or(0, |files| files.len());
+                let mods = widgets::Mods::NONE;
+                for _ in 0..=files {
+                    running.give_focused(widgets::Event::Key(widgets::Key::Down, mods));
+                }
+                running.give_focused(widgets::Event::Key(widgets::Key::Enter, mods));
                 Ok(())
             }
             Gesture::PickerKey(key) => {
