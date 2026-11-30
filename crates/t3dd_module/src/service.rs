@@ -15,7 +15,6 @@
 //! `ModuleHost::serve` pays at rest; at the trim, the test of the demand.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::MonotonicClock;
@@ -66,14 +65,8 @@ impl ExclusiveTask for ModuleServiceNode {
         let main = service.main.as_deref_mut();
         let Some(host) = host_of(&mut service.bundle) else {
             // Off the steady state: a fault of the facade, said and counted.
-            let counts = &self.board.counts;
-            counts.not_lent.fetch_add(1, Ordering::Relaxed);
-            if let Some(settings) = main.and_then(|load| load.settings.as_deref_mut())
-                && !settings.take_changed_sets().is_empty()
-            {
-                counts.settings_missed.store(true, Ordering::Release);
-                counts.missed_lots.fetch_add(1, Ordering::Relaxed);
-            }
+            self.board
+                .take_missed(main.and_then(|load| load.settings.as_deref_mut()));
             t3dd_journal::journal!(
                 error,
                 "module",

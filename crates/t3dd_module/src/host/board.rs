@@ -15,6 +15,7 @@ use std::num::NonZeroUsize;
 use t3dd_base::{EngineError, KnownModule, ModuleName, TrackId};
 use t3dd_collections::{BoundedQueue, NameId, RingReader};
 use t3dd_ecs::AuthorityCheck;
+use t3dd_settings::commands::SettingsService;
 
 use super::history::ModuleChange;
 use super::recipe::GraphRecipe;
@@ -658,6 +659,22 @@ impl ModuleBoard {
         self.wake();
     }
 
+    /// What node S3 does in a lot of the main track that came without the host: counted, and
+    /// the sets `settings` changed taken, so that no pass piles up, and noted to be told — every
+    /// set, every field marked — at the first lot that lends the host. A few atomic writes, off
+    /// the steady state: a fault of the facade.
+    pub(crate) fn take_missed(&self, settings: Option<&mut SettingsService>) {
+        let counts = &self.counts;
+        // Counts that `module.status` reads alone: nothing is ordered by them.
+        counts.not_lent.fetch_add(1, Ordering::Relaxed);
+        if let Some(settings) = settings
+            && !settings.take_changed_sets().is_empty()
+        {
+            counts.settings_missed.store(true, Ordering::Release);
+            counts.missed_lots.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Takes the flag of work: whether node S3 had some.
     pub(crate) fn take_waiting(&self) -> bool {
         self.take(ModuleDemand::WORK)
@@ -962,6 +979,111 @@ mod tests {
             api_catalog: [0; FINGERPRINT_PART_BYTES],
         },
     };
+
+    /// The ranks of the sets the core is told of, shared with the test.
+    struct ToldRanks(std::sync::Arc<std::sync::Mutex<Vec<usize>>>);
+
+    impl crate::host::CoreSettingsSink for ToldRanks {
+        fn sets_changed(&mut self, sets: &[usize], _registry: &t3dd_settings::SettingsRegistry) {
+            if let Ok(mut told) = self.0.lock() {
+                told.extend_from_slice(sets);
+            }
+        }
+    }
+
+    /// Fixed (structure): the invocation and the source of the write of the test.
+    const WRITE_INVOCATION: u64 = 1;
+    const SAVES_SOURCE: u32 = 7;
+
+    /// A lot of the main track that came without the host loses no set: the sets changed are
+    /// taken, so that no pass piles up, and counted; the first service of the host that is lent
+    /// the registry tells the core of every set.
+    #[test]
+    fn a_lot_without_the_host_loses_no_set() -> Result<(), Box<dyn std::error::Error>> {
+        use t3dd_settings::{EntryValue, SettingTarget, SettingValue, SettingsEntry, Source};
+
+        let facts = HostFacts {
+            kind: HostKind::Game,
+            profile: HostProfile::Development,
+            output: ShippedOutput::Development,
+            capabilities: Capabilities::NONE,
+            caller_may_wait: true,
+            session_seed: SessionSeed(0x5e),
+            steps_per_second: 120,
+            project_fingerprint: 0x5e7,
+        };
+        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+        let commands = RegistryBuilder::new(&[], &settings, facts).freeze()?;
+        let mut builder =
+            t3dd_settings::SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        // The keys of `module.*.initial_state` first: a keyed set is refused before its keys.
+        builder.declare_keys("modules", &[]);
+        builder.add_set(
+            ModuleName("module"),
+            crate::settings::ModuleStateSettings::DECL,
+        )?;
+        let (registry, _) = builder.freeze()?;
+        let compiler = registry.profile_compiler();
+        let mut service = t3dd_settings::commands::SettingsService::new(
+            registry,
+            compiler,
+            t3dd_command::CallSource::interface(SAVES_SOURCE).id(),
+        );
+        let values = crate::host::ModuleHostValues {
+            history_records: NonZeroUsize::MIN,
+            install_budget_fraction: 0.25,
+            prepare_warn: t3dd_base::NanoDuration(1),
+            max_dedicated_threads: 1,
+        };
+        let mut host =
+            crate::host::ModuleHost::declare(&[], &[], values, t3dd_base::MonotonicClock::start())?;
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        host.set_core_settings(Box::new(ToldRanks(std::sync::Arc::clone(&told))));
+        service.apply(
+            WRITE_INVOCATION,
+            SettingsEntry::Write(t3dd_settings::WriteRequest {
+                target: SettingTarget::Name(Box::from("module.thread_stop_grace_ms")),
+                value: EntryValue::Value(SettingValue::Unsigned(9)),
+                source: Source::Session,
+                dry_run: false,
+            }),
+        );
+        service.close_pass(&commands);
+        let board = host.board();
+        board.take_missed(Some(&mut service));
+        assert!(service.take_changed_sets().is_empty(), "no pass piles up");
+        let counts = &board.counts;
+        assert!(counts.settings_missed.load(Ordering::Acquire));
+        assert_eq!(counts.missed_lots.load(Ordering::Acquire), 1);
+        assert_eq!(counts.not_lent.load(Ordering::Acquire), 1);
+        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
+        let rules = t3dd_ecs::EcsRules::with_rules(t3dd_ecs::EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        });
+        let mut world = t3dd_ecs::World::new(&types, &rules)?;
+        let mut ctx = crate::contract::ServiceContext {
+            track: t3dd_base::TrackId::from_raw(0),
+            world: &mut world,
+        };
+        let set_count = service.registry().set_count();
+        host.serve(
+            &mut ctx,
+            crate::host::ServeLent {
+                settings: Some(&mut service),
+                budget: None,
+            },
+        );
+        let told: Vec<usize> = told.lock().map(|told| told.clone()).unwrap_or_default();
+        assert_eq!(told, (0..set_count).collect::<Vec<_>>(), "every set told");
+        assert!(!counts.settings_missed.load(Ordering::Acquire));
+        Ok(())
+    }
 
     /// Fixed (structure): the writes of the test, enough for the reader to cross many of them.
     const WRITES: u64 = 200_000;
