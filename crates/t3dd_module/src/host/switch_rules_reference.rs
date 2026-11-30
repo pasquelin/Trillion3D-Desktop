@@ -820,7 +820,9 @@ impl TestHost {
             | HostEvent::AskedByHost(_)
             | HostEvent::LaunchCancelled(_) => {}
         }
+        let before = self.demands();
         self.rules.event(event, &mut self.out);
+        self.check_wanted(&before);
         self.carry_out();
     }
 
@@ -849,6 +851,25 @@ impl TestHost {
         );
         self.asked.remove(&invocation);
         self.free.push(place);
+    }
+
+    /// The demand of each module, as the host reads it.
+    fn demands(&self) -> Vec<bool> {
+        (0..self.held.len())
+            .map(|module| self.rules.asked(module))
+            .collect()
+    }
+
+    /// (9) At each entry: every module whose demand changed, read before and after by the host,
+    /// is in the list the entry gives (`wanted`).
+    fn check_wanted(&self, before: &[bool]) {
+        for (module, &was) in before.iter().enumerate() {
+            assert!(
+                was == self.rules.asked(module) || self.out.wanted.contains(&module),
+                "every demand changed is said: {module}, after {:?}",
+                self.played
+            );
+        }
     }
 
     /// At each entry: its acts, and the switch-ons it ends that the host says, go by
@@ -939,7 +960,9 @@ impl TestHost {
             let phases = self.phases();
             self.reference
                 .apply(invocation, SwitchRequest::of_word(word), &phases);
+            let before = self.demands();
             self.rules.apply(place, invocation, word, &mut self.out);
+            self.check_wanted(&before);
             self.carry_out();
         }
     }
