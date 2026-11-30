@@ -1263,7 +1263,9 @@ fn draw_panels(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut PanelS
         ("Densité", "L'espace entre les lignes"),
         true,
     );
-    state.reset.draw_kept(canvas, (text, look), line.reset, true);
+    state
+        .reset
+        .draw_kept(canvas, (text, look), line.reset, true);
     let table = Rect::new(left, row.bottom() + unit / 2, 14 * unit, 4 * unit);
     let columns = columns_for(look);
     state

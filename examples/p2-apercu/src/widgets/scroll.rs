@@ -1,6 +1,7 @@
 //! The bar of a view that scrolls, drawn over its content at its end edge as the system of the
 //! Mac draws it: a rounded thumb, faint at rest, full under the pointer or dragged; nothing when
-//! all the content fits. The wheel over the view scrolls it; a press on the thumb drags it; a press
+//! all the content fits. It shows as the computer is set (the host reads it into the look):
+//! always, or only while the view scrolls and a moment after, under the pointer, or dragged. The wheel over the view scrolls it; a press on the thumb drags it; a press
 //! on the track beside the thumb brings the thumb there.
 //!
 //! And the lines of one height in a view that scrolls ([`Rows`]), written once for every list,
@@ -10,6 +11,15 @@
 use super::{Event, Intent, Look, Rect, paint};
 use crate::canvas::Canvas;
 
+/// When the bars of scrolling show: the setting of the computer, read by the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScrollShown {
+    /// Always, while the content does not fit.
+    Always,
+    /// While the view scrolls and for a moment after, under the pointer, or dragged.
+    WhileScrolling,
+}
+
 /// The state of a bar of scrolling, kept by the caller with the place of its view.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct ScrollBar {
@@ -17,6 +27,10 @@ pub(crate) struct ScrollBar {
     grab: Option<f32>,
     /// Whether the pointer is over the track.
     hover: bool,
+    /// The clock of the caller at its last tick, in milliseconds.
+    clock: u64,
+    /// Until when, on that clock, it shows after a scroll where it shows only while scrolling.
+    shown_until: u64,
 }
 
 /// Where the thumb is.
@@ -74,9 +88,46 @@ impl ScrollBar {
         share * (content - view.h as f64)
     }
 
+    /// Whether it is drawn, the content not fitting: always, or, where it shows only while
+    /// scrolling, under the pointer, dragged, or until a moment after the last scroll.
+    fn seen(&self, look: &Look) -> bool {
+        look.scroll_shown == ScrollShown::Always
+            || self.hover
+            || self.grab.is_some()
+            || self.clock < self.shown_until
+    }
+
+    /// When it hides, on the clock of the caller, while it shows after a scroll: the caller wakes
+    /// then to draw again.
+    pub(crate) fn due(&self, look: &Look) -> Option<u64> {
+        (look.scroll_shown == ScrollShown::WhileScrolling && self.clock < self.shown_until)
+            .then_some(self.shown_until)
+    }
+
     /// Takes `event` for the view at `view` showing `content` pixels from `offset`; gives
-    /// [`Intent::Scrolled`] with its new place.
+    /// [`Intent::Scrolled`] with its new place. Time that passes (`Tick`, the clock of the
+    /// caller) hides it a moment after a scroll where it shows only while scrolling.
     pub(crate) fn event(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        view: Rect,
+        (content, offset): (f64, f64),
+    ) -> Intent {
+        if let Event::Tick(now) = event {
+            self.clock = now;
+            return Intent::None;
+        }
+        let intent = self.moved(event, look, view, (content, offset));
+        if let Intent::Scrolled(_) = intent {
+            self.shown_until = self.clock.saturating_add(look.scroll_linger);
+        }
+        intent
+    }
+
+    /// Takes `event` of the pointer for the view at `view` showing `content` pixels from
+    /// `offset`.
+    fn moved(
         &mut self,
         event: Event<'_>,
         look: &Look,
@@ -144,6 +195,9 @@ impl ScrollBar {
         let Some(thumb) = Self::thumb(look, view, content, offset) else {
             return;
         };
+        if !self.seen(look) {
+            return;
+        }
         let lit = self.hover || self.grab.is_some();
         let mut color = look.muted;
         color[3] = if lit {
@@ -288,6 +342,11 @@ impl Scroller {
             return true;
         }
         self.bar.holds()
+    }
+
+    /// When its bar hides, on the clock of the caller ([`ScrollBar::due`]).
+    pub(crate) fn due(&self, look: &Look) -> Option<u64> {
+        self.bar.due(look)
     }
 
     /// Draws the bar of the view at `view` showing `content` pixels, over it.

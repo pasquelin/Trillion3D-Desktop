@@ -162,7 +162,7 @@ pub(crate) use property::{
     draw_readout, legend_height,
 };
 pub(crate) use sash::{Sash, SashAxis, SashSpec};
-pub(crate) use scroll::ScrollBar;
+pub(crate) use scroll::{ScrollBar, ScrollShown};
 pub(crate) use section::{SectionHead, SectionSpec};
 pub(crate) use select::Select;
 pub(crate) use setting::SettingLine;
@@ -491,6 +491,11 @@ pub(crate) struct Look {
     pub(crate) scroll_rest_opacity: u8,
     /// The room a list that scrolls keeps at its end, for the bar drawn over it.
     pub(crate) scroll_room: i64,
+    /// When the bars of scrolling show: the setting of the computer, given by the host after
+    /// [`Look::chart`].
+    pub(crate) scroll_shown: ScrollShown,
+    /// The milliseconds a bar that shows only while scrolling stays after the last scroll.
+    pub(crate) scroll_linger: u64,
     /// The pixels the pointer moves before a press on a number becomes a drag.
     pub(crate) drag_threshold: f32,
     /// How much Shift multiplies a step.
@@ -624,6 +629,9 @@ const ACCENT_HOVER: Pixel = rgb(0x2a, 0x58, 0xc2);
 const DISABLED_OPACITY: u8 = 102;
 /// Default (setting): the raised surface under a flat button of the title bar, 60 %.
 const GHOST_HOVER: u8 = 153;
+/// Default (setting): the milliseconds a bar of scrolling that shows only while scrolling stays
+/// after the last scroll (the chart does not say it).
+const SCROLL_LINGER: u64 = 1000;
 
 impl Look {
     /// The values of the chart (comfortable density, dark theme) at `scale` pixels to the point.
@@ -670,6 +678,8 @@ impl Look {
             scroll_inset: px(2.0),
             scroll_rest_opacity: 128,
             scroll_room: px(8.0),
+            scroll_shown: ScrollShown::Always,
+            scroll_linger: SCROLL_LINGER,
             drag_threshold: (4.0 * scale) as f32,
             shift_factor: 10.0,
             decimal: ',',

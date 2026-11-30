@@ -1154,6 +1154,43 @@ fn a_bar_scrolls_by_the_wheel_and_by_its_thumb_within_the_content() {
 }
 
 #[test]
+fn a_bar_shows_always_or_only_while_scrolling_as_the_computer_is_set() {
+    let view = Rect::new(0, 0, 200, 100);
+    let content = (400.0, 0.0);
+    let drawn = |bar: &ScrollBar, look: &Look| {
+        let mut canvas = canvas(200, 100);
+        let empty = canvas.bytes().to_vec();
+        bar.draw(&mut canvas, look, view, content);
+        canvas.bytes() != empty.as_slice()
+    };
+    let always = Look::chart(1.0);
+    let mut bar = ScrollBar::default();
+    assert!(drawn(&bar, &always), "always: shown at rest");
+    assert_eq!(bar.due(&always), None);
+    let look = Look {
+        scroll_shown: ScrollShown::WhileScrolling,
+        ..always
+    };
+    assert!(!drawn(&bar, &look), "only while scrolling: hidden at rest");
+    bar.event(Event::Tick(5_000), &look, view, content);
+    bar.event(Event::Wheel((50.0, 50.0), 30.0), &look, view, content);
+    assert!(drawn(&bar, &look), "shown as it scrolls");
+    assert_eq!(bar.due(&look), Some(5_000 + look.scroll_linger));
+    bar.event(
+        Event::Tick(5_000 + look.scroll_linger),
+        &look,
+        view,
+        content,
+    );
+    assert!(!drawn(&bar, &look), "hidden a moment after");
+    assert_eq!(bar.due(&look), None);
+    // Under the pointer, it shows.
+    let x = (200 - look.scroll_inset - look.scroll_thumb.0 / 2) as f32;
+    bar.event(Event::Move((x, 50.0), NONE), &look, view, content);
+    assert!(drawn(&bar, &look), "shown under the pointer");
+}
+
+#[test]
 fn a_tooltip_waits_its_delay_and_closes_at_once() {
     let look = Look::chart(1.0);
     let delay = look.tooltip_delay;
