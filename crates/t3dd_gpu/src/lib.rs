@@ -18,10 +18,10 @@
 //!   `gpu.path`) and what they force on the table of paths (`PathSettingValues`).
 //! - **The module `gpu`** (`GpuModule`, made once by the crate of the module with the
 //!   realizations of its platform, `Realization`): it declares, prepares off the frame, says
-//!   itself blocked by its name when no adapter suits, installs the state its commands read
-//!   (`GpuState`), publishes the facts `gpu.*`, serves what its commands ask and stops.
+//!   itself blocked by its name when no adapter suits, installs the state its commands read,
+//!   publishes the facts `gpu.*`, serves what its commands ask and stops.
 //! - **The commands** `gpu.status`, `gpu.adapter.list`, `gpu.adapter.reread`,
-//!   `gpu.capability.list`, `gpu.capability.get` (`GPU_COMMANDS`).
+//!   `gpu.capability.list`, `gpu.capability.get`, which the module declares itself.
 //! - **The reference backend** (option `reference-backend`): on the processor, for the tests.
 
 mod backend;
@@ -46,11 +46,7 @@ mod system;
 pub use backend::{
     BackendOptions, DeviceBackend, DeviceOptions, GpuBackend, Realization, RuntimeConstraints,
 };
-pub use commands::status::{
-    AdapterChangeEntry, AdapterEntry, AdapterList, CapabilityEntry, CapabilityList, ChoiceFallback,
-    GPU_RESOURCES, GpuState, GpuStatus, LimitsEntry,
-};
-pub use commands::{CapabilityGetArgs, CapabilityListArgs, RereadResult, SET as GPU_COMMANDS};
+pub use commands::status::GPU_RESOURCES;
 pub use device::GpuDevice;
 pub use model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 pub use model::error::{GpuError, codes};

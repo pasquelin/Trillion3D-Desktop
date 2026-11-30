@@ -13,7 +13,9 @@ use t3dd_module::{ModuleBoard, ModuleState};
 
 use crate::commands::status::{GpuState, GpuStatus, STATE_BLOCKED};
 
-pub use set::{CapabilityGetArgs, CapabilityListArgs, RereadResult, SET};
+#[cfg(test)]
+pub(crate) use set::RereadResult;
+pub(crate) use set::SET;
 
 /// Fixed (format): the name of the module, as the host of the modules knows it.
 const MODULE_NAME: &str = "gpu";
@@ -101,12 +103,12 @@ mod set {
     #[t3dd_command::command_result]
     #[reflect(name = "gpu.reread_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
-    pub struct RereadResult {
+    pub(crate) struct RereadResult {
         /// Whether the reading waits for the next service point of the module.
-        pub pending: bool,
+        pub(crate) pending: bool,
         /// The number of this reading: it is done once `gpu.adapter.list` shows
         /// `last_reread` at least equal to it.
-        pub reread: u64,
+        pub(crate) reread: u64,
     }
 
     /// Read the adapters again, at the next service point; answers the number of the reading.
@@ -155,10 +157,10 @@ mod set {
     #[t3dd_command::command_args]
     #[reflect(name = "gpu.capability_list_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
-    pub struct CapabilityListArgs {
+    pub(crate) struct CapabilityListArgs {
         /// Only the capabilities in this state; every one when absent.
         #[reflect(pattern = "^(taken|forced|blocked)$")]
-        pub filter: Option<String>,
+        pub(crate) filter: Option<String>,
     }
 
     /// Each capability of the table of paths: path taken, forced or blocked; the limits read.
@@ -198,10 +200,10 @@ mod set {
     #[t3dd_command::command_args]
     #[reflect(name = "gpu.capability_get_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
-    pub struct CapabilityGetArgs {
+    pub(crate) struct CapabilityGetArgs {
         /// The capability, as the table of paths names it.
         #[reflect(length(1..=CAPABILITY_NAME_MAX_BYTES))]
-        pub name: String,
+        pub(crate) name: String,
     }
 
     /// One capability of the table of paths, and what fixes it: read, or forced by a setting.

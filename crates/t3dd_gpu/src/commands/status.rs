@@ -42,181 +42,181 @@ const PATH_BLOCKED: &str = "blocked";
 #[t3dd_command::command_result]
 #[reflect(name = "gpu.choice_fallback", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ChoiceFallback {
+pub(crate) struct ChoiceFallback {
     /// The choice asked, as `gpu.adapter.choice` writes it (`rank:<n>`, `id:<x>`).
     #[reflect(trusted)]
-    pub asked: String,
+    pub(crate) asked: String,
     /// Why it named nothing: `gpu.adapter_not_found` or `gpu.adapter_below_floor`.
     #[reflect(trusted)]
-    pub code: String,
+    pub(crate) code: String,
 }
 
 /// What `gpu.status` answers.
 #[t3dd_command::command_result]
 #[reflect(name = "gpu.status_result", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct GpuStatus {
+pub(crate) struct GpuStatus {
     /// `open`, `off` (no device in this host) or `blocked`.
     #[reflect(trusted)]
-    pub state: String,
+    pub(crate) state: String,
     /// Why it is off or blocked; empty when open.
     #[reflect(trusted)]
-    pub detail: String,
+    pub(crate) detail: String,
     /// The realization the device opened on (`metal`, `vulkan`, `d3d12`, `console`,
     /// `reference`); empty without a device.
     #[reflect(trusted)]
-    pub realization: String,
+    pub(crate) realization: String,
     /// The generation of API the device speaks; empty without a device.
     #[reflect(trusted)]
-    pub api: String,
+    pub(crate) api: String,
     /// The adapter opened, `id:<x>`; empty without a device.
     #[reflect(trusted)]
-    pub adapter: String,
+    pub(crate) adapter: String,
     /// The choice of adapter that named nothing at the floor, when the rule of `auto` was
     /// taken instead.
-    pub choice_fallback: Option<ChoiceFallback>,
+    pub(crate) choice_fallback: Option<ChoiceFallback>,
     /// The version of the system the identities carry, `major.minor.patch`, or `absent`.
     #[reflect(trusted)]
-    pub os_version: String,
+    pub(crate) os_version: String,
 }
 
 /// One adapter, as `gpu.adapter.list` says it.
 #[t3dd_command::command_result]
 #[reflect(name = "gpu.adapter_entry", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct AdapterEntry {
+pub(crate) struct AdapterEntry {
     /// Its identifier, as `gpu.adapter.choice` takes it: `id:<x>`.
     #[reflect(trusted)]
-    pub id: String,
+    pub(crate) id: String,
     /// Its rank in the list, as `gpu.adapter.choice` takes it: `rank:<n>`.
     #[reflect(trusted)]
-    pub rank: String,
+    pub(crate) rank: String,
     /// `discrete`, `integrated`, `virtual` or `software`.
     #[reflect(trusted)]
-    pub kind: String,
+    pub(crate) kind: String,
     /// Its name, as its driver gives it.
     #[reflect(untrusted)]
-    pub name: String,
+    pub(crate) name: String,
     /// The vendor, as the API numbers it.
-    pub vendor: u32,
+    pub(crate) vendor: u32,
     /// The device, as the API numbers it.
-    pub device: u32,
+    pub(crate) device: u32,
     /// The version of its driver.
-    pub driver_version: u64,
+    pub(crate) driver_version: u64,
     /// The version of the system in its identity, packed: 16 bits for each of major, minor
     /// and patch.
-    pub os_version: u64,
+    pub(crate) os_version: u64,
     /// The highest generation of API it carries.
     #[reflect(trusted)]
-    pub api: String,
+    pub(crate) api: String,
     /// Its family, as the fact `gpu.family` says it.
     #[reflect(trusted)]
-    pub family: String,
+    pub(crate) family: String,
     /// Whether its memory is the processor's.
-    pub unified_memory: bool,
+    pub(crate) unified_memory: bool,
     /// Its memory, in bytes.
-    pub device_bytes: u64,
+    pub(crate) device_bytes: u64,
     /// The budget the system gives, in bytes, as listed.
-    pub budget_bytes: u64,
+    pub(crate) budget_bytes: u64,
     /// The displays it drives, by their keys.
-    pub displays: Vec<u64>,
+    pub(crate) displays: Vec<u64>,
     /// `meets` or `below`.
     #[reflect(trusted)]
-    pub floor: String,
+    pub(crate) floor: String,
     /// Under the floor, what it misses (`gpu.family.apple7`, `system.version`); else empty.
     #[reflect(trusted)]
-    pub missing: String,
+    pub(crate) missing: String,
     /// Under the floor, why; else empty.
     #[reflect(trusted)]
-    pub reason: String,
+    pub(crate) reason: String,
     /// Whether the device of the module is open on it.
-    pub opened: bool,
+    pub(crate) opened: bool,
 }
 
 /// What `gpu.adapter.list` answers.
 #[t3dd_command::command_result]
 #[reflect(name = "gpu.adapter_list", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct AdapterList {
+pub(crate) struct AdapterList {
     /// The adapters, in the order of the list: every one, those under the floor with what
     /// they miss.
-    pub adapters: Vec<AdapterEntry>,
+    pub(crate) adapters: Vec<AdapterEntry>,
     /// The number of the last reading `gpu.adapter.reread` asked that is done; 0 before the
     /// first. The reading `n` is done once this is at least `n`.
-    pub last_reread: u64,
+    pub(crate) last_reread: u64,
     /// What the last reading of the list asked by `gpu.adapter.reread` changed.
-    pub last_change: AdapterChangeEntry,
+    pub(crate) last_change: AdapterChangeEntry,
 }
 
 /// What a reading of the adapters changed.
 #[t3dd_command::command_result]
 #[reflect(name = "gpu.adapter_change", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct AdapterChangeEntry {
+pub(crate) struct AdapterChangeEntry {
     /// The adapters the list gained, `id:<x>`.
     #[reflect(trusted)]
-    pub added: Vec<String>,
+    pub(crate) added: Vec<String>,
     /// The adapters the list lost, `id:<x>`.
     #[reflect(trusted)]
-    pub removed: Vec<String>,
+    pub(crate) removed: Vec<String>,
     /// The code of the refusal of the backend when the last reading failed, the list kept;
     /// empty otherwise.
     #[reflect(trusted)]
-    pub refused: String,
+    pub(crate) refused: String,
 }
 
 /// One capability of the table of paths on the device, as `gpu.capability.*` say it.
 #[t3dd_command::command_result]
 #[reflect(name = "gpu.capability_entry", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct CapabilityEntry {
+pub(crate) struct CapabilityEntry {
     /// The capability, as the table of paths names it.
     #[reflect(trusted)]
-    pub name: String,
+    pub(crate) name: String,
     /// `taken` (read), `forced` (by a setting) or `blocked`.
     #[reflect(trusted)]
-    pub state: String,
+    pub(crate) state: String,
     /// The path in use; empty when blocked or turned off.
     #[reflect(trusted)]
-    pub path: String,
+    pub(crate) path: String,
     /// Why it is blocked; empty otherwise.
     #[reflect(trusted)]
-    pub reason: String,
+    pub(crate) reason: String,
     /// The settings that may force it; empty when nothing does.
     #[reflect(trusted)]
-    pub forced_by: String,
+    pub(crate) forced_by: String,
 }
 
 /// The limits the device read.
 #[t3dd_command::command_result]
 #[reflect(name = "gpu.limits", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct LimitsEntry {
+pub(crate) struct LimitsEntry {
     /// The cases of the table of resources.
-    pub resource_slots: u32,
+    pub(crate) resource_slots: u32,
     /// The cases of the table of samplers.
-    pub sampler_slots: u32,
+    pub(crate) sampler_slots: u32,
     /// The largest buffer, in bytes.
-    pub max_buffer_bytes: u64,
+    pub(crate) max_buffer_bytes: u64,
     /// The largest side of a texture of two dimensions, in pixels.
-    pub max_texture_2d_side: u32,
+    pub(crate) max_texture_2d_side: u32,
     /// The most threads of a group.
-    pub max_group_threads: u32,
+    pub(crate) max_group_threads: u32,
     /// The size of a descriptor, in bytes; 0 where the API writes none.
-    pub descriptor_bytes: u32,
+    pub(crate) descriptor_bytes: u32,
 }
 
 /// What `gpu.capability.list` answers.
 #[t3dd_command::command_result]
 #[reflect(name = "gpu.capability_list", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct CapabilityList {
+pub(crate) struct CapabilityList {
     /// Each capability of the table of paths, in the order of the table.
-    pub capabilities: Vec<CapabilityEntry>,
+    pub(crate) capabilities: Vec<CapabilityEntry>,
     /// The highest level of driving by the GPU in use, after `gpu.indirect.max_level`.
-    pub indirect_level: u8,
+    pub(crate) indirect_level: u8,
     /// The limits read.
-    pub limits: LimitsEntry,
+    pub(crate) limits: LimitsEntry,
 }
 
 /// What a command asked the module, read at its next service.
@@ -233,7 +233,7 @@ pub(crate) struct Asked {
 /// were at the last change, and what the commands asked.
 #[derive(Debug, Reflect, Resource)]
 #[reflect(name = "gpu.state")]
-pub struct GpuState {
+pub(crate) struct GpuState {
     pub(crate) status: GpuStatus,
     pub(crate) adapters: AdapterList,
     pub(crate) capabilities: CapabilityList,
@@ -242,6 +242,8 @@ pub struct GpuState {
 }
 
 /// The resources of the module `gpu`, for the registry of the types of its world: its state.
+/// Public while the contract of the modules lets no module declare its resources: whoever
+/// builds the registry of the types of the world declares them.
 pub static GPU_RESOURCES: ResourceSet = ResourceSet {
     module: "gpu",
     resources: &[GpuState::DECL],

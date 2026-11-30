@@ -15,9 +15,9 @@ design = "docs/design/gpu.md"
 # t3dd_base through the handles of the model and the codes of its refusals; t3dd_collections
 # through the interned names of an adapter and of the extensions a runtime asks;
 # t3dd_settings and t3dd_reflect through the set of settings `gpu.*` the module declares;
-# t3dd_module through the definition of the module `gpu`; t3dd_command through its commands
-# and their results; t3dd_ecs through the state its commands read, a resource of the world.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_command", "t3dd_ecs"]
+# t3dd_module through the definition of the module `gpu`; t3dd_ecs through the set of the
+# resources of the module, which whoever builds the registry of the types of the world declares.
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_ecs"]
 
 [features]
 # The reference backend: it runs on the processor, compiles everywhere and serves the tests
