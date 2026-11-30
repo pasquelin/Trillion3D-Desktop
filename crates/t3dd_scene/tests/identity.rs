@@ -10,6 +10,10 @@
 #![cfg(feature = "engine")]
 
 mod common;
+#[path = "common/documents.rs"]
+mod documents;
+#[path = "common/files.rs"]
+mod files;
 
 use t3dd_base::{AssetId, HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
 use t3dd_command::Revision;
@@ -17,15 +21,18 @@ use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Ro
 use t3dd_math::WorldPosition;
 use t3dd_reflect::value_as;
 use t3dd_scene::document::{
-    Document, DocumentError, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter, ObjectSlot,
-    OrderKeys, Removed, Replaced, codes,
+    Document, DocumentError, DocumentKey, DocumentLimits, DocumentWriter, ObjectSlot, OrderKeys,
+    Removed, Replaced, codes,
 };
 use t3dd_scene::format::syntax::{SourceTree, read_source_tree, write_source_tree};
-use t3dd_scene::format::{KeptReason, ReadReport, RecordReader, codes as format_codes};
+use t3dd_scene::format::{KeptReason, ReadReport, codes as format_codes};
 use t3dd_scene::identity::{
     LookupError, ObjectRef, OrderPlacement, derived_id, is_order_key, order_key_between,
 };
-use t3dd_scene::index::{DocumentFiles, DocumentIndex, DocumentResolver};
+use t3dd_scene::index::{DocumentIndex, DocumentResolver};
+
+use documents::open_document;
+use files::MemoryFiles;
 
 use common::types::{
     Body, Crate, EffectInstance, Lamp, Numbers, Path, Placement, Raw, SECOND_OBJECT, Surface,
@@ -185,26 +192,12 @@ fn types(with_effects: bool) -> Result<FrozenTypes, t3dd_ecs::EcsError> {
     registry.freeze()
 }
 
-/// The bounds of the readings of the tests: the default of `scene.source_key.max_bytes`.
-const LIMITS: DocumentLimits = DocumentLimits {
-    source_key_max_bytes: 256,
-};
-
 /// Opens `text` with `types` and the steps of the test module.
 fn open_with(
     text: &str,
     types: &FrozenTypes,
 ) -> Result<(Document, ReadReport), Box<dyn std::error::Error>> {
-    let migrations = migrations()?;
-    let context = DocumentRead {
-        types,
-        migrations: &migrations,
-        limits: LIMITS,
-    };
-    let mut document = Document::new();
-    let mut report = ReadReport::new();
-    document.read(text, &context, &mut RecordReader::new(), &mut report)?;
-    Ok((document, report))
+    Ok(open_document(text, types, &migrations()?)?)
 }
 
 /// Opens `text` with every module.
@@ -1096,7 +1089,7 @@ fn asset_path_refused() -> Outcome {
 
 #[test]
 fn source_key_found() -> Outcome {
-    let long = "k".repeat(LIMITS.source_key_max_bytes as usize + 1);
+    let long = "k".repeat(DocumentLimits::default().source_key_max_bytes as usize + 1);
     let text = format!(
         "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\nsource_key = \"2O2Fr$t4X7Zf8NOew3FLOH\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002b\"\nsource_key = \"{long}\"\n"
     );
@@ -1245,34 +1238,6 @@ fn ui_element_path_stable_after_reorder() -> Outcome {
 
 // ---- the index of the documents ----
 
-/// Files in memory.
-#[derive(Default)]
-struct Files(Vec<(String, String)>);
-
-impl DocumentFiles for Files {
-    fn list(&mut self, root: &str, found: &mut dyn FnMut(&str)) {
-        for (path, _) in &self.0 {
-            if path
-                .strip_prefix(root)
-                .is_some_and(|rest| rest.starts_with('/'))
-            {
-                found(path);
-            }
-        }
-    }
-
-    fn read_head(&mut self, path: &str, out: &mut String) -> bool {
-        out.clear();
-        match self.0.iter().find(|(name, _)| name == path) {
-            Some((_, text)) => {
-                out.push_str(text);
-                true
-            }
-            None => false,
-        }
-    }
-}
-
 fn scene_file(key: &str) -> String {
     format!("format = \"t3dd.scene.v1\"\nid = \"{key}\"\n")
 }
@@ -1281,22 +1246,19 @@ fn scene_file(key: &str) -> String {
 fn the_index_finds_documents_by_identity() -> Outcome {
     let one = "1f2c4a1b7e3d5f60-0000000000000001";
     let two = "1f2c4a1b7e3d5f60-0000000000000002";
-    let mut files = Files(vec![
-        ("scenes/level.scene.toml".to_owned(), scene_file(one)),
-        ("scenes/city.scene/scene.toml".to_owned(), scene_file(two)),
+    let mut files = MemoryFiles::new(&[
+        ("scenes/level.scene.toml", &scene_file(one)),
+        ("scenes/city.scene/scene.toml", &scene_file(two)),
+        ("scenes/city.scene/objects/0a.toml", ""),
+        ("scenes/copy.scene.toml", &scene_file(one)),
         (
-            "scenes/city.scene/objects/0a.toml".to_owned(),
-            String::new(),
+            "scenes/Level.scene.toml",
+            &scene_file("1f2c4a1b7e3d5f60-0000000000000003"),
         ),
-        ("scenes/copy.scene.toml".to_owned(), scene_file(one)),
+        ("scenes/broken.scene.toml", "id = 1"),
         (
-            "scenes/Level.scene.toml".to_owned(),
-            scene_file("1f2c4a1b7e3d5f60-0000000000000003"),
-        ),
-        ("scenes/broken.scene.toml".to_owned(), "id = 1".to_owned()),
-        (
-            "other/far.scene.toml".to_owned(),
-            scene_file("1f2c4a1b7e3d5f60-0000000000000004"),
+            "other/far.scene.toml",
+            &scene_file("1f2c4a1b7e3d5f60-0000000000000004"),
         ),
     ]);
     let mut index = DocumentIndex::new();
@@ -1689,9 +1651,9 @@ fn an_asset_path_inside_a_structure_is_refused_on_its_line() -> Outcome {
 #[test]
 fn a_link_between_twin_files_follows_its_hint() -> Outcome {
     let key = "1f2c4a1b7e3d5f60-0000000000000001";
-    let mut files = Files(vec![
-        ("scenes/level.scene.toml".to_owned(), scene_file(key)),
-        ("scenes/level copy.scene.toml".to_owned(), scene_file(key)),
+    let mut files = MemoryFiles::new(&[
+        ("scenes/level.scene.toml", &scene_file(key)),
+        ("scenes/level copy.scene.toml", &scene_file(key)),
     ]);
     let mut index = DocumentIndex::new();
     index.build(&["scenes"], &mut files);
@@ -1846,7 +1808,7 @@ fn the_index_reads_no_object() -> Outcome {
         text
     };
     let counted = |text: String| -> Result<u64, Box<dyn std::error::Error>> {
-        let mut files = Files(vec![("scenes/level.scene.toml".to_owned(), text)]);
+        let mut files = MemoryFiles::new(&[("scenes/level.scene.toml", &text)]);
         let mut index = DocumentIndex::new();
         let counted = allocation_counter::measure(|| {
             index.build(&["scenes"], &mut files);

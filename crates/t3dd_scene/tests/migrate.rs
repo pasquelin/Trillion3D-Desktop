@@ -7,16 +7,18 @@
 #![cfg(feature = "engine")]
 
 mod common;
+#[path = "common/documents.rs"]
+mod documents;
 
 use t3dd_base::StableId;
-use t3dd_ecs::FrozenTypes;
-use t3dd_scene::document::{Document, DocumentLimits, DocumentRead, DocumentWriter, Replaced};
-use t3dd_scene::format::syntax::DocumentFormat;
-use t3dd_scene::format::{KeptReason, ReadReport, RecordReader, SceneError, codes};
+use t3dd_scene::document::{Document, DocumentWriter, Replaced};
+use t3dd_scene::format::{KeptReason, ReadReport, SceneError, codes};
 use t3dd_scene::migrate::{
     BlockValue, FixtureProblem, MigrationError, MigrationRegistry, MigrationStep, ObjectValue,
     StepAction, ValueOp,
 };
+
+use documents::{open_document, read_document};
 
 use common::types::{
     Body, Crate, EffectInstance, Kind, Lamp, LampMode, Placement, SECOND_OBJECT, STEPS, Surface,
@@ -239,23 +241,6 @@ fn a_value_a_step_writes_is_said_at_its_block() -> Outcome {
     Ok(())
 }
 
-/// Reads `text` into `document` with `types`, the steps of `migrations` and the bounds of the
-/// declared defaults; what the reading met goes to `report`.
-fn read_document(
-    document: &mut Document,
-    text: &str,
-    types: &FrozenTypes,
-    migrations: &MigrationRegistry,
-    report: &mut ReadReport,
-) -> Result<DocumentFormat, SceneError> {
-    let context = DocumentRead {
-        types,
-        migrations,
-        limits: DocumentLimits::default(),
-    };
-    document.read(text, &context, &mut RecordReader::new(), report)
-}
-
 /// The remarks of `code` in `report`: the subject of each and its line.
 fn said_at(report: &ReadReport, code: t3dd_base::ErrorCode) -> Vec<(&str, u32)> {
     report
@@ -296,9 +281,7 @@ fn newer_block_opens_rest() -> Outcome {
     assert_eq!(labels, vec!["current".to_owned()]);
     // The document the editor opens says it too.
     let types = types()?;
-    let mut document = Document::new();
-    let mut report = ReadReport::new();
-    read_document(&mut document, &text, &types, &migrations()?, &mut report)?;
+    let (mut document, report) = open_document(&text, &types, &migrations()?)?;
     assert_eq!(
         said_at(&report, codes::TYPE_VERSION_TOO_NEW),
         vec![("test.crate", 6)]

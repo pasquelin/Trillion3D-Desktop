@@ -9,6 +9,11 @@
 
 #![cfg(feature = "engine")]
 
+#[path = "common/documents.rs"]
+mod documents;
+#[path = "common/files.rs"]
+mod files;
+
 use core::num::NonZeroU32;
 
 use t3dd_base::{HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
@@ -21,16 +26,19 @@ use t3dd_scene::compose::{
     ResolveContext, ResolveLimits, Resolver, ValueScratch, codes, each_link,
 };
 use t3dd_scene::document::{
-    Document, DocumentError, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter,
-    InstanceLink, KeysReplaced, OverrideAddress, OverrideEdit, Removed, Replaced,
+    Document, DocumentError, DocumentKey, DocumentWriter, InstanceLink, KeysReplaced,
+    OverrideAddress, OverrideEdit, Removed, Replaced,
 };
 use t3dd_scene::format::syntax::LoadMode;
-use t3dd_scene::format::{EntityIds, ReadReport, RecordReader};
+use t3dd_scene::format::{EntityIds, SceneError};
 use t3dd_scene::identity::derived_id;
+use t3dd_scene::index::DocumentIndex;
 use t3dd_scene::index::codes as index_codes;
-use t3dd_scene::index::{DocumentFiles, DocumentIndex};
 use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::state::SceneCatalog;
+
+use documents::open_document;
+use files::MemoryFiles;
 
 /// A crate: a label, a mass, a count, and a reference to another object.
 #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
@@ -258,11 +266,6 @@ fn reversed_types() -> Result<FrozenTypes, EcsError> {
 
 /// The outcome of a test: a failure says what went wrong.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
-
-/// The bounds of the readings of the tests: the default of `scene.source_key.max_bytes`.
-const LIMITS: DocumentLimits = DocumentLimits {
-    source_key_max_bytes: 256,
-};
 
 /// The default of `scene.composition.max_depth`.
 const MAX_DEPTH: u32 = 32;
@@ -1056,43 +1059,6 @@ order = "a0"
 
 // ---- links held by identity: a file renamed or moved breaks none ----
 
-/// The files of a project, in memory: a path and its text.
-struct ProjectFiles(Vec<(&'static str, &'static str)>);
-
-impl ProjectFiles {
-    /// The text of the file `path`.
-    fn text(&self, path: &str) -> Option<&'static str> {
-        self.0
-            .iter()
-            .find(|(name, _)| *name == path)
-            .map(|&(_, text)| text)
-    }
-}
-
-impl DocumentFiles for ProjectFiles {
-    fn list(&mut self, root: &str, found: &mut dyn FnMut(&str)) {
-        for (path, _) in &self.0 {
-            if path
-                .strip_prefix(root)
-                .is_some_and(|rest| rest.starts_with('/'))
-            {
-                found(path);
-            }
-        }
-    }
-
-    fn read_head(&mut self, path: &str, out: &mut String) -> bool {
-        out.clear();
-        match self.text(path) {
-            Some(text) => {
-                out.push_str(text);
-                true
-            }
-            None => false,
-        }
-    }
-}
-
 /// A level that includes the terrain and holds an instance of the crate, both named by their
 /// identity, with the paths their files had when the level was written.
 const LINKED_LEVEL: &str = r#"format = "t3dd.scene.v1"
@@ -1164,7 +1130,7 @@ mass = 7.0
 /// documents under `scenes`, opens it and checks that it carries the identity the link names:
 /// the documents open, the level's key, and the path found for each link.
 fn open_linked_level(
-    files: &mut ProjectFiles,
+    files: &mut MemoryFiles,
 ) -> Result<(Open, DocumentKey, Vec<String>), Box<dyn std::error::Error>> {
     let mut index = DocumentIndex::new();
     let report = index.build(&["scenes"], files);
@@ -1193,7 +1159,7 @@ fn rename_keeps_links() -> Outcome {
     let copy = id(0x5555_0000_0000_0000, 0x10);
     let crate_of_copy = derived_id(&[copy], base_crate());
     // Before: each file at the path the level names.
-    let mut before = ProjectFiles(vec![
+    let mut before = MemoryFiles::new(&[
         (LEVEL_PATH, LINKED_LEVEL),
         ("scenes/terrain.scene.toml", LINKED_TERRAIN),
         ("scenes/props/crate.scene.toml", BASE),
@@ -1210,7 +1176,7 @@ fn rename_keeps_links() -> Outcome {
     assert_eq!(crate_before.label, "kept");
     // After: both files renamed and moved, the crate renamed and moved inside its file, and
     // another document written at the crate's old path. The level is not touched.
-    let mut after = ProjectFiles(vec![
+    let mut after = MemoryFiles::new(&[
         (LEVEL_PATH, LINKED_LEVEL),
         ("scenes/ground/terrain v2.scene.toml", LINKED_TERRAIN),
         (
@@ -1847,20 +1813,8 @@ fn writing_the_keys_allocates_nothing_once_warm() -> Outcome {
 }
 
 /// Reads `text` with the types of `open`, as a document of its own.
-fn reread(open: &Open, text: &str) -> Result<Document, Box<dyn std::error::Error>> {
-    let context = DocumentRead {
-        types: &open.types,
-        migrations: &open.migrations,
-        limits: LIMITS,
-    };
-    let mut document = Document::new();
-    document.read(
-        text,
-        &context,
-        &mut RecordReader::new(),
-        &mut ReadReport::new(),
-    )?;
-    Ok(document)
+fn reread(open: &Open, text: &str) -> Result<Document, SceneError> {
+    Ok(open_document(text, &open.types, &open.migrations)?.0)
 }
 
 // ---- an object added under an object of a composition ----
@@ -2541,11 +2495,8 @@ fn an_include_without_an_identity_is_refused_at_its_place() -> Outcome {
         "format = \"t3dd.scene.v1\"\nid = \"9c00000000000000-0000000000000001\"\n\n[[include]]\ndocument = \"nonsense\"\n",
     );
     let error = refused.err().ok_or("refused")?;
-    let error = error
-        .downcast_ref::<t3dd_scene::format::SceneError>()
-        .ok_or("an error of the reading")?;
     assert_eq!(error.code(), t3dd_scene::format::codes::PARSE_FAILED);
-    let t3dd_scene::format::SceneError::ParseFailed(spot, _) = error else {
+    let SceneError::ParseFailed(spot, _) = error else {
         return Err("a text refused".into());
     };
     assert_eq!(spot.line, 4, "the place of the inclusion");
