@@ -1,0 +1,651 @@
+//! The lots of service (`docs/design/frame.md` §3.8): the saves due started at S1, the lot of a
+//! deadline of the settings service launched at that deadline, the fan-out told at S2 of each
+//! buffer of a track with the step it applies at; a lot without graphs that allocates nothing;
+//! the budget of a lot read again on a change only, and an overrun counted; a track that plays
+//! while another is served; the costs of the propagation given to each world once; the notes
+//! of a series written once.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use t3dd_base::{Nanos, TickIndex, TrackId};
+use t3dd_command::Registry;
+use t3dd_ecs::spatial::PropagationCosts;
+use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::service::{ServiceGraph, ServiceTemplate, SettingsFanout};
+use t3dd_frame::settings::FrameServiceSettings;
+use t3dd_frame::step::StepSystem;
+use t3dd_reflect::Reflect;
+use t3dd_settings::commands::{FileSettings, SETTING_MODULE, SettingsService};
+use t3dd_settings::{
+    CombinationError, FactSet, FactValue, FactView, SettingSetDecl, SettingSetValue, SettingValue,
+    Settings, SettingsEntry, SettingsVersion,
+};
+use t3dd_tasks::{ExclusiveOutcome, NodeKind, NodeSpec, RunInput, TaskContext, TaskFault};
+
+use super::boundary::AWAKE;
+use super::commands::{project_write, test_commands, test_settings_service};
+use super::trial::{
+    SECOND, add_served_track, add_track, core, install_copies, main_settings, play, service_graph,
+    service_lots,
+};
+use crate::l2_common::facts::{registry_of, session_write};
+use crate::l2_common::journal::journal_lines_after;
+use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
+use crate::l2_common::{
+    Excl, INNER_LIMIT, MODULE, Rig, STEP_120, ServiceScript, locked, lot, main_graph, main_service,
+    wait_for, within,
+};
+
+/// What the fan-out of the tests was told: the track, the version, the step.
+static TOLD: Mutex<Vec<(TrackId, u64, TickIndex)>> = Mutex::new(Vec::new());
+
+/// A fan-out that writes down what it is told.
+struct Told;
+
+impl SettingsFanout for Told {
+    fn deposited(&mut self, track: TrackId, version: &SettingsVersion, at: TickIndex) {
+        locked(&TOLD).push((track, version.number(), at));
+    }
+}
+
+/// A rig with a main track and a second track, both born in the settings service of the sets
+/// of the tests; the service, made by `prepare`, given to the conductor with `fanout`.
+fn two_tracks(
+    prepare: impl FnOnce(&mut SettingsService),
+    fanout: Option<Box<dyn SettingsFanout>>,
+) -> (Rig, TrackId, TrackId) {
+    two_tracks_of(&[("trial", &TRIAL_TRACK_SET)], prepare, fanout)
+}
+
+/// `two_tracks`, the settings service of the sets `sets`.
+pub(crate) fn two_tracks_of(
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    prepare: impl FnOnce(&mut SettingsService),
+    fanout: Option<Box<dyn SettingsFanout>>,
+) -> (Rig, TrackId, TrackId) {
+    two_tracks_with(sets, prepare, fanout, &[core(&SECOND)], |rig| {
+        service_graph(rig, ServiceTemplate::track())
+    })
+}
+
+/// `two_tracks_of`, the systems of the steps of the second track `systems`, its graph of
+/// service the one `other` makes.
+pub(crate) fn two_tracks_with(
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    prepare: impl FnOnce(&mut SettingsService),
+    fanout: Option<Box<dyn SettingsFanout>>,
+    systems: &[StepSystem],
+    other: impl FnOnce(&Rig) -> ServiceGraph,
+) -> (Rig, TrackId, TrackId) {
+    two_tracks_served(sets, (prepare, fanout), systems, service_graph, other)
+}
+
+/// `two_tracks_with`, the main graph of service the one `main` makes of the main template of the
+/// commands of the tests.
+pub(crate) fn two_tracks_served(
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    (prepare, fanout): (
+        impl FnOnce(&mut SettingsService),
+        Option<Box<dyn SettingsFanout>>,
+    ),
+    systems: &[StepSystem],
+    main: impl FnOnce(&Rig, ServiceTemplate) -> ServiceGraph,
+    other: impl FnOnce(&Rig) -> ServiceGraph,
+) -> (Rig, TrackId, TrackId) {
+    let mut rig = Rig::new(2, &FrameSettings::default());
+    let registry = Arc::new(test_commands());
+    let main_service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
+    let service = main(&rig, main_service);
+    let (main, _) = add_served_track(&mut rig, "l3b.main", &[core(&SECOND)], false, service);
+    let service = other(&rig);
+    let (other, _) = add_served_track(&mut rig, "l3b.other", systems, false, service);
+    let tracks = [(main, "main"), (other, "other")];
+    serve_settings(&mut rig, &registry, &tracks, sets, prepare, fanout);
+    (rig, main, other)
+}
+
+/// Gives the main track of `rig` a settings service of the sets `sets` and the commands of
+/// `registry`, in which each of `tracks` is born under its name, its copies installed; the
+/// service, made by `prepare`, given to the conductor with `fanout`.
+pub(crate) fn serve_settings(
+    rig: &mut Rig,
+    registry: &Registry,
+    tracks: &[(TrackId, &str)],
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    prepare: impl FnOnce(&mut SettingsService),
+    fanout: Option<Box<dyn SettingsFanout>>,
+) {
+    let mut settings = Box::new(test_settings_service(registry_of(sets)));
+    for &(track, name) in tracks {
+        let copies = settings
+            .registry_mut()
+            .track_born(track, Some(key(name)), None);
+        install_copies(rig, track, copies);
+    }
+    prepare(&mut settings);
+    let mut given = main_settings(registry, settings);
+    given.fanout = fanout;
+    rig.conductor.set_settings_service(given);
+}
+
+/// Plays the steps `steps` of the tracks, each at its instant from `start`, each of `tracks`
+/// asking for its lot of service before each step.
+pub(crate) fn served(
+    rig: &mut Rig,
+    tracks: &[TrackId],
+    start: Nanos,
+    steps: core::ops::Range<u64>,
+) {
+    for step in steps {
+        for &track in tracks {
+            rig.ask_service(track);
+        }
+        rig.settle(Nanos(start.0 + step * STEP_120));
+    }
+}
+
+/// Pauses `track` at the time of the conductor.
+pub(crate) fn pause(rig: &mut Rig, track: TrackId) {
+    let now = rig.conductor.time();
+    let _ = rig.sim_mut(track).pause(now);
+}
+
+#[test]
+fn fanout_gets_the_dated_step() {
+    within(|| {
+        locked(&TOLD).clear();
+        let (mut rig, main, other) = two_tracks(
+            |service| {
+                let entry = session_write("trial.track.weight@other", SettingValue::Unsigned(7));
+                assert!(service.push(entry).is_ok());
+            },
+            Some(Box::new(Told)),
+        );
+        let start = rig.conductor.time();
+        // Three steps played first: the buffer of the other track is dated at its step 3.
+        play(&mut rig, start, 0..3);
+        rig.ask_service(main);
+        rig.settle(Nanos(start.0 + 2 * STEP_120));
+        let told: Vec<(u64, TickIndex)> = locked(&TOLD)
+            .iter()
+            .filter(|(track, ..)| *track == other)
+            .map(|&(_, version, at)| (version, at))
+            .collect();
+        assert_eq!(
+            told.iter().map(|&(_, at)| at).collect::<Vec<_>>(),
+            [TickIndex(3)]
+        );
+        // The step it was told is the step the buffer waits for in the mailbox of the track.
+        let waiting = rig
+            .conductor
+            .track_lot(other)
+            .and_then(|lot| lot.mailbox.pop())
+            .map(|(delta, at)| (delta.version(), at));
+        assert_eq!(waiting, told.first().copied());
+    });
+}
+
+#[test]
+fn user_save_never_spins_the_service() {
+    within(|| {
+        let mut due = Nanos(0);
+        let (mut rig, main, _) = two_tracks(
+            |service| {
+                // The file of the player changed: its save is due after the delay.
+                service.mark_user_changed(None);
+                due = match service.user_saves().first() {
+                    Some(save) => save.due,
+                    None => panic!("a save of the file of the player is due"),
+                };
+            },
+            None,
+        );
+        let start = rig.conductor.time();
+        rig.ask_service(main);
+        rig.settle(start);
+        // At the instant the save is due, the lot of service it launches starts it: the save
+        // is no longer due, and the cycles that follow at that instant launch no lot.
+        let at = Nanos(start.0.max(due.0));
+        rig.settle(at);
+        let launched: u32 = (0..8).map(|_| rig.cycle(at).launched).sum();
+        assert_eq!(launched, 0, "a save due launched lots of service");
+        let next = rig
+            .conductor
+            .main_service_load()
+            .and_then(|load| load.due.0);
+        assert!(next.is_none_or(|next| next > at), "{next:?}");
+    });
+}
+
+/// The settings service of the main track of `rig`, at home.
+pub(crate) fn home_service(rig: &mut Rig) -> &mut SettingsService {
+    match rig
+        .conductor
+        .main_service_load()
+        .and_then(|load| load.settings.as_deref_mut())
+    {
+        Some(service) => service,
+        None => panic!("the settings service is home"),
+    }
+}
+
+/// One lot of service of `main`, on the clock of the engine, taken back.
+fn serve_now(rig: &mut Rig, main: TrackId) {
+    rig.ask_service(main);
+    let now = rig.scheduler.clock().now();
+    rig.settle(now);
+}
+
+/// Cycles `rig` on the clock of the engine until the lot of service of the deadline `due` of
+/// the settings service leaves, then takes it back: it never leaves before `due`, it leaves at
+/// the first cycle past `due` that finds the main track `main` at home, and each cycle before
+/// it sleeps to `due` at the latest.
+fn opens_on_time(rig: &mut Rig, main: TrackId, due: Nanos) {
+    let started = std::time::Instant::now();
+    loop {
+        let home = !rig.conductor.in_flight_of(main);
+        let lots = rig.conductor.status().service_due_lots;
+        let now = rig.scheduler.clock().now();
+        let report = rig.cycle(now);
+        if rig.conductor.status().service_due_lots > lots {
+            assert!(now >= due, "the lot of service left before its deadline");
+            rig.settle(now);
+            return;
+        }
+        assert!(
+            !(home && now >= due),
+            "the lot of service did not leave at its deadline"
+        );
+        assert!(report.deadline.is_some_and(|deadline| deadline <= due));
+        assert!(started.elapsed() < INNER_LIMIT, "the deadline never came");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn setting_due_opens_the_pass_on_time() {
+    within(|| {
+        // The settings of the waits of the service, short: what follows waits on the clock. The
+        // registry declares its own (`setting.fact_settle_ms`); those of the files are added.
+        let sets: [(&'static str, &'static SettingSetDecl); 2] = [
+            ("trial", &TRIAL_TRACK_SET),
+            (SETTING_MODULE.0, FileSettings::DECL),
+        ];
+        let (mut rig, main, other) = two_tracks_of(
+            &sets,
+            |service| {
+                for name in ["setting.fact_settle_ms", "setting.user_save_delay_ms"] {
+                    let entry = session_write(name, SettingValue::Unsigned(1));
+                    assert!(service.push(entry).is_ok());
+                }
+                let cores = FactSet::new().with("cpu.available_total", FactValue::Unsigned(4));
+                assert!(service.push(SettingsEntry::Facts(cores)).is_ok());
+            },
+            None,
+        );
+        // Paused, the tracks play no step: the main track is home at every cycle.
+        for track in [main, other] {
+            pause(&mut rig, track);
+        }
+        serve_now(&mut rig, main);
+        // A fact that gives cores back settles: its lot of service leaves when it is posed.
+        let more = FactSet::new().with("cpu.available_total", FactValue::Unsigned(8));
+        assert!(
+            home_service(&mut rig)
+                .push(SettingsEntry::Facts(more))
+                .is_ok()
+        );
+        serve_now(&mut rig, main);
+        let posed = home_service(&mut rig).registry().next_fact_due();
+        let due = rig
+            .conductor
+            .main_service_load()
+            .and_then(|load| load.due.0);
+        assert!(posed.is_some());
+        assert_eq!(due, posed);
+        opens_on_time(&mut rig, main, due.unwrap_or(Nanos(u64::MAX)));
+        assert_eq!(home_service(&mut rig).registry().next_fact_due(), None);
+        // A file of the player changes: its lot of service leaves when it is due.
+        home_service(&mut rig).mark_user_changed(None);
+        serve_now(&mut rig, main);
+        let saved = home_service(&mut rig)
+            .user_saves()
+            .first()
+            .map(|save| save.due);
+        let due = rig
+            .conductor
+            .main_service_load()
+            .and_then(|load| load.due.0);
+        assert!(saved.is_some());
+        assert_eq!(due, saved);
+        opens_on_time(&mut rig, main, due.unwrap_or(Nanos(u64::MAX)));
+    });
+}
+
+#[test]
+fn service_lot_without_graphs_allocates_nothing() {
+    within(|| {
+        let (mut rig, main, other) = two_tracks(|_| {}, None);
+        let start = rig.conductor.time();
+        served(&mut rig, &[main, other], start, 0..8);
+        let lots = |rig: &Rig| [main, other].map(|track| service_lots(rig, track));
+        let before = lots(&rig);
+        // Lots of service with no graph, no birth, nothing of the facade: the conductor
+        // launches and takes them back without one allocation. Only the thread of the
+        // conductor is counted here; the nodes S1, S2 and S6, which run on the workers, are
+        // counted by the test of the crate `service_at_rest_allocates_nothing`, which plays the
+        // graph of service on the counted thread.
+        let counted = allocation_counter::measure(|| {
+            served(&mut rig, &[main, other], start, 8..72);
+        });
+        assert_eq!(counted.count_total, 0);
+        let after = lots(&rig);
+        assert!(
+            after
+                .iter()
+                .zip(before)
+                .all(|(after, before)| *after > before)
+        );
+    });
+}
+
+/// The graph of service `template` assembles, a node of the test that runs `run` inserted at
+/// `at` among its nodes: the main one when `main`.
+pub(crate) fn service_with_node(
+    rig: &Rig,
+    template: ServiceTemplate,
+    at: usize,
+    main: bool,
+    run: impl Fn(&TaskContext<'_>, &mut dyn RunInput) -> Result<ExclusiveOutcome, TaskFault>
+    + Send
+    + Sync
+    + 'static,
+) -> ServiceGraph {
+    let mut spec = template.assemble();
+    let node = NodeSpec::new(
+        "test.inserted",
+        MODULE,
+        NodeKind::Exclusive(Box::new(Excl(Box::new(run)))),
+    );
+    spec.nodes.insert(at, node);
+    let compiled = match rig.scheduler.compile_graph(spec) {
+        Ok(compiled) => compiled,
+        Err(error) => panic!("the graph of service compiles: {error}"),
+    };
+    match compiled.bind(&mut ()) {
+        Ok(graph) => ServiceGraph { graph, main },
+        Err(refused) => panic!("the graph of service is bound: {}", refused.node),
+    }
+}
+
+/// The graph of service `template` assembles, whose lot waits at its start while `hold` holds:
+/// the main one when `main`.
+pub(crate) fn service_held(
+    rig: &Rig,
+    template: ServiceTemplate,
+    main: bool,
+    hold: &Arc<AtomicBool>,
+) -> ServiceGraph {
+    let hold = Arc::clone(hold);
+    service_with_node(rig, template, 0, main, move |_, _| {
+        while hold.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        Ok(ExclusiveOutcome::Continue)
+    })
+}
+
+/// The main graph of service, with a node after its intake that, once `overrun` is set, waits
+/// until the clock of the lot passes the end of its budget: one lot that overruns, by a fact.
+fn main_service_overrunning(
+    rig: &Rig,
+    registry: &Arc<Registry>,
+    overrun: &Arc<AtomicBool>,
+) -> ServiceGraph {
+    let clock = rig.scheduler.clock();
+    let overrun = Arc::clone(overrun);
+    let template = ServiceTemplate::main(Arc::clone(registry), clock);
+    let run = move |_: &TaskContext<'_>, input: &mut dyn RunInput| {
+        if overrun.swap(false, Ordering::AcqRel)
+            && let Some(end) = lot(input)
+                .service
+                .main
+                .as_ref()
+                .map(|load| load.budget.end())
+        {
+            while clock.now() <= end {
+                std::thread::yield_now();
+            }
+        }
+        Ok(ExclusiveOutcome::Continue)
+    };
+    service_with_node(rig, template, 1, true, run)
+}
+
+#[test]
+fn service_respects_budget() {
+    within(|| {
+        let sets: [(&'static str, &'static SettingSetDecl); 2] = [
+            ("trial", &TRIAL_TRACK_SET),
+            ("frame", FrameServiceSettings::DECL),
+        ];
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let registry = Arc::new(test_commands());
+        let overrun = Arc::new(AtomicBool::new(false));
+        let service = main_service_overrunning(&rig, &registry, &overrun);
+        let (main, _) = add_served_track(&mut rig, "l3b.main", &[core(&SECOND)], false, service);
+        let prepare = |service: &mut SettingsService| {
+            // Written in the file of the project, its only source.
+            let index = service.registry().decl_index();
+            let value = SettingValue::Unsigned(8);
+            let entry = project_write(index, "frame.service.budget_fraction", value, 1);
+            assert!(service.push(entry).is_ok());
+        };
+        serve_settings(&mut rig, &registry, &[(main, "main")], &sets, prepare, None);
+        let budget = |rig: &mut Rig| {
+            rig.conductor
+                .main_service_load()
+                .map(|load| load.budget.duration.0)
+        };
+        let overran = |rig: &mut Rig| rig.conductor.main_service_load().map(|load| load.overran);
+        let start = rig.conductor.time();
+        // The first lot reads the declared default: a quarter of the nominal step; it makes the
+        // version, which the main track applies at its next step.
+        rig.ask_service(main);
+        rig.settle(start);
+        assert_eq!(budget(&mut rig), Some(STEP_120 / 4));
+        play(&mut rig, start, 1..4);
+        let before = overran(&mut rig).unwrap_or(0);
+        // The next lot reads the value of the track, an eighth, and runs past it: counted.
+        overrun.store(true, Ordering::Release);
+        rig.ask_service(main);
+        rig.settle(Nanos(start.0 + 4 * STEP_120));
+        assert_eq!(budget(&mut rig), Some(STEP_120 / 8));
+        assert_eq!(overran(&mut rig), Some(before + 1));
+    });
+}
+
+#[test]
+fn the_lot_budget_is_read_again_on_a_change_only() {
+    within(|| {
+        let sets: [(&'static str, &'static SettingSetDecl); 2] = [
+            ("trial", &TRIAL_TRACK_SET),
+            ("frame", FrameServiceSettings::DECL),
+        ];
+        let write = |service: &mut SettingsService, value: u64, made: u64| {
+            let index = service.registry().decl_index();
+            let entry = project_write(
+                index,
+                "frame.service.budget_fraction",
+                SettingValue::Unsigned(value),
+                made,
+            );
+            assert!(service.push(entry).is_ok());
+        };
+        let (mut rig, main, _) = two_tracks_of(&sets, |service| write(service, 8, 1), None);
+        let read = |rig: &mut Rig| {
+            rig.conductor
+                .main_service_load()
+                .map(|load| (load.budget_reads, load.budget.duration.0))
+        };
+        let start = rig.conductor.time();
+        // The first lot reads the budget: the declared default; its version goes to the main
+        // track, which applies it at its next step.
+        rig.ask_service(main);
+        rig.settle(start);
+        assert_eq!(read(&mut rig), Some((1, STEP_120 / 4)));
+        play(&mut rig, start, 1..4);
+        // Read again once, after that version; then never while nothing changes.
+        served(&mut rig, &[main], start, 4..10);
+        assert_eq!(read(&mut rig), Some((2, STEP_120 / 8)));
+        // A change made during a pause: the lot of no step that applies it marks the budget,
+        // and the next lot of service reads it again.
+        let played = rig.conductor.track_steps(main);
+        pause(&mut rig, main);
+        write(home_service(&mut rig), 16, 2);
+        let at = Nanos(start.0 + 10 * STEP_120);
+        rig.ask_service(main);
+        rig.settle(at);
+        rig.settle(at);
+        rig.ask_service(main);
+        rig.settle(at);
+        assert_eq!(read(&mut rig), Some((3, STEP_120 / 16)));
+        assert_eq!(
+            rig.conductor.track_steps(main),
+            played,
+            "no step in the pause"
+        );
+    });
+}
+
+#[test]
+fn service_does_not_stop_other_tracks() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_graph(main_service(&rig.scheduler, &script));
+        let (held, _) = add_served_track(&mut rig, "l3b.served", &[], false, service);
+        let (other, _) = add_track(&mut rig, "l3b.playing", &[core(&AWAKE)], false);
+        let start = rig.conductor.time();
+        rig.settle(start);
+        // A lot of service of the first track that does not end while it is held.
+        script.hold.store(true, Ordering::Release);
+        rig.ask_service(held);
+        let _ = rig.cycle(Nanos(start.0 + STEP_120));
+        assert!(rig.conductor.in_flight_of(held));
+        let before = rig.conductor.track_steps(other).unwrap_or(0);
+        let mut step = 2;
+        // The other track plays its steps meanwhile.
+        wait_for("the other track plays", || {
+            let _ = rig.cycle(Nanos(start.0 + step * STEP_120));
+            step += 1;
+            rig.conductor.track_steps(other).unwrap_or(0) > before + 2
+        });
+        assert!(rig.conductor.in_flight_of(held));
+        script.hold.store(false, Ordering::Release);
+        rig.settle(Nanos(start.0 + step * STEP_120));
+        assert!(!rig.conductor.in_flight_of(held));
+    });
+}
+
+#[test]
+fn propagation_costs_reach_each_world_once() {
+    within(|| {
+        let (mut rig, main, other) = two_tracks(|_| {}, None);
+        let start = rig.conductor.time();
+        rig.settle(start);
+        wait_for("the calibrated wake", || {
+            rig.scheduler.wake_cost().is_some()
+        });
+        let lots = |rig: &Rig| [main, other].map(|track| service_lots(rig, track));
+        let before = lots(&rig);
+        // A measure of the facade, completed by the conductor with its workers and the wake.
+        rig.conductor.set_propagation_costs(PropagationCosts {
+            dirty_trees_ns: 1.0,
+            levels_ns: 1.0,
+            workers: 0,
+            wake_ns: 0.0,
+        });
+        play(&mut rig, start, 1..8);
+        let frame = rig.scheduler.worker_counts().frame;
+        assert!(
+            rig.conductor
+                .propagation_costs()
+                .is_some_and(|costs| costs.workers == frame && costs.wake_ns > 0.0)
+        );
+        // One lot of service for each world to take it, then none.
+        assert_eq!(lots(&rig), before.map(|lots| lots + 1));
+    });
+}
+
+/// The memory under which the base of `trial.noted` passes its top.
+const NOTED_LOW_MEMORY: u64 = 1 << 20;
+
+/// A base a fact of the memory gives, and a top: under its top while the memory is unknown or
+/// plenty, over it with little.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "trial.noted_settings", version = 1, default)]
+#[settings(domain = "trial.noted", group = none, check = noted_valid)]
+pub struct NotedSettings {
+    /// A rule on the memory.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(base_of_memory, reads = ["memory.allowed_bytes"]),
+              origin = "fact: memory.allowed_bytes", sources = "project, session",
+              writer = author)]
+    pub base: u32,
+    /// The top.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 8, machine = none, origin = "reasoning: a value of the tests",
+              sources = "project, session", writer = author)]
+    pub top: u32,
+}
+
+/// The base of `trial.noted`: past its top under `NOTED_LOW_MEMORY`, none otherwise.
+fn base_of_memory(view: &FactView<'_>) -> SettingValue {
+    let top = u64::from(NotedSettings::TOP_DEFAULT);
+    SettingValue::Unsigned(match view.unsigned("memory.allowed_bytes") {
+        Some(bytes) if bytes < NOTED_LOW_MEMORY => top + 1,
+        _ => 0,
+    })
+}
+
+/// The check of `trial.noted`: the base under the top.
+fn noted_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    let base = set.read(NotedSettings::BASE.field).as_unsigned();
+    let top = set.read(NotedSettings::TOP.field).as_unsigned();
+    match (base, top) {
+        (Some(base), Some(top)) if base >= top => Err(CombinationError {
+            settings: &["trial.noted.base"],
+            reason: "the base must stay under the top",
+        }),
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn a_note_is_written_once_per_series() {
+    within(|| {
+        let noted = "trial.noted_settings";
+        let said = journal_lines_after(0, "setting", noted);
+        // Less memory: the base its rule gives passes the top, and no line can leave; no answer
+        // takes the refusal, so the series that takes the fact leaves a note.
+        let sets: [(&'static str, &'static SettingSetDecl); 2] =
+            [("trial", &TRIAL_TRACK_SET), ("trial", NotedSettings::DECL)];
+        let (mut rig, main, other) = two_tracks_of(
+            &sets,
+            |service| {
+                let little = FactSet::new().with(
+                    "memory.allowed_bytes",
+                    FactValue::Unsigned(NOTED_LOW_MEMORY / 2),
+                );
+                assert!(service.push(SettingsEntry::Facts(little)).is_ok());
+            },
+            None,
+        );
+        let start = rig.conductor.time();
+        // The lot that closes the series writes its note; the lots after it write none.
+        served(&mut rig, &[main, other], start, 0..8);
+        assert_eq!(journal_lines_after(0, "setting", noted), said + 1);
+    });
+}

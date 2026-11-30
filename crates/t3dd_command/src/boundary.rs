@@ -13,7 +13,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
-use t3dd_base::{IdSource, NS_PER_MS, NS_PER_SECOND, Nanos, PlayerId, TickIndex, TrackId};
+use t3dd_base::{
+    IdSource, NS_PER_MS, NS_PER_SECOND, NanoDuration, Nanos, PlayerId, TickIndex, TrackId,
+};
 use t3dd_collections::{BoundedQueue, SequencedRing};
 use t3dd_reflect::{Reflect, Reflected};
 
@@ -1673,10 +1675,12 @@ pub struct GlobalInput<'w> {
     /// entry per call applied, its rank counted in the pass; none at
     /// `session.calls_capacity` 0, which records nothing.
     pub record: Option<&'w mut SequencedRing<CallRecordEntry>>,
-    /// The end of the budget of the lot, on the registry's clock. The first element of a pass
-    /// always begins, the budget spent or not, so that each pass moves on; what is not begun
-    /// by then after it stays for the next pass, in its order, nothing lost.
-    pub deadline: Nanos,
+    /// What remains of the budget of the lot when the pass begins; `None`: no limit. The pass
+    /// counts it from its first element begun, on the registry's clock; a pass where nothing
+    /// begins, or without a budget, reads no clock. The first element of a pass always begins,
+    /// the budget spent or not, so that each pass moves on; what is not begun by its end after
+    /// it stays for the next pass, in its order, nothing lost.
+    pub budget: Option<NanoDuration>,
 }
 
 /// What node S2 holds of its own from one pass to the next: the table of the envelopes a
@@ -1704,14 +1708,14 @@ impl Registry {
 
 impl GlobalCommands {
     /// What one pass of node S2 receives: what the lot lends, the history, the step, the
-    /// record and the deadline given; the waiting table and the identities, its own.
+    /// record and the budget given; the waiting table and the identities, its own.
     pub fn input<'w>(
         &'w mut self,
         lent: &'w mut dyn WorldAccess,
         steps: &'w mut dyn StepSink,
         tick: TickIndex,
         record: Option<&'w mut SequencedRing<CallRecordEntry>>,
-        deadline: Nanos,
+        budget: Option<NanoDuration>,
     ) -> GlobalInput<'w> {
         GlobalInput {
             lent,
@@ -1720,7 +1724,7 @@ impl GlobalCommands {
             waiting: &mut self.waiting,
             ids: &mut self.ids,
             record,
-            deadline,
+            budget,
         }
     }
 
@@ -1737,8 +1741,8 @@ impl GlobalCommands {
 /// order of the main track whatever their class: the reads see what the lot lends, after
 /// every command before them; a dry run is planned here, on the same state, in its rank.
 /// Each call applied is written once to the global record. The first element of a pass
-/// always begins; past the deadline, what is not begun stays, in its order, for the next
-/// pass. A preparation due always comes before a newer prepared command.
+/// always begins; past the end of its budget, what is not begun stays, in its order, for the
+/// next pass. A preparation due always comes before a newer prepared command.
 pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> BoundaryReport {
     let GlobalInput {
         lent,
@@ -1747,7 +1751,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         waiting,
         ids,
         record,
-        deadline,
+        budget,
     } = input;
     let mut woke = false;
     // Room made for what waited for it is taken now: this pass serves it.
@@ -1772,7 +1776,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             waiting,
             ids,
             record,
-            deadline,
+            budget,
         },
         woke,
     );
@@ -1967,6 +1971,17 @@ struct LeftAtHead {
     by_room: bool,
 }
 
+/// Where the budget of the lot is in a pass of node S2.
+#[derive(Clone, Copy, Debug)]
+enum PassBudget {
+    /// No limit: no clock is read.
+    Unlimited,
+    /// What remains of the budget of the lot, no element begun yet: counted from the first.
+    NotBegun(NanoDuration),
+    /// The end of the budget, counted from the first element begun.
+    Until(Nanos),
+}
+
 /// What node S2 holds for one pass: what the lot lends, and the rank of the next command
 /// applied, in the order of the main track.
 pub(crate) struct ServicePass<'w> {
@@ -1988,12 +2003,10 @@ pub(crate) struct ServicePass<'w> {
     retry_left: usize,
     /// The record of the global commands; none without a record.
     record: Option<&'w mut SequencedRing<CallRecordEntry>>,
-    /// The end of the budget of the lot.
-    deadline: Nanos,
+    /// Where the budget of the lot is in this pass.
+    budget: PassBudget,
     /// The number of this pass, from 1: in each entry of the record.
     number: u64,
-    /// Whether an element began in this pass: the first always does, the budget spent or not.
-    begun: bool,
     /// What it leaves at the head of each list it serves.
     left: [LeftAtHead; LEFT_LISTS],
     /// How many it took from the head of the global queue.
@@ -2013,7 +2026,7 @@ impl<'w> ServicePass<'w> {
             waiting,
             ids,
             record,
-            deadline,
+            budget,
         } = input;
         Self {
             registry,
@@ -2028,9 +2041,8 @@ impl<'w> ServicePass<'w> {
             retry_due: registry.retry_carried.swap(false, Ordering::AcqRel),
             retry_left: registry.retry_left.swap(0, Ordering::AcqRel),
             record,
-            deadline,
+            budget: budget.map_or(PassBudget::Unlimited, PassBudget::NotBegun),
             number: registry.service_passes.fetch_add(1, Ordering::Relaxed) + 1,
-            begun: false,
             left: core::array::from_fn(|list| {
                 let read = registry.left_counted[list].load(Ordering::Relaxed);
                 LeftAtHead {
@@ -2047,16 +2059,26 @@ impl<'w> ServicePass<'w> {
 
     /// Whether one more element may begin: never while its answer would find no place
     /// (`has_room`); otherwise the first of the pass always, as at the boundary of a track,
-    /// so that each pass moves on, and the others while the budget of the lot lasts.
+    /// so that each pass moves on, and the others while the budget of the lot lasts. The end of
+    /// the budget is read from the first element begun: a pass where nothing begins, or a pass
+    /// without a budget, reads no clock.
     fn may_begin(&mut self) -> bool {
         if !self.has_room() {
             return false;
         }
-        if self.begun && self.registry.clock.now() >= self.deadline {
-            self.refused_by_room = false;
-            return false;
+        match self.budget {
+            PassBudget::Unlimited => {}
+            PassBudget::NotBegun(budget) => {
+                let end = self.registry.clock.now().0.saturating_add(budget.0);
+                self.budget = PassBudget::Until(Nanos(end));
+            }
+            PassBudget::Until(end) => {
+                if self.registry.clock.now() >= end {
+                    self.refused_by_room = false;
+                    return false;
+                }
+            }
         }
-        self.begun = true;
         true
     }
 
@@ -2995,7 +3017,7 @@ mod tests {
                 waiting,
                 ids: &mut ids,
                 record: None,
-                deadline: Nanos(u64::MAX),
+                budget: None,
             },
             false,
         );

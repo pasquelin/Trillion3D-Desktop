@@ -1,8 +1,8 @@
-//! The boundary as the loop of the engine sees it (docs/design/commandes.md, amendment 34):
-//! the hook called around each game action and before each change of players, the sink of
-//! the commands the systems send and its one order of ranks, what node S2 holds of its own.
+//! The boundary as the loop of the engine sees it: the hook called around each game action and
+//! before each change of players, the sink of the commands the systems send and its one order of
+//! ranks, what node S2 holds of its own.
 
-use t3dd_base::{Nanos, StableId};
+use t3dd_base::StableId;
 
 use super::*;
 use crate::boundary::{GlobalCommands, SentCommandSink, apply_global_writes, run_sent_erased};
@@ -707,7 +707,7 @@ fn reported_pass(
     let counted = allocation_counter::measure(|| {
         report = apply_global_writes(
             registry,
-            global.input(lent, &mut main.history, tick, None, Nanos(u64::MAX)),
+            global.input(lent, &mut main.history, tick, None, None),
         );
     })
     .count_total;
@@ -845,7 +845,7 @@ fn global_commands_open_once_and_never_grow() -> Outcome {
     } = BoundedService::open()?;
     // Opened once, before the first lot of service; its identities are a range of its own.
     let drawn = global
-        .input(&mut lent, &mut main.history, TickIndex(0), None, Nanos(0))
+        .input(&mut lent, &mut main.history, TickIndex(0), None, None)
         .ids
         .next();
     assert_ne!(drawn, main.commands.ids.next());

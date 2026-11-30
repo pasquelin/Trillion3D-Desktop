@@ -150,6 +150,7 @@ impl SleepRule {
             || wrote
             || !lot.mailbox.is_empty()
             || self.awake.any_present()
+            || lot.boundary.commands_keep_awake(&lot.world, lot.track())
         {
             SleepRequest::Awake
         } else {
@@ -251,10 +252,62 @@ mod tests {
 
     use t3dd_base::{Rate, TickIndex, TrackId};
 
+    use std::sync::Arc;
+
+    use t3dd_command::{CallRequest, CallSource};
+    use t3dd_ecs::SystemId;
+    use t3dd_tasks::NodeRank;
+
     use super::{AwakeSystems, SLEEP, SleepRule, VERIFY};
     use crate::clock::{RateAnchor, SimStep};
-    use crate::conductor::TrackLot;
-    use crate::step::tests::{Outcome, world};
+    use crate::conductor::{SleepRequest, TrackLot};
+    use crate::step::BoundaryCommands;
+    use crate::step::tests::{Outcome, step_lot, tally, world};
+
+    /// What the rule of the closing node, sleep on, decides at the last step of `lot`, a step
+    /// that wrote nothing.
+    fn decided(lot: &TrackLot) -> Option<SleepRequest> {
+        let rule = SleepRule::new(true, AwakeSystems::default());
+        rule.switches.store(SLEEP, Ordering::Relaxed);
+        rule.after_step(lot, false, true)
+    }
+
+    #[test]
+    fn sent_command_keeps_awake() -> Outcome {
+        let mut lot = step_lot(world(0)?);
+        assert_eq!(decided(&lot), Some(SleepRequest::Indefinitely));
+        // A system of the step sends a command: the boundary of the next step plays it.
+        lot.world.set_lanes(1)?;
+        let writer = lot.world.add_writer(SystemId(NodeRank(1)))?;
+        lot.world.begin_writes(writer, 1)?;
+        lot.world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.send::<tally::calls::AddDigitCommand>(tally::DigitArgs { digit: 1 });
+        })?;
+        assert_eq!(decided(&lot), Some(SleepRequest::Awake));
+        Ok(())
+    }
+
+    #[test]
+    fn a_call_left_in_the_table_keeps_awake() -> Outcome {
+        let mut lot = step_lot(world(0)?);
+        let track = lot.track();
+        let registry = Arc::new(tally::tally_commands());
+        // The commands a graph of steps would place at its binding.
+        lot.world.insert_resource(BoundaryCommands {
+            registry: Arc::clone(&registry),
+            reader: tally::TALLY_READER,
+        })?;
+        lot.boundary.open(track, &mut lot.world, Rate::whole(120))?;
+        assert_eq!(decided(&lot), Some(SleepRequest::Indefinitely));
+        // A call comes to the table of the track after its boundary: the next one plays it.
+        let request = CallRequest {
+            track: Some(track),
+            ..CallRequest::json("tally.digit.add", r#"{"digit": 1}"#)
+        };
+        let _ = registry.call(&mut CallSource::interface(9), request);
+        assert_eq!(decided(&lot), Some(SleepRequest::Awake));
+        Ok(())
+    }
 
     /// The steps the rule decides in the window counted.
     const ROUNDS: u64 = 1_000;
@@ -268,6 +321,9 @@ mod tests {
         let mut lot = TrackLot::new(
             TrackId::from_raw(0),
             world(0)?,
+            crate::step::TrackBoundary::new(
+                crate::conductor::FrameSettings::default().track_clock(),
+            ),
             RateAnchor::at_birth(rate),
             SimStep::of_rate(rate),
             1,
