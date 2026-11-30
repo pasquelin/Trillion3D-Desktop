@@ -1538,6 +1538,22 @@ fn a_pass_that_tears_down_a_panic_allocates_nothing() -> Outcome {
                     "{name}"
                 );
             }
+            // The order of the pass, read in the history: the dependents by decreasing place,
+            // then the base.
+            let mut order = Vec::new();
+            for name in ["torn_left", "torn_right", "torn_top"] {
+                order.push(u32::try_from(place(host, name)?)?);
+            }
+            order.sort_unstable_by(|left, right| right.cmp(left));
+            order.push(u32::try_from(place(host, "torn_base")?)?);
+            let recorded: Vec<u32> = history(host)
+                .iter()
+                .rev()
+                .take(order.len())
+                .rev()
+                .map(|&(at, _)| at)
+                .collect();
+            assert_eq!(recorded, order, "the reverse order of the sort");
             Ok(counted.count_total)
         };
     round(&mut host, &mut ctx, 231)?;
