@@ -1,10 +1,9 @@
 //! The ends of a switch-on that falls: a launch that fails cancels every switch-on it began,
 //! each said on its own; a switch-on that fell while its preparation runs is listed stopping
-//! until its outcome; asked on again, it is
-//! played at its outcome and forgets the cause of its fall; asked off, its switch-off is said by
-//! its invocation; a switch-on asked since the fall and cancelled, at its outcome or at the stop
-//! of the host, is said cancelled with its own code; a job of a preparation refused while the
-//! host runs asks one quiet lot.
+//! until its outcome; asked on again, it is played at its outcome and forgets the cause of its
+//! fall; asked off, its switch-off is said by its invocation; a switch-on asked since the fall
+//! and cancelled, at its outcome or at the stop of the host, is said cancelled with its own
+//! code; a job of a preparation refused while the host runs asks one quiet lot.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -391,6 +390,7 @@ fn a_module_whose_start_fell_is_listed_stopping() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
+    let mut started = Heard::of(&commands, &["module.started"])?;
     ask(&host, "fallen_listed", true, 51)?;
     serve_only(&mut host, &mut ctx);
     assert!(until(|| LISTED_LATCH.prepared() == 1));
@@ -406,6 +406,14 @@ fn a_module_whose_start_fell_is_listed_stopping() -> Outcome {
         host.board().state_of("fallen_listed"),
         Some(ModuleState::Off)
     );
+    // Never installed: no `module.started`, and the end recorded at its outcome is its fall.
+    let said = started.said(&commands);
+    assert!(
+        said.is_empty(),
+        "the fallen module was said started: {said:?}"
+    );
+    let at = u32::try_from(place(&host, "fallen_listed")?)?;
+    assert_eq!(history(&host).last(), Some(&(at, ChangeCause::Failure)));
     scheduler.stop();
     drop(commands);
     assert!(closed(host), "the host kept its board");

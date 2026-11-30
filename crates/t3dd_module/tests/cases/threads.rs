@@ -11,8 +11,8 @@ use std::time::Instant;
 
 use super::common::{
     Heard, Outcome, TRACK, ask, behind, closed, commands, grace_service, head_of, history,
-    long_grace_ms, open_thread, past, prepared_host_with, present, result, said_host, scheduler,
-    serve, serve_until_with, serve_with, short_grace_ms, until, values, world,
+    long_grace_ms, open_thread, past, place, prepared_host_with, present, result, said_host,
+    scheduler, serve, serve_until_with, serve_with, short_grace_ms, until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
@@ -326,7 +326,7 @@ fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
     for _ in 0..SERVICE_POINTS_PAST {
         serve_with(&mut host, &mut ctx, &mut service);
     }
-    let place = u64::try_from(host.board().place_of("outliving").ok_or("outliving")?)?;
+    let place = place(&host, "outliving")?;
     let said: Vec<[u64; 3]> = heard
         .said(&commands)
         .iter()
@@ -504,7 +504,7 @@ fn a_restart_past_its_delay_fails() -> Outcome {
         Some(ModuleState::Off)
     );
     assert_eq!(LATE_SEEN.prepared(), 1);
-    let place = u64::try_from(host.board().place_of("late_restart").ok_or("late")?)?;
+    let place = place(&host, "late_restart")?;
     let said: Vec<[u64; 4]> = heard
         .said(&commands)
         .iter()
@@ -686,7 +686,7 @@ fn stop_all_during_a_preparation_closes_its_life() -> Outcome {
     let left = host.stop_all(&mut ctx, ChangeCause::HostStop);
     assert_eq!(left, LeftOver::default(), "nothing was installed");
     assert_eq!(host.board().state_of("stalling"), Some(ModuleState::Off));
-    let place = u64::try_from(host.board().place_of("stalling").ok_or("stalling")?)?;
+    let place = place(&host, "stalling")?;
     let said: Vec<[u64; 4]> = heard
         .said(&commands)
         .iter()

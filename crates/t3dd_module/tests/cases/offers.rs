@@ -10,9 +10,9 @@ use std::time::Instant;
 
 use super::common::{
     DIRECTORY, Heard, Inert, Outcome, TRACK, ask, behind, closed, commands, grace_service, head_of,
-    install_launch, long_grace_ms, open_thread, past, points_with_work, prepared_host, present,
-    said_host, scheduler, serve, serve_until, serve_until_with, serve_with, short_grace_ms,
-    switch_and_serve, switch_and_serve_with, switch_of, until, values, world,
+    install_launch, long_grace_ms, open_thread, past, place, points_with_work, prepared_host,
+    present, said_host, scheduler, serve, serve_until, serve_until_with, serve_with,
+    short_grace_ms, switch_and_serve, switch_and_serve_with, switch_of, until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
@@ -736,7 +736,7 @@ fn a_lease_held_past_its_time_fails_the_start() -> Outcome {
     let report = serve_with(&mut host, &mut ctx, &mut service);
     assert_eq!(report.failed, 1, "{report:?}");
     assert_eq!(host.board().state_of(window), Some(ModuleState::Off));
-    let place = u64::try_from(host.board().place_of(window).ok_or("the taker")?)?;
+    let place = place(&host, window)?;
     let said: Vec<[u64; 4]> = heard
         .said(&commands)
         .iter()

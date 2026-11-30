@@ -312,7 +312,7 @@ fn a_panicking_install_fails_the_start() -> Outcome {
         || INSTALL_HELD.thread_ended.load(Ordering::Relaxed) == 1
     ));
     assert!(revoked(&INSTALL_HELD.opener.take()?));
-    let place = u64::try_from(host.board().place_of("fragile").ok_or("fragile")?)?;
+    let place = place(&host, "fragile")?;
     let failures: Vec<[u64; 4]> = heard
         .said(&commands)
         .iter()

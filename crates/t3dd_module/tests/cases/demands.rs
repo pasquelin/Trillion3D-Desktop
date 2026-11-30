@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::common::{
     CAUSE_COMMAND, Fault, Heard, Latch, Latched, Log, Outcome, TRACK, UNCHANGED, Witness, ask,
-    behind, closed, commands, head_of, history, launch_target, prepared_host, present, rest,
+    behind, closed, commands, head_of, history, launch_target, place, prepared_host, present, rest,
     said_host, scheduler, serve, serve_only, serve_until, until, witness, world,
 };
 use t3dd_base::{ModuleName, MonotonicClock};
@@ -410,19 +410,28 @@ fn an_undone_request_ends_its_waits() -> Outcome {
     ask(&host, "undone_off", false, 75)?;
     serve(&mut host, &mut ctx);
     // One event of each topic: their order across topics is not kept, and need not be.
-    let mut said: Vec<(usize, u64, u64, u64)> = heard
+    let mut said: Vec<(usize, u64, u64, u64, u64)> = heard
         .switches(&commands)
         .iter()
-        .map(|said| (said.topic, said.invocation, said.cause, said.code))
+        .map(|said| {
+            (
+                said.topic,
+                said.place,
+                said.invocation,
+                said.cause,
+                said.code,
+            )
+        })
         .collect();
     said.sort_unstable();
+    let (on, off) = (place(&host, "undone_on")?, place(&host, "undone_off")?);
     assert_eq!(
         said,
         [
-            (0, 73, CAUSE_COMMAND | UNCHANGED, 0),
-            (1, 75, CAUSE_COMMAND | UNCHANGED, 0),
-            (2, 74, 0, head_of(codes::START_CANCELLED.as_str())),
-            (3, 72, 0, head_of(codes::STOP_CANCELLED.as_str())),
+            (0, on, 73, CAUSE_COMMAND | UNCHANGED, 0),
+            (1, off, 75, CAUSE_COMMAND | UNCHANGED, 0),
+            (2, off, 74, 0, head_of(codes::START_CANCELLED.as_str())),
+            (3, on, 72, 0, head_of(codes::STOP_CANCELLED.as_str())),
         ]
     );
     assert_eq!(host.board().state_of("undone_on"), Some(ModuleState::On));

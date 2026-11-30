@@ -10,8 +10,8 @@ use std::sync::{Mutex, PoisonError};
 
 use super::common::{
     Heard, Inert, Log, Outcome, TRACK, Witness, ask, closed, commands, head_of, install_launch,
-    open_thread, prepared_host, present, result, said_host, scheduler, serve, serve_until, until,
-    witness, world,
+    open_thread, place, prepared_host, present, result, said_host, scheduler, serve, serve_until,
+    until, witness, world,
 };
 use t3dd_base::EngineError;
 use t3dd_command::EVENT_PAYLOAD_WORDS;
@@ -241,7 +241,7 @@ static P_ASIDE: PresentModule = present("a_first", &[], &ASIDE);
 fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_ASIDE, &P_SAYING], false, &scheduler)?;
-    let place = u64::try_from(host.board().place_of("saying_watch").ok_or("the watcher")?)?;
+    let place = place(&host, "saying_watch")?;
     assert_eq!(place, 1);
     let mut heard = Heard::of(&commands, &["module.blocked", "module.unblocked"])?;
 

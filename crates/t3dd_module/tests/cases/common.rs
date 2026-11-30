@@ -869,9 +869,11 @@ pub fn ask(host: &ModuleHost, name: &str, on: bool, invocation: u64) -> Outcome 
 
 /// The place of `name` on the board of `host`, as an event carries it.
 pub fn place(host: &ModuleHost, name: &str) -> Outcome<u64> {
-    Ok(u64::try_from(
-        host.board().place_of(name).ok_or("a module of the test")?,
-    )?)
+    let at = host
+        .board()
+        .place_of(name)
+        .ok_or_else(|| format!("{name} is not on the board"))?;
+    Ok(u64::try_from(at)?)
 }
 
 /// Serves until nothing is pending: the rest of the host. Whether it came.
@@ -1286,7 +1288,7 @@ pub fn serve_only(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeR
 
 /// A service point of the tests lent `lent`: the graphs of the generation wanted said in
 /// force, then the host served.
-pub fn serve_lent(
+fn serve_lent(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
     lent: ServeLent<'_>,

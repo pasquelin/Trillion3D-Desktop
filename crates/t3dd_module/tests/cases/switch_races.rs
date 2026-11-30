@@ -26,7 +26,7 @@ fn switch(on: bool, invocation: u64) -> Switch {
 }
 
 /// Deposits the switch `sent` of `name` from another thread while node S3 runs the step held
-/// by `entered` and `released`, in one pass.
+/// by the latches `held` (entered, released), in one pass.
 fn send_during_a_pass(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
@@ -195,7 +195,7 @@ static INSTALL_HELD: Held = Held {
 static P_INSTALL_HELD: PresentModule = present("install_held", &[], &INSTALL_HELD);
 
 /// Serves until the module `name` is on, the switches `sent` deposited from another thread in
-/// order while its installation is held by `entered` and `released`.
+/// order while its installation is held by the latches `held` (entered, released).
 fn send_during_the_install(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
@@ -822,9 +822,9 @@ fn the_final_answer_names_what_the_host_decided() -> Outcome {
         ModuleState::On
     ));
     // The two dependents, by decreasing place: the order of a switch-off.
-    let mut by: Vec<(usize, &str)> = ["named_top", "named_side"]
+    let mut by: Vec<(u64, &str)> = ["named_top", "named_side"]
         .iter()
-        .map(|&name| Ok((host.board().place_of(name).ok_or(name)?, name)))
+        .map(|&name| Ok((place(&host, name)?, name)))
         .collect::<Outcome<Vec<_>>>()?;
     by.sort_unstable_by(|left, right| right.cmp(left));
     let by: Vec<&str> = by.iter().map(|&(_, name)| name).collect();
@@ -1239,6 +1239,7 @@ fn a_host_dropped_with_a_stop_put_off_says_the_switch_off_changed() -> Outcome {
         host.board().state_of("put_off_base"),
         Some(ModuleState::Stopping)
     );
+    let left = std::sync::Arc::downgrade(&host.board());
     drop(host);
     let stopped: Vec<(u64, u64)> = heard
         .switches(&commands)
@@ -1249,6 +1250,12 @@ fn a_host_dropped_with_a_stop_put_off_says_the_switch_off_changed() -> Outcome {
     assert_eq!(stopped, [(241, CAUSE_COMMAND)]);
     assert_eq!(outcome(&commands, 241)?.status, "done");
     scheduler.stop();
+    // Nothing holds the board of the host dropped with its stop put off.
+    drop((heard, commands));
+    assert!(
+        until(|| left.upgrade().is_none()),
+        "the dropped host kept its board"
+    );
     Ok(())
 }
 
