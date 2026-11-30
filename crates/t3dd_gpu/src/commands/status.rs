@@ -5,8 +5,9 @@
 
 use t3dd_ecs::{Resource, ResourceSet};
 use t3dd_module::ServiceRequester;
-use t3dd_reflect::Reflect;
+use t3dd_reflect::{Reflect, Reflected};
 
+use crate::commands::MODULE_NAME;
 use crate::device::GpuDevice;
 use crate::model::capability::GpuCapabilities;
 use crate::model::identity::{FloorVerdict, GpuAdapterInfo, OsVersion};
@@ -33,10 +34,27 @@ const OS_VERSION_ABSENT: &str = "absent";
 /// Fixed (format): the verdict of an adapter at the floor, and under it.
 const FLOOR_MEETS: &str = "meets";
 const FLOOR_BELOW: &str = "below";
-/// Fixed (format): the states of a capability, as `gpu.capability.*` write them.
-const PATH_TAKEN: &str = "taken";
-const PATH_FORCED: &str = "forced";
-const PATH_BLOCKED: &str = "blocked";
+/// The state of a capability on the device, as `gpu.capability.*` write it and as the filter of
+/// `gpu.capability.list` takes it: its name is the one the reflection publishes.
+#[t3dd_command::command_args]
+#[reflect(name = "gpu.capability_state", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CapabilityState {
+    /// Its path is the one read from the adapter (`taken`).
+    #[default]
+    Taken,
+    /// A setting forces its path (`forced`).
+    Forced,
+    /// No path serves it (`blocked`).
+    Blocked,
+}
+
+impl CapabilityState {
+    /// Its name, as `gpu.capability.*` write it.
+    pub(crate) fn name(self) -> &'static str {
+        <Self as Reflected>::TYPE_DESC.variants[self as usize].name
+    }
+}
 
 /// A choice of adapter that named no adapter at the floor, and what was opened instead.
 #[t3dd_command::command_result]
@@ -245,7 +263,7 @@ pub(crate) struct GpuState {
 /// Public while the contract of the modules lets no module declare its resources: whoever
 /// builds the registry of the types of the world declares them.
 pub static GPU_RESOURCES: ResourceSet = ResourceSet {
-    module: "gpu",
+    module: MODULE_NAME,
     resources: &[GpuState::DECL],
     events: &[],
 };
@@ -426,14 +444,14 @@ fn capability_list(capabilities: &GpuCapabilities) -> CapabilityList {
 
 /// The entry of `technique`, in `state`.
 fn capability_entry(technique: Technique, state: PathState) -> CapabilityEntry {
-    let (name, reason) = match state {
-        PathState::Taken(_) => (PATH_TAKEN, ""),
-        PathState::Forced(_) => (PATH_FORCED, ""),
-        PathState::Blocked(reason) => (PATH_BLOCKED, reason.text()),
+    let (said, reason) = match state {
+        PathState::Taken(_) => (CapabilityState::Taken, ""),
+        PathState::Forced(_) => (CapabilityState::Forced, ""),
+        PathState::Blocked(reason) => (CapabilityState::Blocked, reason.text()),
     };
     CapabilityEntry {
         name: technique.name().to_owned(),
-        state: name.to_owned(),
+        state: said.name().to_owned(),
         path: state
             .path()
             .map_or_else(String::new, |path| path.name().to_owned()),

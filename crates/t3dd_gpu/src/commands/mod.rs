@@ -18,7 +18,7 @@ pub(crate) use set::RereadResult;
 pub(crate) use set::SET;
 
 /// Fixed (format): the name of the module, as the host of the modules knows it.
-const MODULE_NAME: &str = "gpu";
+pub(crate) const MODULE_NAME: &str = "gpu";
 
 /// The status of a module that has no state in the world: blocked, as the board of the modules
 /// says, missing what it names; unavailable otherwise.
@@ -57,7 +57,9 @@ mod set {
     };
 
     use super::{GpuState, status_without_state, unknown_capability};
-    use crate::commands::status::{AdapterList, CapabilityEntry, CapabilityList, GpuStatus};
+    use crate::commands::status::{
+        AdapterList, CapabilityEntry, CapabilityList, CapabilityState, GpuStatus,
+    };
     use crate::model::path::CAPABILITY_NAME_MAX_BYTES;
 
     /// The device of the module: its state, realization, generation, adapter and choice.
@@ -159,8 +161,7 @@ mod set {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct CapabilityListArgs {
         /// Only the capabilities in this state; every one when absent.
-        #[reflect(pattern = "^(taken|forced|blocked)$")]
-        pub(crate) filter: Option<String>,
+        pub(crate) filter: Option<CapabilityState>,
     }
 
     /// Each capability of the table of paths: path taken, forced or blocked; the limits read.
@@ -187,7 +188,7 @@ mod set {
                 capabilities: all
                     .capabilities
                     .iter()
-                    .filter(|entry| args.filter.as_ref().is_none_or(|kept| entry.state == *kept))
+                    .filter(|entry| args.filter.is_none_or(|kept| entry.state == kept.name()))
                     .cloned()
                     .collect(),
                 indirect_level: all.indirect_level,

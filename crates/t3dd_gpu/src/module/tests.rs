@@ -1197,6 +1197,12 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
             .all(|entry| entry.state == "blocked" && !entry.reason.is_empty())
     );
     assert!(blocked.capabilities.len() < every.capabilities.len());
+    // A state the table does not have is refused before it is read.
+    let unknown = gate.run(ctx.world, "gpu.capability.list", r#"{"filter":"nothing"}"#)?;
+    assert_eq!(
+        unknown.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS)
+    );
     // One capability, and what may force it.
     let binding: CapabilityEntry =
         gate.result(ctx.world, "gpu.capability.get", r#"{"name":"binding"}"#)?;
