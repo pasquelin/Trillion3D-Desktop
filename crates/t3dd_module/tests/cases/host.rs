@@ -6,17 +6,19 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Fault, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, commands, install_launch,
-    prepared_host, present, scheduler, serve, serve_with, settings_service, values, witness, world,
+    DIRECTORY, Fault, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, ask, commands, history,
+    install_launch, prepared_host, present, present_now, scheduler, serve, serve_with,
+    settings_service, switch_and_serve, until, values, witness, world,
 };
 use super::offers::{Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::MonotonicClock;
+use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_ecs::World;
 use t3dd_module::{
     ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
-    PresentModule, ServeReport, ServiceContext, Switch, codes,
+    PrepareContext, PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
+    StartOutput, StopContext, Switch, codes,
 };
 use t3dd_tasks::{Band, JobTraits, LaneSpec, SteppedJob, TaskContext, TaskError, TaskOpener};
 
@@ -97,12 +99,9 @@ fn a_failed_installation_turns_only_its_module_off() -> Outcome {
     for name in ["first", "second"] {
         assert_eq!(host.state_of(name), Some(ModuleState::On));
     }
-    let mut changes = Vec::new();
-    host.board()
-        .history()
-        .read_after(0, |_, change| changes.push(change));
+    let changes = history(&host);
     let last = changes.last().ok_or("no change recorded")?;
-    assert_eq!((last.place, last.cause), (2, ChangeCause::Failure));
+    assert_eq!(*last, (2, ChangeCause::Failure));
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
@@ -140,8 +139,8 @@ static P_PANICKING: PresentModule = present("panicking", &[], &PANICKING);
 static AFTER_PANIC: Witness = witness("after_panic", &PANIC_LOG);
 static P_AFTER_PANIC: PresentModule = present("after_panic", &[], &AFTER_PANIC);
 
-/// A preparation that panics: the start fails, naming the module; the one worker of service that ran it lives on — the next preparation runs
-/// on it — and the scheduler stops.
+/// A preparation that panics: the start fails, naming the module; the one worker of service
+/// that ran it lives on — the next preparation runs on it — and the scheduler stops.
 #[test]
 fn panicking_preparation_fails_the_start() -> Outcome {
     let scheduler = scheduler()?;
@@ -207,21 +206,16 @@ fn a_queued_preparation_falls_at_scheduler_stop() -> Outcome {
         }),
         blocking,
     )?;
-    while !began.load(Ordering::Acquire) {
-        std::thread::yield_now();
-    }
+    assert!(
+        until(|| began.load(Ordering::Acquire)),
+        "the holding job never ran"
+    );
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
     };
-    let on = Switch {
-        on: true,
-        cascade: false,
-        dry_run: false,
-        invocation: 9,
-    };
-    host.board().request("queued", on)?;
+    ask(&host, "queued", true, 9)?;
     serve(&mut host, &mut ctx);
     assert_eq!(host.state_of("queued"), Some(ModuleState::Starting));
     let stopper = std::thread::spawn(move || scheduler.stop());
@@ -301,41 +295,6 @@ static LEAKY: Witness = Witness {
 static P_PULSE: PresentModule = present("pulse", &[], &PULSE);
 static P_LEAKY: PresentModule = present("leaky", &[], &LEAKY);
 
-/// Whether the systems of the module `name` play: its flag of presence, which each of its
-/// nodes carries.
-fn present_now(host: &ModuleHost, name: &str) -> bool {
-    host.presence(name)
-        .is_some_and(t3dd_tasks::ModulePresence::is_present)
-}
-
-/// Switches `name` by the board, then serves until it reaches `state`, its preparation running
-/// in the background: what the host had to remove after a stop.
-fn switch_and_serve(
-    host: &mut ModuleHost,
-    ctx: &mut ServiceContext<'_>,
-    name: &str,
-    on: bool,
-) -> Outcome<LeftOver> {
-    let switch = Switch {
-        on,
-        cascade: false,
-        dry_run: false,
-        invocation: 7,
-    };
-    host.board().request(name, switch)?;
-    let wanted = if on {
-        ModuleState::On
-    } else {
-        ModuleState::Off
-    };
-    let mut left = LeftOver::default();
-    while host.state_of(name) != Some(wanted) {
-        left = left.with(serve(host, ctx).left_over);
-        std::thread::yield_now();
-    }
-    Ok(left)
-}
-
 /// A witness stopped and started again a hundred times leaves nothing: its record is empty
 /// after each stop, and its systems leave the step with it; a witness that gives nothing back
 /// at its stop has its resource removed by the host, which says so.
@@ -403,16 +362,7 @@ fn switches_follow_requirements() -> Outcome {
     switch_and_serve(&mut host, &mut ctx, "leaf", true)?;
     assert_eq!(host.state_of("root"), Some(ModuleState::On));
     assert_eq!(SWITCH_LOG.of(Step::Install), ["root", "leaf"]);
-    let refused = host.board().request(
-        "root",
-        Switch {
-            on: false,
-            cascade: false,
-            dry_run: false,
-            invocation: 8,
-        },
-    );
-    let text = refused
+    let text = ask(&host, "root", false, 8)
         .err()
         .map(|error| error.to_string())
         .unwrap_or_default();
@@ -456,12 +406,9 @@ fn switches_follow_requirements() -> Outcome {
         "a module off is not trimmed"
     );
     assert!(!present_now(&host, "root") && !present_now(&host, "leaf"));
-    let mut changes = Vec::new();
-    host.board()
-        .history()
-        .read_after(0, |_, change| changes.push(change));
+    let changes = history(&host);
     let last = changes.last().ok_or("no change recorded")?;
-    assert_eq!(last.cause, ChangeCause::Command { invocation: 10 });
+    assert_eq!(last.1, ChangeCause::Command { invocation: 10 });
     scheduler.stop();
     Ok(())
 }
@@ -536,10 +483,6 @@ static CHILD: Witness = witness("child", &BRITTLE_LOG);
 static P_BRITTLE: PresentModule = present("brittle", &[], &BRITTLE);
 static P_CHILD: PresentModule = present("child", &["brittle"], &CHILD);
 
-/// Fixed (structure): the service points the test of a failed requirement serves at most, far
-/// more than two preparations take; a host that waits for a requirement that failed never ends.
-const MOST_SERVICE_POINTS: u32 = 10_000_000;
-
 /// A module switched on whose requirement fails its preparation does not wait for it: both end
 /// off, nothing is installed.
 #[test]
@@ -553,24 +496,14 @@ fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.board().request(
-        "child",
-        Switch {
-            on: true,
-            cascade: false,
-            dry_run: false,
-            invocation: 11,
-        },
-    )?;
+    ask(&host, "child", true, 11)?;
     let off = |host: &ModuleHost, name| host.state_of(name) == Some(ModuleState::Off);
-    let mut served = 0_u32;
-    while !(off(&host, "brittle") && off(&host, "child")) {
-        served += 1;
-        if served > MOST_SERVICE_POINTS {
-            return Err("the dependent waits for a requirement that failed".into());
-        }
+    let both_off = until(|| {
         serve(&mut host, &mut ctx);
-        std::thread::yield_now();
+        off(&host, "brittle") && off(&host, "child")
+    });
+    if !both_off {
+        return Err("the dependent waits for a requirement that failed".into());
     }
     assert!(BRITTLE_LOG.of(Step::Install).is_empty());
     scheduler.stop();
@@ -584,7 +517,7 @@ struct Capable {
 }
 
 impl ModuleDefinition for Capable {
-    fn declare(&self) -> Result<ModuleDeclarations, t3dd_base::EngineError> {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
         for &capability in self.gives {
             declared.capability(capability);
@@ -594,8 +527,8 @@ impl ModuleDefinition for Capable {
 
     fn prepare(
         &self,
-        _context: &mut t3dd_module::PrepareContext<'_>,
-    ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
         Ok(Box::new(Capable {
             gives: self.gives,
             withholds: self.withholds,
@@ -603,21 +536,21 @@ impl ModuleDefinition for Capable {
     }
 }
 
-impl t3dd_module::PreparedModule for Capable {
+impl PreparedModule for Capable {
     fn install(
         self: Box<Self>,
         _ctx: &mut ServiceContext<'_>,
-        output: &mut t3dd_module::StartOutput,
-    ) -> Result<Box<dyn t3dd_module::RunningModule>, t3dd_base::EngineError> {
+        output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
         output.withhold_capability(self.withholds);
         Ok(self)
     }
 }
 
-impl t3dd_module::RunningModule for Capable {
+impl RunningModule for Capable {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
 
-    fn stop(self: Box<Self>, _context: &mut t3dd_module::StopContext<'_>) {}
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
 /// The capabilities the capable modules of the tests give.

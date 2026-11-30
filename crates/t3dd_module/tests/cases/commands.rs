@@ -3,13 +3,13 @@
 //! and their refusals.
 
 use super::common::{
-    Log, Outcome, Witness, call, command_settings, host_facts, present, result, values, witness,
+    Log, Outcome, Witness, ask, board_registry, call, present, result, values, witness,
 };
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock};
-use t3dd_command::{CallRequest, Registry, RegistryBuilder};
+use t3dd_command::{CallRequest, Registry};
 use t3dd_ecs::AuthorityCheck;
 use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleList};
-use t3dd_module::{ModuleHost, PresentModule, Switch, codes};
+use t3dd_module::{ModuleHost, PresentModule, codes};
 
 static LOG: Log = Log::new();
 static CORE: Witness = witness("core_part", &LOG);
@@ -44,11 +44,7 @@ fn registry() -> Outcome<(Registry, ModuleHost)> {
         values(),
         MonotonicClock::start(),
     )?;
-    let settings = command_settings();
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
-    builder.add_set(&t3dd_module::commands::SET)?;
-    builder.publish(Box::new(host.board()))?;
-    Ok((builder.freeze()?, host))
+    Ok((board_registry(&host, DIRECTORY)?, host))
 }
 
 #[test]
@@ -124,13 +120,7 @@ fn module_status_reads_the_host() -> Outcome {
     let (registry, mut host) = registry()?;
     let before: HostStatus = result(&registry, "module.status", "{}")?;
     assert_eq!(before, HostStatus::default());
-    let switch = Switch {
-        on: true,
-        cascade: false,
-        dry_run: false,
-        invocation: 4,
-    };
-    host.board().request("top_part", switch)?;
+    ask(&host, "top_part", true, 4)?;
     host.graphs_in_force(1);
     host.graphs_refused(2, codes::GRAPHS_REFUSED);
     host.board().authority_waits(AuthorityCheck::Remote);

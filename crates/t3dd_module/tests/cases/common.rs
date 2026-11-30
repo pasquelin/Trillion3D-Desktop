@@ -22,9 +22,10 @@ use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::{EcsFacts, EcsRules, SystemDecl, TypeRegistry, World};
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_module::{
-    HeldResource, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, ModuleHost,
-    ModuleHostValues, PrepareContext, PrepareInputs, PreparedModule, PresentModule, RunningModule,
-    ServeLent, ServeReport, ServiceContext, StartOutput, StopContext,
+    ChangeCause, HeldResource, InitialState, LeftOver, LoadFingerprint, ModuleDeclarations,
+    ModuleDefinition, ModuleHost, ModuleHostValues, ModuleState, PrepareContext, PrepareInputs,
+    PreparedModule, PresentModule, RunningModule, ServeLent, ServeReport, ServiceContext,
+    StartOutput, StopContext, Switch,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
@@ -294,6 +295,26 @@ impl RunningModule for Witness {
     }
 }
 
+/// A prepared and running module that does nothing: what a module of the tests becomes once its
+/// preparation did what the test watches.
+pub struct Inert;
+
+impl PreparedModule for Inert {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for Inert {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
 /// The entry of the generated list for `module`, requiring `requires`.
 pub const fn present(
     name: &'static str,
@@ -428,6 +449,19 @@ pub fn prepared_host_on(
     clock: MonotonicClock,
 ) -> Result<ModuleHost, EngineError> {
     let mut host = ModuleHost::declare(present, DIRECTORY, values(), clock)?;
+    prepare_and_attach(&mut host, all_on, scheduler, commands, clock)?;
+    Ok(host)
+}
+
+/// Prepares every module of `host` on `scheduler`, each asked on under `all_on`, its inputs
+/// reading the clock of the engine `clock`; then attaches `commands`.
+fn prepare_and_attach(
+    host: &mut ModuleHost,
+    all_on: bool,
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+    clock: MonotonicClock,
+) -> Result<(), EngineError> {
     host.prepare_all(
         &scheduler.job_spawner(),
         &scheduler.task_opener(),
@@ -436,7 +470,17 @@ pub fn prepared_host_on(
         &mut |_| {},
     )?;
     host.attach_commands(Arc::clone(commands));
-    Ok(host)
+    Ok(())
+}
+
+/// A frozen registry of the commands of the directory `directory` that holds the set `module.*`,
+/// the board of `host` published.
+pub fn board_registry(host: &ModuleHost, directory: &'static [KnownModule]) -> Outcome<Registry> {
+    let settings = command_settings();
+    let mut builder = RegistryBuilder::new(directory, &settings, host_facts());
+    builder.add_set(&t3dd_module::commands::SET)?;
+    builder.publish(Box::new(host.board()))?;
+    Ok(builder.freeze()?)
 }
 
 /// A host of `present` whose board is published with a registry of the commands that holds the
@@ -449,20 +493,79 @@ pub fn said_host(
 ) -> Outcome<(ModuleHost, Arc<Registry>)> {
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(present, DIRECTORY, values(), clock)?;
-    let settings = command_settings();
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
-    builder.add_set(&t3dd_module::commands::SET)?;
-    builder.publish(Box::new(host.board()))?;
-    let commands = Arc::new(builder.freeze()?);
-    host.prepare_all(
-        &scheduler.job_spawner(),
-        &scheduler.task_opener(),
-        &|_| all_on,
-        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
-        &mut |_| {},
-    )?;
-    host.attach_commands(Arc::clone(&commands));
+    let commands = Arc::new(board_registry(&host, DIRECTORY)?);
+    prepare_and_attach(&mut host, all_on, scheduler, &commands, clock)?;
     Ok((host, commands))
+}
+
+/// Asks `name` on or off by the board, without the cascade, for the invocation `invocation`.
+pub fn ask(host: &ModuleHost, name: &str, on: bool, invocation: u64) -> Outcome {
+    let switch = Switch {
+        on,
+        cascade: false,
+        dry_run: false,
+        invocation,
+    };
+    host.board().request(name, switch)?;
+    Ok(())
+}
+
+/// Serves until `name` is in `state`: whether it came.
+pub fn serve_until(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    name: &str,
+    state: ModuleState,
+) -> bool {
+    until(|| {
+        serve(host, ctx);
+        host.state_of(name) == Some(state)
+    })
+}
+
+/// Fixed (structure): the invocation of the switches `switch_and_serve` asks, which no test
+/// reads.
+const SWITCH_INVOCATION: u64 = 7;
+
+/// Asks `name` on or off by the board, then serves until it is there, its preparation running
+/// in the background: what the host had to remove after a stop.
+pub fn switch_and_serve(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    name: &str,
+    on: bool,
+) -> Outcome<LeftOver> {
+    ask(host, name, on, SWITCH_INVOCATION)?;
+    let wanted = Some(if on {
+        ModuleState::On
+    } else {
+        ModuleState::Off
+    });
+    let mut left = LeftOver::default();
+    let reached = until(|| {
+        left = left.with(serve(host, ctx).left_over);
+        host.state_of(name) == wanted
+    });
+    if !reached {
+        return Err(format!("{name} never reached {wanted:?}").into());
+    }
+    Ok(left)
+}
+
+/// Whether the systems of the module `name` play: its flag of presence, which each of its nodes
+/// carries.
+pub fn present_now(host: &ModuleHost, name: &str) -> bool {
+    host.presence(name)
+        .is_some_and(t3dd_tasks::ModulePresence::is_present)
+}
+
+/// The changes the history holds, oldest first: the place of each module and its cause.
+pub fn history(host: &ModuleHost) -> Vec<(u32, ChangeCause)> {
+    let mut changes = Vec::new();
+    host.board()
+        .history()
+        .read_after(0, |_, change| changes.push((change.place, change.cause)));
+    changes
 }
 
 /// Fixed (structure): the events a test reads at most at once, far more than any test says.
