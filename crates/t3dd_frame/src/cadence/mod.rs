@@ -141,7 +141,7 @@ impl OutputCadence {
     pub fn take_slot(&mut self, slot: &FrameSlot, taken: Nanos) {
         for step in slot.segment_ends() {
             if let Some(real) = step.real {
-                let due = due_at(real, step.clock.start);
+                let due = real.real_at(step.clock.start);
                 self.meter.record(taken.0.saturating_sub(due.0));
             }
         }
@@ -167,7 +167,7 @@ impl OutputCadence {
             newest.end
         } else {
             let delay = self.meter.image(starved).unwrap_or(0);
-            sim_at(real, Nanos(start.0.saturating_sub(delay)))
+            real.sim_at(Nanos(start.0.saturating_sub(delay)))
         };
         // The offset of a blend just begun: where the former rule would have placed this
         // image, against the new one: the end of the newest step for a case that showed it,
@@ -185,7 +185,7 @@ impl OutputCadence {
                         sim: tau,
                         ..real
                     };
-                    sim_at(from, start)
+                    from.sim_at(start)
                 })
             };
             blend.offset_ns =
@@ -242,21 +242,6 @@ const fn interpolating(mode: InterpolationMode) -> InterpolationMode {
     } else {
         mode
     }
-}
-
-/// The real instant a step that starts at `start` is due at under `real`.
-#[inline]
-fn due_at(real: RealAnchor, start: SimInstant) -> Nanos {
-    let span = start.0.saturating_sub(real.sim.0);
-    Nanos(real.real.0.saturating_add(real.speed.real_span(span)))
-}
-
-/// The simulated instant reached at the real instant `at` under `real`: the anchor's own
-/// before it.
-#[inline]
-fn sim_at(real: RealAnchor, at: Nanos) -> SimInstant {
-    let elapsed = at.0.saturating_sub(real.real.0);
-    SimInstant(real.sim.0.saturating_add(real.speed.sim_span(elapsed)))
 }
 
 /// Where `tau` falls in the steps that end with `newest`, from 0 at the start of the step
