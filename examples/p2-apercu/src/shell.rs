@@ -151,20 +151,6 @@ impl Row {
             _ => None,
         }
     }
-
-    /// The shortcut written at its end, if any.
-    pub(crate) fn shortcut(self) -> Option<&'static str> {
-        match self {
-            Self::Act(action) => command::shortcut(action),
-            Self::Tool(moving) => command::shortcut(if moving {
-                Action::ToolMove
-            } else {
-                Action::ToolSelect
-            }),
-            Self::Pause => command::shortcut(Action::TogglePause),
-            _ => None,
-        }
-    }
 }
 
 /// What the frame shows of the state of the editor and of the engine.

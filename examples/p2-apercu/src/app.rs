@@ -75,9 +75,6 @@ const WHEEL_POINTS_PER_STEP: f64 = 40.0;
 /// of the view across and down.
 const AWAY_SHARE: (f64, f64) = (0.3, 0.8);
 
-/// The rows of the menu of a click of the right button on an actor.
-const CONTEXT_ROWS: usize = 4;
-
 /// The room of a text of the frame, in bytes.
 const TEXT_BYTES: usize = 128;
 
@@ -280,12 +277,6 @@ struct Running {
     gesture: Option<(EntityHandle, Vec3, Vec3)>,
     /// Whether the main button of the mouse is down.
     button_down: bool,
-    /// The menu of a click of the right button, if one is open: its list and its rows.
-    context: Option<(widgets::Menu, [shell::Row; CONTEXT_ROWS])>,
-    /// Where the menu of the right button was asked, in pixels of the main window, and the window
-    /// of the system without a frame it is drawn in once opened (DEC-275).
-    context_at: (i64, i64),
-    context_pane: Option<Pane>,
     /// The version of the log the layer shows.
     log_painted: u64,
     /// The time of each part of an image while images follow one another (the boundary and the
@@ -496,68 +487,6 @@ impl Running {
         )
     }
 
-    /// Opens the window of the menu of the right button when a menu is asked, at the pointer, the
-    /// size of the menu; closes it when the menu closed.
-    fn follow_context(&mut self, event_loop: &ActiveEventLoop) {
-        let Some((menu, rows)) = self.context.as_ref() else {
-            self.context_pane = None;
-            return;
-        };
-        if self.context_pane.is_some() {
-            return;
-        }
-        let entries = context_entries(rows, &self.session.editor, self.language);
-        let room = widgets::Rect::new(0, 0, i64::from(u16::MAX), i64::from(u16::MAX));
-        let Some(rect) = menu.rect(&self.text, &self.inputs.look, entries.as_slice(), room) else {
-            return;
-        };
-        let scale = self.window.scale_factor();
-        let size = (rect.right() as f64 / scale, rect.bottom() as f64 / scale);
-        let opened = main_marker().and_then(|main| {
-            Pane::open(
-                event_loop,
-                // The main window keeps the keys and gives them to the menu: the menu's window
-                // taking them would leave the main window, in the system's eyes, not drawn.
-                PaneKind::Surface {
-                    takes_keys: false,
-                    takes_pointer: true,
-                },
-                Place::At(&self.window, self.context_at),
-                size,
-                main,
-            )
-        });
-        match opened {
-            Ok(pane) => self.context_pane = Some(pane),
-            Err(message) => {
-                eprintln!("p2-apercu: {message}");
-                self.context = None;
-            }
-        }
-    }
-
-    /// Draws the menu of the right button into its window, when it changed.
-    fn draw_context(&mut self) -> Result<(), String> {
-        let (Some(pane), Some((menu, rows))) = (self.context_pane.as_mut(), self.context.as_ref())
-        else {
-            return Ok(());
-        };
-        pane.begin(main_marker()?)?;
-        let bounds = pane.bounds();
-        let look = &self.inputs.look;
-        pane.canvas
-            .fill(bounds.x, bounds.y, bounds.w, bounds.h, look.surface);
-        let entries = context_entries(rows, &self.session.editor, self.language);
-        menu.draw(
-            &mut pane.canvas,
-            &self.text,
-            look,
-            entries.as_slice(),
-            bounds,
-        );
-        pane.present()
-    }
-
     /// The system's button closed the window of settings: Cancel, what waits is dropped with the
     /// window, nothing is asked.
     fn close_settings_by_system(&mut self) {
@@ -655,44 +584,6 @@ impl Running {
     /// Whether the picker of a field of colour is open: it takes the mouse wherever it is.
     fn picker_open(&self) -> bool {
         self.inputs.colours.iter().any(widgets::ColorField::is_open)
-    }
-
-    /// Gives `event` to the menu of a click of the right button, if one is open, and plays the
-    /// row chosen by its command; whether it took it (an open menu takes every event).
-    fn give_context(&mut self, event: widgets::Event<'_>) -> bool {
-        let bounds = self
-            .context_pane
-            .as_ref()
-            .map_or_else(|| self.bounds(), Pane::bounds);
-        if let Some(pane) = self.context_pane.as_mut() {
-            pane.stale = true;
-        }
-        let Some((menu, rows)) = self.context.as_mut() else {
-            return false;
-        };
-        let entries = context_entries(rows, &self.session.editor, self.language);
-        let intent = menu.event(
-            event,
-            &self.text,
-            &self.inputs.look,
-            entries.as_slice(),
-            bounds,
-        );
-        self.woken = true;
-        match intent {
-            widgets::Intent::Chosen(index) => {
-                let action = rows
-                    .get(index)
-                    .and_then(|row| row.action(&self.session.editor));
-                self.context = None;
-                if let Some(action) = action {
-                    self.call(action, Source::Menu);
-                }
-            }
-            widgets::Intent::Closed => self.context = None,
-            _ => {}
-        }
-        true
     }
 
     /// Gives `event` to the window of settings, if it is open, and plays what it asks; whether it
@@ -1439,9 +1330,6 @@ impl App {
             parts: [Duration::ZERO; 4],
             parts_count: 0,
             readout_changed: true,
-            context: None,
-            context_at: (0, 0),
-            context_pane: None,
             tooltip: widgets::Tooltip::default(),
             origin: Instant::now(),
             hovered_since: None,
@@ -1706,13 +1594,6 @@ impl App {
             }
             return;
         }
-        if running.context.is_some() {
-            let mods = mods_of(running.modifiers);
-            if let Some(key) = control_key(logical, mods) {
-                running.give_context(widgets::Event::Key(key, mods));
-            }
-            return;
-        }
         if running.focus.is_some() {
             let mods = mods_of(running.modifiers);
             let taken = match control_key(logical, mods) {
@@ -1813,11 +1694,6 @@ impl App {
         let Some(cursor) = running.cursor else {
             return;
         };
-        if running.context.is_some() {
-            // The wheel over the main window closes the menu, as a press does.
-            running.context = None;
-            return;
-        }
         let lines = match delta {
             MouseScrollDelta::LineDelta(_, lines) => lines,
             MouseScrollDelta::PixelDelta(position) => {
@@ -1844,13 +1720,6 @@ impl App {
             return;
         };
         running.woken = true;
-        if running.context.is_some() {
-            // A press on the main window, outside the menu's window: the menu closes.
-            if state == ElementState::Pressed {
-                running.context = None;
-            }
-            return;
-        }
         if running.picker_open() {
             if let Some(at) = running.cursor {
                 let point = (at.0 as f32, at.1 as f32);
@@ -1940,113 +1809,6 @@ impl App {
                     play(running, hit);
                 }
             }
-        }
-    }
-
-    /// The right button of the mouse went down (§3.4, §4.10): on an actor (a row of the tree, a
-    /// box in the view) it is chosen and its menu opens, with the same commands as the menus;
-    /// elsewhere an open menu closes.
-    fn right_button(&mut self) {
-        let Some(running) = self.running.as_mut() else {
-            return;
-        };
-        if running.config.is_some() {
-            return;
-        }
-        running.woken = true;
-        running.layer_stale = true;
-        let Some(at) = running.cursor else {
-            return;
-        };
-        let entity = match running.ui.at(at) {
-            Some(Hit::Row(entity)) => Some(entity),
-            None if running.zones.viewport().contains(at) => running.pick(at),
-            _ => None,
-        };
-        let Some(entity) = entity else {
-            running.context = None;
-            return;
-        };
-        let shown = running
-            .session
-            .swarm
-            .read(entity)
-            .is_none_or(|values| values.visibility.shown);
-        running.call(Action::Choose(entity), Source::Mouse);
-        let mut menu = widgets::Menu::default();
-        menu.open((0, 0));
-        running.context_at = (at.0 as i64, at.1 as i64);
-        running.context_pane = None;
-        running.context = Some((
-            menu,
-            [
-                shell::Row::Act(Action::Show(entity, !shown)),
-                shell::Row::Separator,
-                shell::Row::Act(Action::CreateBox),
-                shell::Row::Act(Action::Remove),
-            ],
-        ));
-    }
-
-    /// An event of the window of the menu of the right button: the pointer and the keys go to the
-    /// menu. A press or the wheel on the main window closes it (its window's focus is not read:
-    /// the system gives it and takes it back as the window is made).
-    fn context_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
-        let by_hand = matches!(
-            event,
-            WindowEvent::KeyboardInput { .. }
-                | WindowEvent::CursorMoved { .. }
-                | WindowEvent::MouseInput { .. }
-        );
-        if by_hand && self.self_test.is_some() {
-            return;
-        }
-        let Some(running) = self.running.as_mut() else {
-            return;
-        };
-        if !matches!(event, WindowEvent::RedrawRequested) {
-            running.woken = true;
-        }
-        let mods = mods_of(running.modifiers);
-        match event {
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        state: ElementState::Pressed,
-                        logical_key,
-                        physical_key,
-                        text,
-                        ..
-                    },
-                ..
-            } => self.key(&logical_key, physical_key, text.as_deref(), KeysTo::Main),
-            WindowEvent::CursorMoved { position, .. } => {
-                let point = input::cursor_in_image(position);
-                if let Some(pane) = running.context_pane.as_mut() {
-                    pane.cursor = Some(point);
-                }
-                running.give_context(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
-            }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => {
-                let at = running.context_pane.as_ref().and_then(|pane| pane.cursor);
-                if let Some(at) = at {
-                    let point = (at.0 as f32, at.1 as f32);
-                    running.give_context(match state {
-                        ElementState::Pressed => widgets::Event::Down(point, mods),
-                        ElementState::Released => widgets::Event::Up(point, mods),
-                    });
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                if let Err(message) = running.draw_context() {
-                    self.fail(event_loop, message);
-                }
-            }
-            _ => {}
         }
     }
 
@@ -2253,21 +2015,6 @@ impl App {
                 Ok(())
             }
             Gesture::DragAxis => self.drag_axis(),
-            Gesture::Context(rank) => {
-                let row = self.running.as_ref().and_then(|running| {
-                    running
-                        .ui
-                        .rect_of_row(rank)
-                        .map(|(rect, entity)| (rect.middle(), entity))
-                });
-                let (point, entity) = row.ok_or_else(|| format!("no row {rank} in the tree"))?;
-                self.cursor_moved(Some(point));
-                self.right_button();
-                if let Some(test) = self.self_test.as_mut() {
-                    test.clicked_entity(swarm::number(entity));
-                }
-                Ok(())
-            }
             Gesture::CloseSettingsBySystem => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 if running.settings_pane.is_none() {
@@ -2286,19 +2033,6 @@ impl App {
                 let event = sysmenu::event_of(row).ok_or("no such row in the menus")?;
                 let running = self.running.as_mut().ok_or("no window")?;
                 running.menu_event(&event);
-                Ok(())
-            }
-            Gesture::MenuRow(row) => {
-                // The keys of the list: down to the row, then Enter, as a person at the keys.
-                let running = self.running.as_mut().ok_or("no window")?;
-                if running.context.is_none() {
-                    return Err(format!("no menu open for its row {row}"));
-                }
-                let mods = widgets::Mods::default();
-                for _ in 0..=row {
-                    running.give_context(widgets::Event::Key(widgets::Key::Down, mods));
-                }
-                running.give_context(widgets::Event::Key(widgets::Key::Enter, mods));
                 Ok(())
             }
             Gesture::Field(axis, words) => self.type_into(Hit::Field(axis), words, true),
@@ -2567,24 +2301,6 @@ impl App {
     }
 }
 
-/// The lines of the menu of a click of the right button: `rows` in `language`, each with its
-/// shortcut and its tick, as the editor stands.
-fn context_entries(
-    rows: &[shell::Row; CONTEXT_ROWS],
-    editor: &crate::session::Editor,
-    language: Language,
-) -> [widgets::MenuEntry<'static>; CONTEXT_ROWS] {
-    rows.map(|row| match row {
-        shell::Row::Separator => widgets::MenuEntry::Separator,
-        _ => widgets::MenuEntry::Item(widgets::MenuItem {
-            shortcut: row.shortcut().unwrap_or_default(),
-            tick: row.ticked(editor, false),
-            disabled: matches!(row, shell::Row::Inert(_)),
-            ..widgets::MenuItem::new(row.label().text(language))
-        }),
-    })
-}
-
 /// Plays the piece `hit` the mouse released over.
 fn play(running: &mut Running, hit: Hit) {
     match hit {
@@ -2671,15 +2387,6 @@ impl ApplicationHandler<Wake> for App {
             self.settings_event(event_loop, event);
             return;
         }
-        let context = self
-            .running
-            .as_ref()
-            .and_then(|running| running.context_pane.as_ref())
-            .is_some_and(|pane| pane.id() == id);
-        if context {
-            self.context_event(event_loop, event);
-            return;
-        }
         // The self-test plays the mouse and the keys itself: those of a person at the machine
         // meanwhile would change what it checks.
         let by_hand = matches!(
@@ -2728,11 +2435,6 @@ impl ApplicationHandler<Wake> for App {
                 button: MouseButton::Left,
                 ..
             } => self.left_button(state),
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
-                ..
-            } => self.right_button(),
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::RedrawRequested => self.draw_or_fail(event_loop),
             // Drawn at once at the new size: while the system resizes the window by hand, it
@@ -2777,15 +2479,9 @@ impl ApplicationHandler<Wake> for App {
             running.call(Action::Camera(spin as f32, 0.0, 0.0), Source::Mouse);
         }
         let testing = self.self_test.is_some();
-        if let Some(running) = self.running.as_mut() {
-            running.follow_context(event_loop);
-        }
         let Some(running) = &self.running else {
             return;
         };
-        if let Some(pane) = running.context_pane.as_ref().filter(|pane| pane.stale) {
-            pane.window.request_redraw();
-        }
         // The window of settings draws only when what it shows changed.
         if let Some(pane) = running.settings_pane.as_ref().filter(|pane| pane.stale) {
             pane.window.request_redraw();

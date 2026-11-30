@@ -1,6 +1,5 @@
 //! The windows of the system the editor opens over its main window (DEC-275): the window of
-//! settings, and the surfaces without a frame that a control opens (the menu of the right button,
-//! and to come: a list, a picker). Each is a window of the system with its own surface: the
+//! settings, and the surfaces without a frame that a control opens (to come: a list, a picker). Each is a window of the system with its own surface: the
 //! system draws its frame and its buttons, moves it and ranks it; a window of the editor has the
 //! editor's head (`window_head`), not the system's bar of title; what it holds is drawn by the
 //! same components as the main window, into its own canvas, and presented through the same bridge
