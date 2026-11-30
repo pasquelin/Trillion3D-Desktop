@@ -42,6 +42,9 @@ const SCOPE: &str = "settings.scope";
 /// The name `--open` gives the capture of a shortcut given a combination another command holds.
 const HELD_SHORTCUT: &str = "shortcut.held";
 
+/// The name `--open` gives a combination taken from the second place of another command.
+const REPLACED_SHORTCUT: &str = "shortcut.replaced";
+
 /// The room of a text a line edits, and of the search, in bytes.
 const TEXT_BYTES: usize = 256;
 const SEARCH_BYTES: usize = 64;
@@ -114,16 +117,46 @@ enum Control {
     None,
 }
 
-/// The shortcut of a command, as its line of the page of the shortcuts captures it.
+/// The two places of the combinations of a command: each its own capture, side by side.
+const SLOTS: usize = 2;
+
+/// A combination of keys, as a capture reads it.
+type Combination = (Key, Mods);
+
+/// The shortcut of a command, as its line of the page of the shortcuts captures it: two places,
+/// each with its combination or empty.
 #[derive(Debug)]
 struct Shortcut {
-    capture: KeyCapture,
-    /// The combination it shows, if it has one.
-    shown: Option<(Key, Mods)>,
+    captures: [KeyCapture; SLOTS],
+    /// The combination of each place, if it has one.
+    slots: [Option<Combination>; SLOTS],
+    /// What the button of the line that puts the default back gives both places.
+    defaults: [Option<Combination>; SLOTS],
     /// Where it plays.
     context: KeyContext,
     /// The command it plays.
     action: Action,
+}
+
+impl Shortcut {
+    /// The place whose capture waits for a combination, if one does.
+    fn waiting(&self) -> Option<usize> {
+        self.captures.iter().position(KeyCapture::is_waiting)
+    }
+}
+
+/// The middle of `rect`, where a press of the self-test falls.
+fn middle_of(rect: Rect) -> (f32, f32) {
+    ((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32)
+}
+
+/// The two captures of a shortcut, side by side in `control`.
+fn slot_rects(control: Rect, look: &Look) -> [Rect; SLOTS] {
+    let width = ((control.w - look.gap) / 2).max(0);
+    [
+        Rect::new(control.x, control.y, width, control.h),
+        Rect::new(control.right() - width, control.y, width, control.h),
+    ]
 }
 
 /// Where a shortcut plays: everywhere in the editor, or only in the 3D view, which lies in the
@@ -159,14 +192,17 @@ impl KeyContext {
     }
 }
 
-/// A combination pressed in a capture that another command holds: shown under the line, kept only
-/// when its button says to replace.
+/// A combination pressed in a capture that another command holds, or given back by the button that
+/// puts the defaults back while another command holds it: shown under the line; its button that
+/// replaces takes it from the other command, in the places that hold it only.
 #[derive(Debug)]
 struct Conflict {
-    /// The line of the capture, and the line of the command that holds the combination.
+    /// The line of the capture and its place, and the line of the command that holds the
+    /// combination.
     row: usize,
+    slot: usize,
     holder: usize,
-    combination: (Key, Mods),
+    combination: Combination,
     /// The words of the warning (the name of the command that holds it).
     words: String,
     /// The line of the warning and its button that replaces.
@@ -180,8 +216,8 @@ pub(crate) enum CaptureSeen {
     Waiting,
     /// A combination another command holds is shown under it, waiting to replace.
     Conflict,
-    /// It shows this combination (none: no shortcut).
-    Shows(Option<(Key, Mods)>),
+    /// Its two places show these combinations (none: the place is empty).
+    Shows([Option<Combination>; SLOTS]),
 }
 
 /// Where the value of a line lives.
@@ -710,14 +746,15 @@ impl Config {
                 PageId::Shortcuts,
                 Cow::Borrowed(action.label().text(language)),
                 scope.text(language),
-                match command::combination_of(action) {
-                    Some(combination) => Control::Capture(Box::new(Shortcut {
-                        capture: KeyCapture::default(),
-                        shown: Some(combination),
+                match command::combinations_of(action) {
+                    [None, None] => Control::Keys(keys),
+                    defaults => Control::Capture(Box::new(Shortcut {
+                        captures: [KeyCapture::default(); SLOTS],
+                        slots: defaults,
+                        defaults,
                         context,
                         action,
                     })),
-                    None => Control::Keys(keys),
                 },
             );
         }
@@ -1164,7 +1201,7 @@ impl Config {
     fn open_popup(&self) -> Option<usize> {
         self.rows.iter().position(|row| match &row.control {
             Control::Choice(select, ..) => select.is_open(),
-            Control::Capture(shortcut) => shortcut.capture.is_waiting(),
+            Control::Capture(shortcut) => shortcut.waiting().is_some(),
             _ => false,
         })
     }
@@ -1200,68 +1237,153 @@ impl Config {
         Some(AlertLine::parts(text, look, row, replace))
     }
 
-    /// The combination of the warning replaces the shortcut of its line: the command that held
-    /// it loses it.
+    /// The combination of the warning goes to the place of its line: the command that held it
+    /// loses it in the places that hold it only, which stay empty; its other place stays. Nothing
+    /// undoes it; the button of each line that puts the defaults back does.
     fn replace_shortcut(&mut self, text: &Text, look: &Look) {
         let Some(conflict) = self.conflict.take() else {
             return;
         };
-        for (rank, shown) in [
-            (conflict.holder, None),
-            (conflict.row, Some(conflict.combination)),
-        ] {
-            if let Some(Control::Capture(shortcut)) =
-                self.rows.get_mut(rank).map(|row| &mut row.control)
-            {
-                shortcut.shown = shown;
+        if let Some(Control::Capture(holder)) = self
+            .rows
+            .get_mut(conflict.holder)
+            .map(|row| &mut row.control)
+        {
+            for slot in &mut holder.slots {
+                if *slot == Some(conflict.combination) {
+                    *slot = None;
+                }
             }
+        }
+        if let Some(Control::Capture(shortcut)) =
+            self.rows.get_mut(conflict.row).map(|row| &mut row.control)
+            && let Some(slot) = shortcut.slots.get_mut(conflict.slot)
+        {
+            *slot = Some(conflict.combination);
         }
         self.show(text, look);
     }
 
-    /// `event` to the capture of the shortcut of the line `index` at `rect`: a combination no
-    /// other command holds is shown; one held shows its warning under the line.
+    /// Shows the warning that the command of the line `holder` holds `combination`, under the
+    /// line `index`, for its place `slot`.
+    fn warn_held(
+        &mut self,
+        (index, slot): (usize, usize),
+        holder: usize,
+        combination: Combination,
+        (text, look): (&Text, &Look),
+    ) {
+        let mut words = String::new();
+        let name = self.rows.get(holder).map_or("", |row| &*row.title);
+        crate::labels::fill(
+            &mut words,
+            Label::ShortcutTaken.text(self.language),
+            &[name],
+        );
+        self.conflict = Some(Conflict {
+            row: index,
+            slot,
+            holder,
+            combination,
+            words,
+            replace: AlertLine::default(),
+        });
+        self.show(text, look);
+    }
+
+    /// `event` to the two captures of the shortcut of the line `index`, whose control lies at
+    /// `control`: while one waits, it alone takes it. A combination no other command holds goes to
+    /// its place; one held shows its warning under the line.
     fn capture_event(
         &mut self,
         index: usize,
         event: Event<'_>,
-        rect: Rect,
+        control: Rect,
         (text, look): (&Text, &Look),
     ) {
         let Some(Control::Capture(shortcut)) = self.rows.get(index).map(|row| &row.control) else {
             return;
         };
-        let mut capture = shortcut.capture;
         let context = shortcut.context;
+        let waiting = shortcut.waiting();
+        let mut captures = shortcut.captures;
+        let rects = slot_rects(control, look);
         let rows = &self.rows;
-        let intent = capture.event_against(event, rect, &|combination| {
-            holder_of(rows, index, context, combination)
-        });
+        let mut outcome = None;
+        for (slot, (capture, rect)) in captures.iter_mut().zip(rects).enumerate() {
+            if waiting.is_some_and(|waits| waits != slot) {
+                continue;
+            }
+            let intent = capture.event_against(event, rect, &|combination| {
+                holder_of(rows, index, context, combination)
+            });
+            if matches!(
+                intent,
+                CaptureIntent::Captured(..) | CaptureIntent::Conflict(..)
+            ) {
+                outcome = Some((slot, intent));
+            }
+        }
         if let Some(Control::Capture(shortcut)) =
             self.rows.get_mut(index).map(|row| &mut row.control)
         {
-            shortcut.capture = capture;
-            if let CaptureIntent::Captured(key, mods) = intent {
-                shortcut.shown = Some((key, mods));
+            shortcut.captures = captures;
+            if let Some((slot, CaptureIntent::Captured(key, mods))) = outcome
+                && let Some(place) = shortcut.slots.get_mut(slot)
+            {
+                *place = Some((key, mods));
             }
         }
-        if let CaptureIntent::Conflict(key, mods, holder) = intent {
-            let mut words = String::new();
-            let name = self.rows.get(holder).map_or("", |row| &*row.title);
-            crate::labels::fill(
-                &mut words,
-                Label::ShortcutTaken.text(self.language),
-                &[name],
-            );
-            self.conflict = Some(Conflict {
-                row: index,
-                holder,
-                combination: (key, mods),
-                words,
-                replace: AlertLine::default(),
-            });
-            self.show(text, look);
+        if let Some((slot, CaptureIntent::Conflict(key, mods, holder))) = outcome {
+            self.warn_held((index, slot), holder, (key, mods), (text, look));
         }
+    }
+
+    /// The button of the line `index` that puts the defaults back gives both places of its
+    /// shortcut their combinations by default; if another command holds one of them too, its
+    /// warning shows under the line, its button offering to take it from that command.
+    fn reset_shortcut(&mut self, index: usize, (text, look): (&Text, &Look)) {
+        let Some(Control::Capture(shortcut)) = self.rows.get_mut(index).map(|row| &mut row.control)
+        else {
+            return;
+        };
+        shortcut.slots = shortcut.defaults;
+        let (defaults, context) = (shortcut.defaults, shortcut.context);
+        self.conflict = None;
+        let held = defaults.iter().enumerate().find_map(|(slot, default)| {
+            let combination = (*default)?;
+            let holder = holder_of(&self.rows, index, context, combination)?;
+            Some((slot, holder, combination))
+        });
+        match held {
+            Some((slot, holder, combination)) => {
+                self.warn_held((index, slot), holder, combination, (text, look));
+            }
+            None => self.show(text, look),
+        }
+    }
+
+    /// The button that puts the defaults back of the shortcut of the line `index`, at `rect`:
+    /// whether it was pressed.
+    fn shortcut_reset_event(
+        &mut self,
+        index: usize,
+        event: Event<'_>,
+        rect: Rect,
+        (text, look): (&Text, &Look),
+    ) -> bool {
+        let Some(row) = self.rows.get_mut(index) else {
+            return false;
+        };
+        let Control::Capture(shortcut) = &row.control else {
+            return false;
+        };
+        let differs = shortcut.slots != shortcut.defaults;
+        if row.reset.event(event, rect, differs) != Intent::Pressed {
+            return false;
+        }
+        self.reset_shortcut(index, (text, look));
+        true
     }
 
     /// What the capture of the shortcut of `action` shows, if a line has one.
@@ -1276,12 +1398,12 @@ impl Config {
                     }
                     _ => None,
                 })?;
-        Some(if shortcut.capture.is_waiting() {
+        Some(if shortcut.waiting().is_some() {
             CaptureSeen::Waiting
         } else if self.conflict.as_ref().is_some_and(|held| held.row == rank) {
             CaptureSeen::Conflict
         } else {
-            CaptureSeen::Shows(shortcut.shown)
+            CaptureSeen::Shows(shortcut.slots)
         })
     }
 
@@ -1446,6 +1568,9 @@ impl Config {
                 }
                 Item::Row(index) => {
                     let line = SettingLine::at(text, look, rect);
+                    if self.shortcut_reset_event(index, event, line.reset, (text, look)) {
+                        return ConfigIntent::None;
+                    }
                     if let Some(call) = self.reset_event(index, event, line.reset) {
                         return ConfigIntent::Calls(vec![call], false);
                     }
@@ -1956,14 +2081,26 @@ impl Config {
         // The capture of the undo given the shortcut of the pause: the warning of a combination
         // another command holds.
         if name == HELD_SHORTCUT {
-            let Some((key, mods)) = command::combination_of(Action::TogglePause) else {
+            let [Some((key, mods)), _] = command::combinations_of(Action::TogglePause) else {
                 return false;
             };
-            let pressed = self.press_shortcut(Action::Undo, (text, look), session);
+            let pressed = self.press_shortcut((Action::Undo, 0), (text, look), session);
             if pressed {
                 let _ = self.event(Event::Key(key, mods), (text, look), session);
             }
             return pressed;
+        }
+        // The second place of the undo given the second key of removing, replaced: removing keeps
+        // its first key, its second place empty; both lines offer their defaults back.
+        if name == REPLACED_SHORTCUT {
+            let [_, Some((key, mods))] = command::combinations_of(Action::Remove) else {
+                return false;
+            };
+            if !self.press_shortcut((Action::Undo, 1), (text, look), session) {
+                return false;
+            }
+            let _ = self.event(Event::Key(key, mods), (text, look), session);
+            return self.press_replace((text, look), session);
         }
         match self.rows.iter().position(|row| row.name == name) {
             Some(index) => self.press_row(index, (text, look), session),
@@ -1971,20 +2108,66 @@ impl Config {
         }
     }
 
-    /// Presses the capture of the shortcut of `action` as the mouse would (it waits for a
-    /// combination); whether its line is shown whole.
+    /// The line of the shortcut of `action`, if one has it.
+    fn shortcut_row(&self, action: Action) -> Option<usize> {
+        self.rows.iter().position(
+            |row| matches!(&row.control, Control::Capture(shortcut) if shortcut.action == action),
+        )
+    }
+
+    /// Presses the capture of the place `slot` of the shortcut of `action` as the mouse would (it
+    /// waits for a combination); whether its line is shown whole.
     pub(crate) fn press_shortcut(
+        &mut self,
+        (action, slot): (Action, usize),
+        (text, look): (&Text, &Look),
+        session: &Session,
+    ) -> bool {
+        let Some(index) = self.shortcut_row(action) else {
+            return false;
+        };
+        let Some(control) = self.reveal(index, (text, look), session) else {
+            return false;
+        };
+        let Some(rect) = slot_rects(control, look).get(slot).copied() else {
+            return false;
+        };
+        self.press_at(middle_of(rect), (text, look), session);
+        true
+    }
+
+    /// Presses the button that puts the defaults back of the shortcut of `action`, as the mouse
+    /// would; whether its line is shown whole.
+    pub(crate) fn press_shortcut_reset(
         &mut self,
         action: Action,
         (text, look): (&Text, &Look),
         session: &Session,
     ) -> bool {
-        let found = self.rows.iter().position(
-            |row| matches!(&row.control, Control::Capture(shortcut) if shortcut.action == action),
-        );
-        match found {
-            Some(index) => self.press_row(index, (text, look), session),
-            None => false,
+        let Some(index) = self.shortcut_row(action) else {
+            return false;
+        };
+        if self.reveal(index, (text, look), session).is_none() {
+            return false;
+        }
+        let Some(reset) = self.visible.iter().find_map(|(item, rect)| {
+            (*item == Item::Row(index)).then(|| SettingLine::at(text, look, *rect).reset)
+        }) else {
+            return false;
+        };
+        self.press_at(middle_of(reset), (text, look), session);
+        true
+    }
+
+    /// Moves to `point`, presses and releases there, as the mouse would.
+    fn press_at(&mut self, point: (f32, f32), (text, look): (&Text, &Look), session: &Session) {
+        let mods = Mods::NONE;
+        for event in [
+            Event::Move(point, mods),
+            Event::Down(point, mods),
+            Event::Up(point, mods),
+        ] {
+            let _ = self.event(event, (text, look), session);
         }
     }
 
@@ -2000,24 +2183,30 @@ impl Config {
         let Some((_, button)) = self.conflict_parts(text, look) else {
             return false;
         };
-        let point = (
-            (button.x + button.w / 2) as f32,
-            (button.y + button.h / 2) as f32,
-        );
-        let mods = Mods::default();
-        for event in [
-            Event::Move(point, mods),
-            Event::Down(point, mods),
-            Event::Up(point, mods),
-        ] {
-            let _ = self.event(event, (text, look), session);
-        }
+        self.press_at(middle_of(button), (text, look), session);
         true
     }
 
     /// Presses the control of the line `index` as the mouse would, at its start; whether the line
     /// is shown whole.
     fn press_row(&mut self, index: usize, (text, look): (&Text, &Look), session: &Session) -> bool {
+        let Some(rect) = self.reveal(index, (text, look), session) else {
+            return false;
+        };
+        // At its start: the swatch of a colour, the field of a list.
+        let point = ((rect.x + rect.h / 2) as f32, (rect.y + rect.h / 2) as f32);
+        self.press_at(point, (text, look), session);
+        true
+    }
+
+    /// Opens the page of the line `index` and scrolls it into view, as a person would: the
+    /// rectangle of its control, if the line is then shown whole.
+    fn reveal(
+        &mut self,
+        index: usize,
+        (text, look): (&Text, &Look),
+        session: &Session,
+    ) -> Option<Rect> {
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
         // On another page: its page is opened first.
@@ -2049,20 +2238,7 @@ impl Config {
             let layout = self.layout(text, look);
             self.place(&layout, text, look);
         }
-        let Some(rect) = self.control_of(index, text, look) else {
-            return false;
-        };
-        // At its start: the swatch of a colour, the field of a list.
-        let point = ((rect.x + rect.h / 2) as f32, (rect.y + rect.h / 2) as f32);
-        let mods = widgets::Mods::default();
-        for event in [
-            Event::Move(point, mods),
-            Event::Down(point, mods),
-            Event::Up(point, mods),
-        ] {
-            let _ = self.event(event, (text, look), session);
-        }
-        true
+        self.control_of(index, text, look)
     }
 
     /// Draws the line `index` at `rect`.
@@ -2119,11 +2295,23 @@ impl Config {
             }
             Control::Capture(shortcut) => {
                 let prompt = Label::CapturePrompt.text(self.language);
-                shortcut.capture.draw(
+                let rects = slot_rects(control, look);
+                for ((capture, slot), rect) in
+                    shortcut.captures.iter().zip(shortcut.slots).zip(rects)
+                {
+                    capture.draw(
+                        canvas,
+                        (text, look),
+                        rect,
+                        (slot, &command::KEY_WORDS, prompt),
+                    );
+                }
+                // Its button puts both places back to their defaults, once one differs.
+                row.reset.draw_kept(
                     canvas,
                     (text, look),
-                    control,
-                    (shortcut.shown, &command::KEY_WORDS, prompt),
+                    line.reset,
+                    shortcut.slots != shortcut.defaults,
                 );
             }
             Control::Keys(keys) => {
@@ -2157,7 +2345,7 @@ fn holder_of(
     rows: &[Row],
     editing: usize,
     context: KeyContext,
-    combination: (Key, Mods),
+    combination: Combination,
 ) -> Option<usize> {
     let held_in = |wanted: KeyContext| {
         rows.iter()
@@ -2166,7 +2354,7 @@ fn holder_of(
                 Control::Capture(shortcut)
                     if rank != editing
                         && shortcut.context == wanted
-                        && shortcut.shown == Some(combination) =>
+                        && shortcut.slots.contains(&Some(combination)) =>
                 {
                     Some(rank)
                 }
@@ -2665,9 +2853,10 @@ mod tests {
         );
         let mods = Mods::default();
         let pause = (Key::Letter('p'), mods);
+        let undo = (Key::Letter('z'), Mods::NONE.with_command(true));
         // The undo plays everywhere: the pause, of the view that lies in it, is found among its
         // children.
-        assert!(config.press_shortcut(Action::Undo, setup, &session));
+        assert!(config.press_shortcut((Action::Undo, 0), setup, &session));
         assert_eq!(
             config.capture_seen(Action::Undo),
             Some(CaptureSeen::Waiting)
@@ -2683,10 +2872,10 @@ mod tests {
         assert!(!config.items.contains(&Item::Conflict));
         assert_eq!(
             config.capture_seen(Action::TogglePause),
-            Some(CaptureSeen::Shows(Some(pause)))
+            Some(CaptureSeen::Shows([Some(pause), None]))
         );
         // Escape, in a capture, is a key: the command that chooses nothing holds it.
-        assert!(config.press_shortcut(Action::Undo, setup, &session));
+        assert!(config.press_shortcut((Action::Undo, 0), setup, &session));
         let _ = config.event(Event::Key(Key::Escape, mods), setup, &session);
         assert_eq!(
             config.capture_seen(Action::Undo),
@@ -2694,22 +2883,107 @@ mod tests {
         );
         // A press away closes the warning; then the pause, of the view, finds the undo among its
         // parents once it holds P.
-        assert!(config.press_shortcut(Action::Undo, setup, &session));
+        assert!(config.press_shortcut((Action::Undo, 0), setup, &session));
         let _ = config.event(Event::Key(pause.0, mods), setup, &session);
         assert!(config.press_replace(setup, &session));
         assert_eq!(
             config.capture_seen(Action::Undo),
-            Some(CaptureSeen::Shows(Some(pause)))
+            Some(CaptureSeen::Shows([Some(pause), None]))
         );
         assert_eq!(
             config.capture_seen(Action::TogglePause),
-            Some(CaptureSeen::Shows(None))
+            Some(CaptureSeen::Shows([None, None]))
         );
-        assert!(config.press_shortcut(Action::TogglePause, setup, &session));
+        assert!(config.press_shortcut((Action::TogglePause, 0), setup, &session));
         let _ = config.event(Event::Key(pause.0, mods), setup, &session);
         assert_eq!(
             config.capture_seen(Action::TogglePause),
             Some(CaptureSeen::Conflict)
+        );
+        let _ = config.event(Event::Key(Key::Escape, mods), setup, &session);
+        // Its button puts both places of the pause back: P, which the undo holds too: the
+        // conflict is said under its line.
+        assert!(config.press_shortcut_reset(Action::TogglePause, setup, &session));
+        assert_eq!(
+            config.capture_seen(Action::TogglePause),
+            Some(CaptureSeen::Conflict)
+        );
+        let _ = config.event(Event::Key(Key::Escape, mods), setup, &session);
+        assert_eq!(
+            config.capture_seen(Action::TogglePause),
+            Some(CaptureSeen::Shows([Some(pause), None]))
+        );
+        assert!(config.press_shortcut_reset(Action::Undo, setup, &session));
+        assert_eq!(
+            config.capture_seen(Action::Undo),
+            Some(CaptureSeen::Shows([Some(undo), None]))
+        );
+    }
+
+    #[test]
+    fn a_replacement_empties_only_the_place_that_held_the_combination() {
+        let swarm = match Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_host, session) = match Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = Config::open(
+            &session,
+            (Language::French, &look, &text),
+            Rect::new(0, 0, 3000, 2000),
+            Some(PageId::Shortcuts),
+        );
+        let undo = (Key::Letter('z'), Mods::NONE.with_command(true));
+        let delete = (Key::Delete, Mods::NONE);
+        let backspace = (Key::Backspace, Mods::NONE);
+        // The second place of the undo, empty, given Backspace, which removing holds in its
+        // second place: replaced, removing keeps Delete, its second place empty.
+        assert!(config.press_shortcut((Action::Undo, 1), setup, &session));
+        let _ = config.event(Event::Key(backspace.0, backspace.1), setup, &session);
+        assert_eq!(
+            config.capture_seen(Action::Undo),
+            Some(CaptureSeen::Conflict)
+        );
+        assert!(config.press_replace(setup, &session));
+        assert_eq!(
+            config.capture_seen(Action::Undo),
+            Some(CaptureSeen::Shows([Some(undo), Some(backspace)]))
+        );
+        assert_eq!(
+            config.capture_seen(Action::Remove),
+            Some(CaptureSeen::Shows([Some(delete), None]))
+        );
+        // A combination no other command holds is taken at once, in its place alone.
+        assert!(config.press_shortcut((Action::Remove, 1), setup, &session));
+        let _ = config.event(Event::Text("j"), setup, &session);
+        assert_eq!(
+            config.capture_seen(Action::Remove),
+            Some(CaptureSeen::Shows([
+                Some(delete),
+                Some((Key::Letter('j'), Mods::NONE))
+            ]))
+        );
+        // Put back to its defaults: both places; the undo still holds Backspace: the conflict is
+        // said, and its button takes it back from the undo.
+        assert!(config.press_shortcut_reset(Action::Remove, setup, &session));
+        assert_eq!(
+            config.capture_seen(Action::Remove),
+            Some(CaptureSeen::Conflict)
+        );
+        assert!(config.press_replace(setup, &session));
+        assert_eq!(
+            config.capture_seen(Action::Remove),
+            Some(CaptureSeen::Shows([Some(delete), Some(backspace)]))
+        );
+        assert_eq!(
+            config.capture_seen(Action::Undo),
+            Some(CaptureSeen::Shows([Some(undo), None]))
         );
     }
 

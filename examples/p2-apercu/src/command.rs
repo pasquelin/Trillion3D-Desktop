@@ -1354,13 +1354,28 @@ pub(crate) const KEY_WORDS: crate::widgets::KeyWords<'static> = crate::widgets::
     ],
 };
 
-/// The combination of the first key of `action`, if it has one a control reads.
-pub(crate) fn combination_of(
+/// The combinations by default of the two places of the shortcut of `action`: the first two of
+/// its keys a control reads, each once, in the order of the list of keys.
+pub(crate) fn combinations_of(
     action: Action,
-) -> Option<(crate::widgets::Key, crate::widgets::Mods)> {
-    KEYS.iter()
-        .find(|(_, known)| *known == action)
-        .and_then(|(key, _)| key.combination())
+) -> [Option<(crate::widgets::Key, crate::widgets::Mods)>; 2] {
+    let mut places = [None; 2];
+    let mut count = 0;
+    for combination in KEYS
+        .iter()
+        .filter(|(_, known)| *known == action)
+        .filter_map(|(key, _)| key.combination())
+    {
+        if places.contains(&Some(combination)) {
+            continue;
+        }
+        let Some(place) = places.get_mut(count) else {
+            break;
+        };
+        *place = Some(combination);
+        count += 1;
+    }
+    places
 }
 
 /// Every action a key plays, once each, with the first of its keys (`⌘`, `Z`), in the order of
@@ -1627,23 +1642,35 @@ mod tests {
 
 #[cfg(test)]
 mod capture_tests {
-    use super::{Action, combination_of};
+    use super::{Action, combinations_of};
     use crate::widgets::{Key, Mods};
 
     #[test]
     fn a_shortcut_is_read_as_the_capture_shows_it() {
         let command = Mods::NONE.with_command(true);
         assert_eq!(
-            combination_of(Action::Quit),
-            Some((Key::Letter('q'), command))
+            combinations_of(Action::Quit),
+            [Some((Key::Letter('q'), command)), None]
         );
         assert_eq!(
-            combination_of(Action::Redo),
-            Some((Key::Letter('z'), command.with_shift(true)))
+            combinations_of(Action::Redo),
+            [Some((Key::Letter('z'), command.with_shift(true))), None]
         );
         assert_eq!(
-            combination_of(Action::ChooseNone),
-            Some((Key::Escape, Mods::default()))
+            combinations_of(Action::ChooseNone),
+            [Some((Key::Escape, Mods::NONE)), None]
+        );
+    }
+
+    #[test]
+    fn a_command_of_two_keys_has_both_places_filled_each_once() {
+        // Delete and Backspace both remove; their places on the keyboard are not read twice.
+        assert_eq!(
+            combinations_of(Action::Remove),
+            [
+                Some((Key::Delete, Mods::NONE)),
+                Some((Key::Backspace, Mods::NONE))
+            ]
         );
     }
 }

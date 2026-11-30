@@ -4201,11 +4201,11 @@ impl App {
                 }
                 Ok(())
             }
-            Gesture::Shortcut(action, combination) => {
+            Gesture::Shortcut(action, slot, combination) => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 let config = running.config.as_mut().ok_or("no window of settings")?;
                 let setup = (&running.text, &running.inputs.look);
-                if !config.press_shortcut(action, setup, &running.session) {
+                if !config.press_shortcut((action, slot), setup, &running.session) {
                     return Err(format!("no shortcut of {action:?} shown whole"));
                 }
                 if let Some((key, mods)) = combination {
@@ -4286,6 +4286,18 @@ impl App {
                 let setup = (&running.text, &running.inputs.look);
                 if !config.press_replace(setup, &running.session) {
                     return Err("no warning of a shortcut held shown".to_owned());
+                }
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+                Ok(())
+            }
+            Gesture::ResetShortcut(action) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let config = running.config.as_mut().ok_or("no window of settings")?;
+                let setup = (&running.text, &running.inputs.look);
+                if !config.press_shortcut_reset(action, setup, &running.session) {
+                    return Err(format!("no line of the shortcut of {action:?} shown whole"));
                 }
                 if let Some(pane) = running.settings_pane.as_mut() {
                     pane.stale = true;

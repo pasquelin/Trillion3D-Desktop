@@ -85,9 +85,12 @@ const EDGE_DRAG: f64 = 40.0;
 /// The row of the tree the test clicks: the box of the scene, under the floor.
 const TREE_ROW: usize = 1;
 
-/// The shortcut of the undo, and the one of the pause of the world, as their captures show them.
-const UNDO_KEYS: Option<(Key, Mods)> = Some((Key::Letter('z'), Mods::NONE.with_command(true)));
+/// The shortcut of the undo, the one of the pause of the world, the two of removing, as their
+/// captures show them.
+const UNDO_KEYS: (Key, Mods) = (Key::Letter('z'), Mods::NONE.with_command(true));
 const PAUSE_KEYS: (Key, Mods) = (Key::Letter('p'), Mods::NONE);
+const DELETE_KEYS: (Key, Mods) = (Key::Delete, Mods::NONE);
+const BACKSPACE_KEYS: (Key, Mods) = (Key::Backspace, Mods::NONE);
 
 /// The boxes of the swarm the key + makes.
 const SWARM: u64 = crate::swarm::BASE_ENTITIES;
@@ -193,11 +196,13 @@ pub(crate) enum Gesture {
     OpenRecent(usize),
     /// Clicks the button of a new document of the welcome.
     HomeNew,
-    /// Presses the capture of the shortcut of this action in the window of settings, then this
-    /// combination, if one is given.
-    Shortcut(Action, Option<(Key, Mods)>),
+    /// Presses the capture of this place of the shortcut of this action in the window of
+    /// settings, then this combination, if one is given.
+    Shortcut(Action, usize, Option<(Key, Mods)>),
     /// Presses the button that replaces of the warning of a combination held.
     ReplaceShortcut,
+    /// Presses the button of the line of the shortcut of this action that puts its defaults back.
+    ResetShortcut(Action),
     /// Drags across the square of the picker of a colour open in its window.
     DragPicker,
     /// Walks down the list open of the field of a file of this place to its foot with the arrow,
@@ -709,12 +714,12 @@ impl SelfTest {
                 Gesture::SystemMenu(Row::Act(Action::Settings(true))),
                 Expect::Settings(true),
             ),
-            // The capture of a shortcut: Escape is taken as a key; a combination another command
-            // holds (Escape, P) shows its warning and is kept only by its button that replaces,
-            // the other command losing it; Escape closes the warning keeping nothing; a press away
-            // leaves a capture as it was.
+            // The capture of a shortcut, two places by command: Escape is taken as a key; a
+            // combination another command holds (Escape, P) shows its warning and is kept only by
+            // its button that replaces, the other command losing it in that place alone; Escape
+            // closes the warning keeping nothing; a press away leaves a capture as it was.
             step(
-                Gesture::Shortcut(Action::Undo, None),
+                Gesture::Shortcut(Action::Undo, 0, None),
                 Expect::Capture(Action::Undo, CaptureSeen::Waiting),
             ),
             step(
@@ -723,23 +728,64 @@ impl SelfTest {
             ),
             step(
                 key(KeyCode::Escape),
-                Expect::Capture(Action::Undo, CaptureSeen::Shows(UNDO_KEYS)),
+                Expect::Capture(Action::Undo, CaptureSeen::Shows([Some(UNDO_KEYS), None])),
             ),
             step(
-                Gesture::Shortcut(Action::Undo, Some(PAUSE_KEYS)),
+                Gesture::Shortcut(Action::Undo, 0, Some(PAUSE_KEYS)),
                 Expect::Capture(Action::Undo, CaptureSeen::Conflict),
             ),
             step(
                 Gesture::ReplaceShortcut,
-                Expect::Capture(Action::Undo, CaptureSeen::Shows(Some(PAUSE_KEYS))),
+                Expect::Capture(Action::Undo, CaptureSeen::Shows([Some(PAUSE_KEYS), None])),
             ),
             step(
-                Gesture::Shortcut(Action::TogglePause, None),
+                Gesture::Shortcut(Action::TogglePause, 0, None),
                 Expect::Capture(Action::TogglePause, CaptureSeen::Waiting),
             ),
             step(
                 Gesture::PressAway,
-                Expect::Capture(Action::TogglePause, CaptureSeen::Shows(None)),
+                Expect::Capture(Action::TogglePause, CaptureSeen::Shows([None, None])),
+            ),
+            // The button of its line puts the pause back to P, which the undo holds: the
+            // conflict is said under the line; Escape closes it; the undo put back too.
+            step(
+                Gesture::ResetShortcut(Action::TogglePause),
+                Expect::Capture(Action::TogglePause, CaptureSeen::Conflict),
+            ),
+            step(
+                key(KeyCode::Escape),
+                Expect::Capture(
+                    Action::TogglePause,
+                    CaptureSeen::Shows([Some(PAUSE_KEYS), None]),
+                ),
+            ),
+            step(
+                Gesture::ResetShortcut(Action::Undo),
+                Expect::Capture(Action::Undo, CaptureSeen::Shows([Some(UNDO_KEYS), None])),
+            ),
+            // The second place of the undo given Backspace, the second of removing: replaced,
+            // removing keeps Delete, its second place empty.
+            step(
+                Gesture::Shortcut(Action::Undo, 1, Some(BACKSPACE_KEYS)),
+                Expect::Capture(Action::Undo, CaptureSeen::Conflict),
+            ),
+            step(
+                Gesture::ReplaceShortcut,
+                Expect::Capture(
+                    Action::Remove,
+                    CaptureSeen::Shows([Some(DELETE_KEYS), None]),
+                ),
+            ),
+            step(
+                Gesture::ResetShortcut(Action::Undo),
+                Expect::Capture(Action::Undo, CaptureSeen::Shows([Some(UNDO_KEYS), None])),
+            ),
+            step(
+                Gesture::ResetShortcut(Action::Remove),
+                Expect::Capture(
+                    Action::Remove,
+                    CaptureSeen::Shows([Some(DELETE_KEYS), Some(BACKSPACE_KEYS)]),
+                ),
             ),
             step(key(KeyCode::Escape), Expect::Settings(false)),
             // « Raccourcis clavier » of the menu Help opens the window on the page of shortcuts.
