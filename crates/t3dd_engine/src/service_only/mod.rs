@@ -303,6 +303,9 @@ pub struct ServiceOnlyLoop {
     /// Whether the scheduler refused a drain of the journal since the last wake: no lot is run
     /// for the journal until the next one.
     pub(crate) drain_refused: bool,
+    /// Whether the lot that runs follows no sleep of `run_until`: when it posts a drain, records
+    /// of the journal waited with no drain posted, and it is counted among the journal's lots.
+    pub(crate) lot_for_journal: bool,
 }
 
 /// Fixed (structure): a lot that applied no call.
@@ -378,7 +381,9 @@ impl ServiceOnlyLoop {
         self.active_since_poll |= changed || applied != NO_CALL;
         self.serve_scheduler();
         self.post_journal_drain();
-        self.state.lots.fetch_add(1, Ordering::Relaxed);
+        // Release: who reads this count (in acquire) reads with it the sleep or the count of
+        // the journal that came before this lot.
+        self.state.lots.fetch_add(1, Ordering::Release);
         LotReport { changed, applied }
     }
 
@@ -563,6 +568,13 @@ impl ServiceOnlyLoop {
             // wake tries again.
             DRAIN_POSTED.store(false, Ordering::Release);
             self.drain_refused = true;
+            return;
+        }
+        // Release, both: who reads the lots of the journal (in acquire) reads with them the
+        // drains each one posted.
+        self.state.drains_posted.fetch_add(1, Ordering::Release);
+        if self.lot_for_journal {
+            self.state.journal_lots.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -710,8 +722,14 @@ impl ServiceOnlyLoop {
     /// of a wake a lot served already) parks again, uncounted.
     pub fn run_until(&mut self, done: &dyn Fn(&Self) -> bool) {
         let _runs_here = self.waker.thread.get_or_init(std::thread::current);
+        let mut slept = false;
         loop {
+            // A lot that follows no sleep is the journal's when it posts a drain: records
+            // waited, and no drain was posted.
+            self.lot_for_journal = !slept;
             self.lot();
+            self.lot_for_journal = false;
+            slept = false;
             if done(self) {
                 return;
             }
@@ -735,7 +753,9 @@ impl ServiceOnlyLoop {
                 }
                 self.state.asleep.store(false, Ordering::Release);
                 if self.has_work() {
-                    self.state.sleeps.fetch_add(1, Ordering::Relaxed);
+                    // Release: who reads this count (in acquire) reads the loop awake.
+                    self.state.sleeps.fetch_add(1, Ordering::Release);
+                    slept = true;
                     break;
                 }
             }

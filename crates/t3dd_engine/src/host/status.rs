@@ -13,6 +13,11 @@ pub struct HostStatus {
     pub changed_lots: u64,
     /// The times the loop slept, nothing to do, each counted once it woke to work.
     pub sleeps: u64,
+    /// The lots run without a sleep before them that posted a drain of the journal: records
+    /// waited with no drain posted.
+    pub journal_lots: u64,
+    /// The drains of the journal the loop posted.
+    pub drains_posted: u64,
     /// The times the registry called its wake, those that found it awake already included.
     pub wakes: u64,
     /// Whether the server of the host serves.
@@ -41,7 +46,8 @@ mod set {
     /// State of the host without a track: its loop and the counters of its server.
     ///
     /// Answers the service lots run, those that applied a change of settings, the times the
-    /// loop slept and was woken, whether the server serves, and its counters: the envelopes
+    /// loop slept and was woken, the lots it ran for the journal and the drains it posted,
+    /// whether the server serves, and its counters: the envelopes
     /// no call waited for, the rounds and the sleeps of its router, the calls that wait for a
     /// place.
     #[command(
@@ -80,6 +86,8 @@ mod set {
             lots: state.lots.load(Ordering::Acquire),
             changed_lots: state.changed_lots.load(Ordering::Acquire),
             sleeps: state.sleeps.load(Ordering::Acquire),
+            journal_lots: state.journal_lots.load(Ordering::Acquire),
+            drains_posted: state.drains_posted.load(Ordering::Acquire),
             wakes: state.wakes.load(Ordering::Acquire),
             serving: state.serving.load(Ordering::Acquire),
             unclaimed_envelopes,

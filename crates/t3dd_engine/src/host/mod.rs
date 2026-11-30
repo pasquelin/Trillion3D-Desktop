@@ -44,6 +44,11 @@ pub struct HostState {
     /// The times the loop slept, counted once it woke to work: a return of its park that
     /// finds nothing to do is no sleep.
     pub(crate) sleeps: AtomicU64,
+    /// The lots run without a sleep before them that posted a drain of the journal: records
+    /// waited with no drain posted. Each is counted after its drain, among `drains_posted`.
+    pub(crate) journal_lots: AtomicU64,
+    /// The drains of the journal the loop posted.
+    pub(crate) drains_posted: AtomicU64,
     /// Whether the loop is parked, or about to be, nothing to do.
     pub(crate) asleep: AtomicBool,
     /// The times the registry called the wake of the loop, those that found it awake already
@@ -65,6 +70,8 @@ impl HostState {
             lots: AtomicU64::new(0),
             changed_lots: AtomicU64::new(0),
             sleeps: AtomicU64::new(0),
+            journal_lots: AtomicU64::new(0),
+            drains_posted: AtomicU64::new(0),
             asleep: AtomicBool::new(false),
             wakes: Arc::new(AtomicU64::new(0)),
             serving: AtomicBool::new(false),
@@ -81,6 +88,17 @@ impl HostState {
     /// The times the loop slept so far, each counted once it woke to work.
     pub fn sleeps(&self) -> u64 {
         self.sleeps.load(Ordering::Acquire)
+    }
+
+    /// The lots run so far without a sleep before them that posted a drain of the journal:
+    /// each is counted after its drain, among `drains_posted`.
+    pub fn journal_lots(&self) -> u64 {
+        self.journal_lots.load(Ordering::Acquire)
+    }
+
+    /// The drains of the journal the loop posted so far.
+    pub fn drains_posted(&self) -> u64 {
+        self.drains_posted.load(Ordering::Acquire)
     }
 
     /// Whether the loop is parked, or about to be, nothing to do.

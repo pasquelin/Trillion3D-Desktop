@@ -31,6 +31,7 @@ use t3dd_command::{
     MAIN_TRACK, NoDocuments, PlayerTable, RegistryBuilder, ShippedOutput, StorageBackend,
     StoragePath, StorageRoot,
 };
+use t3dd_journal::{IdleWakerHold, hold_idle_waker};
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
     FileSettings, SETTING_COMMANDS, SettingsCatalog, SettingsSearch, SettingsService,
@@ -163,6 +164,11 @@ pub struct RunningHost {
     pub(crate) steps: Vec<BootStep>,
     pub(crate) reads: MachineReads,
     pub(crate) threads: Arc<Mutex<Vec<t3dd_tasks::DedicatedThread>>>,
+    /// The hold of the waker of the journal, taken at the first step of the start: one host
+    /// runs at a time in the process. Never read, only let go; the last field, so that it is
+    /// let go after the loop: with the host dropped unserved, or once the stop is done
+    /// (`serve_and_report` leaves it to the end of its scope).
+    pub(crate) _journal_wake: IdleWakerHold,
 }
 
 impl RunningHost {
@@ -734,6 +740,9 @@ pub(crate) fn start_on(
     launch: HostLaunch,
     storage_of: StorageOf,
 ) -> Result<RunningHost, EngineError> {
+    // Before anything of the process is touched: a second host while one runs is refused here.
+    let journal_wake = hold_idle_waker(holder_name(launch.kind, launch.profile))
+        .map_err(|refused| error::host_already_running(&refused))?;
     let mut steps = Vec::new();
     let Frozen {
         clock,
@@ -866,10 +875,8 @@ pub(crate) fn start_on(
     forget_posted_drain();
     let waker = Arc::new(LoopWaker::new(&state));
     commands.set_service_waker(Box::new(RegistryWaker(Arc::clone(&waker))));
-    // The journal wakes the loop asleep. Once in a process: a second host of the same process
-    // is woken by its own registry and its dues only.
-    let _first_host =
-        t3dd_journal::set_idle_waker(Waker::from(Arc::new(JournalWaker(Arc::clone(&waker)))));
+    // The journal wakes the loop of this host asleep, until its hold is let go.
+    journal_wake.set_waker(Waker::from(Arc::new(JournalWaker(Arc::clone(&waker)))));
     let total = match service.registry().facts().get(MEMORY_TOTAL_BYTES) {
         FactValue::Unsigned(bytes) => Some(*bytes),
         _ => machine.memory.total_bytes,
@@ -923,6 +930,7 @@ pub(crate) fn start_on(
         topology_read: None,
         topology_waits: TopologyWait::None,
         drain_refused: false,
+        lot_for_journal: false,
     };
     Ok(RunningHost {
         service_loop,
@@ -932,6 +940,7 @@ pub(crate) fn start_on(
         steps,
         reads: machine.reads,
         threads: Arc::new(Mutex::new(Vec::new())),
+        _journal_wake: journal_wake,
     })
 }
 
@@ -943,4 +952,43 @@ fn fingerprint(project: &Path) -> u64 {
         .copied()
         .map(u64::from_le_bytes)
         .unwrap_or_default()
+}
+
+/// The name of a host by its kind and its profile, as the hold of the waker of the journal
+/// keeps it: what a second host refused while this one runs is told.
+fn holder_name(kind: HostKind, profile: HostProfile) -> &'static str {
+    match (kind, profile) {
+        (HostKind::Game, HostProfile::Development) => "game, development",
+        (HostKind::Game, HostProfile::ShippedGame) => "game, shipped_game",
+        (HostKind::Game, HostProfile::Headless) => "game, headless",
+        (HostKind::Editor, HostProfile::Development) => "editor, development",
+        (HostKind::Editor, HostProfile::ShippedGame) => "editor, shipped_game",
+        (HostKind::Editor, HostProfile::Headless) => "editor, headless",
+        (HostKind::Tool, HostProfile::Development) => "tool, development",
+        (HostKind::Tool, HostProfile::ShippedGame) => "tool, shipped_game",
+        (HostKind::Tool, HostProfile::Headless) => "tool, headless",
+        (HostKind::Server, HostProfile::Development) => "server, development",
+        (HostKind::Server, HostProfile::ShippedGame) => "server, shipped_game",
+        (HostKind::Server, HostProfile::Headless) => "server, headless",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{HostKind, HostProfile};
+
+    use super::holder_name;
+
+    /// The name of each host is its kind and its profile, in their text forms.
+    #[test]
+    fn a_holder_is_named_by_its_kind_and_profile() {
+        for kind in HostKind::ALL {
+            for profile in HostProfile::ALL {
+                assert_eq!(
+                    holder_name(kind, profile),
+                    format!("{}, {}", kind.as_str(), profile.as_str())
+                );
+            }
+        }
+    }
 }
