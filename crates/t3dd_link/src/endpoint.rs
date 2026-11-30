@@ -796,6 +796,16 @@ impl Endpoint {
         }
     }
 
+    /// The connections whose client sent its last byte, for the tests that cut a client.
+    #[cfg(all(test, unix))]
+    pub(crate) fn inputs_ended(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .filter(|connection| connection.input_ended)
+            .count()
+    }
+
     /// The connections that greeted, for the tests that look at the places.
     #[cfg(all(test, unix))]
     pub(crate) fn greeted(&self) -> usize {
@@ -929,52 +939,51 @@ impl Endpoint {
     /// it held before a cut.
     fn greet(&mut self, slot: usize, hello: &Hello) {
         let counters = &self.shared.counters;
-        let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
+        let Some(connection) = self.connections.get(slot).and_then(Option::as_ref) else {
             return;
         };
-        if connection.source.is_some() {
-            connection.refuse(
-                None,
+        let refusal = if connection.source.is_some() {
+            Some((
                 command_codes::INVALID_ARGUMENTS,
                 "this connection already greeted the host",
                 false,
-            );
-            return;
-        }
-        if hello.wire != WIRE {
+            ))
+        } else if hello.wire != WIRE {
             counters.tokens_refused.fetch_add(1, Ordering::Relaxed);
-            connection.refuse(
-                None,
+            Some((
                 command_codes::INVALID_ARGUMENTS,
                 "this host speaks the wire t3dd.link.v1",
                 true,
-            );
-            return;
-        }
-        if !self.token.matches(hello.token.as_bytes()) {
+            ))
+        } else if !self.token.matches(hello.token.as_bytes()) {
             counters.tokens_refused.fetch_add(1, Ordering::Relaxed);
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
                 "a greeting with a wrong token was refused"
             );
-            connection.refuse(
-                None,
+            Some((
                 command_codes::PERMISSION_DENIED,
                 "the token of the session is wrong: read it again from the file the announcement names",
                 true,
-            );
+            ))
+        } else {
+            None
+        };
+        let grants = self.settings.grants_of(hello.terminal);
+        let resumed = match refusal {
+            Some(_) => None,
+            None => hello
+                .resume
+                .and_then(|number| self.take_back(slot, number, hello.terminal)),
+        };
+        let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
+            return;
+        };
+        if let Some((code, why, closing)) = refusal {
+            connection.refuse(None, code, why, closing);
             return;
         }
-        let grants = self.settings.grants_of(hello.terminal);
-        // A source is taken back by a client of the same kind alone: an agent never takes the
-        // source of a terminal, nor its author, and the other way round; it gets a new one.
-        let resumed = hello.resume.and_then(|number| {
-            let at = self.retired.iter().position(|(source, terminal)| {
-                source.id().number == number && *terminal == hello.terminal
-            })?;
-            self.retired.remove(at).map(|(source, _)| source)
-        });
         let was_resumed = resumed.is_some();
         let mut source = match resumed {
             Some(mut source) => {
@@ -1023,6 +1032,38 @@ impl Endpoint {
             "a client greeted the host: {}",
             hello.client.as_str()
         );
+    }
+
+    /// The source `number`, taken back for the connection in `slot` by a client of the same
+    /// kind alone — an agent never takes the source of a terminal, nor its author, and the
+    /// other way round —: one kept from a connection gone, or the one of an older connection
+    /// of the client whose input ended or whose socket failed while a call still waited. That
+    /// connection is closed now: its calls are answered to the keys of request of the source,
+    /// which the client asks again.
+    fn take_back(&mut self, slot: usize, number: u32, terminal: bool) -> Option<Box<CallSource>> {
+        let left = self
+            .connections
+            .iter()
+            .enumerate()
+            .position(|(at, connection)| {
+                connection.as_ref().is_some_and(|connection| {
+                    at != slot
+                        && (connection.input_ended || connection.gone)
+                        && connection.terminal == terminal
+                        && connection
+                            .source
+                            .as_ref()
+                            .is_some_and(|source| source.id().number == number)
+                })
+            });
+        if let Some(at) = left {
+            self.close(at);
+        }
+        let at = self
+            .retired
+            .iter()
+            .position(|(source, kind)| source.id().number == number && *kind == terminal)?;
+        self.retired.remove(at).map(|(source, _)| source)
     }
 
     /// A call: through the one gate with the source of the connection; its envelope now, or

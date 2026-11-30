@@ -76,3 +76,41 @@ fn a_call_again_after_a_resume_finds_the_answer_that_came_late() -> Outcome {
     assert_eq!(stepped.endpoint.handle().status().unclaimed, 0);
     Ok(())
 }
+
+#[test]
+fn a_resume_while_the_old_connection_waits_takes_its_source() -> Outcome {
+    let (registry, jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
+    let start = Instant::now();
+    // A call held by its job; the client sends its last byte while the call still waits, which
+    // keeps its connection open for the answer.
+    let mut first = stepped.raw()?;
+    let mut messages = hello(&stepped.token);
+    push_keyed(&mut messages, 1);
+    send_raw(&mut first, &messages)?;
+    first.shutdown(std::net::Shutdown::Write)?;
+    stepped.turn_until(start, |endpoint| endpoint.inputs_ended() == 1)?;
+    assert_eq!(jobs.given(), 1);
+    let (source, _) = welcomed(&mut first)?;
+    // The client comes back: its source is taken back, and the connection it left closed.
+    let mut back = stepped.raw()?;
+    send_raw(&mut back, &hello_resuming(&stepped.token, source))?;
+    // Accepted, its greeting already there is taken at once.
+    stepped.turn_until(start, |endpoint| endpoint.handle().status().accepted == 2)?;
+    assert_eq!(welcomed(&mut back)?, (source, true));
+    assert_eq!(stepped.endpoint.handle().status().open, 1);
+    assert!(ended(&mut first)?);
+    // The answer of the job comes; called again with its key, the call never applies twice.
+    jobs.finish(&registry);
+    stepped.turn_now(start)?;
+    let mut again = Vec::new();
+    push_keyed(&mut again, 2);
+    send_raw(&mut back, &again)?;
+    stepped.turn_until(start, |_| readable(&back) || jobs.given() > 1)?;
+    assert_eq!(jobs.given(), 1);
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut back)?)?,
+        ToClient::Answer { id: 2, .. }
+    ));
+    Ok(())
+}
