@@ -14,7 +14,8 @@
 //! places refused by their command), then, for Q-6 and Q-7, I7 (`each wait gives the outcome of
 //! its request`, and each late reader that of its own or « not found », never another), then
 //! I8 (`each place comes back once`, counted on the list of the free places and the places
-//! held; and checked at each giving back, a rank never entering a list twice).
+//! held; and checked at each giving back, a rank never entering a list twice). For Q-8, I10
+//! (`a live request is never said not found`), as the late reader ends.
 //!
 //! An exchange of the command that would compare the state alone, without the use count, has
 //! no interleaving here that shows it: a place comes back only once the wait of its command
@@ -136,6 +137,8 @@ enum Fault {
     FreedOnPlainRead,
     /// QF10: the late reader keeps the outcome without reading the word again.
     LateReadWithoutSecondWord,
+    /// QF11: the late reader goes to the ring on a state changed at the same count.
+    LateReadToRingOnNewState,
 }
 
 /// Fixed (model): the outcome of `invocation`, a function of it.
@@ -436,10 +439,14 @@ impl Model {
     /// then the ring. I7: its own outcome, pending, or not found — never another's.
     fn late_read(&self, invocation: u64) -> LateRead {
         for rank in 0..u32::try_from(self.queue.len()).unwrap_or(u32::MAX) {
-            let read = if self.fault == Fault::LateReadWithoutSecondWord {
-                self.queue.read_without_second_word(rank, invocation)
-            } else {
-                self.queue.read_by_invocation(rank, invocation, &mut [])
+            let read = match self.fault {
+                Fault::LateReadWithoutSecondWord => {
+                    self.queue.read_without_second_word(rank, invocation)
+                }
+                Fault::LateReadToRingOnNewState => {
+                    self.queue.read_once_moving_on_state(rank, invocation)
+                }
+                _ => self.queue.read_by_invocation(rank, invocation, &mut []),
             };
             match read {
                 PlaceRead::Elsewhere => {}
@@ -544,6 +551,42 @@ impl SwitchQueue<Explored> {
             return PlaceRead::Elsewhere;
         }
         let request = place.request.load(Ordering::Acquire);
+        match first.state() {
+            PlaceState::Deposited => PlaceRead::Deposited { request },
+            PlaceState::Taken => PlaceRead::Taken { request },
+            PlaceState::Answered => PlaceRead::Answered {
+                request,
+                outcome: self.outcome_of(
+                    PlaceUse {
+                        rank,
+                        count: first.count(),
+                    },
+                    &mut [],
+                ),
+            },
+            PlaceState::Free | PlaceState::Refused => PlaceRead::Elsewhere,
+        }
+    }
+
+    /// Reconstruction (QF11): the late read done once, thrown away on any change of the word,
+    /// of the count or of the state alone.
+    fn read_once_moving_on_state(&self, rank: u32, invocation: u64) -> PlaceRead {
+        let Some(place) = self.place(rank) else {
+            return PlaceRead::Elsewhere;
+        };
+        let first = place.word(Ordering::Acquire);
+        if matches!(first.state(), PlaceState::Free | PlaceState::Refused) {
+            return PlaceRead::Elsewhere;
+        }
+        let read = place.invocation.load(Ordering::Acquire);
+        let request = place.request.load(Ordering::Acquire);
+        let second = place.word(Ordering::Acquire);
+        if read != invocation {
+            return PlaceRead::Elsewhere;
+        }
+        if second.count() != first.count() || second.state() != first.state() {
+            return PlaceRead::Moved;
+        }
         match first.state() {
             PlaceState::Deposited => PlaceRead::Deposited { request },
             PlaceState::Taken => PlaceRead::Taken { request },
@@ -750,6 +793,33 @@ fn a_place_taken_again_under_a_late_reader(fault: Fault) {
     });
 }
 
+/// Q-8: one place, one request; the first command deposits it, then a late reader of it reads
+/// while the host takes and answers it and the wait of the command ends. I10: a request
+/// deposited, live, is never said « not found ».
+fn a_late_read_racing_the_take(fault: Fault) {
+    checker().check(move || {
+        let model = Arc::new(Model::new(1, fault).split());
+        let Some(used) = model.command(1) else {
+            panic!("the place is free");
+        };
+        let reader = {
+            let model = Arc::clone(&model);
+            thread::spawn(move || {
+                let read = model.late_read(1);
+                assert!(
+                    read != LateRead::NotFound,
+                    "a live request is never said not found"
+                );
+            })
+        };
+        let host = host_thread(&model);
+        model.wait_ends(used);
+        assert!(reader.join().is_ok() && host.join().is_ok());
+        model.serve();
+        model.at_rest(&[1]);
+    });
+}
+
 #[test]
 fn q1_two_commands_one_place() {
     two_commands_one_place(Fault::None);
@@ -783,6 +853,11 @@ fn q6_the_answer_crosses_the_wait() {
 #[test]
 fn q7_a_place_taken_again_under_a_late_reader() {
     a_place_taken_again_under_a_late_reader(Fault::None);
+}
+
+#[test]
+fn a_late_read_racing_the_take_finds_its_request() {
+    a_late_read_racing_the_take(Fault::None);
 }
 
 #[test]
@@ -837,4 +912,10 @@ fn a_place_freed_on_a_plain_read_is_found() {
 #[should_panic(expected = "each wait gives the outcome of its request")]
 fn a_late_read_without_its_second_word_is_found() {
     a_place_taken_again_under_a_late_reader(Fault::LateReadWithoutSecondWord);
+}
+
+#[test]
+#[should_panic(expected = "a live request is never said not found")]
+fn a_late_read_sent_to_the_ring_on_a_new_state_is_found() {
+    a_late_read_racing_the_take(Fault::LateReadToRingOnNewState);
 }

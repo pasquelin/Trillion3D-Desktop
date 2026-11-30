@@ -278,6 +278,10 @@ impl PlaceUse {
 /// the reason of a block.
 pub(crate) const HELD_OUTCOME_WORDS: usize = 4;
 
+/// Fixed (structure): the reads again of a late reader at one count: a request deposited has
+/// two steps at most before it at one count, taken then answered.
+const LATE_REREADS: usize = 2;
+
 /// One place of the reserve.
 pub(crate) struct SwitchPlace<A: QueueAtomics> {
     /// Its state, the bit « reader gone » and its use count.
@@ -336,7 +340,8 @@ pub(crate) struct Taken {
 pub(crate) enum PlaceRead {
     /// The place holds no request of this invocation.
     Elsewhere,
-    /// The place changed while it was read: what was read is thrown away.
+    /// The count of the place changed while it was read — the request answered and its place
+    /// given back —: what was read is thrown away, the outcome is in the ring.
     Moved,
     /// The request is deposited, not yet taken.
     Deposited { request: u64 },
@@ -674,8 +679,11 @@ impl<A: QueueAtomics> SwitchQueue<A> {
     /// Reads the place of `rank` for the request of `invocation`: the word (acquire), the
     /// invocation and the request, the outcome when the word says answered (its bits into
     /// `named`), then the word again. Every field is read acquire: a field a later use wrote
-    /// makes the second read of the word see that use. Kept only when the second read finds
-    /// the same count and the same state.
+    /// makes the second read of the word see that use. Kept when the second read finds the same
+    /// count and the same state. At the same count with another state — the host took or
+    /// answered the request between the two reads —, the place is read again, at most
+    /// `LATE_REREADS` times: a request has no more steps than that at one count. A changed
+    /// count, the place given back, is `Moved`: its outcome is in the ring.
     pub(crate) fn read_by_invocation(
         &self,
         rank: u32,
@@ -685,38 +693,48 @@ impl<A: QueueAtomics> SwitchQueue<A> {
         let Some(place) = self.place(rank) else {
             return PlaceRead::Elsewhere;
         };
-        let first = place.word(Ordering::Acquire);
-        if matches!(first.state(), PlaceState::Free | PlaceState::Refused) {
-            return PlaceRead::Elsewhere;
-        }
-        let read = place.invocation.load(Ordering::Acquire);
-        let request = place.request.load(Ordering::Acquire);
-        let outcome = (first.state() == PlaceState::Answered).then(|| {
-            self.outcome_of(
-                PlaceUse {
-                    rank,
-                    count: first.count(),
-                },
-                named,
-            )
-        });
-        let second = place.word(Ordering::Acquire);
-        if second.count() != first.count() || second.state() != first.state() {
-            return if read == invocation {
-                PlaceRead::Moved
-            } else {
-                PlaceRead::Elsewhere
+        let mut first = place.word(Ordering::Acquire);
+        for _ in 0..=LATE_REREADS {
+            if matches!(first.state(), PlaceState::Free | PlaceState::Refused) {
+                return PlaceRead::Elsewhere;
+            }
+            let read = place.invocation.load(Ordering::Acquire);
+            let request = place.request.load(Ordering::Acquire);
+            let outcome = (first.state() == PlaceState::Answered).then(|| {
+                self.outcome_of(
+                    PlaceUse {
+                        rank,
+                        count: first.count(),
+                    },
+                    named,
+                )
+            });
+            let second = place.word(Ordering::Acquire);
+            if second.count() != first.count() {
+                return if read == invocation {
+                    PlaceRead::Moved
+                } else {
+                    PlaceRead::Elsewhere
+                };
+            }
+            // The invocation is written before the deposit of its count: at one count, it
+            // does not change.
+            if read != invocation {
+                return PlaceRead::Elsewhere;
+            }
+            if second.state() != first.state() {
+                first = second;
+                continue;
+            }
+            return match (first.state(), outcome) {
+                (PlaceState::Deposited, _) => PlaceRead::Deposited { request },
+                (PlaceState::Taken, _) => PlaceRead::Taken { request },
+                (PlaceState::Answered, Some(outcome)) => PlaceRead::Answered { request, outcome },
+                _ => PlaceRead::Elsewhere,
             };
         }
-        if read != invocation {
-            return PlaceRead::Elsewhere;
-        }
-        match (first.state(), outcome) {
-            (PlaceState::Deposited, _) => PlaceRead::Deposited { request },
-            (PlaceState::Taken, _) => PlaceRead::Taken { request },
-            (PlaceState::Answered, Some(outcome)) => PlaceRead::Answered { request, outcome },
-            _ => PlaceRead::Elsewhere,
-        }
+        // A third change at one count does not exist: by defence, the reader goes to the ring.
+        PlaceRead::Moved
     }
 }
 
