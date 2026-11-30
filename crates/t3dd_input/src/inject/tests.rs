@@ -372,5 +372,22 @@ fn finished_injection_is_never_undone() -> Outcome {
     assert_eq!(seen.len(), 1);
     let board = &rings.shared().board;
     assert!(board.is_held(slot, 1) && board.is_held(slot, 9));
+    // An injection dated after the instant of the boundary (a replay by `at_ns`): its slot is
+    // written at once; the boundary takes its record from the queue but does not hand it
+    // over, so it is not counted, and the correction waits for it.
+    port.push(&key(7, true, 100))
+        .map_err(|error| format!("{error:?}"))?;
+    assert!(drained(&mut rings, 4).is_empty());
+    assert!(
+        rings.shared().board.is_held(slot, 7),
+        "the injection dated ahead stays on the board"
+    );
+    // Handed over when its time comes: the board is what its record said.
+    let seen = drained(&mut rings, 100);
+    assert_eq!(
+        seen.iter().map(|record| record.code).collect::<Vec<_>>(),
+        [7]
+    );
+    assert!(rings.shared().board.is_held(slot, 7));
     Ok(())
 }
