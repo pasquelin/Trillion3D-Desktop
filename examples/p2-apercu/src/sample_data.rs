@@ -16,8 +16,6 @@ pub(crate) enum PageId {
     Project,
     Quality,
     Rendering,
-    /// A group of the rendering, by its rank in [`RENDER_GROUPS`].
-    Render(u8),
     World,
     Physics,
     Audio,
@@ -29,7 +27,7 @@ pub(crate) enum PageId {
     Mcp,
 }
 
-/// The groups of the rendering, each a page under « Rendu ».
+/// The groups of the rendering, each a section of the page « Rendu ».
 pub(crate) const RENDER_GROUPS: [Label; 9] = [
     Label::GroupViewDistance,
     Label::GroupEdgeSmoothing,

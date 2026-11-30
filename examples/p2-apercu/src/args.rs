@@ -56,8 +56,8 @@ Options:
   --spin <radians>   turn the camera by that much at every image (a measure of the images while
                      the view moves; the end line gives the time of each part of an image)
   --settings <page>  open the window of settings at the opening, on the page: general,
-                     appearance, keys, project, quality, rendering, rendering-1 to rendering-9,
-                     world, physics, audio, debug, compiler, view, devices, shortcuts or mcp
+                     appearance, keys, project, quality, rendering, world, physics, audio,
+                     debug, compiler, view, devices, shortcuts or mcp
   --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored

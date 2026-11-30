@@ -28,10 +28,10 @@ use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Val
 use crate::session::Session;
 use crate::text::{Cut, Style, Text};
 use crate::widgets::{
-    self, Button, ButtonKind, ButtonState, ColorField, ColorIntent, EmptyState, Event, FieldKind,
-    FloatingWindow, Intent, Key, Look, NavList, NumberField, NumberSpec, Rect, ResetButton,
-    ScrollBar, SectionHead, SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField,
-    Toggle, WindowIntent,
+    self, Button, ButtonKind, ButtonState, ColorField, ColorIntent, Dialog, DialogIntent,
+    DialogKind, DialogWords, EmptyState, Event, FieldKind, FloatingWindow, Intent, Key, Look,
+    NavList, NumberField, NumberSpec, Rect, ResetButton, ScrollBar, SectionHead, SectionSpec,
+    Select, SettingLine, Slider, SliderSpec, TextField, Toggle, WindowIntent,
 };
 
 /// The size the window opens at, in points: the editor of the style's width; 60 points taller,
@@ -42,28 +42,13 @@ const SIZE: (f64, f64) = (760.0, 600.0);
 const TEXT_BYTES: usize = 256;
 const SEARCH_BYTES: usize = 64;
 
-/// What a page shows besides its lines.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Special {
-    None,
-    /// The accounts of the keys of services.
-    Accounts,
-    /// The keys of the actions.
-    Shortcuts,
-    /// The devices found.
-    Devices,
-    /// Nothing the engine has yet: an empty state.
-    NotYet,
-}
-
 /// A page: what names it, what it is for, the settings of the engine it shows (by the first
-/// segment of their names) and what it shows besides.
+/// segment of their names).
 struct PageDecl {
     id: PageId,
     title: Label,
     about: Option<Label>,
     engine: &'static [&'static str],
-    special: Special,
 }
 
 /// The settings of the engine whose domain no page names go to the page of the debug.
@@ -72,21 +57,21 @@ const FALLBACK: PageId = PageId::Debug;
 /// The pages, in the order of the list.
 #[rustfmt::skip]
 const PAGES: [PageDecl; 15] = [
-    PageDecl { id: PageId::General, title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation"], special: Special::None },
-    PageDecl { id: PageId::Appearance, title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &[], special: Special::None },
-    PageDecl { id: PageId::Account, title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[], special: Special::Accounts },
-    PageDecl { id: PageId::Project, title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"], special: Special::None },
-    PageDecl { id: PageId::Quality, title: Label::PageQuality, about: Some(Label::PageQualityAbout), engine: &["task", "memory", "math"], special: Special::None },
-    PageDecl { id: PageId::Rendering, title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &[], special: Special::None },
-    PageDecl { id: PageId::World, title: Label::PageWorld, about: Some(Label::PageWorldAbout), engine: &["ecs", "frame"], special: Special::None },
-    PageDecl { id: PageId::Physics, title: Label::PagePhysics, about: Some(Label::PagePhysicsAbout), engine: &[], special: Special::None },
-    PageDecl { id: PageId::Audio, title: Label::PageAudio, about: Some(Label::PageAudioAbout), engine: &[], special: Special::None },
-    PageDecl { id: PageId::Debug, title: Label::PageDebug, about: Some(Label::PageDebugAbout), engine: &["journal", "profiling", "reflect", "script"], special: Special::None },
-    PageDecl { id: PageId::Compiler, title: Label::PageCompiler, about: Some(Label::PageCompilerAbout), engine: &[], special: Special::None },
-    PageDecl { id: PageId::Three, title: Label::PageThree, about: Some(Label::PageThreeAbout), engine: &[], special: Special::None },
-    PageDecl { id: PageId::Input, title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &[], special: Special::Devices },
-    PageDecl { id: PageId::Shortcuts, title: Label::PageShortcuts, about: Some(Label::PageShortcutsAbout), engine: &[], special: Special::Shortcuts },
-    PageDecl { id: PageId::Mcp, title: Label::PageMcp, about: Some(Label::PageMcpAbout), engine: &["command", "event", "job", "session"], special: Special::None },
+    PageDecl { id: PageId::General, title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation"] },
+    PageDecl { id: PageId::Appearance, title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &[] },
+    PageDecl { id: PageId::Account, title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[] },
+    PageDecl { id: PageId::Project, title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"] },
+    PageDecl { id: PageId::Quality, title: Label::PageQuality, about: Some(Label::PageQualityAbout), engine: &["task", "memory", "math"] },
+    PageDecl { id: PageId::Rendering, title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &[] },
+    PageDecl { id: PageId::World, title: Label::PageWorld, about: Some(Label::PageWorldAbout), engine: &["ecs", "frame"] },
+    PageDecl { id: PageId::Physics, title: Label::PagePhysics, about: Some(Label::PagePhysicsAbout), engine: &[] },
+    PageDecl { id: PageId::Audio, title: Label::PageAudio, about: Some(Label::PageAudioAbout), engine: &[] },
+    PageDecl { id: PageId::Debug, title: Label::PageDebug, about: Some(Label::PageDebugAbout), engine: &["journal", "profiling", "reflect", "script"] },
+    PageDecl { id: PageId::Compiler, title: Label::PageCompiler, about: Some(Label::PageCompilerAbout), engine: &[] },
+    PageDecl { id: PageId::Three, title: Label::PageThree, about: Some(Label::PageThreeAbout), engine: &[] },
+    PageDecl { id: PageId::Input, title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &[] },
+    PageDecl { id: PageId::Shortcuts, title: Label::PageShortcuts, about: Some(Label::PageShortcutsAbout), engine: &[] },
+    PageDecl { id: PageId::Mcp, title: Label::PageMcp, about: Some(Label::PageMcpAbout), engine: &["command", "event", "job", "session"] },
 ];
 
 /// A page as the list shows it: its place among [`PAGES`] (or a group of the rendering), its words.
@@ -95,7 +80,6 @@ struct Page {
     id: PageId,
     title: &'static str,
     about: &'static str,
-    special: Special,
 }
 
 /// The control of a line, its state, and what it shows.
@@ -214,10 +198,8 @@ pub(crate) struct Config {
     search: TextField,
     nav: NavList,
     pages: Vec<Page>,
-    /// The lines of the list of pages: the pages, and the groups of the rendering while the
-    /// rendering or one of its groups is chosen; each with the rank of its page.
+    /// The lines of the list of pages.
     nav_items: Vec<(Option<Icon>, &'static str)>,
-    nav_pages: Vec<usize>,
     page: usize,
     rows: Vec<Row>,
     sections: Vec<Section>,
@@ -231,6 +213,30 @@ pub(crate) struct Config {
     footer: [ButtonState; 3],
     /// The words of the footer, of the search's placeholder, of the results.
     words: [&'static str; 5],
+    /// The question asked before closing on values not applied, while it is asked, and its
+    /// words.
+    dialog: Option<Dialog>,
+    discard: Discard,
+}
+
+/// The words of the question asked before closing on values not applied.
+#[derive(Debug, Clone, Copy)]
+struct Discard {
+    title: &'static str,
+    message: &'static str,
+    confirm: &'static str,
+    cancel: &'static str,
+}
+
+impl Discard {
+    fn dialog(&self) -> DialogWords<'static> {
+        DialogWords {
+            title: self.title,
+            message: self.message,
+            confirm: self.confirm,
+            cancel: self.cancel,
+        }
+    }
 }
 
 impl std::fmt::Debug for Config {
@@ -315,19 +321,9 @@ impl Config {
                 id: decl.id,
                 title: decl.title.text(language),
                 about: decl.about.map_or("", |about| about.text(language)),
-                special: decl.special,
             });
-            if decl.id == PageId::Rendering {
-                for (rank, group) in (0..).zip(RENDER_GROUPS) {
-                    pages.push(Page {
-                        id: PageId::Render(rank),
-                        title: group.text(language),
-                        about: "",
-                        special: Special::NotYet,
-                    });
-                }
-            }
         }
+        let nav_items = pages.iter().map(|page| (None, page.title)).collect();
         let mut config = Self {
             window,
             language,
@@ -337,8 +333,7 @@ impl Config {
                 .and_then(|id| pages.iter().position(|known| known.id == id))
                 .unwrap_or(0),
             pages,
-            nav_items: Vec::new(),
-            nav_pages: Vec::new(),
+            nav_items,
             rows: Vec::new(),
             sections: Vec::new(),
             items: Vec::new(),
@@ -354,40 +349,34 @@ impl Config {
                 Label::SetSearch.text(language),
                 Label::SetResults.text(language),
             ],
+            dialog: None,
+            discard: Discard {
+                title: Label::SetDiscardTitle.text(language),
+                message: Label::SetDiscardBody.text(language),
+                confirm: Label::SetDiscard.text(language),
+                cancel: Label::SetCancel.text(language),
+            },
         };
         config.add_samples(&session.samples);
         config.add_specials();
         config.add_engine(&session.settings);
+        config.add_render_groups();
         config.sync(session);
-        config.list_pages();
         config.show(text, look);
         config
     }
 
-    /// Makes the lines of the list of pages: every page, the groups of the rendering only under
-    /// the rendering chosen (the tree of the pages, unfolded where the choice is).
-    fn list_pages(&mut self) {
-        let in_rendering = self
-            .pages
-            .get(self.page)
-            .is_some_and(|page| matches!(page.id, PageId::Rendering | PageId::Render(_)));
-        self.nav_items.clear();
-        self.nav_pages.clear();
-        for (rank, page) in self.pages.iter().enumerate() {
-            if matches!(page.id, PageId::Render(_)) && !in_rendering {
-                continue;
-            }
-            self.nav_items.push((None, page.title));
-            self.nav_pages.push(rank);
+    /// The groups of the rendering, each a section of its page, folded; the engine has no
+    /// rendering yet: each says so when unfolded.
+    fn add_render_groups(&mut self) {
+        for group in RENDER_GROUPS {
+            self.sections.push(Section {
+                page: PageId::Rendering,
+                title: Cow::Borrowed(group.text(self.language)),
+                count: String::new(),
+                head: SectionHead::new(false),
+            });
         }
-    }
-
-    /// The line of the list that names the page chosen.
-    fn nav_chosen(&self) -> usize {
-        self.nav_pages
-            .iter()
-            .position(|rank| *rank == self.page)
-            .unwrap_or_default()
     }
 
     /// The lines of example.
@@ -424,7 +413,8 @@ impl Config {
                         sample_data::Initial::Color(color) => color,
                         _ => Pixel::default(),
                     };
-                    Control::Color(Box::new(ColorField::new(color, Some(color))))
+                    // The line has the button that puts the default back: not the field.
+                    Control::Color(Box::new(ColorField::new(color, None)))
                 }
                 Kind::Action(words) => {
                     let mut state = ButtonState::default();
@@ -689,14 +679,19 @@ impl Config {
                 }
                 self.items.push(Item::Section(index));
                 if section.head.open {
+                    let before = self.items.len();
                     for (rank, row) in self.rows.iter().enumerate() {
                         if row.section == Some(index) {
                             self.items.push(Item::Row(rank));
                         }
                     }
+                    // A section with nothing the engine has yet says so.
+                    if self.items.len() == before {
+                        self.items.push(Item::Empty);
+                    }
                 }
             }
-            if self.items.is_empty() || page.special == Special::NotYet {
+            if self.items.is_empty() {
                 self.items.push(Item::Empty);
             }
         }
@@ -789,12 +784,18 @@ impl Config {
         for rank in 0..self.items.len() {
             let item = self.items[rank];
             let height = self.height(item, text, look);
-            let rect = Rect::new(layout.view.x, y, layout.view.w, height);
+            let rect = Rect::new(layout.view.x, y, self.row_width(layout, look), height);
             if rect.y >= layout.view.y && rect.bottom() <= layout.view.bottom() {
                 self.visible.push((item, rect));
             }
             y += height;
         }
+    }
+
+    /// The width of the lines: the view's, less the room of its bar of scrolling (it is drawn
+    /// over the content: what scrolls keeps its place).
+    fn row_width(&self, layout: &Layout, look: &Look) -> i64 {
+        (layout.view.w - look.scroll_thumb.0 - 2 * look.scroll_inset).max(0)
     }
 
     /// The rectangle of the control of the line `index`, if the view shows it (after
@@ -849,7 +850,23 @@ impl Config {
         bounds: Rect,
         session: &Session,
     ) -> ConfigIntent {
-        // An open list or picker takes everything first.
+        // The question asked before closing takes everything first.
+        if let Some(dialog) = self.dialog.as_mut() {
+            let words = self.discard;
+            return match dialog.event(event, (text, look), bounds, &words.dialog()) {
+                DialogIntent::Confirmed => {
+                    self.dialog = None;
+                    self.cancel(session);
+                    ConfigIntent::Close
+                }
+                DialogIntent::Cancelled => {
+                    self.dialog = None;
+                    ConfigIntent::None
+                }
+                DialogIntent::None => ConfigIntent::None,
+            };
+        }
+        // An open list or picker takes everything next.
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
         if let Some(index) = self.open_popup()
@@ -860,13 +877,13 @@ impl Config {
         }
         let keys = !event.is_pointer() && !matches!(event, Event::Tick(_));
         if keys && self.focus.is_none() && matches!(event, Event::Key(Key::Escape, _)) {
-            return ConfigIntent::Close;
+            return self.close((text, look), bounds);
         }
         if keys {
             return self.key_event(event, text, look, bounds);
         }
         match self.window.event(event, look, bounds) {
-            WindowIntent::Close => return ConfigIntent::Close,
+            WindowIntent::Close => return self.close((text, look), bounds),
             WindowIntent::Moved => return ConfigIntent::None,
             WindowIntent::None => {}
         }
@@ -898,7 +915,7 @@ impl Config {
             self.show(text, look);
         }
         // The list of pages.
-        let chosen = self.nav_chosen();
+        let chosen = self.page;
         if let Intent::Chosen(page) =
             self.nav
                 .event(event, look, layout.list, (&self.nav_items, chosen))
@@ -971,6 +988,22 @@ impl Config {
         ConfigIntent::None
     }
 
+    /// The window is asked to close: at once when no value waits; else the question first,
+    /// whether to drop what was not applied (Cancel first, as the editor of the style asks it).
+    fn close(&mut self, setup: (&Text, &Look), bounds: Rect) -> ConfigIntent {
+        if !self.pending() {
+            return ConfigIntent::Close;
+        }
+        let words = self.discard;
+        self.dialog = Some(Dialog::new(
+            DialogKind::Confirm { danger: true },
+            setup,
+            bounds,
+            (&words.dialog(), 0),
+        ));
+        ConfigIntent::None
+    }
+
     /// A key or a text, to what has the focus; the arrows move along the pages otherwise.
     fn key_event(
         &mut self,
@@ -1002,7 +1035,7 @@ impl Config {
                 }
             }
             None => {
-                let chosen = self.nav_chosen();
+                let chosen = self.page;
                 if let Intent::Chosen(page) =
                     self.nav
                         .event(event, look, layout.list, (&self.nav_items, chosen))
@@ -1032,9 +1065,8 @@ impl Config {
 
     /// Opens the page of the line `line` of the list.
     fn choose(&mut self, line: usize, text: &Text, look: &Look) {
-        if let Some(page) = self.nav_pages.get(line).copied() {
-            self.page = page;
-            self.list_pages();
+        if line < self.pages.len() {
+            self.page = line;
             self.offset = 0.0;
             self.search.set("");
             self.show(text, look);
@@ -1156,7 +1188,7 @@ impl Config {
             text,
             look,
             layout.list,
-            (&self.nav_items, self.nav_chosen()),
+            (&self.nav_items, self.page),
         );
         let (title, about) = if self.searching() {
             (self.words[4], "")
@@ -1234,6 +1266,9 @@ impl Config {
             );
         }
         // What floats, last.
+        if let Some(dialog) = self.dialog.as_mut() {
+            dialog.draw(canvas, (text, look), bounds, &self.discard.dialog());
+        }
         if let Some(index) = self.open_popup()
             && let Some(control) = self.control_of(index, text, look)
         {
@@ -1402,12 +1437,6 @@ const PAGE_NAMES: [(&str, PageId); 15] = [
 
 /// The page named `name` on the command line, if one is.
 pub(crate) fn page_named(name: &str) -> Option<PageId> {
-    if let Some(rank) = name.strip_prefix("rendering-") {
-        let rank: u8 = rank.parse().ok()?;
-        return (1..=RENDER_GROUPS.len())
-            .contains(&usize::from(rank))
-            .then(|| PageId::Render(rank - 1));
-    }
     PAGE_NAMES
         .iter()
         .find(|(known, _)| *known == name)
@@ -1497,9 +1526,9 @@ mod tests {
         let name = "script.stop_on_error";
         config.choose(
             config
-                .nav_pages
+                .pages
                 .iter()
-                .position(|rank| config.pages[*rank].id == PageId::Debug)
+                .position(|page| page.id == PageId::Debug)
                 .unwrap_or_default(),
             &text,
             &look,
@@ -1605,6 +1634,33 @@ mod tests {
         assert!(config.rows[sample].staged.is_some());
         let _ = click(&mut config, middle(layout.buttons[0]), setup, &session);
         assert!(config.rows[sample].staged.is_none());
+        // Closing on a value not applied asks first: Escape keeps the window, Enter drops it.
+        let mods = Mods::default();
+        let _ = click(
+            &mut config,
+            middle(Toggle::at_end(&look, control, 0)),
+            setup,
+            &session,
+        );
+        assert!(config.pending());
+        let escape = Event::Key(Key::Escape, mods);
+        assert_eq!(
+            config.event(escape, setup, bounds, &session),
+            ConfigIntent::None
+        );
+        assert!(config.dialog.is_some(), "the question is asked");
+        assert_eq!(
+            config.event(escape, setup, bounds, &session),
+            ConfigIntent::None
+        );
+        assert!(config.dialog.is_none() && config.pending(), "kept");
+        let _ = config.event(escape, setup, bounds, &session);
+        let enter = Event::Key(Key::Enter, mods);
+        assert_eq!(
+            config.event(enter, setup, bounds, &session),
+            ConfigIntent::Close
+        );
+        assert!(!config.pending(), "dropped");
         // The search finds a line of another page.
         let mods = Mods::default();
         let _ = click(&mut config, middle(layout.search), setup, &session);
@@ -1626,7 +1682,7 @@ mod tests {
         for decl in &PAGES {
             assert!(PAGE_NAMES.iter().any(|(_, page)| *page == decl.id));
         }
-        assert_eq!(page_named("rendering-9"), Some(PageId::Render(8)));
-        assert_eq!(page_named("rendering-10"), None);
+        assert_eq!(page_named("rendering"), Some(PageId::Rendering));
+        assert_eq!(page_named("rendering-1"), None);
     }
 }
