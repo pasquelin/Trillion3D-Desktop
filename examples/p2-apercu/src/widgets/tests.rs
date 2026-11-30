@@ -123,6 +123,38 @@ fn a_button_of_a_rail_is_36_points_with_a_glyph_of_22_and_lights_whole_under_the
 }
 
 #[test]
+fn the_items_of_a_bar_give_the_hand_not_allowed_or_the_arrow_over_a_rule() {
+    let lines: [MenuEntry<'static>; 0] = [];
+    let list = |disabled| {
+        ToolItem::List(ToolList {
+            icon: None,
+            value: "4,0 m/s",
+            lines: &lines,
+            disabled,
+        })
+    };
+    let items = [
+        ToolItem::button(crate::icons::Icon::Reset, false, false),
+        ToolItem::button(crate::icons::Icon::Reset, false, true),
+        list(false),
+        list(true),
+        ToolItem::Separator,
+    ];
+    let cursors: Vec<Cursor> = (0..6).map(|at| Toolbar::item_cursor(&items, at)).collect();
+    assert_eq!(
+        cursors,
+        [
+            Cursor::Pointer,
+            Cursor::NotAllowed,
+            Cursor::Pointer,
+            Cursor::NotAllowed,
+            Cursor::Default,
+            Cursor::Default
+        ]
+    );
+}
+
+#[test]
 fn the_keys_held_are_added_one_by_one_and_taken_away_the_same() {
     let all = Mods::NONE
         .with_shift(true)
