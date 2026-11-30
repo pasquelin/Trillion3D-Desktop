@@ -1063,6 +1063,8 @@ impl Drop for BridgeDevice {
         self.watch.stop_arming();
         // What parts keep from now is counted at close, never as a fault.
         self.pools.close();
+        #[cfg(test)]
+        self.pools.wait_begins();
         // By `checked_add`, as `Watcher::wait` computes its own: past what the clock counts, the
         // wait has no end, never a panic.
         let deadline = Instant::now().checked_add(self.close_wait);

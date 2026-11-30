@@ -173,6 +173,10 @@ pub(crate) struct InFlightParts {
     /// fill the guard at, during a service (§12).
     #[cfg(test)]
     pushed_before_push_back: ArrayQueue<AwaitedParts>,
+    /// Raised by the destruction of the device just before its one wait, in the tests alone: the
+    /// fact a test lets the GPU go on, so that what the guard holds is not free before that wait.
+    #[cfg(test)]
+    wait_begun: AtomicBool,
 }
 
 impl InFlightParts {
@@ -185,6 +189,8 @@ impl InFlightParts {
             closing: AtomicBool::new(false),
             #[cfg(test)]
             pushed_before_push_back: ArrayQueue::new(NonZeroUsize::MIN.get()),
+            #[cfg(test)]
+            wait_begun: AtomicBool::new(false),
         }
     }
 
@@ -343,6 +349,14 @@ impl PoolHome {
     /// The destruction of the device begins ([`InFlightParts::close`]).
     pub(crate) fn close(&self) {
         self.in_flight_parts.close();
+    }
+
+    /// For the tests: the one wait of the destruction of the device begins.
+    #[cfg(test)]
+    pub(crate) fn wait_begins(&self) {
+        self.in_flight_parts
+            .wait_begun
+            .store(true, Ordering::SeqCst);
     }
 
     /// The parts the guard holds that are free given back ([`InFlightParts::serve`]): the first
@@ -1116,8 +1130,9 @@ mod tests {
 
     /// `guard_emptied_at_the_destruction` (§3.10, P4, P209): the destruction of a device empties
     /// its guard of the parts awaiting their return after its one wait, and nothing of it twice.
-    /// The wait reached (the GPU let go by another thread once the destruction began, so that the
-    /// parts are not free before the wait): what the guard held is given back, nothing kept. The
+    /// The wait reached (the GPU let go by another thread only once the destruction raised, in the
+    /// tests alone, the fact that its one wait begins: the parts are so not free before that wait,
+    /// by construction): what the guard held is given back, nothing kept. The
     /// deadline passed: what it held is kept until the end of the process, once, and the last
     /// count of the guard keeps nothing more. A set pushed after the emptying (a push that read
     /// the destruction not begun yet; the test puts one back by hand): the last count of the
@@ -1142,8 +1157,8 @@ mod tests {
             let commands = commands_kept_on_this_thread();
             std::thread::scope(|scope| {
                 scope.spawn(|| {
-                    wait_until("the destruction never began", || {
-                        guard.closing.load(Ordering::Relaxed)
+                    wait_until("the wait of the destruction never began", || {
+                        guard.wait_begun.load(Ordering::SeqCst)
                     });
                     held.setSignaledValue(1);
                 });
@@ -1178,6 +1193,7 @@ mod tests {
             );
             assert!(watched.iter().all(|object| object.load().is_some()));
             assert_eq!(guard.sets(), 1, "{api:?}: a close counted as a fault");
+            assert_eq!(Arc::strong_count(&guard), 1, "the last count of the guard");
             drop(guard);
             assert_eq!(
                 commands_kept_on_this_thread() - commands,
