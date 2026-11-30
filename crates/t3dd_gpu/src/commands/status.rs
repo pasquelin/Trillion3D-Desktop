@@ -153,10 +153,10 @@ pub(crate) struct AdapterList {
 #[reflect(name = "gpu.adapter_change", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct AdapterChangeEntry {
-    /// The adapters the list gained, `id:<x>`.
+    /// The adapters the list gained, `id:<x>`; none when the reading failed.
     #[reflect(trusted)]
     pub(crate) added: Vec<String>,
-    /// The adapters the list lost, `id:<x>`.
+    /// The adapters the list lost, `id:<x>`; none when the reading failed.
     #[reflect(trusted)]
     pub(crate) removed: Vec<String>,
     /// The code of the refusal of the backend when the last reading failed, the list kept;
@@ -346,7 +346,8 @@ impl GpuState {
     }
 
     /// Writes what the reading `number` of the adapters of `system` gave: the list as it is
-    /// now, and what changed, or the refusal of the backend, the list kept.
+    /// now, and what changed; or the refusal of the backend, the list kept and nothing said
+    /// changed.
     pub(crate) fn read_again(
         &mut self,
         system: &GpuSystem,
@@ -364,7 +365,11 @@ impl GpuState {
                 last.refused.clear();
                 self.adapters.adapters = adapter_entries(system, device);
             }
-            Err(error) => last.refused = error.code().as_str().to_owned(),
+            Err(error) => {
+                last.added.clear();
+                last.removed.clear();
+                last.refused = error.code().as_str().to_owned();
+            }
         }
     }
 }

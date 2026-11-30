@@ -1053,7 +1053,11 @@ fn host_with_commands(
 /// The times `growing` listed its adapters.
 static GROWING_LISTED: AtomicUsize = AtomicUsize::new(0);
 
-/// A backend whose first listing finds one card, and every later one a second card too.
+/// Fixed (format): what `Growing` cannot list from its third listing on.
+const LISTING_OBJECT: &str = "the list of the adapters of the test";
+
+/// A backend whose first listing finds one card, its second a second card too, and every later
+/// one is refused.
 struct Growing {
     inner: ReferenceBackend,
 }
@@ -1061,8 +1065,14 @@ struct Growing {
 impl GpuBackend for Growing {
     fn adapters(&mut self) -> Result<Vec<GpuAdapterInfo>, GpuError> {
         let mut listed = self.inner.adapters()?;
-        if GROWING_LISTED.fetch_add(1, Ordering::Relaxed) == 0 {
-            listed.truncate(1);
+        match GROWING_LISTED.fetch_add(1, Ordering::Relaxed) {
+            0 => listed.truncate(1),
+            1 => {}
+            _ => {
+                return Err(GpuError::NativeRefused {
+                    object: LISTING_OBJECT,
+                });
+            }
         }
         Ok(listed)
     }
@@ -1268,6 +1278,16 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
     let served = host.serve(&mut ctx, unbounded());
     assert_eq!(served.served, 0);
     assert_eq!(GROWING_LISTED.load(Ordering::Relaxed), 2);
+    // A reading refused: the list kept, the refusal said, and no change said that did not
+    // happen.
+    let asked: RereadResult = gate.result(ctx.world, "gpu.adapter.reread", "{}")?;
+    host.serve(&mut ctx, unbounded());
+    let refused: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
+    assert_eq!(refused.last_reread, asked.reread);
+    assert_eq!(refused.adapters.len(), 2);
+    assert_eq!(refused.last_change.refused, codes::NATIVE_REFUSED.as_str());
+    assert!(refused.last_change.added.is_empty());
+    assert!(refused.last_change.removed.is_empty());
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
