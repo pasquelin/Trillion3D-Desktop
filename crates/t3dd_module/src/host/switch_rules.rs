@@ -2127,8 +2127,10 @@ mod tests {
         suite(host, &[off(0), Letter::Pass]);
     }
 
+    /// The stops searched in the order of the sort: the reference's stops due show it at the
+    /// step of the cascade, before the stop of A under B would.
     #[test]
-    #[should_panic(expected = "no module runs without its requirements")]
+    #[should_panic(expected = "the stops due are those of the reference")]
     fn stops_in_the_start_order_are_found() {
         let host = started(two_modules(Some(RuleFault::StopsInStartOrder)), &[0, 1]);
         suite(host, &[cascade(0), Letter::Pass]);

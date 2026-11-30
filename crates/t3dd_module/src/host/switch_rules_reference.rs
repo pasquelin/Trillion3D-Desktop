@@ -86,6 +86,9 @@ struct Reference {
     blocked: Vec<u64>,
     waiting: Vec<Waiting>,
     answers: BTreeMap<u64, Said>,
+    /// The acts the entry being told decides, in their order: taken by the host of the test
+    /// once the entry is told to both.
+    acts: Vec<Act>,
 }
 
 impl Reference {
@@ -371,10 +374,22 @@ impl Reference {
             .collect()
     }
 
-    /// The end of `module` imposed, its switch-ons waiting to be said failed with `enables` by
-    /// its act.
-    fn impose(&mut self, module: usize, enables: u64) {
+    /// The end of `module` imposed now, by `act`, decided in the entry after those decided
+    /// before it: its switch-ons waiting are said failed with `enables` by its act.
+    fn impose(&mut self, module: usize, act: Act, enables: u64) {
         self.imposed[module] = Some(Imposed { enables });
+        self.acts.push(act);
+    }
+
+    /// The act that ends `module` now, by its phase: running, a stop; prepared or blocked, an
+    /// end without having run; preparing, its preparation left. Off, none.
+    fn act_ending(module: usize, phase: RulePhase) -> Option<Act> {
+        match phase {
+            RulePhase::On => Some(Act::Stop(module)),
+            RulePhase::Prepared | RulePhase::Blocked => Some(Act::EndUnstarted(module)),
+            RulePhase::Preparing => Some(Act::LeavePreparation(module)),
+            RulePhase::Off => None,
+        }
     }
 
     /// Rule 9: `module`, still asked on, fails with `code`: its demand withdrawn. Off, it ends
@@ -389,7 +404,10 @@ impl Reference {
             RulePhase::Preparing => {
                 self.answer_waiting(module, Direction::On, (SwitchDecision::Failed, code, false));
             }
-            RulePhase::Prepared | RulePhase::Blocked | RulePhase::On => self.impose(module, code),
+            RulePhase::Prepared | RulePhase::Blocked => {
+                self.impose(module, Act::EndUnstarted(module), code);
+            }
+            RulePhase::On => self.impose(module, Act::Stop(module), code),
         }
     }
 
@@ -398,11 +416,10 @@ impl Reference {
     /// running, it stops now, by its act; preparing or off, nothing — its outcome, or nothing,
     /// ends it. Nothing is said failed for it: it was not asked on.
     fn end_withdrawn(&mut self, module: usize, phases: &[RulePhase]) {
-        if matches!(
-            phases[module],
-            RulePhase::Prepared | RulePhase::Blocked | RulePhase::On
-        ) {
-            self.impose(module, CODES.start_cancelled);
+        if phases[module] != RulePhase::Preparing
+            && let Some(act) = Self::act_ending(module, phases[module])
+        {
+            self.impose(module, act, CODES.start_cancelled);
         }
     }
 
@@ -432,7 +449,7 @@ impl Reference {
     fn panicked(&mut self, module: usize, phases: &[RulePhase]) {
         self.fail_dependents(module, phases);
         self.demand[module] = false;
-        self.impose(module, CODES.panicked);
+        self.impose(module, Act::TearDown(module), CODES.panicked);
     }
 
     /// Rule 12: the host stops, every request deposited applied: module by module, by
@@ -443,10 +460,9 @@ impl Reference {
     fn host_stops(&mut self, phases: &[RulePhase]) {
         for module in (0..self.demand.len()).rev() {
             self.demand[module] = false;
-            if phases[module] == RulePhase::Off {
-                self.end(module, false, CODES.start_cancelled);
-            } else {
-                self.impose(module, CODES.start_cancelled);
+            match Self::act_ending(module, phases[module]) {
+                Some(act) => self.impose(module, act, CODES.start_cancelled),
+                None => self.end(module, false, CODES.start_cancelled),
             }
         }
     }
@@ -483,6 +499,42 @@ impl Reference {
             (SwitchDecision::Unchanged, 0, true)
         };
         self.answer_waiting(module, Direction::Off, off);
+    }
+
+    /// Rule 17: the stops due, by decreasing rank: a module asked off that runs, is prepared or
+    /// is blocked, with no end imposed on it in flight. One that prepares is not due: its
+    /// outcome is awaited.
+    fn stops_due(&self, phases: &[RulePhase]) -> Vec<usize> {
+        (0..self.demand.len())
+            .rev()
+            .filter(|&at| {
+                !self.demand[at]
+                    && self.imposed[at].is_none()
+                    && matches!(
+                        phases[at],
+                        RulePhase::On | RulePhase::Prepared | RulePhase::Blocked
+                    )
+            })
+            .collect()
+    }
+
+    /// Rule 18: the starts due, in the order of the sort: a module asked on and off, to
+    /// prepare; a module asked on and prepared whose requirements all run, to install.
+    fn starts_due(&self, phases: &[RulePhase]) -> Vec<(usize, Start)> {
+        (0..self.demand.len())
+            .filter(|&at| self.demand[at])
+            .filter_map(|at| match phases[at] {
+                RulePhase::Off => Some((at, Start::Prepare)),
+                RulePhase::Prepared
+                    if self.requires[at]
+                        .iter()
+                        .all(|&required| phases[required] == RulePhase::On) =>
+                {
+                    Some((at, Start::Install))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// An event of the host told: what it means for the reference, the phases being those the
@@ -680,6 +732,7 @@ impl TestHost {
                 blocked: vec![0; count],
                 waiting: Vec::new(),
                 answers: BTreeMap::new(),
+                acts: Vec::new(),
             },
             held: vec![
                 Held {
@@ -803,10 +856,17 @@ impl TestHost {
         );
     }
 
-    /// Carries out what the decider gave: the answers (I1 at each), the published state, the
-    /// acts in order, each told back. Then D and I6.
+    /// Carries out what the decider gave: the acts compared to those the reference decided for
+    /// the same entry (I12), the answers (I1 at each), the published state, the acts in order,
+    /// each told back. Then the checks of a step.
     fn carry_out(&mut self) {
         self.check_order();
+        let decided = core::mem::take(&mut self.reference.acts);
+        assert_eq!(
+            self.out.acts, decided,
+            "the acts are those of the reference, after {:?}",
+            self.played
+        );
         let answers = core::mem::take(&mut self.out.answers);
         for answered in &answers {
             self.answered(answered.place, answered.invocation, answered.head);
@@ -960,6 +1020,32 @@ impl TestHost {
                 self.played
             );
         }
+        // I12: the stops and the starts due are those of the reference.
+        let phases = self.phases();
+        let mut stops = Vec::new();
+        let mut below = self.held.len();
+        while let Some(module) = self.rules.next_stop(below) {
+            stops.push(module);
+            below = module;
+        }
+        assert_eq!(
+            stops,
+            self.reference.stops_due(&phases),
+            "the stops due are those of the reference, after {:?}",
+            self.played
+        );
+        let mut starts = Vec::new();
+        let mut from = 0;
+        while let Some((module, start)) = self.rules.next_start(from) {
+            starts.push((module, start));
+            from = module + 1;
+        }
+        assert_eq!(
+            starts,
+            self.reference.starts_due(&phases),
+            "the starts due are those of the reference, after {:?}",
+            self.played
+        );
         // (11) No buffer of an entry grows.
         assert_eq!(
             room_of(&self.out),
