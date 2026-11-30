@@ -507,10 +507,15 @@ fn interpolation_blend_from_a_locked_display_starves_no_image() {
         let first = 100 * STEP_NS + phase;
         stage.display(144.0, first);
         let what = format!("phase {phase}");
+        let mut shown = SimInstant(0);
         for at in 0..24_u64 {
-            let _ = stage.show(first + at * image, &what);
+            shown = stage.show(first + at * image, &what);
         }
         assert_eq!(stage.cadence.mode(), InterpolationMode::Interpolate);
+        // The blend ended: the last image shows the rule alone, its start less D, taken whole
+        // at the return to the measure.
+        let target = stage.cadence.meter().target().unwrap_or(0);
+        assert_eq!(shown, SimInstant(first + 23 * image - target), "{what}");
         // Locked again, then left before its blend ended: the image before showed an instant
         // of the blend, not the step just published, so the former rule goes on from it.
         let locked = first + 24 * image;
