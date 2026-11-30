@@ -15,13 +15,15 @@ use winit::window::Window;
 
 use crate::asks::Question;
 use crate::canvas::Canvas;
+use crate::canvas::Pixel;
 use crate::command::Action;
 use crate::icons::Icon;
 use crate::labels::{self, Label, Language};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
 use crate::sample_data::{
-    self, DOCUMENT_KINDS, KIND_COUNT, LICENCES, MODULE_COUNT, MODULES, TEMPLATE_COUNT, TEMPLATES,
+    self, LICENCES, MODULE_COUNT, MODULES, NEW_KIND_COUNT, NEW_KINDS, NEW_PROJECT, NEW_TILES_MOST,
+    NewKind,
 };
 use crate::session::WindowKind;
 use crate::text::{Cut, Style, Text};
@@ -29,8 +31,8 @@ use crate::theme;
 use crate::widgets::WindowHead;
 use crate::widgets::{
     self, Button, ButtonKind, ButtonState, Cells, Column, EmptyState, Event, FieldKind, Intent,
-    Key, Look, NavList, Order, Rect, ScrollBar, SettingLine, Table, TableIntent, TextField,
-    TileIntent, TileLay, TileSpec, Tiles, Toggle,
+    Key, Look, NavList, Order, Rect, ScrollBar, Table, TableIntent, TextField, TileIntent, TileLay,
+    TileSpec, Tiles, Toggle,
 };
 
 /// The room of the words of a search and of a name, in bytes.
@@ -45,6 +47,8 @@ pub(crate) enum Part {
     Kind(usize),
     /// The button that cancels.
     Cancel,
+    /// The button that makes a project.
+    Project,
 }
 
 /// What a window asks of the editor.
@@ -122,10 +126,14 @@ enum Content {
     },
     NewDocument {
         nav: NavList,
+        /// The page shown: a kind by its place in [`NEW_KINDS`], or past them a project.
         kind: usize,
         name: TextField,
         templates: Tiles,
-        buttons: [ButtonState; 2],
+        /// The button that makes a project.
+        project: ButtonState,
+        /// The buttons of the foot: a new folder, cancel, create.
+        buttons: [ButtonState; 3],
     },
     Licences {
         table: Table,
@@ -259,8 +267,39 @@ struct Layout {
     list: Rect,
     /// The list of the kinds (a new document).
     nav: Rect,
-    /// The buttons that create and that cancel (a new document).
-    buttons: [Rect; 2],
+    /// The button that makes a project, over the list of the kinds (a new document).
+    project: Rect,
+    /// The tops of the captions of the name, of the templates and of the place, and of the path
+    /// (a new document).
+    captions: [i64; 4],
+    /// The buttons of the foot, by their places: a new folder, cancel, create (a new document).
+    buttons: [Rect; 3],
+}
+
+/// The places of the buttons of the foot of a new document that it reads: a new folder, cancel.
+const NEW_FOLDER: usize = 0;
+const CANCEL: usize = 1;
+
+/// The page of a new document at `kind`: one of its kinds, or past them the page of a project.
+fn page_of(kind: usize) -> &'static NewKind {
+    NEW_KINDS.get(kind).unwrap_or(&NEW_PROJECT)
+}
+
+/// The page a window shows, if it is a new document's; a project's otherwise.
+fn page_of_window(content: &Content) -> &'static NewKind {
+    match content {
+        Content::NewDocument { kind, .. } => page_of(*kind),
+        _ => &NEW_PROJECT,
+    }
+}
+
+/// The name a new document of `kind` is offered, in `language`: the name of its kind and the first
+/// number free in its folder (the folder of example holds none of them yet).
+fn offered_name(kind: usize, language: Language) -> String {
+    if kind >= NEW_KIND_COUNT {
+        return String::new();
+    }
+    format!("{} 1", page_of(kind).name.text(language))
 }
 
 impl EditorWindow {
@@ -293,17 +332,26 @@ impl EditorWindow {
                 bar: ScrollBar::default(),
             },
             WindowKind::NewDocument => {
+                // It lands on the first kind, its first template chosen.
+                let kind = 0;
                 let mut templates = Tiles::default();
-                templates.chosen = Some(0);
-                // The engine makes no document yet: Create waits for it.
-                let mut create = ButtonState::default();
-                create.disabled = true;
+                templates.chosen = Some(page_of(kind).first);
+                // The engine makes no document, no project and no folder yet: their buttons wait.
+                let waiting = || {
+                    let mut state = ButtonState::default();
+                    state.disabled = true;
+                    state
+                };
+                let mut name =
+                    TextField::new(FieldKind::Text, &offered_name(kind, language), FIELD_BYTES);
+                name.start_selected();
                 Content::NewDocument {
                     nav: NavList::default(),
-                    kind: sample_data::DOCUMENT_KIND_FIRST,
-                    name: TextField::new(FieldKind::Text, "", FIELD_BYTES),
+                    kind,
+                    name,
                     templates,
-                    buttons: [create, ButtonState::default()],
+                    project: ButtonState::default(),
+                    buttons: [waiting(), ButtonState::default(), waiting()],
                 }
             }
             WindowKind::Licences => Content::Licences {
@@ -373,28 +421,59 @@ impl EditorWindow {
                 layout.list = Rect::new(body.x, top, body.w, (body.bottom() - top).max(0));
             }
             WindowKind::NewDocument => {
-                let nav = Rect::new(0, head.bottom(), look.nav.0, bounds.h - head.h);
-                layout.nav = nav;
-                let x = nav.right() + pad;
-                let page = Rect::new(x, head.bottom(), (bounds.w - x - pad).max(0), body.h);
-                layout.body = page;
-                let title = text.line_height(Style::Title) + look.gap;
-                let line = SettingLine::height(text, look, false);
-                layout.field = Rect::new(page.x, page.y + title, page.w, line);
-                let caption = text.line_height(look.menu_style) + look.gap / 2;
-                let buttons_y = page.bottom() - look.control;
-                let top = layout.field.bottom() + look.gap + caption;
-                layout.list = Rect::new(page.x, top, page.w, (buttons_y - look.gap - top).max(0));
-                let create = Button::width(text, look, Label::NewDocumentCreate.text(language));
-                let create = Rect::new(page.right() - create, buttons_y, create, look.control);
-                let cancel = Button::width(text, look, Label::SetCancel.text(language));
-                let cancel = Rect::new(
-                    create.x - look.gap - cancel,
-                    buttons_y,
-                    cancel,
+                let px = |points| theme::px(points, look.scale);
+                let (above, under_button, under_title, to_field, between) =
+                    theme::NEW_DOCUMENT_GAPS;
+                let (above, under_button, under_title, to_field, between) = (
+                    px(above),
+                    px(under_button),
+                    px(under_title),
+                    px(to_field),
+                    px(between),
+                );
+                // The column of the kinds: the button that makes a project, then the list.
+                let (column, inset) = look.nav;
+                layout.project = Rect::new(
+                    2 * inset,
+                    head.bottom() + above,
+                    (column - 4 * inset).max(0),
                     look.control,
                 );
-                layout.buttons = [create, cancel];
+                let top = layout.project.bottom() + under_button - inset;
+                layout.nav = Rect::new(inset, top, column - inset, (bounds.h - top).max(0));
+                // The page: its title, the name, the templates, the place, then the foot.
+                let x = column + pad + inset;
+                let page = Rect::new(
+                    x,
+                    head.bottom() + above,
+                    (bounds.w - x - pad - inset).max(0),
+                    (bounds.h - head.h - above - pad).max(0),
+                );
+                layout.body = page;
+                let caption = text.line_height(look.menu_style);
+                let name_top = page.y + text.line_height(Style::Title) + under_title;
+                layout.field =
+                    Rect::new(page.x, name_top + caption + to_field, page.w, look.control);
+                let templates_top = layout.field.bottom() + between;
+                // One line of cards, the name inside each.
+                let tiles = theme::px(theme::TEMPLATE_TILE, look.scale);
+                layout.list = Rect::new(page.x, templates_top + caption + to_field, page.w, tiles);
+                let place_top = if page_of_window(&self.content).templates.is_empty() {
+                    templates_top
+                } else {
+                    layout.list.bottom() + between
+                };
+                let path_top = place_top + caption + to_field;
+                layout.captions = [name_top, templates_top, place_top, path_top];
+                // Between the path and the foot: the room of the browser of folders.
+                let foot = page.bottom() - look.control;
+                let width = |label: Label| Button::width(text, look, label.text(language));
+                let create = width(Label::NewDocumentCreate);
+                let create = Rect::new(page.right() - create, foot, create, look.control);
+                let cancel = width(Label::SetCancel);
+                let cancel = Rect::new(create.x - look.gap - cancel, foot, cancel, look.control);
+                let folder = Rect::new(page.x, foot, width(Label::DocNewFolder), look.control);
+                layout.buttons = [folder, cancel, create];
             }
             WindowKind::Licences => {
                 let words = Label::LicencesIntro.text(language);
@@ -452,30 +531,31 @@ impl EditorWindow {
     }
 
     /// The answers of the list of kinds of a new document: their glyph and their name.
-    fn kinds(&self) -> [widgets::Answer<'static>; KIND_COUNT] {
+    fn kinds(&self) -> [widgets::Answer<'static>; NEW_KIND_COUNT] {
         std::array::from_fn(|index| {
-            DOCUMENT_KINDS
-                .get(index)
-                .map_or((None, ""), |(icon, _, label)| {
-                    (Some(*icon), label.text(self.language))
-                })
+            let kind = page_of(index);
+            (Some(kind.icon), kind.name.text(self.language))
         })
     }
 
-    /// The tiles of the templates of the kind chosen.
-    fn templates(&self, kind: usize) -> [TileSpec<'static>; TEMPLATE_COUNT] {
-        let (icon, color) = DOCUMENT_KINDS
-            .get(kind)
-            .map_or((Icon::File, theme::TINT_GROUP), |(icon, color, _)| {
-                (*icon, *color)
-            });
-        std::array::from_fn(|index| TileSpec {
-            kind: (icon, color),
-            title: TEMPLATES
-                .get(index)
-                .map_or("", |label| label.text(self.language)),
+    /// The tiles of the templates of the page `kind`, in its tint, then « See more » in the muted
+    /// ink when the library holds more; and their count.
+    fn templates(&self, kind: usize, muted: Pixel) -> ([TileSpec<'static>; NEW_TILES_MOST], usize) {
+        let page = page_of(kind);
+        let mut tiles = [TileSpec {
+            kind: (Icon::More, muted),
+            title: Label::DocMore.text(self.language),
             sentence: "",
-        })
+        }; NEW_TILES_MOST];
+        let shown = page.templates.len().min(NEW_TILES_MOST - 1);
+        for (tile, label) in tiles.iter_mut().zip(&page.templates[..shown]) {
+            *tile = TileSpec {
+                kind: (page.icon, page.tint),
+                title: label.text(self.language),
+                sentence: "",
+            };
+        }
+        (tiles, shown + usize::from(page.more))
     }
 
     /// Takes `event`, in the pixels of its window, the modules on as `modules` says: the action
@@ -497,6 +577,10 @@ impl EditorWindow {
         let language = self.language;
         let kinds = self.kinds();
         let columns = self.columns(look);
+        let tile_count = match &self.content {
+            Content::NewDocument { kind, .. } => self.templates(*kind, look.muted).1,
+            _ => 0,
+        };
         match &mut self.content {
             Content::Modules {
                 search,
@@ -559,25 +643,35 @@ impl EditorWindow {
                 kind,
                 name,
                 templates,
+                project,
                 buttons,
             } => {
-                if let Intent::Chosen(index) = nav.event(event, look, layout.nav, (&kinds, *kind)) {
-                    *kind = index;
-                    templates.chosen = Some(0);
+                let mut shown = None;
+                if project.event(event, layout.project) == Intent::Pressed {
+                    shown = Some(NEW_KIND_COUNT);
                 }
-                let line = SettingLine::at(text, look, layout.field);
-                name.event(event, line.control, look, text);
-                let lay = TileLay::Grid(tile_side);
-                if let TileIntent::Choose(index, _) | TileIntent::Open(index) = templates.event(
-                    event,
-                    (text, look),
-                    (layout.list, 0),
-                    (lay, TEMPLATES.len()),
-                ) {
+                if let Intent::Chosen(index) = nav.event(event, look, layout.nav, (&kinds, *kind)) {
+                    shown = Some(index);
+                }
+                if let Some(index) = shown {
+                    *kind = index;
+                    let page = page_of(index);
+                    templates.chosen = (!page.templates.is_empty()).then_some(page.first);
+                    name.set(&offered_name(index, language));
+                    name.start_selected();
+                    return None;
+                }
+                name.event(event, layout.field, look, text);
+                let lay = TileLay::Cards(tile_side);
+                let count = tile_count;
+                if let TileIntent::Choose(index, _) | TileIntent::Open(index) =
+                    templates.event(event, (text, look), (layout.list, 0), (lay, count))
+                    && index < page_of(*kind).templates.len()
+                {
                     templates.chosen = Some(index);
                 }
                 for (index, (state, rect)) in buttons.iter_mut().zip(layout.buttons).enumerate() {
-                    if state.event(event, rect) == Intent::Pressed && index == 1 {
+                    if state.event(event, rect) == Intent::Pressed && index == CANCEL {
                         return Some(Asked::Call(Action::Window(WindowKind::NewDocument, false)));
                     }
                 }
@@ -679,7 +773,8 @@ impl EditorWindow {
                     look.control,
                 )
             }
-            (Part::Cancel, Content::NewDocument { .. }) => layout.buttons[1],
+            (Part::Cancel, Content::NewDocument { .. }) => layout.buttons[CANCEL],
+            (Part::Project, Content::NewDocument { .. }) => layout.project,
             _ => return None,
         };
         Some(((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32))
@@ -710,10 +805,11 @@ impl EditorWindow {
         let language = self.language;
         let kinds = self.kinds();
         let columns = self.columns(look);
-        let specs = match &self.content {
-            Content::NewDocument { kind, .. } => self.templates(*kind),
-            _ => self.templates(0),
+        let (specs, tile_count) = match &self.content {
+            Content::NewDocument { kind, .. } => self.templates(*kind, look.muted),
+            _ => self.templates(0, look.muted),
         };
+        let page = page_of_window(&self.content);
         let canvas = &mut self.pane.canvas;
         canvas.fill(bounds.x, bounds.y, bounds.w, bounds.h, look.chassis);
         WindowHead::WINDOW.draw(
@@ -788,50 +884,97 @@ impl EditorWindow {
                 kind,
                 name,
                 templates,
+                project,
                 buttons,
             } => {
-                nav.draw(canvas, text, look, layout.nav, (&kinds, *kind));
-                let heading = kinds.get(*kind).map_or("", |(_, words)| words);
-                text.draw_within(
-                    canvas,
-                    (layout.body.x, layout.body.y),
-                    Style::Title,
-                    look.text,
-                    heading,
-                    layout.body.w,
-                    Cut::End,
-                );
-                let line = SettingLine::at(text, look, layout.field);
-                line.draw(
+                Button::draw(
                     canvas,
                     text,
                     look,
-                    (Label::FieldName.text(language), ""),
-                    false,
+                    layout.project,
+                    (Label::DocCreateProject.text(language), ButtonKind::Primary),
+                    project,
                 );
-                name.draw(canvas, text, look, line.control, heading);
+                let tints: [Pixel; NEW_KIND_COUNT] = std::array::from_fn(|one| page_of(one).tint);
+                nav.draw_tinted(canvas, (text, look), layout.nav, (&kinds, *kind), &tints);
+                let page_rect = layout.body;
+                text.draw_within(
+                    canvas,
+                    (page_rect.x, page_rect.y),
+                    Style::Title,
+                    look.text,
+                    page.title.text(language),
+                    page_rect.w,
+                    Cut::End,
+                );
+                let [name_top, templates_top, place_top, path_top] = layout.captions;
+                let caption = |canvas: &mut Canvas, top: i64, words: Label| {
+                    widgets::draw_help(
+                        canvas,
+                        text,
+                        look,
+                        (page_rect.x, top),
+                        page_rect.w,
+                        words.text(language),
+                    );
+                };
+                caption(canvas, name_top, Label::FieldName);
+                // The end of the name of the file after the field, as the editor of the style
+                // writes it beside its field.
+                let end = text.width(look.menu_style, page.extension);
+                let field = Rect::new(
+                    layout.field.x,
+                    layout.field.y,
+                    (layout.field.w - end - look.gap).max(0),
+                    layout.field.h,
+                );
+                name.draw(canvas, text, look, field, page.name.text(language));
                 widgets::draw_help(
                     canvas,
                     text,
                     look,
-                    (layout.list.x, layout.field.bottom() + look.gap),
-                    layout.list.w,
-                    Label::NewDocumentTemplate.text(language),
+                    (
+                        field.right() + look.gap,
+                        field.y + (field.h - text.line_height(look.menu_style)) / 2,
+                    ),
+                    end,
+                    page.extension,
                 );
-                templates.draw(
-                    canvas,
-                    (text, look),
-                    (layout.list, 0),
-                    (TileLay::Grid(tile_side), &specs),
-                    None,
-                );
+                if !page.templates.is_empty() {
+                    caption(canvas, templates_top, Label::DocTemplateField);
+                    templates.draw(
+                        canvas,
+                        (text, look),
+                        (layout.list, 0),
+                        (TileLay::Cards(tile_side), &specs[..tile_count]),
+                        None,
+                    );
+                }
+                // A project has no place in a project; the browser of folders waits for its form.
+                if *kind < NEW_KIND_COUNT {
+                    caption(canvas, place_top, Label::DocFolderField);
+                    let path = format!("{} / {}", sample_data::PROJECT_NAME, page.folder);
+                    text.draw_within(
+                        canvas,
+                        (page_rect.x, path_top),
+                        look.menu_style,
+                        look.text,
+                        &path,
+                        page_rect.w,
+                        Cut::End,
+                    );
+                }
                 let words = [
-                    (Label::NewDocumentCreate.text(language), ButtonKind::Primary),
+                    (Label::DocNewFolder.text(language), ButtonKind::Primary),
                     (Label::SetCancel.text(language), ButtonKind::Neutral),
+                    (Label::NewDocumentCreate.text(language), ButtonKind::Primary),
                 ];
                 for ((rect, words), state) in
                     layout.buttons.into_iter().zip(words).zip(buttons.iter())
                 {
+                    if *kind >= NEW_KIND_COUNT && rect == layout.buttons[NEW_FOLDER] {
+                        continue;
+                    }
                     Button::draw(canvas, text, look, rect, words, state);
                 }
             }

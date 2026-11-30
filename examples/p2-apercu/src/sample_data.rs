@@ -239,7 +239,7 @@ pub(crate) static ROWS: &[SampleRow] = &[
     row(PageId::Appearance, "appearance.accent", (Label::RowAccent, Some(Label::RowAccentHelp)), Kind::Color, Initial::Color(ACCENT)),
     row(PageId::Appearance, "appearance.font_scale", (Label::RowFontScale, Some(Label::RowFontScaleHelp)), Kind::Slider { min: 0.85, max: 1.4, step: 0.05 }, Initial::Number(1.0)),
     row(PageId::Appearance, "appearance.reduce_motion", (Label::RowReduceMotion, Some(Label::RowReduceMotionHelp)), Kind::Toggle, Initial::Bool(false)),
-    row(PageId::Project, "project.title", (Label::RowProjectName, Some(Label::RowProjectNameHelp)), Kind::Text, Initial::Text("sample-project")),
+    row(PageId::Project, "project.title", (Label::RowProjectName, Some(Label::RowProjectNameHelp)), Kind::Text, Initial::Text(PROJECT_NAME)),
     row(PageId::Project, "project.summary", (Label::RowProjectSummary, Some(Label::RowProjectSummaryHelp)), Kind::Text, Initial::Text("")),
     row(PageId::Quality, "quality.preset", (Label::RowQualityPreset, Some(Label::RowQualityPresetHelp)), Kind::Choice(PRESETS), Initial::Choice(0)),
     row(PageId::Quality, "quality.view_distance", (Label::QualityViewDistance, Some(Label::QualityViewDistanceHelp)), Kind::Choice(LEVELS), Initial::Choice(0)),
@@ -329,6 +329,9 @@ pub(crate) struct SampleModule {
     pub(crate) requires: &'static [usize],
     pub(crate) on: bool,
 }
+
+/// The name of the project of example.
+pub(crate) const PROJECT_NAME: &str = "sample-project";
 
 /// The count of the modules of example.
 pub(crate) const MODULE_COUNT: usize = 6;
@@ -461,6 +464,324 @@ pub(crate) const TEMPLATE_COUNT: usize = 2;
 
 /// The kind of document the window of a new document lands on: the scene.
 pub(crate) const DOCUMENT_KIND_FIRST: usize = 1;
+
+/// A kind of document the window of a new document makes, as the editor of the style offers it:
+/// its glyph and its tint, its name, the title of its page, the end of the name of its files, the
+/// folder of the project it goes to, the templates it starts from in their order, the one chosen at
+/// the opening, and whether the library holds more of them (the tile « See more »).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NewKind {
+    pub(crate) icon: crate::icons::Icon,
+    pub(crate) tint: Pixel,
+    pub(crate) name: Label,
+    pub(crate) title: Label,
+    pub(crate) extension: &'static str,
+    pub(crate) folder: &'static str,
+    pub(crate) templates: &'static [Label],
+    pub(crate) first: usize,
+    pub(crate) more: bool,
+}
+
+/// The count of the kinds of a new document.
+pub(crate) const NEW_KIND_COUNT: usize = 14;
+
+/// The templates of a scene, which a new project starts from too.
+const SCENE_TEMPLATES: &[Label] = &[
+    Label::TemplateEmpty,
+    Label::TemplateBasic,
+    Label::TplFirstPerson,
+    Label::TplThirdPerson,
+    Label::GmTopDown,
+    Label::TplCar,
+    Label::GmAircraft,
+    Label::TplPhotoStudio,
+    Label::TplCinema,
+    Label::TplArchitecture,
+    Label::QualityImageEffects,
+];
+
+/// The page of a new project, before the kinds: its title and its templates.
+pub(crate) const NEW_PROJECT: NewKind = NewKind {
+    icon: crate::icons::Icon::FolderPlus,
+    tint: crate::theme::TINT_SCENE,
+    name: Label::DocCreateProject,
+    title: Label::NewProjectTitle,
+    extension: "",
+    folder: "",
+    templates: SCENE_TEMPLATES,
+    first: 1,
+    more: true,
+};
+
+/// The kinds of a new document, in the order of the editor of the style.
+pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
+    use crate::icons::Icon;
+    use crate::theme;
+    const fn kind(
+        (icon, tint, name, title): (Icon, Pixel, Label, Label),
+        (extension, folder): (&'static str, &'static str),
+        (templates, first, more): (&'static [Label], usize, bool),
+    ) -> NewKind {
+        NewKind {
+            icon,
+            tint,
+            name,
+            title,
+            extension,
+            folder,
+            templates,
+            first,
+            more,
+        }
+    }
+    [
+        kind(
+            (
+                Icon::Scene,
+                theme::TINT_SCENE,
+                Label::SceneRoot,
+                Label::NewSceneTitle,
+            ),
+            (".scene.json", "Scenes"),
+            (SCENE_TEMPLATES, 1, true),
+        ),
+        kind(
+            (
+                Icon::GridView,
+                theme::TINT_INTERFACE,
+                Label::DocumentInterface,
+                Label::NewInterfaceTitle,
+            ),
+            (".ui.json", "GUI"),
+            (
+                &[
+                    Label::TemplateEmpty,
+                    Label::TplHud,
+                    Label::TplMainMenu,
+                    Label::TplPause,
+                    Label::TplMainMenuControls,
+                    Label::TplPauseControls,
+                ],
+                0,
+                true,
+            ),
+        ),
+        kind(
+            (
+                Icon::Gamepad,
+                theme::TINT_CONTROLS,
+                Label::KindInputMap,
+                Label::NewInputMapTitle,
+            ),
+            (".input.json", "Controls"),
+            (
+                &[
+                    Label::TplStudio,
+                    Label::TplCharacter,
+                    Label::GmVehicle,
+                    Label::TplFlight,
+                    Label::TplMenu,
+                ],
+                1,
+                true,
+            ),
+        ),
+        kind(
+            (
+                Icon::Walk,
+                theme::TINT_ANIMATION,
+                Label::KindAnimationGraph,
+                Label::NewAnimationGraphTitle,
+            ),
+            (".anim.json", "Animations"),
+            (&[Label::TplCharacter], 0, true),
+        ),
+        kind(
+            (
+                Icon::Play,
+                theme::TINT_SEQUENCE,
+                Label::DocumentSequence,
+                Label::NewSequenceTitle,
+            ),
+            (".seq.json", "Sequences"),
+            (
+                &[
+                    Label::LevelCinematic,
+                    Label::TplDialogue,
+                    Label::TplIntro,
+                    Label::GroupGameplay,
+                    Label::TplCustom,
+                ],
+                0,
+                true,
+            ),
+        ),
+        kind(
+            (
+                Icon::Ground,
+                theme::TINT_FOLIAGE,
+                Label::KindFoliageType,
+                Label::NewFoliageTypeTitle,
+            ),
+            (".foliage.json", "Models"),
+            (
+                &[
+                    Label::TplDefault,
+                    Label::TplTree,
+                    Label::TplBush,
+                    Label::TplGrass,
+                    Label::TplRock,
+                ],
+                0,
+                true,
+            ),
+        ),
+        kind(
+            (
+                Icon::Cloud,
+                theme::TINT_SKY,
+                Label::FieldSky,
+                Label::NewSkyTitle,
+            ),
+            (".gltf", "Skyboxes"),
+            (&[], 0, false),
+        ),
+        kind(
+            (
+                Icon::File,
+                theme::TINT_IMAGE,
+                Label::DocumentImage,
+                Label::NewImageTitle,
+            ),
+            (".png", "Images"),
+            (
+                &[
+                    Label::GenFamilyTexture,
+                    Label::TplTransparent,
+                    Label::TplSkyImage,
+                    Label::TplScreen,
+                    Label::TplIcon,
+                ],
+                0,
+                true,
+            ),
+        ),
+        kind(
+            (
+                Icon::Hexagon,
+                theme::TINT_MATERIAL,
+                Label::DocumentMaterial,
+                Label::NewMaterialTitle,
+            ),
+            (".mtlx", "Materials"),
+            (
+                &[
+                    Label::TplDefault,
+                    Label::TplMetal,
+                    Label::TplGlass,
+                    Label::TplEmissive,
+                    Label::TplGraph,
+                    Label::TplLightPattern,
+                    Label::QualityImageEffects,
+                    Label::TplVolume,
+                    Label::TplFunction,
+                    Label::TplInstance,
+                ],
+                0,
+                true,
+            ),
+        ),
+        kind(
+            (
+                Icon::Sparkle,
+                theme::TINT_EFFECTS,
+                Label::KindParticleSystem,
+                Label::NewParticleSystemTitle,
+            ),
+            (".particles.json", "Effects"),
+            (
+                &[
+                    Label::TplFire,
+                    Label::TplSmoke,
+                    Label::TplSparks,
+                    Label::TplRain,
+                    Label::TplDust,
+                    Label::TplMagic,
+                    Label::TemplateEmpty,
+                ],
+                0,
+                true,
+            ),
+        ),
+        kind(
+            (
+                Icon::ListView,
+                theme::TINT_DATA,
+                Label::KindDataTable,
+                Label::NewDataTableTitle,
+            ),
+            (".table.json", "Data"),
+            (
+                &[Label::TemplateEmpty, Label::TplItems, Label::TplEnemies],
+                0,
+                false,
+            ),
+        ),
+        kind(
+            (
+                Icon::Collections,
+                theme::TINT_DISTANT,
+                Label::KindDistantLayer,
+                Label::NewDistantLayerTitle,
+            ),
+            (".hlod.json", "HLOD"),
+            (
+                &[
+                    Label::TplLight,
+                    Label::TplMerged,
+                    Label::TplSimplified,
+                    Label::TplSilhouette,
+                ],
+                1,
+                false,
+            ),
+        ),
+        kind(
+            (
+                Icon::Person,
+                theme::TINT_CONTROLS,
+                Label::GmAvatar,
+                Label::NewAvatarTitle,
+            ),
+            (".avatar.json", "Avatars"),
+            (&[], 0, false),
+        ),
+        kind(
+            (
+                Icon::Code,
+                theme::TINT_CODE,
+                Label::DocumentScript,
+                Label::NewScriptTitle,
+            ),
+            (".ts", "Scripts"),
+            (
+                &[
+                    Label::TemplateEmpty,
+                    Label::TplRotator,
+                    Label::TplCoin,
+                    Label::TplGoal,
+                    Label::TplLauncher,
+                    Label::TplDoor,
+                ],
+                0,
+                true,
+            ),
+        ),
+    ]
+};
+
+/// The most tiles a page of a new document shows: its templates and « See more ».
+pub(crate) const NEW_TILES_MOST: usize = 12;
 
 /// The count of the fields of a file of the panels: the sky of the scene, then the starting scene,
 /// the avatar, the interface and the map of keys of the game mode.
@@ -725,6 +1046,172 @@ impl Samples {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page as the test writes it: name, title, end, folder, tint, templates.
+    type WebKind = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        [u8; 3],
+        &'static str,
+    );
+
+    /// The pages of the window of a new document as the editor of the style shows them, in
+    /// French: the name of the kind, the title of its page, the end of its files, its folder, its
+    /// tint, its templates (the one chosen at the opening marked `✓`), and « Voir plus ».
+    const WEB_KINDS: [WebKind; NEW_KIND_COUNT] = [
+        (
+            "Scène",
+            "Nouvelle scène",
+            ".scene.json",
+            "Scenes",
+            [202, 159, 71],
+            "Vide · Base ✓ · 1re personne · 3e personne · Vue de dessus · Voiture · Avion · Studio photo · Cinéma · Architecture · Post-traitement · Voir plus",
+        ),
+        (
+            "Interface",
+            "Nouvelle interface",
+            ".ui.json",
+            "GUI",
+            [111, 236, 250],
+            "Vide ✓ · HUD · Menu principal · Menu de pause · Menu + contrôles · Pause + contrôles · Voir plus",
+        ),
+        (
+            "Carte de contrôles",
+            "Nouvelle carte de contrôles",
+            ".input.json",
+            "Controls",
+            [101, 167, 253],
+            "Studio · Personnage ✓ · Véhicule · Vol · Menu · Voir plus",
+        ),
+        (
+            "Graphe d’animation",
+            "Nouveau graphe d’animation",
+            ".anim.json",
+            "Animations",
+            [145, 246, 161],
+            "Personnage ✓ · Voir plus",
+        ),
+        (
+            "Séquence",
+            "Nouvelle séquence",
+            ".seq.json",
+            "Sequences",
+            [212, 180, 253],
+            "Cinématique ✓ · Dialogue · Introduction · Jeu · Personnalisée · Voir plus",
+        ),
+        (
+            "Type de feuillage",
+            "Nouveau type de feuillage",
+            ".foliage.json",
+            "Models",
+            [66, 219, 177],
+            "Par défaut ✓ · Arbre · Buisson · Herbe · Rocher · Voir plus",
+        ),
+        (
+            "Ciel",
+            "Nouveau ciel",
+            ".gltf",
+            "Skyboxes",
+            [54, 185, 152],
+            "",
+        ),
+        (
+            "Image",
+            "Nouvelle image",
+            ".png",
+            "Images",
+            [222, 140, 187],
+            "Texture ✓ · Transparente · Ciel 2:1 · Écran · Icône · Voir plus",
+        ),
+        (
+            "Matière",
+            "Nouvelle matière",
+            ".mtlx",
+            "Materials",
+            [203, 143, 222],
+            "Par défaut ✓ · Métal · Verre · Lumineux · Graphe · Fonction de lumière · Post-traitement · Volume · Fonction · Instance · Voir plus",
+        ),
+        (
+            "Système de particules",
+            "Nouveau système de particules",
+            ".particles.json",
+            "Effects",
+            [255, 190, 213],
+            "Feu ✓ · Fumée · Étincelles · Pluie · Poussière · Magie · Vide · Voir plus",
+        ),
+        (
+            "Table de données",
+            "Nouvelle table de données",
+            ".table.json",
+            "Data",
+            [162, 188, 213],
+            "Vide ✓ · Objets · Ennemis",
+        ),
+        (
+            "Couche HLOD",
+            "Nouvelle couche HLOD",
+            ".hlod.json",
+            "HLOD",
+            [255, 183, 118],
+            "Allégé · Fusionné ✓ · Simplifié · Silhouette",
+        ),
+        (
+            "Avatar",
+            "Nouvel avatar",
+            ".avatar.json",
+            "Avatars",
+            [101, 167, 253],
+            "",
+        ),
+        (
+            "Script",
+            "Nouveau script",
+            ".ts",
+            "Scripts",
+            [136, 179, 52],
+            "Vide ✓ · Rotation · Pièce · Arrivée · Lanceur · Porte · Voir plus",
+        ),
+    ];
+
+    /// The templates of `kind` as the test writes them.
+    fn templates_of(kind: &NewKind) -> String {
+        let french = crate::labels::Language::French;
+        let mut names: Vec<String> = kind
+            .templates
+            .iter()
+            .enumerate()
+            .map(|(place, label)| {
+                let mark = if place == kind.first { " ✓" } else { "" };
+                format!("{}{mark}", label.text(french))
+            })
+            .collect();
+        if kind.more {
+            names.push(Label::DocMore.text(french).to_owned());
+        }
+        names.join(" · ")
+    }
+
+    #[test]
+    fn the_pages_of_a_new_document_are_those_of_the_editor_of_the_style() {
+        let french = crate::labels::Language::French;
+        for (kind, (name, title, extension, folder, [red, green, blue], templates)) in
+            NEW_KINDS.iter().zip(WEB_KINDS)
+        {
+            assert_eq!(kind.name.text(french), name);
+            assert_eq!(kind.title.text(french), title);
+            assert_eq!((kind.extension, kind.folder), (extension, folder), "{name}");
+            assert_eq!(kind.tint, crate::canvas::rgb(red, green, blue), "{name}");
+            assert_eq!(templates_of(kind), templates, "{name}");
+            assert!(kind.templates.len() < NEW_TILES_MOST);
+        }
+        assert_eq!(NEW_PROJECT.title.text(french), "Nouveau projet");
+        assert_eq!(
+            templates_of(&NEW_PROJECT),
+            "Vide · Base ✓ · 1re personne · 3e personne · Vue de dessus · Voiture · Avion · Studio photo · Cinéma · Architecture · Post-traitement · Voir plus"
+        );
+    }
 
     #[test]
     fn every_line_has_a_name_of_its_own_and_its_default_fits_its_kind() {
