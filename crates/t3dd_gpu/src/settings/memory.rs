@@ -7,11 +7,35 @@
 
 use core::ops::RangeInclusive;
 
-use t3dd_reflect::Reflect;
+use t3dd_journal::journal;
+use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{CombinationError, SettingRef, SettingSetValue, Settings};
 
+use crate::device::GpuDevice;
 use crate::model::capability::CapabilityProfile;
 use crate::model::error::GpuError;
+use crate::module::GPU_CHANNEL;
+
+/// Carries to the open `device` what `values` changed of the settings that take effect at
+/// once: `gpu.heap.dedicated_min_*` and `gpu.memory.*`; any other set is left to its own
+/// taking of effect. A value the device refuses leaves the former one, said in the journal.
+/// Off the frame: once per change, at node S3, from the module.
+pub(crate) fn carry_memory_setting(device: &GpuDevice, values: &dyn SettingSetValue) {
+    if let Some(heap) = value_as::<GpuHeapSettings>(values) {
+        let carried =
+            device.set_dedicated_min_bytes(heap.dedicated_min_bytes, heap.dedicated_min_permille);
+        if let Err(error) = carried {
+            journal!(
+                warn,
+                GPU_CHANNEL,
+                "gpu.heap.dedicated_min_bytes and gpu.heap.dedicated_min_permille refused by the open device ({}): the former threshold is kept",
+                error.to_string()
+            );
+        }
+    } else if let Some(memory) = value_as::<GpuMemorySettings>(values) {
+        device.set_memory_settings(memory);
+    }
+}
 
 /// Fixed (math): the thousandths of a whole, the unit of every share `…_permille`.
 pub(crate) const PERMILLE: u64 = 1_000;
