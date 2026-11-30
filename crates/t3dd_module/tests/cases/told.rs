@@ -464,6 +464,96 @@ fn a_family_member_change_tells_its_pattern() -> Outcome {
     Ok(())
 }
 
+/// A module that reads the fact read and the family, and counts what it is told without an
+/// allocation of its own.
+struct QuietReader {
+    told: &'static AtomicUsize,
+}
+
+impl ModuleDefinition for QuietReader {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.reads_fact(READ_FACT);
+        declared.reads_fact(FAMILY);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(QuietReading { told: self.told }))
+    }
+}
+
+/// A quiet reader prepared, then running.
+struct QuietReading {
+    told: &'static AtomicUsize,
+}
+
+impl PreparedModule for QuietReading {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for QuietReading {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn facts_changed(
+        &mut self,
+        _changed: &[&'static str],
+        _facts: &FactSet,
+        _ctx: &mut ServiceContext<'_>,
+    ) {
+        self.told.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+static QUIET_TOLD: AtomicUsize = AtomicUsize::new(0);
+static QUIET_READER: QuietReader = QuietReader { told: &QUIET_TOLD };
+static P_QUIET_READER: PresentModule = present("quiet_reader", &[], &QUIET_READER);
+
+/// A fact read whose value is a text changes, then a member of a family read: node S3 tells the
+/// module each time, and neither the comparison nor the telling allocates.
+#[test]
+fn telling_a_changed_fact_allocates_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = facts_service()?;
+    let (mut host, mut world) = installed(&[&P_QUIET_READER], &mut service, &scheduler, &commands)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let changes = [
+        (
+            "a text",
+            one_fact(READ_FACT, FactValue::Text(Box::from("hot"))),
+        ),
+        ("a member", one_fact(MEMBER, FactValue::Bool(true))),
+    ];
+    for (what, facts) in changes {
+        put_facts(&mut service, &commands, facts);
+        let told = QUIET_TOLD.load(Ordering::Relaxed);
+        let mut report = t3dd_module::ServeReport::default();
+        let counted = allocation_counter::measure(|| {
+            report = serve_with(&mut host, &mut ctx, &mut service);
+        });
+        assert_eq!(report.facts_told, 1, "{what}: {report:?}");
+        assert_eq!(QUIET_TOLD.load(Ordering::Relaxed), told + 1, "{what}");
+        assert_eq!(counted.count_total, 0, "{what}: {counted:?}");
+    }
+    scheduler.stop();
+    Ok(())
+}
+
 static LATE_TOLD: Told = Told::new(None);
 static LATE_READER: Teller = Teller {
     name: "late_reader",
