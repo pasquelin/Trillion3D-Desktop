@@ -661,3 +661,42 @@ fn a_field_of_text_or_of_a_number_starts_its_words_12_in_and_a_number_reads_in_1
     field.draw(&mut sheet, &text, &look, rect, "");
     assert_eq!(sheet.pixel(100, 0), Some(look.text));
 }
+
+#[test]
+fn in_an_alert_enter_and_space_play_the_button_with_the_focus_tab_moves_it_escape_cancels() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    const WORDS: DialogWords<'static> = DialogWords {
+        title: "Enregistrer ?",
+        message: "La scène a changé.",
+        confirm: "Enregistrer",
+        cancel: "Annuler",
+    };
+    let key = |dialog: &mut Dialog, key: Key| {
+        let size = Dialog::size(
+            DialogKind::Confirm { danger: false },
+            (&text, &look),
+            &WORDS,
+        );
+        dialog.event_window(Event::Key(key, NONE), (&text, &look), &WORDS, size)
+    };
+    let open = |kind| Dialog::in_window(kind, (&text, &look), (&WORDS, 32));
+    let confirm = DialogKind::Confirm { danger: false };
+    assert_eq!(key(&mut open(confirm), Key::Space), DialogIntent::Confirmed);
+    let mut moved = open(confirm);
+    assert_eq!(key(&mut moved, Key::Tab), DialogIntent::None);
+    assert_eq!(key(&mut moved, Key::Enter), DialogIntent::Cancelled);
+    assert_eq!(key(&mut moved, Key::Space), DialogIntent::Cancelled);
+    // A confirmation that loses work opens on the button that cancels.
+    let danger = DialogKind::Confirm { danger: true };
+    assert_eq!(key(&mut open(danger), Key::Space), DialogIntent::Cancelled);
+    // An alert has one button: Tab keeps it; Escape cancels all the same.
+    let mut alert = open(DialogKind::Alert);
+    key(&mut alert, Key::Tab);
+    assert_eq!(key(&mut alert, Key::Enter), DialogIntent::Confirmed);
+    assert_eq!(key(&mut alert, Key::Escape), DialogIntent::Cancelled);
+    // In a prompt, Space types.
+    assert_eq!(
+        key(&mut open(DialogKind::Prompt), Key::Space),
+        DialogIntent::None
+    );
+}

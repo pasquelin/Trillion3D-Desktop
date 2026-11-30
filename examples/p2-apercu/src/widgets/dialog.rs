@@ -60,6 +60,9 @@ pub(crate) struct Dialog {
     head: WindowHead,
     /// The field of a prompt.
     field: TextField,
+    /// The button the keys play (0 the default, 1 the one that cancels): at the opening the
+    /// default, or the one that cancels where the default loses work; Tab moves it.
+    focus: usize,
 }
 
 impl Dialog {
@@ -163,15 +166,18 @@ impl Dialog {
             head: WindowHead::DIALOG,
             buttons: [ButtonState::default(); 2],
             field,
+            focus: usize::from(kind == DialogKind::Confirm { danger: true }),
         }
     }
 
-    /// What Enter plays: the default, never the button that loses work (a confirmation that
-    /// destroys cancels at Enter).
+    /// What Enter plays (Space too, but in a prompt, where it types): the button that has the
+    /// focus, at the opening the default, never the button that loses work (a confirmation that
+    /// destroys cancels).
     fn on_enter(&self) -> DialogIntent {
-        match self.kind {
-            DialogKind::Confirm { danger: true } => DialogIntent::Cancelled,
-            _ => DialogIntent::Confirmed,
+        if self.focus == 0 {
+            DialogIntent::Confirmed
+        } else {
+            DialogIntent::Cancelled
         }
     }
 
@@ -214,9 +220,16 @@ impl Dialog {
         words: &DialogWords<'_>,
         rect: Rect,
     ) -> DialogIntent {
+        let prompt = self.kind == DialogKind::Prompt;
         match event {
             Event::Key(Key::Escape, _) => return DialogIntent::Cancelled,
             Event::Key(Key::Enter, _) => return self.on_enter(),
+            Event::Key(Key::Space, _) if !prompt => return self.on_enter(),
+            // Tab goes from one button to the other; an alert has one.
+            Event::Key(Key::Tab, _) if !prompt && self.kind != DialogKind::Alert => {
+                self.focus = 1 - self.focus.min(1);
+                return DialogIntent::None;
+            }
             _ => {}
         }
         let [confirm, cancel] = Self::button_rects((text, look), rect, words);
