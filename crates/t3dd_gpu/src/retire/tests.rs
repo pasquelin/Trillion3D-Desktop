@@ -1923,12 +1923,13 @@ const REWRITTEN_RANGES: u64 = 2;
 fn a_range_rewritten_every_image_arrives_whole() {
     let device = device(&DeviceOptions::default());
     let (mut ranges, [(large, _), (small, _)]) = large_then_small(&device);
-    // The bound, in sends: (k + 1) × ⌈2 L ÷ R⌉, k the other ranges listed, R the fewest bytes a
+    // The bound, in sends: (k + 1) × ⌈L ÷ R⌉, k the other ranges listed, R the fewest bytes a
     // send gives the large range, the small one leaving before it.
     let fewest = REGION_BYTES - SMALL_RANGE_BYTES;
-    let bound = REWRITTEN_RANGES * (2 * LARGE_RANGE_BYTES).div_ceil(fewest);
+    let bound = REWRITTEN_RANGES * LARGE_RANGE_BYTES.div_ceil(fewest);
+    // The same bound for the small range, which a send holds whole: two images.
+    let small_bound = REWRITTEN_RANGES * SMALL_RANGE_BYTES.div_ceil(fewest);
     let mut received = vec![0; usize::try_from(PIECES_BUFFER_BYTES).unwrap_or(0)];
-    let mut small_last = 0;
     let last = 2 * bound + 1;
     // `image_of` reads the image modulo the period of the bytes: every image must be under it.
     assert!(last < u64::from(u8::MAX), "{last} images");
@@ -1939,31 +1940,23 @@ fn a_range_rewritten_every_image_arrives_whole() {
                 .write(range, 0, &image_bytes(range.bytes(), image))
                 .unwrap_or_else(|error| panic!("written: {error}"));
         }
-        let handed = send_within(&mut ranges, REGION_BYTES, &mut received);
-        if took_of(&handed, small) {
-            assert!(
-                image - small_last <= 2,
-                "the small range waits at image {image}"
-            );
-            small_last = image;
-        }
+        send_within(&mut ranges, REGION_BYTES, &mut received);
         if image <= bound {
             continue;
         }
-        // Every byte of the large range arrived, its end too, written at most the bound ago.
-        for (at, &byte) in (0..).zip(bytes_of(&received, large)) {
-            let written = image_of(byte, at, LARGE_RANGE_BYTES)
-                .unwrap_or_else(|| panic!("byte {at} never arrived, at image {image}"));
-            assert!(
-                image.checked_sub(written).is_some_and(|age| age <= bound),
-                "byte {at} of image {written} at image {image}"
-            );
+        // Every byte of each range arrived, the end of the large one too, written at most its
+        // bound ago.
+        for (range, most) in [(large, bound), (small, small_bound)] {
+            for (at, &byte) in (0..).zip(bytes_of(&received, range)) {
+                let written = image_of(byte, at, range.bytes())
+                    .unwrap_or_else(|| panic!("byte {at} never arrived, at image {image}"));
+                assert!(
+                    image.checked_sub(written).is_some_and(|age| age <= most),
+                    "byte {at} of {range:?}, of image {written} at image {image}"
+                );
+            }
         }
     }
-    assert!(
-        last - small_last < 2,
-        "the small range leaves one image in two"
-    );
     // Written once and never again: each byte leaves once, none twice.
     let (mut ranges, [(large, _), (small, _)]) = large_then_small(&device);
     let mut sent = [0; 2];
