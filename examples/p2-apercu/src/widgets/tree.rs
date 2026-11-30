@@ -218,13 +218,7 @@ impl TreeRow {
     ) {
         let parts = Self::parts(look, rect, (spec, action));
         if spec.chosen {
-            paint::rounded(
-                canvas,
-                rect,
-                look.radius_small,
-                Some(look.accent_soft),
-                None,
-            );
+            paint::chosen(canvas, look, rect, look.radius_small);
         }
         let hidden = spec.shown == Some(false);
         let ink = if hidden { look.muted } else { look.text };

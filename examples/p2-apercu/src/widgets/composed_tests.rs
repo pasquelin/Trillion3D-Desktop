@@ -823,22 +823,75 @@ fn a_panel_says_when_what_is_seen_changed_and_only_then() {
             NONE,
         )
     };
-    assert_eq!(play(&mut panel, line(0, 0)), ShelfIntent::Changed);
-    assert_eq!(
-        play(&mut panel, line(0, 2)),
-        ShelfIntent::None,
-        "the same line under the pointer"
-    );
-    assert_eq!(play(&mut panel, line(1, 0)), ShelfIntent::Changed);
+    // A line takes no hover: the pointer that crosses the lines changes nothing seen, and the
+    // thing under it is still named, for its tooltip.
+    assert_eq!(play(&mut panel, line(0, 0)), ShelfIntent::None);
+    assert_eq!(panel.hovered(), Some((0, 0)));
+    assert_eq!(play(&mut panel, line(1, 0)), ShelfIntent::None);
+    assert_eq!(panel.hovered(), Some((0, 1)));
     let below = Event::Move((150.0, (rect.bottom() + 40) as f32), NONE);
-    assert_eq!(play(&mut panel, below), ShelfIntent::Changed);
     assert_eq!(play(&mut panel, below), ShelfIntent::None);
+    assert_eq!(panel.hovered(), None);
     // A fold is seen.
     let head = (150.0, (body + look.control / 2) as f32);
     play(&mut panel, Event::Down(head, NONE));
     assert_eq!(
         play(&mut panel, Event::Up(head, NONE)),
         ShelfIntent::Changed
+    );
+    // Pressed on a head, released on another: neither folds.
+    let Some(second) = panel.part_rect(&look, (rect, false), &shelf, ShelfPart::Head(1)) else {
+        panic!("the second head is seen");
+    };
+    play(&mut panel, Event::Down(head, NONE));
+    play(&mut panel, Event::Move(center(second), NONE));
+    assert_eq!(
+        play(&mut panel, Event::Up(center(second), NONE)),
+        ShelfIntent::None
+    );
+}
+
+#[test]
+fn a_line_of_things_takes_no_hover_and_its_sentence_reads_on_the_accent_when_lit() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, _) = panel_rect(&look);
+    let shelf = shelf(0);
+    let mut panel = Shelves::new(3, 64);
+    let Some(first) = panel.part_rect(&look, (rect, false), &shelf, ShelfPart::Thing(0, 0)) else {
+        panic!("the first thing is seen");
+    };
+    let draw = |panel: &mut Shelves| {
+        let mut canvas = canvas(300, 600);
+        panel.draw(&mut canvas, (&text, &look), rect, &shelf, "");
+        canvas
+    };
+    let at_rest = draw(&mut panel);
+    panel.event(
+        Event::Move(center(first), NONE),
+        (&text, &look),
+        rect,
+        &shelf,
+    );
+    assert!(
+        draw(&mut panel).bytes() == at_rest.bytes(),
+        "the line under the pointer is drawn as at rest"
+    );
+    panel.event(
+        Event::Down(center(first), NONE),
+        (&text, &look),
+        rect,
+        &shelf,
+    );
+    let lit = draw(&mut panel);
+    // The sentence is the second line of words, under the title: some of its ink is the text's.
+    let title_end = first.y + (first.h + text.line_height(Style::Row)) / 2;
+    let inked = (title_end..first.bottom())
+        .flat_map(|y| (first.x..first.right()).map(move |x| (x, y)))
+        .filter(|(x, y)| lit.pixel(*x, *y) == Some(look.text))
+        .count();
+    assert!(
+        inked > 0,
+        "the sentence of the line lit is in the ink of the text"
     );
 }
 

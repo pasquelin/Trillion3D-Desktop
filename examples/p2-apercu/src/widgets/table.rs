@@ -310,13 +310,7 @@ impl Table {
         for row in rows.seen() {
             let line = rows.place(row);
             if self.chosen == Some(row) {
-                paint::rounded(
-                    canvas,
-                    line,
-                    look.radius_small,
-                    Some(look.accent_soft),
-                    None,
-                );
+                paint::chosen(canvas, look, line, look.radius_small);
             }
             for (index, column) in columns.iter().enumerate().take(MAX_COLUMNS) {
                 let Some((left, width)) = spans[index] else {

@@ -351,7 +351,7 @@ impl ModelChoice {
                 ..models.model(index)
             },
         );
-        draw_tile_line(canvas, (text, look), room, &spec, (false, false));
+        draw_tile_line(canvas, (text, look), room, &spec, false);
         text.icon(
             canvas,
             Icon::ChevronDown,
@@ -405,13 +405,7 @@ impl ModelChoice {
                 },
                 None => models.model(index),
             };
-            draw_tile_line(
-                canvas,
-                (text, look),
-                line,
-                &spec,
-                (self.lit == Some(index), false),
-            );
+            draw_tile_line(canvas, (text, look), line, &spec, self.lit == Some(index));
             if refusal.is_some() {
                 // Greyed over the ground of the list.
                 paint::grey(canvas, look, line, look.surface);

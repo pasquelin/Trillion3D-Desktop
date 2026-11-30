@@ -1147,7 +1147,7 @@ fn every_glyph_of_a_control_is_kept_by_the_text_and_drawn_again_with_no_allocati
                 (&text, &look),
                 Rect::new(0, 0, 200, 60),
                 &tile,
-                (false, false),
+                false,
             );
         },
     ];
