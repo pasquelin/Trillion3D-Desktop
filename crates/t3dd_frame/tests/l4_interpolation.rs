@@ -55,16 +55,25 @@ fn slot_of(first: u64, steps: &[Vec<TransformRecord>]) -> FrameSlot {
     slot.restart(TickIndex(first));
     let mut case = FrameBuffer::new(account(), 0);
     for (at, records) in steps.iter().enumerate() {
-        case.recycle();
-        for record in records {
-            case.push(*record);
-        }
-        let publication = slot.publication_mut();
-        publication.sets_mut().exchange(&mut case);
-        let closed = slot.close_tick(clock(first + at as u64));
-        assert!(closed.is_ok(), "the slot holds its steps");
+        close_step(&mut slot, &mut case, first + at as u64, records.iter().copied());
     }
     slot
+}
+
+/// Closes step `tick` in `slot`, its display sets having published `records`, written in
+/// `case` then exchanged against the lane of the slot.
+fn close_step(
+    slot: &mut FrameSlot,
+    case: &mut FrameBuffer<TransformRecord>,
+    tick: u64,
+    records: impl IntoIterator<Item = TransformRecord>,
+) {
+    case.recycle();
+    for record in records {
+        case.push(record);
+    }
+    slot.publication_mut().sets_mut().exchange(case);
+    assert!(slot.close_tick(clock(tick)).is_ok(), "the slot holds its steps");
 }
 
 /// A generator of numbers, the same on every machine.
@@ -526,15 +535,12 @@ fn interpolation_allocates_nothing_once_warm() {
     let fill = |slot: &mut FrameSlot, case: &mut FrameBuffer<TransformRecord>, first: u64| {
         slot.restart(TickIndex(first));
         for step in 0..2 {
-            case.recycle();
-            for entity in 0..ENTITIES as u32 {
+            let extra = if first == 0 { flags::CPU_IN } else { 0 };
+            let records = (0..ENTITIES as u32).map(|entity| {
                 let x = (first + step) as f64 + f64::from(entity);
-                let extra = if first == 0 { flags::CPU_IN } else { 0 };
-                case.push(record(entity, extra, [x, 0.0, 0.0], Quat::IDENTITY));
-            }
-            let publication = slot.publication_mut();
-            publication.sets_mut().exchange(case);
-            assert!(slot.close_tick(clock(first + step)).is_ok());
+                record(entity, extra, [x, 0.0, 0.0], Quat::IDENTITY)
+            });
+            close_step(slot, case, first + step, records);
         }
     };
     // Warm: every column, the queue and the lanes take their size.

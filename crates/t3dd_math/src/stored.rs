@@ -737,16 +737,13 @@ const DIRECTION_FLOOR: f64 = f32::EPSILON as f64;
 /// A vector of three `f64`, for the polar decomposition.
 type Wide = [f64; AXES];
 
+/// Fixed (math): the identity, by columns, in `f64`.
+const WIDE_IDENTITY: [Wide; AXES] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
 /// The dot product, summed in order.
 #[inline]
 fn wide_dot(a: Wide, b: Wide) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-/// The cross product `a × b`.
-#[inline]
-fn wide_cross(a: Wide, b: Wide) -> Wide {
-    packed::cross(a, b)
 }
 
 /// `a` scaled by `s`.
@@ -760,14 +757,13 @@ fn wide_scaled(a: Wide, s: f64) -> Wide {
 fn orthogonal_to(u: Wide) -> Wide {
     let magnitudes = u.map(f64::abs);
     let axis = if magnitudes[0] <= magnitudes[1] && magnitudes[0] <= magnitudes[2] {
-        [1.0, 0.0, 0.0]
+        WIDE_IDENTITY[0]
     } else if magnitudes[1] <= magnitudes[2] {
-        [0.0, 1.0, 0.0]
+        WIDE_IDENTITY[1]
     } else {
-        [0.0, 0.0, 1.0]
+        WIDE_IDENTITY[2]
     };
-    let w = wide_cross(u, axis);
-    wide_scaled(w, 1.0 / wide_dot(w, w).sqrt())
+    packed::unit_by_reciprocal(packed::cross(u, axis))
 }
 
 /// The cold path of [`Mat3::to_scale_rotation`]: the polar decomposition `M = R·S`, in `f64`.
@@ -789,14 +785,14 @@ fn polar_scale_rotation(m: Mat3, shear_tolerance: f64) -> ScaleRotation {
         }
     };
     let mut axes = [wide(m.x_axis), wide(m.y_axis), wide(m.z_axis)];
-    let mirrored = wide_dot(axes[0], wide_cross(axes[1], axes[2])) < 0.0;
+    let mirrored = wide_dot(axes[0], packed::cross(axes[1], axes[2])) < 0.0;
     if mirrored {
         axes[0] = axes[0].map(|part| -part);
     }
     // `a = MᵀM`, by rows; `v`, its eigenvectors by columns.
     let mut a: [Wide; AXES] =
         core::array::from_fn(|i| core::array::from_fn(|j| wide_dot(axes[i], axes[j])));
-    let mut v: [Wide; AXES] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut v = WIDE_IDENTITY;
     for _ in 0..POLAR_SWEEPS {
         for (p, q) in JACOBI_PAIRS {
             let apq = a[p][q];
@@ -846,15 +842,15 @@ fn polar_scale_rotation(m: Mat3, shear_tolerance: f64) -> ScaleRotation {
         } else {
             orthogonal_to(u1)
         };
-        let u3 = wide_cross(u1, u2);
+        let u3 = packed::cross(u1, u2);
         // `v₃` follows from the other two, so that `V` is a rotation.
-        let v3 = wide_cross(v1, v2);
+        let v3 = packed::cross(v1, v2);
         // `R = U·Vᵀ`: its column j is `Σ uₖ·(vₖ)ⱼ`.
         core::array::from_fn(|j| {
             core::array::from_fn(|r| u1[r] * v1[j] + u2[r] * v2[j] + u3[r] * v3[j])
         })
     } else {
-        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        WIDE_IDENTITY
     };
     // The narrowing is the point: each value of the rotation and of the scale, rounded once
     // to the nearest `f32`.
@@ -1103,11 +1099,11 @@ mod tests {
     fn nearest_rotation_by_newton(columns: [Wide; AXES]) -> [Wide; AXES] {
         let mut x = columns;
         for _ in 0..100 {
-            let det = wide_dot(x[0], wide_cross(x[1], x[2]));
+            let det = wide_dot(x[0], packed::cross(x[1], x[2]));
             let inverse_transposed = [
-                wide_cross(x[1], x[2]),
-                wide_cross(x[2], x[0]),
-                wide_cross(x[0], x[1]),
+                packed::cross(x[1], x[2]),
+                packed::cross(x[2], x[0]),
+                packed::cross(x[0], x[1]),
             ]
             .map(|c| wide_scaled(c, 1.0 / det));
             x = core::array::from_fn(|j| {
@@ -1173,7 +1169,7 @@ mod tests {
             // The reference: Newton's iteration on the matrix, its first axis turned for a
             // negative determinant, as the decomposition does.
             let mut columns = columns_wide(m);
-            let mirrored = wide_dot(columns[0], wide_cross(columns[1], columns[2])) < 0.0;
+            let mirrored = wide_dot(columns[0], packed::cross(columns[1], columns[2])) < 0.0;
             if mirrored {
                 columns[0] = wide_scaled(columns[0], -1.0);
             }

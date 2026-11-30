@@ -375,16 +375,6 @@ impl FrameRing {
         self.pending_ticks
     }
 
-    /// Gives back the capacity of the lanes of the free slots above `keep` records each;
-    /// returns the bytes given back. Off the frame (node S5, when the trim is asked): a slot in
-    /// a lot, an image or waiting for a stage keeps its lanes.
-    pub fn release_capacity(&mut self, keep: usize) -> usize {
-        self.free
-            .iter_mut()
-            .map(|slot| slot.release_capacity(keep))
-            .sum()
-    }
-
     /// The slots free.
     pub fn free_slots(&self) -> usize {
         self.free.len()
