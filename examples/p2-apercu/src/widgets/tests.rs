@@ -1001,6 +1001,37 @@ fn a_section_folds_by_its_row_and_turns_by_its_switch() {
 }
 
 #[test]
+fn the_head_of_a_section_draws_its_chevron_in_the_ink_of_its_title_and_its_value_as_a_row() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let row = Rect::new(0, 0, 300, look.control);
+    let spec = SectionSpec {
+        title: "Atmosphère",
+        aside: "100 m",
+        enable: None,
+    };
+    let mut canvas = canvas(300, 40);
+    canvas.fill(0, 0, 300, 40, look.panel);
+    SectionHead::new(true).draw(&mut canvas, &text, &look, row, &spec);
+    let inked = |columns: std::ops::Range<i64>, ink: crate::canvas::Pixel| {
+        columns
+            .into_iter()
+            .any(|x| (0..row.h).any(|y| canvas.pixel(x, y) == Some(ink)))
+    };
+    let chevron = look.field_padding..look.field_padding + look.glyph_row;
+    assert!(inked(chevron.clone(), look.text), "the chevron in the text");
+    assert!(!inked(chevron, look.muted), "not muted");
+    // The value at the end, in the size of a row: it starts where that width puts it.
+    let start = row.right() - look.field_padding - text.width(Style::Row, spec.aside);
+    let grey = |columns: std::ops::Range<i64>| {
+        columns.into_iter().any(|x| {
+            (0..row.h).any(|y| canvas.pixel(x, y).is_some_and(|pixel| pixel != look.panel))
+        })
+    };
+    assert!(!grey(start - look.gap..start), "nothing before the value");
+    assert!(grey(start..start + 3), "the value starts there");
+}
+
+#[test]
 fn a_switch_and_a_box_turn_on_a_click_on_them() {
     let look = Look::chart(1.0);
     let rect = Rect::new(0, 0, look.toggle.0, look.toggle.1);

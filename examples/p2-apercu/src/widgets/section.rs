@@ -1,5 +1,6 @@
 //! The head of a section that folds: the whole row is a button of the height of a control, a
-//! chevron (down open, right folded), the title in capitals, a short value at its end if any, and
+//! chevron (down open, right folded) in the ink of the title, the title in capitals, a short value
+//! at its end if any, in the size of a row and the muted ink, and
 //! the switch of the section at the very end if it has one. A click on the switch turns it without
 //! folding; a click elsewhere folds or unfolds. Its background stays clear.
 
@@ -8,7 +9,7 @@ use super::tick::Toggle;
 use super::{Cursor, Event, Intent, Look, Rect};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::text::{Cut, Text};
+use crate::text::{Cut, Style, Text};
 
 /// What a head shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,7 +108,7 @@ impl SectionHead {
             left,
             row.y + (row.h - side) / 2,
             side,
-            look.muted,
+            look.text,
         );
         let title_x = left + side + look.gap;
         let mut end = row.right() - look.field_padding;
@@ -119,7 +120,7 @@ impl SectionHead {
         let style = look.section_style;
         let top = text.centred(style, row.y, row.h);
         if !spec.aside.is_empty() {
-            let aside_style = look.menu_style;
+            let aside_style = Style::Row;
             let width = text.width(aside_style, spec.aside);
             let aside_top = text.centred(aside_style, row.y, row.h);
             text.draw(
