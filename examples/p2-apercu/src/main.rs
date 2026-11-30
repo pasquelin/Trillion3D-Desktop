@@ -16,6 +16,8 @@ mod canvas;
 #[cfg(target_os = "macos")]
 mod card;
 #[cfg(target_os = "macos")]
+mod command;
+#[cfg(target_os = "macos")]
 mod font;
 #[cfg(target_os = "macos")]
 mod input;

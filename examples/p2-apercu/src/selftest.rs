@@ -26,7 +26,7 @@ use winit::dpi::{LogicalSize, PhysicalSize, Size};
 use winit::keyboard::KeyCode;
 
 use crate::card::Pattern;
-use crate::input::Action;
+use crate::command::{Action, Answer};
 use crate::panel::Look;
 
 /// The rounds of sizes.
@@ -101,8 +101,8 @@ pub(crate) enum Gesture {
     Release,
     /// Moves the mouse to the middle of the button of this action, presses and releases there.
     Click(Action),
-    /// Presses the key at this place of the keyboard.
-    Key(KeyCode),
+    /// Presses the key at this place of the keyboard, whose command plays this action.
+    Key(KeyCode, Action),
 }
 
 /// A place the mouse is moved to.
@@ -141,6 +141,8 @@ pub(crate) struct Seen {
     /// Whether the cross of the mouse is drawn, and the marks the clicks left.
     pub(crate) cross: bool,
     pub(crate) marks: usize,
+    /// The last command the band says, and its answer.
+    pub(crate) last: Option<(Action, Answer)>,
 }
 
 /// What a step waits for once its order is given.
@@ -166,6 +168,8 @@ enum Expect {
     /// Images where nothing changed: the entities, the pattern and the panel as at the start, the
     /// world playing, no world being made, the cross drawn.
     Calm,
+    /// Images where the band says the command of this action refused, and nothing changed.
+    Refused(Action),
     /// The preview asked to quit.
     Quit,
 }
@@ -290,6 +294,11 @@ impl SelfTest {
                 Gesture::Click(Action::FewerEntities),
                 Expect::Entities(entities),
             ),
+            // Already the fewest: the band says the command refused.
+            step(
+                Gesture::Click(Action::FewerEntities),
+                Expect::Refused(Action::FewerEntities),
+            ),
             step(
                 Gesture::Click(Action::NextPattern),
                 Expect::Pattern(pattern.next()),
@@ -313,7 +322,10 @@ impl SelfTest {
             ),
             step(Gesture::Release, Expect::Calm),
             step(Gesture::Click(Action::TogglePanel), Expect::Panel(false)),
-            step(Gesture::Key(KeyCode::KeyH), Expect::Panel(true)),
+            step(
+                Gesture::Key(KeyCode::KeyH, Action::TogglePanel),
+                Expect::Panel(true),
+            ),
             step(
                 pointed(Action::Quit),
                 Expect::Look(Action::Quit, Look::Hovered),
@@ -447,6 +459,7 @@ impl SelfTest {
             | Expect::Pattern(_)
             | Expect::Panel(_)
             | Expect::Calm
+            | Expect::Refused(_)
                 if elapsed >= SETTLE_TIMEOUT && self.held < HOLD_IMAGES =>
             {
                 Next::Failed(format!(
@@ -464,6 +477,7 @@ impl SelfTest {
             | Expect::Pattern(_)
             | Expect::Panel(_)
             | Expect::Calm
+            | Expect::Refused(_)
             | Expect::Quit => Next::WaitUntil(self.since + SETTLE_TIMEOUT),
             Expect::Entities(_) => Next::WaitUntil(self.since + WORLD_TIMEOUT),
         }
@@ -500,42 +514,54 @@ impl SelfTest {
         let Some(step) = self.current() else {
             return;
         };
-        let held = match step.expect {
-            Expect::Size(size) => size == surface,
-            Expect::Shown => true,
-            Expect::Entities(count) => count == seen.entities,
-            Expect::Look(_, look) => {
-                seen.look == Some(look) && (look == Look::Resting || !seen.cross)
-            }
-            Expect::Paused(paused) => {
-                let first = *self.held_steps.get_or_insert(seen.steps);
-                if paused && seen.steps != first {
-                    self.fail("the world moved while paused".to_owned());
-                    return;
-                }
-                if !paused && self.held + 1 >= HOLD_IMAGES && seen.steps <= first {
-                    self.fail("the world did not move once started again".to_owned());
-                    return;
-                }
-                seen.paused == paused
-            }
-            Expect::Pattern(pattern) => seen.pattern == pattern,
-            Expect::Panel(drawn) => seen.panel == drawn,
-            Expect::Calm => {
-                let calm = seen.entities == self.start_entities
-                    && !seen.making
-                    && !seen.paused
-                    && seen.pattern == self.start_pattern
-                    && seen.panel
-                    && seen.cross;
-                if !calm {
-                    self.fail(format!("a button released off it did something: {seen:?}"));
-                    return;
-                }
-                true
-            }
-            Expect::Hidden | Expect::Quit => false,
+        // A click or a key: the band says its command, done or refused as the step expects.
+        let played = match step.order {
+            Order::Gesture(Gesture::Click(action) | Gesture::Key(_, action)) => Some(action),
+            _ => None,
         };
+        let refused = matches!(step.expect, Expect::Refused(_));
+        let answered = played.is_none_or(|action| {
+            matches!(seen.last, Some((last, answer)) if last == action && answer.is_err() == refused)
+        });
+        let held = answered
+            && match step.expect {
+                Expect::Size(size) => size == surface,
+                Expect::Shown => true,
+                Expect::Entities(count) => count == seen.entities,
+                Expect::Look(_, look) => {
+                    seen.look == Some(look) && (look == Look::Resting || !seen.cross)
+                }
+                Expect::Paused(paused) => {
+                    let first = *self.held_steps.get_or_insert(seen.steps);
+                    if paused && seen.steps != first {
+                        self.fail("the world moved while paused".to_owned());
+                        return;
+                    }
+                    if !paused && self.held + 1 >= HOLD_IMAGES && seen.steps <= first {
+                        self.fail("the world did not move once started again".to_owned());
+                        return;
+                    }
+                    seen.paused == paused
+                }
+                Expect::Pattern(pattern) => seen.pattern == pattern,
+                Expect::Panel(drawn) => seen.panel == drawn,
+                Expect::Calm => {
+                    let calm = seen.entities == self.start_entities
+                        && !seen.making
+                        && !seen.paused
+                        && seen.pattern == self.start_pattern
+                        && seen.panel
+                        && seen.cross
+                        && seen.last.map(|(action, _)| action) != Some(Action::MoreEntities);
+                    if !calm {
+                        self.fail(format!("a button released off it did something: {seen:?}"));
+                        return;
+                    }
+                    true
+                }
+                Expect::Refused(_) => seen.entities == self.start_entities && !seen.making,
+                Expect::Hidden | Expect::Quit => false,
+            };
         if held {
             self.held += 1;
             if self.held >= HOLD_IMAGES {
@@ -600,6 +626,7 @@ mod tests {
         hovered: Option<Action>,
         pressed: Option<Action>,
         away: bool,
+        last: Option<(Action, Answer)>,
         /// What the button of the mouse released over a button does: `false` for a preview whose
         /// buttons do nothing.
         buttons_work: bool,
@@ -618,6 +645,7 @@ mod tests {
                 hovered: None,
                 pressed: None,
                 away: false,
+                last: None,
                 buttons_work: true,
             }
         }
@@ -626,15 +654,19 @@ mod tests {
             if !self.buttons_work {
                 return;
             }
+            let mut answer = Ok(());
             match action {
                 Action::TogglePause => self.paused = !self.paused,
                 Action::MoreEntities => self.entities *= ENTITY_FACTOR,
+                Action::FewerEntities if self.entities == 400 => {
+                    answer = Err(crate::command::Refusal::Fewest(400));
+                }
                 Action::FewerEntities => self.entities /= ENTITY_FACTOR,
                 Action::NextPattern => self.pattern = self.pattern.next(),
                 Action::TogglePanel => self.panel = !self.panel,
                 Action::Quit => test.quit_asked(),
-                Action::Nothing => {}
             }
+            self.last = Some((action, answer));
         }
 
         fn apply(&mut self, test: &mut SelfTest, order: Order) {
@@ -666,7 +698,7 @@ mod tests {
                     self.away = false;
                     self.act(test, action);
                 }
-                Order::Gesture(Gesture::Key(_)) => self.panel = !self.panel,
+                Order::Gesture(Gesture::Key(_, action)) => self.act(test, action),
             }
         }
 
@@ -698,6 +730,7 @@ mod tests {
                 look,
                 cross: self.away,
                 marks: 0,
+                last: self.last,
             });
         }
 
@@ -771,6 +804,7 @@ mod tests {
             look: None,
             cross: true,
             marks: 0,
+            last: None,
         };
         test.presented(&seen);
         assert!(matches!(test.next(now, true), Next::Failed(_)));
@@ -801,6 +835,7 @@ mod tests {
             look: None,
             cross: false,
             marks: 0,
+            last: None,
         }
     }
 

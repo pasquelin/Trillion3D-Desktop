@@ -221,7 +221,8 @@ impl Swarm {
 
     /// Plays one step of the world, unless paused: every entity moves by its velocity, and
     /// bounces on the edges. Then draws every entity on `canvas`, `scale` pixels to the point,
-    /// within the `free_width` pixels on its left (the part the panel leaves).
+    /// within the `free` width and height of its top left (the part the panel and the band
+    /// leave).
     ///
     /// Cost: one step of the world, one walk that writes and one that reads, over every row; one
     /// square per entity; four reads of the clock. No allocation once the walks have run once.
@@ -229,14 +230,14 @@ impl Swarm {
         &mut self,
         canvas: &mut Canvas,
         scale: f64,
-        free_width: i64,
+        free: (i64, i64),
     ) -> Result<(), String> {
         let began = Instant::now();
         if !self.paused {
             self.step()?;
         }
         let stepped = Instant::now();
-        self.draw(canvas, scale, free_width)?;
+        self.draw(canvas, scale, free)?;
         let (step_time, draw_time) = (stepped - began, stepped.elapsed());
         self.step_time += step_time;
         self.draw_time += draw_time;
@@ -284,8 +285,9 @@ impl Swarm {
         Ok(())
     }
 
-    /// Draws every entity as a square, within the `free_width` pixels on the left of `canvas`.
-    fn draw(&mut self, canvas: &mut Canvas, scale: f64, free_width: i64) -> Result<(), String> {
+    /// Draws every entity as a square, within the `free` width and height of the top left of
+    /// `canvas`.
+    fn draw(&mut self, canvas: &mut Canvas, scale: f64, free: (i64, i64)) -> Result<(), String> {
         let failed = |error: EcsError| format!("a drawing of the swarm: {error:?}");
         // Ten times the entities, squares of a third of the side: about the same area covered.
         let shrink = (self.entities as f64 / BASE_ENTITIES as f64)
@@ -294,8 +296,10 @@ impl Swarm {
         let side = (SQUARE_POINTS * scale / shrink).round().max(1.0) as i64;
         // The squares stay inside the edge of the image, which the pattern frames.
         let room = |length: i64| (length - side - 2).max(0) as f64;
-        let free_width = free_width.clamp(0, i64::from(canvas.width()));
-        let (width, height) = (room(free_width), room(i64::from(canvas.height())));
+        let (width, height) = (
+            room(free.0.clamp(0, i64::from(canvas.width()))),
+            room(free.1.clamp(0, i64::from(canvas.height()))),
+        );
         self.world
             .query(&mut self.reading, WorldVersion(0))
             .and_then(|mut query| {
@@ -320,11 +324,11 @@ mod tests {
         let mut canvas = Canvas::with_capacity(200 * 100);
         canvas.resize(200, 100);
         for _ in 0..3 {
-            swarm.step_and_draw(&mut canvas, 1.0, 200)?;
+            swarm.step_and_draw(&mut canvas, 1.0, (200, 100))?;
         }
         assert_eq!(swarm.steps, 3);
         swarm.toggle_pause();
-        swarm.step_and_draw(&mut canvas, 1.0, 120)?;
+        swarm.step_and_draw(&mut canvas, 1.0, (120, 70))?;
         assert_eq!(swarm.steps, 3, "a paused world does not step");
         assert!(swarm.paused());
         let (step_ms, draw_ms) = swarm.take_times_ms();
@@ -338,17 +342,16 @@ mod tests {
             .filter(|pixel| COLORS.contains(pixel))
             .count();
         assert!(drawn > 0, "the entities are drawn");
-        // The last drawing kept to the 120 pixels on the left.
+        // The last drawing kept to the 120 by 70 pixels of the top left.
         let mut canvas = Canvas::with_capacity(200 * 100);
         canvas.resize(200, 100);
-        swarm.step_and_draw(&mut canvas, 1.0, 120)?;
+        swarm.step_and_draw(&mut canvas, 1.0, (120, 70))?;
         for y in 0..100 {
-            for x in 120..200 {
-                assert!(
-                    !COLORS
-                        .iter()
-                        .any(|color| canvas.pixel(x, y) == Some(*color))
-                );
+            for x in 0..200 {
+                let drawn = COLORS
+                    .iter()
+                    .any(|color| canvas.pixel(x, y) == Some(*color));
+                assert!(!drawn || (x < 120 && y < 70));
             }
         }
         Ok(())

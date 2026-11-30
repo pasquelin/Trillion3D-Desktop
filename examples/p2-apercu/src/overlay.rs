@@ -171,20 +171,20 @@ impl Overlay {
     }
 
     /// Draws the live elements over `canvas`, `scale` pixels to the point; the period of the
-    /// screen, `period_ms`, sets the scale of the graph. The graph and the moving square keep to
-    /// the `free_width` pixels on the left of the image, which the panel does not cover. Moves the
+    /// screen, `period_ms`, sets the scale of the graph. Everything keeps to the `free` width and
+    /// height of the top left of the image, which the panel and the band do not cover. Moves the
     /// square by one step.
     pub(crate) fn draw(
         &mut self,
         canvas: &mut Canvas,
         scale: f64,
         period_ms: f32,
-        free_width: i64,
+        free: (i64, i64),
     ) {
         let pixels = |points: f64| (points * scale).round().max(1.0) as i64;
         let (width, height) = (
-            free_width.clamp(0, i64::from(canvas.width())),
-            i64::from(canvas.height()),
+            free.0.clamp(0, i64::from(canvas.width())),
+            free.1.clamp(0, i64::from(canvas.height())),
         );
         let margin = pixels(MARGIN_POINTS);
 
@@ -218,8 +218,8 @@ impl Overlay {
         let mark = pixels(MARK_POINTS);
         for &(mark_x, mark_y) in &self.marks[..self.mark_count] {
             let (left, top) = (mark_x - mark / 2, mark_y - mark / 2);
-            // A mark left where the panel now is stays under it.
-            if left + mark > width {
+            // A mark left where the panel or the band now is stays under it.
+            if left + mark > width || top + mark > height {
                 continue;
             }
             canvas.fill(left, top, mark, mark, MARK);
@@ -230,12 +230,13 @@ impl Overlay {
         if let Some((cursor_x, cursor_y)) = self.cursor {
             let arm = pixels(CROSS_POINTS);
             let thickness = pixels(CROSS_THICKNESS_POINTS);
-            // Its arm stops at the panel: never over a button.
-            let left = cursor_x - arm;
-            let right = (cursor_x + arm + 1).min(width);
-            canvas.fill(left, cursor_y, right - left, thickness, CROSS);
-            if cursor_x < width {
-                canvas.fill(cursor_x, cursor_y - arm, thickness, 2 * arm + 1, CROSS);
+            // Its arms stop at the panel and at the band: never over a button.
+            if cursor_x < width && cursor_y < height {
+                let (left, top) = (cursor_x - arm, cursor_y - arm);
+                let right = (cursor_x + arm + 1).min(width);
+                let bottom = (cursor_y + arm + 1).min(height);
+                canvas.fill(left, cursor_y, right - left, thickness, CROSS);
+                canvas.fill(cursor_x, top, thickness, bottom - top, CROSS);
             }
         }
     }
@@ -339,7 +340,7 @@ mod tests {
         for (width, height) in [(1, 1), (7, 3), (640, 400)] {
             let mut canvas = Canvas::with_capacity(640 * 400);
             canvas.resize(width, height);
-            overlay.draw(&mut canvas, 2.0, 8.3, i64::from(width));
+            overlay.draw(&mut canvas, 2.0, 8.3, (i64::from(width), i64::from(height)));
         }
     }
 
@@ -353,7 +354,7 @@ mod tests {
         overlay.set_cursor(Some((295.0, 200.0)));
         let mut canvas = Canvas::with_capacity(640 * 400);
         canvas.resize(640, 400);
-        overlay.draw(&mut canvas, 1.0, 8.3, 300);
+        overlay.draw(&mut canvas, 1.0, 8.3, (300, 400));
         for x in 300..640 {
             for y in 0..400 {
                 assert_eq!(canvas.pixel(x, y), Some(Pixel::default()), "{x}, {y}");

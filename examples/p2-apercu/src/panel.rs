@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use crate::banner::Figures;
 use crate::canvas::{Canvas, Pixel, rgb};
+use crate::command::{Action, COMMANDS};
 use crate::font;
-use crate::input::Action;
 
 /// The width of the panel, in points.
 const PANEL_POINTS: f64 = 300.0;
@@ -95,8 +95,8 @@ const BUTTON_EDGE: Pixel = rgb(90, 95, 115);
 /// The title of the section of state.
 const STATE_TITLE: &str = "STATE";
 
-/// The title of the section of buttons.
-const BUTTONS_TITLE: &str = "COMMANDS";
+/// The title of the section of buttons, one per command.
+const COMMANDS_TITLE: &str = "COMMANDS";
 
 /// The names of the lines of state, top first; [`Panel::update`] writes their values in this
 /// order.
@@ -111,59 +111,6 @@ const ROWS: [&str; 10] = [
     "WORLD",
     "SQUARES",
     "PANEL",
-];
-
-/// A button: the action it plays, what it says, and the key that plays the same action.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Button {
-    /// The action, the same a key plays.
-    pub(crate) action: Action,
-    /// What it says.
-    pub(crate) label: &'static str,
-    /// What it says while its action holds (the world paused), if something else.
-    pub(crate) label_on: Option<&'static str>,
-    /// The key that plays the same action.
-    pub(crate) key: &'static str,
-}
-
-/// The buttons, top first.
-pub(crate) const BUTTONS: [Button; 6] = [
-    Button {
-        action: Action::TogglePause,
-        label: "PAUSE THE WORLD",
-        label_on: Some("RESUME THE WORLD"),
-        key: "P",
-    },
-    Button {
-        action: Action::MoreEntities,
-        label: "10× MORE ENTITIES",
-        label_on: None,
-        key: "+",
-    },
-    Button {
-        action: Action::FewerEntities,
-        label: "10× FEWER ENTITIES",
-        label_on: None,
-        key: "-",
-    },
-    Button {
-        action: Action::NextPattern,
-        label: "NEXT PATTERN",
-        label_on: None,
-        key: "SPACE",
-    },
-    Button {
-        action: Action::TogglePanel,
-        label: "HIDE THE PANEL",
-        label_on: None,
-        key: "H",
-    },
-    Button {
-        action: Action::Quit,
-        label: "QUIT",
-        label_on: None,
-        key: "ESC",
-    },
 ];
 
 /// A rectangle of the image, in pixels: its top left corner and its size.
@@ -236,8 +183,8 @@ pub(crate) struct Layout {
     row_height: i64,
     /// The top of the title of the buttons.
     buttons_title: i64,
-    /// The buttons, in the order of [`BUTTONS`].
-    pub(crate) buttons: [Rect; BUTTONS.len()],
+    /// The buttons, in the order of [`COMMANDS`].
+    pub(crate) buttons: [Rect; COMMANDS.len()],
     /// The space between the edge of a button and its text.
     inset: i64,
 }
@@ -275,12 +222,12 @@ pub(crate) fn layout(width: u32, height: u32, scale: f64, top: i64, bottom: i64)
     let inset = pixels(BUTTON_INSET_POINTS);
     // Every button says all it has to say: its longest label, and its key.
     let room_dots = (text_width - 2 * inset) / dot;
-    let texts_fit = BUTTONS.iter().all(|button| {
+    let texts_fit = COMMANDS.iter().all(|button| {
         let label =
             font::width_in_dots(button.label).max(button.label_on.map_or(0, font::width_in_dots));
-        label + KEY_GAP_DOTS + font::width_in_dots(button.key) <= room_dots
+        label + KEY_GAP_DOTS + font::width_in_dots(button.key_label) <= room_dots
     });
-    let last = buttons[BUTTONS.len() - 1];
+    let last = buttons[COMMANDS.len() - 1];
     if !texts_fit || last.bottom() + padding > bottom {
         return None;
     }
@@ -305,7 +252,7 @@ pub(crate) fn layout(width: u32, height: u32, scale: f64, top: i64, bottom: i64)
 
 impl Layout {
     /// The button under the point `x`, `y` of the image, in pixels, if one is: its place in
-    /// [`BUTTONS`].
+    /// [`COMMANDS`].
     pub(crate) fn button_at(&self, x: f64, y: f64) -> Option<usize> {
         if !self.panel.contains(x, y) {
             return None;
@@ -375,7 +322,7 @@ pub(crate) struct Panel {
     layout: Option<Layout>,
     /// The mouse, in pixels of the image, if over the window.
     pointer: Option<(f64, f64)>,
-    /// The button under the mouse, and the one held down: places in [`BUTTONS`].
+    /// The button under the mouse, and the one held down: places in [`COMMANDS`].
     hovered: Option<usize>,
     pressed: Option<usize>,
     /// The values of the lines of state, in the order of [`ROWS`], in their reserved room.
@@ -485,23 +432,23 @@ impl Panel {
     pub(crate) fn release(&mut self) -> Option<Action> {
         let pressed = self.pressed.take()?;
         self.stale = true;
-        (self.hovered == Some(pressed)).then_some(BUTTONS[pressed].action)
+        (self.hovered == Some(pressed)).then_some(COMMANDS[pressed].action)
     }
 
     /// The action of the button under the mouse, if any.
     pub(crate) fn hovered(&self) -> Option<Action> {
-        self.hovered.map(|index| BUTTONS[index].action)
+        self.hovered.map(|index| COMMANDS[index].action)
     }
 
     /// The action of the button held down, if any.
     pub(crate) fn pressed(&self) -> Option<Action> {
-        self.pressed.map(|index| BUTTONS[index].action)
+        self.pressed.map(|index| COMMANDS[index].action)
     }
 
     /// The middle of the button of `action`, in pixels of the image, if the panel is drawn.
     pub(crate) fn middle_of(&self, action: Action) -> Option<(f64, f64)> {
         let layout = self.drawn_layout()?;
-        let index = BUTTONS.iter().position(|button| button.action == action)?;
+        let index = COMMANDS.iter().position(|button| button.action == action)?;
         Some(layout.buttons[index].middle())
     }
 
@@ -509,7 +456,7 @@ impl Panel {
     /// edge. `None` if the panel is not drawn, or the color is none of a button's.
     pub(crate) fn look_in(&self, canvas: &Canvas, action: Action) -> Option<Look> {
         let layout = self.drawn_layout()?;
-        let index = BUTTONS.iter().position(|button| button.action == action)?;
+        let index = COMMANDS.iter().position(|button| button.action == action)?;
         let button = layout.buttons[index];
         let inside = EDGE_PIXELS + 1;
         let pixel = canvas.pixel(button.x + inside, button.y + inside)?;
@@ -628,10 +575,10 @@ impl Panel {
             layout.buttons_title,
             dot,
             TITLE,
-            BUTTONS_TITLE,
+            COMMANDS_TITLE,
         );
         let text_top = (layout.buttons[0].height - font::GLYPH_HEIGHT * dot) / 2;
-        for (index, (button, rect)) in BUTTONS.iter().zip(&layout.buttons).enumerate() {
+        for (index, (button, rect)) in COMMANDS.iter().zip(&layout.buttons).enumerate() {
             let look = self.look(index);
             canvas.fill(rect.x, rect.y, rect.width, rect.height, look.color());
             canvas.frame(
@@ -648,8 +595,8 @@ impl Panel {
             };
             let y = rect.y + text_top;
             font::draw(canvas, rect.x + layout.inset, y, dot, INK, label);
-            let key_x = rect.right() - layout.inset - font::width_in_dots(button.key) * dot;
-            font::draw(canvas, key_x, y, dot, KEY_INK, button.key);
+            let key_x = rect.right() - layout.inset - font::width_in_dots(button.key_label) * dot;
+            font::draw(canvas, key_x, y, dot, KEY_INK, button.key_label);
         }
     }
 

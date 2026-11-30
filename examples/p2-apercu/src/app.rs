@@ -21,7 +21,8 @@ use crate::args::{self, Options, Parsed};
 use crate::banner::{self, Banner, Figures};
 use crate::canvas::{Canvas, pixel_count};
 use crate::card::{self, Pattern};
-use crate::input::{self, Action};
+use crate::command::{self, Action, Answer, Band, Refusal, Source};
+use crate::input;
 use crate::overlay::Overlay;
 use crate::panel::Panel;
 use crate::presenter::{self, Presenter, Shown};
@@ -214,6 +215,8 @@ struct Running {
     banner: Banner,
     /// The panel of commands, on the right side of the image.
     panel: Panel,
+    /// The band at the bottom of the image: the last command played and its answer.
+    band: Band,
     /// The mouse, in pixels of the image, if over the window.
     cursor: Option<(f64, f64)>,
     modifiers: ModifiersState,
@@ -235,15 +238,19 @@ impl Running {
 
     /// Starts making a world of the entities of this one, times `times`, divided by `divided`,
     /// between [`BASE_ENTITIES`] and [`MAX_ENTITIES`], on a thread of its own: off the image, never
-    /// during one. One at a time; the same number, nothing.
-    fn make_world(&mut self, times: u64, divided: u64) {
-        if self.making.is_some() {
-            return;
+    /// during one. One at a time; the same number, refused.
+    fn make_world(&mut self, times: u64, divided: u64) -> Answer {
+        if let Some((making, _)) = &self.making {
+            return Err(Refusal::Making(*making));
         }
-        let entities = (self.swarm.entities().saturating_mul(times) / divided)
-            .clamp(BASE_ENTITIES, MAX_ENTITIES);
-        if entities == self.swarm.entities() {
-            return;
+        let current = self.swarm.entities();
+        let entities = (current.saturating_mul(times) / divided).clamp(BASE_ENTITIES, MAX_ENTITIES);
+        if entities == current {
+            return Err(if times > divided {
+                Refusal::Most(current)
+            } else {
+                Refusal::Fewest(current)
+            });
         }
         let (sender, receiver) = sync_channel(1);
         let rate_hz = self.rate_hz;
@@ -256,6 +263,7 @@ impl Running {
             Ok(_) => self.making = Some((entities, receiver)),
             Err(error) => eprintln!("p2-apercu: a world of {entities} entities: {error}"),
         }
+        Ok(())
     }
 
     /// Takes the world made, if it is ready, in place of this one, which ends on a thread of its
@@ -453,6 +461,7 @@ impl App {
             },
             banner: Banner::new(BANNER_NAME),
             panel: Panel::new(),
+            band: Band::new(),
             cursor: None,
             modifiers: ModifiersState::empty(),
             occluded: false,
@@ -481,47 +490,51 @@ impl App {
             running.card_drawn = false;
         }
         let scale = running.window.scale_factor();
-        // The panel under the banner, down to the bottom of the image; the mouse follows it.
+        // The panel under the banner, down to the band at the bottom; the mouse follows it.
         let (width, height) = (extent.width, extent.height);
+        let free_height = command::above_band(height, scale);
         running.panel.place(
             width,
             height,
             scale,
             banner::height_px(scale) + 1,
-            i64::from(height),
+            free_height,
         );
         running.follow_cursor();
-        // The panel is painted in the layer of the pattern, which is drawn again when the panel
-        // leaves a place.
+        // The panel and the band are painted in the layer of the pattern, which is drawn again
+        // when the panel leaves a place.
         if !running.card_drawn || running.panel.layer_outdated() {
             running.card.resize(width, height);
             card::draw(&mut running.card, scale, running.pattern);
             running.panel.layer_redrawn();
+            running.band.layer_redrawn();
             running.card_drawn = true;
         }
         running
             .panel
             .paint(&mut running.card, running.swarm.paused());
+        running.band.paint(&mut running.card, scale);
         running.frame.copy_from(&running.card);
         running.take_made_world()?;
-        // What lives keeps to the part of the image the panel leaves.
-        let free_width = running.panel.free_width(width);
+        // What lives keeps to the part of the image the panel and the band leave.
+        let free = (running.panel.free_width(width), free_height);
         running
             .swarm
-            .step_and_draw(&mut running.frame, scale, free_width)?;
+            .step_and_draw(&mut running.frame, scale, free)?;
         running
             .overlay
-            .draw(&mut running.frame, scale, running.period_ms, free_width);
+            .draw(&mut running.frame, scale, running.period_ms, free);
         running.banner.draw(&mut running.frame, scale);
         let shown = running.presenter.present(running.frame.bytes())?;
         if let Some(test) = self.self_test.as_mut() {
             match shown {
                 Shown::Presented => {
                     let surface = running.presenter.extent();
-                    let layout = running
-                        .panel
-                        .drawn_layout()
-                        .map_or(Ok(()), |layout| layout.check(width, height, scale));
+                    let layout = running.panel.drawn_layout().map_or(Ok(()), |layout| {
+                        // Above the band: nothing of the panel under it.
+                        let above = u32::try_from(free_height).unwrap_or_default();
+                        layout.check(width, above, scale)
+                    });
                     let look = test
                         .watched()
                         .and_then(|action| running.panel.look_in(&running.frame, action));
@@ -539,6 +552,7 @@ impl App {
                         layout,
                         look,
                         cross: running.overlay.has_cursor(),
+                        last: running.band.last(),
                         marks: running.overlay.marks(),
                     });
                 }
@@ -559,42 +573,48 @@ impl App {
         Ok(())
     }
 
-    /// Plays `action`, whether a key or a button of the panel asks it: one code per action.
-    fn perform(&mut self, event_loop: &ActiveEventLoop, action: Action) {
+    /// Plays `action`, whether a key or a button of the panel asks it, `source` saying which: one
+    /// code per action. The band says its command and its answer.
+    fn perform(&mut self, event_loop: &ActiveEventLoop, action: Action, source: Source) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        match action {
+        let answer = match action {
             Action::Quit => {
                 if let Some(test) = self.self_test.as_mut() {
                     test.quit_asked();
                 }
                 event_loop.exit();
+                Ok(())
             }
             Action::NextPattern => {
                 running.pattern = running.pattern.next();
                 running.card_drawn = false;
+                Ok(())
             }
             Action::MoreEntities => running.make_world(ENTITY_FACTOR, 1),
             Action::FewerEntities => running.make_world(1, ENTITY_FACTOR),
-            Action::TogglePause => running.swarm.toggle_pause(),
+            Action::TogglePause => {
+                running.swarm.toggle_pause();
+                Ok(())
+            }
             Action::TogglePanel => {
                 running.panel.toggle_shown();
                 running.follow_cursor();
+                Ok(())
             }
-            Action::Nothing => {}
-        }
+        };
+        running.band.record(action, source, answer);
     }
 
-    /// A key pressed: Escape or Cmd+Q closes, Space changes the pattern, `+` and `-` (and the
-    /// arrows up and down) change the entities by ten times, P pauses the world, H hides or
-    /// shows the panel.
+    /// A key pressed: the command that has it plays (see the table of `command.rs`).
     fn key(&mut self, event_loop: &ActiveEventLoop, logical: &Key, physical: PhysicalKey) {
         let Some(running) = self.running.as_ref() else {
             return;
         };
-        let action = input::key_action(logical, physical, running.modifiers);
-        self.perform(event_loop, action);
+        if let Some(action) = command::key_action(logical, physical, running.modifiers) {
+            self.perform(event_loop, action, Source::Key);
+        }
     }
 
     /// The mouse moved to `cursor`, in pixels of the image, or left the window (`None`).
@@ -620,7 +640,7 @@ impl App {
             }
             ElementState::Released => {
                 if let Some(action) = running.panel.release() {
-                    self.perform(event_loop, action);
+                    self.perform(event_loop, action, Source::Button);
                 }
             }
         }
@@ -647,7 +667,9 @@ impl App {
             Next::Apply(Order::Entities(entities)) => {
                 if let Some(running) = self.running.as_mut() {
                     let current = running.swarm.entities();
-                    running.make_world(entities, current);
+                    if let Err(refusal) = running.make_world(entities, current) {
+                        self.fail(event_loop, format!("self-test: {refusal:?}"));
+                    }
                 }
                 None
             }
@@ -711,7 +733,7 @@ impl App {
                 Ok(())
             }
             // By its place on the keyboard, as the keys of the panel and of the pause are read.
-            Gesture::Key(code) => {
+            Gesture::Key(code, _) => {
                 self.key(
                     event_loop,
                     &Key::Unidentified(NativeKey::Unidentified),
@@ -768,9 +790,9 @@ impl App {
                 println!(
                     "p2-apercu: self-test passed: {steps} steps, {} sizes shown and checked \
                      image by image, minimized and restored, hidden and shown, ten times the \
-                     entities and back, every button of the panel clicked and its effect seen, a \
-                     click released off its button doing nothing, back to {}x{} pixels, closed \
-                     by its button",
+                     entities and back, every button of the panel clicked and its effect seen, the \
+                     band saying each command and a refusal, a click released off its button \
+                     doing nothing, back to {}x{} pixels, closed by its button",
                     test.sizes_reached(),
                     test.start_size().width,
                     test.start_size().height,
