@@ -678,14 +678,12 @@ impl Drop for Served {
 struct RestCounts {
     lots: u64,
     sleeps: u64,
-    journal_lots: u64,
-    drains_posted: u64,
+    journal_wakes: u64,
 }
 
-/// Waits for the loop of `state` at rest — asleep, and no record of the journal left for its
-/// next lot — and reads its counts there: between two looks at the loop asleep that find the
-/// same lots, so that no lot ran while they were read, and no count is read half-way through
-/// one.
+/// Waits for the loop of `state` at rest — asleep, and no record of the journal left in the
+/// rings — and reads its counts there: between two looks at the loop asleep that find the same
+/// lots, so that no lot ran while they were read, and no count is read half-way through one.
 fn counts_at_rest(state: &HostState, what: &str) -> RestCounts {
     wait_for_value(what, || {
         if !(state.asleep() && !t3dd_journal::any_ring_pending()) {
@@ -695,29 +693,35 @@ fn counts_at_rest(state: &HostState, what: &str) -> RestCounts {
         let counts = RestCounts {
             lots,
             sleeps: state.sleeps(),
-            journal_lots: state.journal_lots(),
-            drains_posted: state.drains_posted(),
+            journal_wakes: state.journal_wakes(),
         };
         (state.asleep() && state.lots() == lots).then_some(counts)
     })
 }
 
-/// What a loop did between two rests: each lot follows a sleep it woke from, or is one the
-/// records of the journal asked when they waited with no drain posted, and each of those
-/// posted a drain. A loop that turns without a sleep, or that runs a lot too many for a wake,
-/// fails here.
-fn assert_rested(before: RestCounts, after: RestCounts) {
+/// What a loop did between two rests woken by hand: each lot follows a sleep it woke from. A
+/// loop that turns without a sleep, or that runs a lot too many for a wake, fails here.
+fn assert_one_lot_per_sleep(before: RestCounts, after: RestCounts) {
     let lots = after.lots - before.lots;
     let sleeps = after.sleeps - before.sleeps;
-    let journal_lots = after.journal_lots - before.journal_lots;
-    let drains = after.drains_posted - before.drains_posted;
     assert!(
-        lots <= sleeps + journal_lots,
-        "at most one lot per sleep, beside the lots of the journal: {lots} lots, {sleeps} sleeps, {journal_lots} lots of the journal"
+        lots <= sleeps,
+        "at most one lot per sleep: {lots} lots, {sleeps} sleeps"
     );
+}
+
+/// What a loop did between two rests the journal woke: it was woken, and ran no lot and
+/// counted no sleep; its drain was posted on its way back to sleep. A wake of the journal that
+/// raises the mark of the loop runs a lot, and fails here.
+fn assert_woken_by_the_journal_alone(before: RestCounts, after: RestCounts) {
     assert!(
-        journal_lots <= drains,
-        "each lot of the journal posts a drain: {journal_lots} lots of the journal, {drains} drains posted"
+        after.journal_wakes > before.journal_wakes,
+        "the journal woke the loop: {before:?} then {after:?}"
+    );
+    assert_eq!(
+        (after.lots, after.sleeps),
+        (before.lots, before.sleeps),
+        "a wake of the journal runs no lot and counts no sleep: {before:?} then {after:?}"
     );
 }
 
@@ -737,14 +741,19 @@ fn service_only_loop_sleeps_at_rest() {
         let before = counts_at_rest(&served.state, "the rest of the loop");
         if round % 2 == 0 {
             served.waker.wake();
+            wait_for("the lot of the wake", || served.state.lots() > before.lots);
+            let after = counts_at_rest(&served.state, "the rest after the lot of the wake");
+            assert_one_lot_per_sleep(before, after);
         } else {
-            // The journal wakes the loop of the host that runs: back at rest, its own records
-            // (its drain) never wake it again.
+            // The journal wakes the loop of the host that runs, which posts the drain and
+            // sleeps again: its own records (its drain) never wake it into a lot.
             t3dd_journal::journal!(info, "test.rest", "a record that wakes the loop at rest");
+            wait_for("the wake of the journal", || {
+                served.state.journal_wakes() > before.journal_wakes
+            });
+            let after = counts_at_rest(&served.state, "the rest after the record, drained");
+            assert_woken_by_the_journal_alone(before, after);
         }
-        wait_for("the lot of the wake", || served.state.lots() > before.lots);
-        let after = counts_at_rest(&served.state, "the rest after the lot of the wake");
-        assert_rested(before, after);
     }
     drop(served.end());
 }
@@ -777,18 +786,13 @@ fn a_host_launched_after_another_is_woken_by_the_journal() {
         "test.next",
         "a record written while the next host sleeps"
     );
-    wait_for("the lot the record woke", || {
-        next.state.lots() > before.lots
+    wait_for("the wake of the journal", || {
+        next.state.journal_wakes() > before.journal_wakes
     });
-    // Back at rest, the record drained. By a drain this lot posted, or by the one still on its
-    // way from the lot before, which takes too what was written while it drained: no new drain
-    // is asked of the loop then.
+    // Back at rest, the record drained, by the drain the loop posted on its way back to sleep
+    // or by the one still on its way, and no lot run.
     let after = counts_at_rest(&next.state, "the rest of the next host after the record");
-    assert!(
-        after.sleeps > before.sleeps,
-        "the journal woke the loop of the next host: {before:?} then {after:?}"
-    );
-    assert_rested(before, after);
+    assert_woken_by_the_journal_alone(before, after);
     drop(next.end());
 }
 
@@ -809,11 +813,11 @@ fn a_second_running_host_is_refused() {
     );
     // Nothing of the running host was touched: the journal still wakes its loop.
     t3dd_journal::journal!(info, "test.second", "a record after the refusal");
-    wait_for("the lot the record woke", || {
-        running.state.lots() > before.lots
+    wait_for("the wake of the journal", || {
+        running.state.journal_wakes() > before.journal_wakes
     });
     let after = counts_at_rest(&running.state, "the rest after the record");
-    assert!(after.sleeps > before.sleeps, "{before:?} then {after:?}");
+    assert_woken_by_the_journal_alone(before, after);
     // Once it stops, the next host starts.
     drop(running.end());
     drop(project.launch(&arguments, &[]));

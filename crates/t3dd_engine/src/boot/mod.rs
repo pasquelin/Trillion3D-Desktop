@@ -932,7 +932,6 @@ pub(crate) fn start_on(
         topology_read: None,
         topology_waits: TopologyWait::None,
         drain_refused: false,
-        lot_for_journal: false,
     };
     Ok(RunningHost {
         service_loop,

@@ -24,7 +24,7 @@ mod tests;
 mod world;
 
 use core::any::{Any, TypeId};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::{Arc, OnceLock};
 use std::task::Wake;
 use std::thread::Thread;
@@ -65,18 +65,23 @@ use crate::tasks::{EnergyFollower, SchedulerFacts, scheduler_config};
 /// `setting.user.save`; the source of the agent of the server follows it.
 pub const SAVES_SOURCE: u32 = 1;
 
-/// What wakes the loop: the registry, the journal, a task of the service, the end of the
-/// server, the stop. A wake is a mark the loop takes before it sleeps, and an unpark: one that
-/// comes while the loop decides to sleep is seen by its last look, or ends its park at once.
+/// What wakes the loop: the registry, a task of the service, the end of the server, the stop.
+/// A wake is a mark the loop takes before it sleeps, and an unpark: one that comes while the
+/// loop decides to sleep is seen by its last look, or ends its park at once. The journal only
+/// unparks it, raising no mark: the loop posts the drain where it decides to sleep, and runs no
+/// lot for it.
 pub struct LoopWaker {
     /// The thread that runs the loop, known at its first run: a host may be started on one
     /// thread and served on another.
     thread: OnceLock<Thread>,
     /// Woken since the loop last looked.
     woken: AtomicBool,
-    /// The wakes of the registry, as the state of the host counts them: the one thing of that
-    /// state it holds, so that nothing the registry holds holds the registry.
+    /// The wakes of the registry, as the state of the host counts them: with `journal_wakes`,
+    /// the one thing of that state it holds, so that nothing the registry holds holds the
+    /// registry.
     wakes: Arc<AtomicU64>,
+    /// The wakes of the journal, as the state of the host counts them.
+    journal_wakes: Arc<AtomicU64>,
 }
 
 impl LoopWaker {
@@ -86,6 +91,7 @@ impl LoopWaker {
             thread: OnceLock::new(),
             woken: AtomicBool::new(false),
             wakes: Arc::clone(&state.wakes),
+            journal_wakes: Arc::clone(&state.journal_wakes),
         }
     }
 
@@ -99,6 +105,18 @@ impl LoopWaker {
         }
     }
 
+    /// Wakes the loop for the journal: its thread unparked, no mark raised, so that the loop
+    /// runs no lot for it and counts no sleep; it asks whether a ring waits for a drain where it
+    /// decides to sleep again. Lock-free, allocates nothing. Before the first run, nothing: the
+    /// loop starts with a lot, whose end posts the drain.
+    fn wake_for_journal(&self) {
+        // Relaxed: a count read by `engine.host.status` and the tests, ordering nothing.
+        self.journal_wakes.fetch_add(1, Ordering::Relaxed);
+        if let Some(thread) = self.thread.get() {
+            thread.unpark();
+        }
+    }
+
     /// Whether a wake came since the last look, and forgets it.
     fn take(&self) -> bool {
         self.woken.swap(false, Ordering::AcqRel)
@@ -106,15 +124,15 @@ impl LoopWaker {
 }
 
 /// The waker the journal holds: the loop's, shared, as the waker of a task of the standard
-/// library.
+/// library. It unparks the loop and raises no mark (`LoopWaker::wake_for_journal`).
 pub struct JournalWaker(pub Arc<LoopWaker>);
 
 impl Wake for JournalWaker {
     fn wake(self: Arc<Self>) {
-        self.0.wake();
+        self.0.wake_for_journal();
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        self.0.wake();
+        self.0.wake_for_journal();
     }
 }
 
@@ -130,12 +148,17 @@ pub(crate) fn forget_posted_drain() {
 }
 
 /// The drain of the journal, a task of the band `Service`: the records of every ring moved to
-/// the history and the file. Records written while it drained are drained by it too, unless a
-/// lot posted a drain meanwhile.
+/// the history and the file. Records written while it drained are drained by it too, unless the
+/// loop posted a drain meanwhile.
 fn drain_journal(_context: &TaskContext<'_>, _payload: TaskPayload) {
     loop {
         let _drained = t3dd_journal::drain();
         DRAIN_POSTED.store(false, Ordering::Release);
+        // Between the flag lowered and the last look at the rings: either this look sees the
+        // mark of a record written meanwhile, or the writer's barrier comes after this one, and
+        // the loop, woken by it or deciding to sleep after it, finds the flag lowered and posts
+        // the drain (core.md amendment 25 point 261).
+        fence(Ordering::SeqCst);
         if !t3dd_journal::any_ring_pending() || DRAIN_POSTED.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -300,12 +323,9 @@ pub struct ServiceOnlyLoop {
     pub(crate) topology_read: Option<CpuTopology>,
     /// Where the topology read again stands on its way to the scheduler.
     pub(crate) topology_waits: TopologyWait,
-    /// Whether the scheduler refused a drain of the journal since the last wake: no lot is run
-    /// for the journal until the next one.
+    /// Whether the scheduler refused a drain of the journal since the last wake: the loop posts
+    /// none on its way to sleep until the next one; a lot still posts one at its end.
     pub(crate) drain_refused: bool,
-    /// Whether the lot that runs follows no sleep of `run_until`: when it posts a drain, records
-    /// of the journal waited with no drain posted, and it is counted among the journal's lots.
-    pub(crate) lot_for_journal: bool,
 }
 
 /// Fixed (structure): a lot that applied no call.
@@ -381,8 +401,8 @@ impl ServiceOnlyLoop {
         self.active_since_poll |= changed || applied != NO_CALL;
         self.serve_scheduler();
         self.post_journal_drain();
-        // Release: who reads this count (in acquire) reads with it the sleep or the count of
-        // the journal that came before this lot.
+        // Release: who reads this count (in acquire) reads with it the sleep that came before
+        // this lot.
         self.state.lots.fetch_add(1, Ordering::Release);
         LotReport { changed, applied }
     }
@@ -570,12 +590,8 @@ impl ServiceOnlyLoop {
             self.drain_refused = true;
             return;
         }
-        // Release, both: who reads the lots of the journal (in acquire) reads with them the
-        // drains each one posted.
-        self.state.drains_posted.fetch_add(1, Ordering::Release);
-        if self.lot_for_journal {
-            self.state.journal_lots.fetch_add(1, Ordering::Release);
-        }
+        // Relaxed: a count read by `engine.host.status` and the tests, ordering nothing.
+        self.state.drains_posted.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Posts the rereading of the topology and of the energy that `task.topology.reread`
@@ -700,36 +716,41 @@ impl ServiceOnlyLoop {
     }
 
     /// Whether work waits that a lot would serve now: a wake, the registry's global work, a
-    /// due past, facts to push, a rereading ended, records of the journal no drain takes.
+    /// due past, facts to push, a rereading ended. Records of the journal are no lot's work:
+    /// when a ring waits, the drain is posted here, and the loop goes on to sleep.
     fn has_work(&mut self) -> bool {
         if self.waker.take() {
             self.drain_refused = false;
             return true;
         }
-        self.commands.global_work()
+        if self.commands.global_work()
             || self.pending_facts.is_some()
             || self.topology_waits == TopologyWait::Pass
             || self.reread_ended()
             || self.next_due().is_some_and(|due| due <= self.clock.now())
-            || (!self.drain_refused
-                && t3dd_journal::any_ring_pending()
-                && !DRAIN_POSTED.load(Ordering::Acquire))
+        {
+            return true;
+        }
+        if !self.drain_refused && t3dd_journal::any_ring_pending() {
+            // Between the arming (or the return of the park a record caused) and the exchange
+            // of the flag of the drain: either the exchange reads the flag lowered by the drain
+            // on its way, or a later write, or that drain's last look sees the record
+            // (core.md amendment 25 point 261). Only when a ring waits.
+            fence(Ordering::SeqCst);
+            self.post_journal_drain();
+        }
+        false
     }
 
     /// Runs lots until `done` holds after a lot, asleep between two when no work waits: the
     /// thread parks until a wake or its next due, never on a delay of its own. A sleep is
     /// counted once the loop woke to work; a return of the park with nothing to do (the mark
-    /// of a wake a lot served already) parks again, uncounted.
+    /// of a wake a lot served already, or a wake of the journal, whose drain is posted on the
+    /// way back to sleep) parks again, uncounted.
     pub fn run_until(&mut self, done: &dyn Fn(&Self) -> bool) {
         let _runs_here = self.waker.thread.get_or_init(std::thread::current);
-        let mut slept = false;
         loop {
-            // A lot that follows no sleep is the journal's when it posts a drain: records
-            // waited, and no drain was posted.
-            self.lot_for_journal = !slept;
             self.lot();
-            self.lot_for_journal = false;
-            slept = false;
             if done(self) {
                 return;
             }
@@ -755,7 +776,6 @@ impl ServiceOnlyLoop {
                 if self.has_work() {
                     // Release: who reads this count (in acquire) reads the loop awake.
                     self.state.sleeps.fetch_add(1, Ordering::Release);
-                    slept = true;
                     break;
                 }
             }

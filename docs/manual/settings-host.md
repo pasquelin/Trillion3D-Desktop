@@ -156,11 +156,11 @@ a person, never from the engine itself.
 
 `engine.host.status` answers what the host's loop and its server did: the lots run, those that
 changed a set, the times the loop slept (each counted once it woke to work) and the times the
-registry called its wake, the lots run without a sleep because records of the journal waited
-with no drain on its way (`journal_lots`) and the drains of the journal the loop posted
-(`drains_posted`), whether it serves, and the counters of the server's gate (envelopes no call
-waited for, rounds and sleeps of its router, calls waiting for a place). At rest, each lot
-follows a sleep, or is one of `journal_lots`, each of which posted a drain.
+registry called its wake, the times the journal woke it (`journal_wakes`) and the drains of
+the journal the loop posted (`drains_posted`), whether it serves, and the counters of the
+server's gate (envelopes no call waited for, rounds and sleeps of its router, calls waiting for
+a place). At rest, each lot follows a sleep: a wake of the journal runs no lot and counts no
+sleep, the loop posts the drain on its way back to sleep.
 
 ## What it costs
 
