@@ -143,6 +143,12 @@ impl InjectionCall<'_> {
         let number = if self.next < self.end {
             self.next
         } else {
+            // No caller of the crate writes past its reservation: a debug build says the one
+            // that would.
+            debug_assert!(
+                self.next < self.end,
+                "a call writes more injections than it reserved"
+            );
             shared.injections.seq.fetch_add(1, Ordering::Relaxed)
         };
         // The order in the queue, and the number an injected axis keeps: the low bits of the
