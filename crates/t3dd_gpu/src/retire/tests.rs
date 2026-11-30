@@ -27,7 +27,7 @@ use crate::memory::kinds::{
     BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, ResourceState,
     TextureDesc, TextureFormat, TextureUsage,
 };
-use crate::memory::range_buffer::{RangeBuffer, RangeId};
+use crate::memory::range_buffer::{PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::{GpuError, codes};
@@ -1807,9 +1807,7 @@ fn large_then_small(device: &GpuDevice) -> (RangeBuffer, [(RangeId, Vec<u8>); 2]
         let range = ranges
             .take_range(bytes, 1)
             .unwrap_or_else(|| panic!("a range"));
-        let pattern: Vec<u8> = (0..bytes)
-            .map(|at| u8::try_from((at + bytes) % u64::from(u8::MAX)).unwrap_or(0) + 1)
-            .collect();
+        let pattern = image_bytes(bytes, 0);
         ranges
             .write(range, 0, &pattern)
             .unwrap_or_else(|error| panic!("written: {error}"));
@@ -1818,9 +1816,26 @@ fn large_then_small(device: &GpuDevice) -> (RangeBuffer, [(RangeId, Vec<u8>); 2]
     (ranges, written)
 }
 
+/// The bytes of a range of `bytes` at image `image`: each byte its own, distinct from those of
+/// a range of another length at the same place, and changed at every image.
+fn image_bytes(bytes: u64, image: u64) -> Vec<u8> {
+    (0..bytes)
+        .map(|at| u8::try_from((at + bytes + image) % u64::from(u8::MAX)).unwrap_or(0) + 1)
+        .collect()
+}
+
+/// The image `byte` was written at, at `at` of a range of `bytes`, as `image_bytes` writes it:
+/// none for a byte never received.
+fn image_of(byte: u8, at: u64, bytes: u64) -> Option<u64> {
+    let period = u64::from(u8::MAX);
+    let value = u64::from(byte.checked_sub(1)?);
+    Some((value + period - (at + bytes) % period) % period)
+}
+
 /// One send that takes at most `budget` bytes in all, as a region of an image holds them,
-/// copied into `received` at their offset: the offsets of the spans it took bytes of.
-fn send_within(ranges: &mut RangeBuffer, budget: u64, received: &mut [u8]) -> Vec<u64> {
+/// copied into `received` at their offset: the spans it took bytes of, their offset and the
+/// bytes taken.
+fn send_within(ranges: &mut RangeBuffer, budget: u64, received: &mut [u8]) -> Vec<(u64, u64)> {
     let mut left = budget;
     let mut handed = Vec::new();
     ranges
@@ -1831,12 +1846,17 @@ fn send_within(ranges: &mut RangeBuffer, budget: u64, received: &mut [u8]) -> Ve
             received[at..at + count].copy_from_slice(&bytes[..count]);
             left -= taken;
             if taken > 0 {
-                handed.push(offset);
+                handed.push((offset, taken));
             }
             Ok(taken)
         })
         .unwrap_or_else(|error| panic!("a lack of room is no refusal: {error}"));
     handed
+}
+
+/// Whether `handed` took bytes of `range`.
+fn took_of(handed: &[(u64, u64)], range: RangeId) -> bool {
+    handed.iter().any(|&(offset, _)| offset == range.offset())
 }
 
 /// The bytes of `range` in `received`.
@@ -1859,7 +1879,7 @@ fn a_range_larger_than_the_region_arrives_in_pieces() {
         }
         let handed = send_within(&mut ranges, REGION_BYTES, &mut received);
         sends = send;
-        if small_at.is_none() && handed.contains(&small.offset()) {
+        if small_at.is_none() && took_of(&handed, small) {
             small_at = Some(send);
         }
     }
@@ -1886,12 +1906,81 @@ fn a_range_larger_than_the_region_arrives_in_pieces() {
     assert_eq!(ranges.pending_bytes(), whole, "nothing sent, nothing lost");
     received.fill(0);
     let handed = send_within(&mut ranges, REGION_BYTES, &mut received);
-    assert_eq!(handed.first(), Some(&small.offset()));
+    assert_eq!(handed.first(), Some(&(small.offset(), SMALL_RANGE_BYTES)));
     assert_eq!(bytes_of(&received, small), small_bytes.as_slice());
 }
 
+/// Fixed (test): the ranges a test of rewrites writes at every image, the large one and the
+/// small one.
+const REWRITTEN_RANGES: u64 = 2;
+
+#[test]
+fn a_range_rewritten_every_image_arrives_whole() {
+    let device = device(&DeviceOptions::default());
+    let (mut ranges, [(large, _), (small, _)]) = large_then_small(&device);
+    // The bound, in sends: (k + 1) × ⌈2 L ÷ R⌉, k the other ranges listed, R the fewest bytes a
+    // send gives the large range, the small one leaving before it.
+    let fewest = REGION_BYTES - SMALL_RANGE_BYTES;
+    let bound = REWRITTEN_RANGES * (2 * LARGE_RANGE_BYTES).div_ceil(fewest);
+    let mut received = vec![0; usize::try_from(PIECES_BUFFER_BYTES).unwrap_or(0)];
+    let mut small_last = 0;
+    let last = 2 * bound + 1;
+    for image in 1..=last {
+        // Both rewritten whole, every byte changed: the start of each marked at every image.
+        for range in [large, small] {
+            ranges
+                .write(range, 0, &image_bytes(range.bytes(), image))
+                .unwrap_or_else(|error| panic!("written: {error}"));
+        }
+        let handed = send_within(&mut ranges, REGION_BYTES, &mut received);
+        if took_of(&handed, small) {
+            assert!(
+                image - small_last <= 2,
+                "the small range waits at image {image}"
+            );
+            small_last = image;
+        }
+        if image <= bound {
+            continue;
+        }
+        // Every byte of the large range arrived, its end too, written at most the bound ago.
+        for (at, &byte) in (0..).zip(bytes_of(&received, large)) {
+            let written = image_of(byte, at, LARGE_RANGE_BYTES)
+                .unwrap_or_else(|| panic!("byte {at} never arrived, at image {image}"));
+            assert!(
+                image.checked_sub(written).is_some_and(|age| age <= bound),
+                "byte {at} of image {written} at image {image}"
+            );
+        }
+    }
+    assert!(
+        last - small_last < 2,
+        "the small range leaves one image in two"
+    );
+    // Written once and never again: each byte leaves once, none twice.
+    let (mut ranges, [(large, _), (small, _)]) = large_then_small(&device);
+    let mut sent = [0; 2];
+    for _ in 0..bound {
+        if ranges.pending_bytes() == 0 {
+            break;
+        }
+        for (offset, taken) in send_within(&mut ranges, REGION_BYTES, &mut received) {
+            let of_large = (large.offset()..large.offset() + large.bytes()).contains(&offset);
+            sent[usize::from(!of_large)] += taken;
+        }
+    }
+    assert_eq!(ranges.pending_bytes(), 0);
+    assert_eq!(sent, [large.bytes(), small.bytes()]);
+}
+
 /// Fixed (test): the bytes a range costs for its send, as the doc of the buffer of ranges says.
-const SEND_BYTES_PER_RANGE: usize = 40;
+const SEND_BYTES_PER_RANGE: usize = 72;
+/// Fixed (test): the bytes of a span, its start and its end, as that doc says.
+const SPAN_BYTES_SAID: usize = 16;
+/// Fixed (test): the spans of what waits of one node, the one leaving and the fresh one.
+const SPANS_PER_NODE: usize = 2;
+/// Fixed (test): the bytes a send takes of a range written whole, short of the range.
+const SENT_IN_PART: u64 = 16;
 /// Fixed (test): a range written in its middle, at this offset, then given back.
 const WRITTEN_AT: u64 = 40;
 /// Fixed (test): the bytes of the range taken in its place, short of where the first was
@@ -1902,10 +1991,35 @@ const SHORT_RANGE_BYTES: u64 = 16;
 fn the_memory_of_a_range_is_what_its_doc_says() {
     let device = device(&DeviceOptions::default());
     let (ranges, _) = ranges_taken(&device);
+    // A span in 16 bytes; two per node, the one leaving and the fresh one.
+    assert_eq!(SPAN_BYTES, SPAN_BYTES_SAID);
+    assert_eq!(PENDING_BYTES, SPANS_PER_NODE * SPAN_BYTES_SAID);
     // Two nodes per range, and the one of its block, each a state and a place in the list.
     let per_node = SEND_BYTES_PER_RANGE / 2;
     let nodes = usize::try_from(RANGES_MARKED).unwrap_or(0) * 2 + 1;
     assert_eq!(ranges.send_reserve_bytes(), per_node * nodes);
+    // A range sent in part, then marked at its start: the rest leaves first, from where the
+    // part ended, then the byte marked; the start of the span leaving never moves back.
+    let mut ranges = device
+        .create_range_buffer(&buffer_desc(RANGE_BYTES), 1)
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    let range = ranges
+        .take_range(RANGE_BYTES, 1)
+        .unwrap_or_else(|| panic!("a range"));
+    let mut received = vec![0; usize::try_from(RANGE_BYTES).unwrap_or(0)];
+    let handed = send_within(&mut ranges, SENT_IN_PART, &mut received);
+    assert_eq!(handed, vec![(range.offset(), SENT_IN_PART)]);
+    ranges
+        .write(range, 0, &[1])
+        .unwrap_or_else(|error| panic!("written: {error}"));
+    let handed = send_within(&mut ranges, RANGE_BYTES, &mut received);
+    assert_eq!(
+        handed,
+        vec![
+            (range.offset() + SENT_IN_PART, RANGE_BYTES - SENT_IN_PART),
+            (range.offset(), 1)
+        ]
+    );
     // A range written in its middle and given back after its mark: the range taken in its
     // place sends its own bytes only, nothing of the old mark.
     let mut ranges = device
