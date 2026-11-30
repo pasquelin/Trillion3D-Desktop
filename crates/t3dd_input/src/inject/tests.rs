@@ -326,6 +326,25 @@ fn concurrent_injections_agree_within_one_step() -> Outcome {
 }
 
 #[test]
+fn injected_time_never_goes_back() -> Outcome {
+    let (mut rings, port) = injection(8, 1)?;
+    // Two writers: the later in the queue dated earlier. The boundary raises it as it takes
+    // it, before it compares the heads, so that a gesture never lasts less than nothing.
+    port.push(&key(1, true, 10))
+        .map_err(|error| format!("{error:?}"))?;
+    port.push(&key(1, false, 5))
+        .map_err(|error| format!("{error:?}"))?;
+    port.push(&key(2, true, 12))
+        .map_err(|error| format!("{error:?}"))?;
+    let seen: Vec<(u16, u64)> = drained(&mut rings, 20)
+        .iter()
+        .map(|record| (record.code, record.at_ns))
+        .collect();
+    assert_eq!(seen, [(1, 10), (1, 10), (2, 12)]);
+    Ok(())
+}
+
+#[test]
 fn finished_injection_is_never_undone() -> Outcome {
     let (mut rings, port) = injection(8, 1)?;
     let slot = port.devices().first().ok_or("a device")?.slot();

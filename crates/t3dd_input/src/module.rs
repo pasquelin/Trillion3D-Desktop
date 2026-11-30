@@ -20,7 +20,7 @@ use t3dd_module::{
     RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_reflect::value_as;
-use t3dd_settings::{SettingSetDecl, SettingSetValue};
+use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, DedicatedThread};
 
 use crate::board::BoardShape;
@@ -255,6 +255,8 @@ impl ModuleDefinition for InputModule {
             read_retries: values.base.read_retries,
             max_events: values.inject.max_events,
             os_timestamp: values.base.os_timestamp,
+            max_skew_ms: values.timestamp.max_skew_ms,
+            focus: values.focus(),
             kit_paths: self
                 .platform
                 .iter()
@@ -341,6 +343,32 @@ impl PreparedModule for Prepared {
     }
 }
 
+/// Applies the values of the set `set` that take effect at the service point that receives
+/// them, at node S3, off the frame: the rules of the time and of the focus, which the
+/// producers and the rings read at their next event or their next change of focus; the bound
+/// of the reads of the axes and of the events of a call, which the commands read. A set whose
+/// values wait for a restart of the module changes nothing here.
+fn apply(state: &mut InputState, values: &dyn SettingSetValue) {
+    if let Some(base) = value_as::<InputBaseSettings>(values) {
+        state.os_timestamp = base.os_timestamp;
+        state.focus.background = base.background;
+        state.read_retries = base.read_retries;
+    } else if let Some(timestamp) = value_as::<InputTimestampSettings>(values) {
+        state.max_skew_ms = timestamp.max_skew_ms;
+    } else if let Some(focus_loss) = value_as::<InputFocusLossSettings>(values) {
+        state.focus.release = focus_loss.release;
+    } else if let Some(inject) = value_as::<InputInjectSettings>(values) {
+        state.max_events = inject.max_events;
+    } else {
+        return;
+    }
+    state
+        .shared
+        .stamps
+        .set(state.os_timestamp == OsTimestamp::Auto, state.max_skew_ms);
+    state.shared.set_focus_rules(state.focus);
+}
+
 /// Takes the state of the module out of `world`: whether it was there.
 fn remove_state(world: &mut World) -> bool {
     matches!(world.remove_resource::<InputState>(), Ok(Some(_)))
@@ -355,6 +383,18 @@ struct Running {
 
 impl RunningModule for Running {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn settings_changed(
+        &mut self,
+        _set: &'static SettingSetDecl,
+        _changed: &FieldBits,
+        values: &dyn SettingSetValue,
+        ctx: &mut ServiceContext<'_>,
+    ) {
+        if let Ok(mut state) = ctx.world.resource_mut::<InputState>() {
+            apply(&mut state, values);
+        }
+    }
 
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
         // The state and its door leave the world first; the threads of the kit are asked to

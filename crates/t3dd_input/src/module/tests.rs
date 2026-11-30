@@ -627,6 +627,102 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
+    let defaults = Values {
+        base: InputBaseSettings::default(),
+        devices: InputDevicesSettings::default(),
+        touch: InputTouchSettings::default(),
+        timestamp: InputTimestampSettings::default(),
+        focus_loss: InputFocusLossSettings::default(),
+        inject: InputInjectSettings::default(),
+    };
+    let sizes = defaults.ring_sizes()?;
+    let shared = Arc::new(InputShared::new(
+        defaults.shape()?,
+        defaults.stamps(),
+        defaults.focus(),
+        sizes,
+        0,
+    ));
+    let mut rings = InputRings::new(Arc::clone(&shared), sizes);
+    let port = rings
+        .open_injection(&[t3dd_collections::intern("injected-0")?])
+        .ok_or("the injection opens")?
+        .map_err(|error| format!("{error:?}"))?;
+    let mut state = InputState {
+        shared,
+        port,
+        clock: MonotonicClock::start(),
+        read_retries: defaults.base.read_retries,
+        max_events: defaults.inject.max_events,
+        os_timestamp: defaults.base.os_timestamp,
+        max_skew_ms: defaults.timestamp.max_skew_ms,
+        focus: defaults.focus(),
+        kit_paths: Box::new([]),
+    };
+    let mut window = rings.open_producer(ProducerKind::Window).ok_or("open")?;
+    let mut raw = rings.open_producer(ProducerKind::Raw).ok_or("open")?;
+    let keyboard = raw
+        .attach(
+            DeviceKind::Keyboard,
+            InputPath::RawInput,
+            t3dd_collections::intern("keyboard")?,
+            NO_WINDOW,
+            EventTime::received(t3dd_base::Nanos(1)),
+        )
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    // Every rule changed at once, as the service point gives them.
+    apply(
+        &mut state,
+        &InputBaseSettings {
+            os_timestamp: OsTimestamp::Reception,
+            background: crate::settings::Background::Keep,
+            read_retries: 9,
+            ..InputBaseSettings::default()
+        },
+    );
+    apply(&mut state, &InputFocusLossSettings { release: false });
+    apply(
+        &mut state,
+        &InputInjectSettings {
+            max_events: 7,
+            ..InputInjectSettings::default()
+        },
+    );
+    assert_eq!((state.read_retries, state.max_events), (9, 7));
+    // The focus falls: with `keep`, presses are still written; without the release, nothing
+    // is released.
+    raw.front(
+        keyboard,
+        NO_WINDOW,
+        InputKind::Key,
+        2,
+        true,
+        EventTime::received(t3dd_base::Nanos(2)),
+    );
+    assert!(window.set_process_focus(false));
+    assert_eq!(
+        raw.focus_lost(NO_WINDOW, EventTime::received(t3dd_base::Nanos(3)))
+            .released,
+        0
+    );
+    // `reception`: the system's time is not taken, even within the skew.
+    let time = EventTime {
+        received: t3dd_base::Nanos(10),
+        system: Some(t3dd_base::Nanos(9)),
+    };
+    raw.front(keyboard, NO_WINDOW, InputKind::Key, 3, true, time);
+    let mut seen = Vec::new();
+    rings.drain(t3dd_base::Nanos(20), &mut |record| {
+        if record.kind == InputKind::Key {
+            seen.push((record.code, record.at_ns));
+        }
+    });
+    assert_eq!(seen, [(2, 2), (3, 10)]);
+    Ok(())
+}
+
 /// A producer of the kit of the tests: it waits for the stop of its thread.
 struct KitProducer;
 

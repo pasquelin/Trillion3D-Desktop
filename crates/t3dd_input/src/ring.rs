@@ -147,6 +147,14 @@ impl StampRules {
         }
     }
 
+    /// Changes the rules, as the module reads them at the service point that receives them: a
+    /// producer dates its next event by them. Two atomic writes.
+    pub(crate) fn set(&self, use_system: bool, max_skew_ms: u32) {
+        self.use_system.store(use_system, Ordering::Relaxed);
+        self.max_skew_ns
+            .store(u64::from(max_skew_ms) * NS_PER_MS, Ordering::Relaxed);
+    }
+
     /// The instant of an event, its flags, and whether a time of the system was refused:
     /// later than the receipt, or earlier by more than the skew.
     fn stamp(&self, time: EventTime) -> (Nanos, RecordFlags, bool) {
@@ -346,6 +354,21 @@ impl InputShared {
     /// The producers whose counts are kept: those of the engine, then those of the kit.
     pub fn producer_count(&self) -> usize {
         self.producers.len()
+    }
+
+    /// Changes the rules of the focus, as the module reads them at the service point that
+    /// receives them: `input.focus_loss.release` for the next loss of focus;
+    /// `input.background` in the word « presses are accepted », its bit only, which a producer
+    /// off the main thread reads at its next event (the rings of the main thread and of the
+    /// raw input at their next change of focus). Two atomic writes.
+    pub(crate) fn set_focus_rules(&self, focus: FocusRules) {
+        self.focus_loss_release
+            .store(focus.release, Ordering::Relaxed);
+        if focus.background == Background::Keep {
+            self.presses.fetch_or(KEEP_BIT, Ordering::Relaxed);
+        } else {
+            self.presses.fetch_and(!KEEP_BIT, Ordering::Relaxed);
+        }
     }
 
     /// The board of the devices, to read: only the producers of this crate and the injection
