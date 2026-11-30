@@ -29,7 +29,7 @@
 //! indexes never changes under it.
 
 use core::num::{NonZeroU32, NonZeroUsize};
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Mutex, PoisonError, TryLockError};
 
 use t3dd_alloc::MemoryAccount;
@@ -248,12 +248,15 @@ impl<I: Copy> ObjectSlots<I> {
             }
             infos[slot] = Some(info);
         }
-        // Relaxed: the native slot and the device are published by the release store of the
-        // word below, and read after an acquire load of it.
+        // Relaxed: the device is published by the release store of the word below, and read
+        // after an acquire load of it.
         self.device.store(native.device(), Ordering::Relaxed);
+        // Release: a reader of an old handle that sees this native slot, then an acquire
+        // fence, sees the word of the slot past its generation (`live`); the word below
+        // publishes it to every other reader.
         self.natives[slot].store(
             u64::from(native.generation()) << u32::BITS | u64::from(native.rank()),
-            Ordering::Relaxed,
+            Ordering::Release,
         );
         // Relaxed: the slot is this thread's alone since its take from the free queue.
         let generation = generation_of(self.words[slot].load(Ordering::Relaxed));
@@ -297,7 +300,9 @@ impl<I: Copy> ObjectSlots<I> {
     }
 
     /// The live object of `handle`, its index and its native slot: one acquire load of its
-    /// word, then two relaxed loads of its native slot.
+    /// word, two relaxed loads of its native slot, then, after an acquire fence, one relaxed
+    /// load of the word again: a slot given back and taken again between the two loads is
+    /// refused, never read for the next occupant.
     /// `gpu.use_after_destroy` while it retires, `gpu.stale_handle` once it is gone.
     #[inline]
     pub(crate) fn live(
@@ -306,8 +311,35 @@ impl<I: Copy> ObjectSlots<I> {
         object: &'static str,
     ) -> Result<(u32, NativeSlot), GpuError> {
         match self.word(handle) {
-            Some((slot, word)) if state_of(word) == LIVE => Ok((handle.index(), self.native(slot))),
+            Some((slot, word)) if state_of(word) == LIVE => {
+                let native = self.native(slot);
+                self.confirm(slot, word, native, object)
+                    .map(|native| (handle.index(), native))
+            }
             found => Err(Self::not_live(found, object)),
+        }
+    }
+
+    /// `native`, read for the word `word` of the slot `slot`, when the slot is still live at
+    /// that generation (its count of dependants may have changed): the second step of `live`.
+    fn confirm(
+        &self,
+        slot: usize,
+        word: u64,
+        native: NativeSlot,
+        object: &'static str,
+    ) -> Result<NativeSlot, GpuError> {
+        // Acquire fence: a native slot of a next occupant read above was stored with release
+        // after the word of the slot left this generation, so the load below sees it left.
+        fence(Ordering::Acquire);
+        let again = self.words[slot].load(Ordering::Relaxed);
+        if generation_of(again) != generation_of(word) {
+            return Err(GpuError::StaleHandle { object });
+        }
+        if state_of(again) == LIVE {
+            Ok(native)
+        } else {
+            Err(Self::not_live(Some((slot, again)), object))
         }
     }
 

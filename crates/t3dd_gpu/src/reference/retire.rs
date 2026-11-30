@@ -133,6 +133,9 @@ pub enum CaseContent {
     },
 }
 
+/// Fixed (structure): the buffers of the upload ring of a device, one.
+const UPLOAD_RING_BUFFERS: u32 = 1;
+
 /// The table of native objects of a device of the reference backend, its counters and its
 /// cases.
 pub(super) struct ReferenceObjects {
@@ -182,12 +185,15 @@ impl ReferenceObjects {
     /// The table of device `device`, of `queues` native queues, sized by `sizes`, its budget
     /// `budget`: every slot and every case reserved now.
     pub(super) fn new(device: u32, queues: u32, sizes: &ObjectSizes, budget: u64) -> Self {
+        // One slot per object every table of the layer holds, and the one of the buffer of the
+        // upload ring, which no table counts: a table of the layer is full before this one.
         let capacity = [
             sizes.max_buffers,
             sizes.max_textures,
             sizes.max_heaps,
             sizes.resource_slots,
             sizes.sampler_slots,
+            UPLOAD_RING_BUFFERS,
         ]
         .into_iter()
         .fold(0_u32, u32::saturating_add);
@@ -259,10 +265,11 @@ impl ReferenceObjects {
         case: u32,
     ) -> Result<NativeSlot, GpuError> {
         let Some(rank) = self.free.pop() else {
+            // Never reached through the layer, whose tables are full first.
             return Err(GpuError::TableFull {
-                table: "native objects",
+                table: "native objects of the reference backend",
                 capacity: u32::try_from(self.words.len()).unwrap_or(u32::MAX),
-                setting: "gpu.objects.max_buffers",
+                setting: "gpu.objects.*",
             });
         };
         let index = widen(rank);

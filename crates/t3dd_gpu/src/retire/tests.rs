@@ -38,7 +38,9 @@ use crate::reference::{
 };
 use crate::retire::ObjectSlots;
 use crate::settings::base::{GpuPathSettings, GpuQueueSettings, PathSettingValues, QueueChoice};
-use crate::settings::memory::{GpuHeapSettings, RETIRE_CAPACITY_LOWEST};
+use crate::settings::memory::{
+    GpuHandleSettings, GpuHeapSettings, GpuTableSettings, RETIRE_CAPACITY_LOWEST,
+};
 use crate::system::GpuSystem;
 
 /// The reference backend over one simulated adapter of Vulkan's column.
@@ -1839,6 +1841,115 @@ fn a_critical_pressure_trims_only_once_a_block_empties() {
     device.serve_objects();
     assert_eq!(walks(), 1);
     assert_eq!(device.memory_report().blocks, 0);
+}
+
+/// Makes objects by `make` until a refusal, at most `bound` and one more: how many were made,
+/// and the refusal.
+fn fill(bound: u32, mut make: impl FnMut() -> Result<(), GpuError>) -> (u32, GpuError) {
+    for made in 0..=bound {
+        if let Err(refused) = make() {
+            return (made, refused);
+        }
+    }
+    panic!("more than {bound} objects made")
+}
+
+#[test]
+fn every_table_fills_to_its_own_bound() {
+    let mut options = DeviceOptions::default();
+    let handles = *GpuHandleSettings::MAX_BUFFERS_RANGE.start();
+    let resource_slots = *GpuTableSettings::RESOURCE_SLOTS_RANGE.start();
+    let sampler_slots = *GpuTableSettings::SAMPLER_SLOTS_RANGE.start();
+    options.objects.objects.max_buffers = Some(handles);
+    options.objects.objects.max_textures = Some(handles);
+    options.objects.objects.max_heaps = Some(handles);
+    options.objects.table.resource_slots = Some(resource_slots);
+    options.objects.table.sampler_slots = Some(sampler_slots);
+    let device = device(&options);
+    let full = |refused: GpuError, setting: &str| match refused {
+        GpuError::TableFull { setting: named, .. } => assert_eq!(named, setting),
+        other => panic!("{other} instead of the table of {setting}"),
+    };
+    // Every table at its bound together, the blocks of the device's own among the heaps.
+    let mut buffers = Vec::new();
+    let (made, refused) = fill(handles, || {
+        buffers.push(device.create_buffer(&buffer_desc(4_096), None)?);
+        Ok(())
+    });
+    assert_eq!(made, handles);
+    full(refused, "gpu.objects.max_buffers");
+    let (made, refused) = fill(handles, || {
+        device.create_texture(&texture_desc(16), None).map(|_| ())
+    });
+    assert_eq!(made, handles);
+    full(refused, "gpu.objects.max_textures");
+    let blocks = device.memory_report().blocks;
+    let heap = HeapDesc {
+        bytes: 64 << 10,
+        kind: MemoryKind::Device,
+        account: test_account(),
+        name: test_name(),
+    };
+    let (made, refused) = fill(handles, || device.create_heap(&heap).map(|_| ()));
+    assert_eq!(made + blocks, handles);
+    full(refused, "gpu.objects.max_heaps");
+    let resource = ViewResource::Buffer(buffers[0]);
+    let (made, refused) = fill(resource_slots, || {
+        device
+            .create_view(&ViewDesc {
+                resource,
+                writable: false,
+            })
+            .map(|_| ())
+    });
+    assert_eq!(made, resource_slots);
+    full(refused, "gpu.table.resource_slots");
+    let (made, refused) = fill(sampler_slots, || {
+        device.create_sampler(&SamplerDesc::default()).map(|_| ())
+    });
+    assert_eq!(made, sampler_slots);
+    full(refused, "gpu.table.sampler_slots");
+}
+
+#[test]
+fn a_stale_handle_never_reads_the_next_occupant() {
+    // One slot, so that the next occupant takes the case of the one before.
+    let slots: ObjectSlots<u32> = ObjectSlots::new("tests", "none", 1);
+    let take = || slots.take().unwrap_or_else(|error| panic!("{error}"));
+    let first = slots.publish(take(), NativeSlot::new(1, 1, 0), 1);
+    // A reading of the old handle reads its word, then is suspended.
+    let (slot, word) = slots
+        .word(first)
+        .unwrap_or_else(|| panic!("the first occupant is live"));
+    // The object is destroyed and released, its slot taken again.
+    slots
+        .mark(first, "test")
+        .unwrap_or_else(|error| panic!("marked: {error}"));
+    assert!(!slots.park(first), "no dependant: released at once");
+    slots.release(first);
+    let second = NativeSlot::new(2, 1, 0);
+    let next = slots.publish(take(), second, 2);
+    // The reading goes on: it reads the native slot of the next occupant, and refuses it.
+    let read = slots.native(slot);
+    assert_eq!(read, second);
+    assert_eq!(
+        slots.confirm(slot, word, read, "test"),
+        Err(GpuError::StaleHandle { object: "test" })
+    );
+    // On one thread: the old handle refused, the new one read.
+    assert_eq!(
+        slots.live(first, "test"),
+        Err(GpuError::StaleHandle { object: "test" })
+    );
+    assert_eq!(slots.live(next, "test"), Ok((next.index(), second)));
+    // A dependant taken between the two loads changes the count only: still live.
+    let (slot, word) = slots
+        .word(next)
+        .unwrap_or_else(|| panic!("the next occupant is live"));
+    slots
+        .take_dependant(next, "test")
+        .unwrap_or_else(|error| panic!("a dependant: {error}"));
+    assert_eq!(slots.confirm(slot, word, second, "test"), Ok(second));
 }
 
 #[test]
