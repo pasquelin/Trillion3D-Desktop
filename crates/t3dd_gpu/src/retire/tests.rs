@@ -103,6 +103,9 @@ struct Watch {
     quiet: AtomicBool,
     /// What the next creation of a view does to the resource it names, once.
     view_hook: Mutex<Option<ViewHook>>,
+    /// Whether `is_ready` says no object is ready yet, as a realization says of a buffer whose
+    /// memory is not resident.
+    unready: AtomicBool,
 }
 
 /// Where the next creation of a view of a watched device destroys the resource it names: in
@@ -270,7 +273,11 @@ impl ObjectBackend for ProbeDevice {
     }
 
     fn is_ready(&self, slot: NativeSlot) -> bool {
-        self.inner.is_ready(slot)
+        let unready = self
+            .watch
+            .as_ref()
+            .is_some_and(|watch| watch.unready.load(Ordering::Relaxed));
+        !unready && self.inner.is_ready(slot)
     }
 
     fn completed(&self, queue: NativeQueue) -> u64 {
@@ -663,6 +670,59 @@ fn view_keeps_its_resource_and_heap_its_placed_resources() {
     }
     assert_eq!(released, 3, "the view, then the buffer, then the heap");
     assert_eq!(device.resource(DeviceObject::Heap(heap)), None);
+}
+
+#[test]
+fn a_view_of_a_buffer_not_ready_is_refused() {
+    let watch = Arc::new(Watch::default());
+    let device = watched_device(&watch);
+    let buffer = device
+        .create_buffer(&buffer_desc(4_096), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let realization = reference(&device);
+    let slots = device.objects.sizes.resource_slots;
+    let cases = || -> Vec<_> {
+        (0..slots)
+            .map(|index| realization.resource_case(BindIndex(index)))
+            .collect()
+    };
+    let held_by = || {
+        device
+            .resource(DeviceObject::Buffer(buffer))
+            .map(|entry| entry.held_by)
+    };
+    let taken = || (cases(), device.objects.views.held_count(), held_by());
+    let before = taken();
+    assert_eq!(before.2, Some(0), "no view names the buffer yet");
+    // Its memory not resident yet: the view is refused, and nothing is taken.
+    watch.unready.store(true, Ordering::Relaxed);
+    assert_eq!(
+        device.buffer_state(buffer),
+        ResourceState::AwaitingResidency
+    );
+    assert_eq!(
+        device.create_view(&ViewDesc {
+            resource: ViewResource::Buffer(buffer),
+            writable: false,
+        }),
+        Err(GpuError::NotResidentYet)
+    );
+    assert_eq!(
+        taken(),
+        before,
+        "no case written or held, no dependant taken"
+    );
+    // Ready, an image later: the view is made.
+    watch.unready.store(false, Ordering::Relaxed);
+    assert_eq!(device.buffer_state(buffer), ResourceState::Ready);
+    let view = view_of(&device, ViewResource::Buffer(buffer));
+    let after = taken();
+    assert_eq!((after.1, after.2), (before.1 + 1, Some(1)));
+    assert_ne!(
+        after.0[widen(view.index().0)],
+        before.0[widen(view.index().0)],
+        "the case of the view is written"
+    );
 }
 
 #[test]
