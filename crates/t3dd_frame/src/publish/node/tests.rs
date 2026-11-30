@@ -745,12 +745,26 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
     use t3dd_ecs::change::{VersionRange, WorldVersion};
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
+    // One row whose global placement is sheared: no propagation runs in these steps.
+    let sheared = GlobalPlacement {
+        position: WorldPosition::ORIGIN,
+        linear: t3dd_math::Mat3::from_cols(
+            Vec3::from_array([1.0, 0.0, 0.0]),
+            Vec3::from_array([0.5, 1.0, 0.0]),
+            Vec3::from_array([0.0, 0.0, 1.0]),
+        ),
+    };
+    world.create_now(&mut ReflectedValues(&[
+        (Placement::DECL, &Placement::default()),
+        (GlobalPlacement::DECL, &sheared),
+    ]))?;
     let (node, feed) = bound_node(&world, 1)?;
     let mut slot = FrameSlot::new(TRACK, 4);
     // Node 9 plays in the step `tick` of the world; the node 10 that runs next is that of the
-    // step `later` versions on: its own when `later` is 0.
+    // step `later` versions on: its own when `later` is 0. What it planned at, and the rows
+    // node 10 handed over sheared.
     let publish =
-        |world: &mut World, slot: &mut FrameSlot, tick: u64, later: u64| -> Outcome<u64> {
+        |world: &mut World, slot: &mut FrameSlot, tick: u64, later: u64| -> Outcome<(u64, u64)> {
             let mut written: Outcome<u64> = Err("the step was not played".into());
             one_step(world, tick, |_, boundary| {
                 let version = boundary.0 + 1;
@@ -766,12 +780,13 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
                 start: WorldVersion(version + later),
                 end: WorldVersion(version + later + 2),
             };
-            feed.hand_over(Some(slot), Some(step))?;
-            Ok(version)
+            let sheared = feed.hand_over(Some(slot), Some(step))?;
+            Ok((version, sheared))
         };
     // A step whose node 9 wrote its round, then failed: the node 10 of a later step, whose node
     // 9 planned nothing, finds that round; it closes it and gives nothing.
-    let _ = publish(&mut world, &mut slot, 1, 10)?;
+    let (_, sheared) = publish(&mut world, &mut slot, 1, 10)?;
+    assert_eq!(sheared, 0, "no sheared row handed over");
     assert_eq!(feed.output.cases(), 0, "the round closed");
     assert_eq!(slot.publication().transforms().used(), 0, "nothing given");
     assert_eq!(feed.cursor(), PublishCursor::NEVER, "the cursor stays");
@@ -785,7 +800,9 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
     feed.output.begin(0)?;
     // The next publication gives those rows again, in its own step, still complete: the run
     // of publications was never opened.
-    let next = publish(&mut world, &mut slot, 2, 0)?;
+    let (next, sheared) = publish(&mut world, &mut slot, 2, 0)?;
+    assert_eq!(sheared, 1, "the sheared child, handed over");
+    assert_eq!(slot.publication().sheared_rows(), 1);
     assert!(slot.publication().transforms().used() > 0);
     assert_eq!(feed.cursor(), PublishCursor::at(WorldVersion(next)));
     slot.close_tick(crate::clock::SimClock::default())

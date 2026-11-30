@@ -314,6 +314,8 @@ impl PublishFeed {
     /// read. Without a slot, the records are dropped and the version published stays: the next
     /// publication gives them again. So are the records of a step that failed after its node 9
     /// and never reached its node 10: planned out of `step`, they are never handed over.
+    /// Returns the rows of the round handed over published sheared: none for a round not
+    /// handed over.
     ///
     /// # Errors
     ///
@@ -323,10 +325,10 @@ impl PublishFeed {
         &self,
         mut slot: Option<&mut FrameSlot>,
         step: Option<VersionRange>,
-    ) -> Result<(), OutputError> {
+    ) -> Result<u64, OutputError> {
         let parts = self.output.cases();
         if parts == 0 {
-            return Ok(());
+            return Ok(0);
         }
         let planned = WorldVersion(self.planned.load(Ordering::Relaxed));
         if !step.is_some_and(|step| step.contains(planned)) {
@@ -335,11 +337,14 @@ impl PublishFeed {
             for part in 0..parts {
                 self.output.write(part, PartCase::restart)?;
             }
-            return self.output.begin(0);
+            self.output.begin(0)?;
+            return Ok(0);
         }
+        let mut sheared = 0_u64;
         for part in 0..parts {
             self.output.write(part, |case| {
                 if let Some(slot) = slot.as_deref_mut() {
+                    sheared = sheared.saturating_add(case.sheared);
                     let publication = slot.publication_mut();
                     if !case.transforms.is_empty() {
                         publication.transforms_mut().exchange(&mut case.transforms);
@@ -360,7 +365,7 @@ impl PublishFeed {
             }
             self.move_cursor(PublishCursor::at(planned));
         }
-        Ok(())
+        Ok(sheared)
     }
 
     /// The generation of the settings node 1 posted: what the tests count the reads by.
