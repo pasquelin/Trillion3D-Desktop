@@ -61,7 +61,7 @@ fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
             LevelDescription {
                 label: LevelLabel::from_system_name(level.name.as_str()),
                 capacity: None,
-                cores: u16::try_from(level.available).unwrap_or(u16::MAX).min(max),
+                cores: u16::try_from(level.units_in_use()).unwrap_or(u16::MAX),
                 cores_max: max,
                 threads_per_core: 1,
                 cores_per_l2: u16::try_from(level.cores_per_l2).unwrap_or(u16::MAX),
@@ -206,7 +206,7 @@ fn levels_in_use(view: &FactView<'_>) -> u32 {
     let used = view
         .levels(CPU_LEVELS)
         .iter()
-        .filter(|level| level.available.min(level.max) > 0)
+        .filter(|level| level.units_in_use() > 0)
         .count();
     u32::try_from(used).unwrap_or(u32::MAX)
 }

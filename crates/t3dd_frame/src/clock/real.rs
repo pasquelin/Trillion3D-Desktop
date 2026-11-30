@@ -97,6 +97,26 @@ pub struct RealAnchor {
     pub speed: SimSpeed,
 }
 
+impl RealAnchor {
+    /// The real instant the simulated instant `sim` is reached at: the anchor's instant plus
+    /// the fewest real nanoseconds in which the simulated time from the anchor to `sim`
+    /// passes; the anchor's own instant for one before it.
+    #[inline]
+    pub(crate) fn real_at(self, sim: SimInstant) -> Nanos {
+        let span = sim.0.saturating_sub(self.sim.0);
+        Nanos(self.real.0.saturating_add(self.speed.real_span(span)))
+    }
+
+    /// The simulated instant reached at the real instant `real`, the inverse of `real_at`:
+    /// `sim_at(real_at(s)) ≥ s`, and for `s` past the anchor's instant
+    /// `sim_at(real_at(s) − 1 ns) < s`; the anchor's own instant before it.
+    #[inline]
+    pub(crate) fn sim_at(self, real: Nanos) -> SimInstant {
+        let elapsed = real.0.saturating_sub(self.real.0);
+        SimInstant(self.sim.0.saturating_add(self.speed.sim_span(elapsed)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +149,32 @@ mod tests {
                 assert!(speed.sim_span(real) >= sim, "{scale}: {sim}");
                 assert!(speed.sim_span(real - 1) < sim, "{scale}: {sim}");
             }
+        }
+    }
+
+    #[test]
+    fn anchor_conversions_are_exact_inverses() {
+        for scale in [0.001, 0.25, 1.0 / 3.0, 1.0, 2.5, 64.0] {
+            let Some(speed) = SimSpeed::new(scale) else {
+                panic!("{scale} is a speed");
+            };
+            let anchor = RealAnchor {
+                tick: TickIndex(12),
+                sim: SimInstant(100_000_000),
+                real: Nanos(7_000_000_123),
+                speed,
+            };
+            for after in [1_u64, 7, 8_333_333, 1_000_000_007, 86_400_000_000_000] {
+                let sim = SimInstant(anchor.sim.0 + after);
+                let real = anchor.real_at(sim);
+                assert!(anchor.sim_at(real) >= sim, "{scale}: {after}");
+                assert!(anchor.sim_at(Nanos(real.0 - 1)) < sim, "{scale}: {after}");
+            }
+            // Before the anchor, the anchor.
+            assert_eq!(anchor.real_at(SimInstant(anchor.sim.0 - 1)), anchor.real);
+            assert_eq!(anchor.sim_at(Nanos(anchor.real.0 - 1)), anchor.sim);
+            assert_eq!(anchor.real_at(anchor.sim), anchor.real);
+            assert_eq!(anchor.sim_at(anchor.real), anchor.sim);
         }
     }
 
