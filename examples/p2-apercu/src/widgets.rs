@@ -630,6 +630,8 @@ pub(crate) struct Look {
     pub(crate) caption: (Pixel, Style),
     /// The side of a button of a glyph in a line of a window.
     pub(crate) window_button: i64,
+    /// How much of the muted ink the glyph of a frame of a picture with none takes, out of 255.
+    pub(crate) picture_glyph: u8,
     /// The diameter of the mark of a value changed from its default.
     pub(crate) modified_mark: i64,
     /// The space at each end of a chip.
@@ -802,6 +804,7 @@ impl Look {
                 Style::Row,
             ),
             window_button: px(theme::WINDOW_BUTTON),
+            picture_glyph: theme::PICTURE_GLYPH_SHARE,
             modified_mark: px(6.0),
             chip_padding: px(8.0),
             tag_padding: (px(8.0), px(4.0)),

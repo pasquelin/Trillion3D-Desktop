@@ -76,7 +76,20 @@ pub(super) fn draw_tile_line(
     spec: &TileSpec<'_>,
     chosen: bool,
 ) {
-    draw_line(canvas, (text, look), line, spec, (chosen, false));
+    draw_line(canvas, (text, look), line, spec, (chosen, false, false));
+}
+
+/// Draws a line with a picture at `line` (a model): the picture fills the box of the line, framed
+/// at the small radius on the surface; with no picture to show, the glyph of its kind faint in
+/// it. On the soft accent if `chosen`.
+pub(super) fn draw_picture_line(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    line: Rect,
+    spec: &TileSpec<'_>,
+    chosen: bool,
+) {
+    draw_line(canvas, (text, look), line, spec, (chosen, false, true));
 }
 
 /// Draws a line with a tile at `line` that cannot be played (a thing that cannot be added yet):
@@ -87,36 +100,65 @@ pub(super) fn draw_greyed_line(
     line: Rect,
     spec: &TileSpec<'_>,
 ) {
-    draw_line(canvas, (text, look), line, spec, (false, true));
+    draw_line(canvas, (text, look), line, spec, (false, true, false));
 }
 
-/// Draws a line with a tile at `line`, on the soft accent if `chosen` (its sentence then in the
-/// ink of the text: the muted ink does not read on the accent), faded if `disabled`.
+/// Draws the frame of a picture at `rect` with no picture in it: the surface, its edge at the
+/// small radius, the glyph `icon` faint at its middle.
+fn draw_picture(canvas: &mut Canvas, (text, look): (&Text, &Look), rect: Rect, icon: Icon) {
+    paint::rounded(
+        canvas,
+        rect,
+        look.radius_small,
+        Some(look.surface),
+        Some((look.border, look.edge)),
+    );
+    let side = look.glyph_bar.min(rect.w);
+    let ink = crate::canvas::mix(look.surface, look.muted, look.picture_glyph);
+    text.icon(
+        canvas,
+        icon,
+        rect.x + (rect.w - side) / 2,
+        rect.y + (rect.h - side) / 2,
+        side,
+        ink,
+    );
+}
+
+/// Draws a line with a tile (or a picture, if `picture`) at `line`, on the soft accent if
+/// `chosen` (its sentence then in the ink of the text: the muted ink does not read on the
+/// accent), faded if `disabled`.
 fn draw_line(
     canvas: &mut Canvas,
     (text, look): (&Text, &Look),
     line: Rect,
     spec: &TileSpec<'_>,
-    (chosen, disabled): (bool, bool),
+    (chosen, disabled, picture): (bool, bool, bool),
 ) {
     if chosen {
         paint::chosen(canvas, look, line, look.radius_small);
     }
-    // The box of the picture: the line less its padding above and under; the tile at its middle.
+    // The box of the picture: the line less its padding above and under; the tile at its middle,
+    // a picture filling it.
     let inset = look.row_padding;
     let (box_side, (tile, glyph)) = ((line.h - 2 * inset).max(0), look.tile_mark);
-    let tile = tile.min(box_side);
-    let at = (
-        line.x + inset + (box_side - tile) / 2,
-        line.y + (line.h - tile) / 2,
-    );
-    draw_tile(
-        canvas,
-        (text, look),
-        (Rect::new(at.0, at.1, tile, tile), glyph.min(tile)),
-        spec.kind,
-        disabled,
-    );
+    if picture {
+        let frame = Rect::new(line.x + inset, line.y + inset, box_side, box_side);
+        draw_picture(canvas, (text, look), frame, spec.kind.0);
+    } else {
+        let tile = tile.min(box_side);
+        let at = (
+            line.x + inset + (box_side - tile) / 2,
+            line.y + (line.h - tile) / 2,
+        );
+        draw_tile(
+            canvas,
+            (text, look),
+            (Rect::new(at.0, at.1, tile, tile), glyph.min(tile)),
+            spec.kind,
+            disabled,
+        );
+    }
     let x = line.x + inset + box_side + look.gap;
     let room = (line.right() - inset - x).max(0);
     let title = text.line_height(Style::Row);

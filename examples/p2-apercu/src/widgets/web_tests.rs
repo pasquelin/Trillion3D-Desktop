@@ -298,3 +298,57 @@ fn a_line_of_setting_puts_its_words_under_its_head_its_name_in_place_and_its_res
     reset.draw_in_window(&mut canvas, (&text, &look), line.reset, true);
     assert!(drawn(&canvas, line.reset, look.chassis));
 }
+
+/// One model to choose from.
+struct One;
+
+impl Models for One {
+    fn count(&self) -> usize {
+        1
+    }
+
+    fn model(&self, _: usize) -> TileSpec<'_> {
+        TileSpec {
+            kind: (crate::icons::Icon::Sparkle, [180, 120, 240, 255]),
+            title: "Aube",
+            sentence: "Sur cet ordinateur",
+        }
+    }
+
+    fn refusal(&self, _: usize) -> Option<&str> {
+        None
+    }
+}
+
+#[test]
+fn a_model_shows_its_picture_filling_the_box_of_its_line_and_its_control_no_chevron() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let line = Rect::new(0, 0, 300, look.tile_row);
+    let mut sheet = canvas(300, line.h as u32);
+    sheet.fill(0, 0, 300, line.h, look.panel);
+    let spec = One.model(0);
+    super::tile::draw_picture_line(&mut sheet, (&text, &look), line, &spec, false);
+    // The frame of the picture: 40 square at 4 from the start of the line, its edge drawn.
+    let inset = look.row_padding;
+    assert_eq!(sheet.pixel(inset, line.h / 2), Some(look.border));
+    let side = line.h - 2 * inset;
+    assert_eq!(sheet.pixel(inset + side - 1, line.h / 2), Some(look.border));
+    assert_eq!(sheet.pixel(inset + 2, inset + 2), Some(look.surface));
+    // The control: as high as a control and the space of a line around it; nothing at its end.
+    assert_eq!(
+        ModelChoice::height(&look),
+        look.control + 2 * look.row_padding
+    );
+    let rect = Rect::new(0, 0, 300, ModelChoice::height(&look));
+    let mut canvas = canvas(300, rect.h as u32);
+    canvas.fill(0, 0, 300, rect.h, look.panel);
+    ModelChoice::new(8).draw(&mut canvas, (&text, &look), rect, (&One, Some(0)), "Aucun");
+    let end = Rect::new(
+        rect.right() - 40,
+        look.edge + 1,
+        30,
+        rect.h - 2 * look.edge - 2,
+    );
+    assert!(!drawn(&canvas, end, look.surface), "no chevron");
+    assert_eq!(canvas.pixel(inset + 2, inset + 2), Some(look.surface));
+}

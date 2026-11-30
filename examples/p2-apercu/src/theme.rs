@@ -247,6 +247,8 @@ pub(crate) const LABEL_GLYPH_GAP: f64 = 6.0;
 pub(crate) const WINDOW_BUTTON: f64 = 24.0;
 /// The words that explain a line of a window: the text at this share over the ground (70 %).
 pub(crate) const CAPTION_SHARE: u8 = 179;
+/// The glyph in the frame of a picture that has none: the muted ink at this share (30 %).
+pub(crate) const PICTURE_GLYPH_SHARE: u8 = 77;
 /// The colours of the kinds of documents (`--color-domain-*`): images, videos, code, skies,
 /// materials, models, interfaces, foliage, sequences.
 pub(crate) const TINT_IMAGE: Pixel = rgb(0xde, 0x8c, 0xbb);

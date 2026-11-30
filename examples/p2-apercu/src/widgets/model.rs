@@ -11,7 +11,7 @@ use super::combo::{Finds, holds};
 use super::empty::Align;
 use super::scroll::{Rows, Scroller};
 use super::surface::{Closes, Side, Surface, SurfaceKeys};
-use super::tile::draw_tile_line;
+use super::tile::draw_picture_line;
 use super::{ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField, TileSpec, paint};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
@@ -339,8 +339,15 @@ impl ModelChoice {
         ModelIntent::None
     }
 
-    /// Draws the control at `rect` showing the model `chosen` of `models`, or `none` when no model
-    /// serves yet.
+    /// The height of the control: its picture as high as a control, the space of a line of a list
+    /// above and under it (the name over the sentence takes more than a control).
+    pub(crate) fn height(look: &Look) -> i64 {
+        look.control + 2 * look.row_padding
+    }
+
+    /// Draws the control at `rect` showing the model `chosen` of `models` (its picture, its name
+    /// over where it runs), or `none` when no model serves yet. No chevron: the whole field is the
+    /// button.
     pub(crate) fn draw<M: Models + ?Sized>(
         &self,
         canvas: &mut Canvas,
@@ -350,34 +357,15 @@ impl ModelChoice {
         none: &str,
     ) {
         paint::field_frame(canvas, look, rect, self.button.disabled, None);
-        let side = look.glyph_small;
-        let chevron = rect.right() - look.button_padding - side;
-        let room = Rect::new(
-            rect.x,
-            rect.y,
-            (chevron - look.gap / 2 - rect.x).max(0),
-            rect.h,
-        );
         let spec = chosen.filter(|index| *index < models.count()).map_or(
             TileSpec {
                 kind: (Icon::Bot, look.muted),
                 title: none,
                 sentence: "",
             },
-            |index| TileSpec {
-                sentence: "",
-                ..models.model(index)
-            },
+            |index| models.model(index),
         );
-        draw_tile_line(canvas, (text, look), room, &spec, false);
-        text.icon(
-            canvas,
-            Icon::ChevronDown,
-            chevron,
-            rect.y + (rect.h - side) / 2,
-            side,
-            look.muted,
-        );
+        draw_picture_line(canvas, (text, look), rect, &spec, false);
     }
 
     /// Draws its open list of `models` at (0, 0) of the canvas of its surface, `size` large,
@@ -426,7 +414,7 @@ impl ModelChoice {
                 },
                 None => models.model(index),
             };
-            draw_tile_line(canvas, (text, look), line, &spec, self.lit == Some(index));
+            draw_picture_line(canvas, (text, look), line, &spec, self.lit == Some(index));
             if refusal.is_some() {
                 // Greyed over the ground of the list.
                 paint::grey(canvas, look, line, look.surface);
