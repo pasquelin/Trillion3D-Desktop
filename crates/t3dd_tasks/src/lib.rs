@@ -31,6 +31,9 @@ mod local;
 mod opener;
 mod output;
 mod participant;
+mod priming;
+#[cfg(test)]
+mod priming_model;
 mod probe;
 mod queue;
 mod sleep;
@@ -47,11 +50,12 @@ pub use commands::{
     THROTTLED, TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
     TaskEditorSettings, TaskEventWords, TaskEvents, TaskFixedTaskSlotsSettings,
     TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings, TaskNoiseSettings, TaskPanicSettings,
-    TaskPerfHintSettings, TaskPortsSettings, TaskRuleSettings, TaskServiceSettings,
-    TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings, TaskSpinRatioSettings,
-    TaskSpinSettings, TaskStackSettings, TaskStealSettings, TaskTestSettings, TaskThreadsSettings,
-    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, ThrottleEvents, UNTHROTTLED,
-    WakeChoice, declare_sets, service_class_rule, task_codes,
+    TaskPerfHintSettings, TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings,
+    TaskServiceSettings, TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings,
+    TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings, TaskStealSettings,
+    TaskTestSettings, TaskThreadsSettings, TaskThrottleSettings, TaskTimerSettings,
+    TaskTopologySettings, ThrottleEvents, UNTHROTTLED, WakeChoice, declare_sets,
+    service_class_rule, task_codes,
 };
 pub use counters::Counter;
 pub use diagnostics::{
@@ -63,11 +67,11 @@ pub use diagnostics::{
 pub use fixed::{TaskKind, TaskPayload, TaskTraits};
 pub use graph::{
     AccessKey, AccessSet, BindError, BindRefused, BoundGraph, CompiledGraph, CompletionPort,
-    Determinism, ExclusiveOutcome, ExclusiveTask, FrameTask, GpuVariantId, GraphConfig, GraphError,
-    GraphSlot, GraphSpec, InstallRefused, MOST_BLOCKS, MOST_GRAPHS, MOST_NODES, MOST_ROWS,
-    MilestoneRef, ModulePresence, NodeId, NodeKind, NodeOrigin, NodeReading, NodeSpec,
-    OrderConstraint, PanicPolicy, PlanInput, PortId, RunInput, RunOutcome, RunRefused, RunReport,
-    RunTicket, SuspendedSystem, TaskFault, VersionBase, WorkPlan, codes as graph_codes,
+    Determinism, ExclusiveOutcome, ExclusiveTask, FrameTask, GpuVariantId, GraphCompiler,
+    GraphConfig, GraphError, GraphSlot, GraphSpec, InstallRefused, MOST_BLOCKS, MOST_GRAPHS,
+    MOST_NODES, MOST_ROWS, MilestoneRef, ModulePresence, NodeId, NodeKind, NodeOrigin, NodeReading,
+    NodeSpec, OrderConstraint, PanicPolicy, PlanInput, PortId, RunInput, RunOutcome, RunRefused,
+    RunReport, RunTicket, SuspendedSystem, TaskFault, VersionBase, WorkPlan, codes as graph_codes,
 };
 pub use job::{
     JobConfig, JobHandle, JobRunner, JobSpawner, JobStatus, JobTraits, SteppedJob, SteppedJobState,
@@ -84,6 +88,7 @@ pub use participant::{
     TaskContext, TaskError, TaskHandle, ThrottleConfig, ThrottleReading, WaitReport, WakePolicy,
     WorkerCounts, codes, probe_age_rule_ms,
 };
+pub use priming::{Priming, PrimingEntry, PrimingKind, PrimingList, PrimingSpec, PrimingState};
 #[cfg(feature = "allocation-probe")]
 pub use probe::install_allocation_probe;
 pub use probe::{ProbeStatus, ProbedTask};

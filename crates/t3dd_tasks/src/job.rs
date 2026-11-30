@@ -22,7 +22,7 @@ use t3dd_command::{
 use t3dd_topology::{EnergyState, ThermalLevel};
 
 use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware, generation_of, phase_of, word};
-use crate::commands::{JOB_SLOTS_MOST, TaskSettings};
+use crate::commands::{JOB_SLOTS_MOST, MOST_PARTICIPANT_PLACES, TaskSettings};
 use crate::participant::{
     Count, Family, NodeRank, Occupant, ReserveRule, Shared, TaskContext, TaskError, copy_cell,
     notify_shelf, put_cell,
@@ -34,20 +34,8 @@ use crate::queue::{Band, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
 // steps — holds in the place of a token: a step never names another place.
 const _: () = {
     let most_commands = t3dd_command::settings::bounds::JOB_MAX_RUNNING_MOST;
-    let (most, frame, service) = (
-        *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
-        *TaskSettings::FRAME_WORKERS_RANGE.end() as u64,
-        *TaskSettings::SERVICE_WORKERS_RANGE.end() as u64,
-    );
-    // The places of the participants: the most participants, or the workers past them.
-    let workers = if most > frame + service {
-        most
-    } else {
-        frame + service
-    };
-    let participants = workers + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64;
     assert!(
-        most_commands as u64 + participants + JOB_SLOTS_MOST as u64
+        most_commands as u64 + MOST_PARTICIPANT_PLACES + JOB_SLOTS_MOST as u64
             <= crate::queue::TOKEN_PLACE_MASK + 1
     );
 };

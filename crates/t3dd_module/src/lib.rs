@@ -50,13 +50,14 @@ pub use declarations::{DeclaredAccount, DeclaredChannel, DeclaredKeys, ModuleDec
 pub use facts::FactOutbox;
 pub use fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint, check_load_fingerprint};
 pub use host::{
-    ChangeCause, HostDeclarations, ModuleBoard, ModuleChange, ModuleHost, ModuleHostValues,
-    PresentNames, RecordedState, ServeLent, ServeReport, Switch,
+    ChangeCause, CoreSettingsSink, GraphRecipe, HostDeclarations, ModuleBoard, ModuleChange,
+    ModuleDemand, ModuleHost, ModuleHostValues, PresentNames, RecordedState, ServeLent,
+    ServeReport, Switch,
 };
 pub use offer::OfferLease;
 pub use opener::{ModuleOpener, ServiceRequester};
 pub use output::{HeldResource, LeftKinds, LeftOver, StartOutput, StopContext};
 pub use prepare::{PrepareContext, PrepareInputs};
 pub use service::{ModuleServiceNode, ModuleTrimNode};
-pub use settings::ModuleStateSettings;
+pub use settings::{INITIAL_STATE_ORIGIN, InitialChoice, ModuleStateSettings};
 pub use state::ModuleState;

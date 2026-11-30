@@ -113,6 +113,51 @@ t3dd_base::error_code!(
     pub LIVES_EXHAUSTED = "module.lives_exhausted"
 );
 
+t3dd_base::error_code!(
+    /// A lot of the main track came without the host of the modules: node S3 took the sets that
+    /// changed so that no pass piles up, and tells them at the first lot that lends the host.
+    pub HOST_NOT_LENT = "module.host_not_lent"
+);
+t3dd_base::error_code!(
+    /// The graphs of a generation of the modules were refused, at their compilation, their binding
+    /// twice, or their installation: the switch-ons that waited for them fail; ask them again.
+    pub GRAPHS_REFUSED = "module.graphs_refused"
+);
+t3dd_base::error_code!(
+    /// A compilation of the graphs failed with no switch-on waiting for it: the graphs in force stay;
+    /// any change that builds a recipe tries again.
+    pub GRAPHS_FAILED_WITHOUT_MODULE = "module.graphs_failed_without_module"
+);
+t3dd_base::error_code!(
+    /// A switch-on undone before its installation: a switch-off came first.
+    pub START_CANCELLED = "module.start_cancelled"
+);
+t3dd_base::error_code!(
+    /// A switch-off undone before its stop: a switch-on came first, and the module runs on.
+    pub STOP_CANCELLED = "module.stop_cancelled"
+);
+t3dd_base::error_code!(
+    /// A module required failed, or panicked: the modules that require it go off with it.
+    pub REQUIREMENT_FAILED = "module.requirement_failed"
+);
+t3dd_base::error_code!(
+    /// One step of a module at node S3 lasted past the share of the lot: a fault of the module.
+    pub SERVICE_OVERRAN = "module.service_overran"
+);
+t3dd_base::error_code!(
+    /// The code of a module panicked at node S3: that module goes off, the engine goes on.
+    pub PANICKED = "module.panicked"
+);
+t3dd_base::error_code!(
+    /// A module switched on again, whose threads of an earlier life still run past the time its stop
+    /// gives them: the switch-on fails.
+    pub EARLIER_THREAD_ALIVE = "module.earlier_thread_alive"
+);
+t3dd_base::error_code!(
+    /// The recipe of the launch asked once the host was lent: every later recipe comes from node S3.
+    pub LAUNCH_RECIPE_LATE = "module.launch_recipe_late"
+);
+
 /// Every code of the domain `module`.
 pub static ALL: &[&ErrorCode] = &[
     &FINGERPRINT_MISMATCH,
@@ -139,4 +184,14 @@ pub static ALL: &[&ErrorCode] = &[
     &OFFER_ABSENT,
     &OFFER_HELD,
     &LIVES_EXHAUSTED,
+    &HOST_NOT_LENT,
+    &GRAPHS_REFUSED,
+    &GRAPHS_FAILED_WITHOUT_MODULE,
+    &START_CANCELLED,
+    &STOP_CANCELLED,
+    &REQUIREMENT_FAILED,
+    &SERVICE_OVERRAN,
+    &PANICKED,
+    &EARLIER_THREAD_ALIVE,
+    &LAUNCH_RECIPE_LATE,
 ];

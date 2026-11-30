@@ -60,8 +60,8 @@ pub use resources::STEP_RESOURCES;
 pub use state::{BoundaryCommands, BoundarySettingsReader, TrackBoundary};
 pub(crate) use template::FRAME_MODULE;
 pub use template::{
-    CompiledStep, STEP_GRAPH, StepBindRefused, StepGraph, StepSettings, StepSystem, StepTarget,
-    StepTemplate,
+    CompiledStep, OwnedStepSettings, OwnedStepTarget, STEP_GRAPH, StepBindRefused, StepGraph,
+    StepSettings, StepSystem, StepTarget, StepTemplate,
 };
 pub use variant::{ActionFeed, ActionSource, PublishPolicy, SideNodes, StepVariant};
 

@@ -5,7 +5,7 @@
 use t3dd_alloc::MemoryAccount;
 use t3dd_base::{EngineError, ErrorCode, ModuleName};
 use t3dd_command::CommandSet;
-use t3dd_ecs::{ComponentSet, SystemDecl};
+use t3dd_ecs::{ComponentSet, ResourceSet, SystemDecl};
 use t3dd_frame::family::SystemFamily;
 use t3dd_journal::JournalLevel;
 use t3dd_settings::{DeclaredKey, SettingSetDecl};
@@ -46,6 +46,7 @@ pub struct ModuleDeclarations {
     commands: Vec<&'static CommandSet>,
     settings: Vec<&'static SettingSetDecl>,
     components: Vec<&'static ComponentSet>,
+    resources: Vec<&'static ResourceSet>,
     accounts: Vec<DeclaredAccount>,
     channels: Vec<DeclaredChannel>,
     systems: Vec<&'static SystemDecl>,
@@ -79,6 +80,14 @@ impl ModuleDeclarations {
     /// The types of components the module declares.
     pub fn components(&mut self, set: &'static ComponentSet) {
         self.components.push(set);
+    }
+
+    /// The resources and events the module declares, those its commands read among them: the
+    /// facade declares their types at the launch, whether the module is on or not, before the
+    /// types are frozen; its installation inserts the values (`StartOutput::resource`). Pure,
+    /// like `components`: a declaration read at the launch, nothing per step.
+    pub fn resources(&mut self, set: &'static ResourceSet) {
+        self.resources.push(set);
     }
 
     /// A memory account the module counts its blocks under: the account already declared
@@ -194,6 +203,12 @@ impl ModuleDeclarations {
         &self.components
     }
 
+    /// The sets of resources and events, in the order declared: what the facade declares to
+    /// the registry of the types.
+    pub fn resource_sets(&self) -> &[&'static ResourceSet] {
+        &self.resources
+    }
+
     /// The memory accounts, in the order declared.
     pub fn accounts(&self) -> &[DeclaredAccount] {
         &self.accounts
@@ -261,6 +276,7 @@ impl ModuleDeclarations {
         same_statics(&self.commands, &other.commands)
             && same_statics(&self.settings, &other.settings)
             && same_statics(&self.components, &other.components)
+            && same_statics(&self.resources, &other.resources)
             && self.accounts == other.accounts
             && self.channels == other.channels
             && same_statics(&self.systems, &other.systems)

@@ -84,6 +84,19 @@ pub mod codes {
         /// the jobs of the commands).
         pub JOB_TABLE_FULL = "task.job_table_full"
     );
+    t3dd_base::error_code!(
+        /// Every case of the table of the priming tasks is taken (`task.priming.max_entries`),
+        /// or that setting is 0.
+        pub PRIMING_TABLE_FULL = "task.priming_table_full"
+    );
+    t3dd_base::error_code!(
+        /// A priming task gave a fault: the fault it gave goes with it.
+        pub PRIMING_FAILED = "task.priming_failed"
+    );
+    t3dd_base::error_code!(
+        /// A priming task panicked.
+        pub PRIMING_PANICKED = "task.priming_panicked"
+    );
 
     t3dd_base::error_code!(
         /// A configuration written by hand gives a setting outside the range its declaration
@@ -111,6 +124,9 @@ pub mod codes {
         &TIMER_TABLE_FULL,
         &TIMER_PERIOD_INVALID,
         &JOB_TABLE_FULL,
+        &PRIMING_TABLE_FULL,
+        &PRIMING_FAILED,
+        &PRIMING_PANICKED,
         &SETTING_OUT_OF_RANGE,
     ];
 }
@@ -165,6 +181,15 @@ pub enum TaskError {
     TimerPeriodInvalid,
     /// `task.job_table_full`.
     JobTableFull,
+    /// `task.priming_table_full`.
+    PrimingTableFull,
+    /// `task.priming_failed`, with the fault the priming task gave.
+    PrimingFailed {
+        /// The fault.
+        code: ErrorCode,
+    },
+    /// `task.priming_panicked`.
+    PrimingPanicked,
     /// The tags of memory are all taken (`memory.accounts_full`): the arenas of the
     /// participants have none.
     AccountsFull,
@@ -245,6 +270,9 @@ impl HasErrorCode for TaskError {
             Self::TimerTableFull => codes::TIMER_TABLE_FULL,
             Self::TimerPeriodInvalid => codes::TIMER_PERIOD_INVALID,
             Self::JobTableFull => codes::JOB_TABLE_FULL,
+            Self::PrimingTableFull => codes::PRIMING_TABLE_FULL,
+            Self::PrimingFailed { .. } => codes::PRIMING_FAILED,
+            Self::PrimingPanicked => codes::PRIMING_PANICKED,
             Self::AccountsFull => t3dd_alloc::codes::ACCOUNTS_FULL,
             Self::Topology(error) => error.code(),
             Self::SettingOutOfRange { .. }
@@ -311,6 +339,17 @@ impl fmt::Display for TaskError {
             ),
             Self::JobTableFull => f.write_str(
                 "every place of the reserve of the jobs is taken (`task.job_slots`, or `job.max_running` for the jobs of the commands): start it again once one ends",
+            ),
+            Self::PrimingTableFull => f.write_str(
+                "every case of the table of the priming tasks is taken (`task.priming.max_entries`, 0 for none): withdraw an enlistment first",
+            ),
+            Self::PrimingFailed { code } => write!(
+                f,
+                "the priming task gave the fault `{}`: it is withdrawn, and the threads go on",
+                code.as_str()
+            ),
+            Self::PrimingPanicked => f.write_str(
+                "the priming task panicked: it is withdrawn, and the threads go on",
             ),
             Self::Topology(error) => fmt::Display::fmt(error, f),
             Self::SettingOutOfRange {

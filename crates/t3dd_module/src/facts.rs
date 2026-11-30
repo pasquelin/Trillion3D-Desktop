@@ -54,7 +54,7 @@ use t3dd_frame::conductor::WakeHandle;
 use t3dd_settings::{FactSet, FactValue};
 
 use crate::codes;
-use crate::host::ModuleBoard;
+use crate::host::{ModuleBoard, ModuleDemand};
 
 /// The box of the facts one module published and that wait.
 #[derive(Debug, Default)]
@@ -63,24 +63,40 @@ pub(crate) struct FactBox {
     declared: Vec<&'static str>,
     /// Whether the box holds facts not taken yet.
     pending: AtomicBool,
+    /// What the box holds, under its short lock.
+    facts: Mutex<Boxed>,
+}
+
+/// What a box of facts holds.
+#[derive(Debug, Default)]
+struct Boxed {
     /// The facts published and not taken yet: the last value of each name.
-    facts: Mutex<FactSet>,
+    waiting: FactSet,
+    /// Every name the living life published, kept until its end, so that each goes absent
+    /// then — the members of a family among them — whether the registry holds it or not.
+    given: Vec<&'static str>,
 }
 
 impl FactBox {
     /// The box of a module that gives `declared`.
     pub(crate) fn new(declared: Vec<&'static str>) -> Self {
+        let facts = Mutex::new(Boxed::default());
+        // Locked once here, at the declaration of the host: where the system makes a lock at
+        // its first use, it is made now, so that the first end of a life — at node S3, which
+        // empties this box — allocates nothing.
+        drop(facts.lock().unwrap_or_else(PoisonError::into_inner));
         Self {
             declared,
             pending: AtomicBool::new(false),
-            facts: Mutex::new(FactSet::new()),
+            facts,
         }
     }
 
-    /// Empties the box under its lock: the facts published by a life that ended are dropped.
+    /// Empties the box under its lock: the facts published by a life that ended and not taken
+    /// are dropped; the names it published are kept, for their absence.
     pub(crate) fn empty(&self) {
         let mut held = self.facts.lock().unwrap_or_else(PoisonError::into_inner);
-        *held = FactSet::new();
+        held.waiting = FactSet::new();
         self.pending.store(false, Ordering::Release);
     }
 
@@ -92,12 +108,10 @@ impl FactBox {
     }
 }
 
-/// What the board keeps for the facts of every module: whether a box waits, and how to wake
-/// the conductor when one starts to.
+/// What the board keeps to wake the conductor: whether a box of facts waits is a bit of the
+/// word of demand (`ModuleDemand::FACTS`).
 #[derive(Debug, Default)]
 pub(crate) struct FactBoard {
-    /// Whether a box of a module waits.
-    pending: AtomicBool,
     /// The wake of the conductor, given once by the facade.
     wake: OnceLock<WakeHandle>,
 }
@@ -116,16 +130,16 @@ impl ModuleBoard {
         }
     }
 
-    /// Whether a module published facts not taken yet: one atomic load.
+    /// Whether a module published facts not taken yet: one atomic load of the word of demand.
     pub fn facts_pending(&self) -> bool {
-        self.facts.pending.load(Ordering::Acquire)
+        self.demand().contains(ModuleDemand::FACTS)
     }
 
     /// Moves into `into` the facts every module published and that wait, without waiting for
     /// a box its module writes at this instant: that box stays, with its flag, for the next
     /// call. Off a step: it allocates the names new to `into`.
     pub fn take_facts(&self, into: &mut FactSet) {
-        if !self.facts.pending.swap(false, Ordering::AcqRel) {
+        if !self.take(ModuleDemand::FACTS) {
             return;
         }
         let mut left = false;
@@ -143,15 +157,52 @@ impl ModuleBoard {
                 }
             };
             fact_box.pending.store(false, Ordering::Release);
-            let taken = core::mem::take(&mut *held);
+            let taken = core::mem::take(&mut held.waiting);
             drop(held);
             for (name, value) in taken.iter() {
                 into.set(name, value.clone());
             }
         }
         if left {
-            self.facts.pending.store(true, Ordering::Release);
+            self.raise(ModuleDemand::FACTS);
         }
+    }
+
+    /// Writes absent into the box of the module at `place`, after a life of it ended, each fact
+    /// it gives: the facts it declared, every name the life published — the members of a family
+    /// among them —, and the members of its families `facts` holds, when the registry is lent.
+    /// What the host does without the outbox of that life, which refuses; the facade takes them
+    /// with the others (`take_facts`). Off a step, at the end of a life that gives facts only:
+    /// the box allocates the names new to it.
+    pub(crate) fn publish_absent(&self, place: usize, facts: Option<&FactSet>) {
+        let Some(entry) = self.entries.get(place) else {
+            return;
+        };
+        let fact_box = &entry.facts;
+        if fact_box.declared.is_empty() {
+            return;
+        }
+        {
+            let mut held = fact_box
+                .facts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Boxed { waiting, given } = &mut *held;
+            for name in given.drain(..) {
+                waiting.set(name, FactValue::Absent);
+            }
+            for &declared in &fact_box.declared {
+                if !declared.ends_with(".*") {
+                    waiting.set(declared, FactValue::Absent);
+                } else if let Some(facts) = facts {
+                    for (member, _) in facts.members(declared) {
+                        waiting.set(member, FactValue::Absent);
+                    }
+                }
+            }
+            fact_box.pending.store(true, Ordering::Release);
+        }
+        self.raise(ModuleDemand::FACTS);
     }
 
     /// The outbox of the life `instance` of the module at `place`.
@@ -213,11 +264,13 @@ impl FactOutbox {
             if !entry.lives(self.instance) {
                 return Err(revoked(self.module, "publishes the fact", name));
             }
-            held.set(name, value);
+            if !held.given.contains(&name) {
+                held.given.push(name);
+            }
+            held.waiting.set(name, value);
             fact_box.pending.store(true, Ordering::Release);
         }
-        self.board.facts.pending.store(true, Ordering::Release);
-        self.board.wake_conductor();
+        self.board.raise(ModuleDemand::FACTS);
         Ok(())
     }
 

@@ -42,12 +42,17 @@ pub(super) const TRACK: TrackId = TrackId::from_raw(0);
 /// The directory of the tests: no module beyond those present.
 static DIRECTORY: &[KnownModule] = &[];
 
+/// Fixed (structure): the dedicated threads the scheduler of the tests holds at once, far more
+/// than a test starts.
+const DEDICATED_THREADS: usize = 8;
+
 /// The values of the host of the tests.
 fn values() -> ModuleHostValues {
     ModuleHostValues {
         history_records: NonZeroUsize::MIN.saturating_add(255),
         install_budget_fraction: 0.25,
         prepare_warn: NanoDuration(100_000_000),
+        max_dedicated_threads: DEDICATED_THREADS,
     }
 }
 
@@ -161,17 +166,40 @@ pub(super) fn prepare(
                 |inputs, copy| inputs.with_settings(copy.clone_set()),
             )
         },
+        &mut |_| {},
     )?;
     host.attach_commands(Arc::clone(commands));
     Ok(())
 }
 
-/// What a service point of the tests is lent: no settings service, no deadline.
+/// What a service point of the tests is lent: no settings service, no budget.
 pub(super) fn unbounded() -> ServeLent<'static> {
     ServeLent {
         settings: None,
-        deadline: None,
+        budget: None,
     }
+}
+
+/// Fixed (structure): the service points the tests give the installations of their modules,
+/// one module installed at least at each: more than a test has modules.
+const INSTALL_PASSES: usize = 8;
+
+/// The modules `host` prepared, installed in the world of `ctx` by its service points, as node
+/// S3 installs them once the graphs of their generation are in force: an installation that
+/// failed is the error.
+pub(super) fn install(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> Outcome {
+    let wanted = host.board().wanted_generation();
+    host.graphs_in_force(wanted);
+    for _ in 0..INSTALL_PASSES {
+        let report = host.serve(ctx, unbounded());
+        if report.failed > 0 {
+            return Err("an installation failed".into());
+        }
+        if report.installed == 0 && !report.unfinished {
+            return Ok(());
+        }
+    }
+    Err("the installations end within their service points".into())
 }
 
 /// A module that requires `input`, takes the ring of the window as the module `window` does,
@@ -263,7 +291,7 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install(&mut host, &mut ctx)?;
     // The witness wrote on the ring of the window: it was offered open, of the producer
     // `Window`.
     assert_eq!(host.state_of("input"), Some(ModuleState::On));
@@ -470,7 +498,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install(&mut host, &mut ctx)?;
     let mut gate = Gate::new(&registry)?;
     // Every producer, the ring of the window open.
     let status: InputStatus = gate.result(ctx.world, "input.status", "{}")?;
@@ -568,7 +596,7 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install(&mut host, &mut ctx)?;
     let mut gate = Gate::new(&registry)?;
     let listed: DeviceList = gate.result(ctx.world, "input.device.list", "{}")?;
     let second = listed.devices.get(1).ok_or("a second injected device")?;
@@ -812,7 +840,7 @@ fn input_off_costs_nothing() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install(&mut host, &mut ctx)?;
     let counted = allocation_counter::measure(|| {
         for _ in 0..OFF_SERVICE_POINTS {
             host.serve(&mut ctx, unbounded());
@@ -902,7 +930,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install(&mut host, &mut ctx)?;
     // Its thread runs, its ring is open, and its path is named as the kit names it.
     assert_eq!(scheduler.thread_list().len(), threads + 1);
     let mut gate = Gate::new(&registry)?;
