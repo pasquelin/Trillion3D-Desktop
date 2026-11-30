@@ -158,3 +158,284 @@ fn a_character_no_font_has_draws_the_box_of_a_missing_glyph() {
     text.draw(&mut canvas, (10_000, 10_000), Style::Body, WHITE, odd);
     text.draw(&mut canvas, (190, 30), Style::Body, WHITE, odd);
 }
+
+#[test]
+fn the_width_is_what_is_drawn_and_grows_with_the_text() {
+    let Some(text) = system_text(2.0) else {
+        return;
+    };
+    let mut previous = 0;
+    for sample in ["W", "Wo", "Wor", "World", "World of ours"] {
+        let measured = text.width(Style::Row, sample);
+        assert!(measured > previous, "{sample}: {measured} after {previous}");
+        previous = measured;
+        let mut canvas = canvas(600, 60, BLACK);
+        let end = text.draw(&mut canvas, (10, 10), Style::Row, WHITE, sample);
+        assert_eq!(end - 10, measured);
+        let Some((low, high)) = inked_columns(&canvas, BLACK) else {
+            panic!("{sample} drew nothing");
+        };
+        // The ink lies within the advances, to the side bearings of the first and last letters.
+        assert!((10..=12).contains(&low), "{sample}: ink from {low}");
+        assert!(
+            (10 + measured - 3..=10 + measured).contains(&high),
+            "{sample}: ink to {high}, measured {measured}"
+        );
+    }
+    let apart = text.width(Style::Row, "Sun") + text.width(Style::Row, " light");
+    let together = text.width(Style::Row, "Sun light");
+    assert!((apart - together).abs() <= 1, "{apart} and {together}");
+}
+
+#[test]
+fn the_digits_of_a_readout_share_one_advance() {
+    let Some(text) = system_text(2.0) else {
+        return;
+    };
+    assert!(text.has_mono());
+    for style in [Style::Value, Style::Readout, Style::Mini, Style::Figures] {
+        let widths: Vec<i64> = ('0'..='9')
+            .map(|digit| text.width(style, digit.encode_utf8(&mut [0; 4])))
+            .collect();
+        assert!(
+            widths.iter().all(|width| *width == widths[0]),
+            "{style:?}: {widths:?}"
+        );
+        assert_eq!(text.width(style, "1111"), text.width(style, "8888"));
+    }
+    // Elsewhere, the digits of the sans-serif keep their own widths.
+    assert!(text.width(Style::Row, "1111") < text.width(Style::Row, "8888"));
+}
+
+#[test]
+fn a_text_too_wide_is_cut_with_an_ellipsis_at_its_end_or_its_start() {
+    let Some(text) = system_text(2.0) else {
+        return;
+    };
+    let style = Style::Row;
+    let path = "/Users/someone/Projects/assets/models/a_long_name_of_model.glb";
+    let ellipsis = text.width(style, ELLIPSIS);
+    for room in [40, 120, 260, 400] {
+        for cut in [Cut::End, Cut::Start] {
+            let fitted = text.fit_cut(style, path, room, cut);
+            assert!(fitted.is_cut());
+            assert!(
+                fitted.width() <= room,
+                "{cut:?} in {room}: {}",
+                fitted.width()
+            );
+            let kept = fitted.kept();
+            match cut {
+                Cut::End => assert!(path.starts_with(kept)),
+                Cut::Start => assert!(path.ends_with(kept)),
+            }
+            let mut canvas = canvas(600, 60, BLACK);
+            let end = text.draw_fitted(&mut canvas, (0, 0), style, WHITE, fitted);
+            assert_eq!(end, fitted.width());
+            assert_eq!(
+                text.draw_within(&mut canvas, (0, 0), style, WHITE, path, room, cut),
+                end
+            );
+            // One character more would not have fit.
+            let longer = match cut {
+                Cut::End => &path[..(kept.len() + 1).min(path.len())],
+                Cut::Start => &path[path.len().saturating_sub(kept.len() + 1)..],
+            };
+            assert!(
+                text.width(style, longer) + ellipsis > room - 1,
+                "{cut:?} {room}"
+            );
+        }
+    }
+    let whole = text.fit_cut(style, "Sun", 400, Cut::End);
+    assert!(!whole.is_cut());
+    assert_eq!(whole.kept(), "Sun");
+    let none = text.fit_cut(style, path, 2, Cut::Start);
+    assert_eq!((none.width(), none.kept()), (0, ""));
+    let kept = text.fit_cut(style, path, 200, Cut::Start).kept();
+    assert!(
+        kept.ends_with("model.glb"),
+        "the name of the file stays: {kept}"
+    );
+    // The cut without an ellipsis keeps its meaning: the longest start that fits.
+    let start = text.fit(style, path, 120);
+    assert!(path.starts_with(start) && text.width(style, start) <= 120);
+}
+
+#[test]
+fn each_weight_has_its_design_and_sections_are_in_capitals() {
+    let Some(text) = system_text(2.0) else {
+        return;
+    };
+    assert!(text.exact_weights());
+    for (lighter, heavier) in [(Style::Row, Style::Button), (Style::Body, Style::Title)] {
+        let mut light = canvas(400, 60, BLACK);
+        let mut heavy = canvas(400, 60, BLACK);
+        text.draw(&mut light, (4, 4), lighter, WHITE, "Weighted words");
+        text.draw(&mut heavy, (4, 4), heavier, WHITE, "Weighted words");
+        assert!(ink(&heavy) > ink(&light), "{heavier:?} over {lighter:?}");
+    }
+    assert_eq!(
+        text.width(Style::Section, "Transform"),
+        text.width(Style::Section, "TRANSFORM")
+    );
+    // Spaced wide: wider than the same capitals in the label of a field.
+    assert!(text.width(Style::Section, "TRANSFORM") > text.width(Style::Label, "TRANSFORM"));
+}
+
+#[test]
+fn the_scale_of_the_text_keeps_its_bounds_and_its_step() {
+    let Some(mut text) = system_text(1.0) else {
+        return;
+    };
+    let small = text.width(Style::Body, "Scale");
+    let line = text.line_height(Style::Body);
+    text.set_text_scale(1.4);
+    assert!(text.width(Style::Body, "Scale") > small);
+    assert!(text.line_height(Style::Body) > line);
+    for (asked, kept) in [(0.1, 0.85), (9.0, 1.4), (1.12, 1.1), (f32::NAN, 1.0)] {
+        text.set_text_scale(asked);
+        assert!(
+            (text.text_scale() - kept).abs() < 1e-4,
+            "{asked}: {}",
+            text.text_scale()
+        );
+    }
+}
+
+#[test]
+fn a_line_centres_in_its_box() {
+    let Some(text) = system_text(2.0) else {
+        return;
+    };
+    for style in [Style::Row, Style::Value, Style::Title] {
+        let top = text.centred(style, 100, 56);
+        let height = text.line_height(style);
+        assert!(
+            ((top - 100) - (156 - (top + height))).abs() <= 1,
+            "{style:?}"
+        );
+        assert!(text.ascent(style) < height && text.ascent(style) > height / 2);
+    }
+}
+
+/// Draws the sheet of the text on `canvas` from `x`, `top`, at `scale` pixels to the point.
+fn sheet(text: &Text, canvas: &mut Canvas, x: i64, top: i64, scale: f64) {
+    use crate::theme::{MUTED, PANEL, TEXT};
+    let at = |points: f64| (points * scale).round() as i64;
+    canvas.fill(x, top, at(300.0), at(330.0), PANEL);
+    let left = x + at(12.0);
+    let mut y = top;
+    let mut line = |style: Style, height: f64| {
+        let line_top = text.centred(style, y, at(height));
+        y += at(height);
+        (line_top, y - at(height))
+    };
+    let (title, _) = line(Style::Title, 40.0);
+    text.draw(canvas, (left, title), Style::Title, TEXT, "Détails");
+    let (section, _) = line(Style::Section, 28.0);
+    text.draw(canvas, (left, section), Style::Section, TEXT, "Transform");
+    for (depth, name) in [(0.0, "Scène"), (1.0, "Lumière du soleil"), (1.0, "Sol")] {
+        let (row, _) = line(Style::Row, 24.0);
+        text.draw(
+            canvas,
+            (left + at(16.0 * depth), row),
+            Style::Row,
+            TEXT,
+            name,
+        );
+    }
+    for (label, values) in [
+        ("Position (m)", ["7.17", "5.24", "6.99"]),
+        ("Rotation (°)", ["0.00", "90.00", "12.50"]),
+    ] {
+        let (row, box_top) = line(Style::Label, 28.0);
+        text.draw(canvas, (left, row), Style::Label, MUTED, label);
+        let value = text.centred(Style::Value, box_top, at(28.0));
+        for (column, number) in [0.0, 1.0, 2.0].into_iter().zip(values) {
+            let field = left + at(96.0 + 64.0 * column);
+            text.draw(canvas, (field, value), Style::Value, TEXT, number);
+        }
+    }
+    let (row, _) = line(Style::Button, 28.0);
+    let end = text.draw(canvas, (left, row), Style::Button, TEXT, "Créer");
+    text.draw(
+        canvas,
+        (end + at(12.0), row),
+        Style::Figures,
+        MUTED,
+        "120 FPS · 171 Mio",
+    );
+    let path = "/Users/someone/Projects/Trillion3D/assets/models/a_long_name_of_model.glb";
+    let (row, _) = line(Style::Row, 24.0);
+    text.draw_within(
+        canvas,
+        (left, row),
+        Style::Row,
+        MUTED,
+        path,
+        at(270.0),
+        Cut::Start,
+    );
+    let name = "Un objet dont le nom est bien trop long pour sa ligne";
+    let (row, _) = line(Style::Row, 24.0);
+    text.draw_within(
+        canvas,
+        (left, row),
+        Style::Row,
+        TEXT,
+        name,
+        at(200.0),
+        Cut::End,
+    );
+    let (row, _) = line(Style::Body, 28.0);
+    text.draw(
+        canvas,
+        (left, row),
+        Style::Body,
+        TEXT,
+        "« Fenêtre » — l’Édition, pas encore…",
+    );
+    let (row, _) = line(Style::Readout, 20.0);
+    text.draw(
+        canvas,
+        (left, row),
+        Style::Readout,
+        MUTED,
+        "X 0,00 · Y 2,61 · Z 8,43 m  #33363B",
+    );
+}
+
+#[test]
+fn the_sheet_draws_and_a_text_seen_does_not_grow_the_cache() {
+    let (Some(single), Some(double)) = (system_text(1.0), system_text(2.0)) else {
+        return;
+    };
+    let mut first = canvas(1000, 700, crate::theme::CHASSIS);
+    sheet(&single, &mut first, 10, 10, 1.0);
+    sheet(&double, &mut first, 330, 10, 2.0);
+    // Drawn again: every glyph is found in the cache, nothing is added to it and its storage
+    // stays where it was, the proof by structure that nothing is allocated (the example has no
+    // counter of allocations).
+    let state = |text: &Text| {
+        text.smooth.as_ref().map(|smooth| {
+            let smooth = smooth.borrow();
+            (
+                smooth.cache.len(),
+                smooth.cache.coverage_len(),
+                smooth.cache.storage(),
+            )
+        })
+    };
+    let before = (state(&single), state(&double));
+    let mut second = canvas(1000, 700, crate::theme::CHASSIS);
+    sheet(&single, &mut second, 10, 10, 1.0);
+    sheet(&double, &mut second, 330, 10, 2.0);
+    assert_eq!((state(&single), state(&double)), before);
+    assert_eq!(first.bytes(), second.bytes(), "the same image twice");
+    if let Some(path) = std::env::var_os("P2_APERCU_TEXT_SHEET")
+        && let Err(error) = crate::snapshot::write(&second, Path::new(&path))
+    {
+        panic!("{error}");
+    }
+}

@@ -134,6 +134,17 @@ impl GlyphCache {
     pub(super) fn coverage_len(&self) -> usize {
         self.coverage.len()
     }
+
+    /// Where its storage is, and how much it holds: the same as long as nothing is allocated.
+    #[cfg(test)]
+    pub(super) fn storage(&self) -> [usize; 4] {
+        [
+            self.entries.as_ptr() as usize,
+            self.coverage.as_ptr() as usize,
+            self.entries.capacity(),
+            self.index.capacity(),
+        ]
+    }
 }
 
 /// Fixed (format): the bits of a character in a key (the last code point of Unicode is below
