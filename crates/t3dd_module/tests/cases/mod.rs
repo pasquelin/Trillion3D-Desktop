@@ -23,6 +23,7 @@ pub mod service_lot;
 pub mod settings;
 pub mod start_failures;
 pub mod start_falls;
+pub mod switch_races;
 pub mod threads;
 pub mod told;
 pub mod wakes;

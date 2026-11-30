@@ -304,6 +304,23 @@ impl BoardEntry {
         self.state.store(byte as u8, Ordering::Release);
     }
 
+    /// Writes `to` as the end of a switch, only from one of the states `from` the host left
+    /// it in: a byte a command wrote while the switch ran stays, for the next pass to play.
+    /// One atomic read-modify-write, nothing allocated.
+    pub(crate) fn settle_byte(&self, to: StateByte, from: &[StateByte]) {
+        // A byte outside `from` is left as the command wrote it: the refusal is the point.
+        let _ = self.state.try_update(
+            // Release on the write, as the plain store it replaces: what the switch did
+            // — the end of a life, the change recorded — is published to whoever reads
+            // the byte with acquire.
+            Ordering::Release,
+            // Acquire on the read: finding the byte a command wrote, the host sees what
+            // the command wrote before it — the demand, the switch asked.
+            Ordering::Acquire,
+            |byte| from.contains(&StateByte::of(byte)).then_some(to as u8),
+        );
+    }
+
     /// Whether it is asked on.
     pub(crate) fn asked_on(&self) -> bool {
         self.asked_on.load(Ordering::Acquire)

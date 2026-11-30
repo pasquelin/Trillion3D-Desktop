@@ -53,6 +53,14 @@ use reads::FactReads;
 use recipe::RecipePart;
 use waiting::Waiting;
 
+/// Fixed (structure): the states the byte of a module stopped is written off from — running,
+/// or switched off by a command —; any other was written by a command during the stop.
+const STOP_ENDS_FROM: [StateByte; 2] = [StateByte::On, StateByte::Stopping];
+
+/// Fixed (structure): the state the byte of a module installed is written on from; any other
+/// was written by a command during the installation.
+const INSTALL_ENDS_FROM: [StateByte; 1] = [StateByte::Starting];
+
 /// The values the host runs with, resolved by the registry of the settings and handed by the
 /// facade: `module.history_records`, `module.install_budget_fraction`,
 /// `engine.module_prepare_warn_ms`, `task.max_dedicated_threads`.
@@ -498,8 +506,9 @@ impl ModuleHost {
 
     /// Writes a change of state of the module at `place` in the history, at the instant read
     /// now, and says it with what `said` adds: off the steady state, only when a state changes.
-    /// The byte of its state is written for a real change only: a switch-on that never ran
-    /// leaves it to whoever ended it.
+    /// The byte of its state is written for a real change only — a switch-on that never ran
+    /// leaves it to whoever ended it —, and only from the state the host left it in: a byte a
+    /// command wrote while the switch ran stays.
     fn record_change(
         &mut self,
         place: usize,
@@ -509,10 +518,10 @@ impl ModuleHost {
     ) {
         if let Some(entry) = self.board.entries.get(place) {
             if !said.unchanged {
-                entry.set_byte(match state {
-                    RecordedState::Off => StateByte::Off,
-                    RecordedState::On => StateByte::On,
-                });
+                match state {
+                    RecordedState::Off => entry.settle_byte(StateByte::Off, &STOP_ENDS_FROM),
+                    RecordedState::On => entry.settle_byte(StateByte::On, &INSTALL_ENDS_FROM),
+                }
             }
             entry.note_cause(cause);
         }
