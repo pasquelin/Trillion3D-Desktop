@@ -22,6 +22,9 @@ mod command;
 mod config;
 #[cfg(target_os = "macos")]
 mod editor;
+// The documents of the centre: their tabs, the editor of each, the welcome.
+#[cfg(target_os = "macos")]
+mod documents;
 // The windows of the editor: the modules, a new document, the licences.
 #[cfg(target_os = "macos")]
 mod editor_windows;

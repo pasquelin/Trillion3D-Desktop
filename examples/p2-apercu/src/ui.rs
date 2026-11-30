@@ -9,7 +9,7 @@ use t3dd_ecs::EntityHandle;
 
 use crate::canvas::{Canvas, Pixel};
 use crate::command::Action;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::labels::{Label, Language};
 use crate::session::PanelId;
 use crate::text::{Cut, Style, Text};
@@ -147,6 +147,10 @@ pub(crate) enum Hit {
     FileTiles,
     /// A bar of tools over the view: its items and the lists they open.
     Tools(crate::view_tools::Bar),
+    /// The band of the tabs of the documents.
+    Tabs,
+    /// The welcome, when no document is open: its recent documents, its button of a new one.
+    Home,
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
@@ -335,6 +339,8 @@ pub(crate) struct Inputs {
     /// The folders chosen in the system's box, the last first: the recent projects of the
     /// chooser (the engine opens no other project yet).
     pub(crate) recent_projects: Vec<String>,
+    /// The documents of the centre: their tabs, the one shown, the welcome.
+    pub(crate) documents: crate::documents::Documents,
 }
 
 /// The count of the forms of the panels: the generation's, a group of the character each.
@@ -367,6 +373,7 @@ impl Inputs {
             collections_row: widgets::TreeRow::default(),
             collections: Vec::new(),
             recent_projects: Vec::new(),
+            documents: crate::documents::Documents::new(),
             assets: std::array::from_fn(|_| widgets::AssetField::new()),
             asset_chosen: [None; crate::sample_data::ASSET_FIELDS],
             lists: std::array::from_fn(|_| widgets::Select::default()),
@@ -452,7 +459,7 @@ impl Paint<'_> {
     /// `icon` of `size` points, its top left at `x`, `y`.
     pub(crate) fn icon(&mut self, icon: Icon, (x, y): (i64, i64), size: f64, color: Pixel) {
         let size = self.p(size);
-        icons::draw(self.canvas, icon, x, y, size, color);
+        self.text.icon(self.canvas, icon, x, y, size, color);
     }
 
     /// `icon` of `size` points in the middle of `rect`.
@@ -462,7 +469,7 @@ impl Paint<'_> {
             rect.x + (rect.width - side) / 2,
             rect.y + (rect.height - side) / 2,
         );
-        icons::draw(self.canvas, icon, at.0, at.1, side, color);
+        self.text.icon(self.canvas, icon, at.0, at.1, side, color);
     }
 
     /// Writes `words` in `style` from `x`, in the middle of the band `y`, `height` high, within
@@ -536,9 +543,9 @@ impl Paint<'_> {
             let place = widgets::ToolButton::rect(&self.inputs.look, host, at);
             let _ = button.event(widgets::Event::Move(middle, mods), place);
         }
-        widgets::ToolButton::draw(
+        widgets::ToolButton::draw_kept(
             self.canvas,
-            &self.inputs.look,
+            (self.text, &self.inputs.look),
             (host, icon),
             at,
             &button,

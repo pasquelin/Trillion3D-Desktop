@@ -308,6 +308,8 @@ struct Running {
     /// Whether the pointer was over the panel of things to place, over the bar of the browser.
     over_browser: bool,
     over_shelves: bool,
+    /// The piece of the documents the pointer was over: their band of tabs, or the welcome.
+    over_documents: Option<Hit>,
     gesture: Option<(EntityHandle, Vec3, Vec3)>,
     /// Whether the main button of the mouse is down.
     button_down: bool,
@@ -614,6 +616,9 @@ impl Running {
         if let Some(surface) = self.inputs.shelves.surface(setup, (&catalog, all)) {
             return Some((Owner::Shelves, surface, false));
         }
+        if let Some(surface) = self.inputs.documents.surface(setup) {
+            return Some((Owner::Tabs, surface, false));
+        }
         let (lines, count) = shell::project_lines(
             self.language,
             (&self.project.name, &self.inputs.recent_projects),
@@ -678,6 +683,24 @@ impl Running {
             .or_else(model)
             .or_else(asset)
             .map(|(owner, surface)| (owner, surface, false))
+    }
+
+    /// What the documents asked: drawn again when what they show changed, the window of a new
+    /// document opened.
+    fn take_documents(&mut self, ask: crate::documents::DocumentAsk) {
+        match ask {
+            crate::documents::DocumentAsk::None => {}
+            crate::documents::DocumentAsk::Changed => {
+                self.layer_stale = true;
+                self.woken = true;
+            }
+            crate::documents::DocumentAsk::NewDocument => {
+                self.call(
+                    Action::Window(WindowKind::NewDocument, true),
+                    Source::Button,
+                );
+            }
+        }
     }
 
     /// The choices of the list of place `place`, their count, and the one chosen.
@@ -857,6 +880,11 @@ impl Running {
                     .event_surface(event, &look, (&catalog, all), size);
                 self.take_shelf(intent);
             }
+            Some(Owner::Tabs) => {
+                let look = self.inputs.look;
+                let ask = self.inputs.documents.event_surface(event, &look, size);
+                self.take_documents(ask);
+            }
             None => {}
         }
         self.surface.touch();
@@ -953,6 +981,12 @@ impl Running {
                 let shelves = &self.inputs.shelves;
                 self.surface.draw((&mut self.gpu, main), |canvas, size| {
                     shelves.draw_surface(canvas, setup, (&catalog, all), size);
+                })
+            }
+            Some(Owner::Tabs) => {
+                let documents = &self.inputs.documents;
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    documents.draw_surface(canvas, setup, size);
                 })
             }
             None => Ok(()),
@@ -1358,6 +1392,12 @@ impl Running {
         self.inputs.colours.iter().any(widgets::ColorField::is_open)
     }
 
+    /// Whether `at` lies on the view while it shows the scene (the document chosen): only then
+    /// does the pointer turn the camera or choose.
+    fn in_scene(&self, at: (f64, f64)) -> bool {
+        self.inputs.documents.scene_shown() && self.zones.viewport().contains(at)
+    }
+
     /// Gives `event` to the window of settings, if it is open, and plays what it asks; whether it
     /// took it (an open window takes every event: it is modal).
     fn give_settings(&mut self, event: widgets::Event<'_>) -> bool {
@@ -1753,6 +1793,18 @@ impl Running {
                 return true;
             }
             Hit::Project => return self.give_project(event, rect),
+            Hit::Tabs => {
+                let setup = (&self.text, &self.inputs.look);
+                let ask = self.inputs.documents.event_band(event, setup, rect);
+                self.take_documents(ask);
+                return true;
+            }
+            Hit::Home => {
+                let setup = (&self.text, &self.inputs.look);
+                let ask = self.inputs.documents.event_home(event, setup);
+                self.take_documents(ask);
+                return true;
+            }
             Hit::Collections => {
                 let spec =
                     panels::collections_spec(self.language, !self.inputs.collections.is_empty());
@@ -1993,13 +2045,14 @@ impl Running {
             let seconds = self.readout_total.as_secs_f64();
             if self.readout_intervals > 0 && seconds > 0.0 {
                 let images = f64::from(self.readout_intervals);
-                labels::decimal(&mut texts.readout, images / seconds, 0, language);
+                let sign = language.decimal_sign();
+                let _ = widgets::write_number(&mut texts.readout, images / seconds, 0, sign);
                 let _ = write!(texts.readout, " {} · ", Label::PerSecond.text(language));
-                labels::decimal(
+                let _ = widgets::write_number(
                     &mut texts.readout,
                     seconds * f64::from(MILLI) / images,
                     1,
-                    language,
+                    sign,
                 );
                 let _ = write!(texts.readout, " {}", Label::Milliseconds.text(language));
             } else {
@@ -2037,7 +2090,8 @@ impl Running {
                 texts.camera.push_str(" · ");
             }
             let _ = write!(texts.camera, "{letter} ");
-            labels::decimal(&mut texts.camera, f64::from(value), 2, language);
+            let sign = language.decimal_sign();
+            let _ = widgets::write_number(&mut texts.camera, f64::from(value), 2, sign);
         }
         let _ = write!(
             texts.camera,
@@ -2111,7 +2165,7 @@ impl Running {
             &self.session.editor,
         );
         shell::status(&mut paint, zones.status, &state);
-        shell::document_tabs(&mut paint, zones.document, zones.view, panels::SCENE_NAME);
+        crate::documents::paint(&mut paint, (zones.document, zones.view), &self.project.name);
         let editor = &self.session.editor;
         let (left, top, start, end) = (
             editor.open_in(PanelZone::Left),
@@ -2344,6 +2398,7 @@ impl App {
             tools: ViewTools::new(),
             over_tools: None,
             over_browser: false,
+            over_documents: None,
             tool_tip: None,
             folds: Folds::OPENING,
             tree_rows: TreeRows::new(),
@@ -2446,25 +2501,32 @@ impl App {
         };
         let frame = &mut running.frame;
         let space = &mut running.space;
-        running
-            .session
-            .swarm
-            .step_and_draw(|swarm| space.draw(frame, view, scale, swarm, &shot))?;
+        // The world steps whatever the document shown; the view draws it only under the scene.
+        let scene = running.inputs.documents.scene_shown();
+        running.session.swarm.step_and_draw(|swarm| {
+            if scene {
+                space.draw(frame, view, scale, swarm, &shot)
+            } else {
+                Ok(())
+            }
+        })?;
         let viewed = Instant::now();
         running.ui.begin_over();
         // The bars of tools over the view, each the component of a bar; what they hold, here.
-        let inset = crate::theme::px(crate::theme::INSET, scale);
-        let state = (running.session.editor.moving, running.language);
-        running.tools.draw(
-            &mut running.frame,
-            (&running.text, &running.inputs.look),
-            (running.zones.view.control(), inset),
-            state,
-        );
-        for bar in view_tools::Bar::ALL {
-            if let Some(frame) = running.tools.frame(bar) {
-                let rect = crate::ui::Rect::new(frame.x, frame.y, frame.w, frame.h);
-                running.ui.note_over(rect, Hit::Tools(bar));
+        if scene {
+            let inset = crate::theme::px(crate::theme::INSET, scale);
+            let state = (running.session.editor.moving, running.language);
+            running.tools.draw(
+                &mut running.frame,
+                (&running.text, &running.inputs.look),
+                (running.zones.view.control(), inset),
+                state,
+            );
+            for bar in view_tools::Bar::ALL {
+                if let Some(frame) = running.tools.frame(bar) {
+                    let rect = crate::ui::Rect::new(frame.x, frame.y, frame.w, frame.h);
+                    running.ui.note_over(rect, Hit::Tools(bar));
+                }
             }
         }
         running.composed += 1;
@@ -2565,6 +2627,10 @@ impl App {
                         collections: running.inputs.collections.len(),
                         picking: running.picking.is_some(),
                         recent: running.inputs.recent_projects.first().cloned(),
+                        document: (
+                            running.inputs.documents.shown(),
+                            running.inputs.documents.count(),
+                        ),
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -2709,6 +2775,28 @@ impl App {
                     let mods = mods_of(running.modifiers);
                     running.give_browser(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
                 }
+                // The band of the tabs (the close of the tab under the pointer) and the welcome
+                // (the tile and the button under it), the same.
+                let documents = match running.ui.at(at) {
+                    Some(hit @ (Hit::Tabs | Hit::Home)) => Some(hit),
+                    _ => None,
+                };
+                let left = running.over_documents.filter(|hit| Some(*hit) != documents);
+                for hit in [left, documents].into_iter().flatten() {
+                    let rect = running.ui.rect_of(hit).unwrap_or_default().control();
+                    let event = widgets::Event::Move(
+                        (at.0 as f32, at.1 as f32),
+                        mods_of(running.modifiers),
+                    );
+                    let setup = (&running.text, &running.inputs.look);
+                    let ask = if hit == Hit::Tabs {
+                        running.inputs.documents.event_band(event, setup, rect)
+                    } else {
+                        running.inputs.documents.event_home(event, setup)
+                    };
+                    running.take_documents(ask);
+                }
+                running.over_documents = documents;
                 // A bar of tools lights its item under the pointer, and lets it go when the
                 // pointer leaves.
                 let tools = match running.ui.at(at) {
@@ -2785,7 +2873,7 @@ impl App {
             .is_some_and(|tree| tree.contains(cursor.0, cursor.1))
         {
             running.call(Action::Scroll(lines), Source::Mouse);
-        } else if running.zones.viewport().contains(cursor) {
+        } else if running.in_scene(cursor) {
             running.call(Action::Camera(0.0, 0.0, lines), Source::Mouse);
         }
     }
@@ -2842,7 +2930,9 @@ impl App {
                     | Hit::FileTiles
                     | Hit::Project
                     | Hit::Collections
-                    | Hit::Tools(_)),
+                    | Hit::Tools(_)
+                    | Hit::Tabs
+                    | Hit::Home),
                 ) = under
                 {
                     running.focus = Some(hit);
@@ -2858,7 +2948,7 @@ impl App {
                     running.layer_stale = true;
                     return;
                 }
-                if !running.zones.viewport().contains(at) {
+                if !running.in_scene(at) {
                     return;
                 }
                 running.drag = running.take_axis(at).or(Some(Drag::Camera(at)));
@@ -3300,11 +3390,21 @@ impl App {
             Some(("palette", "category")) => Some(Gesture::Categories),
             Some(("browser", "order")) => Some(Gesture::BrowserMenu),
             _ if name == "project" => Some(Gesture::ClickPiece(Hit::Project)),
+            // The welcome: the tab of the scene closed.
+            _ if name == "welcome" => Some(Gesture::CloseTab),
             _ => panels::list_named(&name).map(|place| Gesture::ClickPiece(Hit::List(place))),
         };
-        let played = gesture
-            .ok_or_else(|| format!("--open: no control {name} in the main window"))
-            .and_then(|gesture| self.play_as_a_person(gesture));
+        // A recent document of the welcome, opened from it.
+        let recent = match name.split_once('.') {
+            Some(("document", place)) => place.parse::<usize>().ok(),
+            _ => None,
+        };
+        let played = match recent {
+            Some(document) => self.open_recent(document),
+            None => gesture
+                .ok_or_else(|| format!("--open: no control {name} in the main window"))
+                .and_then(|gesture| self.play_as_a_person(gesture)),
+        };
         if let Err(message) = played {
             eprintln!("p2-apercu: {message}");
         }
@@ -3522,6 +3622,32 @@ impl App {
                 running.leave();
                 Ok(())
             }
+            Gesture::CloseTab => self.close_tab(),
+            Gesture::OpenRecent(document) => {
+                let running = self.running.as_ref().ok_or("no window")?;
+                let setup = (&running.text, &running.inputs.look);
+                let tile = running.inputs.documents.recent_place(setup, document);
+                self.cursor_moved(Some((
+                    (tile.x + tile.w / 2) as f64,
+                    (tile.y + tile.h / 2) as f64,
+                )));
+                for _ in 0..2 {
+                    self.left_button(ElementState::Pressed);
+                    self.left_button(ElementState::Released);
+                }
+                Ok(())
+            }
+            Gesture::HomeNew => {
+                let running = self.running.as_ref().ok_or("no window")?;
+                let button = running.inputs.documents.new_place();
+                self.cursor_moved(Some((
+                    (button.x + button.w / 2) as f64,
+                    (button.y + button.h / 2) as f64,
+                )));
+                self.left_button(ElementState::Pressed);
+                self.left_button(ElementState::Released);
+                Ok(())
+            }
             Gesture::PressAway => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 let bounds = running.settings_bounds();
@@ -3691,6 +3817,41 @@ impl App {
             })
             .ok_or_else(|| format!("no form {place} drawn"))?;
         self.type_at(hit, point, words, false)
+    }
+
+    /// Closes the tab of the scene, then opens the recent document of place `document` from the
+    /// welcome drawn in its place, as a person would.
+    fn open_recent(&mut self, document: usize) -> Result<(), String> {
+        self.close_tab()?;
+        self.running.as_mut().ok_or("no window")?.paint_layer()?;
+        self.play_as_a_person(Gesture::OpenRecent(document))
+    }
+
+    /// Presses along the band of the tabs, from its start, a step at a time, until a press closes
+    /// a tab: the self-test, which knows not where the band lays the button of a tab.
+    fn close_tab(&mut self) -> Result<(), String> {
+        let (band, step, count) = self
+            .running
+            .as_ref()
+            .and_then(|running| {
+                let band = running.ui.rect_of(Hit::Tabs)?;
+                let step = (running.inputs.look.gap / 2).max(1);
+                Some((band, step, running.inputs.documents.count()))
+            })
+            .ok_or("no band of tabs drawn")?;
+        let y = (band.y + band.height / 2) as f64;
+        let mut x = band.x;
+        while x < band.right() {
+            self.cursor_moved(Some((x as f64, y)));
+            self.left_button(ElementState::Pressed);
+            self.left_button(ElementState::Released);
+            let running = self.running.as_ref().ok_or("no window")?;
+            if running.inputs.documents.count() < count {
+                return Ok(());
+            }
+            x += step;
+        }
+        Err("no press along the band closed a tab".to_owned())
     }
 
     /// Clicks the first kind of the library, walks down to the kind of place `kind` with the
@@ -4034,6 +4195,8 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::FileTiles
         | Hit::Project
         | Hit::Collections
+        | Hit::Tabs
+        | Hit::Home
         | Hit::Inert(_) => {}
         Hit::Fold(fold) => {
             running.folds.toggle(fold);

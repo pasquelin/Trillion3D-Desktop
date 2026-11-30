@@ -23,7 +23,7 @@ use crate::canvas::{Canvas, Pixel};
 use crate::command::{self, Action};
 use crate::engine_settings::EngineSettings;
 use crate::icons::Icon;
-use crate::labels::{self, Label, Language};
+use crate::labels::{Label, Language};
 use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
 use crate::text::{Cut, Style, Text};
@@ -302,7 +302,7 @@ fn choice_words(choices: &[Choice], language: Language) -> Vec<&'static str> {
 /// The words of `value` with `decimals`, in `language`.
 fn decimal_words(value: f64, decimals: usize, language: Language) -> String {
     let mut out = String::new();
-    labels::decimal(&mut out, value, decimals, language);
+    let _ = widgets::write_number(&mut out, value, decimals, language.decimal_sign());
     out
 }
 

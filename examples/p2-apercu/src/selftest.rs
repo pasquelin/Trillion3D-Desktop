@@ -176,6 +176,13 @@ pub(crate) enum Gesture {
     /// The application passes to the background (another comes in front), as the system says
     /// it: no window of the editor has the focus.
     Leave,
+    /// Presses along the band of the tabs of the documents, from its start, until a press closes
+    /// the tab under it (its button of closing).
+    CloseTab,
+    /// Presses twice the tile of the recent document of this place in the welcome: it opens.
+    OpenRecent(usize),
+    /// Clicks the button of a new document of the welcome.
+    HomeNew,
 }
 
 /// A place the mouse is moved to.
@@ -252,6 +259,8 @@ pub(crate) struct Seen {
     /// Whether the system's box to choose a folder is open; the first recent project.
     pub(crate) picking: bool,
     pub(crate) recent: Option<String>,
+    /// The document shown in the centre (none: the welcome), and how many are open.
+    pub(crate) document: (Option<usize>, usize),
 }
 
 /// What a step waits for once its order is given.
@@ -318,6 +327,8 @@ enum Expect {
     Picking(bool),
     /// Images where the first recent project of the chooser is this one.
     Recent(&'static str),
+    /// Images where the centre shows this document (none: the welcome), this many open.
+    Document(Option<usize>, usize),
     /// Images where the content browser holds this many collections.
     Collections(usize),
     /// Images where the panel of things to place shows this category (none: all of them).
@@ -852,6 +863,21 @@ impl SelfTest {
                 Expect::Played("preview.entity.create"),
             ),
             step(command(KeyCode::KeyZ), Expect::Played("preview.edit.undo")),
+            // The documents: the tab of the scene closed shows the welcome; its button opens the
+            // window of a new document; a recent material opened shows its editor, closed shows
+            // the welcome again, whose scene opened shows the view.
+            step(Gesture::CloseTab, Expect::Document(None, 0)),
+            step(
+                Gesture::HomeNew,
+                Expect::Window(WindowKind::NewDocument, true),
+            ),
+            step(
+                Gesture::CloseWindowBySystem(WindowKind::NewDocument),
+                Expect::Window(WindowKind::NewDocument, false),
+            ),
+            step(Gesture::OpenRecent(1), Expect::Document(Some(1), 1)),
+            step(Gesture::CloseTab, Expect::Document(None, 0)),
+            step(Gesture::OpenRecent(0), Expect::Document(Some(0), 1)),
             step(command(KeyCode::KeyQ), Expect::Quit),
         ]);
         Self {
@@ -1073,6 +1099,7 @@ impl SelfTest {
             Expect::Collections(count) => seen.collections == count,
             Expect::Picking(open) => seen.picking == open,
             Expect::Recent(name) => seen.recent.as_deref() == Some(name),
+            Expect::Document(shown, count) => seen.document == (shown, count),
             Expect::Typed(place, words) => seen
                 .typed
                 .get(usize::from(place))
@@ -1196,6 +1223,7 @@ mod tests {
             collections: 0,
             picking: false,
             recent: None,
+            document: (Some(crate::documents::SCENE), 1),
         }
     }
 

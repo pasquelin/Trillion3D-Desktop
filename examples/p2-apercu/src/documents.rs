@@ -1,0 +1,375 @@
+//! The documents of the centre (`docs/references/trillion3d-interface.md` §4.8, §7.3): a tab per
+//! document open, the one chosen shown under the band. The scene shows the view; another kind
+//! shows its editor, an empty state while the engine edits none. With none open, the welcome: the
+//! project, its recent documents in tiles, and the button of a new document.
+//!
+//! The documents are those of example of the project (`sample_data::DOCUMENTS`): the engine opens
+//! no file yet.
+
+use crate::canvas::Canvas;
+use crate::labels::Label;
+use crate::sample_data::{DOCUMENT_COUNT, DOCUMENT_KINDS, DOCUMENTS};
+use crate::text::{Style, Text};
+use crate::theme;
+use crate::ui::{Hit, Paint, Rect};
+use crate::widgets::{
+    self, Button, ButtonKind, ButtonState, EmptyState, Event, Intent, Look, Surface, Tab,
+    TabIntent, TabKind, TabStrip, TileIntent, TileLay, TileSpec, Tiles,
+};
+
+/// The place of the scene the view shows among the documents of example.
+pub(crate) const SCENE: usize = 0;
+
+/// What the documents ask of the editor after an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DocumentAsk {
+    /// Nothing seen changed.
+    None,
+    /// What they show changed: drawn again.
+    Changed,
+    /// The window of a new document is to open.
+    NewDocument,
+}
+
+/// Where the welcome laid its parts when last drawn, in pixels of the window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct HomeLay {
+    /// The button of a new document.
+    button: widgets::Rect,
+    /// The tiles of the recent documents, and their side.
+    tiles: widgets::Rect,
+    side: i64,
+}
+
+/// The documents open, the one chosen, the band of their tabs and the welcome.
+#[derive(Debug)]
+pub(crate) struct Documents {
+    /// The documents open, by their places in [`DOCUMENTS`], in the order of their tabs.
+    open: Vec<usize>,
+    /// The tab chosen.
+    chosen: usize,
+    /// The band of the tabs.
+    strip: TabStrip,
+    /// The tiles of the recent documents of the welcome, and its button of a new document.
+    recent: Tiles,
+    new: ButtonState,
+    /// Where the welcome lies, as last drawn.
+    home: HomeLay,
+}
+
+impl Documents {
+    /// The scene open and chosen, as at the start.
+    pub(crate) fn new() -> Self {
+        let mut open = Vec::with_capacity(DOCUMENT_COUNT);
+        open.push(SCENE);
+        Self {
+            open,
+            chosen: 0,
+            strip: TabStrip::default(),
+            recent: Tiles::default(),
+            new: ButtonState::AT_REST,
+            home: HomeLay::default(),
+        }
+    }
+
+    /// The document shown, by its place in [`DOCUMENTS`]; none: the welcome.
+    pub(crate) fn shown(&self) -> Option<usize> {
+        self.open.get(self.chosen).copied()
+    }
+
+    /// Whether the scene is the document shown: the view shows it.
+    pub(crate) fn scene_shown(&self) -> bool {
+        self.shown() == Some(SCENE)
+    }
+
+    /// The count of the documents open.
+    pub(crate) fn count(&self) -> usize {
+        self.open.len()
+    }
+
+    /// Opens the document of place `document` in [`DOCUMENTS`], or chooses its tab if it is open.
+    pub(crate) fn open_document(&mut self, document: usize) {
+        if document >= DOCUMENT_COUNT {
+            return;
+        }
+        match self.open.iter().position(|open| *open == document) {
+            Some(tab) => self.chosen = tab,
+            None => {
+                self.open.push(document);
+                self.chosen = self.open.len() - 1;
+            }
+        }
+    }
+
+    /// Closes the tab `tab`: the one after it is chosen in its place, else the one before.
+    fn close(&mut self, tab: usize) {
+        if tab >= self.open.len() {
+            return;
+        }
+        self.open.remove(tab);
+        if self.chosen > tab {
+            self.chosen -= 1;
+        }
+        self.chosen = self.chosen.min(self.open.len().saturating_sub(1));
+        self.recent.chosen = None;
+    }
+
+    /// The tabs of the documents open, the first `count` of them. No allocation.
+    fn tabs(&self) -> ([Tab<'static>; DOCUMENT_COUNT], usize) {
+        let mut tabs = [Tab {
+            label: "",
+            icon: None,
+            unsaved: false,
+            closable: true,
+        }; DOCUMENT_COUNT];
+        for (tab, document) in tabs.iter_mut().zip(&self.open) {
+            let (kind, name) = DOCUMENTS[*document];
+            tab.label = name;
+            tab.icon = Some(DOCUMENT_KINDS[kind].0);
+        }
+        (tabs, self.open.len())
+    }
+
+    /// Takes `event` for the band of the tabs at `band`: a tab chosen, a tab closed.
+    pub(crate) fn event_band(
+        &mut self,
+        event: Event<'_>,
+        setup: (&Text, &Look),
+        band: widgets::Rect,
+    ) -> DocumentAsk {
+        let (tabs, count) = self.tabs();
+        let before = self.strip;
+        match self
+            .strip
+            .event(event, setup, band, (&tabs[..count], self.chosen))
+        {
+            TabIntent::Choose(tab) if tab < count => self.chosen = tab,
+            TabIntent::Close(tab) => self.close(tab),
+            // The menu of a tab is the system's, which the editor has not yet.
+            _ => {}
+        }
+        if self.strip == before && self.open.len() == count {
+            DocumentAsk::None
+        } else {
+            DocumentAsk::Changed
+        }
+    }
+
+    /// What the menu of the overflow of the band opens over the content, if open.
+    pub(crate) fn surface(&self, setup: (&Text, &Look)) -> Option<Surface> {
+        let (tabs, count) = self.tabs();
+        self.strip.surface(setup, (&tabs[..count], self.chosen))
+    }
+
+    /// Takes `event`, in the pixels of the surface of the overflow (`size` large).
+    pub(crate) fn event_surface(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        size: (i64, i64),
+    ) -> DocumentAsk {
+        let (tabs, count) = self.tabs();
+        match self
+            .strip
+            .event_surface(event, look, (&tabs[..count], self.chosen), size)
+        {
+            TabIntent::Choose(tab) if tab < count => {
+                self.chosen = tab;
+                DocumentAsk::Changed
+            }
+            _ => DocumentAsk::None,
+        }
+    }
+
+    /// Draws the surface of the overflow at (0, 0) of `canvas`, `size` large.
+    pub(crate) fn draw_surface(
+        &self,
+        canvas: &mut Canvas,
+        setup: (&Text, &Look),
+        size: (i64, i64),
+    ) {
+        let (tabs, count) = self.tabs();
+        self.strip
+            .draw_surface(canvas, setup, (&tabs[..count], self.chosen), size);
+    }
+
+    /// Takes `event` for the welcome, as last drawn: a recent document opened (pressed twice, or
+    /// chosen then Enter), the button of a new document pressed.
+    pub(crate) fn event_home(&mut self, event: Event<'_>, setup: (&Text, &Look)) -> DocumentAsk {
+        if !self.open.is_empty() {
+            return DocumentAsk::None;
+        }
+        let home = self.home;
+        let before = (self.recent, self.new);
+        if !matches!(event, Event::Key(..)) && self.new.event(event, home.button) == Intent::Pressed
+        {
+            return DocumentAsk::NewDocument;
+        }
+        let lay = (TileLay::Grid(home.side), DOCUMENT_COUNT);
+        if let TileIntent::Open(document) = self.recent.event(event, setup, (home.tiles, 0), lay) {
+            self.open_document(document);
+            return DocumentAsk::Changed;
+        }
+        if (self.recent, self.new) == before {
+            DocumentAsk::None
+        } else {
+            DocumentAsk::Changed
+        }
+    }
+
+    /// Where the button of a new document lies in the welcome, as last drawn.
+    pub(crate) fn new_place(&self) -> widgets::Rect {
+        self.home.button
+    }
+
+    /// Where the tile of the recent document `document` lies in the welcome, as last drawn.
+    pub(crate) fn recent_place(&self, setup: (&Text, &Look), document: usize) -> widgets::Rect {
+        let home = self.home;
+        Tiles::place(
+            setup.0,
+            setup.1,
+            (home.tiles, 0),
+            TileLay::Grid(home.side),
+            document,
+        )
+    }
+}
+
+/// Paints the documents at `document`, the view at `view` under their band (§4.8): the panel,
+/// the band of the tabs, the editor of the document chosen when it is not the scene (the view is
+/// the caller's); the welcome at `document` whole when none is open.
+pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), project: &str) {
+    paint.round(document, theme::RADIUS_LARGE, theme::PANEL);
+    if paint.inputs.documents.open.is_empty() {
+        paint.note(document, Hit::Home);
+        home(paint, document, project);
+        return;
+    }
+    let band = Rect::new(document.x, document.y, document.width, view.y - document.y);
+    paint.note(band, Hit::Tabs);
+    let look = paint.inputs.look;
+    let documents = &paint.inputs.documents;
+    let (tabs, count) = documents.tabs();
+    documents.strip.draw(
+        paint.canvas,
+        paint.text,
+        &look,
+        (band.control(), TabKind::Documents { focused: true }),
+        (&tabs[..count], documents.chosen),
+    );
+    if documents.scene_shown() {
+        paint.fill(view, theme::VIEWPORT);
+        return;
+    }
+    let Some(shown) = documents.shown() else {
+        return;
+    };
+    let icon = DOCUMENT_KINDS[DOCUMENTS[shown].0].0;
+    let words = paint.word(Label::EditorLater);
+    paint.note_inert(view);
+    EmptyState::draw(
+        paint.canvas,
+        paint.text,
+        &look,
+        view.control(),
+        (icon, words, None),
+    );
+}
+
+/// Paints the welcome at `rect`, in a column at most as wide as the chart's: the name of the
+/// project, then the block of its recent documents, its button of a new document at its end, and
+/// their tiles.
+fn home(paint: &mut Paint<'_>, rect: Rect, project: &str) {
+    let look = paint.inputs.look;
+    let inset = paint.p(theme::INSET);
+    let width = (rect.width - 4 * inset).min(paint.p(theme::HOME_WIDTH));
+    let column = Rect::new(
+        rect.x + (rect.width - width) / 2,
+        rect.y + 2 * inset,
+        width,
+        rect.height - 4 * inset,
+    );
+    let control = look.control;
+    paint.write(
+        (column.x, column.y, paint.p(theme::HEADER)),
+        Style::Title,
+        theme::TEXT,
+        project,
+        column.width,
+    );
+    let block_y = column.y + paint.p(theme::HEADER) + inset;
+    let new_words = paint.word(Label::MenuNewDocument);
+    let new_width = Button::width(paint.text, &look, new_words);
+    let button = widgets::Rect::new(column.right() - new_width, block_y, new_width, control);
+    let recent_words = paint.word(Label::HomeRecent);
+    paint.write(
+        (column.x, block_y, control),
+        Style::Block,
+        theme::MUTED,
+        recent_words,
+        button.x - column.x - inset,
+    );
+    let tiles = widgets::Rect::new(
+        column.x,
+        block_y + control + inset,
+        column.width,
+        (column.bottom() - (block_y + control + inset)).max(0),
+    );
+    let side = paint.p(theme::HOME_TILE);
+    let language = paint.language;
+    let specs: [TileSpec<'static>; DOCUMENT_COUNT] = std::array::from_fn(|document| {
+        let (kind, name) = DOCUMENTS[document];
+        let (icon, tint, label) = DOCUMENT_KINDS[kind];
+        TileSpec {
+            kind: (icon, tint),
+            title: name,
+            sentence: label.text(language),
+        }
+    });
+    let documents = &mut paint.inputs.documents;
+    documents.home = HomeLay {
+        button,
+        tiles,
+        side,
+    };
+    Button::draw(
+        paint.canvas,
+        paint.text,
+        &look,
+        button,
+        (new_words, ButtonKind::Neutral),
+        &documents.new,
+    );
+    documents.recent.draw(
+        paint.canvas,
+        (paint.text, &look),
+        (tiles, 0),
+        (TileLay::Grid(side), &specs),
+        None,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_a_tab_chooses_its_neighbour_and_the_last_shows_the_welcome() {
+        let mut documents = Documents::new();
+        assert!(documents.scene_shown());
+        documents.open_document(2);
+        documents.open_document(4);
+        assert_eq!(documents.shown(), Some(4));
+        // Opened again: its tab is chosen, not a second one made.
+        documents.open_document(2);
+        assert_eq!((documents.count(), documents.shown()), (3, Some(2)));
+        documents.close(1);
+        assert_eq!(documents.shown(), Some(4));
+        documents.close(1);
+        assert!(documents.scene_shown());
+        documents.close(0);
+        assert_eq!((documents.count(), documents.shown()), (0, None));
+        documents.open_document(DOCUMENT_COUNT);
+        assert_eq!(documents.count(), 0);
+    }
+}
