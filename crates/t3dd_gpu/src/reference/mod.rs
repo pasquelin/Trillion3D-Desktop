@@ -1,5 +1,6 @@
 //! The reference backend: it runs on the processor, compiles everywhere, and serves the tests
-//! alone (option `reference-backend`). It lists the adapters it is given, with the profile
+//! and the integration on a machine without a graphics card (option `reference-backend`,
+//! named by `gpu.backend = reference`). It lists the adapters it is given, with the profile
 //! each simulates, so that every path of the table is taken on a machine that does not carry
 //! it, and it opens as many devices as asked, side by side, without any global state.
 

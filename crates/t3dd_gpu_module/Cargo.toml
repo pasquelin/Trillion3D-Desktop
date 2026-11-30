@@ -17,7 +17,7 @@ design = "docs/design/gpu.md"
 # it to the realizations of the platform it is built for.
 kind = "module"
 
-# The module "gpu" (docs/design/gpu.md §3.3, amendment 10 line 28). It owns the domain `gpu`.
+# The module "gpu" (docs/design/gpu.md §3.3). It owns the domain `gpu`.
 # It lives in the game, the editor and the tools, never on a dedicated server; on every
 # platform. A new project takes it, switched on.
 [package.metadata.t3dd.module]

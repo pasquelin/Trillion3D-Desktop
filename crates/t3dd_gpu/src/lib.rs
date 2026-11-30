@@ -22,7 +22,8 @@
 //!   publishes the facts `gpu.*`, serves what its commands ask and stops.
 //! - **The commands** `gpu.status`, `gpu.adapter.list`, `gpu.adapter.reread`,
 //!   `gpu.capability.list`, `gpu.capability.get`, which the module declares itself.
-//! - **The reference backend** (option `reference-backend`): on the processor, for the tests.
+//! - **The reference backend** (option `reference-backend`): on the processor, for the tests
+//!   and the integration on a machine without a graphics card (`gpu.backend = reference`).
 
 mod backend;
 mod commands;

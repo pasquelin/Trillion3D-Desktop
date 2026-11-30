@@ -20,8 +20,9 @@ design = "docs/design/gpu.md"
 public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_ecs"]
 
 [features]
-# The reference backend: it runs on the processor, compiles everywhere and serves the tests
-# alone (the tests of this crate always have it); a shipped game never takes it, and without
+# The reference backend, named by `gpu.backend = reference`: it runs on the processor,
+# compiles everywhere and serves the tests (those of this crate always have it) and the
+# integration on a machine without a graphics card; a shipped game never takes it, and without
 # this option its code is not compiled.
 reference-backend = []
 

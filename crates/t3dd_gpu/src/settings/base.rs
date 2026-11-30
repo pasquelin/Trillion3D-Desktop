@@ -25,7 +25,8 @@ pub enum BackendChoice {
     D3d12,
     /// A console's realization, brought by its maker's crate of module.
     Console,
-    /// The reference backend, on the processor (tests).
+    /// The reference backend, on the processor (tests, and integration without a graphics
+    /// card).
     Reference,
 }
 
