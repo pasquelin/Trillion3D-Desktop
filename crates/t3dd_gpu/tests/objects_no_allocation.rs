@@ -333,9 +333,10 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
             Ok(length_of(bytes))
         })
         .unwrap_or_else(|error| panic!("sent: {error}"));
-    // A range the region does not hold whole: it leaves in pieces. Its first piece leaves at
-    // the head of the send, which puts it last, behind the small range; a full region then
-    // sends nothing and moves no place; the next send gives the small range, then its rest.
+    // A range the region does not hold whole: it leaves in pieces, three in all, which is what
+    // this program counts. The order of the pieces is proved by two unit tests of the crate,
+    // `a_span_sent_inside_the_fresh_one_is_not_sent_again` and
+    // `a_range_larger_than_the_region_arrives_in_pieces`.
     let large = ranges
         .take_range(LARGE_RANGE_BYTES, 16)
         .unwrap_or_else(|| panic!("a large range"));
