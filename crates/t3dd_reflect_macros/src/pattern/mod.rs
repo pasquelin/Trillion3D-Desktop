@@ -56,7 +56,7 @@ fn refusal(error: PatternError, subject: &str) -> String {
              `.`, classes `[…]` and `[^…]`, `\\d` `\\w` `\\s` and their negations, the escapes \
              of the characters of the syntax, `\\n` `\\r` `\\t` `\\f` `\\v`, `\\-` in a class, \
              groups `(…)` and `(?:…)`, `|`, `^`, `$`, and the repetitions `*` `+` `?` `{{n}}` \
-             `{{n,}}` `{{n,m}}`, nothing else"
+             `{{n,}}` `{{n,m}}`, greedy or lazy, nothing else"
         ),
         PatternError::Program => program_refusal(subject, PROGRAM_CAPACITY_SETTING.value()),
         PatternError::Span => format!(

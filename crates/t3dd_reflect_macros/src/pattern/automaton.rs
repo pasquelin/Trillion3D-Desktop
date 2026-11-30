@@ -11,7 +11,7 @@
 //! again, and only a state found for the first time takes lists of its own, at their exact
 //! length, its paths on two ranks of 32 bits.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use super::PatternError;
@@ -195,12 +195,11 @@ impl<'p> Builder<'p> {
                 tree_of.push(None);
                 continue;
             };
-            let rank = match known.get(&set) {
-                Some(&rank) => rank,
-                None => {
-                    trees.push(ByteTree::of(&set)?);
-                    known.insert(set, trees.len() - 1);
-                    trees.len() - 1
+            let rank = match known.entry(set) {
+                Entry::Occupied(found) => *found.get(),
+                Entry::Vacant(new) => {
+                    trees.push(ByteTree::of(new.key())?);
+                    *new.insert(trees.len() - 1)
                 }
             };
             tree_of.push(Some(rank));
