@@ -51,10 +51,10 @@ mod settings {
 mod system;
 
 pub use backend::{
-    CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait,
-    NotYet, ObjectBackend, RegionOutcome, ResourceDesc,
+    CreateRequest, DeviceBackend, DeviceOptions, Footprint, GpuBackend, MemoryReading,
+    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, RegionOutcome,
+    ResourceDesc, RuntimeConstraints,
 };
-pub use backend::{DeviceBackend, DeviceOptions, GpuBackend, RuntimeConstraints};
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,
 };

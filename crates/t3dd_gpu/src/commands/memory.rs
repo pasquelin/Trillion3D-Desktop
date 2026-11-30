@@ -101,11 +101,11 @@ pub struct MemoryReport {
     pub block_bytes: u64,
     /// The bytes taken in the blocks.
     pub block_taken_bytes: u64,
-    /// The buffers, textures and heaps held, live or retiring.
+    /// The slots of buffers not free: live, retiring, or being made.
     pub buffers: u32,
-    /// The textures held.
+    /// The slots of textures not free, as `buffers`.
     pub textures: u32,
-    /// The heaps held.
+    /// The slots of heaps not free, as `buffers`, the blocks of the device's own included.
     pub heaps: u32,
 }
 
@@ -128,7 +128,7 @@ impl GpuDevice {
             taken_bytes: status.taken_bytes,
             pressure: status.pressure,
             blocks,
-            block_bytes: self.objects.blocks.block_bytes(),
+            block_bytes: objects.blocks.block_bytes(),
             block_taken_bytes,
             buffers,
             textures,
@@ -140,15 +140,20 @@ impl GpuDevice {
     /// first).
     pub fn memory_by(&self, by: MemoryGrouping, out: &mut Vec<MemoryGroup>) {
         out.clear();
-        for sort in [ResourceSort::Buffer, ResourceSort::Texture] {
-            let mut cursor = 0;
-            while let Some((entry, next)) = self.entry_from(sort, cursor) {
-                cursor = next;
+        let objects = &self.objects;
+        for table in [&objects.buffers, &objects.textures] {
+            for index in 0..table.capacity() {
+                let Some(held) = table.held_at(index) else {
+                    continue;
+                };
+                let info = held.info;
+                // Only a grouping by heap reads where a resource is, which takes the lock of
+                // the blocks.
                 let group = match by {
-                    MemoryGrouping::Kind => MemoryGroup::Kind(entry.kind, entry.bytes),
-                    MemoryGrouping::Account => MemoryGroup::Account(entry.account, entry.bytes),
-                    MemoryGrouping::Heap => match entry.placement {
-                        Some(placement) => MemoryGroup::Heap(placement.heap, entry.bytes),
+                    MemoryGrouping::Kind => MemoryGroup::Kind(info.kind, info.bytes),
+                    MemoryGrouping::Account => MemoryGroup::Account(info.account, info.bytes),
+                    MemoryGrouping::Heap => match self.placement_of(info.backing) {
+                        Some(placement) => MemoryGroup::Heap(placement.heap, info.bytes),
                         None => continue,
                     },
                 };
@@ -203,7 +208,8 @@ impl GpuDevice {
             DeviceObject::Heap(id) => (ResourceSort::Heap, id.raw()),
             DeviceObject::View(_) | DeviceObject::Sampler(_) => return None,
         };
-        let (entry, _) = self.entry_from(sort, handle.index())?;
+        // Its own slot alone is read, never the slots after it.
+        let entry = self.entry_at(sort, handle.index())?;
         (entry.object == object).then_some(entry)
     }
 
@@ -215,48 +221,62 @@ impl GpuDevice {
             ResourceSort::Texture => objects.textures.capacity(),
             ResourceSort::Heap => objects.heaps.capacity(),
         };
-        (from..capacity).find_map(|index| {
-            let entry = match sort {
-                ResourceSort::Buffer => objects.buffers.held_at(index).map(|held| {
-                    self.resource_entry(
-                        held,
-                        |raw| DeviceObject::Buffer(BufferId::from_raw(raw)),
-                        sort,
-                    )
-                }),
-                ResourceSort::Texture => objects.textures.held_at(index).map(|held| {
-                    self.resource_entry(
-                        held,
-                        |raw| DeviceObject::Texture(TextureId::from_raw(raw)),
-                        sort,
-                    )
-                }),
-                ResourceSort::Heap => objects.heaps.held_at(index).map(|held| ResourceEntry {
-                    object: DeviceObject::Heap(HeapId::from_raw(held.handle)),
-                    sort,
-                    name: held.info.name,
-                    bytes: held.info.bytes,
-                    kind: held.info.kind,
-                    account: held.info.account,
-                    retiring: held.retiring,
-                    held_by: held.dependants,
-                    placement: None,
-                    block: held.info.block.is_some(),
-                }),
-            }?;
-            Some((entry, index + 1))
-        })
+        (from..capacity).find_map(|index| Some((self.entry_at(sort, index)?, index + 1)))
     }
 
-    /// The entry of a buffer or a texture held.
+    /// The resource of `sort` held in the slot `index`.
+    fn entry_at(&self, sort: ResourceSort, index: u32) -> Option<ResourceEntry> {
+        let objects = &self.objects;
+        match sort {
+            ResourceSort::Buffer => objects.buffers.held_at(index).map(|held| {
+                let object = DeviceObject::Buffer(BufferId::from_raw(held.handle));
+                self.resource_entry(held, object, sort)
+            }),
+            ResourceSort::Texture => objects.textures.held_at(index).map(|held| {
+                let object = DeviceObject::Texture(TextureId::from_raw(held.handle));
+                self.resource_entry(held, object, sort)
+            }),
+            ResourceSort::Heap => objects.heaps.held_at(index).map(|held| ResourceEntry {
+                object: DeviceObject::Heap(HeapId::from_raw(held.handle)),
+                sort,
+                name: held.info.name,
+                bytes: held.info.bytes,
+                kind: held.info.kind,
+                account: held.info.account,
+                retiring: held.retiring,
+                held_by: held.dependants,
+                placement: None,
+                block: held.info.block.is_some(),
+            }),
+        }
+    }
+
+    /// The entry of a buffer or a texture held, named `object`.
     fn resource_entry(
         &self,
         held: Held<ResourceInfo>,
-        object: impl Fn(t3dd_base::RawHandle) -> DeviceObject,
+        object: DeviceObject,
         sort: ResourceSort,
     ) -> ResourceEntry {
         let info = held.info;
-        let placement = match info.backing {
+        ResourceEntry {
+            object,
+            sort,
+            name: info.name,
+            bytes: info.bytes,
+            kind: info.kind,
+            account: info.account,
+            retiring: held.retiring,
+            held_by: held.dependants,
+            placement: self.placement_of(info.backing),
+            block: false,
+        }
+    }
+
+    /// The heap and the offset of a resource backed by `backing`: none for an allocation of
+    /// its own.
+    fn placement_of(&self, backing: Backing) -> Option<Placement> {
+        match backing {
             Backing::Own => None,
             Backing::Placed { heap, offset } => Some(Placement { heap, offset }),
             Backing::Block(range) => {
@@ -268,18 +288,6 @@ impl GpuDevice {
                         offset: range.offset,
                     })
             }
-        };
-        ResourceEntry {
-            object: object(held.handle),
-            sort,
-            name: info.name,
-            bytes: info.bytes,
-            kind: info.kind,
-            account: info.account,
-            retiring: held.retiring,
-            held_by: held.dependants,
-            placement,
-            block: false,
         }
     }
 }
