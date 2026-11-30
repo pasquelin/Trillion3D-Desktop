@@ -26,10 +26,10 @@ use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::{EcsFacts, EcsRules, SystemDecl, TypeRegistry, World};
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_module::{
-    ChangeCause, HeldResource, InitialState, LeftOver, LoadFingerprint, ModuleDeclarations,
-    ModuleDefinition, ModuleHost, ModuleHostValues, ModuleOpener, ModuleState, ModuleStateSettings,
-    PrepareContext, PrepareInputs, PreparedModule, PresentModule, RunningModule, ServeLent,
-    ServeReport, ServiceContext, StartOutput, StopContext, Switch,
+    ChangeCause, HeldResource, InitialState, LeftOver, LoadFingerprint, ModuleBoard,
+    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleHostValues, ModuleOpener, ModuleState,
+    ModuleStateSettings, PrepareContext, PrepareInputs, PreparedModule, PresentModule,
+    RunningModule, ServeLent, ServeReport, ServiceContext, StartOutput, StopContext, Switch,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
@@ -413,6 +413,11 @@ impl Latch {
         self.prepared.load(Ordering::Relaxed)
     }
 
+    /// Opens the latch from the code it tells: what a module of the tests says it reached.
+    pub fn signal(&self) {
+        self.open.store(true, Ordering::Release);
+    }
+
     /// Waits until the latch opens. Bounded: a test that fails before it opens the latch ends,
     /// the worker freed, the preparation failed.
     ///
@@ -447,6 +452,101 @@ impl Drop for LatchHeld {
     fn drop(&mut self) {
         self.latch.open.store(true, Ordering::Release);
     }
+}
+
+/// The step of a gated module of the tests that waits, on the thread of node S3.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HeldStep {
+    /// Its installation.
+    Install,
+    /// Its stop.
+    Stop,
+}
+
+/// Where a gated module of the tests waits: its step opens `entered`, then waits for
+/// `released`.
+#[derive(Clone, Copy)]
+pub struct StepHold {
+    pub at: HeldStep,
+    pub entered: &'static Latch,
+    pub released: &'static Latch,
+}
+
+/// A module of the tests held in one of its steps by its hold, if any, while node S3 runs it: a
+/// command sent from another thread once the step is entered lands during that step, without a
+/// delay. Under `trim_panics`, its trim panics. The same value is its definition, its prepared
+/// value and its running module.
+#[derive(Clone, Copy)]
+pub struct Held {
+    pub hold: Option<StepHold>,
+    pub trim_panics: bool,
+}
+
+impl Held {
+    /// Passes the hold of the step `at`, when it has one there: whatever the wait gives, the
+    /// step goes on.
+    fn pass(self, at: HeldStep) {
+        if let Some(hold) = self.hold.filter(|hold| hold.at == at) {
+            hold.entered.signal();
+            // A test that failed before it let the step go: the step ends all the same.
+            let _ = hold.released.pass();
+        }
+    }
+}
+
+impl ModuleDefinition for Held {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(*self))
+    }
+}
+
+impl PreparedModule for Held {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        self.pass(HeldStep::Install);
+        Ok(self)
+    }
+}
+
+impl RunningModule for Held {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
+        assert!(!self.trim_panics, "the trim panics on purpose");
+    }
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
+        self.pass(HeldStep::Stop);
+    }
+}
+
+/// Sends, from a thread of `scope`, the switch `switch` of the module `name` on `board` once
+/// `entered` opens, then lets `released` go — at once if the wait or the switch fails, so that
+/// the step held never outlives the test —: the number of modules the switch took.
+pub fn switch_when_entered<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    board: Arc<ModuleBoard>,
+    (entered, released): (&'static Latch, LatchHeld),
+    name: &'static str,
+    switch: Switch,
+) -> std::thread::ScopedJoinHandle<'scope, Result<usize, String>> {
+    scope.spawn(move || {
+        let taken = entered
+            .pass()
+            .and_then(|()| board.request(name, switch))
+            .map(|took| took.len())
+            .map_err(|error| error.to_string());
+        released.open();
+        taken
+    })
 }
 
 /// A module whose preparation waits until its latch opens: while it waits, its preparation is

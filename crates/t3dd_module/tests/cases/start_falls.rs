@@ -8,12 +8,14 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::blocked::Kept;
 use super::common::{
-    CAUSE_COMMAND, CAUSE_FAILURE, DIRECTORY, Fault, Heard, Inert, Latch, Latched, Log, Outcome,
-    TRACK, UNCHANGED, Witness, ask, behind, board_registry, closed, head_of, history,
-    prepare_every, present, said_host, scheduler, scheduler_refusing_preparations, serve,
-    serve_only, serve_until, until, values, witness, world,
+    CAUSE_COMMAND, CAUSE_FAILURE, DIRECTORY, Fault, Heard, Held, HeldStep, Inert, Latch, Latched,
+    Log, Outcome, StepHold, TRACK, UNCHANGED, Witness, ask, behind, board_registry, closed,
+    head_of, history, prepare_every, present, said_host, scheduler,
+    scheduler_refusing_preparations, serve, serve_only, serve_until, switch_when_entered, until,
+    values, witness, world,
 };
 use std::sync::Arc;
+use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
@@ -522,6 +524,104 @@ fn the_stop_of_the_host_says_a_start_asked_after_a_fall_cancelled() -> Outcome {
         before + at_stop.len(),
         "an outcome after the stop was said"
     );
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static HOST_STOP_ENTERED: Latch = Latch::new();
+static HOST_STOP_RELEASED: Latch = Latch::new();
+static TRIM_PANICS: Held = Held {
+    hold: None,
+    trim_panics: true,
+};
+static STOP_HELD: Held = Held {
+    hold: Some(StepHold {
+        at: HeldStep::Stop,
+        entered: &HOST_STOP_ENTERED,
+        released: &HOST_STOP_RELEASED,
+    }),
+    trim_panics: false,
+};
+static P_TRIM_PANICS: PresentModule = present("trim_panics", &[], &TRIM_PANICS);
+static P_STOP_HELD: PresentModule = present("stop_held", &["trim_panics"], &STOP_HELD);
+
+/// The invocation sent while the host stops the module.
+const ON_DURING_STOP: u64 = 61;
+/// The invocation that asks the module the host stopped on again, once it is off.
+const ON_ONCE_OFF: u64 = 62;
+
+/// A module the host stops itself — its requirement's trim panicked — says it runs until its
+/// stop ends: `module.enable` sent during that stop switches nothing on and leaves nothing
+/// asked — the module stays off, and no switch is said for that invocation —; once it is off,
+/// `module.enable` switches it on, under its own invocation.
+#[test]
+fn enable_while_the_host_stops_a_module_switches_nothing_on() -> Outcome {
+    let scheduler = scheduler()?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let released = HOST_STOP_RELEASED.held();
+    let (mut host, commands) = said_host(&[&P_TRIM_PANICS, &P_STOP_HELD], true, &scheduler)?;
+    let mut heard = Heard::of(
+        &commands,
+        &["module.start_failed", "module.started", "module.stopped"],
+    )?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "stop_held",
+        ModuleState::On
+    ));
+    let mut trimmed = TrimReport::new();
+    host.trim(TrimScope::All, &mut trimmed, None);
+    let switch = Switch {
+        on: true,
+        cascade: false,
+        dry_run: false,
+        invocation: ON_DURING_STOP,
+    };
+    let taken = std::thread::scope(|scope| {
+        let sender = switch_when_entered(
+            scope,
+            host.board(),
+            (&HOST_STOP_ENTERED, released),
+            "stop_held",
+            switch,
+        );
+        serve(&mut host, &mut ctx);
+        sender.join()
+    });
+    let taken = taken.map_err(|_| "the sender panicked")??;
+    assert_eq!(taken, 0, "a module the host stops was taken");
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        !host.board().pending()
+    }));
+    assert_eq!(host.board().state_of("stop_held"), Some(ModuleState::Off));
+    let place = u64::try_from(host.board().place_of("stop_held").ok_or("the module")?)?;
+    assert_eq!(enable(&host, "stop_held", ON_ONCE_OFF)?, 2);
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "stop_held",
+        ModuleState::On
+    ));
+    let said = heard.switches(&commands);
+    assert!(
+        said.iter().all(|said| said.invocation != ON_DURING_STOP),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|said| said.topic == 1 && said.place == place && said.invocation == ON_ONCE_OFF),
+        "{said:?}"
+    );
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);
     assert!(closed(host), "the host kept its board");

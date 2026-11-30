@@ -938,17 +938,23 @@ impl ModuleBoard {
         });
     }
 
-    /// The module at `place` and every module it requires, off, in the order of the start.
+    /// The module at `place` and every module it requires, off, in the order of the start: off
+    /// or switched off by a command, or still starting while no longer asked on — a switch-on
+    /// that fell while its preparation runs, asked again, which its outcome decides. A module
+    /// the host switches off itself says it runs until its stop ends: it is not taken.
     fn to_switch_on(&self, place: usize) -> Vec<usize> {
         let wanted = self.reach(place, |entry| entry.requires.as_slice());
         (0..self.entries.len())
             .filter(|&at| {
                 wanted[at]
-                    && self.entries.get(at).is_some_and(|entry| {
-                        // A switch-on that fell while its preparation runs is asked again:
-                        // its outcome decides.
-                        !entry.byte().is_on_or_starting() || !entry.asked_on()
-                    })
+                    && self
+                        .entries
+                        .get(at)
+                        .is_some_and(|entry| match entry.byte() {
+                            StateByte::Off | StateByte::Stopping => true,
+                            StateByte::Starting => !entry.asked_on(),
+                            StateByte::On | StateByte::Blocked => false,
+                        })
             })
             .collect()
     }
