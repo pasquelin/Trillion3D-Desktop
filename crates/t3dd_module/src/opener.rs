@@ -269,6 +269,11 @@ impl ModuleOpener {
         }
         self.opener.spawn_fixed(kind, payload, band)
     }
+
+    /// The opener of the scheduler beneath: what the preparation enlists a priming through.
+    pub(crate) fn tasks(&self) -> &TaskOpener {
+        &self.opener
+    }
 }
 
 /// What asks the service of one life of a module, and nothing else: it opens nothing and
