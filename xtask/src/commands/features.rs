@@ -91,6 +91,10 @@ pub struct TargetEntry {
     /// The step that failed, `check` or `clippy`; absent when none did.
     #[reflect(trusted)]
     pub failed_step: Option<String>,
+    /// The options turned on in the pass that failed, `<crate>/<option>`; empty when none
+    /// failed or when the pass with the default options did.
+    #[reflect(untrusted)]
+    pub failed_options: Vec<String>,
     /// The crates a step refused.
     #[reflect(untrusted)]
     pub refused_crates: Vec<String>,
@@ -126,6 +130,7 @@ impl TargetCheckReport {
                 .map(|outcome| TargetEntry {
                     target: outcome.target.to_owned(),
                     failed_step: outcome.failed_step.map(|step| step.label().to_owned()),
+                    failed_options: outcome.failed_options,
                     refused_crates: outcome.refused_crates,
                     refused_calls: outcome.refused_calls.into_iter().map(call).collect(),
                 })
@@ -225,7 +230,9 @@ pub mod commands {
     /// `CC_aarch64_linux_android` and `AR_aarch64_linux_android`). `apple_mobile`: the crates
     /// of the engine that carry code of Apple's phone and tablet systems (the Metal layer and
     /// the external entry point among them), every target of each, for `aarch64-apple-ios`, then
-    /// analysed with the workspace's lints. `web`: the crates marked
+    /// analysed with the workspace's lints; then, the same way, those with options of their own
+    /// behind which such code sits, with them on (`failed_options` says that pass failed).
+    /// `web`: the crates marked
     /// `web-target = true` for `wasm32-unknown-unknown`, then analysed with
     /// `tools/clippy-web/clippy.toml`. A target not installed is refused (`unavailable`,
     /// `details.reason` = `target_missing`), as a missing compiler of the kit
@@ -275,7 +282,8 @@ pub mod commands {
             TargetSelection::Web => ("web", ", then analyses it with `cargo clippy`"),
             TargetSelection::AppleMobile => (
                 "apple_mobile",
-                ", with every target of each crate, then analyses it with `cargo clippy`",
+                ", with every target of each crate, then analyses it with `cargo clippy`; then \
+                 the same for the crates with options of their own, with them on",
             ),
             TargetSelection::Foundation => ("socle", ""),
         };

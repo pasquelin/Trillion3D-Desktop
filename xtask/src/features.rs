@@ -54,16 +54,43 @@ pub const APPLE_MOBILE_TARGETS: &[&str] = &[IOS_TARGET];
 /// code is here too. Among them, the Metal layer, whose surface takes a view of UIKit there
 /// (docs/design/gpu.md §12, "le chemin UIKit compilé"), and the external entry point of a host,
 /// which reads its system's limits through `sysctl` there. A test of the tool holds the list to
-/// exactly the crates of the engine that name one of those systems.
-pub const APPLE_MOBILE_CRATES: &[&str] = &[
-    "t3dd_alloc",
-    "t3dd_engine",
-    "t3dd_link",
-    "t3dd_metal_bridge",
-    "t3dd_profiling",
-    "t3dd_tasks",
-    "t3dd_topology",
+/// exactly the crates of the engine that name one of those systems, and the options of each to
+/// those behind which such code sits.
+pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
+    AppleMobileCrate::plain("t3dd_alloc"),
+    AppleMobileCrate::plain("t3dd_engine"),
+    AppleMobileCrate::plain("t3dd_link"),
+    AppleMobileCrate::plain("t3dd_metal_bridge"),
+    // The Tracy client and the module that feeds it exist only under this option.
+    AppleMobileCrate {
+        name: "t3dd_profiling",
+        options: &["instrumentation"],
+    },
+    AppleMobileCrate::plain("t3dd_tasks"),
+    AppleMobileCrate::plain("t3dd_topology"),
 ];
+
+/// A crate of the selection `apple_mobile`, and the options of its own behind which code of
+/// Apple's phone and tablet systems sits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AppleMobileCrate {
+    /// The crate.
+    pub name: &'static str,
+    /// Its options (Cargo features) to turn on, all together, in a pass of their own after the
+    /// pass with the default options: the code behind them is compiled for the target too
+    /// (DEC-142). Empty for a crate without such code.
+    pub options: &'static [&'static str],
+}
+
+impl AppleMobileCrate {
+    /// A crate compiled with its default options only.
+    const fn plain(name: &'static str) -> Self {
+        Self { name, options: &[] }
+    }
+}
+
+/// What joins a crate and one of its options in the argument of Cargo that turns it on.
+const CRATE_OPTION_SEPARATOR: &str = "/";
 
 /// The option of Cargo that compiles every target of a package: its library, its tests, its
 /// examples and its benchmarks.
@@ -170,7 +197,8 @@ pub enum Selection {
     /// The crates of `kind = "socle"`, their libraries, for [`PHONE_TARGETS`].
     Foundation,
     /// The crates of [`APPLE_MOBILE_CRATES`], every target of each (their tests among them),
-    /// for [`APPLE_MOBILE_TARGETS`], then analysed.
+    /// for [`APPLE_MOBILE_TARGETS`], then analysed; then, the same way, those that have
+    /// options, with them on.
     AppleMobile,
     /// The crates marked `web-target = true`, their libraries, for [`WEB_TARGET`], then
     /// analysed for the web.
@@ -192,9 +220,29 @@ impl Selection {
         match self {
             Self::Foundation => selected(members, |member| member.is_kind(KIND_SOCLE)),
             Self::AppleMobile => selected(members, |member| {
-                APPLE_MOBILE_CRATES.contains(&member.name.as_str())
+                APPLE_MOBILE_CRATES
+                    .iter()
+                    .any(|listed| listed.name == member.name)
             }),
             Self::Web => selected(members, |member| member.web_target),
+        }
+    }
+
+    /// The options of `crates` its second pass turns on, each as `<crate>/<option>`; none for
+    /// a selection without such a pass.
+    fn options(self, crates: &[String]) -> Vec<String> {
+        match self {
+            Self::AppleMobile => APPLE_MOBILE_CRATES
+                .iter()
+                .filter(|listed| crates.iter().any(|name| name == listed.name))
+                .flat_map(|listed| {
+                    listed
+                        .options
+                        .iter()
+                        .map(|option| format!("{}{CRATE_OPTION_SEPARATOR}{option}", listed.name))
+                })
+                .collect(),
+            Self::Foundation | Self::Web => Vec::new(),
         }
     }
 
@@ -233,6 +281,9 @@ pub struct TargetOutcome {
     pub target: &'static str,
     /// The step that failed, when one did.
     pub failed_step: Option<TargetStep>,
+    /// The options turned on in the pass that failed, as `<crate>/<option>`; empty when none
+    /// failed or when the pass with the default options did.
+    pub failed_options: Vec<String>,
     /// The crates a step refused, by name.
     pub refused_crates: Vec<String>,
     /// The calls the analysis refused.
@@ -245,6 +296,7 @@ impl TargetOutcome {
         Self {
             target,
             failed_step: None,
+            failed_options: Vec::new(),
             refused_crates: Vec::new(),
             refused_calls: Vec::new(),
         }
@@ -309,17 +361,20 @@ pub fn check_targets(
 ) -> Result<TargetReport> {
     let (workspace, members) = manifest::read_workspace(directory)?;
     let crates = selection.crates(&members);
-    target_check(&workspace.root, selection, crates, echo)
+    let options = selection.options(&crates);
+    target_check(&workspace.root, selection, crates, &options, echo)
 }
 
 /// Compiles `crates`, the crates of `selection`, for each of its targets, then, for the web and
-/// for Apple's phones and tablets, analyses them. A selection that holds no crate passes, with
-/// nothing compiled. One compilation per target: what a message refuses belongs to the target
-/// it was compiled for.
+/// for Apple's phones and tablets, analyses them. When `options` (`<crate>/<option>`) are given,
+/// a second pass compiles, then analyses, the crates they name with them on, once the first has
+/// passed. A selection that holds no crate passes, with nothing compiled. One compilation per
+/// target and pass: what a message refuses belongs to the target it was compiled for.
 fn target_check(
     root: &Path,
     selection: Selection,
     crates: Vec<String>,
+    options: &[String],
     echo: &mut dyn Write,
 ) -> Result<TargetReport> {
     let targets = selection.targets();
@@ -334,23 +389,46 @@ fn target_check(
         std::env::var_os(name).is_some_and(|value| !value.is_empty())
     })?;
     require_targets(root, targets)?;
-    let mut chosen: Vec<&str> = report
-        .crates
-        .iter()
-        .flat_map(|name| ["--package", name.as_str()])
-        .collect();
-    if selection.every_target() {
-        chosen.push(EVERY_TARGET_OPTION);
+    // The pass with the default options, then, when options are given, the pass of the crates
+    // they name, with them on.
+    let mut passes = vec![(report.crates.clone(), Vec::new())];
+    if !options.is_empty() {
+        let mut optioned: Vec<String> = Vec::new();
+        for option in options {
+            let name = option
+                .split_once(CRATE_OPTION_SEPARATOR)
+                .map_or(option.as_str(), |(name, _)| name);
+            if !optioned.iter().any(|known| known == name) {
+                optioned.push(name.to_owned());
+            }
+        }
+        passes.push((optioned, vec![features_argument(options)]));
     }
     for target in targets {
         let mut outcome = TargetOutcome::new(target);
-        let mut check = cargo_for_target(root, TargetStep::Check, target);
-        check.args(&chosen);
-        run_step(TargetStep::Check, &mut check, &mut outcome, echo)?;
-        if outcome.failed_step.is_none()
-            && let Some(mut analysis) = selection.analysis(root, target, &chosen)
-        {
-            run_step(TargetStep::Analysis, &mut analysis, &mut outcome, echo)?;
+        for (pass, (names, turned_on)) in passes.iter().enumerate() {
+            let mut chosen: Vec<&str> = names
+                .iter()
+                .flat_map(|name| ["--package", name.as_str()])
+                .chain(turned_on.iter().map(String::as_str))
+                .collect();
+            if selection.every_target() {
+                chosen.push(EVERY_TARGET_OPTION);
+            }
+            let mut check = cargo_for_target(root, TargetStep::Check, target);
+            check.args(&chosen);
+            run_step(TargetStep::Check, &mut check, &mut outcome, echo)?;
+            if outcome.failed_step.is_none()
+                && let Some(mut analysis) = selection.analysis(root, target, &chosen)
+            {
+                run_step(TargetStep::Analysis, &mut analysis, &mut outcome, echo)?;
+            }
+            if outcome.failed_step.is_some() {
+                if pass > 0 {
+                    outcome.failed_options = options.to_vec();
+                }
+                break;
+            }
         }
         report.targets.push(outcome);
     }
@@ -651,6 +729,18 @@ mod tests {
         metadata: &str,
         source: &str,
     ) -> Result<TargetReport> {
+        target_check_with_options_of(label, selection, metadata, source, &[])
+    }
+
+    /// As [`target_check_of`], the selection `apple_mobile` turning on `options` of the witness
+    /// (`witness/<option>`) in its second pass.
+    fn target_check_with_options_of(
+        label: &str,
+        selection: Selection,
+        metadata: &str,
+        source: &str,
+        options: &[&str],
+    ) -> Result<TargetReport> {
         let directory = TemporaryDirectory::create(label)?;
         directory.write(
             "Cargo.toml",
@@ -675,13 +765,23 @@ mod tests {
                 .current_dir(directory.path()),
         )?;
         let (workspace, members) = manifest::read_workspace(directory.path())?;
-        // The list of `apple_mobile` names crates of the engine: the witness stands for them.
-        let crates = if selection == Selection::AppleMobile {
-            vec![WITNESS.to_owned()]
+        // The list of `apple_mobile` names crates of the engine: the witness stands for them,
+        // with `options` for theirs.
+        let (crates, options) = if selection == Selection::AppleMobile {
+            (
+                vec![WITNESS.to_owned()],
+                options.iter().map(|option| (*option).to_owned()).collect(),
+            )
         } else {
-            selection.crates(&members)
+            (selection.crates(&members), Vec::new())
         };
-        target_check(&workspace.root, selection, crates, &mut std::io::stderr())
+        target_check(
+            &workspace.root,
+            selection,
+            crates,
+            &options,
+            &mut std::io::stderr(),
+        )
     }
 
     /// The analysis for the web sets its condition of compilation among the options it gives
@@ -899,8 +999,37 @@ mod tests {
                 panic!("{label}: one target, not {report:?}");
             };
             assert_eq!(refused.failed_step, Some(step), "{label}: {refused:?}");
+            assert!(refused.failed_options.is_empty(), "{label}: {refused:?}");
             assert_eq!(refused.refused_crates, [WITNESS], "{label}: {refused:?}");
         }
+        // The same call behind an option of the witness: the pass with the default options does
+        // not compile it, the pass with the option on refuses it, and says so.
+        let optioned = "[features]\nphone = []";
+        let behind = format!(
+            "{clean}#[cfg(feature = \"phone\")]\npub use std::os::macos::fs::MetadataExt;\n"
+        );
+        let option = format!("{WITNESS}{CRATE_OPTION_SEPARATOR}phone");
+        let report = target_check_with_options_of(
+            "apple-option",
+            Selection::AppleMobile,
+            optioned,
+            &behind,
+            &[option.as_str()],
+        )?;
+        let [refused] = report.targets.as_slice() else {
+            panic!("one target, not {report:?}");
+        };
+        assert_eq!(refused.failed_step, Some(TargetStep::Check), "{refused:?}");
+        assert_eq!(refused.failed_options, [option.as_str()], "{refused:?}");
+        assert_eq!(refused.refused_crates, [WITNESS], "{refused:?}");
+        let passed = target_check_with_options_of(
+            "apple-option-clean",
+            Selection::AppleMobile,
+            optioned,
+            clean,
+            &[option.as_str()],
+        )?;
+        assert!(!passed.failed(), "{passed:?}");
         Ok(())
     }
 
@@ -914,24 +1043,48 @@ mod tests {
         let (_, members) = manifest::read_workspace(root)?;
         let mut crates = Selection::AppleMobile.crates(&members);
         crates.sort_unstable();
-        let mut listed = APPLE_MOBILE_CRATES.to_vec();
+        let mut listed: Vec<&str> = APPLE_MOBILE_CRATES
+            .iter()
+            .map(|listed| listed.name)
+            .collect();
         listed.sort_unstable();
         assert_eq!(crates, listed);
         assert!(
             crates.iter().any(|name| name == "t3dd_metal_bridge"),
             "{crates:?}"
         );
+        assert_eq!(
+            Selection::AppleMobile.options(&crates),
+            ["t3dd_profiling/instrumentation"]
+        );
+        assert!(Selection::Foundation.options(&crates).is_empty());
         assert_eq!(Selection::AppleMobile.targets(), ["aarch64-apple-ios"]);
         assert!(Selection::AppleMobile.every_target());
         Ok(())
     }
 
-    /// The marks of code compiled for iOS and iPadOS, whitespace left out: a condition on the
-    /// system, or on the vendor (true on macOS as well), in a source or a manifest, and the name
-    /// of an iOS target, meant for a manifest table `[target.<target>.…]` but sought in the
-    /// sources too. Read in the whole text, comments and strings included.
-    const APPLE_MOBILE_MARKS: &[&str] =
-        &["target_os=\"ios\"", "target_vendor=\"apple\"", "-apple-ios"];
+    /// The marks of code compiled for iOS and iPadOS, in a Rust source or a manifest, whitespace
+    /// left out: a condition on the system, or on the vendor (true on macOS as well). Read in the
+    /// whole text, comments and strings included.
+    const APPLE_MOBILE_MARKS: &[&str] = &["target_os=\"ios\"", "target_vendor=\"apple\""];
+
+    /// The mark of a manifest only: the name of an iOS target, in a table
+    /// `[target.<target>.…]`. Not sought in a Rust source, where a comment or a string that
+    /// names the target is no code of it.
+    const APPLE_MOBILE_TARGET_MARK: &str = "-apple-ios";
+
+    /// The text that names an option of the crate in a condition, whitespace left out.
+    const OPTION_CONDITION: &str = "feature=\"";
+
+    /// What, just before [`OPTION_CONDITION`], makes the option one that must be off.
+    const NEGATED_CONDITION: &str = "not(";
+
+    /// What opens a condition of compilation on the whole file it starts, whitespace left out.
+    const INNER_CONDITION: &str = "#![cfg(";
+
+    /// The files whose module is the folder that holds them, or the root of their crate: no
+    /// declaration `mod <name>` names them.
+    const MODULE_ROOT_FILES: &[&str] = &["lib", "main", "mod"];
 
     /// What the guard of the selection `apple_mobile` found in a workspace.
     #[derive(Debug, Default)]
@@ -940,21 +1093,82 @@ mod tests {
         /// code of iOS and iPadOS that no selection compiles with its tests. Relative to the root
         /// of the workspace, with `/` between its parts.
         unlisted: Vec<String>,
+        /// The marked Rust files of a crate of the list whose module sits behind an option of the
+        /// crate the list does not turn on, as `<file>: <option>`: code the selection never
+        /// compiles.
+        behind_options: Vec<String>,
         /// The crates of the list that carry no mark, or are not crates of the engine: the list
         /// is out of date.
         unmarked: Vec<String>,
+        /// The options of the list that are none of their crate's, as `<crate>/<option>`.
+        unknown_options: Vec<String>,
         /// How many files were read.
         files_read: usize,
     }
 
+    /// The options a condition text turns on: each name after [`OPTION_CONDITION`], but those
+    /// under [`NEGATED_CONDITION`], which must be off.
+    fn options_named(condition: &str) -> Vec<String> {
+        let mut options = Vec::new();
+        for (at, _) in condition.match_indices(OPTION_CONDITION) {
+            if condition[..at].ends_with(NEGATED_CONDITION) {
+                continue;
+            }
+            let name = &condition[at + OPTION_CONDITION.len()..];
+            if let Some(end) = name.find('"') {
+                options.push(name[..end].to_owned());
+            }
+        }
+        options
+    }
+
+    /// The options that gate the module of the Rust file `relative` (to its crate's folder),
+    /// whose text is `bare`, among `texts`, the files of its crate, all whitespace left out:
+    /// the conditions of an inner `#![cfg(…)]` of the file, and those written before each
+    /// declaration `mod <name>` of its module or of a module that holds it, back to the end of
+    /// the item before. A condition elsewhere in a file is not read.
+    fn gating_options(relative: &Path, bare: &str, texts: &[String]) -> Vec<String> {
+        let mut options = Vec::new();
+        for (at, _) in bare.match_indices(INNER_CONDITION) {
+            let condition = &bare[at..];
+            let end = condition.find(']').unwrap_or(condition.len());
+            options.extend(options_named(&condition[..end]));
+        }
+        // The first folder (`src`, `tests`…) holds the roots of the crate's targets.
+        let modules = relative
+            .components()
+            .skip(1)
+            .filter_map(|part| Path::new(part.as_os_str()).file_stem())
+            .filter_map(|stem| stem.to_str())
+            .filter(|stem| !MODULE_ROOT_FILES.contains(stem));
+        for module in modules {
+            for declaration in [format!("mod{module};"), format!("mod{module}{{")] {
+                for text in texts {
+                    for (at, _) in text.match_indices(declaration.as_str()) {
+                        let before = &text[..at];
+                        let start = before.rfind([';', '}', '{']).map_or(0, |end| end + 1);
+                        options.extend(options_named(&before[start..]));
+                    }
+                }
+            }
+        }
+        options.sort_unstable();
+        options.dedup();
+        options
+    }
+
     /// Reads the manifest and every Rust file of each crate of the engine (under
     /// [`ENGINE_DIRECTORY`]) of the workspace that contains `directory`, the crates of the tools
-    /// left out (never in a program a host runs), for [`APPLE_MOBILE_MARKS`], whitespace left out
-    /// on both sides: a condition written `target_os="ios"` in a manifest, which `rustfmt` never
-    /// formats, is a mark too. `listed` stands for [`APPLE_MOBILE_CRATES`]. No crate is left out
-    /// for being of the foundation, or reached by it: the selection `socle` compiles the
-    /// libraries of the foundation, never their tests.
-    fn apple_mobile_guard(directory: &Path, listed: &[&str]) -> Result<AppleMobileGuard> {
+    /// left out (never in a program a host runs), for [`APPLE_MOBILE_MARKS`], and the manifest
+    /// for [`APPLE_MOBILE_TARGET_MARK`] too, whitespace left out on both sides: a condition
+    /// written `target_os="ios"` in a manifest, which `rustfmt` never formats, is a mark too, and
+    /// so is one between escaped quotes in a key of a manifest. `listed` stands for
+    /// [`APPLE_MOBILE_CRATES`]. No crate is left out for being of the foundation, or reached by
+    /// it: the selection `socle` compiles the libraries of the foundation, never their tests.
+    fn apple_mobile_guard(
+        directory: &Path,
+        listed: &[AppleMobileCrate],
+    ) -> Result<AppleMobileGuard> {
         let (workspace, members) = manifest::read_workspace(directory)?;
         let engine = workspace.root.join(ENGINE_DIRECTORY);
         let mut guard = AppleMobileGuard::default();
@@ -963,41 +1177,89 @@ mod tests {
             if !member.manifest.starts_with(&engine) || member.is_kind(manifest::KIND_TOOL) {
                 continue;
             }
-            let mut read = vec![member.manifest.clone()];
-            if let Some(folder) = member.manifest.parent() {
-                read.extend(crate::math_api::rust_files(folder)?);
+            let Some(folder) = member.manifest.parent() else {
+                continue;
+            };
+            let listing = listed.iter().find(|listing| listing.name == member.name);
+            if let Some(listing) = listing {
+                for option in listing.options {
+                    if !member.features.iter().any(|(name, _)| name == option) {
+                        guard
+                            .unknown_options
+                            .push(format!("{}{CRATE_OPTION_SEPARATOR}{option}", member.name));
+                    }
+                }
             }
+            let manifest_text = std::fs::read_to_string(&member.manifest)
+                .map_err(Error::io("read", &member.manifest))?;
+            guard.files_read += 1;
+            let manifest_bare = without_whitespace(&manifest_text).replace("\\\"", "\"");
+            let relative_of = |path: &Path| {
+                path.strip_prefix(&workspace.root)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            };
             let mut files = Vec::new();
-            for path in read {
-                let text = std::fs::read_to_string(&path).map_err(Error::io("read", &path))?;
+            if APPLE_MOBILE_MARKS
+                .iter()
+                .chain([&APPLE_MOBILE_TARGET_MARK])
+                .any(|mark| manifest_bare.contains(mark))
+            {
+                files.push(relative_of(&member.manifest));
+            }
+            let sources = crate::math_api::rust_files(folder)?;
+            let mut texts = Vec::new();
+            for path in &sources {
+                let text = std::fs::read_to_string(path).map_err(Error::io("read", path))?;
                 guard.files_read += 1;
-                let bare: String = text.split_whitespace().collect();
-                if APPLE_MOBILE_MARKS.iter().any(|mark| bare.contains(mark)) {
-                    let relative = path.strip_prefix(&workspace.root).unwrap_or(&path);
-                    files.push(relative.to_string_lossy().replace('\\', "/"));
+                texts.push(without_whitespace(&text));
+            }
+            for (path, bare) in sources.iter().zip(&texts) {
+                if !APPLE_MOBILE_MARKS.iter().any(|mark| bare.contains(mark)) {
+                    continue;
+                }
+                files.push(relative_of(path));
+                let Some(listing) = listing else {
+                    continue;
+                };
+                let relative = path.strip_prefix(folder).unwrap_or(path);
+                for option in gating_options(relative, bare, &texts) {
+                    if !listing.options.contains(&option.as_str()) {
+                        guard
+                            .behind_options
+                            .push(format!("{}: {option}", relative_of(path)));
+                    }
                 }
             }
             if files.is_empty() {
                 continue;
             }
             marked.push(member.name.as_str());
-            if !listed.contains(&member.name.as_str()) {
+            if listing.is_none() {
                 guard.unlisted.extend(files);
             }
         }
         guard.unmarked = listed
             .iter()
-            .filter(|name| !marked.contains(name))
-            .map(|name| (*name).to_owned())
+            .filter(|listing| !marked.contains(&listing.name))
+            .map(|listing| listing.name.to_owned())
             .collect();
         Ok(guard)
     }
 
+    /// `text` without its whitespace.
+    fn without_whitespace(text: &str) -> String {
+        text.split_whitespace().collect()
+    }
+
     /// On the real workspace, [`APPLE_MOBILE_CRATES`] is exactly the crates of the engine that
-    /// carry code of iOS and iPadOS: each of them is compiled with its tests by the step
-    /// `mobile-targets`, and each crate of the list carries such code. A crate that gains code
-    /// for those systems fails here: add it to the list; a crate of the list that loses it, or
-    /// is renamed, fails here too.
+    /// carry code of iOS and iPadOS, with the options behind which such code sits: each of them
+    /// is compiled with its tests by the step `mobile-targets`, and each crate of the list
+    /// carries such code. A crate that gains code for those systems fails here: add it to the
+    /// list; code put behind an option fails here: add the option to its crate; a crate of the
+    /// list that loses it, or is renamed, and an option that is none of its crate's, fail here
+    /// too.
     #[test]
     fn every_engine_crate_with_code_of_apple_mobile_systems_is_compiled_for_them() -> Result<()> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1009,18 +1271,31 @@ mod tests {
             guard.unlisted
         );
         assert!(
+            guard.behind_options.is_empty(),
+            "code of iOS and iPadOS behind an option APPLE_MOBILE_CRATES does not turn on: {:?}",
+            guard.behind_options
+        );
+        assert!(
             guard.unmarked.is_empty(),
             "crates of APPLE_MOBILE_CRATES without code of iOS and iPadOS, or not crates of the \
              engine (renamed, removed, or a tool): {:?}",
             guard.unmarked
+        );
+        assert!(
+            guard.unknown_options.is_empty(),
+            "options of APPLE_MOBILE_CRATES that are none of their crate's: {:?}",
+            guard.unknown_options
         );
         Ok(())
     }
 
     /// The guard on a workspace written for the test: a crate of the foundation is not left
     /// out, nor one it reaches through an optional dependency; a condition written without
-    /// spaces, in a source or in a manifest, is a mark, and so is the name of the target in a
-    /// manifest; a crate of the list without a mark is said; a tool is left out.
+    /// spaces, in a source or in a manifest, is a mark, and so is one between escaped quotes in
+    /// a manifest, and the name of the target in a manifest, but not in a comment of a Rust
+    /// file; code behind an option the list does not turn on is said, and not when it does, nor
+    /// behind an option that must be off; a crate of the list without a mark, and an option
+    /// that is none of its crate's, are said; a tool is left out.
     #[test]
     fn the_apple_mobile_guard_sees_each_fault() -> Result<()> {
         let directory = TemporaryDirectory::create("apple-mobile-guard")?;
@@ -1028,12 +1303,16 @@ mod tests {
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
         )?;
+        let phone = "#[cfg(target_os = \"ios\")]\npub fn phone() {}\n";
+        let optioned_manifest = "[features]\nphone = []\n";
+        let optioned_root = "#[cfg(feature = \"phone\")]\nmod phone;\n\
+                             #[cfg(not(feature = \"phone\"))]\nmod desk;\n";
         let crates = [
             (
                 "base",
                 "[package.metadata.t3dd]\nkind = \"socle\"\n\
                  [dependencies]\nhidden = { path = \"../hidden\", optional = true }\n",
-                "#[cfg(target_os = \"ios\")]\npub fn phone() {}\n",
+                phone,
             ),
             (
                 "hidden",
@@ -1047,16 +1326,25 @@ mod tests {
                 "",
             ),
             (
+                "escaped",
+                "[target.\"cfg(target_os = \\\"ios\\\")\".dependencies]\n\
+                 hidden = { path = \"../hidden\" }\n",
+                "",
+            ),
+            (
                 "tripled",
                 "[target.aarch64-apple-ios.dependencies]\nhidden = { path = \"../hidden\" }\n",
                 "",
             ),
-            ("bare", "", "pub fn plain() {}\n"),
             (
-                "tool",
-                "[package.metadata.t3dd]\nkind = \"tool\"\n",
-                "#[cfg(target_os = \"ios\")]\npub fn phone() {}\n",
+                "commented",
+                "",
+                "// Built for aarch64-apple-ios as well.\npub fn plain() {}\n",
             ),
+            ("bare", "", "pub fn plain() {}\n"),
+            ("optioned", optioned_manifest, optioned_root),
+            ("optioned_on", optioned_manifest, optioned_root),
+            ("tool", "[package.metadata.t3dd]\nkind = \"tool\"\n", phone),
         ];
         for (name, tables, source) in crates {
             directory.write(
@@ -1065,21 +1353,45 @@ mod tests {
             )?;
             directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/lib.rs"), source)?;
         }
-        let guard = apple_mobile_guard(directory.path(), &["bare", "gone"])?;
+        for name in ["optioned", "optioned_on"] {
+            for module in ["phone", "desk"] {
+                directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/{module}.rs"), phone)?;
+            }
+        }
+        let listed = [
+            AppleMobileCrate {
+                name: "bare",
+                options: &["gone_option"],
+            },
+            AppleMobileCrate::plain("gone"),
+            AppleMobileCrate::plain("optioned"),
+            AppleMobileCrate {
+                name: "optioned_on",
+                options: &["phone"],
+            },
+        ];
+        let guard = apple_mobile_guard(directory.path(), &listed)?;
         let mut unlisted = guard.unlisted.clone();
         unlisted.sort_unstable();
         assert_eq!(
             unlisted,
             [
                 "crates/base/src/lib.rs",
+                "crates/escaped/Cargo.toml",
                 "crates/hidden/src/lib.rs",
                 "crates/manifested/Cargo.toml",
                 "crates/tripled/Cargo.toml"
             ]
         );
+        assert_eq!(
+            guard.behind_options,
+            ["crates/optioned/src/phone.rs: phone"]
+        );
         assert_eq!(guard.unmarked, ["bare", "gone"]);
-        // Two files for each of the five crates of the engine: the tool is not read.
-        assert_eq!(guard.files_read, 10);
+        assert_eq!(guard.unknown_options, ["bare/gone_option"]);
+        // Two files for each of the nine crates of the engine, two more for each crate with
+        // options: the tool is not read.
+        assert_eq!(guard.files_read, 22);
         Ok(())
     }
 
