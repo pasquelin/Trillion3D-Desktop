@@ -417,7 +417,9 @@ pub(crate) struct SelfTest {
     step: usize,
     applied: bool,
     since: Instant,
+    /// The images of the step under way that showed its fact, and all its images.
     held: u32,
+    images: u32,
     misses_in_a_row: u32,
     idle_turns: u32,
     woken: bool,
@@ -1099,6 +1101,7 @@ impl SelfTest {
             applied: false,
             since: now,
             held: 0,
+            images: 0,
             misses_in_a_row: 0,
             idle_turns: 0,
             woken: false,
@@ -1184,6 +1187,7 @@ impl SelfTest {
             self.applied = true;
             self.since = now;
             self.held = 0;
+            self.images = 0;
             self.held_steps = None;
             self.idle_turns = 0;
             self.before = self.latest.clone();
@@ -1220,16 +1224,28 @@ impl SelfTest {
                 }
                 Next::WaitUntil(self.since + HIDDEN_HOLD)
             }
-            Expect::Quit if elapsed >= SETTLE_TIMEOUT => {
-                Next::Failed("Cmd+Q did not close the preview".to_owned())
+            // The end, or the images back once shown, waited for the same way: the time past and
+            // as many turns of the loop without them as a step holds for images.
+            Expect::Quit | Expect::Shown if !self.turned(showing, elapsed) => {
+                Next::WaitUntil(self.since + SETTLE_TIMEOUT)
             }
-            Expect::Shown if elapsed >= SETTLE_TIMEOUT && self.held == 0 => {
+            Expect::Quit => Next::Failed("Cmd+Q did not close the preview".to_owned()),
+            Expect::Shown if self.held == 0 => {
                 Next::Failed("the images did not come back once the window showed".to_owned())
             }
-            expect if elapsed >= timeout && self.held < HOLD_IMAGES && expect != Expect::Shown => {
+            // A step waits for its fact, never for a time: it fails only once the time is past and
+            // as many images as it holds for were composed without the fact (or none can be, the
+            // window minimized or hidden). A machine slow to compose (an image of seconds) slows
+            // the test, it does not fail it.
+            expect
+                if elapsed >= timeout
+                    && (self.images - self.held >= HOLD_IMAGES || !showing)
+                    && expect != Expect::Shown =>
+            {
                 Next::Failed(format!(
-                    "the window did not show {expect:?} in time ({} images){}",
+                    "the window did not show {expect:?} in time ({} of {} images showed it){}",
                     self.held,
+                    self.images,
                     if showing {
                         ""
                     } else {
@@ -1270,6 +1286,7 @@ impl SelfTest {
         let Some(step) = self.current() else {
             return;
         };
+        self.images += 1;
         let refused_last = seen.last.as_ref().is_some_and(|(_, refused)| *refused);
         let held = match step.expect {
             Expect::Size(size) => size == surface,
@@ -1401,6 +1418,15 @@ impl SelfTest {
         }
     }
 
+    /// Counts a turn of the loop with the window open; whether the time to settle is past and the
+    /// loop turned as many times as a step holds for images.
+    fn turned(&mut self, showing: bool, elapsed: Duration) -> bool {
+        if showing {
+            self.idle_turns += 1;
+        }
+        elapsed >= SETTLE_TIMEOUT && self.idle_turns >= HOLD_IMAGES
+    }
+
     fn advance(&mut self) {
         self.step += 1;
         self.applied = false;
@@ -1529,9 +1555,39 @@ mod tests {
         let now = Instant::now();
         let mut test = SelfTest::new(START, 2.0, 5, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
-        test.composed(&seen_at(START));
         let later = now + SETTLE_TIMEOUT;
+        // Fewer images than it holds for: it waits, however long they took.
+        test.composed(&seen_at(START));
+        assert!(matches!(test.next(later, true), Next::WaitUntil(_)));
+        for _ in 1..HOLD_IMAGES {
+            test.composed(&seen_at(START));
+        }
         assert!(matches!(test.next(later, true), Next::Failed(_)));
+    }
+
+    #[test]
+    fn a_fact_shown_by_images_slow_to_come_is_waited_for_past_the_time() {
+        let now = Instant::now();
+        let mut test = SelfTest::new(START, 2.0, 5, now);
+        let Next::Apply(Order::Window(WindowOrder::Resize(_))) = test.next(now, true) else {
+            panic!("the first step resizes");
+        };
+        let Expect::Size(asked) = test.steps[0].expect else {
+            panic!("the first step waits for a size");
+        };
+        // An image of seconds each: the size is shown, the time passes, the step waits for its
+        // images, then goes on.
+        let mut at = now;
+        for _ in 0..HOLD_IMAGES {
+            at += SETTLE_TIMEOUT;
+            assert!(!matches!(test.next(at, true), Next::Failed(_)));
+            test.composed(&Seen {
+                composed: asked,
+                surface: asked,
+                ..seen_at(asked)
+            });
+        }
+        assert_eq!(test.step, 1);
     }
 
     #[test]
