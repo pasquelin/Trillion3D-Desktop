@@ -63,11 +63,12 @@ pub enum RestArming {
     Pending,
 }
 
-/// Arms the wake of the log at rest: "wake armed" stored, a full fence, then the marks of the
-/// rings read once more; a ring found pending disarms the wake (`RestArming::Pending`). A
-/// record written while it arms is either found here or wakes the loop (see the module).
+/// Arms the wake of the log at rest: "wake armed" set by an exchange of the word of the wake, a
+/// full fence, then the marks of the rings read once more; a ring found pending disarms the
+/// wake (`RestArming::Pending`). A record written while it arms is either found here or wakes
+/// the loop (see the module).
 pub fn arm_at_rest() -> RestArming {
-    // The store, then the full fence: `arm_idle_wake` does both.
+    // The exchange that sets "armed", then the full fence: `arm_idle_wake` does both.
     t3dd_journal::arm_idle_wake();
     if t3dd_journal::any_ring_pending() {
         t3dd_journal::disarm_idle_wake();
