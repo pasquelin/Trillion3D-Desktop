@@ -174,10 +174,12 @@ pub(crate) fn forget_attached(name: u64) {
 
 /// Refuses, at once, a wait or an attach of the calling thread when it runs a task —
 /// `task.wait_inside_task` — or when it is a worker outside a task — `task.wait_on_worker`.
-/// `asking` is the name of the attachment that waits, left out: a task it ran would hold it
-/// borrowed, so its own mark says nothing. One read of the mark of a worker and one of the
-/// count of the tasks no place marks, then one atomic read per other attachment of this thread
-/// that runs tasks — none for a thread attached once.
+/// `asking` is the name of the attachment that waits, whose mark is not read: it is never
+/// posed as it waits — a task it ran would hold it borrowed, and the mark is put back when a
+/// task panics — so leaving it out spares one atomic read per wait, and changes no answer. One
+/// read of the mark of a worker and one of the count of the tasks no place marks, then one
+/// atomic read per other attachment of this thread that runs tasks — none for a thread
+/// attached once.
 pub(crate) fn refuse_wait(asking: Option<u64>) -> Result<(), TaskError> {
     match WORKER.try_with(Cell::get).unwrap_or(WorkerMark::None) {
         WorkerMark::InTasks => return Err(TaskError::WaitInsideTask),
