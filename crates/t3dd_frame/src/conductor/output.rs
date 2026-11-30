@@ -89,6 +89,14 @@ pub trait OutputStage: Send {
     /// stage asks its next image with `redraw` set; the conductor draws that image even without
     /// a new step, from the last state published, and only one until it leaves. Nothing by
     /// default.
+    ///
+    /// A mark the stage keeps for the request is lowered in `image_due`, never in `image_done`:
+    /// a request that comes while its image is out would be lost. The phase master's image may
+    /// leave without `image_due` while the lockstep, the beats of an external clock or the host
+    /// lead it; the conductor's own mark then answers the request, and the stage's mark waits
+    /// for its next `image_due`, which may draw one image more when that lead ends. The stage is
+    /// called all the same: were it not, a request served while it is led, the lead ending
+    /// before the led image leaves, would find no mark of its own to draw for.
     fn system_image_requested(&mut self) {}
 }
 
