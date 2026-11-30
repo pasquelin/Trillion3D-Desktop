@@ -212,6 +212,10 @@ pub(crate) fn task_sets(registry: &SettingsRegistry) -> TaskSettingSets {
             registry,
             t3dd_tasks::TaskTimerSettings::DECL,
         ),
+        priming: resolved::<t3dd_tasks::TaskPrimingSettings>(
+            registry,
+            t3dd_tasks::TaskPrimingSettings::DECL,
+        ),
         background: resolved::<TaskBackgroundSettings>(registry, TaskBackgroundSettings::DECL),
         steal: resolved::<t3dd_tasks::TaskStealSettings>(
             registry,

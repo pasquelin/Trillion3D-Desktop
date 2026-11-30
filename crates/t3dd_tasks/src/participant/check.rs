@@ -19,7 +19,7 @@ use super::{
 use crate::commands::{
     GraphTableSettings, TaskDedicatedStackSettings, TaskFixedTaskSlotsSettings,
     TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings, TaskNoiseSettings, TaskPerfHintSettings,
-    TaskPortsSettings, TaskRuleSettings, TaskServiceSettings, TaskSettings,
+    TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings, TaskServiceSettings, TaskSettings,
     TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskStackSettings, TaskThreadsSettings,
     TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, calibration_runs_valid,
     factors_valid, frame_workers_valid, interrupt_valid, local_queue_valid, reread_interval_valid,
@@ -577,6 +577,11 @@ fn check_tables(config: &SchedulerConfig) -> Result<(), TaskError> {
     within(T::MAX_LANES, config.lanes.max_lanes, T::MAX_LANES_RANGE)?;
     within(T::MAX_TIMERS, config.timers.max_timers, T::MAX_TIMERS_RANGE)?;
     within(
+        TaskPrimingSettings::MAX_ENTRIES,
+        config.priming_max_entries,
+        TaskPrimingSettings::MAX_ENTRIES_RANGE,
+    )?;
+    within(
         TaskTimerSettings::TOLERANCE_FRACTION,
         config.timers.tolerance_fraction,
         TaskTimerSettings::TOLERANCE_FRACTION_RANGE,
@@ -817,6 +822,7 @@ const fn every_field_is_judged(config: &SchedulerConfig) {
         graph,
         lanes,
         timers,
+        priming_max_entries: _,
         jobs,
     } = config;
     let ThrottleConfig {
