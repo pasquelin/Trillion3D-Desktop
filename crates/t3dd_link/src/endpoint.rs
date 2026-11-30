@@ -266,6 +266,17 @@ impl Stream {
         }
     }
 
+    /// Sends what it is given at once on the loopback of TCP, never held back to join what
+    /// follows: an answer is small and its client waits for it. Nothing to ask of a socket of
+    /// the Unix domain.
+    fn write_at_once(&self) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(_) => Ok(()),
+            Self::Tcp(stream) => stream.set_nodelay(true),
+        }
+    }
+
     /// Whether the peer is the user `expected`; always, when nothing is expected (the
     /// loopback of TCP, whose token alone protects it).
     fn peer_is(&self, expected: Option<u32>) -> bool {
@@ -768,6 +779,14 @@ impl Endpoint {
                 self.settings.socket_buffer_bytes()
             );
         }
+        if let Err(error) = stream.write_at_once() {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the system refused to send at once on a connection of the loopback: {}",
+                error.to_string().as_str()
+            );
+        }
         let slot = match self.connections.iter().position(Option::is_none) {
             Some(slot) => slot,
             None => {
@@ -833,6 +852,19 @@ impl Endpoint {
             .map(|connection| connection.outbox.len() - connection.sent)
             .max()
             .unwrap_or(0)
+    }
+
+    /// The connections of the loopback of TCP that send at once, for the tests that read it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn loopback_sending_at_once(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .filter(|connection| match &connection.stream {
+                Stream::Tcp(stream) => stream.nodelay().unwrap_or(false),
+                Stream::Unix(_) => false,
+            })
+            .count()
     }
 
     /// The address the loopback of TCP listens on, for the tests that read it.

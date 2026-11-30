@@ -171,10 +171,16 @@ impl LinkClient {
                     why: String::from("a socket of the Unix domain is not reached on this system"),
                 });
             }
-            AnnouncedTransport::Tcp(port) => ClientStream::Tcp(
-                TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, *port)))
-                    .map_err(LinkError::io("reaching the host"))?,
-            ),
+            AnnouncedTransport::Tcp(port) => {
+                let stream = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, *port)))
+                    .map_err(LinkError::io("reaching the host"))?;
+                // A call is small and its answer awaited: sent at once, never held back to join
+                // what follows.
+                stream
+                    .set_nodelay(true)
+                    .map_err(LinkError::io("setting the socket of the host"))?;
+                ClientStream::Tcp(stream)
+            }
         };
         let mut client = Self {
             stream,
@@ -230,6 +236,15 @@ impl LinkClient {
     /// The generation of the catalogue of the host when it welcomed the client.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Whether the connection sends at once on the loopback of TCP, for the tests that read it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn sends_at_once(&self) -> bool {
+        match &self.stream {
+            ClientStream::Tcp(stream) => stream.nodelay().unwrap_or(false),
+            ClientStream::Unix(_) => false,
+        }
     }
 
     /// Bounds how long a read waits for the host; `None`: for ever.

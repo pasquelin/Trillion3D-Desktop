@@ -53,3 +53,18 @@ fn the_loopback_listens_on_127_0_0_1_only() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn the_loopback_writes_without_delay() -> Outcome {
+    let mut stepped = Stepped::open(loopback())?;
+    let announcement = stepped.endpoint.announcement().clone();
+    let token = stepped.token.clone();
+    // The client attaches on a thread of its own while the test turns the endpoint.
+    let client = std::thread::spawn(move || LinkClient::attach(&announcement, &token));
+    let start = Instant::now();
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    let client = client.join().map_err(|_| "the client panicked")??;
+    assert!(client.sends_at_once());
+    assert_eq!(stepped.endpoint.loopback_sending_at_once(), 1);
+    Ok(())
+}
