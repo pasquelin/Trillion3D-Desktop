@@ -177,3 +177,78 @@ fn axis_value(event: &InjectedEvent) -> f32 {
 fn low_word(number: u64) -> u32 {
     u32::try_from(number & u64::from(u32::MAX)).unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use core::num::{NonZeroU16, NonZeroUsize};
+    use std::sync::Arc;
+
+    use t3dd_base::Nanos;
+    use t3dd_collections::intern;
+
+    use super::{InjectedEvent, InjectionPort, InputError};
+    use crate::board::BoardShape;
+    use crate::record::{InputKind, NO_WINDOW};
+    use crate::ring::{FocusRules, InputShared, RingSizes, StampRules};
+    use crate::settings::Background;
+
+    fn event(kind: InputKind, code: u16) -> InjectedEvent {
+        InjectedEvent {
+            kind,
+            code,
+            value: [1.0, 0.0],
+            window: NO_WINDOW,
+            at: Nanos(1),
+        }
+    }
+
+    #[test]
+    fn injection_refuses_without_writing() -> Result<(), Box<dyn std::error::Error>> {
+        let sizes = RingSizes {
+            records: NonZeroUsize::new(2).ok_or("records")?,
+            touch_points: NonZeroU16::new(2).ok_or("places")?,
+        };
+        let shape = BoardShape {
+            slots: NonZeroU16::new(2).ok_or("slots")?,
+            button_codes: NonZeroU16::new(64).ok_or("codes")?,
+            axes: NonZeroU16::new(4).ok_or("axes")?,
+        };
+        let focus = FocusRules {
+            release: true,
+            background: Background::Ignore,
+        };
+        let shared = Arc::new(InputShared::new(
+            shape,
+            StampRules::new(true, 50),
+            focus,
+            sizes,
+        ));
+        let port = InjectionPort::open(Arc::clone(&shared), intern("agent")?)
+            .map_err(|error| format!("{error:?}"))?;
+        let slot = port.device().slot();
+        // A kind the injection does not carry, or an element past the slot: refused.
+        for (kind, code) in [
+            (InputKind::Touch, 0),
+            (InputKind::Text, 0),
+            (InputKind::Attach, 0),
+            (InputKind::Detach, 0),
+            (InputKind::Key, 64),
+            (InputKind::Axis, 4),
+        ] {
+            assert_eq!(port.push(&event(kind, code)), Err(InputError::UnknownCode));
+        }
+        assert!(shared.injection.is_empty());
+        // The queue full: refused, and the slot is not written.
+        for code in 0..2 {
+            port.push(&event(InputKind::Key, code))
+                .map_err(|error| format!("{error:?}"))?;
+        }
+        assert_eq!(
+            port.push(&event(InputKind::Key, 2)),
+            Err(InputError::RingFull)
+        );
+        assert!(shared.board.is_held(slot, 1));
+        assert!(!shared.board.is_held(slot, 2));
+        Ok(())
+    }
+}
