@@ -236,6 +236,15 @@ impl Shelves {
         self.hover
     }
 
+    /// What the pointer looks like over its lines and its heads, of `catalog`: the hand, or not
+    /// allowed over a thing that cannot be added yet.
+    pub(crate) fn cursor<C: Catalog + ?Sized>(&self, catalog: &C) -> super::Cursor {
+        let greyed = self
+            .hover
+            .is_some_and(|(category, index)| !catalog.playable(category, index));
+        super::Cursor::hand(greyed)
+    }
+
     /// The one category shown, or `None` for all of them.
     pub(crate) fn shown(&self) -> Option<usize> {
         self.shown

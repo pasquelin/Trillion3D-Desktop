@@ -71,13 +71,10 @@ impl ButtonState {
         self.pointer.hover()
     }
 
-    /// What the pointer looks like over it.
+    /// What the pointer looks like over it: the hand of what can be pressed, or not allowed when
+    /// it cannot be played (every button of the editor, of a bar, of a row, of a window).
     pub(crate) fn cursor(&self) -> Cursor {
-        if self.disabled {
-            Cursor::NotAllowed
-        } else {
-            Cursor::Default
-        }
+        Cursor::hand(self.disabled)
     }
 }
 

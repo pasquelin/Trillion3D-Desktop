@@ -385,6 +385,11 @@ pub(crate) struct ScrolledTree {
 }
 
 impl ScrolledTree {
+    /// What the pointer looks like over it: the hand, every row being chosen by a click.
+    pub(crate) fn cursor(&self) -> super::Cursor {
+        super::Cursor::hand(false)
+    }
+
     /// The rows of `branches` in the view at `rect`, the room of the bar kept at their end.
     fn rows<B: Branches + ?Sized>(&self, look: &Look, rect: Rect, branches: &B) -> Rows {
         let rows = Rows {

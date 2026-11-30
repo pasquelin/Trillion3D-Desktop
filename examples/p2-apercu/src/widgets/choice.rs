@@ -78,6 +78,11 @@ pub(crate) struct Segmented {
 }
 
 impl Segmented {
+    /// What the pointer looks like over it: the hand, each segment being chosen by a click.
+    pub(crate) fn cursor(&self) -> super::Cursor {
+        super::Cursor::hand(false)
+    }
+
     /// The width of the answer `option`: a square for a glyph alone.
     fn width(text: &Text, look: &Look, (icon, label): Answer<'_>) -> i64 {
         let glyph = icon.map_or(0, |_| look.glyph_row);
@@ -189,6 +194,11 @@ pub(crate) struct RadioList {
 }
 
 impl RadioList {
+    /// What the pointer looks like over it: the hand, each answer being chosen by a click.
+    pub(crate) fn cursor(&self) -> super::Cursor {
+        super::Cursor::hand(false)
+    }
+
     /// The line of the answer `index` of the list at `rect`.
     fn place(look: &Look, rect: Rect, index: usize) -> Rect {
         let index = i64::try_from(index).unwrap_or(i64::MAX);

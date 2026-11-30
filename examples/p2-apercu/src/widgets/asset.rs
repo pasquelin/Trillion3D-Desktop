@@ -155,6 +155,15 @@ impl AssetField {
         self.list.is_open()
     }
 
+    /// What the pointer looks like over it: the hand (the field opens its list, its buttons
+    /// play), or not allowed when it cannot be played or over a button that cannot.
+    pub(crate) fn cursor(&self) -> super::Cursor {
+        match self.button_over() {
+            Some(index) => super::Cursor::hand(self.disabled || self.buttons[index].disabled),
+            None => super::Cursor::hand(self.disabled),
+        }
+    }
+
     /// The button under the pointer, played or not (0 take, 1 show, 2 open): the caller's tooltip
     /// names it, and says why when it cannot play.
     pub(crate) fn button_over(&self) -> Option<usize> {

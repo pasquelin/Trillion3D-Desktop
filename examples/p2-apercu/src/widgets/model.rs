@@ -75,6 +75,11 @@ impl ModelChoice {
         self.open
     }
 
+    /// What the pointer looks like over its control: the hand, a click opening its list.
+    pub(crate) fn cursor(&self) -> super::Cursor {
+        self.button.cursor()
+    }
+
     /// The models of `models` found by the search, by their index among all, searched again only
     /// when the words or the models change, never at each image; `None` without a search, when
     /// every model is found and none is read to know it.

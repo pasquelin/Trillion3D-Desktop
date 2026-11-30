@@ -242,6 +242,12 @@ impl ColumnHead {
 }
 
 impl Table {
+    /// What the pointer looks like over it: the hand, its heads sorting and its rows chosen by a
+    /// click.
+    pub(crate) fn cursor(&self) -> super::Cursor {
+        super::Cursor::hand(false)
+    }
+
     /// The head of the table at `rect`, its first line, and the rows of `count` under it
     /// scrolled down by `offset` pixels.
     fn parts(look: &Look, (rect, offset): (Rect, i64), count: usize) -> (Rect, Rows) {

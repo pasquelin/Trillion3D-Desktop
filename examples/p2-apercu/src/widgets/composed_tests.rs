@@ -742,6 +742,11 @@ fn a_thing_greyed_is_never_lit_nor_taken_and_the_arrows_step_over_it_but_it_is_n
     );
     play(&mut panel, Event::Move(sphere, NONE));
     assert_eq!(panel.hovered(), Some((0, 1)), "named for its tooltip");
+    assert_eq!(
+        panel.cursor(&shelf),
+        Cursor::NotAllowed,
+        "it cannot be taken"
+    );
     for _ in 0..2 {
         assert_eq!(
             play(&mut panel, Event::Down(sphere, NONE)),
