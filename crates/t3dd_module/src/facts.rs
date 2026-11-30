@@ -137,7 +137,8 @@ impl ModuleBoard {
 
     /// Moves into `into` the facts every module published and that wait, without waiting for
     /// a box its module writes at this instant: that box stays, with its flag, for the next
-    /// call. Off a step: it allocates the names new to `into`.
+    /// call. Off a step: a box taken while `into` is empty moves whole, by a swap; another
+    /// copies its facts, allocating the names new to `into`.
     pub fn take_facts(&self, into: &mut FactSet) {
         if !self.take(ModuleDemand::FACTS) {
             return;
@@ -157,6 +158,10 @@ impl ModuleBoard {
                 }
             };
             fact_box.pending.store(false, Ordering::Release);
+            if into.is_empty() {
+                core::mem::swap(&mut held.waiting, into);
+                continue;
+            }
             let taken = core::mem::take(&mut held.waiting);
             drop(held);
             for (name, value) in taken.iter() {

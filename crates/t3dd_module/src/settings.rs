@@ -21,9 +21,6 @@ impl InitialChoice {
         if on { Self::On } else { Self::Off }
     }
 
-    /// Fixed (structure): every choice, at the rank its value carries.
-    const ALL: [Self; 2] = [Self::On, Self::Off];
-
     /// Whether it says on.
     pub const fn is_on(self) -> bool {
         matches!(self, Self::On)
@@ -31,12 +28,7 @@ impl InitialChoice {
 
     /// Its value, as the registry of the settings holds a choice: the rank of its variant.
     pub fn value(self) -> t3dd_settings::SettingValue {
-        let rank = Self::ALL
-            .iter()
-            .position(|choice| *choice == self)
-            .and_then(|rank| u16::try_from(rank).ok())
-            .unwrap_or_default();
-        t3dd_settings::SettingValue::Choice(rank)
+        t3dd_settings::SettingType::to_value(&self)
     }
 }
 

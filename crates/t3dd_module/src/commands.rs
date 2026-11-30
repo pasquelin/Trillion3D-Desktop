@@ -53,6 +53,11 @@ fn name_head(text: &str) -> u64 {
     u64::from_le_bytes(head)
 }
 
+/// The place of a module, as the first word of an event carries it.
+fn place_word(place: usize) -> u64 {
+    u64::try_from(place).unwrap_or(u64::MAX)
+}
+
 /// Emits `topic` for the module `name` at `place`, with `more` after its place and the head of
 /// its name.
 fn emit(registry: &Registry, topic: &str, place: u64, name: ModuleName, more: (u64, u64)) {
@@ -96,14 +101,12 @@ pub(crate) fn say_change(registry: &Registry, name: ModuleName, change: &ModuleC
 /// Says the module at `place` waits, blocked, missing `capability`: `module.blocked`, with the
 /// head of the hash of the name of the capability.
 pub(crate) fn say_blocked(registry: &Registry, place: usize, capability: &str) {
-    let place = u64::try_from(place).unwrap_or(u64::MAX);
-    emit_words(registry, BLOCKED.name, &[place, name_head(capability)]);
+    emit_words(registry, BLOCKED.name, &[place_word(place), name_head(capability)]);
 }
 
 /// Says the module at `place`, blocked, was prepared again: `module.unblocked`.
 pub(crate) fn say_unblocked(registry: &Registry, place: usize) {
-    let place = u64::try_from(place).unwrap_or(u64::MAX);
-    emit_words(registry, UNBLOCKED.name, &[place]);
+    emit_words(registry, UNBLOCKED.name, &[place_word(place)]);
 }
 
 /// Says the switch-on of the module `name` at `place`, asked by `invocation` (0 for the
@@ -115,11 +118,10 @@ pub(crate) fn say_start_failed(
     invocation: u64,
     code: t3dd_base::ErrorCode,
 ) {
-    let place = u64::try_from(place).unwrap_or(u64::MAX);
     emit(
         registry,
         START_FAILED.name,
-        place,
+        place_word(place),
         name,
         (invocation, name_head(code.as_str())),
     );
@@ -133,14 +135,12 @@ pub(crate) fn say_stop_cancelled(
     name: ModuleName,
     invocation: u64,
 ) {
-    let place = u64::try_from(place).unwrap_or(u64::MAX);
-    let code = crate::codes::STOP_CANCELLED;
     emit(
         registry,
         STOP_CANCELLED.name,
-        place,
+        place_word(place),
         name,
-        (invocation, name_head(code.as_str())),
+        (invocation, name_head(crate::codes::STOP_CANCELLED.as_str())),
     );
 }
 
@@ -192,7 +192,7 @@ fn status_of(board: &ModuleBoard) -> HostStatus {
 
 /// Says what a module left after its stop, kind by kind: `module.stop_left_over`.
 pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName, left: LeftOver) {
-    let place = u64::try_from(place).unwrap_or(u64::MAX);
+    let place = place_word(place);
     for (kind, count) in left.kinds() {
         let count = u64::try_from(count).unwrap_or(u64::MAX);
         emit(
