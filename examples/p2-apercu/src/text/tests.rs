@@ -213,7 +213,7 @@ fn a_text_too_wide_is_cut_with_an_ellipsis_at_its_end_or_its_start() {
         return;
     };
     let style = Style::Row;
-    let path = "/Users/someone/Projects/assets/models/a_long_name_of_model.glb";
+    let path = "Projets/Demo/assets/models/vehicles/a_long_name_of_model.glb";
     let ellipsis = text.width(style, ELLIPSIS);
     for room in [40, 120, 260, 400] {
         for cut in [Cut::End, Cut::Start] {
@@ -366,7 +366,7 @@ fn sheet(text: &Text, canvas: &mut Canvas, x: i64, top: i64, scale: f64) {
         MUTED,
         "120 FPS · 171 Mio",
     );
-    let path = "/Users/someone/Projects/Trillion3D/assets/models/a_long_name_of_model.glb";
+    let path = "Projets/Demo/assets/models/vehicles/trucks/a_long_name_of_model.glb";
     let (row, _) = line(Style::Row, 24.0);
     text.draw_within(
         canvas,
