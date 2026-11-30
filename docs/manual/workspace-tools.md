@@ -826,7 +826,9 @@ cargo xtask call dev.target.check --args '{"selection": "web"}'
 | `web` | compiles the crates marked `web-target = true` in `[package.metadata.t3dd]` for `wasm32-unknown-unknown`, then analyses them with the configuration of `tools/clippy-web/`, which refuses what compiles for the web and fails when it runs: the clock and the date of the standard library, its threads, its files, its processes, its sockets and the resolution of a name into addresses, the directories and the executable of its environment |
 
 The targets must be installed. The tooling installs none: the CI installs them; on another
-machine, `rustup target add <target>` does. A target that is missing is refused by its name
+machine, only the targets whose installation is agreed are installed, by `rustup target add
+<target>` (on the machine of the maintainer, those he has agreed to). A target that is missing
+is refused by its name
 before anything is compiled (status `3`, `details.reason` = `target_missing`), with the
 command that installs it. When no crate is
 selected, the result says so (no crate in `crates`, no target in `targets`) and the command
@@ -884,9 +886,14 @@ the Tracy client). When that pass fails first, `failed_options` names its option
 that does not depend on it is compiled and analysed all the same, and every step of both passes
 runs. `failed_step` is the step that failed first, and `refused_crates` names every crate a step
 refused. A crate left out because one of its dependencies failed is not named: the dependency
-is. Today, `mimalloc` does not compile for iOS: `t3dd_alloc`, and `t3dd_engine`, `t3dd_tasks` and
-`t3dd_link`, which depend on it, are left out, and `mimalloc` alone is named; `t3dd_metal_bridge`,
-`t3dd_topology` and `t3dd_profiling` are compiled and analysed.
+is. The result names neither the crates left out so, nor the step and the pass that refused
+each crate after the first failure: the text of the compiler on standard error shows where each
+refusal comes from.
+
+State on 2026-11-30, until the lot `alloc-option-par-cible` lifts it: `mimalloc` does not
+compile for iOS with its option `extended`. `t3dd_alloc`, and `t3dd_engine`, `t3dd_tasks` and
+`t3dd_link`, which depend on it, are left out, and `mimalloc` alone is named;
+`t3dd_metal_bridge`, `t3dd_topology` and `t3dd_profiling` are compiled and analysed.
 
 A test of the tool reads the manifest and every Rust file of each crate of the engine,
 whitespace left out, for `target_os = "ios"` or `target_vendor = "apple"`, and, in the
@@ -1607,8 +1614,8 @@ Eight steps are left out of a plain run:
 | `advisories` | security advisories and yanked releases: `cargo deny check advisories` | it reads live data through the network, so it can fail without any change in your tree |
 | `build-time-tool` | the build-time tool works from end to end | it builds a copy of the workspace three times and holds the machine |
 | `bench` | the projects under bench/, outside the workspace: `cargo xtask call dev.bench.check` (format, lints of their manifests, lints, tests, licences) | they are not in the workspace, and the loops of prep-maths need a link to the maths library of Trillion3D that only the bench command makes: a project without it is reported not verified and does not fail the step |
-| `web-target` | `dev.target.check` with the selection `web`, then the test that shows the analysis refuses a crate that reads the clock or a file (`dev.ignored_test.run`) | it needs the `wasm32-unknown-unknown` target, which the tooling does not install: the CI installs it; elsewhere, `rustup target add`; a target that is missing is refused by its name |
-| `mobile-targets` | `dev.target.check` with the selection `socle`, then the test that shows the compilation refuses a call of one system left unguarded; then `dev.target.check` with the selection `apple_mobile`, then the test that shows it refuses such a call, in a library as in its tests, and a warning of the analysis, and goes on past a crate that fails (`dev.ignored_test.run`); the four run, each whatever the others give (the tests compile witnesses of their own, so they run even when their selection fails on the workspace), and the step fails if one does, naming each part that failed (`socle`, `socle-test`, `apple_mobile`, `apple_mobile-test`) | it needs the phone targets, which the tooling does not install (the CI installs them; elsewhere, `rustup target add`; a target that is missing is refused by its name), and, for the foundation, the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the part of the foundation says so and names both, and the part of iOS runs all the same |
+| `web-target` | `dev.target.check` with the selection `web`, then the test that shows the analysis refuses a crate that reads the clock or a file (`dev.ignored_test.run`) | it needs the `wasm32-unknown-unknown` target, which the tooling does not install: the CI installs it; on another machine, only where its installation is agreed, by `rustup target add`; a target that is missing is refused by its name |
+| `mobile-targets` | `dev.target.check` with the selection `socle`, then the test that shows the compilation refuses a call of one system left unguarded; then `dev.target.check` with the selection `apple_mobile`, then the test that shows it refuses such a call, in a library as in its tests, and a warning of the analysis, and goes on past a crate that fails (`dev.ignored_test.run`); the four run, each whatever the others give (the tests compile witnesses of their own, so they run even when their selection fails on the workspace), and the step fails if one does, naming each part that failed (`socle`, `socle-test`, `apple_mobile`, `apple_mobile-test`) | it needs the phone targets, which the tooling does not install (the CI installs them; on another machine, only those whose installation is agreed, by `rustup target add`; a target that is missing is refused by its name), and, for the foundation, the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the part of the foundation says so and names both, and the part of iOS runs all the same |
 | `profiler-capture` | in a build of the example of P0 that records on demand, a capture by `tracy-capture` started once the run is under way receives `frame` zones, and fewer than the run had: what came before the capture is not kept | it needs `tracy-capture` and `tracy-csvexport` on the PATH, which the tooling does not install |
 | `frame-realtime` | first, its list of tests is counted against the tests the sources of `t3dd_frame` leave out of a plain run (`#[ignore]`): a difference fails the step, before any test runs; then the tests of the frame conductor that bound a duration of real time (lots of steps on time under long images, the waits of the loop, the waiters), each alone; the ordinary tests prove the logic of the conductor in simulated time, and only this step shows the timing: the steps on time on a real machine, the master leaving its newest slot when its images come back late, the waiters keeping their deadlines | a loaded machine makes them fail for no fault of the code: run it on a machine at rest |
 | `build-settings` | the tests of each crate that reads a numeric build setting, every one of its build settings at the least value it admits, then at the most: `cargo xtask call dev.build_settings.check` | it builds those crates, and what their tests take, twice more, in a build directory of its own; the CI runs it in a job of its own |

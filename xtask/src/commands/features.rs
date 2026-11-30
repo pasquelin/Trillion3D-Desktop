@@ -237,7 +237,8 @@ pub mod commands {
     /// with `tools/clippy-web/clippy.toml`. A target not installed is refused (`unavailable`,
     /// `details.reason` = `target_missing`), as a missing compiler of the kit
     /// (`c_compiler_missing`), before anything is compiled; the tooling installs no target (the
-    /// CI does, and `rustup target add` elsewhere). A selection of no crate passes. A step that
+    /// CI does; on another machine, only an agreed one, by `rustup target add`). A selection of
+    /// no crate passes. A step that
     /// refuses fails the command with `dev.target.step_failed`, the crates and the calls it
     /// refused in the result.
     #[command(name = "dev.target.check", effect = control, phase = immediate, scope = global,

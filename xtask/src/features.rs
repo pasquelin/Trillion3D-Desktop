@@ -8,8 +8,9 @@
 //!   foundation compiled for the phone targets; the crates of the engine that carry code of
 //!   Apple's phone and tablet systems compiled, with their tests, and analysed for iOS; and the
 //!   crates the web target compiles, compiled and analysed for it (DEC-142, DEC-211). The
-//!   targets are not installed by the tooling: the continuous integration installs them, and
-//!   `rustup target add` on another machine. A target that is missing is refused, before
+//!   targets are not installed by the tooling: the continuous integration installs them; on
+//!   another machine, only those whose installation is agreed are installed, by
+//!   `rustup target add`. A target that is missing is refused, before
 //!   anything is compiled, and so is a phone target whose C compiler is not named
 //!   ([`KIT_COMPILER_TARGETS`]). A step that fails says which, with the crates it refused and,
 //!   for the analysis, the calls it refused (file and line).
@@ -437,23 +438,12 @@ fn target_check(
                 )
                 .is_ok();
             }
-            let mut chosen: Vec<&str> = names
-                .iter()
-                .flat_map(|name| ["--package", *name])
-                .chain(features.as_deref())
-                .collect();
-            if selection.every_target() {
-                chosen.push(EVERY_TARGET_OPTION);
-            }
-            if selection.keeps_going() {
-                chosen.push(KEEP_GOING_OPTION);
-            }
+            let chosen = pass_arguments(selection, names, features.as_deref());
+            let (mut check, analysis) = pass_commands(root, selection, target, &chosen);
             let failed_before = outcome.failed_step.is_some();
-            let mut check = cargo_for_target(root, TargetStep::Check, target);
-            check.args(&chosen);
             run_step(TargetStep::Check, &mut check, &mut outcome, echo)?;
             if (outcome.failed_step.is_none() || selection.keeps_going())
-                && let Some(mut analysis) = selection.analysis(root, target, &chosen)
+                && let Some(mut analysis) = analysis
             {
                 run_step(TargetStep::Analysis, &mut analysis, &mut outcome, echo)?;
             }
@@ -469,6 +459,42 @@ fn target_check(
         report.targets.push(outcome);
     }
     Ok(report)
+}
+
+/// The arguments of one pass of `selection` over the crates `names`: `--package` and a name, in
+/// turn, the argument that turns on options (`features`) when the pass has one, then the
+/// options of the selection (every target, going on past a failure).
+fn pass_arguments<'a>(
+    selection: Selection,
+    names: &[&'a str],
+    features: Option<&'a str>,
+) -> Vec<&'a str> {
+    let mut chosen: Vec<&str> = names
+        .iter()
+        .flat_map(|name| ["--package", *name])
+        .chain(features)
+        .collect();
+    if selection.every_target() {
+        chosen.push(EVERY_TARGET_OPTION);
+    }
+    if selection.keeps_going() {
+        chosen.push(KEEP_GOING_OPTION);
+    }
+    chosen
+}
+
+/// The Cargo commands of one pass of `selection` for `target`, run at `root` with the arguments
+/// `chosen` ([`pass_arguments`]): its compilation, and its analysis when the selection is
+/// analysed.
+fn pass_commands(
+    root: &Path,
+    selection: Selection,
+    target: &str,
+    chosen: &[&str],
+) -> (process::Command, Option<process::Command>) {
+    let mut check = cargo_for_target(root, TargetStep::Check, target);
+    check.args(chosen);
+    (check, selection.analysis(root, target, chosen))
 }
 
 /// The Cargo command of the analysis of the crates of `chosen` (`--package` and a name, in
@@ -821,6 +847,41 @@ mod tests {
             &options,
             &mut std::io::stderr(),
         )
+    }
+
+    /// The option that goes on past a crate that fails is among the arguments of the compilation
+    /// and of the analysis of both passes of `apple_mobile`, before the options of the compiler,
+    /// and absent from every command of `socle` and `web`: read on the commands themselves,
+    /// whatever order Cargo compiles in.
+    #[test]
+    fn only_apple_mobile_goes_on_past_a_failure_in_every_command() {
+        let root = Path::new("root");
+        for selection in [
+            Selection::Foundation,
+            Selection::AppleMobile,
+            Selection::Web,
+        ] {
+            let target = selection.targets()[0];
+            for features in [None, Some("--features=witness/phone")] {
+                let chosen = pass_arguments(selection, &[WITNESS], features);
+                let (check, analysis) = pass_commands(root, selection, target, &chosen);
+                if selection == Selection::AppleMobile {
+                    assert!(analysis.is_some(), "{selection:?} is analysed");
+                }
+                for command in std::iter::once(&check).chain(analysis.as_ref()) {
+                    let arguments: Vec<&std::ffi::OsStr> = command.get_args().collect();
+                    let cargo_arguments = arguments
+                        .iter()
+                        .position(|argument| *argument == "--")
+                        .map_or(arguments.as_slice(), |end| &arguments[..end]);
+                    assert_eq!(
+                        cargo_arguments.contains(&std::ffi::OsStr::new(KEEP_GOING_OPTION)),
+                        selection == Selection::AppleMobile,
+                        "{selection:?}, {features:?}: {arguments:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// The analysis for the web sets its condition of compilation among the options it gives

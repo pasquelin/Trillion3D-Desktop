@@ -8,8 +8,9 @@
 #     the CI: the loops of prep-maths read the maths library of Trillion3D, which only that
 #     machine has;
 #   - `web-target` and `mobile-targets` run only when named: they compile for targets the
-#     tooling does not install: the CI installs them, `rustup target add` elsewhere, and a
-#     target that is missing is refused by its name (DEC-142, DEC-211).
+#     tooling does not install: the CI installs them; on another machine, only those whose
+#     installation is agreed are installed (`rustup target add`); a target that is missing is
+#     refused by its name (DEC-142, DEC-211).
 #     `mobile-targets` also needs, for the foundation, the C compiler and the archiver of
 #     the Android kit, named by CC_aarch64_linux_android and AR_aarch64_linux_android, which
 #     the CI sets; without them its part of the foundation says so, naming both, before it
