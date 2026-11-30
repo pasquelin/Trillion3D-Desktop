@@ -99,6 +99,10 @@ type CrateOptions<'a> = (&'a str, &'a [&'a str]);
 /// examples and its benchmarks.
 const EVERY_TARGET_OPTION: &str = "--all-targets";
 
+/// The option of Cargo that goes on past a crate that fails: every crate that does not depend
+/// on it is compiled all the same, and each one that fails is said.
+const KEEP_GOING_OPTION: &str = "--keep-going";
+
 /// The targets whose C compiler and archiver are those of the target's own kit, which the
 /// build scripts do not find by themselves: each must be named by its variables
 /// ([`kit_variables`]), or `dev.target.check` refuses before it compiles anything. The Android
@@ -252,6 +256,13 @@ impl Selection {
         self == Self::AppleMobile
     }
 
+    /// Whether it compiles and analyses all it can: Cargo goes on past a crate that fails, and
+    /// every step of every pass runs, so that a crate the list holds is compiled whatever an
+    /// unrelated crate of the list does, and the result names every crate refused.
+    fn keeps_going(self) -> bool {
+        self == Self::AppleMobile
+    }
+
     /// The Cargo command of its analysis of the crates of `chosen`, run at `root` for `target`,
     /// or none when it is not analysed.
     fn analysis(self, root: &Path, target: &str, chosen: &[&str]) -> Option<process::Command> {
@@ -281,8 +292,8 @@ pub struct TargetOutcome {
     pub target: &'static str,
     /// The step that failed, when one did.
     pub failed_step: Option<TargetStep>,
-    /// The options turned on in the pass that failed, as `<crate>/<option>`; empty when none
-    /// failed or when the pass with the default options did.
+    /// The options turned on in the pass that failed first, as `<crate>/<option>`; empty when
+    /// none failed or when the pass with the default options did.
     pub failed_options: Vec<String>,
     /// The crates a step refused, by name.
     pub refused_crates: Vec<String>,
@@ -367,8 +378,10 @@ pub fn check_targets(
 
 /// Compiles `crates`, the crates of `selection`, for each of its targets, then, for the web and
 /// for Apple's phones and tablets, analyses them. When `options` (crates, each with options of
-/// its own) are given, a second pass compiles, then analyses, those crates with them on, once the
-/// first has passed; a line on `echo` says where it starts. A selection that holds no crate
+/// its own) are given, a second pass compiles, then analyses, those crates with them on; a line
+/// on `echo` says where it starts. A selection that goes on past a failure
+/// ([`Selection::keeps_going`]) runs every step of every pass; another stops at its first
+/// failure, and its analysis and second pass wait for the steps before. A selection that holds no crate
 /// passes, with nothing compiled. One compilation per target and pass: what a message refuses
 /// belongs to the target it was compiled for.
 fn target_check(
@@ -428,19 +441,25 @@ fn target_check(
             if selection.every_target() {
                 chosen.push(EVERY_TARGET_OPTION);
             }
+            if selection.keeps_going() {
+                chosen.push(KEEP_GOING_OPTION);
+            }
+            let failed_before = outcome.failed_step.is_some();
             let mut check = cargo_for_target(root, TargetStep::Check, target);
             check.args(&chosen);
             run_step(TargetStep::Check, &mut check, &mut outcome, echo)?;
-            if outcome.failed_step.is_none()
+            if (outcome.failed_step.is_none() || selection.keeps_going())
                 && let Some(mut analysis) = selection.analysis(root, target, &chosen)
             {
                 run_step(TargetStep::Analysis, &mut analysis, &mut outcome, echo)?;
             }
             if outcome.failed_step.is_some() {
-                if pass > 0 {
+                if pass > 0 && !failed_before {
                     outcome.failed_options.clone_from(&turned_on);
                 }
-                break;
+                if !selection.keeps_going() {
+                    break;
+                }
             }
         }
         report.targets.push(outcome);
@@ -489,8 +508,9 @@ fn cargo_for_target(root: &Path, step: TargetStep, target: &str) -> process::Com
 /// Runs the command of `step` to its end, the rendered messages of the compiler written on
 /// `echo` as they come, and their JSON read for the crates and the calls they refuse. A
 /// command that fails, or a message that refuses (a warning among them), marks the step failed
-/// in `outcome`. When the messages cannot be read, Cargo is stopped and waited for before the
-/// error ([`tool_process::run_reading`]).
+/// in `outcome`, unless a step before it failed already: the first that failed is the one said.
+/// When the messages cannot be read, Cargo is stopped and waited for before the error
+/// ([`tool_process::run_reading`]).
 fn run_step(
     step: TargetStep,
     command: &mut process::Command,
@@ -499,7 +519,7 @@ fn run_step(
 ) -> Result<()> {
     let (refused, status) =
         tool_process::run_reading(command, |messages| read_messages(messages, outcome, echo))?;
-    if !status.success() || refused {
+    if (!status.success() || refused) && outcome.failed_step.is_none() {
         outcome.failed_step = Some(step);
     }
     Ok(())
@@ -1031,6 +1051,95 @@ mod tests {
             &["phone"],
         )?;
         assert!(!passed.failed(), "{passed:?}");
+        apple_mobile_goes_on_past_a_crate_that_fails(clean, unguarded)
+    }
+
+    /// Two crates of the selection `apple_mobile` without a link between them: the witness, whose
+    /// library is `faulty`, and `sound`, whose library is `clean`, reached by Cargo only after a
+    /// chain of two crates it depends on. The selection goes on past the witness: `sound` is
+    /// compiled for the target all the same (its metadata written in this run), and the witness
+    /// alone is named.
+    fn apple_mobile_goes_on_past_a_crate_that_fails(clean: &str, faulty: &str) -> Result<()> {
+        let started = std::time::SystemTime::now();
+        let directory = TemporaryDirectory::create("apple-keep-going")?;
+        directory.write(
+            "Cargo.toml",
+            "[workspace]\nresolver = \"3\"\nmembers = [\"witness\", \"sound\", \"first\", \"second\"]\n",
+        )?;
+        // Each crate of the chain calls the next, so that none of them warns of a dependency
+        // left unused.
+        let calls = |next: &str| {
+            format!(
+                "/// Four times.\npub fn four(value: u32) -> u32 {{\n    {next}::twice(value) * 2\n}}\n"
+            )
+        };
+        let sound = calls("first");
+        let first = format!("{clean}{}", calls("second"));
+        for (name, tables, source) in [
+            (WITNESS, "", faulty),
+            (
+                "sound",
+                "[dependencies]\nfirst = { path = \"../first\" }\n",
+                sound.as_str(),
+            ),
+            (
+                "first",
+                "[dependencies]\nsecond = { path = \"../second\" }\n",
+                first.as_str(),
+            ),
+            ("second", "", clean),
+        ] {
+            directory.write(
+                &format!("{name}/Cargo.toml"),
+                &package_manifest(name, tables),
+            )?;
+            directory.write(
+                &format!("{name}/src/lib.rs"),
+                &format!("//! A crate.\n{source}"),
+            )?;
+        }
+        tool_process::capture(
+            tool_process::cargo()
+                .args(["generate-lockfile", "--offline"])
+                .current_dir(directory.path()),
+        )?;
+        let (workspace, _) = manifest::read_workspace(directory.path())?;
+        let report = target_check(
+            &workspace.root,
+            Selection::AppleMobile,
+            vec![WITNESS.to_owned(), "sound".to_owned()],
+            &[],
+            &mut std::io::stderr(),
+        )?;
+        let [refused] = report.targets.as_slice() else {
+            panic!("one target, not {report:?}");
+        };
+        assert_eq!(refused.failed_step, Some(TargetStep::Check), "{refused:?}");
+        assert_eq!(refused.refused_crates, [WITNESS], "{refused:?}");
+        // The metadata Cargo writes for `sound` when it compiles it for the target, in this run,
+        // wherever its build directory puts it under the target directory.
+        let mut folders = vec![workspace.target_directory.clone()];
+        let mut compiled = false;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).map_err(Error::io("read", &folder))? {
+                let entry = entry.map_err(Error::io("read", &folder))?;
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if name.starts_with("libsound-")
+                    && name.ends_with(".rmeta")
+                    && path.to_string_lossy().contains(IOS_TARGET)
+                    && entry
+                        .metadata()
+                        .and_then(|metadata| metadata.modified())
+                        .is_ok_and(|modified| modified >= started)
+                {
+                    compiled = true;
+                }
+            }
+        }
+        assert!(compiled, "sound was not compiled for {IOS_TARGET}");
         Ok(())
     }
 

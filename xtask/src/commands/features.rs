@@ -91,8 +91,8 @@ pub struct TargetEntry {
     /// The step that failed, `check` or `clippy`; absent when none did.
     #[reflect(trusted)]
     pub failed_step: Option<String>,
-    /// The options turned on in the pass that failed, `<crate>/<option>`; empty when none
-    /// failed or when the pass with the default options did.
+    /// The options turned on in the pass that failed first, `<crate>/<option>`; empty when
+    /// none failed or when the pass with the default options did.
     #[reflect(untrusted)]
     pub failed_options: Vec<String>,
     /// The crates a step refused.
@@ -231,7 +231,8 @@ pub mod commands {
     /// of the engine that carry code of Apple's phone and tablet systems (the Metal layer and
     /// the external entry point among them), every target of each, for `aarch64-apple-ios`, then
     /// analysed with the workspace's lints; then, the same way, those with options of their own
-    /// behind which such code sits, with them on (`failed_options` says that pass failed).
+    /// behind which such code sits, with them on (`failed_options` says that pass failed);
+    /// Cargo goes on past a crate that fails, and every crate refused is named.
     /// `web`: the crates marked `web-target = true` for `wasm32-unknown-unknown`, then analysed
     /// with `tools/clippy-web/clippy.toml`. A target not installed is refused (`unavailable`,
     /// `details.reason` = `target_missing`), as a missing compiler of the kit

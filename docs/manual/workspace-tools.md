@@ -877,7 +877,15 @@ never their tests, so a crate of the foundation with code of iPhone and iPad is 
 too. For each crate, the list also names the options of the crate (Cargo features) behind
 which such code sits: after the pass with the default options, a second pass compiles, then
 analyses, those crates with their options on (today `t3dd_profiling` with `instrumentation`,
-the Tracy client). When that pass fails, `failed_options` names its options in the result.
+the Tracy client). When that pass fails first, `failed_options` names its options in the result.
+
+`apple_mobile` goes on past a crate that fails (Cargo's `--keep-going`): every crate of the list
+that does not depend on it is compiled and analysed all the same, and every step of both passes
+runs. `failed_step` is the step that failed first, and `refused_crates` names every crate a step
+refused. A crate left out because one of its dependencies failed is not named: the dependency
+is. Today, `mimalloc` does not compile for iOS: `t3dd_alloc`, and `t3dd_engine`, `t3dd_tasks` and
+`t3dd_link`, which depend on it, are left out, and `mimalloc` alone is named; `t3dd_metal_bridge`,
+`t3dd_topology` and `t3dd_profiling` are compiled and analysed.
 
 A test of the tool reads the manifest and every Rust file of each crate of the engine,
 whitespace left out, for `target_os = "ios"` or `target_vendor = "apple"`, and, in the
