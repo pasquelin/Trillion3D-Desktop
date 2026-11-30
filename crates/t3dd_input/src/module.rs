@@ -12,9 +12,9 @@ use core::num::{NonZeroU16, NonZeroUsize};
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, ErrorCode, HasErrorCode};
+use t3dd_base::{EngineError, HasErrorCode};
 use t3dd_collections::{NameError, intern};
-use t3dd_ecs::World;
+use t3dd_ecs::{EcsError, World};
 use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
     RunningModule, ServiceContext, StartOutput, StopContext,
@@ -132,7 +132,7 @@ impl Values {
                 records,
                 touch_points,
             }),
-            _ => Err(out_of_bounds("input.ring_records, input.touch.max_points")),
+            _ => Err(out_of_bounds(Unsized::Rings)),
         }
     }
 
@@ -144,7 +144,7 @@ impl Values {
             .max
             .checked_add(self.inject.devices)
             .and_then(NonZeroU16::new)
-            .ok_or_else(|| out_of_bounds("input.devices.max, input.inject.devices"))?;
+            .ok_or_else(|| out_of_bounds(Unsized::Slots))?;
         Ok(BoardShape {
             slots,
             button_codes: SLOT_BUTTON_CODES,
@@ -181,29 +181,31 @@ fn copy_of<T: SettingSetValue + Clone + Default>(
         .unwrap_or_default()
 }
 
-/// The refusal of settings whose values give no size: a zero, or slots past what a slot number
-/// holds. The registry holds each setting within its bounds, and the module checks no bound
-/// again: only a host that gives values the registry did not check sees it.
-fn out_of_bounds(settings: &'static str) -> EngineError {
-    EngineError::new(
-        t3dd_settings::codes::OUT_OF_RANGE,
-        t3dd_base::message!(
-            "the settings {settings} give no size to the rings of the input",
-            settings = settings;
-            hint = "give each setting a value within its bounds"
-        ),
-    )
+/// What the settings that give no size failed to size.
+#[derive(Clone, Copy)]
+enum Unsized {
+    /// The rings: `input.ring_records`, `input.touch.max_points`.
+    Rings,
+    /// The slots of the board: `input.devices.max`, `input.inject.devices`.
+    Slots,
 }
 
-/// A refusal of the preparation, about `what`, its code kept.
-fn refusal(code: ErrorCode, what: &'static str) -> EngineError {
-    EngineError::new(
-        code,
-        t3dd_base::message!(
-            "the preparation of the module input could not make {what}",
-            what = what
+/// The refusal of settings whose values give no size: a zero, or slots past what a slot number
+/// holds; the settings named in the fixed text of each case, never in an argument, which a
+/// message cuts. The registry holds each setting within its bounds, and the module checks no
+/// bound again: only a host that gives values the registry did not check sees it.
+fn out_of_bounds(what: Unsized) -> EngineError {
+    let message = match what {
+        Unsized::Rings => t3dd_base::message!(
+            "the settings input.ring_records and input.touch.max_points give no size to the rings of the input";
+            hint = "give each setting a value within its bounds"
         ),
-    )
+        Unsized::Slots => t3dd_base::message!(
+            "the settings input.devices.max and input.inject.devices give no size to the slots of the devices";
+            hint = "give each setting a value within its bounds"
+        ),
+    };
+    EngineError::new(t3dd_settings::codes::OUT_OF_RANGE, message)
 }
 
 /// The refusal of the name of an injected device: the code of `error` kept, its cause in the
@@ -302,11 +304,11 @@ impl ModuleDefinition for InputModule {
             .map_err(|error| unnamed(&error))?;
         let port = rings
             .open_injection(&names)
-            .ok_or_else(|| open_twice("the door of the injection"))?
+            .ok_or_else(|| open_twice(OpenedOnce::InjectionDoor))?
             .map_err(not_attached)?;
         let window = rings
             .open_producer(ProducerKind::Window)
-            .ok_or_else(|| open_twice("the ring of the window"))?;
+            .ok_or_else(|| open_twice(OpenedOnce::WindowRing))?;
         context.offer(WINDOW_RING, Box::new(window))?;
         let mut kit = Kit::default();
         for (n, maker) in self.platform.iter().enumerate() {
@@ -330,9 +332,50 @@ impl ModuleDefinition for InputModule {
     }
 }
 
-/// The refusal of something the preparation opens a second time.
-fn open_twice(what: &'static str) -> EngineError {
-    refusal(t3dd_module::codes::OFFER_TWICE, what)
+/// The refusal of the state of the module by the world: the code of `error` kept, its cause in
+/// the fixed text of each variant, never in an argument, which a message cuts.
+fn not_in_world(error: &EcsError) -> EngineError {
+    let message = match *error {
+        EcsError::UnknownType => t3dd_base::message!(
+            "the state of the module input does not enter the world: the world does not know its type";
+            hint = "make the world with the types of the resources the modules present declare"
+        ),
+        EcsError::Busy => t3dd_base::message!(
+            "the state of the module input does not enter the world: its place is borrowed"
+        ),
+        _ => t3dd_base::message!(
+            "the state of the module input does not enter the world: the world refused it; its code says why"
+        ),
+    };
+    EngineError::new(error.code(), message)
+}
+
+/// What the preparation opens once per life of the module.
+#[derive(Clone, Copy)]
+enum OpenedOnce {
+    /// The door of the injection.
+    InjectionDoor,
+    /// The ring of the window, offered to the module `window`.
+    WindowRing,
+    /// The ring of a producer of the kit of a console.
+    KitRing,
+}
+
+/// The refusal of something the preparation opens a second time: its code kept, what it is in
+/// the fixed text of each case, never in an argument, which a message cuts.
+fn open_twice(what: OpenedOnce) -> EngineError {
+    let message = match what {
+        OpenedOnce::InjectionDoor => t3dd_base::message!(
+            "the preparation of the module input could not make the door of the injection"
+        ),
+        OpenedOnce::WindowRing => t3dd_base::message!(
+            "the preparation of the module input could not make the ring of the window"
+        ),
+        OpenedOnce::KitRing => t3dd_base::message!(
+            "the preparation of the module input could not make the ring of a producer of the kit"
+        ),
+    };
+    EngineError::new(t3dd_module::codes::OFFER_TWICE, message)
 }
 
 /// The producers of the kit of a console: the ring of each, which lives with the module and is
@@ -356,11 +399,11 @@ impl Kit {
         context: &PrepareContext<'_>,
     ) -> Result<(), EngineError> {
         let Some(kind @ ProducerKind::Platform(index)) = ProducerKind::platform(n) else {
-            return Err(open_twice("the ring of a producer of the kit"));
+            return Err(open_twice(OpenedOnce::KitRing));
         };
         let ring = rings
             .open_producer(kind)
-            .ok_or_else(|| open_twice("the ring of a producer of the kit"))?;
+            .ok_or_else(|| open_twice(OpenedOnce::KitRing))?;
         let lent = LentRing::new(ring);
         let spec = DedicatedSpec {
             name: PLATFORM_THREAD,
@@ -392,15 +435,9 @@ impl PreparedModule for Prepared {
         output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
         let Self { rings, kit, state } = *self;
-        ctx.world.insert_resource(state).map_err(|error| {
-            EngineError::new(
-                error.code(),
-                t3dd_base::message!(
-                    "the state of the module input does not enter the world: {error}",
-                    error = error.to_string()
-                ),
-            )
-        })?;
+        ctx.world
+            .insert_resource(state)
+            .map_err(|error| not_in_world(&error))?;
         output.resource(HeldResource {
             name: STATE_RESOURCE,
             remove: remove_state,

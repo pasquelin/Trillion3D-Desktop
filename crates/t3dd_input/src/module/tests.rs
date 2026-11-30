@@ -50,6 +50,14 @@ static DIRECTORY: &[KnownModule] = &[];
 /// than a test starts.
 const DEDICATED_THREADS: usize = 8;
 
+/// A refusal of a module of the tests, about `what`, with `code`.
+fn refusal(code: t3dd_base::ErrorCode, what: &'static str) -> EngineError {
+    EngineError::new(
+        code,
+        t3dd_base::message!("a module of the tests refused: {what}", what = what),
+    )
+}
+
 /// The values of the host of the tests.
 fn values() -> ModuleHostValues {
     ModuleHostValues {
@@ -1317,6 +1325,11 @@ fn said_of(refused: &EngineError) -> (String, Option<&'static str>, bool) {
     )
 }
 
+/// Whether the message of a refusal carries no argument: its whole text is fixed.
+fn no_argument(refused: &EngineError) -> bool {
+    refused.message.args().is_none_or(|args| args.is_empty())
+}
+
 #[test]
 fn a_refusal_of_the_preparation_keeps_the_text_of_its_cause() {
     // The places all taken, as the scheduler gives them: the setting named, and the hint to
@@ -1369,6 +1382,54 @@ fn a_refusal_of_the_preparation_keeps_the_text_of_its_cause() {
     let (said, hint, _) = said_of(&not_attached(InputError::UnknownDevice));
     assert!(!said.contains("table"), "{said}");
     assert_eq!(hint, None);
+    // The state the world refuses at the installation: the code of the world kept, the cause
+    // whole in the fixed text, the hint only for a type the world does not know.
+    for (error, cause, hinted) in [
+        (
+            EcsError::UnknownType,
+            "the world does not know its type",
+            true,
+        ),
+        (EcsError::Busy, "its place is borrowed", false),
+        (
+            EcsError::Full,
+            "the world refused it; its code says why",
+            false,
+        ),
+    ] {
+        let refused = not_in_world(&error);
+        assert_eq!(refused.code, error.code());
+        let (said, hint, cut) = said_of(&refused);
+        assert!(said.contains(cause), "{said}");
+        assert_eq!(hint.is_some(), hinted, "{said}");
+        assert!(!cut, "{said}");
+        assert!(no_argument(&refused), "{said}");
+    }
+    // Settings that give no size, and what is opened twice: named in the fixed text, never in
+    // an argument.
+    for (refused, named) in [
+        (
+            out_of_bounds(Unsized::Rings),
+            "input.ring_records and input.touch.max_points",
+        ),
+        (
+            out_of_bounds(Unsized::Slots),
+            "input.devices.max and input.inject.devices",
+        ),
+        (
+            open_twice(OpenedOnce::InjectionDoor),
+            "the door of the injection",
+        ),
+        (open_twice(OpenedOnce::WindowRing), "the ring of the window"),
+        (
+            open_twice(OpenedOnce::KitRing),
+            "the ring of a producer of the kit",
+        ),
+    ] {
+        let said = refused.message.to_string();
+        assert!(said.contains(named), "{said}");
+        assert!(no_argument(&refused), "{said}");
+    }
 }
 
 /// The module of the game, prepared with `settings`, installed in a world, and the gate of its
