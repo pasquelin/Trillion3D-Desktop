@@ -39,6 +39,8 @@ pub(crate) struct NumberSpec {
     pub(crate) unit: &'static str,
     /// The color of the band of an axis at the start of the field, if it is one.
     pub(crate) axis: Option<Pixel>,
+    /// The letter of the axis, written muted before the value (the color alone names nothing).
+    pub(crate) letter: &'static str,
     /// Whether what is typed is kept as typed (bounds and step apply to drags and arrows only).
     pub(crate) exact_typing: bool,
 }
@@ -53,6 +55,7 @@ impl NumberSpec {
             decimals,
             unit: "",
             axis: None,
+            letter: "",
             exact_typing: false,
         }
     }
@@ -68,6 +71,11 @@ impl NumberSpec {
             axis: Some(color),
             ..self
         }
+    }
+
+    /// The same, the letter `letter` of its axis written before the value.
+    pub(crate) const fn letter(self, letter: &'static str) -> Self {
+        Self { letter, ..self }
     }
 
     /// The same, `unit` shown after the value.
@@ -409,6 +417,21 @@ impl NumberField {
         }
         let inner = inner(rect, spec, look);
         let style = look.value_style;
+        if !spec.letter.is_empty() {
+            let slot = look.gap;
+            let letter_x = inner.x - look.gap / 4 - slot;
+            let width = text.width(style, spec.letter);
+            text.draw(
+                canvas,
+                (
+                    letter_x + (slot - width) / 2,
+                    text.centred(style, inner.y, inner.h),
+                ),
+                style,
+                look.faded(look.muted, disabled),
+                spec.letter,
+            );
+        }
         let unit_width = if spec.unit.is_empty() {
             0
         } else {
@@ -467,10 +490,16 @@ fn inner(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
     } else {
         0
     };
+    // The letter of an axis: a slot before the value.
+    let letter = if spec.letter.is_empty() {
+        0
+    } else {
+        look.gap + look.gap / 4
+    };
     Rect::new(
-        rect.x + look.field_padding + band,
+        rect.x + look.field_padding + band + letter,
         rect.y,
-        rect.w - 2 * look.field_padding - band,
+        rect.w - 2 * look.field_padding - band - letter,
         rect.h,
     )
 }

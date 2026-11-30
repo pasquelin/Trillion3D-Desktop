@@ -174,11 +174,17 @@ pub(crate) enum Icon {
     Check,
     /// A dash: a box neither checked nor clear.
     Minus,
+    /// Back to the default: a turning arrow round a point.
+    Reset,
+    /// Proportions kept: a closed padlock.
+    Lock,
+    /// Proportions free: an open padlock.
+    LockOpen,
 }
 
 impl Icon {
     /// Every icon, in order.
-    pub(crate) const ALL: [Self; 75] = [
+    pub(crate) const ALL: [Self; 78] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -254,6 +260,9 @@ impl Icon {
         Self::Controls,
         Self::Check,
         Self::Minus,
+        Self::Reset,
+        Self::Lock,
+        Self::LockOpen,
     ];
 }
 
@@ -825,6 +834,25 @@ fn shapes(icon: Icon) -> &'static [Shape] {
         ],
         Icon::Check => &[Path(&[[5.0, 12.5], [10.0, 17.5], [19.5, 7.0]])],
         Icon::Minus => &[Path(&[[6.0, 12.0], [18.0, 12.0]])],
+        Icon::Reset => &[
+            Arc([12.0, 12.0], 8.0, 200.0, 520.0),
+            Path(&[[1.9, 6.8], [4.48, 9.26], [7.3, 7.6]]),
+            Dot([12.0, 12.0], 1.8),
+        ],
+        Icon::Lock => &[
+            Frame([5.5, 10.5, 18.5, 20.5], 2.0),
+            Path(&[[8.0, 10.5], [8.0, 7.5]]),
+            Arc([12.0, 7.5], 4.0, 180.0, 360.0),
+            Path(&[[16.0, 7.5], [16.0, 10.5]]),
+            Dot([12.0, 15.5], 1.3),
+        ],
+        Icon::LockOpen => &[
+            Frame([5.5, 10.5, 18.5, 20.5], 2.0),
+            Path(&[[16.0, 10.5], [16.0, 7.5]]),
+            Arc([12.0, 7.5], 4.0, 180.0, 360.0),
+            Path(&[[8.0, 7.5], [8.0, 6.5]]),
+            Dot([12.0, 15.5], 1.3),
+        ],
         Icon::Trash => &[
             Path(&[[4.0, 6.5], [20.0, 6.5]]),
             Path(&[[9.5, 6.5], [9.5, 3.5], [14.5, 3.5], [14.5, 6.5]]),

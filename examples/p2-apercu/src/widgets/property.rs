@@ -1,0 +1,195 @@
+//! The line of a property and what goes with it: from its start, the column of its name (muted,
+//! 30 % of the line and 200 points at most, a rule at its end, the name cut with an ellipsis, a
+//! glyph before it if any), its control, and the column of its actions at its end, with room kept
+//! for two buttons so that every control of a panel ends at the same place. The button that puts
+//! back the default sits in it, played only while the value differs from its default. Under a
+//! line, a line of help (muted) or of alert (in the color of danger); at the end of a line, a
+//! readout of 56 points with digits of one width. A block of fields groups lines on the surface.
+
+use super::{ButtonState, Cursor, Event, Intent, Look, Rect, ToolButton, ToolHost, paint};
+use crate::canvas::Canvas;
+use crate::icons::{self, Icon};
+use crate::text::{Cut, Style, Text};
+
+/// Where the parts of a line of property lie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PropertyLine {
+    /// The column of the name, its rule at its end.
+    pub(crate) label: Rect,
+    /// The control.
+    pub(crate) control: Rect,
+    /// The column of the actions at the end.
+    pub(crate) actions: Rect,
+}
+
+impl PropertyLine {
+    /// The parts of the line at `row`.
+    pub(crate) fn at(look: &Look, row: Rect) -> Self {
+        let (share, most) = look.label_share;
+        let label = (row.w * share / 1000).min(most);
+        let actions = look.line_actions * look.control;
+        Self {
+            label: Rect::new(row.x, row.y, label, row.h),
+            control: Rect::new(
+                row.x + label + look.gap,
+                row.y,
+                (row.w - label - actions - 2 * look.gap).max(0),
+                row.h,
+            ),
+            actions: Rect::new(row.right() - actions, row.y, actions, row.h),
+        }
+    }
+
+    /// The rectangle of the button at `slot` of the column of actions (0 the first).
+    pub(crate) fn action(&self, look: &Look, slot: i64) -> Rect {
+        let side = look.control_inline;
+        Rect::new(
+            self.actions.x + slot * look.control + (look.control - side) / 2,
+            self.actions.y + (self.actions.h - side) / 2,
+            side,
+            side,
+        )
+    }
+
+    /// Draws the name of the line: muted, cut with an ellipsis, `icon` before it if any, the rule
+    /// at the end of its column.
+    pub(crate) fn draw_label(
+        &self,
+        canvas: &mut Canvas,
+        text: &Text,
+        look: &Look,
+        name: &str,
+        icon: Option<Icon>,
+    ) {
+        let style = look.menu_style;
+        let rule_x = self.label.right() - look.edge;
+        canvas.fill(rule_x, self.label.y, look.edge, self.label.h, look.border);
+        let mut x = self.label.x;
+        if let Some(icon) = icon {
+            let side = look.glyph_row;
+            icons::draw(
+                canvas,
+                icon,
+                x,
+                self.label.y + (self.label.h - side) / 2,
+                side,
+                look.muted,
+            );
+            x += side + look.gap / 2;
+        }
+        let room = (rule_x - look.field_padding - x).max(0);
+        let top = text.centred(style, self.label.y, self.label.h);
+        text.draw_within(canvas, (x, top), style, look.muted, name, room, Cut::End);
+    }
+}
+
+/// The button that puts back the default value of a line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ResetButton {
+    /// Its press.
+    state: ButtonState,
+}
+
+impl ResetButton {
+    /// Takes `event` for the button at `rect`; gives [`Intent::Pressed`] when it is pressed and
+    /// the value differs from its default (`differs`).
+    pub(crate) fn event(&mut self, event: Event<'_>, rect: Rect, differs: bool) -> Intent {
+        self.state.disabled = !differs;
+        self.state.event(event, rect)
+    }
+
+    /// What the pointer looks like over it.
+    pub(crate) fn cursor(&self) -> Cursor {
+        self.state.cursor()
+    }
+
+    /// Draws the button at `rect`, played only while `differs`.
+    pub(crate) fn draw(&self, canvas: &mut Canvas, look: &Look, rect: Rect, differs: bool) {
+        let mut state = self.state;
+        state.disabled = !differs;
+        ToolButton::draw(
+            canvas,
+            look,
+            (ToolHost::Row, Icon::Reset),
+            (rect.x, rect.y),
+            &state,
+            (false, false, None),
+        );
+    }
+}
+
+/// Draws a line of help under a line of property, from `x`, `y` within `width`: muted.
+pub(crate) fn draw_help(
+    canvas: &mut Canvas,
+    text: &Text,
+    look: &Look,
+    (x, y): (i64, i64),
+    width: i64,
+    words: &str,
+) {
+    text.draw_within(
+        canvas,
+        (x, y),
+        look.menu_style,
+        look.muted,
+        words,
+        width,
+        Cut::End,
+    );
+}
+
+/// Draws a line of alert under a line of property, from `x`, `y` within `width`: in the color of
+/// danger.
+pub(crate) fn draw_alert(
+    canvas: &mut Canvas,
+    text: &Text,
+    look: &Look,
+    (x, y): (i64, i64),
+    width: i64,
+    words: &str,
+) {
+    text.draw_within(
+        canvas,
+        (x, y),
+        look.menu_style,
+        look.danger,
+        words,
+        width,
+        Cut::End,
+    );
+}
+
+/// Draws a readout ending at `right` in the middle of `row`: muted, digits of one width, within the
+/// width of a readout.
+pub(crate) fn draw_readout(
+    canvas: &mut Canvas,
+    text: &Text,
+    look: &Look,
+    row: Rect,
+    right: i64,
+    value: &str,
+) {
+    let style = Style::Figures;
+    let fitted = text.fit_cut(style, value, look.readout_width, Cut::End);
+    let top = text.centred(style, row.y, row.h);
+    text.draw_fitted(
+        canvas,
+        (right - fitted.width(), top),
+        style,
+        look.muted,
+        fitted,
+    );
+}
+
+/// Draws a block of fields at `rect`: the surface, its edge and middle corners; nested in another
+/// block, the panel.
+pub(crate) fn draw_block(canvas: &mut Canvas, look: &Look, rect: Rect, nested: bool) {
+    let fill = if nested { look.panel } else { look.surface };
+    paint::rounded(
+        canvas,
+        rect,
+        look.radius_middle,
+        Some(fill),
+        Some((look.border, look.edge)),
+    );
+}
