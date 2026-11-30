@@ -11,10 +11,11 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingSetDecl, Settings, SettingsBuilder, SettingsError};
 
 use super::{
-    FrameClockSourceSettings, FrameFamilySettings, FrameIdleSettings, FrameLockstepSettings,
-    FrameMailboxSettings, FrameOutputSettings, FramePacingSettings, FramePipelineSettings,
-    FrameReloadSettings, FrameSimSettings, FrameTimeSettings, FrameTracksSettings,
-    FrameVariableStepSettings, FrameWaitSettings,
+    FrameCadenceSettings, FrameClockSourceSettings, FrameFamilySettings, FrameIdleSettings,
+    FrameInterpolationSettings, FrameLockstepSettings, FrameMailboxSettings, FrameOutputSettings,
+    FramePacingSettings, FramePipelineSettings, FramePublishProbeSettings, FramePublishSettings,
+    FrameReloadSettings, FrameServiceSettings, FrameSimSettings, FrameTimeSettings,
+    FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
 };
 use crate::step::FRAME_MODULE;
 
@@ -35,8 +36,13 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     FrameWaitSettings::DECL,
     FrameFamilySettings::DECL,
     FrameReloadSettings::DECL,
+    FrameServiceSettings::DECL,
     FrameIdleSettings::DECL,
+    FramePublishSettings::DECL,
+    FramePublishProbeSettings::DECL,
+    FrameInterpolationSettings::DECL,
     FrameInterpolationBlendSettings::DECL,
+    FrameCadenceSettings::DECL,
     FrameWaitHelperSettings::DECL,
 ];
 
@@ -127,11 +133,13 @@ mod tests {
     use t3dd_base::{HostKind, HostProfile};
     use t3dd_settings::SettingsBuilder;
 
+    use super::super::PUBLISH_SETS;
     use super::super::conductor::CONDUCTOR_SETS;
     use super::{SETTING_SETS, declare_sets_to_show};
 
-    /// The published list holds each set once, among them every set the conductor reads, and
-    /// the inscription to show them inscribes it whole, and nothing else.
+    /// The published list holds each set once, among them every set the conductor reads and
+    /// every set the publication reads, and the inscription to show them inscribes it whole,
+    /// and nothing else.
     #[test]
     fn sets_to_show_are_all_declared() {
         for (rank, set) in SETTING_SETS.iter().enumerate() {
@@ -141,12 +149,16 @@ mod tests {
                 .any(|other| other.type_name == set.type_name);
             assert!(!twice, "{} is listed once", set.type_name);
         }
-        for set in CONDUCTOR_SETS {
+        for (set, reader) in CONDUCTOR_SETS
+            .iter()
+            .map(|set| (set, "the conductor"))
+            .chain(PUBLISH_SETS.iter().map(|set| (set, "the publication")))
+        {
             assert!(
                 SETTING_SETS
                     .iter()
                     .any(|listed| listed.type_name == set.type_name),
-                "{}, which the conductor reads, is listed",
+                "{}, which {reader} reads, is listed",
                 set.type_name
             );
         }
