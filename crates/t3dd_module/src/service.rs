@@ -15,7 +15,6 @@
 //! `ModuleHost::serve` pays at rest; at the trim, the test of the demand.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::MonotonicClock;
@@ -25,18 +24,13 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 use crate::contract::ServiceContext;
 use crate::host::{ModuleBoard, ModuleHost, ServeLent};
 
-t3dd_base::error_code!(
-    /// A node of the modules received an input that is not the lot of a track.
-    pub NOT_A_TRACK_LOT = "module.not_a_track_lot"
-);
-
 /// The lot of a track, from the input of a run.
 fn lot_of(input: &mut dyn RunInput) -> Result<&mut TrackLot, TaskFault> {
     input
         .as_any_mut()
         .downcast_mut::<TrackLot>()
         .ok_or(TaskFault {
-            code: NOT_A_TRACK_LOT,
+            code: crate::codes::NOT_A_TRACK_LOT,
         })
 }
 
@@ -48,13 +42,13 @@ fn host_of(bundle: &mut Option<ServiceBundle>) -> Option<&mut ModuleHost> {
 /// Node S3 of the service lot: the modules. It holds the board of its host, so that a lot
 /// that came without the host loses no set changed.
 #[derive(Debug)]
-pub struct ModuleServiceNode {
+pub(crate) struct ModuleServiceNode {
     board: Arc<ModuleBoard>,
 }
 
 impl ModuleServiceNode {
     /// The node of the host whose board is `board`.
-    pub fn new(board: Arc<ModuleBoard>) -> Self {
+    pub(crate) fn new(board: Arc<ModuleBoard>) -> Self {
         Self { board }
     }
 }
@@ -71,14 +65,8 @@ impl ExclusiveTask for ModuleServiceNode {
         let main = service.main.as_deref_mut();
         let Some(host) = host_of(&mut service.bundle) else {
             // Off the steady state: a fault of the facade, said and counted.
-            let counts = &self.board.counts;
-            counts.not_lent.fetch_add(1, Ordering::Relaxed);
-            if let Some(settings) = main.and_then(|load| load.settings.as_deref_mut())
-                && !settings.take_changed_sets().is_empty()
-            {
-                counts.settings_missed.store(true, Ordering::Release);
-                counts.missed_lots.fetch_add(1, Ordering::Relaxed);
-            }
+            self.board
+                .take_missed(main.and_then(|load| load.settings.as_deref_mut()));
             t3dd_journal::journal!(
                 error,
                 "module",
@@ -99,13 +87,13 @@ impl ExclusiveTask for ModuleServiceNode {
 
 /// The exclusive part of node S5 for the modules: their trim, when the demand of the lot
 /// carries it.
-pub struct ModuleTrimNode {
+pub(crate) struct ModuleTrimNode {
     clock: MonotonicClock,
 }
 
 impl ModuleTrimNode {
     /// The node, with the clock of the engine its journal line is dated by.
-    pub fn new(clock: MonotonicClock) -> Self {
+    pub(crate) fn new(clock: MonotonicClock) -> Self {
         Self { clock }
     }
 }

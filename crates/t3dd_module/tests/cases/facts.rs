@@ -6,20 +6,18 @@
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, commands, install_launch, prepared_host, present, scheduler, serve,
-    values, world,
+    DIRECTORY, Inert, Outcome, TRACK, closed, commands, install_launch, prepared_host, present,
+    scheduler, switch_and_serve, values, world,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName, MonotonicClock};
 use t3dd_module::{
-    FactOutbox, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, Switch,
-    codes,
+    FactOutbox, ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
+    PresentModule, ServiceContext, codes,
 };
 use t3dd_settings::{FactSet, FactValue};
 
 /// The fact the tests give: one whose provider, in the facts the engine knows, is `facade`.
-const GIVEN: &str = "os";
+pub(super) const GIVEN: &str = "os";
 
 /// A fact of the same provider the witness does not declare.
 const NOT_DECLARED: &str = "arch";
@@ -56,24 +54,8 @@ impl ModuleDefinition for Giver {
             given,
             refused,
         ));
-        Ok(Box::new(Giver { gives: self.gives }))
+        Ok(Box::new(Inert))
     }
-}
-
-impl PreparedModule for Giver {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
-}
-
-impl RunningModule for Giver {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
-
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
 static FACADE: Giver = Giver { gives: &[GIVEN] };
@@ -100,6 +82,7 @@ fn a_fact_not_declared_is_refused() -> Outcome {
     host.board().take_facts(&mut taken);
     assert_eq!(taken.get(NOT_DECLARED), &FactValue::Absent);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -125,7 +108,7 @@ impl ModuleDefinition for Publisher {
         *PUBLISHER_KEPT
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(out.clone());
-        Ok(Box::new(OutboxKeeper))
+        Ok(Box::new(Inert))
     }
 }
 
@@ -161,6 +144,10 @@ fn a_fact_published_reaches_the_registry() -> Outcome {
     board.take_facts(&mut taken);
     assert_eq!(taken.get(GIVEN), &FactValue::Text(Box::from("later")));
     scheduler.stop();
+    drop(commands);
+    drop(board);
+    drop(kept);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -178,12 +165,12 @@ impl ModuleDefinition for Silent {
         &self,
         _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(OutboxKeeper))
+        Ok(Box::new(Inert))
     }
 }
 
 static SILENT: Silent = Silent;
-static P_SILENT: PresentModule = present("facade", &[], &SILENT);
+pub(super) static P_SILENT: PresentModule = present("facade", &[], &SILENT);
 
 /// A module that gives a fact and publishes nothing leaves the board at rest: nothing waits,
 /// and a thousand gatherings of the facts each pay the one load of the flag of the board — no
@@ -212,6 +199,9 @@ fn nothing_published_costs_one_load() -> Outcome {
     assert_eq!(counted.count_total, 0);
     assert!(taken.is_empty());
     scheduler.stop();
+    drop(commands);
+    drop(board);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -272,8 +262,11 @@ fn a_family_declared_over_exact_lines_is_admitted() {
 /// What the keeper of the outbox kept from each of its preparations, in order.
 static KEPT_BY_LIFE: Mutex<Vec<FactOutbox>> = Mutex::new(Vec::new());
 
-/// A module that keeps the outbox of each of its lives and publishes nothing by itself.
-struct OutboxKeeper;
+/// A module that keeps in `kept` the outbox of each of its lives and publishes nothing by
+/// itself.
+pub(super) struct OutboxKeeper {
+    pub(super) kept: &'static Mutex<Vec<FactOutbox>>,
+}
 
 impl ModuleDefinition for OutboxKeeper {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
@@ -286,31 +279,17 @@ impl ModuleDefinition for OutboxKeeper {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        KEPT_BY_LIFE
+        self.kept
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(context.facts_out().clone());
-        Ok(Box::new(OutboxKeeper))
+        Ok(Box::new(Inert))
     }
 }
 
-impl PreparedModule for OutboxKeeper {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
-}
-
-impl RunningModule for OutboxKeeper {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
-
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
-}
-
-static OUTBOX_KEEPER: OutboxKeeper = OutboxKeeper;
+static OUTBOX_KEEPER: OutboxKeeper = OutboxKeeper {
+    kept: &KEPT_BY_LIFE,
+};
 static P_OUTBOX_KEEPER: PresentModule = present("facade", &[], &OUTBOX_KEEPER);
 
 /// The outbox of a life that stopped refuses to publish, and what it published before the
@@ -333,7 +312,7 @@ fn a_fact_published_after_stop_is_refused() -> Outcome {
         .remove(0);
     first.publish(GIVEN, FactValue::Text(Box::from("before the stop")))?;
     assert!(board.facts_pending());
-    switch(&mut host, &mut ctx, false)?;
+    switch_and_serve(&mut host, &mut ctx, "facade", false)?;
     let refused = first.publish(GIVEN, FactValue::Text(Box::from("after the stop")));
     assert_eq!(
         refused.err().map(|error| error.code),
@@ -348,7 +327,7 @@ fn a_fact_published_after_stop_is_refused() -> Outcome {
         "the box of a stopped life was not emptied"
     );
 
-    switch(&mut host, &mut ctx, true)?;
+    switch_and_serve(&mut host, &mut ctx, "facade", true)?;
     let second = KEPT_BY_LIFE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -365,26 +344,9 @@ fn a_fact_published_after_stop_is_refused() -> Outcome {
     board.take_facts(&mut taken);
     assert_eq!(taken.get(GIVEN), &FactValue::Text(Box::from("next life")));
     scheduler.stop();
-    Ok(())
-}
-
-/// Switches the module `facade` on or off by the board, then serves until it is there.
-fn switch(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, on: bool) -> Outcome {
-    let switch = Switch {
-        on,
-        cascade: false,
-        dry_run: false,
-        invocation: 11,
-    };
-    host.board().request("facade", switch)?;
-    let wanted = if on {
-        ModuleState::On
-    } else {
-        ModuleState::Off
-    };
-    while host.state_of("facade") != Some(wanted) {
-        serve(host, ctx);
-        std::thread::yield_now();
-    }
+    drop(commands);
+    drop(board);
+    drop((first, second));
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

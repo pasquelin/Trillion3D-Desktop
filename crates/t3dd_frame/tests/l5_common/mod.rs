@@ -43,12 +43,15 @@ impl Wake for CountedWakes {
     }
 }
 
-/// Gives the journal `wakes` as its waker: once in a program.
-pub fn give_waker(wakes: &Arc<CountedWakes>) {
-    assert_eq!(
-        t3dd_journal::set_idle_waker(Waker::from(Arc::clone(wakes))),
-        Ok(())
-    );
+/// Gives the journal `wakes` as its waker, under the hold returned: the waker leaves with it.
+#[must_use = "the waker of the journal leaves with its hold"]
+pub fn give_waker(wakes: &Arc<CountedWakes>) -> t3dd_journal::IdleWakerHold {
+    let hold = match t3dd_journal::hold_idle_waker("the test of the rest") {
+        Ok(hold) => hold,
+        Err(refused) => panic!("the waker of the journal is free: {refused}"),
+    };
+    hold.set_waker(Waker::from(Arc::clone(wakes)));
+    hold
 }
 
 /// Drains the rings until none holds a record, failing once `bound` passed since `started`.

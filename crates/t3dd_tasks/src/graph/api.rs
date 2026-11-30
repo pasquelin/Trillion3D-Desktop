@@ -16,7 +16,7 @@ use super::spec::{AccessSet, Determinism, GpuVariantId, GraphSpec, NodeOrigin};
 use super::table::{GraphSlot, PortId};
 use crate::fixed::{PooledTask, TaskKind, TaskPayload};
 use crate::participant::{
-    NodeRank, Poster, Route, Scheduler, Shared, TaskContext, TaskError, post_ref, run_pooled,
+    NodeRank, Poster, Route, Scheduler, TaskContext, TaskError, post_ref, run_pooled,
 };
 use crate::queue::{Band, TaskRef};
 
@@ -74,14 +74,17 @@ pub struct NodeReading {
     pub suspended: bool,
 }
 
-/// What compiles a graph without the scheduler in hand (`Scheduler::graph_compiler`): a
-/// clonable handle on the shared state, for a work of the background that compiles while the
-/// owner of the scheduler keeps it. It reads what `Scheduler` reads — the places of the
-/// participants, the clock — and compiles as it does; binding and installing stay with
-/// `Scheduler` and the service lot. Its cost: one clone of an `Arc` per handle.
-#[derive(Clone)]
+/// What compiles a graph without the scheduler in hand (`Scheduler::graph_compiler`), for a
+/// work of the background that compiles while the owner of the scheduler keeps it. It holds a
+/// copy of the two values it reads from `Scheduler`, which never change once the scheduler
+/// started — the places of the participants, the clock — and compiles as `Scheduler` does;
+/// binding and installing stay with `Scheduler` and the service lot. It holds nothing of the
+/// shared state: kept past the stop, it keeps nothing of the scheduler alive. Its cost: a
+/// copy of a count and of a clock.
+#[derive(Clone, Copy, Debug)]
 pub struct GraphCompiler {
-    shared: Arc<Shared>,
+    participant_slots: usize,
+    clock: MonotonicClock,
 }
 
 impl GraphCompiler {
@@ -96,18 +99,12 @@ impl GraphCompiler {
 
     /// The places of the participants, as `Scheduler::participant_slots` gives them.
     pub fn participant_slots(&self) -> usize {
-        self.shared.participant_count()
+        self.participant_slots
     }
 
     /// The clock of the scheduler, as `Scheduler::clock` gives it.
     pub fn clock(&self) -> MonotonicClock {
-        self.shared.clock
-    }
-}
-
-impl core::fmt::Debug for GraphCompiler {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("GraphCompiler").finish_non_exhaustive()
+        self.clock
     }
 }
 
@@ -127,7 +124,8 @@ impl Scheduler {
     /// What compiles a graph without the scheduler in hand: a work of the background holds it.
     pub fn graph_compiler(&self) -> GraphCompiler {
         GraphCompiler {
-            shared: Arc::clone(&self.shared),
+            participant_slots: self.shared.participant_count(),
+            clock: self.shared.clock,
         }
     }
 

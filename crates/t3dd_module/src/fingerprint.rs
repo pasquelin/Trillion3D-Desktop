@@ -1,4 +1,4 @@
-//! The load fingerprint of a module (`docs/design/core.md` §3.16 point 5): what the
+//! The load fingerprint of a module (`docs/design/core.md` §3.16): what the
 //! generated list of the modules computes for each, so that a module rebuilt with another
 //! compiler, other options or another catalogue entry is refused with a readable reason
 //! before it is loaded in its place.

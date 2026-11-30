@@ -1,12 +1,13 @@
 //! What the opener opens for a module, and closes after its stop (docs/design/ordonnanceur.md
 //! §3.11, §3.12, §4): the timers of the module disarmed, its threads never asked to stop
 //! asked, a watch of those asked before; nothing of another module touched; a watch reads the
-//! thread of its handle, and a stop asked for a thread that ended never reaches the one that
-//! takes its place. What a module posted and that still waits never outlives the stop of the
-//! scheduler.
+//! thread of its handle. What a module posted and that still waits never outlives the stop of
+//! the scheduler. That a stop asked for a thread that ended never reaches the one that takes its
+//! place is proven beside the list of the threads, where the place of each thread is read.
 
 mod l4_common;
 mod poll;
+mod thread_bodies;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ use t3dd_tasks::{
     OrderConstraint, OwnedReport, RunInput, Scheduler, TaskContext, TaskError, TaskFault, TaskKind,
     TaskOpener, TaskOwner, TaskPayload, TaskTraits, ThreadKind, TimerHandle, TimerSpec,
 };
+use thread_bodies::{ended, spec, until_asked, until_released};
 
 /// How far after the test a timer of the test is due: an hour, in nanoseconds.
 const FAR_AHEAD_NS: u64 = 3_600_000_000_000;
@@ -58,37 +60,6 @@ fn life(module: &'static str, instance: u32) -> TaskOwner {
     }
 }
 
-fn spec(name: &'static str) -> DedicatedSpec {
-    DedicatedSpec {
-        name,
-        role: DedicatedRole::Service,
-        class: None,
-        stack_bytes: None,
-        occupancy: CoreOccupancy::Sleeping,
-    }
-}
-
-/// The body of a dedicated thread of the tests.
-type Body = Box<dyn FnOnce(&DedicatedContext) + Send>;
-
-/// A body that returns once asked to stop.
-fn until_asked() -> Body {
-    Box::new(|context| {
-        while !context.should_stop() {
-            std::thread::yield_now();
-        }
-    })
-}
-
-/// A body that returns only once `release` is dropped, asked to stop or not.
-fn until_released() -> (mpsc::Sender<()>, Body) {
-    let (release, released) = mpsc::channel::<()>();
-    let body: Body = Box::new(move |_context| {
-        let _ = released.recv();
-    });
-    (release, body)
-}
-
 /// The names of the timers armed now.
 fn armed(scheduler: &Scheduler) -> Vec<&'static str> {
     scheduler
@@ -96,11 +67,6 @@ fn armed(scheduler: &Scheduler) -> Vec<&'static str> {
         .iter()
         .map(|reading| reading.name)
         .collect()
-}
-
-/// Waits for `thread` to end.
-fn ended(thread: &DedicatedThread) -> bool {
-    until(|| thread.is_finished())
 }
 
 /// After the stop of a module: its two timers disarmed; its thread nobody asked, asked and
@@ -247,58 +213,6 @@ fn thread_watch_reads_the_same_thread() {
         assert!(watch.stop_requested());
         assert!(ended(&thread));
         assert!(watch.is_finished() && other.is_finished());
-        let _ = scheduler.stop();
-        Ok(())
-    })
-    .unwrap_or_else(|error| panic!("{error}"));
-}
-
-/// The word of the stop of a place only rises, and each thread reads it against its own
-/// generation, in every order of the race: the first thread of a place is born not asked; a
-/// thread asked, then ended, leaves its successor in the same place not asked; a stop asked late
-/// for an ended thread, before the stop of its successor, does not stop the successor, and,
-/// after it, does not erase it.
-#[test]
-fn stop_requests_in_every_order_reach_only_their_thread() {
-    within(|| -> Result<(), TaskError> {
-        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
-        let opener = scheduler.task_opener();
-        let (release, body) = until_released();
-        let first = opener.spawn_dedicated(spec("test-first"), body)?;
-        assert!(
-            !first.watch().stop_requested(),
-            "the first thread of a place was born asked to stop"
-        );
-        first.request_stop();
-        assert!(first.watch().stop_requested());
-        drop(release);
-        assert!(ended(&first));
-
-        let (release, body) = until_released();
-        let second = opener.spawn_dedicated(spec("test-second"), body)?;
-        assert!(
-            !second.watch().stop_requested(),
-            "the stop of the thread before reached the one in its place"
-        );
-        drop(release);
-        assert!(ended(&second));
-
-        let successor = opener.spawn_dedicated(spec("test-successor"), until_asked())?;
-        first.request_stop();
-        second.watch().request_stop();
-        assert!(
-            !successor.watch().stop_requested(),
-            "a late stop of an ended thread reached the one in its place"
-        );
-        assert!(!successor.is_finished());
-        successor.request_stop();
-        first.request_stop();
-        second.request_stop();
-        assert!(
-            successor.watch().stop_requested(),
-            "a late stop of an ended thread erased the stop of the one in its place"
-        );
-        assert!(ended(&successor));
         let _ = scheduler.stop();
         Ok(())
     })
@@ -505,13 +419,15 @@ fn refusal<T>(compiled: Result<T, GraphError>) -> Option<&'static str> {
 }
 
 /// The handle compiles on another thread what the scheduler compiles, refuses what it refuses,
-/// and reads the same places of participants and the same clock.
+/// and reads the same places of participants and the same clock. It is copied, so it holds
+/// nothing of the shared state of the scheduler: past the stop, it still compiles and reads
+/// the same places.
 #[test]
 fn graph_compiler_compiles_like_the_scheduler() {
     within(|| -> Result<(), TaskError> {
         let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
         let compiler = scheduler.graph_compiler();
-        let held = compiler.clone();
+        let held = compiler;
         let by_handle = std::thread::scope(|scope| {
             scope
                 .spawn(move || held.compile_graph(two_nodes(false)))
@@ -533,7 +449,13 @@ fn graph_compiler_compiles_like_the_scheduler() {
             before <= read && read <= after,
             "the handle reads another clock"
         );
+        let slots = scheduler.participant_slots();
         let _ = scheduler.stop();
+        assert_eq!(compiler.participant_slots(), slots);
+        assert!(
+            compiler.compile_graph(two_nodes(false)).is_ok(),
+            "the handle no longer compiles past the stop"
+        );
         Ok(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

@@ -394,11 +394,13 @@ impl<A: Atomics> TimerWords<A> {
     /// Whether a timer is armed here, its task running or not, its period being changed
     /// (`SETTING`) or not (amendment 24 points 7 and 11).
     pub(crate) fn is_armed(&self) -> bool {
-        matches!(
-            phase_of(self.word.load(Ordering::Acquire)),
-            SETTING | ARMED | FIRING | REARMED | RETIMING
-        )
+        armed_word(self.word.load(Ordering::Acquire))
     }
+}
+
+/// Whether the word `now` of a case holds an armed timer (`TimerWords::is_armed`).
+fn armed_word(now: u64) -> bool {
+    matches!(phase_of(now), SETTING | ARMED | FIRING | REARMED | RETIMING)
 }
 
 /// The deadline of the keeper set from the table (amendment 21 point 12): a barrier, the
@@ -634,7 +636,7 @@ pub(crate) fn close_owned_timers(shared: &Shared, module: ModuleName) -> u32 {
     let mut disarmed = 0_u32;
     for case in table.armable() {
         let now = case.words.word.load(Ordering::Acquire);
-        if !matches!(phase_of(now), SETTING | ARMED | FIRING | REARMED | RETIMING) {
+        if !armed_word(now) {
             continue;
         }
         // The entry read after the word: a case freed and taken again meanwhile has another
