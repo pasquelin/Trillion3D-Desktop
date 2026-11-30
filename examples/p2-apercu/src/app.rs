@@ -694,13 +694,9 @@ impl Running {
                     Some(field) => field.event_surface(event, setup, size),
                     None => widgets::ColorIntent::None,
                 };
-                match intent {
-                    // The colour is final: one command, one step of undo.
-                    widgets::ColorIntent::Committed(colour) => {
-                        let [blue, green, red, _] = colour;
-                        self.call(Action::Colour([red, green, blue]), Source::Mouse);
-                    }
-                    _ => {}
+                // The colour is final: one command, one step of undo.
+                if let widgets::ColorIntent::Committed([blue, green, red, _]) = intent {
+                    self.call(Action::Colour([red, green, blue]), Source::Mouse);
                 }
                 // Closed (a choice, Escape, a value given up): the field gives the focus back.
                 if !self
