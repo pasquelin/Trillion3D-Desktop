@@ -7,8 +7,8 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use t3dd_alloc::declare_account;
-use t3dd_collections::intern;
+use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_collections::{NameId, intern};
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
@@ -16,6 +16,7 @@ use crate::backend::objects::{
 };
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
 use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
+use crate::commands::memory::ResourceSort;
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
 use crate::memory::heap::TrimReport;
@@ -25,12 +26,14 @@ use crate::memory::kinds::{
 };
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
-use crate::model::handles::AdapterId;
+use crate::model::handles::{AdapterId, BindIndex};
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
-use crate::queue::QueueRole;
+use crate::queue::timeline::TimelinePoint;
+use crate::queue::{QueueRole, QueueService};
 use crate::reference::{
     ALL_LINKS, CaseContent, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
 };
+use crate::retire::ObjectSlots;
 use crate::settings::base::{GpuPathSettings, GpuQueueSettings, PathSettingValues, QueueChoice};
 use crate::settings::memory::RETIRE_CAPACITY_LOWEST;
 use crate::system::GpuSystem;
@@ -172,14 +175,14 @@ impl ObjectBackend for ProbeDevice {
 }
 
 /// A device of `Probe`, its footprints aligned to `align`, its memory in use unread when
-/// `unread` says so.
-fn probe_device(align: u64, unread: bool) -> GpuDevice {
+/// `unread` says so, its calls of `open_upload_region` counted in `openings`.
+fn probe_device(align: u64, unread: bool, openings: &Arc<AtomicU32>) -> GpuDevice {
     device_on(
         Box::new(Probe {
             inner: reference_backend(),
             align,
             unread,
-            openings: Arc::default(),
+            openings: Arc::clone(openings),
         }),
         &DeviceOptions::default(),
     )
@@ -216,6 +219,16 @@ fn reference(device: &GpuDevice) -> &ReferenceDevice {
         .unwrap_or_else(|| panic!("a device of the reference backend"))
 }
 
+/// The account of the objects of these tests.
+fn test_account() -> MemoryAccount {
+    declare_account("test.gpu").unwrap_or_else(|_| panic!("an account"))
+}
+
+/// The name of the objects of these tests.
+fn test_name() -> NameId {
+    intern("test").unwrap_or_else(|_| panic!("a name"))
+}
+
 /// A buffer of `bytes` of device memory, read and written by shaders.
 fn buffer_desc(bytes: u64) -> BufferDesc {
     BufferDesc {
@@ -224,8 +237,8 @@ fn buffer_desc(bytes: u64) -> BufferDesc {
         usage: BufferUsage::SHADER_READ
             .with(BufferUsage::SHADER_WRITE)
             .with(BufferUsage::COPY_DESTINATION),
-        account: declare_account("test.gpu").unwrap_or_else(|_| panic!("an account")),
-        name: intern("test").unwrap_or_else(|_| panic!("a name")),
+        account: test_account(),
+        name: test_name(),
     }
 }
 
@@ -240,8 +253,8 @@ fn texture_desc(side: u32) -> TextureDesc {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage::SHADER_READ,
         kind: MemoryKind::Device,
-        account: declare_account("test.gpu").unwrap_or_else(|_| panic!("an account")),
-        name: intern("test").unwrap_or_else(|_| panic!("a name")),
+        account: test_account(),
+        name: test_name(),
     }
 }
 
@@ -325,16 +338,8 @@ fn null_descriptor_after_release() {
     let buffer = device
         .create_buffer(&buffer_desc(1_024), None)
         .unwrap_or_else(|error| panic!("a buffer: {error}"));
-    let view = |resource| {
-        device
-            .create_view(&ViewDesc {
-                resource,
-                writable: false,
-            })
-            .unwrap_or_else(|error| panic!("a view: {error}"))
-    };
-    let texture_view = view(ViewResource::Texture(texture));
-    let buffer_view = view(ViewResource::Buffer(buffer));
+    let texture_view = view_of(&device, ViewResource::Texture(texture));
+    let buffer_view = view_of(&device, ViewResource::Buffer(buffer));
     let case = |view: ViewId| reference(&device).resource_case(view.index());
     assert!(matches!(
         case(texture_view),
@@ -383,26 +388,20 @@ fn table_update_needs_no_heap_copy() {
     let texture = device
         .create_texture(&texture_desc(4), None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
-    let make = || {
-        device
-            .create_view(&ViewDesc {
-                resource: ViewResource::Texture(texture),
-                writable: false,
-            })
-            .unwrap_or_else(|error| panic!("a view: {error}"))
-    };
-    let in_flight = make();
+    let in_flight = view_of(&device, ViewResource::Texture(texture));
     // A batch that reads the first case is in flight.
     let main = device.queues().native(QueueRole::Main);
     reference(&device).simulate_submission(main);
     let slots = device.objects.sizes.resource_slots;
-    let before: Vec<_> = (0..slots)
-        .map(|index| reference(&device).resource_case(crate::model::handles::BindIndex(index)))
-        .collect();
-    let written = make();
-    let after: Vec<_> = (0..slots)
-        .map(|index| reference(&device).resource_case(crate::model::handles::BindIndex(index)))
-        .collect();
+    let realization = reference(&device);
+    let cases = || -> Vec<_> {
+        (0..slots)
+            .map(|index| realization.resource_case(BindIndex(index)))
+            .collect()
+    };
+    let before = cases();
+    let written = view_of(&device, ViewResource::Texture(texture));
+    let after = cases();
     let changed: Vec<_> = (0..slots)
         .filter(|&index| before[index as usize] != after[index as usize])
         .collect();
@@ -425,8 +424,8 @@ fn view_keeps_its_resource_and_heap_its_placed_resources() {
         .create_heap(&HeapDesc {
             bytes: 1 << 20,
             kind: MemoryKind::Device,
-            account: declare_account("test.gpu").unwrap_or_else(|_| panic!("an account")),
-            name: intern("test").unwrap_or_else(|_| panic!("a name")),
+            account: test_account(),
+            name: test_name(),
         })
         .unwrap_or_else(|error| panic!("a heap: {error}"));
     let placed = device
@@ -576,7 +575,7 @@ const PROBE_ALIGN: u64 = 256;
 
 #[test]
 fn placed_resources_follow_the_footprint() {
-    let device = probe_device(PROBE_ALIGN, false);
+    let device = probe_device(PROBE_ALIGN, false, &Arc::default());
     let mut taken = Vec::new();
     for bytes in [100, 300, 1, 4_096] {
         let desc = buffer_desc(bytes);
@@ -616,20 +615,20 @@ fn placed_resources_follow_the_footprint() {
     assert_eq!(device.memory_report().block_taken_bytes, footprints);
 }
 
-/// The footprint the probe gives a buffer of `bytes`.
-fn own_desc_bytes(bytes: u64) -> u64 {
-    bytes.next_multiple_of(PROBE_ALIGN)
-}
-
 #[test]
 fn budget_unread_is_said_unread() {
     // Footprints padded by the API: the engine counts them, never the descriptions.
-    let device = probe_device(PROBE_ALIGN, true);
+    let device = probe_device(PROBE_ALIGN, true, &Arc::default());
     assert_eq!(device.memory_status().used_bytes, None);
-    let own_desc = (8 << 20) + 1;
-    let own_bytes = own_desc_bytes(own_desc);
+    let own_desc = buffer_desc((8 << 20) + 1);
+    let own_bytes = device
+        .backend_ref()
+        .footprint(ResourceDesc::Buffer(&own_desc))
+        .unwrap_or_else(|error| panic!("a footprint: {error}"))
+        .bytes;
+    assert_ne!(own_bytes, own_desc.bytes, "the probe pads the footprint");
     let own = device
-        .create_buffer(&buffer_desc(own_desc), None)
+        .create_buffer(&own_desc, None)
         .unwrap_or_else(|error| panic!("a buffer of its own: {error}"));
     device
         .create_buffer(&buffer_desc(4_096), None)
@@ -931,8 +930,8 @@ fn the_list_of_resources_pages_and_filters() {
     let mut cursor = Some(0);
     while let Some(from) = cursor {
         cursor = device.resource_list(
-            Some(crate::commands::memory::ResourceSort::Buffer),
-            Some(buffer_desc(1).account),
+            Some(ResourceSort::Buffer),
+            Some(test_account()),
             from,
             2,
             &mut out,
@@ -967,7 +966,8 @@ fn a_buffer_of_ranges_sends_each_byte_once() {
         .take_range(64, 1)
         .unwrap_or_else(|| panic!("a range"));
     ranges.send(&mut |_, _| {});
-    // Two spans apart, then one that joins them: one span, sent once.
+    // Two spans apart, a third that widens the first, then one that joins them: one span,
+    // sent once.
     for (offset, bytes) in [(0, [1_u8; 4]), (20, [2; 4]), (2, [3; 4])] {
         ranges
             .write(range, offset, &bytes)
@@ -983,8 +983,6 @@ fn a_buffer_of_ranges_sends_each_byte_once() {
 
 #[test]
 fn folded_queue_keeps_semantics() {
-    use crate::queue::QueueService;
-    use crate::queue::timeline::TimelinePoint;
     let folded = device(&DeviceOptions::default());
     let native = device(&every_queue_native());
     assert_eq!(
@@ -1032,7 +1030,6 @@ fn folded_queue_keeps_semantics() {
 
 #[test]
 fn rewrite_before_submit_refused_after_submission() {
-    use crate::queue::timeline::TimelinePoint;
     let device = device(&DeviceOptions::default());
     let ring = device.upload_ring();
     let main = device.queues().native(QueueRole::Main);
@@ -1234,7 +1231,7 @@ fn upload_slices_never_overlap_on_every_backend() {
         .upload_ring()
         .seal(
             1,
-            crate::queue::timeline::TimelinePoint {
+            TimelinePoint {
                 role: QueueRole::Main,
                 value,
             },
@@ -1270,16 +1267,8 @@ fn an_open_region_opens_again_without_moving() {
         "{first:?} then {second:?}"
     );
     // The layer does not even ask the realization for a region open already.
-    let openings = Arc::new(AtomicU32::new(0));
-    let probed = device_on(
-        Box::new(Probe {
-            inner: reference_backend(),
-            align: 1,
-            unread: false,
-            openings: Arc::clone(&openings),
-        }),
-        &DeviceOptions::default(),
-    );
+    let openings = Arc::default();
+    let probed = probe_device(1, false, &openings);
     assert_eq!(probed.begin_upload_region(0), Ok(RegionOutcome::Opened));
     assert_eq!(probed.begin_upload_region(0), Ok(RegionOutcome::Opened));
     assert_eq!(openings.load(Ordering::Relaxed), 1);
@@ -1312,7 +1301,7 @@ fn range_buffer_sends_only_changes() {
         .unwrap_or_else(|error| panic!("written: {error}"));
     assert_eq!(ranges.pending_bytes(), 1);
     sent.clear();
-    ranges.send(&mut |offset, bytes| sent.push((offset, bytes.to_vec().len())));
+    ranges.send(&mut |offset, bytes| sent.push((offset, bytes.len())));
     assert_eq!(sent, vec![(range.offset() + 10, 1)]);
     assert_eq!(ranges.pending_bytes(), 0);
     assert!(matches!(
@@ -1352,8 +1341,6 @@ fn view_on_a_resource_being_destroyed_is_refused() {
 
 #[test]
 fn a_dependant_of_a_case_taken_again_never_reaches_its_next_occupant() {
-    use crate::backend::objects::NativeSlot;
-    use crate::retire::ObjectSlots;
     // One slot, so that the next occupant takes the case of the one before.
     let slots: ObjectSlots<u32> = ObjectSlots::new("tests", "none", 1);
     let native = NativeSlot::new(0, 1, 0);
