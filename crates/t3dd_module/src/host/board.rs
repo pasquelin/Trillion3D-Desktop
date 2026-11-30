@@ -521,27 +521,34 @@ impl HostCounts {
 /// (`ModuleHost::launch_recipe`): as many as the facade may give back at once.
 const RECIPES_MADE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 
-/// Fixed (structure): the modes of authority, each at the place its byte names, less one.
-const AUTHORITY_MODES: [AuthorityCheck; 2] = [AuthorityCheck::Off, AuthorityCheck::Remote];
-/// Fixed (format): the name `module.status` gives each mode of `AUTHORITY_MODES`, at its place.
-const AUTHORITY_NAMES: [&str; 2] = ["off", "remote"];
+/// Fixed (format): the byte of the mode of authority `off`; 0 is no mode.
+const AUTHORITY_OFF_BYTE: u8 = 1;
+/// Fixed (format): the byte of the mode of authority `remote`.
+const AUTHORITY_REMOTE_BYTE: u8 = 2;
 
 /// The name of the mode of authority `mode`, as `module.status` writes it.
-pub(crate) fn authority_name(mode: AuthorityCheck) -> &'static str {
-    AUTHORITY_MODES
-        .iter()
-        .zip(AUTHORITY_NAMES)
-        .find(|(known, _)| **known == mode)
-        .map_or("", |(_, name)| name)
+pub(crate) const fn authority_name(mode: AuthorityCheck) -> &'static str {
+    match mode {
+        AuthorityCheck::Off => "off",
+        AuthorityCheck::Remote => "remote",
+    }
 }
 
-/// The byte of a mode of authority: one more than its place, 0 being none.
-fn authority_byte(mode: AuthorityCheck) -> u8 {
-    AUTHORITY_MODES
-        .iter()
-        .position(|known| *known == mode)
-        .and_then(|place| u8::try_from(place).ok())
-        .map_or(0, |place| place.saturating_add(1))
+/// The byte of a mode of authority, never 0.
+const fn authority_byte(mode: AuthorityCheck) -> u8 {
+    match mode {
+        AuthorityCheck::Off => AUTHORITY_OFF_BYTE,
+        AuthorityCheck::Remote => AUTHORITY_REMOTE_BYTE,
+    }
+}
+
+/// The mode of authority of `byte`; `None` for 0, no mode.
+const fn authority_of_byte(byte: u8) -> Option<AuthorityCheck> {
+    match byte {
+        AUTHORITY_OFF_BYTE => Some(AuthorityCheck::Off),
+        AUTHORITY_REMOTE_BYTE => Some(AuthorityCheck::Remote),
+        _ => None,
+    }
 }
 
 /// The board of the modules of a host.
@@ -752,10 +759,7 @@ impl ModuleBoard {
 
     /// The mode of authority the main world waits for.
     pub(crate) fn authority_waited(&self) -> Option<AuthorityCheck> {
-        let byte = self.counts.authority_waited.load(Ordering::Acquire);
-        AUTHORITY_MODES
-            .into_iter()
-            .find(|&mode| authority_byte(mode) == byte)
+        authority_of_byte(self.counts.authority_waited.load(Ordering::Acquire))
     }
 
     /// Puts `recipe` in its place for the facade, and gives back the one the facade had not
@@ -1052,7 +1056,7 @@ pub struct Switch {
 
 #[cfg(test)]
 mod tests {
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::num::NonZeroUsize;
 
     use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, SessionSeed};
@@ -1559,13 +1563,22 @@ mod tests {
         Ok(())
     }
 
-    /// Fixed (structure): the writes of the test, enough for the reader to cross many of them.
-    const WRITES: u64 = 200_000;
+    /// Fixed (structure): the reads of the test, each while the writer writes.
+    const READS: u64 = 2_000;
+
+    /// Sets its flag as it drops: the reader is done, even when an assertion failed.
+    struct DoneOnDrop<'a>(&'a AtomicBool);
+
+    impl Drop for DoneOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
 
     /// One thread writes, in a loop, what a blocked module misses and the last refusal of the
-    /// graphs, without a lock or an allocation; another reads `module.status` meanwhile: no
-    /// read gives a name or a code never written, nor a code with the generation of another
-    /// refusal.
+    /// graphs, without a lock or an allocation, from the moment the reader started until it has
+    /// read `module.status` `READS` times: no read gives a capability whose name and head are
+    /// not of the same one written, nor a code with the generation of another refusal.
     #[test]
     fn blocked_capability_and_last_refusal_read_while_they_change()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1593,35 +1606,39 @@ mod tests {
             (3_u64, crate::codes::GRAPHS_REFUSED.as_str()),
             (8_u64, crate::codes::PANICKED.as_str()),
         ];
-        let written = AtomicBool::new(false);
-        let mut reads = 0_u64;
+        let started = AtomicBool::new(false);
+        let done = AtomicBool::new(false);
+        let reads = AtomicU64::new(0);
         std::thread::scope(|scope| {
             let writer = scope.spawn(|| {
                 let Some(entry) = board.entries.first() else {
                     return 1;
                 };
+                while !started.load(Ordering::Acquire) && !done.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
                 let counted = allocation_counter::measure(|| {
-                    for turn in 0..WRITES {
+                    let mut turn = 0_u64;
+                    while reads.load(Ordering::Acquire) < READS && !done.load(Ordering::Acquire) {
                         let at = usize::from(turn % 2 == 1);
                         let (name, id) = capabilities[at];
                         entry.set_blocked(Some(id), name_head(name));
                         let (generation, code) = refusals[at];
                         board.counts.write_refusal(generation, name_head(code));
+                        turn = turn.wrapping_add(1);
                     }
                 });
-                written.store(true, Ordering::Release);
                 counted.count_total
             });
-            while !written.load(Ordering::Acquire) {
+            let reader_done = DoneOnDrop(&done);
+            started.store(true, Ordering::Release);
+            while reads.load(Ordering::Acquire) < READS {
                 let status = status_of(&board, &registry);
                 for blocked in &status.blocked {
-                    let name = capabilities
-                        .iter()
-                        .any(|(name, _)| blocked.capability == *name);
-                    let head = capabilities
-                        .iter()
-                        .any(|(name, _)| blocked.capability_head == name_head(name));
-                    assert!(name && head, "a capability never written: {blocked:?}");
+                    let together = capabilities.iter().any(|(name, _)| {
+                        blocked.capability == *name && blocked.capability_head == name_head(name)
+                    });
+                    assert!(together, "a capability never written: {blocked:?}");
                 }
                 let pair = (
                     status.refused_generation,
@@ -1633,11 +1650,11 @@ mod tests {
                         .iter()
                         .any(|&(generation, code)| pair == (generation, code, name_head(code)));
                 assert!(together, "a refusal never written together: {pair:?}");
-                reads += 1;
+                reads.fetch_add(1, Ordering::AcqRel);
             }
+            drop(reader_done);
             assert_eq!(writer.join().ok(), Some(0), "the writer allocates nothing");
         });
-        assert!(reads > 0, "the status was read while it changed");
         Ok(())
     }
 }
