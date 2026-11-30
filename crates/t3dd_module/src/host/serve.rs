@@ -197,9 +197,10 @@ impl ModuleHost {
                     entry.set_mark(generation);
                 }
                 if let Err(error) = self.post(place, inputs(name), false) {
-                    // Refused, it goes back off; those of its rank posted are awaited first.
+                    // Refused, it goes back off with the code of the refusal; those of its rank
+                    // posted are awaited first.
                     self.fail_start(place, ChangeCause::Failure, error.code, None);
-                    failure = Some(error);
+                    failure = Some(step_failed("prepare", name, &error));
                     break;
                 }
                 posted += 1;
@@ -632,9 +633,11 @@ impl ModuleHost {
                         }
                         None => {
                             share.moved_on();
-                            let posted = self
-                                .inputs_now(place, ctx, facts)
-                                .and_then(|inputs| self.post(place, inputs, false));
+                            let posted = self.inputs_now(place, ctx, facts).and_then(|inputs| {
+                                let name = self.modules[place].present.name;
+                                self.post(place, inputs, false)
+                                    .map_err(|error| step_failed("prepare", name, &error))
+                            });
                             if let Err(error) = posted {
                                 t3dd_journal::journal!(
                                     warn,
@@ -1130,11 +1133,15 @@ impl ModuleHost {
         };
         let mut inputs = self.inputs_now(place, ctx, facts)?;
         inputs.kept = kept;
+        let name = self.modules[place].present.name;
         self.post(place, inputs, true)
+            .map_err(|error| step_failed("prepare", name, &error))
     }
 
     /// Posts the preparation of the module at `place`, with `inputs`: for a new life, or
-    /// `again` for its living one, blocked. What it reads of the facts is noted as seen.
+    /// `again` for its living one, blocked. What it reads of the facts is noted as seen. A
+    /// refusal is the error with its own code — the code of the scheduler for a job refused —:
+    /// at the launch, the switch-on fails with it, whatever the length of its message.
     fn post(
         &mut self,
         place: usize,
@@ -1146,7 +1153,7 @@ impl ModuleHost {
             // A new life of the module: its handles carry its number, never given before.
             let Some(next) = next_life(self.lives) else {
                 self.modules[place].starting = true;
-                return Err(step_failed("prepare", name, &lives_exhausted(name)));
+                return Err(lives_exhausted(name));
             };
             self.lives = next;
             self.modules[place].instance = next;
@@ -1154,13 +1161,9 @@ impl ModuleHost {
         }
         let instance = self.modules[place].instance;
         let (Some(spawner), Some(opener)) = (&self.spawner, &self.opener) else {
-            return Err(step_failed(
-                "prepare",
-                name,
-                &EngineError::new(
-                    t3dd_tasks::codes::STOPPING,
-                    t3dd_base::message!("no scheduler is given to the host of the modules"),
-                ),
+            return Err(EngineError::new(
+                t3dd_tasks::codes::STOPPING,
+                t3dd_base::message!("no scheduler is given to the host of the modules"),
             ));
         };
         if !again && let Some(entry) = self.board.entries.get(place) {
@@ -1198,11 +1201,12 @@ impl ModuleHost {
             self.end_life(place, None);
         }
         spawned.map_err(|error| {
-            let code = t3dd_base::HasErrorCode::code(&error);
-            step_failed(
-                "prepare",
-                name,
-                &EngineError::new(code, t3dd_base::message!("the job was refused")),
+            EngineError::new(
+                t3dd_base::HasErrorCode::code(&error),
+                t3dd_base::message!(
+                    "the job of the preparation of the module {module} was refused",
+                    module = name.0
+                ),
             )
         })?;
         let module = &mut self.modules[place];

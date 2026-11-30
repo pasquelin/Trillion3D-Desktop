@@ -1,12 +1,14 @@
 //! The launch of the host when the scheduler refuses a preparation in the middle of a rank: the
 //! preparations of that rank already posted are awaited, each to its own outcome, and nothing
-//! of the launch stays prepared or running.
+//! of the launch stays prepared or running; the switch-on refused fails with the code of the
+//! refusal itself.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Log, Outcome, Step, Witness, commands, present, scheduler, until, values, witness,
+    DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, commands, head_of, present,
+    scheduler, scheduler_refusing_preparations, until, values, witness,
 };
 use t3dd_base::MonotonicClock;
 use t3dd_command::{JobPriority, JobStep};
@@ -91,6 +93,53 @@ fn a_launch_refusal_waits_for_the_preparations_already_posted() -> Outcome {
     assert!(SECOND_LOG.of(Step::Prepare).is_empty());
     assert_eq!(board.state_of("first_of_rank"), Some(ModuleState::Off));
     assert_eq!(board.state_of("second_of_rank"), Some(ModuleState::Off));
+    scheduler.stop();
+    Ok(())
+}
+
+static LONG_LOG: Log = Log::new();
+static LONG: Witness = witness(
+    "a_module_whose_name_is_long_enough_to_cut_a_message",
+    &LONG_LOG,
+);
+static P_LONG: PresentModule = present(
+    "a_module_whose_name_is_long_enough_to_cut_a_message",
+    &[],
+    &LONG,
+);
+
+/// A preparation the scheduler refuses at the launch fails its switch-on with the code of the
+/// refusal itself, whatever the length of the name of its module: the change it records —
+/// `module.stopped` — says the head of that code, not of a code that wraps it in a message.
+#[test]
+fn a_launch_refusal_says_the_code_of_the_scheduler() -> Outcome {
+    let scheduler = scheduler_refusing_preparations()?;
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[&P_LONG], DIRECTORY, values(), clock)?;
+    let commands = Arc::new(board_registry(&host, DIRECTORY)?);
+    host.attach_commands(Arc::clone(&commands));
+    let mut heard = Heard::of(&commands, &["module.stopped"])?;
+    let launched = host.prepare_all(
+        &scheduler.job_spawner(),
+        &scheduler.task_opener(),
+        &|_| true,
+        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
+        &mut |_| {},
+    );
+    assert_eq!(
+        launched.err().map(|error| error.code),
+        Some(codes::STEP_FAILED)
+    );
+    let said: Vec<u64> = heard
+        .said(&commands)
+        .iter()
+        .map(|(_, words)| words[5])
+        .collect();
+    assert_eq!(
+        said,
+        [head_of(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER.as_str())]
+    );
+    assert!(LONG_LOG.of(Step::Prepare).is_empty());
     scheduler.stop();
     Ok(())
 }
