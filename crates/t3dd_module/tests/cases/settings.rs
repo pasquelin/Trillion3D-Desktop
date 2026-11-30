@@ -47,6 +47,16 @@ pub const TUNED_FAMILY_BUDGET: u32 = 40;
 /// width read in the values.
 static TOLD: Mutex<Vec<(&'static str, usize, Option<u64>)>> = Mutex::new(Vec::new());
 
+/// `name` as a key of the tests: a refusal is an error of the engine.
+fn test_key(name: &str) -> Result<NameKey, EngineError> {
+    NameKey::new(name).map_err(|error| {
+        EngineError::new(
+            t3dd_base::HasErrorCode::code(&error),
+            t3dd_base::message!("a key of the tests"),
+        )
+    })
+}
+
 /// A module that declares a set of settings and a family, and keeps what it is told.
 struct Tuned;
 
@@ -54,14 +64,8 @@ impl ModuleDefinition for Tuned {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
         declared.settings(TunedSettings::DECL);
-        let name = NameKey::new("tuned_family").map_err(|error| {
-            EngineError::new(
-                t3dd_base::HasErrorCode::code(&error),
-                t3dd_base::message!("the name of the family of the tests"),
-            )
-        })?;
         declared.family(SystemFamily {
-            name,
+            name: test_key("tuned_family")?,
             cadence: FamilyCadence::EveryStep,
             default_budget: t3dd_settings::key_default!(ModuleName("tuned"), TUNED_FAMILY_BUDGET),
             passes: None,
@@ -216,6 +220,30 @@ impl RunningModule for Counted {
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
+/// A host of `present` and the world that reads the sets of `service`: the recipe of the launch
+/// taken with those sets, every module installed with the service lent.
+pub fn installed(
+    present: &[&'static PresentModule],
+    service: &mut SettingsService,
+    scheduler: &t3dd_tasks::Scheduler,
+    commands: &std::sync::Arc<t3dd_command::Registry>,
+) -> Outcome<(ModuleHost, t3dd_ecs::World)> {
+    let mut world = world()?;
+    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
+    let mut host = prepared_host(present, true, scheduler, commands)?;
+    let set_count = service.registry().set_count();
+    let _launch = host.launch_recipe(launch_target(&world)?, set_count)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let report = serve_with(&mut host, &mut ctx, service);
+    if report.installed != u32::try_from(present.len())? {
+        return Err(format!("the launch is not installed: {report:?}").into());
+    }
+    Ok((host, world))
+}
+
 /// The settings service of the counted module, the world that reads its set, and its host
 /// installed with the recipe of the launch, lent the service.
 fn counted_host(
@@ -225,19 +253,7 @@ fn counted_host(
 ) -> Outcome<(ModuleHost, SettingsService, t3dd_ecs::World)> {
     let mut service =
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
-    let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
-    let mut host = prepared_host(&[present], true, scheduler, commands)?;
-    let set_count = service.registry().set_count();
-    let _launch = host.launch_recipe(launch_target(&world)?, set_count)?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    let report = serve_with(&mut host, &mut ctx, &mut service);
-    if report.installed != 1 {
-        return Err(format!("the counted module is not installed: {report:?}").into());
-    }
+    let (host, world) = installed(&[present], &mut service, scheduler, commands)?;
     Ok((host, service, world))
 }
 
@@ -369,14 +385,7 @@ struct Keyed {
 
 impl ModuleDefinition for Keyed {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let key = |name: &str| {
-            NameKey::new(name).map(DeclaredKey::plain).map_err(|error| {
-                EngineError::new(
-                    t3dd_base::HasErrorCode::code(&error),
-                    t3dd_base::message!("a key of the tests"),
-                )
-            })
-        };
+        let key = |name: &str| test_key(name).map(DeclaredKey::plain);
         let mut declared = ModuleDeclarations::new();
         if self.keys {
             declared.setting_keys("keyed_lanes", vec![key("near")?, key("far")?]);

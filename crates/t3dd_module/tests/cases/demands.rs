@@ -7,31 +7,18 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    Fault, Heard, Log, Outcome, TRACK, Witness, commands, head_of, launch_target, prepared_host,
-    present, said_host, scheduler, serve, until, witness, world,
+    Fault, Heard, Inert, Log, Outcome, TRACK, Witness, ask, commands, head_of, launch_target,
+    prepared_host, present, said_host, scheduler, serve, until, witness, world,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::step::StepTemplate;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, Switch, codes,
+    PresentModule, ServiceContext, codes,
 };
 use t3dd_tasks::{JobTraits, SteppedJob, TaskContext};
-
-/// Asks `name` on or off for the invocation `invocation`.
-fn ask(host: &ModuleHost, name: &str, on: bool, invocation: u64) -> Outcome {
-    let switch = Switch {
-        on,
-        cascade: false,
-        dry_run: false,
-        invocation,
-    };
-    host.board().request(name, switch)?;
-    Ok(())
-}
 
 static FAILING_LOG: Log = Log::new();
 static FAILING: Witness = Witness {
@@ -122,27 +109,8 @@ impl ModuleDefinition for Gated {
         while !self.gate.open.load(Ordering::Acquire) {
             std::thread::yield_now();
         }
-        Ok(Box::new(Opened))
+        Ok(Box::new(Inert))
     }
-}
-
-/// A gated module prepared, then running.
-struct Opened;
-
-impl PreparedModule for Opened {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
-}
-
-impl RunningModule for Opened {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
-
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
 static CROSSED_GATE: Gate = Gate::new();

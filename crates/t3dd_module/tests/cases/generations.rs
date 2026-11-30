@@ -5,11 +5,13 @@
 //! a switch undone before node S3 restores the state.
 
 use super::common::{
-    DIRECTORY, Log, Outcome, Step, TRACK, Witness, commands, journal_lines_after, launch_target,
-    prepared_host, present, scheduler, until, witness, world,
+    DIRECTORY, Log, Outcome, Step, TRACK, Witness, ask, board_registry, commands,
+    journal_lines_after, launch_target, prepared_host, present, result, scheduler, until, values,
+    witness, world,
 };
+use t3dd_base::MonotonicClock;
 use t3dd_module::{
-    ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext, Switch, codes,
+    ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext, codes,
 };
 
 /// A service point without the facade: nothing said in force.
@@ -21,18 +23,6 @@ fn serve_only(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeRepor
             budget: None,
         },
     )
-}
-
-/// Asks `name` on or off by the board, for the invocation `invocation`.
-fn ask(host: &ModuleHost, name: &str, on: bool, invocation: u64) -> Outcome {
-    let switch = Switch {
-        on,
-        cascade: false,
-        dry_run: false,
-        invocation,
-    };
-    host.board().request(name, switch)?;
-    Ok(())
 }
 
 /// Serves until the preparation of `log`'s module has run and its outcome is taken.
@@ -130,12 +120,7 @@ fn disable_stops_without_waiting_for_graphs() -> Outcome {
 
 #[test]
 fn an_older_compilation_never_lowers_the_generation() -> Outcome {
-    let mut host = ModuleHost::declare(
-        &[],
-        DIRECTORY,
-        super::common::values(),
-        t3dd_base::MonotonicClock::start(),
-    )?;
+    let mut host = ModuleHost::declare(&[], DIRECTORY, values(), MonotonicClock::start())?;
     host.graphs_in_force(3);
     host.graphs_in_force(2);
     assert_eq!(host.board().generation_in_force(), 3);
@@ -207,12 +192,7 @@ const FAILED_ALONE: u64 = 77;
 /// wanted and in force stay.
 #[test]
 fn a_recompilation_failing_without_a_module_is_said() -> Outcome {
-    let mut host = ModuleHost::declare(
-        &[],
-        DIRECTORY,
-        super::common::values(),
-        t3dd_base::MonotonicClock::start(),
-    )?;
+    let mut host = ModuleHost::declare(&[], DIRECTORY, values(), MonotonicClock::start())?;
     host.graphs_in_force(FAILED_ALONE - 1);
     let (wanted, in_force) = (
         host.board().wanted_generation(),
@@ -232,14 +212,8 @@ fn a_recompilation_failing_without_a_module_is_said() -> Outcome {
 
 /// What `module.status` says of the refusal without a module: its generation and its code.
 fn refusal_status(host: &ModuleHost) -> Outcome {
-    let settings = super::common::command_settings();
-    let mut builder =
-        t3dd_command::RegistryBuilder::new(DIRECTORY, &settings, super::common::host_facts());
-    builder.add_set(&t3dd_module::commands::SET)?;
-    builder.publish(Box::new(host.board()))?;
-    let registry = builder.freeze()?;
-    let status: t3dd_module::commands::HostStatus =
-        super::common::result(&registry, "module.status", "{}")?;
+    let registry = board_registry(host, DIRECTORY)?;
+    let status: t3dd_module::commands::HostStatus = result(&registry, "module.status", "{}")?;
     assert_eq!(
         (status.refused_generation, status.refused_code.as_str()),
         (FAILED_ALONE, codes::GRAPHS_REFUSED.as_str())

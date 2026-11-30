@@ -8,8 +8,9 @@ use core::time::Duration;
 use std::time::Instant;
 
 use super::common::{
-    Log, Outcome, Step, TRACK, Witness, commands, install_launch, prepared_host, prepared_host_on,
-    present, result, said_host, scheduler, serve, serve_lent, until, witness, world,
+    Log, Outcome, Step, TRACK, Witness, ask, commands, install_launch, prepared_host,
+    prepared_host_on, present, result, said_host, scheduler, serve, serve_lent, until, witness,
+    world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos};
@@ -18,19 +19,13 @@ use t3dd_module::commands::HostStatus;
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleDemand, ModuleHost, ModuleOpener,
     ModuleState, PrepareContext, PreparedModule, PresentModule, RunningModule, ServeLent,
-    ServiceContext, StartOutput, StopContext, Switch,
+    ServiceContext, StartOutput, StopContext,
 };
 
 /// Asks every module of `names` off, for the invocation `invocation`.
 fn ask_off(host: &ModuleHost, names: &[&str], invocation: u64) -> Outcome {
     for &name in names {
-        let off = Switch {
-            on: false,
-            cascade: false,
-            dry_run: false,
-            invocation,
-        };
-        host.board().request(name, off)?;
+        ask(host, name, false, invocation)?;
     }
     Ok(())
 }

@@ -9,16 +9,16 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, commands, launch_target, prepared_host, present, put_facts,
-    scheduler, serve_with, settings_service, until, values, world, write_setting,
+    DIRECTORY, Outcome, TRACK, ask, commands, prepared_host, present, put_facts, scheduler,
+    serve_with, settings_service, until, values, world, write_setting,
 };
-use super::settings::TunedSettings;
+use super::settings::{TunedSettings, installed};
 use super::threads::LingerSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, Switch,
+    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
@@ -190,30 +190,6 @@ const SETS: [(&str, &SettingSetDecl); 2] = [
 
 /// The width the tests write.
 const WRITTEN_WIDTH: u64 = 24;
-
-/// A host of `present`, its launch recipe taken with the sets of `service`, its modules
-/// installed with the service lent.
-fn installed(
-    present: &[&'static PresentModule],
-    service: &mut SettingsService,
-    scheduler: &t3dd_tasks::Scheduler,
-    commands: &Arc<t3dd_command::Registry>,
-) -> Outcome<(ModuleHost, t3dd_ecs::World)> {
-    let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
-    let mut host = prepared_host(present, true, scheduler, commands)?;
-    let set_count = service.registry().set_count();
-    let _launch = host.launch_recipe(launch_target(&world)?, set_count)?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    let report = serve_with(&mut host, &mut ctx, service);
-    if report.installed != u32::try_from(present.len())? {
-        return Err(format!("the launch is not installed: {report:?}").into());
-    }
-    Ok((host, world))
-}
 
 /// The rank of `set` in the registry of `service`, read while the pass that changed it is the
 /// last.
@@ -510,13 +486,7 @@ fn a_fact_changed_during_preparation_is_told_at_install() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    let on = Switch {
-        on: true,
-        cascade: false,
-        dry_run: false,
-        invocation: 15,
-    };
-    host.board().request("late_reader", on)?;
+    ask(&host, "late_reader", true, 15)?;
     // The preparation is posted, handed the facts of the launch.
     serve_with(&mut host, &mut ctx, &mut service);
     let hot = FactValue::Text(Box::from("hot"));
@@ -578,13 +548,7 @@ fn facts_of_a_stopped_module_go_absent() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    let off = Switch {
-        on: false,
-        cascade: false,
-        dry_run: false,
-        invocation: 16,
-    };
-    host.board().request("facade", off)?;
+    ask(&host, "facade", false, 16)?;
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
     let mut taken = FactSet::new();
     host.board().take_facts(&mut taken);
