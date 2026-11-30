@@ -9,9 +9,10 @@
 //! image.
 //!
 //! The caller never holds a slice: it gives the function that writes it, and the realization
-//! lends the slice to that function for the time of the call. What a chunk pays here: one
-//! atomic load, one indirect call to the realization, which calls the function once (a second
-//! indirect call); in the realization, one compare-exchange for the count of the live slices,
+//! lends the slice to that function for the time of the call. An upload takes its exact bytes,
+//! at an offset the realization aligns on `GpuLimits::upload_align_bytes`; nothing is kept from
+//! one upload to the next. What a slice pays here: one atomic load, one indirect call to the
+//! realization, which calls the function once (a second indirect call); in the realization, one compare-exchange for the count of the live slices,
 //! one for the position, one subtraction at the end; never anything per byte, no message, no
 //! copy, no allocation, no lock on the path of an image.
 
@@ -34,12 +35,13 @@ const OPEN: u8 = 1;
 /// Fixed (structure): a region whose image was submitted.
 const SEALED: u8 = 2;
 
-/// A chunk of a region: where it lies in the ring's buffer.
+/// A slice taken from a region: where it lies in the ring's buffer, and exactly the bytes
+/// asked.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct UploadChunk {
     /// Its offset in the buffer of the ring.
     pub offset: u64,
-    /// Its bytes.
+    /// Its bytes: exactly those asked.
     pub bytes: u64,
 }
 
@@ -57,7 +59,7 @@ pub struct UploadRing {
     /// What the engine took for it: the footprint the API gives for its buffer.
     taken: u64,
     regions: Box<[Region]>,
-    /// The chunks refused for want of room.
+    /// The slices refused for want of room.
     refused: AtomicU64,
 }
 
@@ -119,7 +121,7 @@ impl UploadRing {
         self.taken
     }
 
-    /// The chunks refused for want of room since the opening.
+    /// The slices refused for want of room since the opening.
     pub fn refused(&self) -> u64 {
         self.refused.load(Ordering::Relaxed)
     }

@@ -1,5 +1,5 @@
 //! No allocation once warm (C-2): making resources in a block and of their own allocation,
-//! writing cases of both tables, taking chunks of the upload ring, writing a buffer of ranges,
+//! writing cases of both tables, taking slices of the upload ring at their exact bytes, writing a buffer of ranges,
 //! destroying everything and releasing it at the service point (the texture, destroyed with
 //! its view, waiting on it out of every queue and put back when it leaves) allocate nothing
 //! on any thread of the process. The counting allocator of t3dd_alloc sees every allocation of the process;
