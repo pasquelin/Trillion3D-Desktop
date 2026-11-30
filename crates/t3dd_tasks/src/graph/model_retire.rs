@@ -194,7 +194,18 @@ fn play(rules: Rules) {
     let threads = [
         spawn(Retirement::task),
         spawn(|retirement| retirement.rest(0)),
-        spawn(|retirement| retirement.rest(1)),
+        // After its rest, it tries once to take a token waiting and plays its task: a second
+        // task runs during a turn that comes again of the first, the flag still raised.
+        spawn(|retirement| {
+            retirement.rest(1);
+            if retirement
+                .posts
+                .compare_exchange(1, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                retirement.task();
+            }
+        }),
     ];
     retirement.install();
     for thread in threads {

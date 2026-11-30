@@ -896,9 +896,12 @@ impl GraphRuntime {
     /// a body that came to the list while it ran — from an installation, or put back by
     /// another task of retirement.
     fn retire_now(&self, shared: &Shared) {
-        // Once per task, before the announcements are first read: a turn that comes again
-        // acquires nothing, its fence and second look see the announcements, and a flag raised
-        // since posted another task, whose own lowering acquires what was written.
+        // Once per task, before the announcements and the list are first read: a rest that
+        // found the flag raised by this task's own token counts on this lowering, which must
+        // come after it. A turn that comes again acquires nothing: each turn keeps the order
+        // bodies put back, strong fence, second look (`round_again`), which alone covers a rest
+        // that finds the list empty; a flag raised since posted another task, whose own
+        // lowering acquires what was written.
         lower_posted::<Hardware>(&self.retire_posted);
         loop {
             let clean = shared
