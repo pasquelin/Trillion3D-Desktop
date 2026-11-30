@@ -273,6 +273,9 @@ pub(crate) struct Inputs {
     /// The colour of the actor chosen; the colour of the background of the scene, which the
     /// engine does not set yet.
     pub(crate) colours: [widgets::ColorField; 2],
+    /// The vectors of the actor chosen the engine cannot change yet: its position when it has no
+    /// shape, its rotation, its scale, its velocity.
+    pub(crate) vectors: [widgets::VectorField; 4],
 }
 
 /// The room of the words of a search, in bytes.
@@ -291,6 +294,7 @@ impl Inputs {
                 field.disabled = place == 1;
                 field
             }),
+            vectors: std::array::from_fn(|_| widgets::VectorField::new([0.0; 3], false)),
         }
     }
 }

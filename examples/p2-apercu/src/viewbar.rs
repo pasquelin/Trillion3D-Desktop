@@ -10,7 +10,7 @@ use crate::labels::Label;
 use crate::text::Style;
 use crate::theme;
 use crate::ui::{Hit, Paint, Rect, Tool};
-use crate::widgets::ToolHost;
+use crate::widgets::{Tab, TabKind, TabStrip, ToolHost};
 
 /// Paints the band of tabs of the document at `document` (§4.8): on the panel, the tab of the
 /// scene open, its ground raised, its name and its close; the view under it is the caller's.
@@ -18,37 +18,18 @@ pub(crate) fn tabs(paint: &mut Paint<'_>, document: Rect, view: Rect, scene: &st
     paint.round(document, theme::RADIUS_LARGE, theme::PANEL);
     paint.fill(view, theme::VIEWPORT);
     let band = Rect::new(document.x, document.y, document.width, view.y - document.y);
-    let air = paint.p(6.0);
-    let pad = paint.p(4.0) + paint.p(theme::GAP);
-    let small = paint.p(theme::ICON_SMALL);
-    let close = paint.p(theme::ICON_TINY);
-    let width = pad + small + paint.p(4.0) + paint.width(Style::Row, scene) + pad + close + pad;
-    let tab = Rect::new(
-        band.x + paint.p(theme::GUTTER),
-        band.y + air,
-        width,
-        band.height - 2 * air,
-    );
-    paint.round(tab, theme::RADIUS_MIDDLE, theme::ELEVATED);
-    paint.icon(
-        Icon::Scene,
-        (tab.x + pad, tab.y + (tab.height - small) / 2),
-        theme::ICON_SMALL,
-        theme::TEXT,
-    );
-    let after = paint.write(
-        (tab.x + pad + small + paint.p(4.0), tab.y, tab.height),
-        Style::Row,
-        theme::TEXT,
-        scene,
-        tab.width,
-    );
-    let ink = theme::MUTED;
-    paint.icon(
-        Icon::Close,
-        (after + pad, tab.y + (tab.height - close) / 2),
-        theme::ICON_TINY,
-        ink,
+    let tabs = [Tab {
+        label: scene,
+        icon: Some(Icon::Scene),
+        unsaved: false,
+        closable: true,
+    }];
+    TabStrip::default().draw(
+        paint.canvas,
+        paint.text,
+        &paint.inputs.look,
+        (band.control(), TabKind::Documents { focused: true }),
+        (&tabs, 0),
     );
 }
 

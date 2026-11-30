@@ -18,7 +18,7 @@ use crate::swarm::{self, EntityKind, Seen};
 use crate::text::{Cut, Style};
 use crate::theme;
 use crate::ui::{Fold, Hit, Paint, Rect, Tool};
-use crate::widgets::ToolHost;
+use crate::widgets::{Column, ColumnHead, Order, ToolHost, TreeRow, TreeSpec};
 
 /// The sections folded, per panel: a bit per section, set when folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -366,38 +366,31 @@ pub(crate) fn tree(
     );
     let row = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
-    let indent = paint.p(theme::INDENT);
-    let small = paint.p(theme::ICON_SMALL);
-    let tiny = paint.p(theme::ICON_TINY);
     let list = Rect::new(
         body.x + inset,
         body.y + paint.p(4.0),
         body.width - 2 * inset,
         body.height - paint.p(theme::RADIUS_LARGE) - paint.p(4.0),
     );
-    // The root of the tree.
+    // The root of the tree: a row of the component, a branch open.
     let root = Rect::new(list.x, list.y, list.width, row);
     paint.note(root, Hit::RootFold);
-    paint.icon(
-        Icon::ChevronDown,
-        (root.x + paint.p(2.0), root.y + (row - tiny) / 2),
-        theme::ICON_TINY,
-        theme::MUTED,
-    );
-    let icon_x = root.x + paint.p(2.0) + tiny + paint.p(4.0);
-    paint.icon(
-        Icon::Scene,
-        (icon_x, root.y + (row - small) / 2),
-        theme::ICON_SMALL,
-        theme::TEXT,
-    );
     let words = paint.word(Label::SceneRoot);
-    paint.write(
-        (icon_x + small + inset, root.y, row),
-        Style::Row,
-        theme::TEXT,
-        words,
-        list.width,
+    let spec = TreeSpec {
+        depth: 0,
+        branch: Some(true),
+        icon: Some((Icon::Scene, Some(theme::TEXT))),
+        name: words,
+        suffix: "",
+        chosen: false,
+        shown: None,
+    };
+    TreeRow::default().draw(
+        paint.canvas,
+        (paint.text, &paint.inputs.look),
+        root.control(),
+        &spec,
+        None,
     );
     let shown = usize::try_from(((list.bottom() - root.bottom()) / row).max(0))
         .unwrap_or(0)
@@ -428,46 +421,37 @@ pub(crate) fn tree(
     };
     rows.rows.truncate(count);
     let chosen = session.editor.chosen;
-    let eye = paint.p(theme::CONTROL_INLINE);
     for (rank, (entity, seen)) in (1..).zip(rows.rows.iter()) {
         let line = Rect::new(list.x, list.y + rank * row, list.width, row);
-        if Some(*entity) == chosen {
-            paint.round(line, theme::RADIUS_SMALL, theme::ACCENT_SOFT);
-        }
-        let eye_rect = Rect::new(
-            line.right() - eye - paint.p(4.0),
-            line.y + (row - eye) / 2,
-            eye,
-            eye,
+        let (icon, tint) = kind_icon(seen.kind);
+        write_name(&mut rows.name, seen.naming);
+        let spec = TreeSpec {
+            depth: 1,
+            branch: None,
+            icon: Some((icon, Some(tint))),
+            name: &rows.name,
+            suffix: "",
+            chosen: Some(*entity) == chosen,
+            shown: Some(seen.shown),
+        };
+        // The eye of the row, where the component draws it: after the room of its name.
+        let look = &paint.inputs.look;
+        let name = TreeRow::name_rect(look, line.control(), &spec);
+        let side = look.control_inline;
+        let eye = Rect::new(
+            name.x + name.w + look.gap / 2,
+            line.y + (row - side) / 2,
+            side,
+            side,
         );
         paint.note(line, Hit::Row(*entity));
-        let (icon, tint) = kind_icon(seen.kind);
-        let x = icon_x + indent;
-        paint.icon(
-            icon,
-            (x, line.y + (row - small) / 2),
-            theme::ICON_SMALL,
-            tint,
-        );
-        write_name(&mut rows.name, seen.naming);
-        let ink = if seen.shown {
-            theme::TEXT
-        } else {
-            theme::MUTED
-        };
-        paint.write(
-            (x + small + inset, line.y, row),
-            Style::Row,
-            ink,
-            &rows.name,
-            eye_rect.x - x - small - 2 * inset,
-        );
-        paint.tool(
-            eye_rect,
-            Hit::Act(Action::Show(*entity, !seen.shown)),
-            if seen.shown { Icon::Eye } else { Icon::EyeOff },
-            ToolHost::Row,
-            Tool::default(),
+        paint.note(eye, Hit::Act(Action::Show(*entity, !seen.shown)));
+        TreeRow::default().draw(
+            paint.canvas,
+            (paint.text, &paint.inputs.look),
+            line.control(),
+            &spec,
+            None,
         );
     }
     Ok(())
@@ -589,23 +573,12 @@ pub(crate) fn details(
         }
         return;
     };
-    let [name, x, y, z, vx, vy, vz, sx, sy, sz, hex, _] = &mut texts.values;
+    let [name, hex, ..] = &mut texts.values;
     write_name(name, values.naming);
     let at = values.position.at;
-    for (text, value) in [(&mut *x, at.x), (&mut *y, at.y), (&mut *z, at.z)] {
-        text.clear();
-        labels::decimal(text, f64::from(value), 2, language);
-    }
     let step = values.velocity.per_step;
-    for (text, value) in [(&mut *vx, step.x), (&mut *vy, step.y), (&mut *vz, step.z)] {
-        text.clear();
-        labels::decimal(text, f64::from(value), 3, language);
-    }
     let half = values.extent.half;
-    for (text, value) in [(&mut *sx, half.x), (&mut *sy, half.y), (&mut *sz, half.z)] {
-        text.clear();
-        labels::decimal(text, f64::from(value * 2.0), 2, language);
-    }
+    let three = |v: t3dd_math::Vec3, by: f32| [v.x, v.y, v.z].map(|value| f64::from(value * by));
     let tint = values.tint;
     hex.clear();
     let _ = write!(hex, "#{:02X}{:02X}{:02X}", tint.red, tint.green, tint.blue);
@@ -646,10 +619,10 @@ pub(crate) fn details(
                 if kind.has_shape() {
                     lines.position(paint, at);
                 } else {
-                    lines.vector(paint, Label::FieldPosition, [x, y, z], true);
+                    lines.vector(paint, (Label::FieldPosition, 0), three(at, 1.0), 2);
                 }
-                lines.vector(paint, Label::FieldRotation, ["0", "0", "0"], true);
-                lines.vector(paint, Label::FieldScale, [sx, sy, sz], true);
+                lines.vector(paint, (Label::FieldRotation, 1), [0.0; 3], 0);
+                lines.vector(paint, (Label::FieldScale, 2), three(half, 2.0), 2);
             }
             2 => {
                 if kind.has_shape() {
@@ -659,7 +632,7 @@ pub(crate) fn details(
                 }
             }
             _ => {
-                lines.vector(paint, Label::FieldVelocity, [vx, vy, vz], true);
+                lines.vector(paint, (Label::FieldVelocity, 3), three(step, 1.0), 3);
             }
         }
     }
@@ -830,49 +803,29 @@ impl Lines<'_> {
         }
     }
 
-    /// A line of three fields, one per axis (§4.3): a band of the axis at its start, its letter,
-    /// its value; dim when the engine cannot change it yet.
-    fn vector(&mut self, paint: &mut Paint<'_>, name: Label, values: [&str; 3], inert: bool) {
+    /// A line of three values, one per axis (§4.3): the component of a vector, its place `place`
+    /// in [`crate::ui::Inputs::vectors`], showing `values` with `decimals`; the engine cannot
+    /// change it yet, so it does nothing and its tooltip says why.
+    fn vector(
+        &mut self,
+        paint: &mut Paint<'_>,
+        (name, place): (Label, usize),
+        values: [f64; 3],
+        decimals: usize,
+    ) {
         let Some(row) = self.next(paint, name) else {
             return;
         };
-        let width = (row.width - 2 * self.gap) / 3;
-        let band = paint.p(theme::AXIS_BAND);
-        let pad = paint.p(4.0);
-        for (axis, (value, (letter, colour))) in values
-            .iter()
-            .zip([
-                ("X", theme::AXIS_X),
-                ("Y", theme::AXIS_Y),
-                ("Z", theme::AXIS_Z),
-            ])
-            .enumerate()
-        {
-            let x = row.x + i64::try_from(axis).unwrap_or_default() * (width + self.gap);
-            let field = Rect::new(x, row.y, width, row.height);
-            paint.edged(field, theme::RADIUS_SMALL, theme::SURFACE, theme::BORDER);
-            paint.fill(Rect::new(x, row.y, band, row.height), colour);
-            let ink = if inert {
-                paint.dim(theme::TEXT, field)
-            } else {
-                theme::TEXT
-            };
-            let after = paint.write(
-                (x + band + pad, row.y, row.height),
-                Style::Label,
-                theme::MUTED,
-                letter,
-                width,
-            );
-            let top = paint.text.centred(Style::Value, row.y, row.height);
-            let room = x + width - after - 2 * pad;
-            let fitted = paint.text.fit(Style::Value, value, room);
-            paint.text.draw_right(
+        paint.note_inert(row);
+        let spec = crate::widgets::NumberSpec::new(theme::POSITION_STEP, decimals);
+        if let Some(field) = paint.inputs.vectors.get_mut(place) {
+            field.set(values);
+            field.draw(
                 paint.canvas,
-                (x + width - pad, top),
-                Style::Value,
-                ink,
-                fitted,
+                paint.text,
+                &paint.inputs.look,
+                &spec,
+                row.control(),
             );
         }
     }
@@ -1048,123 +1001,81 @@ pub(crate) fn files(
         area.height,
         theme::BORDER,
     );
-    let small = paint.p(theme::ICON_SMALL);
     let mut row_y = folders.y;
     let tree_rows: [(Icon, Label); 3] = [
         (Icon::Cloud, Label::MyLibrary),
         (Icon::Collections, Label::Collections),
         (Icon::Star, Label::Favourites),
     ];
+    let folder_row = |depth, branch, icon, name, chosen| TreeSpec {
+        depth,
+        branch,
+        icon: Some(icon),
+        name,
+        suffix: "",
+        chosen,
+        shown: None,
+    };
     for (icon, label) in tree_rows {
         let line = Rect::new(folders.x, row_y, folders.width - inset, control);
         paint.note_inert(line);
-        let ink = theme::TEXT;
-        paint.icon(
-            icon,
-            (line.x + inset * 2, line.y + (control - small) / 2),
-            theme::ICON_SMALL,
-            ink,
-        );
         let words = paint.word(label);
-        paint.write(
-            (line.x + inset * 3 + small, line.y, control),
-            Style::Row,
-            ink,
-            words,
-            line.width,
-        );
+        let spec = folder_row(0, None, (icon, Some(theme::TEXT)), words, false);
+        tree_row(paint, line, &spec);
         row_y += control;
     }
     let project_line = Rect::new(folders.x, row_y, folders.width - inset, control);
-    paint.round(project_line, theme::RADIUS_SMALL, theme::ACCENT_SOFT);
-    paint.icon(
-        Icon::ChevronDown,
-        (
-            project_line.x + paint.p(2.0),
-            project_line.y + (control - paint.p(theme::ICON_TINY)) / 2,
-        ),
-        theme::ICON_TINY,
-        theme::TEXT,
-    );
-    paint.icon(
-        Icon::Folder,
-        (
-            project_line.x + inset * 2,
-            project_line.y + (control - small) / 2,
-        ),
-        theme::ICON_SMALL,
-        theme::TEXT,
-    );
-    paint.write(
-        (project_line.x + inset * 3 + small, project_line.y, control),
-        Style::Row,
-        theme::TEXT,
+    let spec = folder_row(
+        0,
+        Some(true),
+        (Icon::Folder, Some(theme::TEXT)),
         &project.name,
-        project_line.width - inset * 3 - small,
+        true,
     );
+    tree_row(paint, project_line, &spec);
     row_y += control;
     for name in &project.folders {
         if row_y + control > folders.bottom() {
             break;
         }
         let (icon, tint) = folder_icon(name);
-        let x = folders.x + inset * 2 + paint.p(theme::INDENT);
-        paint.icon(
-            icon,
-            (x, row_y + (control - small) / 2),
-            theme::ICON_SMALL,
-            tint,
-        );
-        paint.write(
-            (x + small + inset, row_y, control),
-            Style::Row,
-            theme::TEXT,
-            name,
-            folders.right() - x - small - inset,
-        );
+        let line = Rect::new(folders.x, row_y, folders.width - inset, control);
+        let spec = folder_row(1, None, (icon, Some(tint)), name, false);
+        tree_row(paint, line, &spec);
         row_y += control;
     }
-    // The list in columns.
+    // The list in columns: the head of the columns, then a row per folder, its name a row of the
+    // tree under the first column.
     let list = Rect::new(
         folders.right() + inset,
         area.y,
         area.right() - folders.right() - 2 * inset,
         area.height,
     );
-    let columns: [i64; 3] = theme::FILE_COLUMNS.map(|points| paint.p(points));
-    let modified_x = list.right() - columns[0];
-    let size_x = modified_x - columns[1];
-    let type_x = (size_x - columns[2]).max(list.x + list.width / 2);
-    let heads = [
-        (list.x + inset * 3, Label::ColumnName),
-        (type_x, Label::ColumnType),
-        (size_x, Label::ColumnSize),
-        (modified_x, Label::ColumnModified),
+    let widths: [i64; 3] = theme::FILE_COLUMNS.map(|points| paint.p(points));
+    let column = |title, width, drops| Column {
+        title,
+        width,
+        drops,
+        numeric: false,
+    };
+    let columns = [
+        column(paint.word(Label::ColumnName), widths[2], 0),
+        column(paint.word(Label::ColumnType), widths[0] + widths[1], 3),
+        column(paint.word(Label::ColumnSize), widths[1], 1),
+        column(paint.word(Label::ColumnModified), widths[0], 2),
     ];
-    for (x, label) in heads {
-        let words = paint.word(label);
-        paint.write(
-            (x, list.y, control),
-            Style::Label,
-            theme::MUTED,
-            words,
-            columns[0],
-        );
-    }
-    let name_width = paint.width(Style::Label, paint.word(Label::ColumnName));
-    paint.icon(
-        if descending {
-            Icon::ChevronDown
-        } else {
-            Icon::ArrowUp
-        },
-        (
-            list.x + inset * 3 + name_width + paint.p(4.0),
-            list.y + (control - paint.p(theme::ICON_TINY)) / 2,
-        ),
-        theme::ICON_TINY,
-        theme::MUTED,
+    let mut head = ColumnHead::default();
+    head.sort = Some((0, if descending { Order::Down } else { Order::Up }));
+    let head_rect = Rect::new(list.x, list.y, list.width, control);
+    head.draw(
+        paint.canvas,
+        paint.text,
+        &paint.inputs.look,
+        head_rect.control(),
+        &columns,
     );
+    let spans = ColumnHead::spans(&columns, head_rect.control());
     let folder_word = paint.word(Label::Folder);
     let chosen = session.editor.folder;
     let filter = &session.editor.filters[3];
@@ -1182,44 +1093,33 @@ pub(crate) fn files(
         let line = Rect::new(list.x, y, list.width, control);
         let row = u32::try_from(place).unwrap_or(u32::MAX);
         paint.note(line, Hit::Act(Action::Folder(row)));
-        if chosen == Some(row) {
-            paint.round(line, theme::RADIUS_SMALL, theme::ACCENT_SOFT);
-        }
         let (icon, tint) = folder_icon(name);
-        paint.icon(
-            icon,
-            (line.x + inset * 3, y + (control - small) / 2),
-            theme::ICON_SMALL,
-            tint,
+        let (name_x, name_width) = spans[0].unwrap_or((line.x, line.width));
+        let spec = folder_row(0, None, (icon, Some(tint)), name, chosen == Some(row));
+        if spec.chosen {
+            // The whole line chosen: the row of the tree spans every column.
+            tree_row(paint, line, &TreeSpec { name: "", ..spec });
+        }
+        tree_row(
+            paint,
+            Rect::new(name_x, y, name_width, control),
+            &TreeSpec {
+                chosen: false,
+                ..spec
+            },
         );
-        paint.write(
-            (line.x + inset * 4 + small, y, control),
-            Style::Row,
-            theme::TEXT,
-            name,
-            type_x - line.x - inset * 5 - small,
-        );
-        paint.write(
-            (type_x, y, control),
-            Style::Label,
-            theme::MUTED,
-            folder_word,
-            size_x - type_x,
-        );
-        paint.write(
-            (size_x, y, control),
-            Style::Label,
-            theme::MUTED,
-            "—",
-            columns[1],
-        );
-        paint.write(
-            (modified_x, y, control),
-            Style::Label,
-            theme::MUTED,
-            "—",
-            columns[0],
-        );
+        let pad = paint.inputs.look.field_padding;
+        for (index, words) in [(1, folder_word), (2, "—"), (3, "—")] {
+            if let Some((left, width)) = spans[index] {
+                paint.write(
+                    (left + pad, y, control),
+                    Style::Label,
+                    theme::MUTED,
+                    words,
+                    width - 2 * pad,
+                );
+            }
+        }
         y += control;
     }
     // The foot: where the browser is, and how many items.
@@ -1278,6 +1178,17 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log) {
             area.width - inset,
         );
     }
+}
+
+/// A row of a tree at `line` showing `spec`: the component of a row, drawn as it rests.
+fn tree_row(paint: &mut Paint<'_>, line: Rect, spec: &TreeSpec<'_>) {
+    TreeRow::default().draw(
+        paint.canvas,
+        (paint.text, &paint.inputs.look),
+        line.control(),
+        spec,
+        None,
+    );
 }
 
 /// An empty panel (§3.1 rule 6): its icon of 32 points in `muted` at 40 %, its phrase under it.
