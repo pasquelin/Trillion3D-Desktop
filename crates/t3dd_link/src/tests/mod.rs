@@ -23,6 +23,7 @@ use crate::{
     HostDescription, LinkClient, LinkError, LinkSettings, SessionToken,
 };
 
+mod greeting;
 mod wire_fuzz;
 
 type Outcome = Result<(), Box<dyn Error>>;
@@ -33,9 +34,6 @@ const READ_GUARD: Duration = Duration::from_secs(30);
 
 /// The events one turn of a test takes at most.
 const EVENTS_OF_A_TURN: usize = 16;
-
-/// The turns a test drives before it gives up on a fact: a few more than any test needs.
-const TURNS_MOST: usize = 16;
 
 /// The number of the next folder of a test.
 static FOLDERS: AtomicU32 = AtomicU32::new(0);
@@ -208,21 +206,18 @@ impl Stepped {
             .turn_at(&mut self.events, Some(Duration::ZERO), now)?)
     }
 
-    /// Turns at `now`, each waiting for the next event, until `fact` holds of the endpoint;
-    /// an error when it still does not after a few turns.
+    /// Turns at `now`, each waiting for the next event, until `fact` holds of the endpoint; an
+    /// error when it still does not once the guard of a read is spent.
     fn turn_until(&mut self, now: Instant, fact: impl Fn(&Endpoint) -> bool) -> Outcome {
-        for _ in 0..TURNS_MOST {
-            if fact(&self.endpoint) {
-                return Ok(());
+        let give_up = Instant::now() + READ_GUARD;
+        while !fact(&self.endpoint) {
+            let left = give_up.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err("the fact never came".into());
             }
-            self.endpoint
-                .turn_at(&mut self.events, Some(READ_GUARD), now)?;
+            self.endpoint.turn_at(&mut self.events, Some(left), now)?;
         }
-        if fact(&self.endpoint) {
-            Ok(())
-        } else {
-            Err("the fact never came".into())
-        }
+        Ok(())
     }
 }
 

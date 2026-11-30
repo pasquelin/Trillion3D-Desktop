@@ -1,0 +1,150 @@
+//! A place is not kept without a greeting: its deadline, its bound, the oldest silent
+//! connection that gives its place, and the greeting taken when the connection is accepted.
+//! The deadlines are reached by the clock of the test, never waited for.
+
+use super::*;
+
+/// A greeting of the tests, as a raw socket sends it.
+fn greet_raw(stepped: &Stepped) -> Result<UnixStream, Box<dyn Error>> {
+    let mut stream = stepped.raw()?;
+    send_raw(&mut stream, &hello(&stepped.token))?;
+    Ok(stream)
+}
+
+#[test]
+fn a_silent_connection_is_cut_when_its_greeting_is_late() -> Outcome {
+    let settings = LinkSettings {
+        greeting_timeout_ms: 10,
+        ..LinkSettings::default()
+    };
+    let due = Duration::from_millis(u64::from(settings.greeting_timeout_ms));
+    let mut stepped = Stepped::open(settings)?;
+    let mut silent = stepped.raw()?;
+    let start = Instant::now();
+    stepped.turn_until(start, |endpoint| endpoint.handle().status().accepted == 1)?;
+    // Its deadline is the one of the loop; before it, nothing is cut.
+    assert_eq!(stepped.endpoint.next_timeout(start), Some(due));
+    stepped.turn_now(start + due / 2)?;
+    assert_eq!(stepped.endpoint.handle().status().greetings_late, 0);
+    // The deadline reached by the clock of the test: closed without an answer.
+    stepped.turn_now(start + due)?;
+    let mut got = Vec::new();
+    silent.read_to_end(&mut got)?;
+    assert!(got.is_empty());
+    let status = stepped.endpoint.handle().status();
+    assert_eq!((status.greetings_late, status.open), (1, 0));
+    Ok(())
+}
+
+#[test]
+fn a_greeting_longer_than_its_bound_is_refused() -> Outcome {
+    let settings = LinkSettings {
+        greeting_max_bytes: 256,
+        ..LinkSettings::default()
+    };
+    let past = u32::try_from(settings.greeting_max_bytes + 1)?;
+    let served = serve(settings)?;
+    // Far under the bound of a call, over the bound of a greeting: refused before it is read.
+    let mut raw = served.raw()?;
+    let mut long = Vec::new();
+    wire::prefix(&mut long, past);
+    send_raw(&mut raw, &long)?;
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut raw)?)?,
+        ToClient::Refused { code, message, .. }
+            if code == "command.limit_exceeded" && message.contains("link.greeting_max_bytes")
+    ));
+    let mut rest = Vec::new();
+    raw.read_to_end(&mut rest)?;
+    assert!(rest.is_empty());
+    // A greeting under the bound is taken.
+    served
+        .client()?
+        .call(&ClientCall::new("command.status", "{}"))?;
+    Ok(())
+}
+
+#[test]
+fn a_silent_connection_gives_its_place_to_a_new_one() -> Outcome {
+    let settings = LinkSettings {
+        max_connections: 2,
+        ..LinkSettings::default()
+    };
+    let mut stepped = Stepped::open(settings)?;
+    // Every place taken by a silent connection, then a new one that greets.
+    let mut oldest = stepped.raw()?;
+    let _younger = stepped.raw()?;
+    let mut greeting = greet_raw(&stepped)?;
+    let start = Instant::now();
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut greeting)?)?,
+        ToClient::Welcome { .. }
+    ));
+    // The oldest silent connection gave its place: it reads the end.
+    let mut got = Vec::new();
+    oldest.read_to_end(&mut got)?;
+    assert!(got.is_empty());
+    let status = stepped.endpoint.handle().status();
+    assert_eq!(
+        (status.greetings_displaced, status.busy_refused, status.open),
+        (1, 0, 2)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_greeted_connection_is_never_displaced() -> Outcome {
+    let settings = LinkSettings {
+        max_connections: 2,
+        ..LinkSettings::default()
+    };
+    let mut stepped = Stepped::open(settings)?;
+    let start = Instant::now();
+    // The oldest connection greets; a silent one takes the other place.
+    let _greeted = greet_raw(&stepped)?;
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    let mut silent = stepped.raw()?;
+    stepped.turn_until(start, |endpoint| endpoint.handle().status().open == 2)?;
+    // A new connection: the silent one gives its place, never the oldest, which greeted.
+    let _new = stepped.raw()?;
+    stepped.turn_until(start, |endpoint| {
+        endpoint.handle().status().greetings_displaced == 1
+    })?;
+    let mut got = Vec::new();
+    silent.read_to_end(&mut got)?;
+    assert!(got.is_empty());
+    assert_eq!(stepped.endpoint.greeted(), 1);
+    assert_eq!(stepped.endpoint.handle().status().open, 2);
+    Ok(())
+}
+
+#[test]
+fn the_loop_has_no_deadline_when_every_connection_greeted() -> Outcome {
+    let mut stepped = Stepped::open(LinkSettings::default())?;
+    let start = Instant::now();
+    // No connection: the loop sleeps without a deadline.
+    assert_eq!(stepped.endpoint.next_timeout(start), None);
+    let mut first = greet_raw(&stepped)?;
+    let mut second = greet_raw(&stepped)?;
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 2)?;
+    for stream in [&mut first, &mut second] {
+        assert!(matches!(
+            wire::read_to_client(&read_raw(stream)?)?,
+            ToClient::Welcome { .. }
+        ));
+    }
+    // Greeted and at rest: still none.
+    assert_eq!(stepped.endpoint.next_timeout(start), None);
+    Ok(())
+}
+
+#[test]
+fn a_greeting_already_sent_is_taken_at_accept() -> Outcome {
+    let mut stepped = Stepped::open(LinkSettings::default())?;
+    let _greeting = greet_raw(&stepped)?;
+    // No turn of the loop: the acceptance alone takes the greeting.
+    stepped.endpoint.accept_all(Instant::now());
+    assert_eq!(stepped.endpoint.greeted(), 1);
+    Ok(())
+}

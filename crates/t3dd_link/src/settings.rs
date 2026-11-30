@@ -254,6 +254,20 @@ pub struct LinkSettings {
               sources = "project, user", writer = author)]
     pub(crate) write_timeout_ms: u32,
 
+    /// How long a new connection may stay without a valid greeting before it is closed.
+    #[reflect(range(10..=60000), unit = "ms")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: a local client reads the announcement and the token before it connects, then greets at once (a round trip under a millisecond at the median, 2.27 ms at the 99th percentile on saturated cores, prep-commandes-socket); a second covers a loaded machine with a wide margin, and bounds to a second the time a place stays taken without the token",
+              sources = "project, user, session", writer = author)]
+    pub(crate) greeting_timeout_ms: u32,
+
+    /// Largest first message a connection may send before it greeted.
+    #[reflect(range(256..=65536), unit = "bytes")]
+    #[setting(default = 4 * KIB, machine = none,
+              origin = "reasoning: a greeting carries the name of the wire, the token as text (64 characters), the name of the client and two small fields, under a KiB; four times that; the high bound never passes the low bound of link.max_message_bytes, so that no combination is to check",
+              sources = "project", writer = author)]
+    pub(crate) greeting_max_bytes: u64,
+
     /// The scopes granted to a connection out of a terminal: the classes of effect and
     /// `admin`, never `approve`.
     #[setting(default = SettingList::of(&[LinkScope::Observe, LinkScope::Control,
@@ -318,6 +332,16 @@ impl LinkSettings {
     /// How long an answer may stay unread before the connection is cut.
     pub fn write_timeout_ms(&self) -> u32 {
         self.write_timeout_ms
+    }
+
+    /// How long a new connection may stay without a valid greeting.
+    pub fn greeting_timeout_ms(&self) -> u32 {
+        self.greeting_timeout_ms
+    }
+
+    /// The longest first message read before a connection greeted.
+    pub fn greeting_max_bytes(&self) -> u64 {
+        self.greeting_max_bytes
     }
 
     /// The scopes of a connection: those of a terminal when `terminal`, the others otherwise;

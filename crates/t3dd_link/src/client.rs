@@ -132,6 +132,24 @@ impl LinkClient {
                 why: "the host speaks another wire than t3dd.link.v1",
             });
         }
+        // The greeting is written before the connection, so that it follows the connection at
+        // once, in one write: a host takes a greeting already there when it accepts.
+        let most = announcement.max_message_bytes;
+        let mut hello = Vec::new();
+        let greeting = Hello {
+            wire: WIRE.to_owned(),
+            token: token.to_text(),
+            client: identity.client.clone(),
+            terminal: identity.terminal,
+            resume: identity.resume,
+        };
+        // Written whole, then measured: a greeting too long is said with its length.
+        let _whole = wire::write_hello(&mut hello, &greeting, u64::MAX);
+        let bytes =
+            u64::try_from(hello.len().saturating_sub(LENGTH_PREFIX_BYTES)).unwrap_or(u64::MAX);
+        if bytes > most {
+            return Err(LinkError::TooLarge { bytes, most });
+        }
         let stream = match &announcement.transport {
             #[cfg(unix)]
             AnnouncedTransport::Unix(path) => ClientStream::Unix(
@@ -151,27 +169,13 @@ impl LinkClient {
         };
         let mut client = Self {
             stream,
-            most: announcement.max_message_bytes,
+            most,
             next_id: 0,
             source: 0,
             resumed: false,
             generation: 0,
             message: Vec::new(),
         };
-        let mut hello = Vec::new();
-        let greeting = Hello {
-            wire: WIRE.to_owned(),
-            token: token.to_text(),
-            client: identity.client.clone(),
-            terminal: identity.terminal,
-            resume: identity.resume,
-        };
-        if !wire::write_hello(&mut hello, &greeting, client.most) {
-            return Err(LinkError::TooLarge {
-                bytes: u64::try_from(hello.len()).unwrap_or(u64::MAX),
-                most: client.most,
-            });
-        }
         let unsent = match client.send_bytes(&hello) {
             Ok(()) => None,
             // A host that refused the connection (every place taken) may have closed it before

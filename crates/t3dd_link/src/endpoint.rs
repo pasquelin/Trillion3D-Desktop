@@ -65,6 +65,8 @@ struct Counters {
     malformed: AtomicU64,
     cut_slow: AtomicU64,
     unclaimed: AtomicU64,
+    greetings_late: AtomicU64,
+    greetings_displaced: AtomicU64,
 }
 
 /// What the counters say at one moment.
@@ -86,6 +88,10 @@ pub struct EndpointStatus {
     pub cut_slow: u64,
     /// The envelopes no connection waited for.
     pub unclaimed: u64,
+    /// The connections closed because they did not greet within `link.greeting_timeout_ms`.
+    pub greetings_late: u64,
+    /// The connections that had not greeted, closed to give their place to a new one.
+    pub greetings_displaced: u64,
 }
 
 /// What the loop and its handles share.
@@ -153,6 +159,8 @@ impl EndpointHandle {
             malformed: read(&counters.malformed),
             cut_slow: read(&counters.cut_slow),
             unclaimed: read(&counters.unclaimed),
+            greetings_late: read(&counters.greetings_late),
+            greetings_displaced: read(&counters.greetings_displaced),
         }
     }
 }
@@ -269,6 +277,10 @@ impl Stream {
 /// One connection.
 struct Connection {
     stream: Stream,
+    /// Its rank among the connections accepted: the lowest is the oldest.
+    rank: u64,
+    /// When it is closed if it has not greeted yet.
+    greeting_due: Instant,
     /// The bytes read and not yet taken as messages.
     inbox: Vec<u8>,
     /// The bytes to write.
@@ -292,9 +304,11 @@ struct Connection {
 }
 
 impl Connection {
-    fn new(stream: Stream) -> Self {
+    fn new(stream: Stream, rank: u64, greeting_due: Instant) -> Self {
         Self {
             stream,
+            rank,
+            greeting_due,
             inbox: Vec::new(),
             outbox: Vec::new(),
             sent: 0,
@@ -520,13 +534,16 @@ impl Endpoint {
     }
 
     /// One turn of the loop, once its wait gave `events`, at `now`, the time read at the wake:
-    /// the settings posted, the connections, the envelopes for the endpoint, the waits, the
-    /// writes.
+    /// the settings posted, the connections open, the new ones, the envelopes for the
+    /// endpoint, the waits, the writes. The connections open are read, and those ended closed,
+    /// before a new one is accepted: a client that comes back at once to take its source back
+    /// finds it given back by the connection it left.
     fn turn(&mut self, events: &Events, now: Instant) {
         self.take_posted_settings();
+        let mut arrivals = false;
         for event in events {
             match event.token() {
-                LISTENER => self.accept_all(),
+                LISTENER => arrivals = true,
                 WAKE => {}
                 Token(token) => {
                     if event.is_readable() || event.is_read_closed() || event.is_error() {
@@ -534,6 +551,10 @@ impl Endpoint {
                     }
                 }
             }
+        }
+        if arrivals {
+            self.flush_all(now);
+            self.accept_all(now);
         }
         self.route_outbound();
         self.serve_waits();
@@ -587,8 +608,8 @@ impl Endpoint {
         }
     }
 
-    /// How long the loop may sleep: until the nearest deadline of a wait of a source, or of an
-    /// answer left unread; for ever when neither is.
+    /// How long the loop may sleep: until the nearest deadline of a wait of a source, of an
+    /// answer left unread, or of a greeting not come yet; for ever when none is.
     pub(crate) fn next_timeout(&self, now: Instant) -> Option<Duration> {
         let unread = Duration::from_millis(u64::from(self.settings.write_timeout_ms()));
         self.connections
@@ -602,16 +623,17 @@ impl Endpoint {
                 let write = connection
                     .blocked_since
                     .map(|since| (since + unread).saturating_duration_since(now));
-                match (wait, write) {
-                    (Some(wait), Some(write)) => Some(wait.min(write)),
-                    (wait, write) => wait.or(write),
-                }
+                let greeting = connection
+                    .source
+                    .is_none()
+                    .then(|| connection.greeting_due.saturating_duration_since(now));
+                [wait, write, greeting].into_iter().flatten().min()
             })
             .min()
     }
 
-    /// Accepts every connection that waits.
-    fn accept_all(&mut self) {
+    /// Accepts every connection that waits, at `now`.
+    pub(crate) fn accept_all(&mut self, now: Instant) {
         loop {
             let accepted = match &self.listener {
                 #[cfg(unix)]
@@ -621,7 +643,7 @@ impl Endpoint {
                 Listener::Tcp(listener) => listener.accept().map(|(stream, _)| Stream::Tcp(stream)),
             };
             match accepted {
-                Ok(stream) => self.take_connection(stream),
+                Ok(stream) => self.take_connection(stream, now),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => {
@@ -637,9 +659,12 @@ impl Endpoint {
         }
     }
 
-    /// Takes a connection accepted: its peer checked first, before any exchange; then a place,
-    /// or a refusal `busy`; then its buffers.
-    fn take_connection(&mut self, mut stream: Stream) {
+    /// Takes a connection accepted at `now`: its peer checked first, before any exchange; then a
+    /// place — the one of the oldest connection that has not greeted when every place is taken,
+    /// or a refusal `busy` when every connection greeted —; then its buffers; then what it
+    /// already sent, read at once, so that a greeting already there is taken before any other
+    /// connection.
+    fn take_connection(&mut self, mut stream: Stream, now: Instant) {
         let counters = &self.shared.counters;
         if !stream.peer_is(self.expected_user) {
             counters.peers_refused.fetch_add(1, Ordering::Relaxed);
@@ -650,21 +675,38 @@ impl Endpoint {
             );
             return;
         }
-        let places = self.places();
         let open = self.connections.iter().flatten().count();
-        if open >= places {
-            counters.busy_refused.fetch_add(1, Ordering::Relaxed);
-            let mut refusal = Vec::new();
-            wire::write_refused(
-                &mut refusal,
-                None,
-                command_codes::BUSY.as_str(),
-                "every place of link.max_connections is taken; call again later",
-            );
-            // A new socket takes a few tens of bytes at once; whatever it does not take is lost
-            // with the connection, which a client reads as a refusal anyway.
-            let _written = stream.write(&refusal);
-            return;
+        if open >= self.places() {
+            match self.oldest_silent() {
+                Some(slot) => {
+                    self.close(slot);
+                    if let Some(count) = count_one(&self.shared.counters.greetings_displaced) {
+                        t3dd_journal::journal!(
+                            warn,
+                            crate::CHANNEL,
+                            "{} connections that had not greeted gave their place to a new one",
+                            count
+                        );
+                    }
+                }
+                None => {
+                    self.shared
+                        .counters
+                        .busy_refused
+                        .fetch_add(1, Ordering::Relaxed);
+                    let mut refusal = Vec::new();
+                    wire::write_refused(
+                        &mut refusal,
+                        None,
+                        command_codes::BUSY.as_str(),
+                        "every place of link.max_connections is taken; call again later",
+                    );
+                    // A new socket takes a few tens of bytes at once; whatever it does not take
+                    // is lost with the connection, which a client reads as a refusal anyway.
+                    let _written = stream.write(&refusal);
+                    return;
+                }
+            }
         }
         if stream.set_buffers(self.settings.socket_buffer_bytes(), self.ceilings)
             == BuffersSet::Refused
@@ -697,16 +739,43 @@ impl Endpoint {
             );
             return;
         }
-        self.connections[slot] = Some(Connection::new(stream));
-        counters.accepted.fetch_add(1, Ordering::Relaxed);
+        let counters = &self.shared.counters;
+        let rank = counters.accepted.fetch_add(1, Ordering::Relaxed);
         counters.open.fetch_add(1, Ordering::Relaxed);
+        let greeting = Duration::from_millis(u64::from(self.settings.greeting_timeout_ms()));
+        self.connections[slot] = Some(Connection::new(stream, rank, now + greeting));
+        self.read_from(slot);
     }
 
-    /// Reads what the connection in `slot` sent, at most one whole message ahead, and takes
-    /// every whole message.
+    /// The place of the oldest connection that has not greeted, when one has not.
+    fn oldest_silent(&self) -> Option<usize> {
+        self.connections
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, connection)| {
+                connection
+                    .as_ref()
+                    .filter(|connection| connection.source.is_none())
+                    .map(|connection| (connection.rank, slot))
+            })
+            .min()
+            .map(|(_, slot)| slot)
+    }
+
+    /// The connections that greeted, for the tests that look at the places.
+    #[cfg(all(test, unix))]
+    pub(crate) fn greeted(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .filter(|connection| connection.source.is_some())
+            .count()
+    }
+
+    /// Reads what the connection in `slot` sent, at most one whole message ahead — of the bound
+    /// of a greeting until it greeted —, and takes every whole message.
     fn read_from(&mut self, slot: usize) {
-        let most = self.settings.max_message_bytes();
-        let whole = most.saturating_add(u64::try_from(wire::LENGTH_PREFIX_BYTES).unwrap_or(0));
+        let bounds = self.message_bounds();
         loop {
             let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
                 return;
@@ -714,6 +783,8 @@ impl Endpoint {
             if connection.closing || connection.gone || connection.input_ended {
                 return;
             }
+            let most = bounds.of(connection);
+            let whole = most.saturating_add(u64::try_from(wire::LENGTH_PREFIX_BYTES).unwrap_or(0));
             let held = u64::try_from(connection.inbox.len()).unwrap_or(u64::MAX);
             let budget = whole.saturating_sub(held);
             if budget == 0 {
@@ -743,13 +814,23 @@ impl Endpoint {
         }
     }
 
-    /// Takes every whole message of the connection in `slot`.
+    /// The bounds of a message read, before and after a greeting.
+    fn message_bounds(&self) -> MessageBounds {
+        MessageBounds {
+            greeting: self.settings.greeting_max_bytes(),
+            greeted: self.settings.max_message_bytes(),
+        }
+    }
+
+    /// Takes every whole message of the connection in `slot`, each bounded as its connection
+    /// stands when it comes: a call after a greeting of the same read has the bound of a call.
     fn take_messages(&mut self, slot: usize) {
-        let most = self.settings.max_message_bytes();
+        let bounds = self.message_bounds();
         let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
             return;
         };
         let inbox = std::mem::take(&mut connection.inbox);
+        let mut most = bounds.of(connection);
         let mut taken = 0;
         while let Some(found) = wire::whole_message(&inbox[taken..], most) {
             match found {
@@ -763,14 +844,12 @@ impl Endpoint {
                     break;
                 }
             }
-            if self
-                .connections
-                .get(slot)
-                .and_then(Option::as_ref)
-                .is_none_or(|connection| connection.closing)
-            {
-                taken = inbox.len();
-                break;
+            match self.connections.get(slot).and_then(Option::as_ref) {
+                Some(connection) if !connection.closing => most = bounds.of(connection),
+                _ => {
+                    taken = inbox.len();
+                    break;
+                }
             }
         }
         if let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) {
@@ -789,14 +868,19 @@ impl Endpoint {
         let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
             return;
         };
-        let code = match fault {
-            WireFault::TooLarge { .. } => command_codes::LIMIT_EXCEEDED,
-            _ => command_codes::INVALID_ARGUMENTS,
+        let greeted = connection.source.is_some();
+        let (code, why) = match fault {
+            WireFault::TooLarge { .. } if !greeted => (
+                command_codes::LIMIT_EXCEEDED,
+                "the first message is longer than link.greeting_max_bytes",
+            ),
+            WireFault::TooLarge { .. } => (command_codes::LIMIT_EXCEEDED, fault.why()),
+            _ => (command_codes::INVALID_ARGUMENTS, fault.why()),
         };
         // Past a message too long the stream cannot be read on; before the greeting nothing is
         // read but a greeting.
-        let closing = matches!(fault, WireFault::TooLarge { .. }) || connection.source.is_none();
-        connection.refuse(id, code, fault.why(), closing);
+        let closing = matches!(fault, WireFault::TooLarge { .. }) || !greeted;
+        connection.refuse(id, code, why, closing);
     }
 
     /// Takes one message of the connection in `slot`.
@@ -1016,7 +1100,8 @@ impl Endpoint {
     }
 
     /// Writes what waits on every connection; closes those gone, those refused once their
-    /// refusal is written, and those whose client left an answer unread too long.
+    /// refusal is written, those whose client left an answer unread too long, and those that
+    /// did not greet in time.
     fn flush_all(&mut self, now: Instant) {
         let unread = Duration::from_millis(u64::from(self.settings.write_timeout_ms()));
         for slot in 0..self.connections.len() {
@@ -1044,7 +1129,20 @@ impl Endpoint {
             let done = (connection.closing
                 || (connection.input_ended && connection.pending.is_empty()))
                 && connection.outbox.is_empty();
-            if connection.gone || done || slow {
+            let late = !connection.gone
+                && !done
+                && connection.source.is_none()
+                && now >= connection.greeting_due;
+            if late && let Some(count) = count_one(&self.shared.counters.greetings_late) {
+                t3dd_journal::journal!(
+                    warn,
+                    crate::CHANNEL,
+                    "{} connections were closed: they did not greet within {} ms",
+                    count,
+                    self.settings.greeting_timeout_ms()
+                );
+            }
+            if connection.gone || done || slow || late {
                 self.close(slot);
             }
         }
@@ -1085,6 +1183,32 @@ impl Endpoint {
             self.forget(&source);
         }
     }
+}
+
+/// The bounds of a message read: `link.greeting_max_bytes` until a connection greeted,
+/// `link.max_message_bytes` after.
+#[derive(Clone, Copy)]
+struct MessageBounds {
+    greeting: u64,
+    greeted: u64,
+}
+
+impl MessageBounds {
+    /// The bound of the next message of `connection`.
+    fn of(self, connection: &Connection) -> u64 {
+        if connection.source.is_some() {
+            self.greeted
+        } else {
+            self.greeting
+        }
+    }
+}
+
+/// Counts one more in `counter`: the count when it reaches a power of two (1, 2, 4…), to be
+/// said in the journal, so that a client that loops does not fill it.
+fn count_one(counter: &AtomicU64) -> Option<u64> {
+    let count = counter.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+    count.is_power_of_two().then_some(count)
 }
 
 /// The keys of request a source keeps, from `link.request_keys_kept`.
