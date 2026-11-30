@@ -11,9 +11,13 @@
 //! the scheduler refuses as the host hands it over gives it too, and wakes whoever waits as any
 //! outcome does: it is not the outcome of the preparation under way, and the pass it asks drops
 //! it without a word.
+//!
+//! What a preparation hands the host (`PrepareContext::keep_for_host`) is written at once in a
+//! cell of its module that the host holds until its end: a panic, a failure or an abandon drops
+//! the context, never the cell.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError};
 use std::thread::Thread;
 
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, NanoDuration};
@@ -28,7 +32,7 @@ use crate::contract::{PreparedModule, PresentModule};
 use crate::facts::FactOutbox;
 use crate::offer::OfferPlace;
 use crate::opener::ModuleOpener;
-use crate::prepare::{Blocked, PrepareContext, PrepareInputs};
+use crate::prepare::{Blocked, HostShare, KeptCell, PrepareContext, PrepareInputs};
 
 /// What one preparation gave back.
 pub(crate) struct Outcome {
@@ -54,11 +58,24 @@ pub(crate) struct Outcomes {
     pub(crate) waiter: OnceLock<Thread>,
     /// The board, told that node S3 has work.
     pub(crate) board: Arc<ModuleBoard>,
+    /// What each module present shares with its preparations for the life of the host, at its
+    /// place: made when the host is born.
+    pub(crate) shelves: Box<[ModuleShelf]>,
+}
+
+/// What one module present shares with its preparations for the life of the host.
+pub(crate) struct ModuleShelf {
+    /// The cell of the value the module keeps for the host, a clone of which each preparation
+    /// holds: what it writes there outlives the preparation, whatever its outcome.
+    pub(crate) kept: KeptCell,
+    /// The topics the sets of commands of the module declare: those it may emit.
+    pub(crate) topics: Box<[&'static str]>,
 }
 
 impl Drop for Outcomes {
     /// The outcomes not taken — what the modules prepared, offered or kept — drop caught, on
-    /// whichever thread lets the queue go last.
+    /// whichever thread lets the queue go last; then a value a preparation handed the host after
+    /// the host ended, the cells held by nothing else by then.
     fn drop(&mut self) {
         while let Some(outcome) = self.results.pop() {
             let name = self
@@ -67,6 +84,19 @@ impl Drop for Outcomes {
                 .get(outcome.place)
                 .map_or(ModuleName(""), |entry| entry.name);
             drop_caught(&self.board.counts, name, outcome);
+        }
+        for (place, shelf) in self.shelves.iter_mut().enumerate().rev() {
+            let left = Arc::get_mut(&mut shelf.kept).and_then(|cell| {
+                cell.get_mut()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+            });
+            let name = self
+                .board
+                .entries
+                .get(place)
+                .map_or(ModuleName(""), |entry| entry.name);
+            drop_caught(&self.board.counts, name, left);
         }
     }
 }
@@ -140,12 +170,24 @@ impl SteppedJob for PrepareJob {
     fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
         let started = self.clock.now();
         let kept = self.inputs.kept.take();
+        // One shelf per module present, at its place: the place of a job is always one. The
+        // context holds a clone of the cell of the value kept for the host, which outlives it
+        // whatever the outcome — a panic, a failure, an abandon.
+        let shelf = &self.outcomes.shelves[self.place];
+        let share = HostShare {
+            kept: Arc::clone(&shelf.kept),
+            topics: &shelf.topics,
+            board: &self.outcomes.board,
+            place: self.place,
+            instance: self.instance,
+        };
         let mut context = PrepareContext::new(
             self.present.name,
             &self.inputs,
             (&self.opener, &self.facts_out),
             ctx,
             kept,
+            share,
         );
         let module = self.present.module;
         // What the panic left half built is dropped with the unwinding; nothing of it is read.

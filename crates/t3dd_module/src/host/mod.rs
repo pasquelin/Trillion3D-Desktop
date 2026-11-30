@@ -28,7 +28,7 @@ mod switch_rules;
 mod waiting;
 
 use std::num::NonZeroUsize;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
@@ -55,7 +55,7 @@ use crate::offer::OfferPlace;
 use crate::order::place;
 use crate::output::{LeftOver, StartOutput};
 use board::{BoardEntry, DeclaredNames, SwitchBoard};
-use prepare_job::Outcomes;
+use prepare_job::{ModuleShelf, Outcomes};
 use reads::FactReads;
 use recipe::RecipePart;
 use switch_outcomes::{OutcomeRing, ReasonTable, ring_capacity};
@@ -254,11 +254,13 @@ impl Drop for ModuleHost {
     /// module by module in the reverse order of the sort, as every teardown goes, what it made
     /// — prepared, running, kept or offered values — drops caught, a module before what it
     /// requires: a drop that panics never leaves the host as it goes, during another panic too;
-    /// its state is published off and the switches waiting on it answered. The outcomes not
-    /// taken drop caught with their queue.
+    /// its state is published off and the switches waiting on it answered. Then the value each
+    /// module kept for the host, in the same order, each dropped caught out of the lock of its
+    /// cell. The outcomes not taken drop caught with their queue.
     fn drop(&mut self) {
         self.board.close_recipes();
         self.drop_all();
+        self.drop_kept();
     }
 }
 
@@ -426,6 +428,7 @@ impl ModuleHost {
             results: BoundedQueue::new(capacity),
             waiter: OnceLock::new(),
             board: Arc::clone(&board),
+            shelves: modules.iter().map(shelf_of).collect(),
         });
         let heads = rule_codes();
         let rules = SwitchRules::new(&links, &needs_admin, reserve, bound, heads);
@@ -595,6 +598,38 @@ impl ModuleHost {
         };
         self.history.push(change);
         serve::Said { change, said }
+    }
+
+    /// Empties the cell of the value each module kept for the host, in the reverse order of the
+    /// sort, each value dropped caught once the lock of its cell is let go: the end of the host,
+    /// one of the takers of that lock with the preparations.
+    fn drop_kept(&self) {
+        for (place, shelf) in self.outcomes.shelves.iter().enumerate().rev() {
+            let kept = shelf
+                .kept
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            let name = self
+                .modules
+                .get(place)
+                .map_or(ModuleName(""), |module| module.present.name);
+            serve::drop_caught(&self.board.counts, name, kept);
+        }
+    }
+}
+
+/// The shelf of the module `module`, made when the host is born: the cell of the value it keeps
+/// for the host, empty, and the topics its sets of commands declare.
+fn shelf_of(module: &Hosted) -> ModuleShelf {
+    ModuleShelf {
+        kept: Arc::new(Mutex::new(None)),
+        topics: module
+            .declarations
+            .command_sets()
+            .iter()
+            .flat_map(|set| set.topics.iter().map(|topic| topic.name))
+            .collect(),
     }
 }
 

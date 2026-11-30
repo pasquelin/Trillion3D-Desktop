@@ -13,6 +13,7 @@
 //! - [`prepare`]: what its step `prepare` reads.
 //! - [`opener`]: what it opens of the scheduler, out of a step, under its own name.
 //! - [`facts`]: the facts it gives, published through its outbox.
+//! - [`TopicEmitter`]: what emits its own topics, while it runs.
 //! - [`offer`]: a value passed from a module required to the module that requires it.
 //! - [`settings`]: the settings of the host of the modules.
 //! - [`output`]: what its installation registers, and what its stop gives back.
@@ -30,6 +31,7 @@ pub mod codes;
 pub mod commands;
 pub mod contract;
 pub mod declarations;
+mod emitter;
 pub mod facts;
 pub mod fingerprint;
 pub mod host;
@@ -47,6 +49,7 @@ pub use contract::{
     ServiceContext,
 };
 pub use declarations::{DeclaredAccount, DeclaredChannel, DeclaredKeys, ModuleDeclarations};
+pub use emitter::TopicEmitter;
 pub use facts::FactOutbox;
 pub use fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint, check_load_fingerprint};
 pub use host::{
