@@ -182,9 +182,11 @@ impl Effects {
     /// Buffers for `places` places and `modules` modules.
     pub(crate) fn with_room(places: usize, modules: usize) -> Self {
         Self {
+            // One entry answers each place once at most: an answered place leaves its list.
             answers: Vec::with_capacity(places),
             // One entry ends the switch-on of each module once at most.
             failed_starts: Vec::with_capacity(modules),
+            // One entry changes the demand of each module once at most.
             wanted: Vec::with_capacity(modules),
             // One entry ends each module once at most.
             acts: Vec::with_capacity(modules),
@@ -384,6 +386,7 @@ impl SwitchRules {
             bound,
             published: vec![StateByte::Off; count],
             reach: vec![false; count],
+            // One more than the modules: the walk of a failure pushes its start unmarked.
             stack: Vec::with_capacity(count.saturating_add(1)),
             #[cfg(test)]
             fault: None,
@@ -408,12 +411,6 @@ impl SwitchRules {
     }
 
     // --- What the host reads.
-
-    /// The modules.
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.modules.len()
-    }
 
     /// Whether a request waits on the module at `module`.
     #[cfg(test)]
@@ -590,13 +587,9 @@ impl SwitchRules {
     pub(crate) fn apply(&mut self, place: u32, invocation: u64, request: u64, out: &mut Effects) {
         out.clear();
         let request = SwitchRequest::of_word(request);
-        let Some(decision) = self.place_mut(place) else {
+        if !self.keep_request(place, invocation, request.kind) {
             return;
-        };
-        decision.invocation = invocation;
-        decision.kind = request.kind;
-        decision.next = NO_PLACE;
-        decision.named.fill(0);
+        }
         let module = usize::try_from(request.module).unwrap_or(usize::MAX);
         if module >= self.modules.len() {
             let head = self.failed(request.kind, self.codes.unavailable);
@@ -626,14 +619,22 @@ impl SwitchRules {
     ) {
         out.clear();
         let request = SwitchRequest::of_word(request);
-        if let Some(decision) = self.place_mut(place) {
-            decision.invocation = invocation;
-            decision.kind = request.kind;
-            decision.next = NO_PLACE;
-            decision.named.fill(0);
-        }
+        self.keep_request(place, invocation, request.kind);
         let head = self.failed(request.kind, self.codes.host_stopped);
         self.answer(place, head, out);
+    }
+
+    /// Keeps for `place` the request of `invocation`, of `kind`, in no list and naming nothing
+    /// yet: whether the place is one of the reserve.
+    fn keep_request(&mut self, place: u32, invocation: u64, kind: SwitchKind) -> bool {
+        let Some(decision) = self.place_mut(place) else {
+            return false;
+        };
+        decision.invocation = invocation;
+        decision.kind = kind;
+        decision.next = NO_PLACE;
+        decision.named.fill(0);
+        true
     }
 
     /// An event of the host.
@@ -786,12 +787,22 @@ impl SwitchRules {
             self.answer(place, head, out);
             return;
         }
-        if !cascade {
-            self.reach.fill(false);
-            if let Some(flag) = self.reach.get_mut(x) {
-                *flag = true;
+        // Past the refusal, a switch-off without `cascade` has no dependent asked: the walk
+        // marked X alone. Only the fault that lets it pass has dependents to unmark.
+        fault!(
+            self,
+            DisableUnderDependent,
+            if !cascade {
+                self.reach.fill(false);
+                if let Some(flag) = self.reach.get_mut(x) {
+                    *flag = true;
+                }
             }
-        }
+        );
+        debug_assert!(
+            cascade || (0..self.modules.len()).all(|at| at == x || !self.reach[at]),
+            "a switch-off without cascade withdraws its module alone"
+        );
         if !admin && fault!(self, CascadeWithoutAdmin, false, true) {
             let needs = (0..self.modules.len())
                 .find(|&at| self.reach[at] && self.modules[at].needs_admin && (at != x || asked));
@@ -858,8 +869,9 @@ impl SwitchRules {
     /// Marks in `reach` the module at `x` and its requirements at any depth whose demand is
     /// withdrawn (R(X)). A module is marked when it is pushed, so it is pushed once at most and
     /// the stack never outgrows the room made at birth; the walk never goes below a module
-    /// asked, whose requirements are asked already (the invariant D). Each requirement is
-    /// looked at once at most: nothing allocated, at most one look per link.
+    /// asked, whose requirements are asked already (the invariant D). The requirements of a
+    /// module are looked at when it is popped, once: nothing allocated, at most one look per
+    /// link.
     fn walk_requirements(&mut self, x: usize) {
         self.reach.fill(false);
         self.stack.clear();
@@ -928,10 +940,11 @@ impl SwitchRules {
                         dep.asked
                     )
                 });
-                if counted && !self.reach.get(dependent).copied().unwrap_or(true) {
-                    if let Some(flag) = self.reach.get_mut(dependent) {
-                        *flag = true;
-                    }
+                if counted
+                    && let Some(flag) = self.reach.get_mut(dependent)
+                    && !*flag
+                {
+                    *flag = true;
                     self.stack.push(dependent);
                 }
             }
@@ -1038,15 +1051,21 @@ impl SwitchRules {
             match self.phase(dependent) {
                 RulePhase::Prepared | RulePhase::Blocked => {
                     self.note_failed_start(dependent, required.cause, required.code, out);
-                    self.withdraw(dependent, out);
-                    if let Some(it) = self.modules.get_mut(dependent) {
-                        it.ending = Some(required);
-                    }
-                    out.acts.push(Act::EndUnstarted(dependent));
+                    self.impose(dependent, required, Act::EndUnstarted(dependent), out);
                 }
                 _ => self.fail_one(dependent, required, out),
             }
         }
+    }
+
+    /// Withdraws the demand of the module at `module` and imposes on it the end `ending`, which
+    /// `act` does.
+    fn impose(&mut self, module: usize, ending: Ending, act: Act, out: &mut Effects) {
+        self.withdraw(module, out);
+        if let Some(it) = self.modules.get_mut(module) {
+            it.ending = Some(ending);
+        }
+        out.acts.push(act);
     }
 
     /// The module at `module`, not running, fails with `failure`: its demand withdrawn, its
@@ -1104,10 +1123,11 @@ impl SwitchRules {
                     .modules
                     .get(dependent)
                     .is_some_and(|dep| dep.asked || dep.phase != RulePhase::Off);
-                if taken && !self.reach.get(dependent).copied().unwrap_or(true) {
-                    if let Some(flag) = self.reach.get_mut(dependent) {
-                        *flag = true;
-                    }
+                if taken
+                    && let Some(flag) = self.reach.get_mut(dependent)
+                    && !*flag
+                {
+                    *flag = true;
                     self.stack.push(dependent);
                 }
             }
@@ -1132,34 +1152,21 @@ impl SwitchRules {
                 continue;
             }
             match self.phase(dependent) {
-                RulePhase::On => {
-                    self.withdraw(dependent, out);
-                    if let Some(it) = self.modules.get_mut(dependent) {
-                        it.ending = Some(required);
-                    }
-                    out.acts.push(Act::Stop(dependent));
-                }
+                RulePhase::On => self.impose(dependent, required, Act::Stop(dependent), out),
                 RulePhase::Prepared | RulePhase::Blocked => {
                     self.note_failed_start(dependent, required.cause, required.code, out);
-                    self.withdraw(dependent, out);
-                    if let Some(it) = self.modules.get_mut(dependent) {
-                        it.ending = Some(required);
-                    }
-                    out.acts.push(Act::EndUnstarted(dependent));
+                    self.impose(dependent, required, Act::EndUnstarted(dependent), out);
                 }
                 RulePhase::Off | RulePhase::Preparing => {
                     self.fail_one(dependent, required, out);
                 }
             }
         }
-        self.withdraw(module, out);
-        if let Some(it) = self.modules.get_mut(module) {
-            it.ending = Some(Ending {
-                cause: ChangeCause::Failure,
-                code: self.codes.panicked,
-            });
-        }
-        out.acts.push(Act::TearDown(module));
+        let panicked = Ending {
+            cause: ChangeCause::Failure,
+            code: self.codes.panicked,
+        };
+        self.impose(module, panicked, Act::TearDown(module), out);
     }
 
     /// The host stops, every request deposited applied: every module loses its demand; the
@@ -1176,14 +1183,10 @@ impl SwitchRules {
             code: self.codes.start_cancelled,
         };
         for module in (0..self.modules.len()).rev() {
+            // Read once: nothing below takes a switch-off out of the list.
             let cause = self.end_cause(module, stop.cause);
             self.note_failed_start(module, cause, stop.code, out);
-            if self.modules[module].asked {
-                self.modules[module].asked = false;
-                self.modules[module].asked_by = 0;
-                out.wanted.push(module);
-            }
-            self.touch(module, out);
+            self.withdraw(module, out);
             let act = match self.phase(module) {
                 RulePhase::On => Some(Act::Stop(module)),
                 RulePhase::Prepared | RulePhase::Blocked => Some(Act::EndUnstarted(module)),
@@ -1199,15 +1202,12 @@ impl SwitchRules {
                         self.undo(module, SwitchKind::Enable, stop.code, out);
                     }
                     self.modules[module].ending = Some(fall.unwrap_or(Ending {
-                        cause: self.end_cause(module, stop.cause),
+                        cause,
                         code: stop.code,
                     }));
                     out.acts.push(act);
                 }
-                None => {
-                    let cause = self.end_cause(module, stop.cause);
-                    self.answer_ends(module, cause, stop.code, true, out);
-                }
+                None => self.answer_ends(module, cause, stop.code, true, out),
             }
         }
     }
@@ -1681,7 +1681,6 @@ mod tests {
     #[test]
     fn a_failure_imposed_on_a_preparation_keeps_its_fall() {
         let (mut rules, mut out) = one_module();
-        assert_eq!(rules.len(), 1);
         rules.apply(0, 1, word(SwitchKind::Enable), &mut out);
         assert!(out.answers.is_empty(), "the switch-on waits on its module");
         rules.event(HostEvent::PreparationPosted(0), &mut out);
@@ -1769,7 +1768,6 @@ mod tests {
             .word()
         };
         for (place, module) in [(0, count - 2), (1, count - 1)] {
-            out.clear();
             rules.links_looked = 0;
             rules.apply(place, u64::from(place) + 1, request(module), &mut out);
             assert!(
