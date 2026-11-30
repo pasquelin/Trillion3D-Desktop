@@ -300,7 +300,7 @@ pub struct InputShared {
     /// when it changes; presses are accepted when either is set. Read by a producer off the
     /// main thread once per event.
     presses: AtomicU8,
-    producers: Box<[CacheAligned<ProducerCounters>]>,
+    producers: Box<[Arc<CacheAligned<ProducerCounters>>]>,
     /// The places of the fingers of a ring: an injected touch names one of them.
     pub(crate) touch_points: u16,
     pub(crate) injection: BoundedQueue<InputRecord>,
@@ -343,7 +343,7 @@ impl InputShared {
                 FOCUS_BIT
             }),
             producers: (0..producers)
-                .map(|_| CacheAligned(ProducerCounters::default()))
+                .map(|_| Arc::new(CacheAligned(ProducerCounters::default())))
                 .collect(),
             touch_points: sizes.touch_points.get(),
             injection: BoundedQueue::new(sizes.records),
@@ -546,6 +546,8 @@ pub struct ProducerRing {
     ends: Arc<FingerEnds>,
     last_at: Nanos,
     counts: RingCounts,
+    /// The counts of its producer, reached without an index.
+    counters: Arc<CacheAligned<ProducerCounters>>,
     seq: u32,
     shared: Arc<InputShared>,
 }
@@ -992,7 +994,7 @@ impl ProducerRing {
     /// without a trace.
     #[cold]
     fn refused(&mut self, refusal: Written) -> Written {
-        let counters = self.shared.counters(self.kind);
+        let counters = &self.counters;
         let (local, shared) = match refusal {
             Written::StaleDevice => (&mut self.counts.stale_device, &counters.stale_device),
             Written::TouchPointsFull => (
@@ -1017,7 +1019,7 @@ impl ProducerRing {
     fn stamp(&mut self, time: EventTime) -> (Nanos, RecordFlags) {
         let (at, stamped, rejected) = self.shared.stamps.stamp(time);
         if rejected {
-            let counters = self.shared.counters(self.kind);
+            let counters = &self.counters;
             bump(
                 &mut self.counts.stamp_rejected,
                 &counters.stamp_rejected,
@@ -1034,7 +1036,7 @@ impl ProducerRing {
     /// An instant raised to the last record's, counted.
     #[cold]
     fn raised(&mut self) -> (Nanos, RecordFlags) {
-        let counters = self.shared.counters(self.kind);
+        let counters = &self.counters;
         bump(
             &mut self.counts.time_raised,
             &counters.time_raised,
@@ -1076,14 +1078,14 @@ impl ProducerRing {
         if self.records.push(record).is_err() {
             return false;
         }
-        let counters = self.shared.counters(self.kind);
+        let counters = &self.counters;
         bump(&mut self.counts.pushed, &counters.pushed, Ordering::Relaxed);
         true
     }
 
     /// Counts a record that did not fit.
     fn overflow(&mut self) -> Written {
-        let counters = self.shared.counters(self.kind);
+        let counters = &self.counters;
         bump(
             &mut self.counts.overflowed,
             &counters.overflowed,
@@ -1095,10 +1097,7 @@ impl ProducerRing {
 
 impl Drop for ProducerRing {
     fn drop(&mut self) {
-        self.shared
-            .counters(self.kind)
-            .open
-            .store(false, Ordering::Relaxed);
+        self.counters.open.store(false, Ordering::Relaxed);
     }
 }
 
@@ -1270,7 +1269,7 @@ impl InputRings {
             return None;
         }
         let (records, consumer) = SpscRing::new(self.sizes.records);
-        let counters = self.shared.counters(kind);
+        let counters = Arc::clone(self.shared.producers.get(kind.index())?);
         counters.open.store(true, Ordering::Relaxed);
         counters
             .capacity
@@ -1294,7 +1293,8 @@ impl InputRings {
             fingers: vec![Place::Free; places].into_boxed_slice(),
             ends,
             last_at: Nanos(0),
-            counts: RingCounts::of(counters),
+            counts: RingCounts::of(&counters),
+            counters,
             seq: 0,
             shared: Arc::clone(&self.shared),
         })

@@ -225,7 +225,9 @@ impl InjectionPort {
         // The order in the queue, and the number an injected axis keeps: the low bits of the
         // number of the injection.
         let seq = low_word(number);
-        let mut record = record_of(event, device.compact());
+        let Some(mut record) = record_of(event, device.compact()) else {
+            return Err(InputError::TextTooLong);
+        };
         record.at_ns = event.at.0;
         record.flags = RecordFlags::INJECTED;
         record.seq = seq;
@@ -256,27 +258,35 @@ impl InjectionPort {
     }
 }
 
-/// The record of `event`, checked, for the device of compact form `device`.
-fn record_of(event: &InjectedEvent<'_>, device: u32) -> InputRecord {
+/// The record of `event`, checked, for the device of compact form `device`: `None` for a
+/// text without its text or past what one record carries, which `check` refused already.
+fn record_of(event: &InjectedEvent<'_>, device: u32) -> Option<InputRecord> {
+    let window = event.window;
     match event.kind {
-        InputKind::Key | InputKind::Button => {
-            InputRecord::front(event.kind, device, event.window, event.code, pressed(event))
-        }
-        InputKind::Axis => InputRecord::axis(device, event.window, event.code, axis_value(event)),
-        InputKind::Touch => InputRecord::touch(
+        InputKind::Key | InputKind::Button => Some(InputRecord::front(
+            event.kind,
             device,
-            event.window,
+            window,
             event.code,
-            event.phase.unwrap_or(TouchPhase::Cancel),
+            pressed(event),
+        )),
+        InputKind::Axis => Some(InputRecord::axis(
+            device,
+            window,
+            event.code,
+            axis_value(event),
+        )),
+        InputKind::Touch => Some(InputRecord::touch(
+            device,
+            window,
+            event.code,
+            event.phase?,
             event.value,
             event.pressure,
-        ),
-        InputKind::Text => InputRecord::text_piece(device, event.window, event.text.unwrap_or(""))
-            .unwrap_or_else(|| {
-                InputRecord::new(InputKind::Text, device, event.window, 0, event.at)
-            }),
+        )),
+        InputKind::Text => InputRecord::text_piece(device, window, event.text?),
         InputKind::Relative | InputKind::Wheel | InputKind::Attach | InputKind::Detach => {
-            InputRecord::motion(event.kind, device, event.window, event.value)
+            Some(InputRecord::motion(event.kind, device, window, event.value))
         }
     }
 }
