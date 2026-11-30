@@ -660,9 +660,16 @@ impl Text {
             };
         }
         let (kept, used) = self.keep(style, text, room - ellipsis_width, cut);
-        let (pieces, kept) = match cut {
-            Cut::End => ([&text[..kept], ellipsis], 0),
-            Cut::Start => ([ellipsis, &text[kept..]], 1),
+        // The pieces lie from left to right: a text from right to left has its end at its left.
+        let ends_left = (cut == Cut::End) == self.runs_right_to_left(style, text);
+        let piece = match cut {
+            Cut::End => &text[..kept],
+            Cut::Start => &text[kept..],
+        };
+        let (pieces, kept) = if ends_left {
+            ([ellipsis, piece], 1)
+        } else {
+            ([piece, ellipsis], 0)
         };
         Fitted {
             pieces,
@@ -807,7 +814,23 @@ impl Text {
         let place = smooth.place(&look, sizes, text);
         let layout = smooth.layouts.get(place);
         let (shown_at, used) = keep_clusters(layout, room, cut);
-        (source_index(text, shown_at, look.case), used)
+        (source_index(text, shown_at, (look.case, cut)), used)
+    }
+
+    /// Whether `text` in `style` runs from right to left (its ellipsis then lies at its left
+    /// when its end is cut). Laid out once, as it is drawn.
+    fn runs_right_to_left(&self, style: Style, text: &str) -> bool {
+        let Some(smooth) = &self.smooth else {
+            return false;
+        };
+        let look = STYLES[place(style)];
+        if look.direct && text.chars().all(is_direct) {
+            return false;
+        }
+        let sizes = self.sizes(&look);
+        let mut smooth = smooth.borrow_mut();
+        let place = smooth.place(&look, sizes, text);
+        smooth.layouts.get(place).is_rtl()
     }
 
     /// Lays out the `pieces` one after the other in `style` from `x`, drawing them on the canvas
@@ -1022,12 +1045,12 @@ impl Smooth {
             capitals,
             ..
         } = self;
-        // A control character takes no room: it is left out of the line, as are the small letters
-        // of a style in capitals, put in capitals first.
-        let rewritten = look.case == Case::Capitals || text.chars().any(char::is_control);
+        // A control character or a separator of lines takes no room: it is left out of the line,
+        // as are the small letters of a style in capitals, put in capitals first.
+        let rewritten = look.case == Case::Capitals || text.chars().any(left_out);
         let shown: &str = if rewritten {
             capitals.clear();
-            for character in text.chars().filter(|character| !character.is_control()) {
+            for character in text.chars().filter(|character| !left_out(*character)) {
                 match look.case {
                     Case::AsWritten => capitals.push(character),
                     Case::Capitals => capitals.extend(character.to_uppercase()),
@@ -1107,7 +1130,7 @@ fn register(fonts: &mut FontContext, path: &Path) -> Result<(String, bool), Text
         reason,
     };
     let bytes = std::fs::read(path).map_err(|error| failed(error.to_string()))?;
-    let variable = skrifa::FontRef::new(&bytes)
+    let variable = skrifa::FontRef::from_index(&bytes, 0)
         .map_err(|error| failed(error.to_string()))?
         .axes()
         .iter()
@@ -1237,21 +1260,32 @@ fn keep_clusters(layout: &Layout<()>, room: f32, cut: Cut) -> (usize, f32) {
     }
 }
 
-/// The byte of `text` whose line, laid out in `case` without its control characters, starts at
-/// the byte `shown` of that line.
-fn source_index(text: &str, shown: usize, case: Case) -> usize {
+/// The byte of `text` whose line, laid out in `case` without the characters it leaves out, starts
+/// at the byte `shown` of that line. A byte inside the capitals of one character (« ß » made
+/// « SS ») gives that character when the end is cut (never a letter more than measured) and the
+/// next when the start is.
+fn source_index(text: &str, shown: usize, (case, cut): (Case, Cut)) -> usize {
     let mut reached = 0;
     for (at, character) in text.char_indices() {
         if reached >= shown {
             return at;
         }
-        reached += match (character.is_control(), case) {
+        reached += match (left_out(character), case) {
             (true, _) => 0,
             (false, Case::AsWritten) => character.len_utf8(),
             (false, Case::Capitals) => character.to_uppercase().map(char::len_utf8).sum(),
         };
+        if reached > shown && cut == Cut::End {
+            return at;
+        }
     }
     text.len()
+}
+
+/// Whether `character` is left out of a line: a control character, or a separator of lines or
+/// of paragraphs, which would break the one line.
+fn left_out(character: char) -> bool {
+    character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
 }
 
 /// The place of `style` in [`STYLES`], which holds the styles in the order they are declared.
