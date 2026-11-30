@@ -34,6 +34,10 @@ use winit::keyboard::KeyCode;
 use crate::command::Action;
 use crate::editor_windows::Part;
 use crate::labels::Language;
+use crate::panels::{
+    LIST_GAME_VIEW as GAME_VIEW, LIST_GEN_FAMILY as GEN_FAMILY,
+    LIST_GEN_OPERATION as GEN_OPERATION, LIST_SCENE_ORDER as SCENE_ORDER,
+};
 use crate::session::{PanelId, WindowKind};
 use crate::shell::Row;
 use crate::surfaces::Owner;
@@ -157,6 +161,9 @@ pub(crate) enum Gesture {
     Swatch,
     /// Clicks the middle of this piece of the main window, as the mouse would.
     ClickPiece(Hit),
+    /// The application passes to the background (another comes in front), as the system says
+    /// it: no window of the editor has the focus.
+    Leave,
 }
 
 /// A place the mouse is moved to.
@@ -222,6 +229,8 @@ pub(crate) struct Seen {
     pub(crate) opened: Option<Owner>,
     pub(crate) opened_passes: bool,
     pub(crate) tip: bool,
+    /// The line chosen in each list of the panels, by its place.
+    pub(crate) lists: [usize; crate::panels::LISTS],
 }
 
 /// What a step waits for once its order is given.
@@ -279,6 +288,8 @@ enum Expect {
     SurfacePasses,
     /// Images where what is under the pointer has the words of a tooltip for the system, or not.
     Tip(bool),
+    /// Images where the list of the panels of this place has chosen this line.
+    List(u8, usize),
     /// The preview asked to quit.
     Quit,
 }
@@ -628,10 +639,38 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::GameMode, true)),
                 Expect::Panel(PanelId::GameMode, true),
             ),
+            // The view of the game: its list opens, a line chosen in it is kept.
+            step(
+                Gesture::ClickPiece(Hit::List(GAME_VIEW)),
+                Expect::Surface(Some(Owner::List(GAME_VIEW))),
+            ),
+            step(Gesture::ChooseInSurface(1), Expect::List(GAME_VIEW, 1)),
             step(
                 Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
                 Expect::Panel(PanelId::SceneTree, true),
             ),
+            // The order of the tree: chosen in its list; closed by a press away in the view, and
+            // when the application passes to the background.
+            step(
+                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
+                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+            ),
+            step(Gesture::ChooseInSurface(2), Expect::List(SCENE_ORDER, 2)),
+            step(
+                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
+                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+            ),
+            step(
+                Gesture::Point(Target::Away),
+                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+            ),
+            step(Gesture::Press, Expect::Surface(None)),
+            step(Gesture::Release, Expect::Surface(None)),
+            step(
+                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
+                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+            ),
+            step(Gesture::Leave, Expect::Surface(None)),
             step(
                 Gesture::Click(Action::Panel(PanelId::Generation, true)),
                 Expect::Panel(PanelId::Generation, true),
@@ -645,6 +684,28 @@ impl SelfTest {
             step(
                 Gesture::ClickPiece(Hit::Model),
                 Expect::Surface(Some(Owner::Model)),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            // The family of the generation, then what it makes: another family, its first
+            // operation.
+            step(
+                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Expect::Surface(Some(Owner::List(GEN_FAMILY))),
+            ),
+            step(Gesture::ChooseInSurface(1), Expect::List(GEN_FAMILY, 1)),
+            step(
+                Gesture::ClickPiece(Hit::List(GEN_OPERATION)),
+                Expect::Surface(Some(Owner::List(GEN_OPERATION))),
+            ),
+            step(Gesture::ChooseInSurface(2), Expect::List(GEN_OPERATION, 2)),
+            step(
+                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Expect::Surface(Some(Owner::List(GEN_FAMILY))),
+            ),
+            step(Gesture::ChooseInSurface(0), Expect::List(GEN_OPERATION, 0)),
+            step(
+                Gesture::ClickPiece(Hit::List(GEN_OPERATION)),
+                Expect::Surface(Some(Owner::List(GEN_OPERATION))),
             ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
             step(
@@ -895,6 +956,7 @@ impl SelfTest {
             Expect::Surface(owner) => seen.opened == owner,
             Expect::SurfacePasses => seen.opened.is_some() && seen.opened_passes,
             Expect::Tip(shown) => seen.tip == shown,
+            Expect::List(place, line) => seen.lists.get(usize::from(place)) == Some(&line),
             Expect::Typed(place, words) => seen
                 .typed
                 .get(usize::from(place))
@@ -1012,6 +1074,7 @@ mod tests {
             opened: None,
             opened_passes: false,
             tip: false,
+            lists: [0; crate::panels::LISTS],
         }
     }
 

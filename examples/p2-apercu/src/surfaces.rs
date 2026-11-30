@@ -158,6 +158,15 @@ impl SurfaceHost {
         })
     }
 
+    /// Whether the window of the surface shown has the focus.
+    pub(crate) fn has_focus(&self) -> bool {
+        self.shown.is_some()
+            && self
+                .pane
+                .as_ref()
+                .is_some_and(|(pane, _)| pane.window.has_focus())
+    }
+
     /// The size the surface shown was given, in pixels.
     pub(crate) fn size(&self) -> (i64, i64) {
         self.shown

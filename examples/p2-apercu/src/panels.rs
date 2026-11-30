@@ -319,13 +319,13 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
     ),
 ];
 
-/// The bar of a side panel (§3.1, rule 2): a line under the title, the search growing, then its
-/// lists to choose from; a rule under it. The body under it.
+/// The bar of a side panel (§3.1, rule 2): a line under the title, the search growing, then the
+/// list of place `after` to choose from, `points` wide; a rule under it. The body under it.
 fn bar(
     paint: &mut Paint<'_>,
     (body, panel): (Rect, PanelId),
     before: Option<Icon>,
-    after: &[(&str, f64)],
+    after: Option<(u8, f64)>,
 ) -> Rect {
     let line = paint.p(theme::CONTROL) + 2 * paint.p(theme::INSET);
     let (bar, rest) = body.split_top(line);
@@ -348,9 +348,11 @@ fn bar(
         x += control + inset;
     }
     let mut right = bar.right() - inset;
-    for (words, points) in after.iter().rev() {
-        let width = paint.p(*points);
-        paint.select(Rect::new(right - width, y, width, control), words, true);
+    if let Some((place, points)) = after {
+        let width = paint.p(points);
+        let (words, count, chosen) = kept_choices(place, paint.language, &paint.inputs.list_chosen);
+        let shown = words[..count].get(chosen).copied().unwrap_or("");
+        paint.list(Rect::new(right - width, y, width, control), place, shown);
         right -= width + inset;
     }
     if let Some(index) = crate::ui::search_of(panel) {
@@ -390,7 +392,7 @@ pub(crate) fn quality(paint: &mut Paint<'_>, rect: Rect, samples: &crate::sample
     let inset = paint.p(theme::INSET);
     let gap = paint.p(theme::GAP);
     let mut y = body.y + inset;
-    for place in LIST_QUALITY_FIRST..u8::try_from(LISTS).unwrap_or(u8::MAX) {
+    for place in LIST_QUALITY_FIRST..LIST_QUALITY_END {
         let Some((rank, _)) = list_setting(place) else {
             continue;
         };
@@ -402,7 +404,8 @@ pub(crate) fn quality(paint: &mut Paint<'_>, rect: Rect, samples: &crate::sample
         };
         let line = Rect::new(body.x + inset, y, body.width - 2 * inset, control);
         let room = paint.property(line, title);
-        let (words, count, chosen) = list_choices(place, paint.language, (samples, 0));
+        let chosen = &paint.inputs.list_chosen;
+        let (words, count, chosen) = list_choices(place, paint.language, (samples, chosen));
         let shown = words[..count].get(chosen).copied().unwrap_or("");
         paint.list(room, place, shown);
         y += control + gap;
@@ -477,10 +480,21 @@ impl Models for SampleModels {
 /// of the quality of the rendering follow it, a line of the settings of the quality each.
 pub(crate) const LIST_BACKGROUND: u8 = 0;
 const LIST_QUALITY_FIRST: u8 = 1;
+/// The place past the lists of the quality.
+const LIST_QUALITY_END: u8 = 10;
+/// The places of the lists the engine does not hold yet, whose choice the list keeps: the order
+/// of the tree of the scene, the family and the operation of a generation, the view of the game
+/// of the project, then the view and the interface of the scene.
+pub(crate) const LIST_SCENE_ORDER: u8 = 10;
+pub(crate) const LIST_GEN_FAMILY: u8 = 11;
+pub(crate) const LIST_GEN_OPERATION: u8 = 12;
+pub(crate) const LIST_GAME_VIEW: u8 = 13;
+const LIST_SCENE_VIEW: u8 = 14;
+const LIST_SCENE_INTERFACE: u8 = 15;
 
 /// The count of the lists of the panels: the background, the preset and the eight groups of the
-/// quality.
-pub(crate) const LISTS: usize = 10;
+/// quality, then the lists the engine does not hold yet.
+pub(crate) const LISTS: usize = 16;
 
 /// The most choices a list of a panel offers.
 pub(crate) const LIST_CHOICES_MOST: usize = 8;
@@ -488,10 +502,87 @@ pub(crate) const LIST_CHOICES_MOST: usize = 8;
 /// The backgrounds of example of a scene.
 const BACKGROUNDS: [Label; 2] = [Label::PhysicalSky, Label::FieldBackgroundColour];
 
+/// The orders of the tree of the scene.
+const SCENE_ORDERS: [Label; 3] = [
+    Label::SceneOrder,
+    Label::SortAscending,
+    Label::SortDescending,
+];
+
+/// The families of a generation, with what each makes (as the editor of the style names them).
+const GEN_FAMILIES: [(Label, &[Label]); 7] = [
+    (
+        Label::GenFamilyImage,
+        &[
+            Label::GenTextToImage,
+            Label::GenImageToImage,
+            Label::GenInpaint,
+            Label::GenOutpaint,
+            Label::GenGuided,
+            Label::GenReference,
+        ],
+    ),
+    (
+        Label::GenFamilyVideo,
+        &[
+            Label::GenTextToVideo,
+            Label::GenImageToVideo,
+            Label::GenVideoToVideo,
+        ],
+    ),
+    (
+        Label::GenFamily3d,
+        &[
+            Label::GenTextTo3d,
+            Label::GenImageTo3d,
+            Label::Gen3dTo3d,
+            Label::GenRig,
+            Label::GenMotion,
+        ],
+    ),
+    (
+        Label::GenFamilyAudio,
+        &[
+            Label::GenTextToAudio,
+            Label::GenAudioToAudio,
+            Label::GenVideoToAudio,
+        ],
+    ),
+    (
+        Label::GenFamilyTexture,
+        &[
+            Label::GenTextToTexture,
+            Label::GenImageToTexture,
+            Label::GenGuidedTexture,
+            Label::GenReferenceTexture,
+        ],
+    ),
+    (
+        Label::GenFamilySky,
+        &[Label::GenTextToPanorama, Label::GenImageToPanorama],
+    ),
+    (
+        Label::GenFamilyRetouch,
+        &[Label::GenUpscale, Label::GenCutout, Label::GenVectorize],
+    ),
+];
+
+/// The views a game is played in.
+const GAME_VIEWS: [Label; 5] = [
+    Label::GmFirstPerson,
+    Label::GmThirdPerson,
+    Label::GmTopDown,
+    Label::GmVehicle,
+    Label::GmAircraft,
+];
+
 /// The line of the settings of example the list of place `place` sets, if it sets one (a list of
 /// the quality of the rendering), and its rank among the lines.
 pub(crate) fn list_setting(place: u8) -> Option<(usize, &'static str)> {
     use crate::sample_data::{PageId, ROWS};
+    if place >= LIST_QUALITY_END {
+        return None;
+    }
     let rank = usize::from(place.checked_sub(LIST_QUALITY_FIRST)?);
     ROWS.iter()
         .enumerate()
@@ -500,21 +591,56 @@ pub(crate) fn list_setting(place: u8) -> Option<(usize, &'static str)> {
         .map(|(index, row)| (index, row.name))
 }
 
+/// The choices of the list of place `place` the list keeps itself (none of the settings), in
+/// `language`, their count, and the one chosen, read in `chosen` (the choices of every list: the
+/// operations follow the family chosen). No list is built for them.
+pub(crate) fn kept_choices(
+    place: u8,
+    language: Language,
+    chosen: &[usize; LISTS],
+) -> ([&'static str; LIST_CHOICES_MOST], usize, usize) {
+    let mut words = [""; LIST_CHOICES_MOST];
+    let family = chosen
+        .get(usize::from(LIST_GEN_FAMILY))
+        .and_then(|family| GEN_FAMILIES.get(*family))
+        .unwrap_or(&GEN_FAMILIES[0]);
+    // A list of the scene offers first to keep what the project chose.
+    let (first, rest): (Option<Label>, &[Label]) = match place {
+        LIST_SCENE_ORDER => (None, &SCENE_ORDERS),
+        LIST_GEN_OPERATION => (None, family.1),
+        LIST_GAME_VIEW => (None, &GAME_VIEWS),
+        LIST_SCENE_VIEW => (Some(Label::GmFromProject), &GAME_VIEWS),
+        LIST_SCENE_INTERFACE => (Some(Label::GmFromProject), &[Label::NoneChosen]),
+        _ => (None, &BACKGROUNDS),
+    };
+    let mut count = 0;
+    let mut put = |label: Label| {
+        if let Some(slot) = words.get_mut(count) {
+            *slot = label.text(language);
+            count += 1;
+        }
+    };
+    if place == LIST_GEN_FAMILY {
+        GEN_FAMILIES.iter().for_each(|(family, _)| put(*family));
+    } else {
+        first.into_iter().chain(rest.iter().copied()).for_each(put);
+    }
+    let chosen = chosen.get(usize::from(place)).copied().unwrap_or(0);
+    (words, count, chosen.min(count.saturating_sub(1)))
+}
+
 /// The choices of the list of place `place` in `language`, their count, and the one chosen:
 /// read from the settings of example `samples` for a line of the quality, else kept by the list
 /// in `chosen`. No list is built for them.
 pub(crate) fn list_choices(
     place: u8,
     language: Language,
-    (samples, chosen): (&crate::sample_data::Samples, usize),
+    (samples, chosen): (&crate::sample_data::Samples, &[usize; LISTS]),
 ) -> ([&'static str; LIST_CHOICES_MOST], usize, usize) {
     use crate::sample_data::{Choice, Kind, ROWS, Value};
     let mut words = [""; LIST_CHOICES_MOST];
     let Some((rank, _)) = list_setting(place) else {
-        for (slot, label) in words.iter_mut().zip(BACKGROUNDS) {
-            *slot = label.text(language);
-        }
-        return (words, BACKGROUNDS.len(), chosen);
+        return kept_choices(place, language, chosen);
     };
     let options = match ROWS.get(rank).map(|row| row.kind) {
         Some(Kind::Choice(options)) => options,
@@ -709,10 +835,8 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
             continue;
         }
         if section == 0 {
-            let family = paint.word(Label::GenFamilyImage);
-            lines.choice(paint, Label::GenFamily, family);
-            let operation = paint.word(Label::GenTextToImage);
-            lines.choice(paint, Label::GenOperation, operation);
+            lines.choice(paint, Label::GenFamily, LIST_GEN_FAMILY);
+            lines.choice(paint, Label::GenOperation, LIST_GEN_OPERATION);
             if let Some(row) = lines.next(paint, Label::GenModel) {
                 // Its list, with its search, opens in a surface of its own.
                 paint.note(row, Hit::Model);
@@ -811,8 +935,7 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
     if folds.open(panel, 0) {
         lines.asset(paint, Label::GmStartScene, ASSET_GAME_FIRST);
         lines.asset(paint, Label::GmAvatar, ASSET_GAME_FIRST + 1);
-        let view = paint.word(Label::GmFirstPerson);
-        lines.choice(paint, Label::GmView, view);
+        lines.choice(paint, Label::GmView, LIST_GAME_VIEW);
         lines.asset(paint, Label::GmInterface, ASSET_GAME_FIRST + 2);
         lines.asset(paint, Label::GmControls, ASSET_GAME_FIRST + 3);
         if let Some(row) = lines.next(paint, Label::GmSave) {
@@ -839,9 +962,8 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
         return;
     }
     if open {
-        let project = paint.word(Label::GmFromProject);
-        lines.choice(paint, Label::GmView, project);
-        lines.choice(paint, Label::GmInterface, project);
+        lines.choice(paint, Label::GmView, LIST_SCENE_VIEW);
+        lines.choice(paint, Label::GmInterface, LIST_SCENE_INTERFACE);
     }
     for (group, (title, _, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
         let section = GAME_GROUPS_FIRST + group;
@@ -1193,12 +1315,11 @@ pub(crate) fn tree(
         true,
         Some(Icon::FolderPlus),
     );
-    let order = paint.word(Label::SceneOrder);
     let body = bar(
         paint,
         (body, PanelId::SceneTree),
         Some(Icon::Filter),
-        &[(order, theme::ORDER_WIDTH)],
+        Some((LIST_SCENE_ORDER, theme::ORDER_WIDTH)),
     );
     let row = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
@@ -1354,7 +1475,7 @@ pub(crate) fn details(
     texts: &mut DetailTexts,
 ) {
     let body = paint.panel(rect, (PanelId::Properties, Label::PanelDetails), true, None);
-    let body = bar(paint, (body, PanelId::Properties), None, &[]);
+    let body = bar(paint, (body, PanelId::Properties), None, None);
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let gap = paint.p(theme::GAP);
@@ -1697,10 +1818,13 @@ impl Lines<'_> {
         );
     }
 
-    /// A line whose value is a closed list as wide as its room, not in the engine yet.
-    fn choice(&mut self, paint: &mut Paint<'_>, name: Label, value: &str) {
+    /// A line whose value is the list of place `place` the list keeps (the engine does not hold
+    /// it yet), as wide as its room: it opens in a surface of its own.
+    fn choice(&mut self, paint: &mut Paint<'_>, name: Label, place: u8) {
+        let (words, count, chosen) = kept_choices(place, paint.language, &paint.inputs.list_chosen);
+        let shown = words[..count].get(chosen).copied().unwrap_or("");
         if let Some(row) = self.next(paint, name) {
-            paint.select(row, value, true);
+            paint.list(row, place, shown);
         }
     }
 

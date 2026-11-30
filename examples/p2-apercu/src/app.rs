@@ -313,6 +313,9 @@ struct Running {
     /// What a control opens over the content (a list, a picker), in a window of the system of
     /// its own (DEC-275). The tooltips are the system's on this system: none is drawn here.
     surface: SurfaceHost,
+    /// Whether a window of the editor lost the focus since the last turn of the loop: whether
+    /// the application is still the active one is read again.
+    focus_lost: bool,
     folds: Folds,
     tree_rows: TreeRows,
     details: DetailTexts,
@@ -623,12 +626,7 @@ impl Running {
 
     /// The choices of the list of place `place`, their count, and the one chosen.
     fn list_choices(&self, place: u8) -> ([&'static str; panels::LIST_CHOICES_MOST], usize, usize) {
-        let chosen = self
-            .inputs
-            .list_chosen
-            .get(usize::from(place))
-            .copied()
-            .unwrap_or(0);
+        let chosen = &self.inputs.list_chosen;
         panels::list_choices(place, self.language, (&self.session.samples, chosen))
     }
 
@@ -638,7 +636,15 @@ impl Running {
         match panels::list_setting(place) {
             Some((_, name)) => self.call_setting(name.to_owned(), Some(now.to_string())),
             None => {
-                if let Some(chosen) = self.inputs.list_chosen.get_mut(usize::from(place)) {
+                let chosen = &mut self.inputs.list_chosen;
+                // Another family: its operations, the first chosen.
+                if place == panels::LIST_GEN_FAMILY
+                    && chosen.get(usize::from(place)) != Some(&now)
+                    && let Some(operation) = chosen.get_mut(usize::from(panels::LIST_GEN_OPERATION))
+                {
+                    *operation = 0;
+                }
+                if let Some(chosen) = chosen.get_mut(usize::from(place)) {
                     *chosen = now;
                 }
             }
@@ -806,6 +812,42 @@ impl Running {
             }
             None => Ok(()),
         }
+    }
+
+    /// Whether a window of the editor has the focus: the application is the active one.
+    fn active(&self) -> bool {
+        self.window.has_focus()
+            || self.surface.has_focus()
+            || self
+                .settings_pane
+                .as_ref()
+                .is_some_and(|pane| pane.window.has_focus())
+            || self
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.pane.window.has_focus())
+            || self
+                .windows
+                .iter()
+                .any(|window| window.pane.window.has_focus())
+    }
+
+    /// The application is no longer the active one (another came in front, `docs/specs/
+    /// editeur.md`, « Fermeture »): what a control opened over the content closes, as the menus
+    /// of the application do; what was typed in a field stays.
+    fn leave(&mut self) {
+        match self.surface.owner() {
+            Some(Owner::Settings) => {
+                self.give_settings(widgets::Event::FocusLost);
+            }
+            Some(_) => {
+                self.give_focused(widgets::Event::FocusLost);
+                self.focus = None;
+            }
+            None => return,
+        }
+        self.layer_stale = true;
+        self.woken = true;
     }
 
     /// What the tooltip of the pointer is read from: the text the system will show (the
@@ -1906,6 +1948,7 @@ impl App {
             parts_count: 0,
             readout_changed: true,
             surface: SurfaceHost::default(),
+            focus_lost: false,
             folds: Folds::OPENING,
             tree_rows: TreeRows::new(),
             details: DetailTexts::new(),
@@ -2122,6 +2165,7 @@ impl App {
                         opened: running.surface.owner(),
                         opened_passes: running.surface.passes(),
                         tip: tip_asked(running.tip_sources()).is_some(),
+                        lists: running.inputs.list_chosen,
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -3052,6 +3096,11 @@ impl App {
                 }
                 Ok(())
             }
+            Gesture::Leave => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                running.leave();
+                Ok(())
+            }
             Gesture::PressAway => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 let bounds = running.settings_bounds();
@@ -3636,6 +3685,11 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // A window of the editor let the focus go: to another of its windows, or to another
+        // application; read once the events of this turn are given.
+        if let (WindowEvent::Focused(false), Some(running)) = (&event, self.running.as_mut()) {
+            running.focus_lost = true;
+        }
         let surface = self
             .running
             .as_ref()
@@ -3779,6 +3833,16 @@ impl ApplicationHandler<Wake> for App {
             running.call(Action::Camera(spin as f32, 0.0, 0.0), Source::Mouse);
         }
         let testing = self.self_test.is_some();
+        // The application passed to the background: what is open over the content closes. Not
+        // while the self-test runs: it plays that loss itself, a person's click elsewhere would
+        // change what it checks.
+        if let Some(running) = self.running.as_mut()
+            && std::mem::take(&mut running.focus_lost)
+            && !testing
+            && !running.active()
+        {
+            running.leave();
+        }
         if let Some(running) = self.running.as_mut()
             && let Err(message) = running.follow_dialog(event_loop)
         {
