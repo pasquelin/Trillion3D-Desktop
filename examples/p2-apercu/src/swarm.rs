@@ -111,18 +111,6 @@ impl Tint {
     pub(crate) const fn pixel(self) -> Pixel {
         rgb(self.red, self.green, self.blue)
     }
-
-    /// The colour `steps` places after this one in the palette (before it, for a negative
-    /// count), cycling; from the first, for a colour not of the palette.
-    pub(crate) fn shifted(self, steps: i64) -> Self {
-        let length = PALETTE.len() as i64;
-        let place = PALETTE
-            .iter()
-            .position(|colour| *colour == [self.red, self.green, self.blue])
-            .map_or(0, |place| place as i64);
-        let [red, green, blue] = PALETTE[(place + steps).rem_euclid(length) as usize];
-        Self { red, green, blue }
-    }
 }
 
 /// What an entity is: its shape, or the light or the point of view it stands for. Its icon in
@@ -863,13 +851,10 @@ mod tests {
         assert!(swarm.place(made, Vec3::new(1.0, 2.0, 3.0)));
         let placed = swarm.read(made).map(|values| values.position.at);
         assert_eq!(placed, Some(Vec3::new(1.0, 2.0, 3.0)));
-        let other = values.tint.shifted(1);
-        assert_ne!(other, values.tint);
-        assert_eq!(
-            other.shifted(-1).shifted(1),
-            other,
-            "along the palette and back"
-        );
+        let other = Tint {
+            red: values.tint.red.wrapping_add(1),
+            ..values.tint
+        };
         assert!(swarm.paint(made, other));
         assert!(swarm.show(made, false));
         assert_eq!(

@@ -56,8 +56,6 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
             Row::Separator,
             Row::Act(Action::Remove),
             Row::Act(Action::ChooseNone),
-            Row::Separator,
-            Row::Act(Action::NextColour),
         ],
     ),
     (

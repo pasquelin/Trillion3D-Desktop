@@ -71,7 +71,7 @@ yet).
 | `preview.selection.set`, `.clear` | a click in the view or on a row of the tree; Escape |
 | `preview.entity.create`, `.remove` | the « + » of the rail, the cube of the palette, N; Delete |
 | `preview.position.set`, `preview.entity.move` | a drag on an axis of the actor chosen (its moves, then one step of undo) |
-| `preview.colour.set` | K, a click on the colour of the properties |
+| `preview.colour.set` | the field of the colour in the properties: its picker, or its value typed |
 | `preview.visibility.set` | the eye of a row of the tree, the switch of the properties |
 | `preview.edit.undo`, `.redo` | Cmd+Z, Cmd+Shift+Z |
 | `preview.camera.move`, `.restore` | a drag in the view, the wheel, A D W S Z X; C |

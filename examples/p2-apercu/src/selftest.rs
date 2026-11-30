@@ -120,6 +120,9 @@ pub(crate) enum Gesture {
     Field(u8, &'static str),
     /// Clicks the search of this place, chooses all its words, types these instead.
     Search(u8, &'static str),
+    /// Clicks the value of the field of the colour of the actor chosen, types this colour
+    /// instead, presses Enter.
+    Colour(&'static str),
     /// Clicks with the right button the row of this rank in the tree: its actor is to be chosen
     /// and its menu to open.
     Context(usize),
@@ -366,8 +369,18 @@ impl SelfTest {
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::DragAxis, Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
-            step(key(KeyCode::KeyK), Expect::ViewChanged),
+            // The colour typed in its field: the tree closed, for the properties to show it.
+            step(
+                Gesture::Click(Action::Panel(PanelId::SceneTree, false)),
+                Expect::Panel(PanelId::SceneTree, false),
+            ),
+            step(key(KeyCode::KeyC), Expect::ViewNoted),
+            step(Gesture::Colour("#E05A3C"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
+            step(
+                Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
+                Expect::Panel(PanelId::SceneTree, true),
+            ),
             // A field of the position typed in, the move undone; the tree searched.
             step(Gesture::ChooseRow(TREE_ROW), Expect::Chosen),
             step(key(KeyCode::KeyC), Expect::ViewNoted),

@@ -512,9 +512,6 @@ const SCENE_SECTIONS: [(Label, Option<bool>); 7] = [
     (Label::SectionClouds, Some(false)),
 ];
 
-/// The value of the scene's background, as the view draws it.
-const BACKGROUND_HEX: &str = "#33363B";
-
 /// The name of the scene.
 pub(crate) const SCENE_NAME: &str = "Main";
 
@@ -584,13 +581,7 @@ pub(crate) fn details(
                     lines.select(paint, Label::FieldBackground, sky);
                     let none = paint.word(Label::NoneChosen);
                     lines.select(paint, Label::FieldSky, none);
-                    lines.colour(
-                        paint,
-                        Label::FieldBackgroundColour,
-                        theme::VIEWPORT,
-                        BACKGROUND_HEX,
-                        true,
-                    );
+                    lines.colour(paint, Label::FieldBackgroundColour, theme::VIEWPORT, 1);
                 }
                 _ => {}
             }
@@ -660,11 +651,10 @@ pub(crate) fn details(
                 lines.vector(paint, Label::FieldScale, [sx, sy, sz], true);
             }
             2 => {
-                let inert = !kind.has_shape();
-                if let Some(row) = lines.colour(paint, Label::FieldColour, tint.pixel(), hex, inert)
-                    && !inert
-                {
-                    paint.note(row, Hit::Act(Action::NextColour));
+                if kind.has_shape() {
+                    lines.colour(paint, Label::FieldColour, tint.pixel(), 0);
+                } else {
+                    lines.text(paint, Label::FieldColour, hex, true);
                 }
             }
             _ => {
@@ -806,36 +796,11 @@ impl Lines<'_> {
         }
     }
 
-    /// A line whose value is a colour: its swatch and its reading in hexadecimal; the room of
-    /// the line.
-    fn colour(
-        &mut self,
-        paint: &mut Paint<'_>,
-        name: Label,
-        colour: Pixel,
-        hex: &str,
-        inert: bool,
-    ) -> Option<Rect> {
-        let row = self.next(paint, name)?;
-        let swatch = Rect::new(
-            row.x,
-            row.y + paint.p(2.0),
-            paint.p(32.0),
-            row.height - paint.p(4.0),
-        );
-        paint.edged(swatch, theme::RADIUS_SMALL, colour, theme::BORDER);
-        if inert {
-            paint.note_inert(row);
+    /// A line whose value is a colour: the field of the colour `place` of the controls.
+    fn colour(&mut self, paint: &mut Paint<'_>, name: Label, colour: Pixel, place: u8) {
+        if let Some(row) = self.next(paint, name) {
+            paint.colour(row, place, colour);
         }
-        let ink = theme::MUTED;
-        paint.write(
-            (swatch.right() + self.gap, row.y, row.height),
-            Style::Readout,
-            ink,
-            hex,
-            row.width,
-        );
-        Some(row)
     }
 
     /// The line of the position of the actor chosen: three fields that take a drag, a click and

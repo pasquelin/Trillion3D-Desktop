@@ -111,12 +111,17 @@ pub struct SwitchArgs {
     pub on: bool,
 }
 
-/// Steps along the palette of colours (back when negative).
+/// A colour: its red, green and blue, 0 to 255.
 #[t3dd_command::command_args]
 #[reflect(name = "preview.colour_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ColourArgs {
-    pub steps: i32,
+    #[reflect(range(0..=255))]
+    pub red: u32,
+    #[reflect(range(0..=255))]
+    pub green: u32,
+    #[reflect(range(0..=255))]
+    pub blue: u32,
 }
 
 /// The words a panel's search keeps, and the panel, by its place among the searches.
@@ -470,9 +475,9 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Give the entity chosen a colour further along the palette.
+    /// Give the entity chosen a colour.
     #[command(name = "preview.colour.set", effect = control, errors = codes::ALL,
-              example(args = r#"{"steps": 1}"#))]
+              example(args = r#"{"red": 230, "green": 90, "blue": 60}"#))]
     fn colour_set(args: &ColourArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         not_making(session)?;
@@ -490,7 +495,15 @@ pub mod preview {
                 t3dd_base::message!("the entity has no shape"),
             ));
         }
-        let to = values.tint.shifted(i64::from(args.steps));
+        let channel = |value: u32| u8::try_from(value).unwrap_or(u8::MAX);
+        let to = crate::swarm::Tint {
+            red: channel(args.red),
+            green: channel(args.green),
+            blue: channel(args.blue),
+        };
+        if to == values.tint {
+            return Ok(NoResult::default());
+        }
         session.swarm.paint(entity, to);
         session
             .editor
@@ -878,8 +891,8 @@ pub(crate) enum Action {
     CreateBox,
     /// The entity chosen removed.
     Remove,
-    /// The entity chosen given the next colour.
-    NextColour,
+    /// The entity chosen given a colour: its red, green and blue.
+    Colour([u8; 3]),
     /// The tool that chooses, or the tool that moves.
     ToolSelect,
     ToolMove,
@@ -936,7 +949,14 @@ impl Action {
             Self::Redo => ("preview.edit.redo", none()),
             Self::CreateBox => ("preview.entity.create", none()),
             Self::Remove => ("preview.entity.remove", none()),
-            Self::NextColour => ("preview.colour.set", Box::new(ColourArgs { steps: 1 })),
+            Self::Colour([red, green, blue]) => (
+                "preview.colour.set",
+                Box::new(ColourArgs {
+                    red: u32::from(red),
+                    green: u32::from(green),
+                    blue: u32::from(blue),
+                }),
+            ),
             Self::ToolSelect => ("preview.tool.set", switch(false)),
             Self::ToolMove => ("preview.tool.set", switch(true)),
             Self::Choose(entity) => ("preview.selection.set", Box::new(entity_args(entity))),
@@ -1003,7 +1023,7 @@ impl Action {
             Self::Redo => Label::Redo,
             Self::CreateBox => Label::NewCube,
             Self::Remove => Label::Delete,
-            Self::NextColour => Label::NextColour,
+            Self::Colour(_) => Label::FieldColour,
             Self::ToolSelect => Label::ToolSelect,
             Self::ToolMove => Label::ToolMove,
             Self::Choose(_) => Label::ChooseEntity,
@@ -1116,9 +1136,6 @@ const KEYS: [(KeyMatch, Action); 26] = [
     (KeyMatch::Place(KeyCode::KeyM), Action::ToolMove),
 ];
 
-/// The key `K` gives the next colour; kept apart so that [`KEYS`] reads as the chart's list.
-const COLOUR_KEY: (KeyMatch, Action) = (KeyMatch::Place(KeyCode::KeyK), Action::NextColour);
-
 impl KeyMatch {
     /// The keys pressed together, as a list of shortcuts writes them (`⌘`, `Z`).
     fn keys(self) -> Vec<String> {
@@ -1154,7 +1171,7 @@ impl KeyMatch {
 /// when the window opens.
 pub(crate) fn bindings() -> Vec<(Action, Vec<String>)> {
     let mut bound: Vec<(Action, Vec<String>)> = Vec::new();
-    for (key, action) in KEYS.iter().chain(std::iter::once(&COLOUR_KEY)) {
+    for (key, action) in &KEYS {
         if !bound.iter().any(|(known, _)| known == action) {
             bound.push((*action, key.keys()));
         }
@@ -1170,7 +1187,6 @@ pub(crate) fn key_action(
     modifiers: ModifiersState,
 ) -> Option<Action> {
     KEYS.iter()
-        .chain(std::iter::once(&COLOUR_KEY))
         .find(|(key, _)| key.matches(logical, physical, modifiers))
         .map(|(_, action)| *action)
 }
@@ -1190,7 +1206,6 @@ pub(crate) fn shortcut(action: Action) -> Option<&'static str> {
         Action::CreateBox => "N",
         Action::ToolSelect => "V",
         Action::ToolMove => "M",
-        Action::NextColour => "K",
         Action::Settings(true) => "⌘,",
         _ => return None,
     })
@@ -1368,7 +1383,7 @@ mod tests {
             Action::Redo,
             Action::CreateBox,
             Action::Remove,
-            Action::NextColour,
+            Action::Colour([1, 2, 3]),
             Action::ToolSelect,
             Action::ToolMove,
             Action::Choose(entity),

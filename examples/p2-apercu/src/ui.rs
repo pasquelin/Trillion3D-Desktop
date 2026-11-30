@@ -121,6 +121,8 @@ pub(crate) enum Hit {
     Field(u8),
     /// The search of a panel, by its place in [`SEARCHES`].
     Search(u8),
+    /// The field of a colour of the properties, by its place in [`Inputs::colours`].
+    Colour(u8),
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
@@ -268,6 +270,9 @@ pub(crate) struct Inputs {
     pub(crate) look: widgets::Look,
     pub(crate) fields: [widgets::NumberField; 3],
     pub(crate) searches: [widgets::TextField; 4],
+    /// The colour of the actor chosen; the colour of the background of the scene, which the
+    /// engine does not set yet.
+    pub(crate) colours: [widgets::ColorField; 2],
 }
 
 /// The room of the words of a search, in bytes.
@@ -280,6 +285,11 @@ impl Inputs {
             fields: std::array::from_fn(|_| widgets::NumberField::new(0.0)),
             searches: std::array::from_fn(|_| {
                 widgets::TextField::new(widgets::FieldKind::Search, "", SEARCH_BYTES)
+            }),
+            colours: std::array::from_fn(|place| {
+                let mut field = widgets::ColorField::new(Pixel::default(), None);
+                field.disabled = place == 1;
+                field
             }),
         }
     }
@@ -562,6 +572,24 @@ impl Paint<'_> {
                 rect.control(),
             );
         }
+    }
+
+    /// The field of the colour `place` of [`Inputs::colours`] at `rect`, showing `colour` unless
+    /// it is being used (§4.6): its swatch opens its picker, its value is typed.
+    pub(crate) fn colour(&mut self, rect: Rect, place: u8, colour: Pixel) {
+        let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
+            return;
+        };
+        if field.disabled {
+            self.note_inert(rect);
+        } else {
+            self.note(rect, Hit::Colour(place));
+        }
+        let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
+            return;
+        };
+        field.set(colour);
+        field.draw(self.canvas, self.text, &self.inputs.look, rect.control());
     }
 
     /// A list to choose from at `rect`, closed (§4.2): `surface`, an edge, its value, a chevron

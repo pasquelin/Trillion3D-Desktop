@@ -506,6 +506,11 @@ impl Running {
         }
     }
 
+    /// Whether the picker of a field of colour is open: it takes the mouse wherever it is.
+    fn picker_open(&self) -> bool {
+        self.inputs.colours.iter().any(widgets::ColorField::is_open)
+    }
+
     /// Gives `event` to the menu of a click of the right button, if one is open, and plays the
     /// row chosen by its command; whether it took it (an open menu takes every event).
     fn give_context(&mut self, event: widgets::Event<'_>) -> bool {
@@ -794,6 +799,7 @@ impl Running {
             Hit::Inert(_) => (Label::NotYet, None, None),
             Hit::Search(_) => (Label::Search, None, None),
             Hit::Field(_) => (Label::FieldPosition, None, None),
+            Hit::Colour(_) => (Label::FieldColour, None, None),
             _ => return None,
         })
     }
@@ -825,6 +831,26 @@ impl Running {
                     return false;
                 };
                 field.event(event, rect, &self.inputs.look, &self.text)
+            }
+            Hit::Colour(place) => {
+                let bounds = self.bounds();
+                let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
+                    return false;
+                };
+                let intent = field.event(event, rect, &self.inputs.look, &self.text, bounds);
+                self.layer_stale = true;
+                self.woken = true;
+                match intent {
+                    // The colour is final: one command, one step of undo.
+                    widgets::ColorIntent::Committed(colour) => {
+                        let [blue, green, red, _] = colour;
+                        self.call(Action::Colour([red, green, blue]), Source::Mouse);
+                    }
+                    // The picker closed: the field gives the focus back.
+                    widgets::ColorIntent::Closed => self.focus = None,
+                    _ => {}
+                }
+                return true;
             }
             _ => return false,
         };
@@ -1390,6 +1416,18 @@ impl App {
                 bounds.control(),
             );
         }
+        for (place, field) in (0..).zip(running.inputs.colours.iter_mut()) {
+            if let Some(rect) = running.ui.rect_of(Hit::Colour(place)) {
+                let bounds = Rect::new(0, 0, i64::from(extent.width), i64::from(extent.height));
+                field.draw_picker(
+                    &mut running.frame,
+                    &running.text,
+                    &running.inputs.look,
+                    rect.control(),
+                    bounds.control(),
+                );
+            }
+        }
         let now_ms = running.millis(Instant::now());
         running
             .tooltip
@@ -1595,6 +1633,13 @@ impl App {
             }
             return;
         }
+        if running.picker_open() {
+            if let Some(at) = cursor {
+                let mods = mods_of(running.modifiers);
+                running.give_focused(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+            }
+            return;
+        }
         match (running.drag, cursor) {
             (Some(Drag::Camera(from)), Some(at)) => {
                 let (across, up) = space::drag_turn(from, at, running.scale());
@@ -1719,6 +1764,18 @@ impl App {
             }
             return;
         }
+        if running.picker_open() {
+            if let Some(at) = running.cursor {
+                let point = (at.0 as f32, at.1 as f32);
+                let mods = mods_of(running.modifiers);
+                running.button_down = state == ElementState::Pressed;
+                running.give_focused(match state {
+                    ElementState::Pressed => widgets::Event::Down(point, mods),
+                    ElementState::Released => widgets::Event::Up(point, mods),
+                });
+            }
+            return;
+        }
         match state {
             ElementState::Pressed => {
                 let Some(at) = running.cursor else {
@@ -1735,7 +1792,7 @@ impl App {
                     running.give_focused(widgets::Event::FocusLost);
                     running.focus = None;
                 }
-                if let Some(hit @ (Hit::Field(_) | Hit::Search(_))) = under {
+                if let Some(hit @ (Hit::Field(_) | Hit::Search(_) | Hit::Colour(_))) = under {
                     running.focus = Some(hit);
                     running.give_focused(widgets::Event::Down(point, mods));
                     return;
@@ -1980,6 +2037,7 @@ impl App {
                 Ok(())
             }
             Gesture::Field(axis, words) => self.type_into(Hit::Field(axis), words, true),
+            Gesture::Colour(words) => self.type_into(Hit::Colour(0), words, true),
             Gesture::Search(index, words) => self.type_into(Hit::Search(index), words, true),
             Gesture::ChooseNearest => {
                 let nearest = self.running.as_mut().and_then(Running::nearest_in_view);
@@ -2242,7 +2300,7 @@ fn context_entries(
 fn play(running: &mut Running, hit: Hit) {
     match hit {
         Hit::Act(action) => running.call(action, Source::Button),
-        Hit::Edge(_) | Hit::Field(_) | Hit::Search(_) | Hit::Inert(_) => {}
+        Hit::Edge(_) | Hit::Field(_) | Hit::Search(_) | Hit::Colour(_) | Hit::Inert(_) => {}
         Hit::Fold(fold) => {
             running.folds.toggle(fold);
             running.layer_stale = true;
