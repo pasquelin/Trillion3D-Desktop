@@ -170,11 +170,15 @@ pub(crate) enum Icon {
     Effects,
     /// Controls: a round gamepad.
     Controls,
+    /// A tick: a chosen line of a menu, a box checked.
+    Check,
+    /// A dash: a box neither checked nor clear.
+    Minus,
 }
 
 impl Icon {
     /// Every icon, in order.
-    pub(crate) const ALL: [Self; 73] = [
+    pub(crate) const ALL: [Self; 75] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -248,6 +252,8 @@ impl Icon {
         Self::Audio,
         Self::Effects,
         Self::Controls,
+        Self::Check,
+        Self::Minus,
     ];
 }
 
@@ -817,6 +823,8 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Dot([16.0, 12.5], 1.1),
             Dot([18.0, 14.8], 1.1),
         ],
+        Icon::Check => &[Path(&[[5.0, 12.5], [10.0, 17.5], [19.5, 7.0]])],
+        Icon::Minus => &[Path(&[[6.0, 12.0], [18.0, 12.0]])],
         Icon::Trash => &[
             Path(&[[4.0, 6.5], [20.0, 6.5]]),
             Path(&[[9.5, 6.5], [9.5, 3.5], [14.5, 3.5], [14.5, 6.5]]),
