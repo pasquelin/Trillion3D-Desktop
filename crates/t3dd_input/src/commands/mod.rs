@@ -59,8 +59,8 @@ mod set {
     };
     use super::unknown_device;
     use crate::codes::{
-        KIND_NOT_INJECTABLE, MISSING_ARGUMENT, RING_FULL, TEXT_TOO_LONG, UNKNOWN_CODE,
-        UNKNOWN_DEVICE,
+        KIND_NOT_INJECTABLE, MISSING_ARGUMENT, RING_FULL, TEXT_TOO_LONG, TIME_OUT_OF_RANGE,
+        UNKNOWN_CODE, UNKNOWN_DEVICE, VALUE_OUT_OF_RANGE,
     };
     use crate::devices::DeviceKind;
 
@@ -210,7 +210,7 @@ mod set {
         name = "input.event.simulate",
         effect = control,
         scope = global,
-        errors(RING_FULL, UNKNOWN_CODE, UNKNOWN_DEVICE, KIND_NOT_INJECTABLE, MISSING_ARGUMENT, TEXT_TOO_LONG),
+        errors(RING_FULL, UNKNOWN_CODE, UNKNOWN_DEVICE, KIND_NOT_INJECTABLE, MISSING_ARGUMENT, TEXT_TOO_LONG, TIME_OUT_OF_RANGE, VALUE_OUT_OF_RANGE),
         example(args = "{\"events\":[{\"kind\":\"key\",\"code\":4,\"value\":[1.0,0.0]}]}"),
     )]
     fn input_event_simulate(
@@ -246,12 +246,15 @@ mod set {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use t3dd_reflect::{Reflected, desc_of};
 
     use super::inject::SimulatedEvent;
     use super::inject::phase_of;
     use super::set::DeviceListArgs;
     use super::status::{device_kind_name, kind_name};
+    use crate::codes;
     use crate::devices::DeviceKind;
     use crate::record::{InputKind, TouchPhase};
 
@@ -266,6 +269,31 @@ mod tests {
             .and_then(|pattern| pattern.strip_suffix(")$"))
             .map(|names| names.split('|').collect())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_injection_names_every_refusal_of_an_event() {
+        let listed: BTreeSet<&str> = super::SET
+            .commands
+            .iter()
+            .find(|command| command.name == "input.event.simulate")
+            .map(|command| command.errors)
+            .unwrap_or_default()
+            .iter()
+            .map(|code| code.as_str())
+            .collect();
+        // Every code of the domain but those of the preparation of the module, which opens the
+        // injected devices and the producers of a kit.
+        let preparation = [
+            &codes::DEVICE_TABLE_FULL,
+            &codes::TOO_MANY_PLATFORM_PRODUCERS,
+        ];
+        let answered: BTreeSet<&str> = codes::ALL
+            .iter()
+            .filter(|code| !preparation.contains(code))
+            .map(|code| code.as_str())
+            .collect();
+        assert_eq!(listed, answered);
     }
 
     #[test]
