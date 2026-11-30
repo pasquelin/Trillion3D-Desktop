@@ -456,10 +456,12 @@ fn an_empty_or_flat_tree_takes_every_event_without_harm() {
     }
 }
 
-/// The things to place, by category; or one category of `many` cubes. It counts the things read.
+/// The things to place, by category; or one category of `many` cubes. It counts the things read,
+/// and the things asked whether they can be added.
 struct Shelf {
     many: usize,
     reads: Cell<usize>,
+    asked: Cell<usize>,
     /// The thing that cannot be added yet, if any.
     greyed: Option<(usize, usize)>,
 }
@@ -530,6 +532,7 @@ impl Catalog for Shelf {
     }
 
     fn playable(&self, category: usize, index: usize) -> bool {
+        self.asked.set(self.asked.get() + 1);
         self.greyed != Some((category, index))
     }
 }
@@ -544,6 +547,7 @@ fn shelf(many: usize) -> Shelf {
     Shelf {
         many,
         reads: Cell::new(0),
+        asked: Cell::new(0),
         greyed: None,
     }
 }
@@ -882,6 +886,49 @@ fn a_panel_of_ten_thousand_things_reads_only_those_in_view() {
         );
     });
     assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+#[test]
+fn a_search_in_ten_thousand_things_searches_once_and_an_arrow_reads_only_its_neighbour() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, body) = panel_rect(&look);
+    let shelf = shelf(10_000);
+    let mut panel = Shelves::new(1, 64);
+    let mut canvas = canvas(300, 600);
+    let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &shelf);
+    // Without a search: an arrow asks only the thing next to the one lit.
+    play(&mut panel, Event::Key(Key::Down, NONE));
+    shelf.asked.set(0);
+    assert_eq!(
+        play(&mut panel, Event::Key(Key::Down, NONE)),
+        ShelfIntent::Lit(0, 1)
+    );
+    assert!(shelf.asked.get() <= 2, "{} asked", shelf.asked.get());
+    // A search reads every thing once, then only those in view.
+    play(&mut panel, Event::Down((40.0, 20.0), NONE));
+    play(&mut panel, Event::Up((40.0, 20.0), NONE));
+    play(&mut panel, Event::Text("cu"));
+    assert_eq!(panel.query(), "cu");
+    panel.draw(&mut canvas, (&text, &look), rect, &shelf, "");
+    shelf.reads.set(0);
+    shelf.asked.set(0);
+    for step in 0..5 {
+        let point = (150.0, (body + 40 + step * 10) as f32);
+        play(&mut panel, Event::Move(point, NONE));
+    }
+    play(&mut panel, Event::Key(Key::Down, NONE));
+    panel.draw(&mut canvas, (&text, &look), rect, &shelf, "");
+    let in_view = usize::try_from((rect.h - body) / look.tile_row + 2).unwrap_or(0);
+    assert!(
+        shelf.reads.get() <= 2 * in_view,
+        "{} read",
+        shelf.reads.get()
+    );
+    assert!(
+        shelf.asked.get() <= in_view + 2,
+        "{} asked",
+        shelf.asked.get()
+    );
 }
 
 #[test]

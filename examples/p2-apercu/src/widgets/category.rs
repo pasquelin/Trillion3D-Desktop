@@ -12,7 +12,9 @@
 //! pointer it is still named, for its tooltip to say why. Only the lines in view are drawn. What a
 //! panel gives says whether it is to be drawn again: nothing when nothing seen changed.
 
-use super::combo::{holds, searches};
+use std::cell::{Ref, RefCell};
+
+use super::combo::{digest, holds, searches};
 use super::menu::{Lines, MenuEntry, MenuItem};
 use super::paint;
 use super::scroll::{Scroller, bounded};
@@ -71,6 +73,56 @@ enum Place {
     Head(usize),
     /// The thing at the category and the index.
     Item(usize, usize),
+}
+
+/// The things a category lists: all of them, or those a search found there.
+enum Things<'f> {
+    /// Every thing, so many.
+    All(usize),
+    /// The things found, each with its category.
+    Found(&'f [(usize, usize)]),
+}
+
+impl<'f> Things<'f> {
+    /// The things `category` of `catalog` lists, among `found` during a search.
+    fn of<C: Catalog + ?Sized>(
+        catalog: &C,
+        found: Option<&'f [(usize, usize)]>,
+        category: usize,
+    ) -> Self {
+        match found {
+            None => Self::All(catalog.count(category)),
+            Some(found) => {
+                let start = found.partition_point(|(of, _)| *of < category);
+                let end = found.partition_point(|(of, _)| *of <= category);
+                Self::Found(&found[start..end])
+            }
+        }
+    }
+
+    /// How many.
+    fn count(&self) -> usize {
+        match self {
+            Self::All(count) => *count,
+            Self::Found(found) => found.len(),
+        }
+    }
+
+    /// The index in its category of the thing at `place` among them.
+    fn index(&self, place: usize) -> usize {
+        match self {
+            Self::All(_) => place,
+            Self::Found(found) => found.get(place).map_or(place, |(_, index)| *index),
+        }
+    }
+
+    /// The place among them of the thing `index` of its category, if listed.
+    fn place(&self, index: usize) -> Option<usize> {
+        match self {
+            Self::All(count) => (index < *count).then_some(index),
+            Self::Found(found) => found.binary_search_by_key(&index, |(_, at)| *at).ok(),
+        }
+    }
 }
 
 /// The lines of the list of the categories: all of them first, then each, the one shown ticked.
@@ -132,6 +184,10 @@ pub(crate) struct Shelves {
     list: Select,
     /// The one category shown, or all of them.
     shown: Option<usize>,
+    /// The things found by the search, category by category in their order, and what they were
+    /// found for (where the catalog lies, its count of things, the digest of the words): searched
+    /// again only when one of them changes, never at each image.
+    finds: RefCell<(Vec<(usize, usize)>, Option<(usize, usize, u64)>)>,
 }
 
 impl Shelves {
@@ -148,6 +204,7 @@ impl Shelves {
             folds: 0,
             list: Select::default(),
             shown: None,
+            finds: RefCell::default(),
         }
     }
 
@@ -210,21 +267,56 @@ impl Shelves {
         self.searching() || self.heads.get(category).is_none_or(|head| head.open)
     }
 
-    /// Whether the thing `index` of `category` holds the search.
-    fn found<C: Catalog + ?Sized>(&self, catalog: &C, category: usize, index: usize) -> bool {
-        holds(catalog.item(category, index).title, self.search.text())
+    /// The things of `catalog` found by the search, category by category in their order, searched
+    /// again first if the words or the catalog changed; `None` without a search.
+    fn finds<C: Catalog + ?Sized>(&self, catalog: &C) -> Option<Ref<'_, Vec<(usize, usize)>>> {
+        let query = self.search.text();
+        if !searches(query) {
+            return None;
+        }
+        let things = (0..catalog.categories()).map(|category| catalog.count(category));
+        let searched = (
+            std::ptr::from_ref(catalog).cast::<()>().addr(),
+            things.sum(),
+            digest(query),
+        );
+        if self.finds.borrow().1 != Some(searched)
+            && let Ok(mut table) = self.finds.try_borrow_mut()
+        {
+            let (found, of) = &mut *table;
+            found.clear();
+            for category in 0..catalog.categories() {
+                found.extend(
+                    (0..catalog.count(category))
+                        .filter(|index| holds(catalog.item(category, *index).title, query))
+                        .map(|index| (category, index)),
+                );
+            }
+            *of = Some(searched);
+        }
+        Ref::filter_map(self.finds.borrow(), |(found, of)| {
+            (*of == Some(searched)).then_some(found)
+        })
+        .ok()
+    }
+
+    /// Whether the things of `category` are listed: it is shown, and open.
+    fn lists(&self, category: usize) -> bool {
+        self.shown.is_none_or(|shown| shown == category) && self.open(category)
     }
 
     /// Visits the places of `catalog` in `body` from the top, those in view only unless `all`,
-    /// until `visit` says to stop; gives the height of them all. Without a search, the things
-    /// above the view are stepped over by their count, not read. A category not shown is left out.
+    /// until `visit` says to stop; gives the height of them all. The things above the view are
+    /// stepped over by their count, not read; a search reads the things it found, not searched
+    /// again. A category not shown is left out, and one where the search finds nothing.
     fn walk<C: Catalog + ?Sized>(
         &self,
         look: &Look,
         (catalog, body, all): (&C, Rect, bool),
         mut visit: impl FnMut(Place, Rect) -> bool,
     ) -> i64 {
-        let searching = self.searching();
+        let finds = self.finds(catalog);
+        let found = finds.as_deref().map(Vec::as_slice);
         // The room of the bar, drawn over the lines, kept at their end.
         let width = (body.w - look.scroll_room).max(0);
         let (head, pitch) = (look.control, look.tile_row.max(1));
@@ -236,8 +328,8 @@ impl Shelves {
             if self.shown.is_some_and(|shown| shown != category) {
                 continue;
             }
-            let count = catalog.count(category);
-            if searching && !(0..count).any(|index| self.found(catalog, category, index)) {
+            let things = Things::of(catalog, found, category);
+            if found.is_some() && things.count() == 0 {
                 continue;
             }
             if !stopped && seen(y, head) {
@@ -248,16 +340,7 @@ impl Shelves {
             if !self.open(category) {
                 continue;
             }
-            if searching {
-                for index in (0..count).filter(|index| self.found(catalog, category, *index)) {
-                    if !stopped && seen(y, pitch) {
-                        let rect = Rect::new(body.x, top + y, width, pitch);
-                        stopped = visit(Place::Item(category, index), rect);
-                    }
-                    y += pitch;
-                }
-                continue;
-            }
+            let count = things.count();
             let height = i64::try_from(count)
                 .unwrap_or(i64::MAX)
                 .saturating_mul(pitch);
@@ -267,13 +350,13 @@ impl Shelves {
                 } else {
                     usize::try_from((body.y - top - y).max(0) / pitch).unwrap_or(usize::MAX)
                 };
-                for index in first..count {
-                    let at = y + i64::try_from(index).unwrap_or(i64::MAX) * pitch;
+                for place in first..count {
+                    let at = y + i64::try_from(place).unwrap_or(i64::MAX) * pitch;
                     if !seen(at, pitch) {
                         break;
                     }
                     stopped = visit(
-                        Place::Item(category, index),
+                        Place::Item(category, things.index(place)),
                         Rect::new(body.x, top + at, width, pitch),
                     );
                     if stopped {
@@ -287,43 +370,54 @@ impl Shelves {
     }
 
     /// The thing that can be added next to the one lit, or the first (`forward`) or the last when
-    /// none is lit.
-    fn next<C: Catalog + ?Sized>(
-        &self,
-        look: &Look,
-        catalog: &C,
-        body: Rect,
-        forward: bool,
-    ) -> Option<(usize, usize)> {
-        let (mut before, mut found, mut after) = (None, false, None);
-        let (mut first, mut last) = (None, None);
-        self.walk(look, (catalog, body, true), |place, _| {
-            let Place::Item(category, index) = place else {
-                return false;
-            };
-            let at = (category, index);
-            if Some(at) == self.lit {
-                found = true;
-                return false;
-            }
-            if !catalog.playable(category, index) {
-                return false;
-            }
-            first = first.or(Some(at));
-            last = Some(at);
-            if found && after.is_none() {
-                after = Some(at);
-            } else if !found {
-                before = Some(at);
-            }
-            false
+    /// none is lit: sought from the one lit, the things between read, none other.
+    fn next<C: Catalog + ?Sized>(&self, catalog: &C, forward: bool) -> Option<(usize, usize)> {
+        let finds = self.finds(catalog);
+        let found = finds.as_deref().map(Vec::as_slice);
+        let categories = catalog.categories();
+        // The lit thing's category and its place among the things listed there.
+        let start = self.lit.and_then(|(category, index)| {
+            let place = Things::of(catalog, found, category).place(index)?;
+            self.lists(category).then_some((category, place))
         });
-        match (found, forward) {
-            (false, true) => first,
-            (false, false) => last,
-            (true, true) => after.or(self.lit),
-            (true, false) => before.or(self.lit),
+        let playable = |category: usize, things: &Things<'_>, place: usize| {
+            let index = things.index(place);
+            catalog
+                .playable(category, index)
+                .then_some((category, index))
+        };
+        if forward {
+            let (from, after) = start.map_or((0, 0), |(category, place)| (category, place + 1));
+            for category in (from..categories).filter(|category| self.lists(*category)) {
+                let things = Things::of(catalog, found, category);
+                let first = if category == from { after } else { 0 };
+                if let Some(at) =
+                    (first..things.count()).find_map(|place| playable(category, &things, place))
+                {
+                    return Some(at);
+                }
+            }
+        } else {
+            let (from, before) = match start {
+                Some(start) => start,
+                None => (categories.checked_sub(1)?, usize::MAX),
+            };
+            for category in (0..=from).rev().filter(|category| self.lists(*category)) {
+                let things = Things::of(catalog, found, category);
+                let end = if category == from {
+                    before.min(things.count())
+                } else {
+                    things.count()
+                };
+                if let Some(at) = (0..end)
+                    .rev()
+                    .find_map(|place| playable(category, &things, place))
+                {
+                    return Some(at);
+                }
+            }
         }
+        start.and(self.lit)
     }
 
     /// The offset that brings the thing `at` wholly into view.
@@ -466,7 +560,7 @@ impl Shelves {
         }
         match event {
             Event::Key(key @ (Key::Up | Key::Down), _) => {
-                let Some(at) = self.next(look, catalog, body, key == Key::Down) else {
+                let Some(at) = self.next(catalog, key == Key::Down) else {
                     return ShelfIntent::None;
                 };
                 self.lit = Some(at);

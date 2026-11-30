@@ -48,9 +48,7 @@ impl Finds {
                 kept: None,
             };
         }
-        let mut digest = DefaultHasher::new();
-        query.hash(&mut digest);
-        let searched = (all.as_ptr() as usize, all.len(), digest.finish());
+        let searched = (all.as_ptr().addr(), all.len(), digest(query));
         let held = self.table.borrow().1 == Some(searched);
         if !held && let Ok(mut table) = self.table.try_borrow_mut() {
             let (kept, of) = &mut *table;
@@ -75,6 +73,13 @@ impl Finds {
 /// held, and a list need not read its names to know it.
 pub(super) fn searches(query: &str) -> bool {
     !query.trim().is_empty()
+}
+
+/// The digest of the words `query`: what a table of the lines found was searched for.
+pub(super) fn digest(query: &str) -> u64 {
+    let mut digest = DefaultHasher::new();
+    query.hash(&mut digest);
+    digest.finish()
 }
 
 /// Whether `name` holds the words of `query` (letters of either case alike); an empty query is
