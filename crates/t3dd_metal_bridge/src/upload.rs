@@ -201,6 +201,14 @@ impl Drop for LiveSlice<'_> {
     }
 }
 
+impl Drop for UploadSlice<'_> {
+    /// Nothing of its own: its end is that of its fields, its bytes first, then its count in the
+    /// word of its region. It is here so that no code can take a slice apart, which the compiler
+    /// refuses for a type that has a `Drop`: its bytes never outlive its count (P190). No cost.
+    #[inline]
+    fn drop(&mut self) {}
+}
+
 impl UploadSlice<'_> {
     /// Its bytes, to write.
     pub fn bytes(&mut self) -> &mut [MaybeUninit<u8>] {
