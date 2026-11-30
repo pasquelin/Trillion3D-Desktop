@@ -10,17 +10,21 @@ use std::collections::VecDeque;
 use t3dd_base::PERMILLE;
 use t3dd_math::transcendental;
 
+use crate::conductor::count_out_of_range;
+use crate::settings::FrameInterpolationSettings;
+use crate::track::FrameError;
+
 /// Fixed (format): the closed classes of the histogram of D (§9, constants kept): the
 /// resolution of the measure, about 11 % of its value per class; the range is set by the two
 /// constants below, the precision of the rounding only by this one.
-pub const DELAY_CLOSED_CLASSES: usize = 64;
+const DELAY_CLOSED_CLASSES: usize = 64;
 
 /// Fixed (format): the lowest edge of the closed classes, a step divided by this.
-pub const DELAY_LOWEST_DIVISOR: u64 = 256;
+const DELAY_LOWEST_DIVISOR: u64 = 256;
 
 /// Fixed (format): the highest edge of the closed classes, this many steps; past it, the open
 /// class keeps the raw values.
-pub const DELAY_HIGHEST_STEPS: u64 = 4;
+const DELAY_HIGHEST_STEPS: u64 = 4;
 
 /// The rank of the open class, after the closed ones.
 const OPEN_CLASS: usize = DELAY_CLOSED_CLASSES;
@@ -38,6 +42,59 @@ pub struct DelayRules {
     pub slew_fraction: u32,
     /// What a starved image adds to D, a step divided by this (`starved_raise_fraction`).
     pub starved_raise_fraction: u32,
+}
+
+impl DelayRules {
+    /// Judges the rules by the declarations of their settings: the first value out of the
+    /// range its setting declares is refused with that range, never brought back within it in
+    /// silence.
+    ///
+    /// # Errors
+    ///
+    /// `setting.out_of_range`, naming the setting and its range.
+    pub fn check(&self) -> Result<(), FrameError> {
+        // Every field named, so that a field added stops the compilation until it is judged.
+        let Self {
+            window_ticks,
+            quantile_permille,
+            margin_fraction,
+            slew_fraction,
+            starved_raise_fraction,
+        } = *self;
+        type Set = FrameInterpolationSettings;
+        for (setting, value, range) in [
+            (
+                Set::DELAY_WINDOW_TICKS,
+                window_ticks,
+                Set::DELAY_WINDOW_TICKS_RANGE,
+            ),
+            (
+                Set::DELAY_QUANTILE_PERMILLE,
+                quantile_permille,
+                Set::DELAY_QUANTILE_PERMILLE_RANGE,
+            ),
+            (
+                Set::DELAY_MARGIN_FRACTION,
+                margin_fraction,
+                Set::DELAY_MARGIN_FRACTION_RANGE,
+            ),
+            (
+                Set::DELAY_SLEW_FRACTION,
+                slew_fraction,
+                Set::DELAY_SLEW_FRACTION_RANGE,
+            ),
+            (
+                Set::STARVED_RAISE_FRACTION,
+                starved_raise_fraction,
+                Set::STARVED_RAISE_FRACTION_RANGE,
+            ),
+        ] {
+            if !range.contains(&value) {
+                return Err(count_out_of_range(setting, value as usize, &range));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The measure of D for one output stage.
@@ -58,8 +115,13 @@ pub struct DelayMeter {
 impl DelayMeter {
     /// The measure under `rules`, for steps of `step_ns` nanoseconds: its ring and its file
     /// reserved now, for `window_ticks` delays. Off the frame.
-    pub fn new(rules: DelayRules, step_ns: u64) -> Self {
-        let window = rules.window_ticks.max(1) as usize;
+    ///
+    /// # Errors
+    ///
+    /// `setting.out_of_range`: a rule out of the range of its setting (`DelayRules::check`).
+    pub fn new(rules: DelayRules, step_ns: u64) -> Result<Self, FrameError> {
+        rules.check()?;
+        let window = rules.window_ticks as usize;
         let mut meter = Self {
             rules,
             step_ns: step_ns.max(1),
@@ -73,7 +135,7 @@ impl DelayMeter {
             delay: None,
         };
         meter.place_edges();
-        meter
+        Ok(meter)
     }
 
     /// The rules it measures under.
@@ -83,26 +145,45 @@ impl DelayMeter {
 
     /// Takes `rules`, from the next image, without allocating: the window stays the one its ring
     /// was reserved for until the reload of the window (`reload_window`).
-    pub fn set_rules(&mut self, rules: DelayRules) {
+    ///
+    /// # Errors
+    ///
+    /// `setting.out_of_range`: a rule out of the range of its setting; the rules before stay.
+    pub fn set_rules(&mut self, rules: DelayRules) -> Result<(), FrameError> {
+        rules.check()?;
         let window_ticks = self.rules.window_ticks;
         self.rules = DelayRules {
             window_ticks,
             ..rules
         };
+        Ok(())
     }
 
     /// The reload of the window (`reload(resource("delay_window"))`, §9), off the image:
     /// reserves the ring and the file again for `window_ticks` delays and forgets the delays
-    /// measured. Nothing when the window does not change.
-    pub fn reload_window(&mut self, window_ticks: u32) {
+    /// measured; D keeps its value and moves from it, so that the image does not jump. Nothing
+    /// when the window does not change.
+    ///
+    /// # Errors
+    ///
+    /// `setting.out_of_range`: a window out of the range of its setting; the measure stays.
+    pub fn reload_window(&mut self, window_ticks: u32) -> Result<(), FrameError> {
         if window_ticks == self.rules.window_ticks {
-            return;
+            return Ok(());
         }
         let rules = DelayRules {
             window_ticks,
             ..self.rules
         };
-        *self = Self::new(rules, self.step_ns);
+        let delay = self.delay;
+        *self = Self::new(rules, self.step_ns)?;
+        self.delay = delay;
+        Ok(())
+    }
+
+    /// The nanoseconds of a step it measures in.
+    pub fn step_ns(&self) -> u64 {
+        self.step_ns
     }
 
     /// Takes steps of `step_ns` nanoseconds: the classes are placed again and the delays kept
@@ -197,7 +278,7 @@ impl DelayMeter {
         if self.filled == 0 {
             return None;
         }
-        let quantile = u64::from(self.rules.quantile_permille).min(PERMILLE);
+        let quantile = u64::from(self.rules.quantile_permille);
         let wanted = (self.filled as u64 * quantile).div_ceil(PERMILLE).max(1);
         let mut seen = 0_u64;
         for (class, &count) in self.counts.iter().enumerate() {
@@ -217,7 +298,7 @@ impl DelayMeter {
 
     /// The D aimed at: the centile and its margin.
     pub fn target(&self) -> Option<u64> {
-        let margin = self.step_ns / u64::from(self.rules.margin_fraction.max(1));
+        let margin = self.step_ns / u64::from(self.rules.margin_fraction);
         self.centile().map(|centile| centile.saturating_add(margin))
     }
 
@@ -232,7 +313,7 @@ impl DelayMeter {
             (Some(delay), _) => delay,
         };
         if let Some(target) = target {
-            let slew = self.step_ns / u64::from(self.rules.slew_fraction.max(1));
+            let slew = self.step_ns / u64::from(self.rules.slew_fraction);
             delay = if target > delay {
                 delay.saturating_add(slew.min(target - delay))
             } else {
@@ -240,15 +321,10 @@ impl DelayMeter {
             };
         }
         if starved {
-            let raise = self.step_ns / u64::from(self.rules.starved_raise_fraction.max(1));
+            let raise = self.step_ns / u64::from(self.rules.starved_raise_fraction);
             delay = delay.saturating_add(raise);
         }
         self.delay = Some(delay);
         Some(delay)
-    }
-
-    /// D as the last image took it.
-    pub fn delay(&self) -> Option<u64> {
-        self.delay
     }
 }

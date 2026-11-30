@@ -132,7 +132,10 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
     let mut fresh = FrameSlot::new(TRACK, 4);
     fresh.restart(TickIndex(0));
     let mut roomy = FrameBuffer::new(account, 100);
-    fresh.publication_mut().transforms_mut().exchange(&mut roomy);
+    fresh
+        .publication_mut()
+        .transforms_mut()
+        .exchange(&mut roomy);
     assert!(roomy.capacity() >= 100);
 }
 

@@ -66,6 +66,18 @@ fn two() -> NonZeroU32 {
     NonZeroU32::new(2).unwrap_or(NonZeroU32::MIN)
 }
 
+/// The cadence of a stage whose first display is that of `first`, measuring D under `rules`,
+/// for steps at 120 per second.
+fn cadence_of(first: &CadenceInputs, rules: DelayRules) -> OutputCadence {
+    let choice = choose_cadence(first).unwrap_or_else(|error| panic!("{error}"));
+    OutputCadence::new(choice, rules, STEP_NS).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The measure of D under `rules(window)`, for steps at 120 per second.
+fn meter_of(window: u32) -> DelayMeter {
+    DelayMeter::new(rules(window), STEP_NS).unwrap_or_else(|error| panic!("{error}"))
+}
+
 #[test]
 fn interpolation_auto_follows_the_display() {
     let case = |hz| {
@@ -125,9 +137,7 @@ fn interpolation_follow_sim_when_allowed() {
     let mut forced_here = variable;
     forced_here.mode = InterpolationMode::FollowSim;
     assert_eq!(choose_cadence(&forced_here), Ok(choice));
-    let mut cadence = OutputCadence::new(StageRules::default().delay, STEP_NS);
-    let chosen = cadence.choose(&variable, 8, STEP_NS, Nanos(0));
-    assert!(chosen.is_ok());
+    let mut cadence = cadence_of(&variable, StageRules::default().delay);
     let newest = step_clock(7);
     let shown = cadence.instant(Nanos(1_000), anchor(), newest, false);
     assert_eq!(shown.tau, newest.end);
@@ -139,9 +149,9 @@ fn interpolation_follow_sim_when_allowed() {
         panic!("follow_sim forced without the display's leave is refused");
     };
     assert_eq!(error.code, codes::FOLLOW_SIM_UNAVAILABLE);
-    let mut cadence = OutputCadence::new(StageRules::default().delay, STEP_NS);
-    assert!(cadence.choose(&forced, 8, STEP_NS, Nanos(0)).is_err());
-    assert_eq!(cadence.choice(), None);
+    let former = cadence.choice();
+    assert!(cadence.choose(&forced, 8, Nanos(0)).is_err());
+    assert_eq!(cadence.choice(), former, "the former case stays");
 }
 
 /// The rules of D of the tests: a window of `window` steps, the 99th centile, a margin of a
@@ -161,7 +171,7 @@ const STEP_NS: u64 = 8_333_333;
 
 #[test]
 fn interpolation_delay_rounds_up_in_its_class_and_never_cuts_a_long_one() {
-    let mut meter = DelayMeter::new(rules(256), STEP_NS);
+    let mut meter = meter_of(256);
     assert_eq!(meter.image(false), None);
     // Two milliseconds of delay, every step: D is the upper edge of their class, at most
     // twelve percent above, plus the margin.
@@ -189,7 +199,7 @@ fn interpolation_delay_rounds_up_in_its_class_and_never_cuts_a_long_one() {
 
 #[test]
 fn interpolation_delay_moves_slowly_and_rises_when_starved() {
-    let mut meter = DelayMeter::new(rules(64), STEP_NS);
+    let mut meter = meter_of(64);
     for _ in 0..64 {
         meter.record(1_000_000);
     }
@@ -218,7 +228,7 @@ fn interpolation_delay_moves_slowly_and_rises_when_starved() {
 
 #[test]
 fn interpolation_delay_measures_without_allocation() {
-    let mut meter = DelayMeter::new(rules(256), STEP_NS);
+    let mut meter = meter_of(256);
     let alloc = allocation_counter::measure(|| {
         for step in 0..100_000_u64 {
             // Delays across the closed classes and the open one.
@@ -228,16 +238,59 @@ fn interpolation_delay_measures_without_allocation() {
             }
             // New rules, a new window among them: taken without a new ring.
             if step % 1_000 == 0 {
-                meter.set_rules(rules(64 + (step % 7) as u32));
+                assert!(meter.set_rules(rules(64 + (step % 7) as u32)).is_ok());
             }
         }
     });
     assert_eq!(alloc.count_total, 0);
     assert!(meter.centile().is_some());
-    // The window changes at its reload only, which forgets the delays measured.
+    // The window changes at its reload only, which forgets the delays measured, but not D:
+    // the image after moves from the D before.
     assert_eq!(meter.rules().window_ticks, 256);
-    meter.reload_window(64);
+    let before = meter.image(false);
+    assert!(meter.reload_window(64).is_ok());
     assert_eq!((meter.rules().window_ticks, meter.measured()), (64, 0));
+    assert_eq!(meter.image(false), before);
+}
+
+#[test]
+fn interpolation_delay_refuses_rules_out_of_their_range() {
+    // Each rule out of the range its setting declares: refused with that range, never brought
+    // back within it in silence.
+    let refused = [
+        DelayRules {
+            window_ticks: 0,
+            ..rules(64)
+        },
+        DelayRules {
+            quantile_permille: 1_001,
+            ..rules(64)
+        },
+        DelayRules {
+            margin_fraction: 0,
+            ..rules(64)
+        },
+        DelayRules {
+            slew_fraction: 0,
+            ..rules(64)
+        },
+        DelayRules {
+            starved_raise_fraction: 0,
+            ..rules(64)
+        },
+    ];
+    for wrong in refused {
+        let Err(error) = DelayMeter::new(wrong, STEP_NS) else {
+            panic!("{wrong:?} refused");
+        };
+        assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
+        let mut meter = meter_of(64);
+        assert!(meter.set_rules(wrong).is_err());
+        assert_eq!(meter.rules(), rules(64), "the rules before stay");
+    }
+    let mut meter = meter_of(64);
+    assert!(meter.reload_window(0).is_err());
+    assert_eq!(meter.rules(), rules(64));
 }
 
 /// The real anchor of the tests: step 0 due at the real instant 0, at normal speed.
@@ -253,10 +306,9 @@ fn anchor() -> RealAnchor {
 #[test]
 fn interpolation_instant_is_the_image_start_less_the_delay() {
     let step = STEP_NS;
-    let mut cadence = OutputCadence::new(rules(16), step);
     // A display without a simple ratio: D measured.
-    let chosen = cadence.choose(&inputs(144.0, InterpolationMode::Auto), 8, step, Nanos(0));
-    assert_eq!(chosen.map(|choice| choice.case), Ok(CadenceCase::Measured));
+    let mut cadence = cadence_of(&inputs(144.0, InterpolationMode::Auto), rules(16));
+    assert_eq!(cadence.choice().case, CadenceCase::Measured);
     // Slots taken 1.5 ms after their steps were due: D is that delay, rounded up in its
     // class, plus the margin.
     let account = declare_account("test.frame.l4.cadence").unwrap_or_else(|_| panic!("an account"));
@@ -293,9 +345,15 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
     let shown = cadence.instant(start, anchor(), newest, false);
     assert_eq!(shown.tau, SimInstant(start.0 - target));
     assert!(shown.fraction > 0.0 && shown.fraction < 1.0);
-    // The display changes to 120 Hz: locked, the image shows the step just published, and
-    // the instant passes there over the blend, without a jump.
-    let locked = cadence.choose(&inputs(120.0, InterpolationMode::Auto), 8, step, start);
+    assert_eq!(cadence.mode(), InterpolationMode::Interpolate);
+    // The display changes to 120 Hz, said a little before the image placed last: locked, the
+    // image shows the step just published, and the instant passes there over the blend,
+    // without a jump, interpolated at the instant the blend places.
+    let locked = cadence.choose(
+        &inputs(120.0, InterpolationMode::Auto),
+        8,
+        Nanos(start.0 - 1),
+    );
     assert_eq!(locked.map(|choice| choice.case), Ok(CadenceCase::Locked));
     assert_eq!(cadence.changes(), 1);
     let next = Nanos(start.0 + step);
@@ -306,12 +364,90 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
         "the blend starts from the former rule"
     );
     assert!(blended.tau.0 > shown.tau.0, "and moves on");
+    assert_eq!(cadence.mode(), InterpolationMode::Interpolate);
     let after = Nanos(start.0 + 9 * step);
     let newest = step_clock(24);
     assert_eq!(
         cadence.instant(after, anchor(), newest, false).tau,
         newest.end
     );
+    assert_eq!(cadence.mode(), InterpolationMode::Latest);
+}
+
+#[test]
+fn interpolation_blend_never_plays_backwards() {
+    // Locked at 120 Hz: the step just published, which ends at the start of the image.
+    let mut cadence = cadence_of(&inputs(120.0, InterpolationMode::Auto), rules(16));
+    for _ in 0..16 {
+        cadence.meter_mut().record(3 * STEP_NS);
+    }
+    let start = Nanos(100 * STEP_NS);
+    let mut before = cadence.instant(start, anchor(), step_clock(99), false).tau;
+    assert_eq!(before, step_clock(99).end);
+    // To a display without a ratio, over a blend of one step: the former rule is ahead by D,
+    // more than the blend takes back; the instant is held, never sent back.
+    let measured = inputs(144.0, InterpolationMode::Auto);
+    assert!(cadence.choose(&measured, 1, start).is_ok());
+    let image = period(144.0);
+    let mut ended = None;
+    for at in 1..=12_u64 {
+        let start = Nanos(start.0 + at * image);
+        let tau = cadence.instant(start, anchor(), step_clock(99), false).tau;
+        assert!(tau >= before, "image {at}: {} after {}", tau.0, before.0);
+        before = tau;
+        if ended.is_none() && tau > step_clock(99).end {
+            ended = Some(at);
+        }
+    }
+    assert!(
+        ended.is_some(),
+        "the blend ends once the rule has caught up"
+    );
+    assert_eq!(cadence.mode(), InterpolationMode::Interpolate);
+}
+
+#[test]
+fn interpolation_fraction_starts_at_zero() {
+    // D not measured yet: the instant is the start of the image itself.
+    let mut cadence = cadence_of(&inputs(144.0, InterpolationMode::Auto), rules(16));
+    let at_start = cadence.instant(Nanos(16 * STEP_NS), anchor(), step_clock(16), false);
+    assert_eq!(at_start.tau, step_clock(16).start);
+    assert_eq!(at_start.fraction, 0.0);
+    let half = cadence.instant(
+        Nanos(16 * STEP_NS + STEP_NS / 2),
+        anchor(),
+        step_clock(16),
+        false,
+    );
+    assert!((half.fraction - 0.5).abs() < 1.0e-6, "{}", half.fraction);
+}
+
+#[test]
+fn interpolation_delay_follows_while_the_latest_is_shown() {
+    let mut cadence = cadence_of(&inputs(144.0, InterpolationMode::Auto), rules(16));
+    for _ in 0..16 {
+        cadence.meter_mut().record(1_000_000);
+    }
+    let _ = cadence.instant(Nanos(10 * STEP_NS), anchor(), step_clock(9), false);
+    // Locked a while, the delays grow: D follows them, though no image shows it.
+    let locked = inputs(120.0, InterpolationMode::Auto);
+    assert!(cadence.choose(&locked, 1, Nanos(10 * STEP_NS)).is_ok());
+    for _ in 0..16 {
+        cadence.meter_mut().record(3_000_000);
+    }
+    for tick in 11..60_u64 {
+        let _ = cadence.instant(Nanos(tick * STEP_NS), anchor(), step_clock(tick - 1), false);
+    }
+    // Back to the measure, over a blend of one step: from the image after it, the instant is
+    // the start less the D of now, never one that slides from the D of before.
+    let measured = inputs(144.0, InterpolationMode::Auto);
+    assert!(cadence.choose(&measured, 1, Nanos(60 * STEP_NS)).is_ok());
+    let target = cadence.meter().target().unwrap_or(0);
+    for tick in 60..62_u64 {
+        let _ = cadence.instant(Nanos(tick * STEP_NS), anchor(), step_clock(tick - 1), false);
+    }
+    let shown = cadence.instant(Nanos(62 * STEP_NS), anchor(), step_clock(61), false);
+    assert_eq!(shown.tau, SimInstant(62 * STEP_NS - target));
 }
 
 /// The clock of step `tick` at 120 steps a second.
@@ -344,14 +480,30 @@ fn each_step_keeps_the_anchor_of_its_lot() {
     slot.restart(TickIndex(2));
     assert_eq!(slot.publication().real_anchor(), None);
     assert!(slot.close_tick(step_clock(2)).is_ok());
-    let mut cadence = OutputCadence::new(rules(16), STEP_NS);
+    let mut cadence = cadence_of(&inputs(144.0, InterpolationMode::Auto), rules(16));
     cadence.take_slot(&slot, Nanos(30_000_000));
     assert_eq!(cadence.meter().measured(), 0);
 }
 
 #[test]
 fn cadence_allocates_nothing_once_warm() {
-    let mut cadence = OutputCadence::new(rules(256), STEP_NS);
+    let mut cadence = cadence_of(&inputs(120.0, InterpolationMode::Auto), rules(256));
+    // The rules of a stage, read at each image: from copies a version changed, and from copies
+    // nothing changed.
+    let mut registry = TrialSettings::of(&[
+        ("frame", FrameInterpolationSettings::DECL),
+        ("frame", FrameCadenceSettings::DECL),
+    ]);
+    let mut changed = registry.output_born("wall");
+    let mut still = registry.output_born("hall");
+    still.clear_changed();
+    let quantile = (
+        "frame.interpolation.delay_quantile_permille",
+        SettingValue::Unsigned(900),
+    );
+    let mut version = project(&mut registry, &[quantile]);
+    assert!(image_start(&mut changed, &mut version, "wall"));
+    let stage = StageRules::default();
     let mut slot = FrameSlot::new(TrackId::from_raw(0), 4);
     let displays = [
         inputs(120.0, InterpolationMode::Auto),
@@ -371,9 +523,11 @@ fn cadence_allocates_nothing_once_warm() {
             // The display changes now and then: a new case and its blend.
             let display = &displays[usize::from(image % 100 == 0)];
             assert!(choose_cadence(display).is_ok());
-            assert!(cadence.choose(display, 8, STEP_NS, start).is_ok());
+            assert!(cadence.choose(display, 8, start).is_ok());
             let shown = cadence.instant(start, anchor(), step_clock(tick - 1), image % 7 == 0);
             assert!(shown.fraction >= 0.0);
+            assert!(stage.read_changed(&changed).is_some());
+            assert!(stage.read_changed(&still).is_none());
         }
     });
     assert_eq!(alloc.count_total, 0);
@@ -415,19 +569,88 @@ fn stage_rules_read_their_output_copies() {
     // An image where nothing changed reads nothing.
     wall.clear_changed();
     assert!(rules.read_changed(&wall).is_none());
-    // A write without an address, in the file of the project: a version for each stage, read
-    // at its next image.
-    let quantile = (
-        "frame.interpolation.delay_quantile_permille",
-        SettingValue::Unsigned(900),
-    );
-    let mut every = project(&mut registry, &[quantile]);
+    // A write without an address of each of the nine settings, in the file of the project: a
+    // version for each stage, read at its next image, each setting under its own name.
+    let nine = [
+        (
+            "frame.interpolation.mode",
+            SettingValue::Choice(InterpolationMode::Extrapolate as u16),
+        ),
+        (
+            "frame.interpolation.delay_window_ticks",
+            SettingValue::Unsigned(64),
+        ),
+        (
+            "frame.interpolation.delay_quantile_permille",
+            SettingValue::Unsigned(900),
+        ),
+        (
+            "frame.interpolation.delay_margin_fraction",
+            SettingValue::Unsigned(8),
+        ),
+        (
+            "frame.interpolation.delay_slew_fraction",
+            SettingValue::Unsigned(32),
+        ),
+        (
+            "frame.interpolation.starved_raise_fraction",
+            SettingValue::Unsigned(4),
+        ),
+        (
+            "frame.interpolation.extrapolate_max_ticks",
+            SettingValue::Unsigned(3),
+        ),
+        (
+            "frame.cadence.lock",
+            SettingValue::Choice(CadenceLock::Off as u16),
+        ),
+        (
+            "frame.cadence.lock_tolerance_ppm",
+            SettingValue::Unsigned(500),
+        ),
+    ];
+    let expected = StageRules {
+        delay: DelayRules {
+            window_ticks: 64,
+            quantile_permille: 900,
+            margin_fraction: 8,
+            slew_fraction: 32,
+            starved_raise_fraction: 4,
+        },
+        mode: InterpolationMode::Extrapolate,
+        lock: CadenceLock::Off,
+        tolerance_ppm: 500,
+        extrapolate_max_ticks: 3,
+    };
+    assert_ne!(expected, rules, "every value differs from its default");
+    // The window waits for the reload of the ring of the delays: the copies keep the one that
+    // runs until then.
+    let waiting = StageRules {
+        delay: DelayRules {
+            window_ticks: rules.delay.window_ticks,
+            ..expected.delay
+        },
+        ..expected
+    };
+    let mut every = project(&mut registry, &nine);
     for (name, copies) in [("wall", &mut wall), ("hall", &mut hall)] {
         assert!(image_start(copies, &mut every, name), "{name}");
-        let read = rules
-            .read_changed(copies)
-            .map(|rules| rules.delay.quantile_permille);
-        assert_eq!(read, Some(900), "{name}");
+        assert_eq!(rules.read_changed(copies), Some(waiting), "{name}");
+    }
+    let reloaded = registry.apply_with(|_, _| {
+        t3dd_settings::SettingsEntry::Reloaded(t3dd_settings::Reloaded {
+            target: t3dd_settings::ReloadTarget::Resource("delay_window"),
+            module: None,
+            track: None,
+        })
+    });
+    let mut reloaded = match reloaded {
+        Ok(version) => version,
+        Err(replies) => panic!("a version of the reload: {replies}"),
+    };
+    for (name, copies) in [("wall", &mut wall), ("hall", &mut hall)] {
+        assert!(image_start(copies, &mut reloaded, name), "{name}");
+        assert_eq!(waiting.read_changed(copies), Some(expected), "{name}");
     }
     // A write to one stage, in the session: only its rules change.
     let latest = SettingValue::Choice(InterpolationMode::Latest as u16);

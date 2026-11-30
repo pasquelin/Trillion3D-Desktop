@@ -42,16 +42,6 @@ pub enum CadenceCase {
     FollowSim,
 }
 
-impl CadenceCase {
-    /// Whether the phase of the steps locks on the images in this case.
-    pub const fn locks(self) -> bool {
-        matches!(
-            self,
-            Self::Locked | Self::ImagesPerStep(_) | Self::StepsPerImage(_)
-        )
-    }
-}
-
 /// What an output stage chose: its case and the mode its images are shown in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct CadenceChoice {
