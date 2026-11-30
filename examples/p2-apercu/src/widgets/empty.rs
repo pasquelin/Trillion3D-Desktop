@@ -112,9 +112,61 @@ pub(crate) fn lines_height(text: &Text, style: Style, words: &str, width: i64) -
     lines * text.line_height(style)
 }
 
-/// The lines of `words` wrapped at `width` pixels in `style`: each its start and end in bytes. A
-/// word wider than the width has a line of its own. Each word and each space between two is
-/// measured once, a line being as wide as its words and its spaces. No allocation.
+/// The characters a line never starts with, in a text of ideographs or kana: closing marks, stops,
+/// small kana, the mark of a long sound, the marks of repetition.
+const NEVER_FIRST: &str = "、。，．・：；？！ー）」』】〕〉》〙〗〛｝］…‥々ゝゞヽヾぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ)]},.!?:;%";
+
+/// The characters a line never ends with, in a text of ideographs or kana: opening marks.
+const NEVER_LAST: &str = "（「『【〔〈《〘〖〚｛［([{";
+
+/// Whether `character` is of a writing that breaks between its characters, with no space between
+/// its words: the ideographs, the kana, the syllables of Hangul, their marks and their wide forms.
+fn breaks_anywhere(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x3000..=0x303F
+            | 0x3040..=0x30FF
+            | 0x31F0..=0x31FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
+            | 0x2_0000..=0x3_134F
+    )
+}
+
+/// Whether a line may break between `before` and `after`, two characters with no space between
+/// them: next to an ideograph or a kana, unless `after` never starts a line or `before` never
+/// ends one.
+fn breaks_between(before: char, after: char) -> bool {
+    (breaks_anywhere(before) || breaks_anywhere(after))
+        && !NEVER_FIRST.contains(after)
+        && !NEVER_LAST.contains(before)
+}
+
+/// Where the piece of `words` from `at` ends: at a space, or where a line may break between two
+/// characters.
+fn piece_end(words: &str, at: usize) -> usize {
+    let mut characters = words[at..].char_indices().peekable();
+    while let Some((offset, character)) = characters.next() {
+        if character.is_whitespace() {
+            return at + offset;
+        }
+        match characters.peek() {
+            Some(&(next_at, next)) if breaks_between(character, next) => return at + next_at,
+            Some(_) => {}
+            None => return words.len(),
+        }
+    }
+    words.len()
+}
+
+/// The lines of `words` wrapped at `width` pixels in `style`: each its start and end in bytes.
+/// A line breaks at a space, or between two characters of a writing with no spaces (ideographs,
+/// kana, Hangul), never before a closing mark nor after an opening one. A piece wider than the
+/// width has a line of its own. Each piece and each space between two is measured once, a line
+/// being as wide as its pieces and its spaces. No allocation.
 pub(crate) fn lines_of<'w>(
     text: &'w Text,
     style: Style,
@@ -132,9 +184,7 @@ pub(crate) fn lines_of<'w>(
         let mut used = 0;
         let mut at = start;
         while at < words.len() {
-            let word_end = words[at..]
-                .find(char::is_whitespace)
-                .map_or(words.len(), |offset| at + offset);
+            let word_end = piece_end(words, at);
             let word = text.width(style, &words[at..word_end]);
             if end > start {
                 let reach = used + text.width(style, &words[end..at]) + word;

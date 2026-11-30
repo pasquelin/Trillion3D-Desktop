@@ -559,6 +559,29 @@ fn a_sentence_is_wrapped_by_measuring_each_word_once_never_each_start_of_its_lin
 }
 
 #[test]
+fn a_sentence_of_ideographs_or_kana_wraps_between_its_characters_but_never_before_a_stop() {
+    let text = text(2.0);
+    let width = 240;
+    for sentence in [
+        "这个文件夹是空的。把文件拖到这里，或者在项目中选择另一个文件夹来查看它的内容。",
+        "このフォルダーは空です。ファイルをここにドラッグするか、別のフォルダーを選んでください。",
+    ] {
+        let mut lines = 0;
+        for (start, end) in empty::lines_of(&text, Style::Row, sentence, width) {
+            let line = &sentence[start..end];
+            assert!(text.width(Style::Row, line) <= width, "{line:?}");
+            let first = line.chars().next().unwrap_or(' ');
+            assert!(!"、。，．ー".contains(first), "{line:?} starts with a stop");
+            lines += 1;
+        }
+        assert!(lines > 2, "{lines} lines for {sentence:?}");
+    }
+    // A Latin word is never cut.
+    let lines: Vec<_> = empty::lines_of(&text, Style::Row, "ab cd", 1).collect();
+    assert_eq!(lines, vec![(0, 2), (3, 5)]);
+}
+
+#[test]
 fn a_long_list_found_by_a_search_reads_only_its_lines_in_view_and_searches_once() {
     let (look, text) = (Look::chart(2.0), text(2.0));
     let names: Vec<String> = (0..5000).map(|at| format!("fichier {at}.png")).collect();
