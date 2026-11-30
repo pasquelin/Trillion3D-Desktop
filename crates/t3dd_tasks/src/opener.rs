@@ -331,7 +331,12 @@ mod tests {
             module: ModuleName("test"),
             instance: 1,
         };
-        // The handle of the thread above still holds the shared state: only the stop refuses.
+        // The handles above, of the lane and of the thread, still hold the shared state: only
+        // the stop refuses.
+        assert!(
+            opener.shared().is_ok(),
+            "the shared state is gone: the refusal would not be the stop's"
+        );
         let thread_after = opener.spawn_dedicated_for(
             owner,
             DedicatedSpec {
