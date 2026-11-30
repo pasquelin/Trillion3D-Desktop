@@ -167,7 +167,8 @@ pub struct ModuleHost {
     /// The recipe node S3 fills next, when it is home; the target recipes are built for, given
     /// at the launch; the generation of the last recipe built, its set and its mode; the set of
     /// the graphs in force; whether a recipe is due while none is home; whether the types of
-    /// the main world changed.
+    /// the main world changed; the generation of the recipe in flight — built, and neither in
+    /// force nor refused yet.
     spare: Option<GraphRecipe>,
     base: Option<OwnedStepTarget>,
     built: u64,
@@ -175,6 +176,7 @@ pub struct ModuleHost {
     built_authority: Option<AuthorityCheck>,
     in_force_set: Vec<bool>,
     recipe_due: bool,
+    in_flight: Option<u64>,
     /// The generation whose refusal without a module was said, so that it is said once.
     failed_said: u64,
     /// The application of the settings of the core.
@@ -369,6 +371,7 @@ impl ModuleHost {
             built_authority: None,
             in_force_set: vec![false; count],
             recipe_due: false,
+            in_flight: None,
             failed_said: 0,
             sink: None,
             ranks: Vec::new(),

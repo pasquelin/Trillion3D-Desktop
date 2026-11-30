@@ -9,6 +9,7 @@ pub mod facts;
 pub mod generations;
 pub mod held;
 pub mod host;
+pub mod in_flight;
 pub mod install_values;
 pub mod launch;
 pub mod lease_wait;

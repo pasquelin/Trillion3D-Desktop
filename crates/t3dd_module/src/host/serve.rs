@@ -302,6 +302,7 @@ impl ModuleHost {
     /// or when the main track is born with these graphs bound.
     pub fn graphs_in_force(&mut self, generation: u64) {
         let before = self.board.raise_in_force(generation);
+        self.land(generation);
         if generation == self.built {
             self.in_force_set.copy_from_slice(&self.built_set);
             // The graphs built for the mode of authority waited are in force: the world has
@@ -325,6 +326,14 @@ impl ModuleHost {
         }
     }
 
+    /// The graphs of `generation` came in force or were refused: the recipe in flight, when it
+    /// is that one or an older one, is in flight no more.
+    fn land(&mut self, generation: u64) {
+        if self.in_flight.is_some_and(|flying| flying <= generation) {
+            self.in_flight = None;
+        }
+    }
+
     /// Whether the module at `place` is asked on, not running, and marked at most
     /// `generation`: its switch-on waits for the graphs of that generation.
     fn waits_for_graphs(&self, place: usize, generation: u64) -> bool {
@@ -343,6 +352,7 @@ impl ModuleHost {
     /// set wanted. With no switch-on to fail, the refusal is said once for the generation and
     /// kept for `module.status`; the graphs in force stay.
     pub fn graphs_refused(&mut self, generation: u64, code: ErrorCode) {
+        self.land(generation);
         let counts = &self.board.counts;
         counts.write_refusal(generation, crate::commands::name_head(code.as_str()));
         if self.board.authority_waited().is_some() {
@@ -1800,6 +1810,7 @@ impl ModuleHost {
                 .extend_from_slice(&base.settings.counts);
         }
         self.built = generation;
+        self.in_flight = Some(generation);
         self.built_set.copy_from_slice(&recipe.included);
         self.built_authority = recipe.authority;
         self.recipe_due = false;
@@ -1841,9 +1852,10 @@ impl ModuleHost {
         if !(wanted > self.built || authority != self.built_authority || self.recipe_due) {
             return true;
         }
-        // A recipe still in flight — built and not yet in force — may carry another set: the
-        // graphs it brings would come in force after the shortcut, so the shortcut waits.
-        let nothing_in_flight = self.board.generation_in_force() >= self.built;
+        // A recipe still in flight — built, neither in force nor refused yet — may carry another
+        // set: the graphs it brings would come in force after the shortcut, so the shortcut
+        // waits.
+        let nothing_in_flight = self.in_flight.is_none();
         let same =
             (0..self.modules.len()).all(|place| self.in_set(place) == self.in_force_set[place]);
         if nothing_in_flight && same && !self.recipe_due && authority == self.built_authority {
