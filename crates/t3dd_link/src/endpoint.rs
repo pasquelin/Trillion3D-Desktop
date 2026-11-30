@@ -33,8 +33,7 @@ use mio::{Events, Interest, Poll, Token, Waker};
 use t3dd_base::{ErrorMessage, MessageArgs, MessageTemplate, TrackId};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandError, Envelope,
-    InvocationId, JsonMeasure, MAIN_TRACK, NearestWait, OutboundWaker, PlayKind, Registry,
-    codes as command_codes, source_ended,
+    InvocationId, JsonMeasure, NearestWait, OutboundWaker, Registry, codes as command_codes,
 };
 
 use crate::announce::{AnnouncedTransport, HostAnnouncement};
@@ -336,9 +335,6 @@ struct Connection {
     nearest: Option<NearestWait>,
     /// The calls waiting for their envelope.
     pending: Vec<Awaited>,
-    /// The tracks whose queue took a game action of its source: its end is marked on each when
-    /// it is forgotten. Only tracks open, each once.
-    tracks: Vec<TrackId>,
     /// To close once what it has to write is written: a refusal ends it.
     closing: bool,
     /// Its client sent its last byte: it is closed once its calls are answered and written.
@@ -380,7 +376,6 @@ impl Connection {
             terminal: false,
             nearest: None,
             pending: Vec::new(),
-            tracks: Vec::new(),
             closing: false,
             input_ended: false,
             gone: false,
@@ -849,27 +844,6 @@ impl Endpoint {
         self.accepts_to_refuse
     }
 
-    /// Closes every connection and forgets every source, as the end of the loop does, for the
-    /// tests that look at what a source forgotten leaves.
-    #[cfg(all(test, unix))]
-    pub(crate) fn close_every_connection(&mut self) {
-        self.close_all();
-    }
-
-    /// The most tracks a source of a connection, or of one gone, notes, for the tests that look
-    /// at the marks of the end of a source.
-    #[cfg(all(test, unix))]
-    pub(crate) fn tracks_noted(&self) -> usize {
-        let open = self
-            .connections
-            .iter()
-            .flatten()
-            .map(|connection| connection.tracks.len());
-        open.chain(self.retired.iter().map(|retired| retired.tracks.len()))
-            .max()
-            .unwrap_or(0)
-    }
-
     /// Takes a connection accepted at `now`: its peer checked first, before any exchange; then a
     /// place — the one of the oldest connection that has not greeted when every place is taken,
     /// or a refusal `busy` when every connection greeted —; then its buffers; then what it
@@ -1313,11 +1287,8 @@ impl Endpoint {
         }
         let was_resumed = resumed.is_some();
         let mut source = match resumed {
-            Some(Retired {
-                mut source, tracks, ..
-            }) => {
+            Some(Retired { mut source, .. }) => {
                 source.set_grants(grants);
-                connection.tracks = tracks;
                 source
             }
             None => {
@@ -1416,9 +1387,8 @@ impl Endpoint {
             return;
         };
         let mut request = CallRequest::json(&header.name, args).wait(header.wait_ms);
-        let track = header.track.map_or(MAIN_TRACK, TrackId::from_raw);
-        if header.track.is_some() {
-            request = request.on(track);
+        if let Some(track) = header.track {
+            request = request.on(TrackId::from_raw(track));
         }
         if header.dry_run {
             request = request.dry_run();
@@ -1439,10 +1409,6 @@ impl Endpoint {
             }
             CallTicket::Queued(invocation) => {
                 connection.pending.push(awaited(invocation));
-                // A track already noted asks nothing of the registry.
-                if !connection.tracks.contains(&track) && is_game_action(registry, &header.name) {
-                    connection.tracks.push(track);
-                }
             }
         }
     }
@@ -1593,27 +1559,18 @@ impl Endpoint {
             self.retired.push_back(Retired {
                 source,
                 terminal: connection.terminal,
-                tracks: connection.tracks,
             });
             self.forget_past_the_places();
         }
     }
 
-    /// Forgets the oldest sources kept past `link.max_connections`.
+    /// Forgets the oldest sources kept past `link.max_connections`. A source of the link holds
+    /// no place in the windows of duplicates of a track (its origin never sends an action
+    /// again): nothing is marked when it is forgotten.
     fn forget_past_the_places(&mut self) {
-        while self.retired.len() > self.places() {
-            if let Some(retired) = self.retired.pop_front() {
-                self.forget(&retired);
-            }
-        }
-    }
-
-    /// A source no connection will take back: its places of game actions are given back, on
-    /// each track whose queue took one.
-    fn forget(&self, retired: &Retired) {
-        for track in &retired.tracks {
-            // A full queue keeps the places until the end of the session, which loses nothing.
-            let _marked = source_ended(&self.registry, retired.source.id(), *track);
+        let places = self.places();
+        if self.retired.len() > places {
+            self.retired.drain(..self.retired.len() - places);
         }
     }
 
@@ -1622,9 +1579,7 @@ impl Endpoint {
         for slot in 0..self.connections.len() {
             self.close(slot);
         }
-        while let Some(retired) = self.retired.pop_front() {
-            self.forget(&retired);
-        }
+        self.retired.clear();
     }
 }
 
@@ -1634,8 +1589,6 @@ struct Retired {
     source: Box<CallSource>,
     /// Whether it was a terminal's.
     terminal: bool,
-    /// The tracks whose queue took a game action of it.
-    tracks: Vec<TrackId>,
 }
 
 /// Why the answer of a call that ran is not kept whole under its key: a short refusal, which
@@ -1760,16 +1713,6 @@ pub(crate) fn measured(
     let refusal = in_place.in_place_of(envelope);
     let bytes = measure_of(registry, &refusal);
     (Some(refusal), bytes)
-}
-
-/// Whether a call of `name` is a game action, of the scope of a track always: its source holds
-/// places in the windows of duplicates of the track whose queue took it, given back when it is
-/// forgotten. A command of another kind holds none.
-fn is_game_action(registry: &Registry, name: &str) -> bool {
-    registry
-        .find(name)
-        .and_then(|id| registry.decl(id))
-        .is_some_and(|decl| decl.play == PlayKind::Input)
 }
 
 /// The room a connection keeps once empty: `asked` (`link.socket_buffer_bytes`), or, at 0, the
