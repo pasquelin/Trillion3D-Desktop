@@ -440,6 +440,9 @@ mod tests {
     /// The threads that take slices at once.
     const THREADS: usize = 8;
 
+    /// The bytes of a slice of the tests, for the tests that take one slice at a time.
+    const SLICE: usize = 8;
+
     fn ring_desc() -> BufferDesc {
         BufferDesc {
             bytes: RING_BYTES,
@@ -487,9 +490,9 @@ mod tests {
             let device = &opened.device;
             let ring = device.create_upload_ring(&ring_desc(), REGIONS).must();
             assert_eq!(
-                ring.upload_slice(0, 8).err(),
+                ring.upload_slice(0, SLICE).err(),
                 Some(UploadFull {
-                    requested: 8,
+                    requested: SLICE,
                     remaining: 0,
                 }),
                 "{api:?}: a region never opened"
@@ -498,7 +501,7 @@ mod tests {
                 ring.begin_region(device, 0, None),
                 Ok(RegionOutcome::Opened)
             );
-            let live = ring.upload_slice(0, 8).must();
+            let live = ring.upload_slice(0, SLICE).must();
             let first = live.offset();
             let after = Some(reached_value(device));
             assert_eq!(
@@ -507,7 +510,7 @@ mod tests {
                 "{api:?}: reopened under a live slice"
             );
             assert!(
-                ring.upload_slice(0, 8).must().offset() > first,
+                ring.upload_slice(0, SLICE).must().offset() > first,
                 "{api:?}: its position moved"
             );
             drop(live);
@@ -516,7 +519,11 @@ mod tests {
                 Ok(RegionOutcome::Opened),
                 "{api:?}"
             );
-            assert_eq!(ring.upload_slice(0, 8).must().offset(), first, "{api:?}");
+            assert_eq!(
+                ring.upload_slice(0, SLICE).must().offset(),
+                first,
+                "{api:?}"
+            );
         }
     }
 
@@ -526,8 +533,6 @@ mod tests {
     /// and its next slice is at its start. On each path.
     #[test]
     fn a_refused_slice_gives_its_count_back() {
-        /// The bytes of the slice refused, then of the first slice of the new turn.
-        const SLICE: usize = 8;
         for (adapter, api) in paths() {
             let opened = open(adapter, &options(api)).must();
             let device = &opened.device;
@@ -806,14 +811,14 @@ mod tests {
             let opened = open(adapter, &options(api)).must();
             let device = &opened.device;
             let ring = open_ring(device);
-            let first = ring.upload_slice(0, 8).must().offset();
+            let first = ring.upload_slice(0, SLICE).must().offset();
             assert_eq!(
                 ring.begin_region(device, 0, None),
                 Ok(RegionOutcome::Opened),
                 "{api:?}"
             );
             assert!(
-                ring.upload_slice(0, 8).must().offset() > first,
+                ring.upload_slice(0, SLICE).must().offset() > first,
                 "{api:?}: an open region given no value moved"
             );
             let queue = device.queue(0).must();
@@ -830,7 +835,7 @@ mod tests {
                 "{api:?}"
             );
             assert!(
-                ring.upload_slice(0, 8).must().offset() > first,
+                ring.upload_slice(0, SLICE).must().offset() > first,
                 "{api:?}: not reopened"
             );
             event.setSignaledValue(1);
@@ -841,7 +846,11 @@ mod tests {
                 ring.begin_region(device, 0, after),
                 Ok(RegionOutcome::Opened)
             );
-            assert_eq!(ring.upload_slice(0, 8).must().offset(), first, "{api:?}");
+            assert_eq!(
+                ring.upload_slice(0, SLICE).must().offset(),
+                first,
+                "{api:?}"
+            );
             pool.recycle(spent.pop().must()).must();
         }
     }
