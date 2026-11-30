@@ -107,8 +107,9 @@ impl RealAnchor {
         Nanos(self.real.0.saturating_add(self.speed.real_span(span)))
     }
 
-    /// The simulated instant reached at the real instant `real`, the exact inverse of
-    /// `real_at`: the anchor's own instant before it.
+    /// The simulated instant reached at the real instant `real`, the inverse of `real_at`:
+    /// `sim_at(real_at(s)) ≥ s` and `sim_at(real_at(s) − 1 ns) < s`; the anchor's own instant
+    /// before it.
     #[inline]
     pub(crate) fn sim_at(self, real: Nanos) -> SimInstant {
         let elapsed = real.0.saturating_sub(self.real.0);
