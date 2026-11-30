@@ -58,6 +58,12 @@ impl Edit {
         &self.clip
     }
 
+    /// The caret, the other end of the selection and the first byte shown: what is seen of an
+    /// edit besides its text.
+    pub(super) fn marks(&self) -> (usize, usize, usize) {
+        (self.caret, self.anchor, self.scroll)
+    }
+
     /// The selection, from its start to its end, in bytes.
     fn range(&self) -> (usize, usize) {
         (self.caret.min(self.anchor), self.caret.max(self.anchor))

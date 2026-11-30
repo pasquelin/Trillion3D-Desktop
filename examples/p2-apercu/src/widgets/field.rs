@@ -98,6 +98,17 @@ impl TextField {
         self.editing
     }
 
+    /// What is seen of it besides its text (whether edited, its caret and selection, the pointer
+    /// over its button): two equal faces draw the same, for a control that says when it changed.
+    pub(super) fn face(&self) -> (bool, bool, bool, (usize, usize, usize)) {
+        (
+            self.editing,
+            self.selecting,
+            self.over_clear,
+            self.edit.marks(),
+        )
+    }
+
     /// What the pointer looks like over it.
     pub(crate) fn cursor(&self) -> Cursor {
         match (self.disabled, self.over_clear) {

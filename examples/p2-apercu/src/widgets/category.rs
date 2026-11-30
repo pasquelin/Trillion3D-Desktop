@@ -1,18 +1,26 @@
 //! A panel of things to add, by category (the actors to place, the nodes of a graph): the bar
-//! with its search on one line and the one rule under it; each category a section that folds as
-//! the sections of the details do; each thing a line with a tile, a name and what it does. Every
-//! such panel is this one: it is handed its categories and draws nothing of its own.
+//! with its search on one line, the list of its categories at its end, and the one rule under it;
+//! each category a section that folds as the sections of the details do; each thing a line with a
+//! tile, a name and what it does. Every such panel is this one: it is handed its categories and
+//! draws nothing of its own.
 //!
 //! A click lights a line, a second click or Enter takes it. A search opens every section and
 //! shows only the lines that hold its words, and the categories that hold one; the arrows walk the
-//! lines found from the search; the view follows the line lit. Only the lines in view are drawn.
+//! lines found from the search; the view follows the line lit. The list at the end of the bar
+//! keeps every category or one: the one list of a select, in a surface of its own. A thing that
+//! cannot be added yet is greyed: never lit, never taken, stepped over by the arrows; under the
+//! pointer it is still named, for its tooltip to say why. Only the lines in view are drawn. What a
+//! panel gives says whether it is to be drawn again: nothing when nothing seen changed.
 
 use super::combo::{holds, searches};
+use super::menu::{Lines, MenuEntry, MenuItem};
 use super::paint;
 use super::scroll::{Scroller, bounded};
-use super::tile::draw_tile_line;
+use super::surface::Surface;
+use super::tile::{draw_greyed_line, draw_tile_line};
 use super::{
-    Event, FieldKind, Intent, Key, Look, Rect, SectionHead, SectionSpec, TextField, TileSpec,
+    Event, FieldKind, Intent, Key, Look, Rect, SectionHead, SectionSpec, Select, TextField,
+    TileSpec,
 };
 use crate::canvas::Canvas;
 use crate::text::Text;
@@ -27,19 +35,33 @@ pub(crate) trait Catalog {
     fn count(&self, category: usize) -> usize;
     /// The thing `index` of the category `category`.
     fn item(&self, category: usize, index: usize) -> TileSpec<'_>;
+    /// Whether the thing `index` of the category `category` can be added now; one that cannot is
+    /// greyed. Every thing can, unless the catalog says otherwise.
+    fn playable(&self, _category: usize, _index: usize) -> bool {
+        true
+    }
 }
 
 /// What a panel of categories means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShelfIntent {
-    /// Nothing to do (a fold, a scroll, a hover).
+    /// Nothing to do, and nothing seen changed: no need to draw it again.
     None,
+    /// Nothing to do, but what is seen changed (a hover, a fold, a scroll, the caret): draw it
+    /// again.
+    Changed,
     /// The search changed: read it with [`Shelves::query`].
     Searched,
     /// The thing at the category and the index is lit.
     Lit(usize, usize),
     /// The thing at the category and the index is taken (placed, added).
     Take(usize, usize),
+    /// The list of the categories opened: its surface is to be made.
+    Opened,
+    /// The list of the categories closed with no choice.
+    Closed,
+    /// The category shown is chosen (`None`: all of them); the list closed.
+    Shown(Option<usize>),
 }
 
 /// A place in the panel: the head of a category, or a thing of it.
@@ -50,6 +72,44 @@ enum Place {
     /// The thing at the category and the index.
     Item(usize, usize),
 }
+
+/// The lines of the list of the categories: all of them first, then each, the one shown ticked.
+struct Categories<'c, C: ?Sized> {
+    /// The catalog.
+    catalog: &'c C,
+    /// The words of the line that keeps all of them.
+    all: &'c str,
+    /// The line ticked.
+    chosen: usize,
+}
+
+impl<C: Catalog + ?Sized> Lines for Categories<'_, C> {
+    fn count(&self) -> usize {
+        self.catalog.categories() + 1
+    }
+
+    fn entry(&self, index: usize) -> MenuEntry<'_> {
+        let label = match index.checked_sub(1) {
+            None => self.all,
+            Some(category) => self.catalog.title(category),
+        };
+        MenuEntry::Item(MenuItem {
+            tick: Some(index == self.chosen),
+            ..MenuItem::new(label)
+        })
+    }
+}
+
+/// What is seen of a panel besides its things: two equal faces draw the same.
+type Face = (
+    (bool, bool, bool, (usize, usize, usize)),
+    Scroller,
+    Option<(usize, usize)>,
+    Option<(usize, usize)>,
+    Option<usize>,
+    u32,
+    Select,
+);
 
 /// The state of a panel of categories, kept by the caller.
 #[derive(Clone, Debug)]
@@ -66,6 +126,12 @@ pub(crate) struct Shelves {
     lit: Option<(usize, usize)>,
     /// The head the main button went down on.
     pressed: Option<usize>,
+    /// The folds made, counted: a fold is seen.
+    folds: u32,
+    /// The list of the categories.
+    list: Select,
+    /// The one category shown, or all of them.
+    shown: Option<usize>,
 }
 
 impl Shelves {
@@ -79,6 +145,9 @@ impl Shelves {
             hover: None,
             lit: None,
             pressed: None,
+            folds: 0,
+            list: Select::default(),
+            shown: None,
         }
     }
 
@@ -92,17 +161,43 @@ impl Shelves {
         self.lit
     }
 
-    /// The bar, its search and the rule under it, and the body that scrolls, in `rect`.
-    fn parts(look: &Look, rect: Rect) -> (Rect, Rect) {
+    /// The thing under the pointer, greyed or not: the one its tooltip names.
+    pub(crate) fn hovered(&self) -> Option<(usize, usize)> {
+        self.hover
+    }
+
+    /// The one category shown, or `None` for all of them.
+    pub(crate) fn shown(&self) -> Option<usize> {
+        self.shown
+    }
+
+    /// The bar's search, the list of the categories at its end if `listed`, and the body that
+    /// scrolls under the rule, in `rect`.
+    fn parts(look: &Look, rect: Rect, listed: bool) -> (Rect, Option<Rect>, Rect) {
         let bar = look.control + 2 * look.gap;
+        let inner = (rect.w - 2 * look.gap).max(0);
+        let list_width = if listed {
+            look.category_width.min(inner / 2)
+        } else {
+            0
+        };
+        let list = listed.then(|| {
+            Rect::new(
+                rect.x + look.gap + inner - list_width,
+                rect.y + look.gap,
+                list_width,
+                look.control,
+            )
+        });
+        let room = if listed { list_width + look.gap } else { 0 };
         let field = Rect::new(
             rect.x + look.gap,
             rect.y + look.gap,
-            (rect.w - 2 * look.gap).max(0),
+            (inner - room).max(0),
             look.control,
         );
         let body = Rect::new(rect.x, rect.y + bar, rect.w, (rect.h - bar).max(0));
-        (field, body)
+        (field, list, body)
     }
 
     /// Whether a search is on.
@@ -122,7 +217,7 @@ impl Shelves {
 
     /// Visits the places of `catalog` in `body` from the top, those in view only unless `all`,
     /// until `visit` says to stop; gives the height of them all. Without a search, the things
-    /// above the view are stepped over by their count, not read.
+    /// above the view are stepped over by their count, not read. A category not shown is left out.
     fn walk<C: Catalog + ?Sized>(
         &self,
         look: &Look,
@@ -138,6 +233,9 @@ impl Shelves {
         let mut stopped = false;
         let mut y = 0;
         for category in 0..catalog.categories() {
+            if self.shown.is_some_and(|shown| shown != category) {
+                continue;
+            }
             let count = catalog.count(category);
             if searching && !(0..count).any(|index| self.found(catalog, category, index)) {
                 continue;
@@ -188,7 +286,8 @@ impl Shelves {
         y
     }
 
-    /// The thing next to the one lit, or the first (`forward`) or the last when none is lit.
+    /// The thing that can be added next to the one lit, or the first (`forward`) or the last when
+    /// none is lit.
     fn next<C: Catalog + ?Sized>(
         &self,
         look: &Look,
@@ -203,13 +302,17 @@ impl Shelves {
                 return false;
             };
             let at = (category, index);
+            if Some(at) == self.lit {
+                found = true;
+                return false;
+            }
+            if !catalog.playable(category, index) {
+                return false;
+            }
             first = first.or(Some(at));
             last = Some(at);
             if found && after.is_none() {
                 after = Some(at);
-            }
-            if Some(at) == self.lit {
-                found = true;
             } else if !found {
                 before = Some(at);
             }
@@ -252,7 +355,34 @@ impl Shelves {
         bounded(offset, content, body.h)
     }
 
-    /// Takes `event` for the panel at `rect` showing `catalog`.
+    /// What is seen of it besides its things.
+    fn face(&self) -> Face {
+        (
+            self.search.face(),
+            self.scroll,
+            self.hover,
+            self.lit,
+            self.pressed,
+            self.folds,
+            self.list,
+        )
+    }
+
+    /// The line of the list ticked: 0 for all of them, else the category shown after it.
+    fn chosen_line(&self) -> usize {
+        self.shown.map_or(0, |category| category + 1)
+    }
+
+    /// The lines of the list of the categories of `catalog`, `all` the words of the first.
+    fn lines<'c, C: Catalog + ?Sized>(&self, catalog: &'c C, all: &'c str) -> Categories<'c, C> {
+        Categories {
+            catalog,
+            all,
+            chosen: self.chosen_line(),
+        }
+    }
+
+    /// Takes `event` for the panel at `rect` showing `catalog`, with no list of categories.
     pub(crate) fn event<C: Catalog + ?Sized>(
         &mut self,
         event: Event<'_>,
@@ -260,7 +390,76 @@ impl Shelves {
         rect: Rect,
         catalog: &C,
     ) -> ShelfIntent {
-        let (field, body) = Self::parts(look, rect);
+        let before = self.face();
+        let intent = self.play(event, (text, look), (rect, None), catalog);
+        self.seen(before, intent)
+    }
+
+    /// Takes `event` for the panel at `rect` showing `catalog`, the list of its categories at the
+    /// end of its bar (`all` the words of the line that keeps every category): the list opens
+    /// there in a surface of its own, whose events go to [`Self::event_surface`].
+    pub(crate) fn event_listed<C: Catalog + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (catalog, all): (&C, &str),
+    ) -> ShelfIntent {
+        let before = self.face();
+        let intent = self.play(event, (text, look), (rect, Some(all)), catalog);
+        self.seen(before, intent)
+    }
+
+    /// `intent`, or [`ShelfIntent::Changed`] for nothing to do when what is seen changed since
+    /// `before`.
+    fn seen(&self, before: Face, intent: ShelfIntent) -> ShelfIntent {
+        if intent == ShelfIntent::None && self.face() != before {
+            ShelfIntent::Changed
+        } else {
+            intent
+        }
+    }
+
+    /// What the list's `intent` means for the panel.
+    fn listed(&mut self, intent: Intent) -> ShelfIntent {
+        match intent {
+            Intent::Opened => ShelfIntent::Opened,
+            Intent::Closed => ShelfIntent::Closed,
+            Intent::Chosen(line) => {
+                self.shown = line.checked_sub(1);
+                self.scroll.offset = 0;
+                self.lit = None;
+                self.hover = None;
+                ShelfIntent::Shown(self.shown)
+            }
+            _ => ShelfIntent::None,
+        }
+    }
+
+    /// Takes `event` for the panel at `rect` showing `catalog`, with the list of its categories
+    /// if `all` (the words of its first line) is given.
+    fn play<C: Catalog + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (rect, all): (Rect, Option<&str>),
+        catalog: &C,
+    ) -> ShelfIntent {
+        let (field, list, body) = Self::parts(look, rect, all.is_some());
+        if let (Some(list), Some(all)) = (list, all) {
+            let lines = self.lines(catalog, all);
+            let chosen = lines.chosen;
+            if self.list.is_open() {
+                let intent = self.list.event_lines(event, list, (&lines, chosen));
+                return self.listed(intent);
+            }
+            if let Event::Down(point, _) | Event::Up(point, _) = event
+                && list.contains(point)
+            {
+                let intent = self.list.event_lines(event, list, (&lines, chosen));
+                return self.listed(intent);
+            }
+        }
         let content = self.walk(look, (catalog, body, false), |_, _| false);
         if self.scroll.event(event, look, body, content) {
             return ShelfIntent::None;
@@ -275,9 +474,12 @@ impl Shelves {
                 return ShelfIntent::Lit(at.0, at.1);
             }
             Event::Key(Key::Enter, _) if self.lit.is_some() => {
-                return self.lit.map_or(ShelfIntent::None, |(category, index)| {
-                    ShelfIntent::Take(category, index)
-                });
+                return match self.lit {
+                    Some((category, index)) if catalog.playable(category, index) => {
+                        ShelfIntent::Take(category, index)
+                    }
+                    _ => ShelfIntent::None,
+                };
             }
             _ => {}
         }
@@ -314,6 +516,7 @@ impl Shelves {
                     && let Some(head) = self.heads.get_mut(category)
                 {
                     head.open = !head.open;
+                    self.folds = self.folds.wrapping_add(1);
                 }
             }
             _ => {}
@@ -328,6 +531,7 @@ impl Shelves {
                 ShelfIntent::None
             }
             Event::Down(..) => match under {
+                Some(at) if !catalog.playable(at.0, at.1) => ShelfIntent::None,
                 Some(at) if self.lit == Some(at) => ShelfIntent::Take(at.0, at.1),
                 Some(at) => {
                     self.lit = Some(at);
@@ -339,8 +543,46 @@ impl Shelves {
         }
     }
 
-    /// Draws the panel at `rect` showing `catalog`, `placeholder` in its empty search (it says what
-    /// the search finds).
+    /// What the open list of the categories of `catalog` opens over the content, hanging from
+    /// the list at the end of the bar, if it is open; `all` the words of its first line.
+    pub(crate) fn surface<C: Catalog + ?Sized>(
+        &self,
+        (text, look): (&Text, &Look),
+        (catalog, all): (&C, &str),
+    ) -> Option<Surface> {
+        self.list
+            .surface_lines((text, look), &self.lines(catalog, all))
+    }
+
+    /// Takes `event`, in the pixels of the surface of the list of the categories (`size` large).
+    pub(crate) fn event_surface<C: Catalog + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        (catalog, all): (&C, &str),
+        size: (i64, i64),
+    ) -> ShelfIntent {
+        let before = self.face();
+        let lines = self.lines(catalog, all);
+        let intent = self.list.event_surface_lines(event, look, &lines, size);
+        let intent = self.listed(intent);
+        self.seen(before, intent)
+    }
+
+    /// Draws the list of the categories at (0, 0) of the canvas of its surface, `size` large.
+    pub(crate) fn draw_surface<C: Catalog + ?Sized>(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (catalog, all): (&C, &str),
+        size: (i64, i64),
+    ) {
+        self.list
+            .draw_surface_lines(canvas, (text, look), &self.lines(catalog, all), size);
+    }
+
+    /// Draws the panel at `rect` showing `catalog`, with no list of categories, `placeholder` in
+    /// its empty search (it says what the search finds).
     pub(crate) fn draw<C: Catalog + ?Sized>(
         &mut self,
         canvas: &mut Canvas,
@@ -349,8 +591,43 @@ impl Shelves {
         catalog: &C,
         placeholder: &str,
     ) {
-        let (field, body) = Self::parts(look, rect);
+        self.paint(canvas, (text, look), (rect, None), catalog, placeholder);
+    }
+
+    /// Draws the panel at `rect` showing `catalog`, the list of its categories at the end of its
+    /// bar showing the category shown or `all`, `placeholder` in its empty search.
+    pub(crate) fn draw_listed<C: Catalog + ?Sized>(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (catalog, all): (&C, &str),
+        placeholder: &str,
+    ) {
+        self.paint(
+            canvas,
+            (text, look),
+            (rect, Some(all)),
+            catalog,
+            placeholder,
+        );
+    }
+
+    /// Draws the panel at `rect` showing `catalog`, with the list of its categories if `all`.
+    fn paint<C: Catalog + ?Sized>(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (rect, all): (Rect, Option<&str>),
+        catalog: &C,
+        placeholder: &str,
+    ) {
+        let (field, list, body) = Self::parts(look, rect, all.is_some());
         self.search.draw(canvas, text, look, field, placeholder);
+        if let (Some(list), Some(all)) = (list, all) {
+            let label = self.shown.map_or(all, |category| catalog.title(category));
+            self.list.draw(canvas, text, look, list, label);
+        }
         SectionHead::draw_rule(
             canvas,
             look,
@@ -385,7 +662,11 @@ impl Shelves {
                 Place::Item(category, index) => {
                     let at = Some((category, index));
                     let spec = catalog.item(category, index);
-                    draw_tile_line(canvas, (text, look), row, &spec, (lit == at, hover == at));
+                    if catalog.playable(category, index) {
+                        draw_tile_line(canvas, (text, look), row, &spec, (lit == at, hover == at));
+                    } else {
+                        draw_greyed_line(canvas, (text, look), row, &spec);
+                    }
                 }
             }
             first = false;

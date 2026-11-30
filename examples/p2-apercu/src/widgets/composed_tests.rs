@@ -394,6 +394,8 @@ fn an_empty_or_flat_tree_takes_every_event_without_harm() {
 struct Shelf {
     many: usize,
     reads: Cell<usize>,
+    /// The thing that cannot be added yet, if any.
+    greyed: Option<(usize, usize)>,
 }
 
 const SHAPES: [TileSpec<'static>; 3] = [
@@ -460,6 +462,10 @@ impl Catalog for Shelf {
             _ => SHAPES[0],
         }
     }
+
+    fn playable(&self, category: usize, index: usize) -> bool {
+        self.greyed != Some((category, index))
+    }
 }
 
 const TILES_CAMERA: TileSpec<'static> = TileSpec {
@@ -472,7 +478,181 @@ fn shelf(many: usize) -> Shelf {
     Shelf {
         many,
         reads: Cell::new(0),
+        greyed: None,
     }
+}
+
+#[test]
+fn a_thing_greyed_is_never_lit_nor_taken_and_the_arrows_step_over_it_but_it_is_named() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, body) = panel_rect(&look);
+    let shelf = Shelf {
+        greyed: Some((0, 1)),
+        ..shelf(0)
+    };
+    let mut panel = Shelves::new(3, 64);
+    let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &shelf);
+    let sphere = (
+        150.0,
+        (body + look.control + look.tile_row + look.tile_row / 2) as f32,
+    );
+    play(&mut panel, Event::Move(sphere, NONE));
+    assert_eq!(panel.hovered(), Some((0, 1)), "named for its tooltip");
+    for _ in 0..2 {
+        assert_eq!(
+            play(&mut panel, Event::Down(sphere, NONE)),
+            ShelfIntent::None
+        );
+        play(&mut panel, Event::Up(sphere, NONE));
+    }
+    assert_eq!(panel.lit(), None, "never lit");
+    assert_eq!(
+        play(&mut panel, Event::Key(Key::Down, NONE)),
+        ShelfIntent::Lit(0, 0)
+    );
+    assert_eq!(
+        play(&mut panel, Event::Key(Key::Down, NONE)),
+        ShelfIntent::Lit(0, 2),
+        "the arrows step over it"
+    );
+    assert_eq!(
+        play(&mut panel, Event::Key(Key::Up, NONE)),
+        ShelfIntent::Lit(0, 0)
+    );
+    // Drawn faded: its title is not in the color of text.
+    let mut canvas = canvas(300, 600);
+    canvas.fill(0, 0, 300, 600, look.panel);
+    panel.draw(&mut canvas, (&text, &look), rect, &shelf, "");
+    let line = |y: i64| {
+        (0..300)
+            .flat_map(|x| (y..y + look.tile_row).map(move |y| (x, y)))
+            .any(|(x, y)| canvas.pixel(x, y) == Some(look.text))
+    };
+    assert!(line(body + look.control), "the cube is written in the text");
+    assert!(
+        !line(body + look.control + look.tile_row),
+        "the sphere is faded"
+    );
+}
+
+#[test]
+fn a_panel_says_when_what_is_seen_changed_and_only_then() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, body) = panel_rect(&look);
+    let shelf = shelf(0);
+    let mut panel = Shelves::new(3, 64);
+    let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &shelf);
+    let line = |index: i64, dy: i64| {
+        Event::Move(
+            (
+                150.0,
+                (body + look.control + index * look.tile_row + look.tile_row / 2 + dy) as f32,
+            ),
+            NONE,
+        )
+    };
+    assert_eq!(play(&mut panel, line(0, 0)), ShelfIntent::Changed);
+    assert_eq!(
+        play(&mut panel, line(0, 2)),
+        ShelfIntent::None,
+        "the same line under the pointer"
+    );
+    assert_eq!(play(&mut panel, line(1, 0)), ShelfIntent::Changed);
+    let below = Event::Move((150.0, (rect.bottom() + 40) as f32), NONE);
+    assert_eq!(play(&mut panel, below), ShelfIntent::Changed);
+    assert_eq!(play(&mut panel, below), ShelfIntent::None);
+    // A fold is seen.
+    let head = (150.0, (body + look.control / 2) as f32);
+    play(&mut panel, Event::Down(head, NONE));
+    assert_eq!(
+        play(&mut panel, Event::Up(head, NONE)),
+        ShelfIntent::Changed
+    );
+}
+
+#[test]
+fn the_list_at_the_end_of_the_bar_keeps_one_category_by_a_surface_of_its_own() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, body) = panel_rect(&look);
+    let shelf = shelf(0);
+    let all = "Toutes";
+    let mut panel = Shelves::new(3, 64);
+    let list = Rect::new(
+        rect.right() - look.gap - look.category_width,
+        rect.y + look.gap,
+        look.category_width,
+        look.control,
+    );
+    let at_list = center(list);
+    assert_eq!(
+        panel.event_listed(
+            Event::Down(at_list, NONE),
+            (&text, &look),
+            rect,
+            (&shelf, all)
+        ),
+        ShelfIntent::Opened
+    );
+    panel.event_listed(
+        Event::Up(at_list, NONE),
+        (&text, &look),
+        rect,
+        (&shelf, all),
+    );
+    let Some(surface) = panel.surface((&text, &look), (&shelf, all)) else {
+        panic!("the list opens");
+    };
+    assert_eq!(surface.anchor, list, "it hangs from the end of the bar");
+    // The third line, the lights, in the pixels of the surface.
+    let lights = (
+        (surface.size.0 / 2) as f32,
+        (look.menu_padding + 2 * (look.control + look.menu_gap) + look.control / 2) as f32,
+    );
+    let [down, up] = click(lights);
+    panel.event_surface(down, &look, (&shelf, all), surface.size);
+    assert_eq!(
+        panel.event_surface(up, &look, (&shelf, all), surface.size),
+        ShelfIntent::Shown(Some(1))
+    );
+    assert_eq!(panel.shown(), Some(1));
+    assert!(panel.surface((&text, &look), (&shelf, all)).is_none());
+    // Only the lights: the first line under the head is the first light.
+    let first = (150.0, (body + look.control + look.tile_row / 2) as f32);
+    assert_eq!(
+        panel.event_listed(
+            Event::Down(first, NONE),
+            (&text, &look),
+            rect,
+            (&shelf, all)
+        ),
+        ShelfIntent::Lit(1, 0)
+    );
+    // The search keeps clear of the list: a press on the list does not edit the search.
+    panel.event_listed(Event::Up(first, NONE), (&text, &look), rect, (&shelf, all));
+    assert_eq!(
+        panel.event_listed(
+            Event::Down(at_list, NONE),
+            (&text, &look),
+            rect,
+            (&shelf, all)
+        ),
+        ShelfIntent::Opened
+    );
+    assert_eq!(
+        panel.event_listed(
+            Event::Key(Key::Escape, NONE),
+            (&text, &look),
+            rect,
+            (&shelf, all)
+        ),
+        ShelfIntent::Closed
+    );
+    let mut canvas = canvas(300, 600);
+    panel.draw_listed(&mut canvas, (&text, &look), rect, (&shelf, all), "");
+    let counted = allocation_counter::measure(|| {
+        panel.draw_listed(&mut canvas, (&text, &look), rect, (&shelf, all), "");
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
 /// The panel at the scale 1, and the top of its body.

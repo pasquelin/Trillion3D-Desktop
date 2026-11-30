@@ -47,7 +47,7 @@
 //! | `ModelChoice` (with `Models`) | the model in use, and the list that floats to change it | `event` → `ModelIntent`; `draw_list` last |
 //! | `MenuButton` | a button that opens a menu | `event_button` → `Opened`, `Chosen`; its menu: `surface`, `event_surface`, `draw_surface` |
 //! | `Dialog` | confirm, alert, prompt: the content of a window of its own | `size`, `in_window`; `event_window` → `DialogIntent`; `draw_window` |
-//! | `Shelves` (with `Catalog`) | things to add by category: a search, sections, lines | `event` → `ShelfIntent` |
+//! | `Shelves` (with `Catalog`) | things to add by category: a search, the list of categories at its end, sections, lines, greyed lines | `event_listed` → `ShelfIntent` (`None` when nothing seen changed, `Changed` to draw again); `draw_listed`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
 //! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed | `event` → `CaptureIntent`; `draw_combination` |
 //! | `Chip`, `Link`, `draw_tag`, `draw_keys` | a filter, a link, a tag, the keys of a shortcut | `ButtonState` for the first two |
@@ -570,6 +570,9 @@ pub(crate) struct Look {
     pub(crate) drop_edge: (i64, i64),
     /// The milliseconds a drag rests on a folded folder before it opens.
     pub(crate) drop_open_delay: u64,
+    /// The width of a list to choose from at the end of a bar (the category of a panel of things
+    /// to add).
+    pub(crate) category_width: i64,
 }
 
 /// Default (setting): the shadow of what floats, black at 55 % (the chart's `0 8px 24px`).
@@ -690,6 +693,7 @@ impl Look {
             header_search: (px(280.0), px(140.0)),
             drop_edge: (theme::EDGE_PIXELS.max(px(1.0)), px(2.0)),
             drop_open_delay: 600,
+            category_width: px(theme::CATEGORY_WIDTH),
         }
     }
 
