@@ -182,9 +182,9 @@ web_target() {
         && run_ignored_test xtask features::tests::web_target_refuses_what_fails_on_the_web
 }
 
-# The crates of the foundation compiled for the phone targets; then the crates beyond the
-# foundation that carry code of Apple's phone and tablet systems (the Metal layer among them),
-# with their tests, compiled and analysed for iOS. Each selection is followed by the test that
+# The libraries of the crates of the foundation compiled for the phone targets; then the crates
+# of the engine that carry code of Apple's phone and tablet systems (the Metal layer among
+# them), with their tests, compiled and analysed for iOS. Each selection is followed by the test that
 # shows it refuses a call of one system left unguarded. Both run even when one fails: the part
 # of iOS needs neither the Android kit nor the Android target. The step fails at the end if one
 # failed.
@@ -349,7 +349,7 @@ step() {
             shown="cargo xtask call dev.target.check (web); dev.ignored_test.run, test features::tests::web_target_refuses_what_fails_on_the_web of xtask"
             set -- web_target ;;
         mobile-targets)
-            description="the crates of the foundation compiled for an iOS and an Android target; the crates beyond it with code of Apple's phones and tablets (the Metal layer among them), with their tests, compiled and analysed for iOS (targets installed by the CI; the C compiler and archiver of the Android kit named by CC_aarch64_linux_android and AR_aarch64_linux_android, set by the CI, for the foundation only)"
+            description="the libraries of the crates of the foundation compiled for an iOS and an Android target; the crates of the engine with code of Apple's phones and tablets (the Metal layer among them), with their tests, compiled and analysed for iOS (targets installed by the CI; the C compiler and archiver of the Android kit named by CC_aarch64_linux_android and AR_aarch64_linux_android, set by the CI, for the foundation only)"
             shown="cargo xtask call dev.target.check (socle); dev.ignored_test.run, test features::tests::phone_targets_refuse_an_unguarded_system_call of xtask; cargo xtask call dev.target.check (apple_mobile); dev.ignored_test.run, test features::tests::apple_mobile_target_refuses_an_unguarded_system_call of xtask"
             set -- mobile_targets ;;
         profiler-capture)

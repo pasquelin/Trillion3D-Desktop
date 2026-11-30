@@ -822,7 +822,7 @@ cargo xtask call dev.target.check --args '{"selection": "web"}'
 | Selection | What it does |
 |-----------|--------------|
 | `socle` | compiles the crates of `kind = "socle"` for `aarch64-apple-ios` and `aarch64-linux-android`, without linking |
-| `apple_mobile` | compiles the crates beyond the foundation that carry code of iPhone and iPad (today `t3dd_link` and `t3dd_metal_bridge`, the Metal layer), every target of each, their tests among them, for `aarch64-apple-ios`, without linking; then analyses them with the lints of the workspace, as the `clippy` step does on the machine |
+| `apple_mobile` | compiles the crates of the engine that carry code of iPhone and iPad (among them `t3dd_metal_bridge`, the Metal layer, and the crates of the foundation that have such code), every target of each, their tests among them, for `aarch64-apple-ios`, without linking; then analyses them with the lints of the workspace, as the `clippy` step does on the machine |
 | `web` | compiles the crates marked `web-target = true` in `[package.metadata.t3dd]` for `wasm32-unknown-unknown`, then analyses them with the configuration of `tools/clippy-web/`, which refuses what compiles for the web and fails when it runs: the clock and the date of the standard library, its threads, its files, its processes, its sockets and the resolution of a name into addresses, the directories and the executable of its environment |
 
 The targets must be installed. They are not installed by the tooling; only the CI installs
@@ -871,11 +871,16 @@ compiling for another target. The step then fails at `clippy` and names the crat
 `refused_crates`; such a refusal is not a call, and never appears in `refused_calls`.
 
 The crates of `apple_mobile` are a list kept in the tool (`APPLE_MOBILE_CRATES`, in
-`xtask/src/features.rs`). A test of the tool reads every crate of the engine: one whose
-manifest or Rust sources name `target_os = "ios"` or `target_vendor = "apple"`, and that
-neither the foundation (with what its libraries depend on) nor the list reaches, fails it until
-it joins the list. The crates of the tools are left out: they never run on a phone. Apple TV
-and Apple Vision Pro are not compiled by this selection for now.
+`xtask/src/features.rs`). The selection `socle` compiles the libraries of the foundation only,
+never their tests, so a crate of the foundation with code of iPhone and iPad is in the list
+too. A test of the tool reads the manifest and every Rust file of each crate of the engine,
+whitespace left out, for `target_os = "ios"`, `target_vendor = "apple"` or the name of an iOS
+target (`-apple-ios`, in a table `[target.<target>.…]` of a manifest). A crate that names one
+and is not in the list fails it, and so does a crate of the list that names none: the list is
+exactly the crates of the engine with such code. The crates of the tools are left out: they
+never run on a phone. Code behind an option of a crate (a Cargo feature) is compiled only when
+the option is on; the selection takes the default options. Apple TV and Apple Vision Pro are
+not compiled by this selection for now.
 
 The phone targets are compiled without linking, but a build script of the foundation
 compiles C: `t3dd_collections` depends on `t3dd_alloc`, whose allocator, mimalloc, is

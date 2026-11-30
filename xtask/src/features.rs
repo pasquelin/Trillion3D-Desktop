@@ -5,8 +5,8 @@
 //!   and those that turn such a feature on. The steps of `tools/check.sh` that built with
 //!   `--all-features` pass this list instead.
 //! - `dev.target.check`, selection `socle`, `apple_mobile` or `web`: the crates of the
-//!   foundation compiled for the phone targets; the crates beyond the foundation that carry code
-//!   of Apple's phone and tablet systems compiled, with their tests, and analysed for iOS; and the
+//!   foundation compiled for the phone targets; the crates of the engine that carry code of
+//!   Apple's phone and tablet systems compiled, with their tests, and analysed for iOS; and the
 //!   crates the web target compiles, compiled and analysed for it (DEC-142, DEC-211). The
 //!   targets are not installed by the tooling; only the continuous
 //!   integration installs them. A target that is missing is refused, before anything is
@@ -47,15 +47,23 @@ const IOS_TARGET: &str = "aarch64-apple-ios";
 /// visionOS wait for an interface to try them on (DEC-256).
 pub const APPLE_MOBILE_TARGETS: &[&str] = &[IOS_TARGET];
 
-/// The crates beyond the foundation that carry code of Apple's phone and tablet systems, which
-/// the selection `socle` does not reach: compiled, with their tests, and analysed for
-/// [`APPLE_MOBILE_TARGETS`] by the selection `apple_mobile` (DEC-142: a path that does not run
-/// on the machine is compiled at each check). The Metal layer, whose surface takes a view of
-/// UIKit there (docs/design/gpu.md §12, "le chemin UIKit compilé"), and the external entry
-/// point of a host, which reads its system's limits through `sysctl` there. A crate of the
-/// engine that names one of those systems joins this list, or the foundation: a test of the
-/// tool checks it.
-pub const APPLE_MOBILE_CRATES: &[&str] = &["t3dd_link", "t3dd_metal_bridge"];
+/// The crates of the engine that carry code of Apple's phone and tablet systems: compiled, with
+/// their tests, and analysed for [`APPLE_MOBILE_TARGETS`] by the selection `apple_mobile`
+/// (DEC-142: a path that does not run on the machine is compiled at each check). The selection
+/// `socle` compiles the libraries of the foundation only, so a crate of the foundation with such
+/// code is here too. Among them, the Metal layer, whose surface takes a view of UIKit there
+/// (docs/design/gpu.md §12, "le chemin UIKit compilé"), and the external entry point of a host,
+/// which reads its system's limits through `sysctl` there. A test of the tool holds the list to
+/// exactly the crates of the engine that name one of those systems.
+pub const APPLE_MOBILE_CRATES: &[&str] = &[
+    "t3dd_alloc",
+    "t3dd_engine",
+    "t3dd_link",
+    "t3dd_metal_bridge",
+    "t3dd_profiling",
+    "t3dd_tasks",
+    "t3dd_topology",
+];
 
 /// The option of Cargo that compiles every target of a package: its library, its tests, its
 /// examples and its benchmarks.
@@ -918,65 +926,163 @@ mod tests {
         Ok(())
     }
 
-    /// Every crate of the engine whose manifest or Rust sources name a condition true on iOS and
-    /// iPadOS (one of `marks`) is compiled for them by the step `mobile-targets`: of the
-    /// foundation or a dependency of one (selection `socle`), or in [`APPLE_MOBILE_CRATES`]
-    /// (selection `apple_mobile`). The crates of the tools, never in a program a host runs, are
-    /// left out. A crate that gains code for those systems and is reached by neither selection
-    /// fails here: add it to the list. The marks are read as `rustfmt` writes a condition.
-    #[test]
-    fn every_engine_crate_with_code_of_apple_mobile_systems_is_compiled_for_them() -> Result<()> {
-        let marks = ["target_os = \"ios\"", "target_vendor = \"apple\""];
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let (workspace, members) = manifest::read_workspace(root)?;
-        let is_member = |name: &str| members.iter().any(|member| member.name == name);
-        // The foundation and what its libraries depend on, in the workspace.
-        let mut reached: Vec<&str> = members
-            .iter()
-            .filter(|member| member.is_kind(KIND_SOCLE))
-            .map(|member| member.name.as_str())
-            .collect();
-        let mut next = 0;
-        while let Some(name) = reached.get(next).copied() {
-            next += 1;
-            let Some(member) = members.iter().find(|member| member.name == name) else {
-                continue;
-            };
-            for dependency in &member.dependencies {
-                if dependency.kind == crate::workspace::DependencyKind::Normal
-                    && is_member(&dependency.name)
-                    && !reached.contains(&dependency.name.as_str())
-                {
-                    reached.push(dependency.name.as_str());
-                }
-            }
-        }
+    /// The marks of code compiled for iOS and iPadOS and never for macOS alone, whitespace
+    /// left out: a condition on the system or the vendor, in a source or a manifest, and the
+    /// name of the target, in a manifest table `[target.<target>.…]`.
+    const APPLE_MOBILE_MARKS: &[&str] =
+        &["target_os=\"ios\"", "target_vendor=\"apple\"", "-apple-ios"];
+
+    /// What the guard of the selection `apple_mobile` found in a workspace.
+    #[derive(Debug, Default)]
+    struct AppleMobileGuard {
+        /// The files of a crate of the engine, not a tool and not in the list, that carry a mark:
+        /// code of iOS and iPadOS that no selection compiles with its tests. Relative to the root
+        /// of the workspace, with `/` between its parts.
+        unlisted: Vec<String>,
+        /// The crates of the list that carry no mark, or are not crates of the engine: the list
+        /// is out of date.
+        unmarked: Vec<String>,
+        /// How many files were read.
+        files_read: usize,
+    }
+
+    /// Reads the manifest and every Rust file of each crate of the engine (under
+    /// [`ENGINE_DIRECTORY`]) of the workspace that contains `directory`, the crates of the tools
+    /// left out (never in a program a host runs), for [`APPLE_MOBILE_MARKS`], whitespace left out
+    /// on both sides: a condition written `target_os="ios"` in a manifest, which `rustfmt` never
+    /// formats, is a mark too. `listed` stands for [`APPLE_MOBILE_CRATES`]. No crate is left out
+    /// for being of the foundation, or reached by it: the selection `socle` compiles the
+    /// libraries of the foundation, never their tests.
+    fn apple_mobile_guard(directory: &Path, listed: &[&str]) -> Result<AppleMobileGuard> {
+        let (workspace, members) = manifest::read_workspace(directory)?;
         let engine = workspace.root.join(ENGINE_DIRECTORY);
-        let mut missing = Vec::new();
+        let mut guard = AppleMobileGuard::default();
+        let mut marked = Vec::new();
         for member in &members {
-            let name = member.name.as_str();
-            if !member.manifest.starts_with(&engine)
-                || member.is_kind(manifest::KIND_TOOL)
-                || reached.contains(&name)
-                || APPLE_MOBILE_CRATES.contains(&name)
-            {
+            if !member.manifest.starts_with(&engine) || member.is_kind(manifest::KIND_TOOL) {
                 continue;
             }
             let mut read = vec![member.manifest.clone()];
             if let Some(folder) = member.manifest.parent() {
                 read.extend(crate::math_api::rust_files(folder)?);
             }
+            let mut files = Vec::new();
             for path in read {
                 let text = std::fs::read_to_string(&path).map_err(Error::io("read", &path))?;
-                if marks.iter().any(|mark| text.contains(mark)) {
-                    missing.push(path);
+                guard.files_read += 1;
+                let bare: String = text.split_whitespace().collect();
+                if APPLE_MOBILE_MARKS.iter().any(|mark| bare.contains(mark)) {
+                    let relative = path.strip_prefix(&workspace.root).unwrap_or(&path);
+                    files.push(relative.to_string_lossy().replace('\\', "/"));
                 }
             }
+            if files.is_empty() {
+                continue;
+            }
+            marked.push(member.name.as_str());
+            if !listed.contains(&member.name.as_str()) {
+                guard.unlisted.extend(files);
+            }
         }
+        guard.unmarked = listed
+            .iter()
+            .filter(|name| !marked.contains(name))
+            .map(|name| (*name).to_owned())
+            .collect();
+        Ok(guard)
+    }
+
+    /// On the real workspace, [`APPLE_MOBILE_CRATES`] is exactly the crates of the engine that
+    /// carry code of iOS and iPadOS: each of them is compiled with its tests by the step
+    /// `mobile-targets`, and each crate of the list carries such code. A crate that gains code
+    /// for those systems fails here: add it to the list; a crate of the list that loses it, or
+    /// is renamed, fails here too.
+    #[test]
+    fn every_engine_crate_with_code_of_apple_mobile_systems_is_compiled_for_them() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let guard = apple_mobile_guard(root, APPLE_MOBILE_CRATES)?;
+        assert!(guard.files_read > 0, "no file read: {guard:?}");
         assert!(
-            missing.is_empty(),
-            "code of iOS and iPadOS that mobile-targets never compiles: {missing:?}"
+            guard.unlisted.is_empty(),
+            "code of iOS and iPadOS that mobile-targets never compiles with its tests: {:?}",
+            guard.unlisted
         );
+        assert!(
+            guard.unmarked.is_empty(),
+            "crates of APPLE_MOBILE_CRATES without code of iOS and iPadOS: {:?}",
+            guard.unmarked
+        );
+        Ok(())
+    }
+
+    /// The guard on a workspace written for the test: a crate of the foundation is not left
+    /// out, nor one it reaches through an optional dependency; a condition written without
+    /// spaces, in a source or in a manifest, is a mark, and so is the name of the target in a
+    /// manifest; a crate of the list without a mark is said; a tool is left out.
+    #[test]
+    fn the_apple_mobile_guard_sees_each_fault() -> Result<()> {
+        let directory = TemporaryDirectory::create("apple-mobile-guard")?;
+        directory.write(
+            "Cargo.toml",
+            "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
+        )?;
+        let crates = [
+            (
+                "base",
+                "[package.metadata.t3dd]\nkind = \"socle\"\n\
+                 [dependencies]\nhidden = { path = \"../hidden\", optional = true }\n",
+                "#[cfg(target_os = \"ios\")]\npub fn phone() {}\n",
+            ),
+            (
+                "hidden",
+                "",
+                "#[cfg(target_os=\"ios\")]\npub fn phone() {}\n",
+            ),
+            (
+                "manifested",
+                "[target.'cfg(target_os=\"ios\")'.dependencies]\n\
+                 hidden = { path = \"../hidden\" }\n",
+                "",
+            ),
+            (
+                "tripled",
+                "[target.aarch64-apple-ios.dependencies]\nhidden = { path = \"../hidden\" }\n",
+                "",
+            ),
+            ("bare", "", "pub fn plain() {}\n"),
+            (
+                "tool",
+                "[package.metadata.t3dd]\nkind = \"tool\"\n",
+                "#[cfg(target_os = \"ios\")]\npub fn phone() {}\n",
+            ),
+        ];
+        for (name, tables, source) in crates {
+            directory.write(
+                &format!("{ENGINE_DIRECTORY}/{name}/Cargo.toml"),
+                &package_manifest(name, tables),
+            )?;
+            directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/lib.rs"), source)?;
+        }
+        tool_process::capture(
+            tool_process::cargo()
+                .args(["generate-lockfile", "--offline"])
+                .current_dir(directory.path()),
+        )?;
+        let guard = apple_mobile_guard(directory.path(), &["bare", "gone"])?;
+        let mut unlisted = guard.unlisted.clone();
+        unlisted.sort_unstable();
+        assert_eq!(
+            unlisted,
+            [
+                "crates/base/src/lib.rs",
+                "crates/hidden/src/lib.rs",
+                "crates/manifested/Cargo.toml",
+                "crates/tripled/Cargo.toml"
+            ]
+        );
+        assert_eq!(guard.unmarked, ["bare", "gone"]);
+        // Two files for each of the five crates of the engine: the tool is not read.
+        assert_eq!(guard.files_read, 10);
         Ok(())
     }
 

@@ -38,8 +38,8 @@ pub enum TargetSelection {
     #[default]
     #[reflect(rename = "socle")]
     Foundation,
-    /// The crates beyond the foundation that carry code of Apple's phone and tablet systems,
-    /// with their tests, for `aarch64-apple-ios`, then analysed.
+    /// The crates of the engine that carry code of Apple's phone and tablet systems, with their
+    /// tests, for `aarch64-apple-ios`, then analysed.
     AppleMobile,
     /// The crates marked `web-target = true`, for `wasm32-unknown-unknown`, then analysed.
     Web,
@@ -223,8 +223,8 @@ pub mod commands {
     /// `socle`: the crates of `kind = "socle"` for an iOS and an Android target, without
     /// linking (the C compiler and archiver of the Android kit named by
     /// `CC_aarch64_linux_android` and `AR_aarch64_linux_android`). `apple_mobile`: the crates
-    /// beyond the foundation that carry code of Apple's phone and tablet systems (the Metal
-    /// layer, the external entry point), every target of each, for `aarch64-apple-ios`, then
+    /// of the engine that carry code of Apple's phone and tablet systems (the Metal layer and
+    /// the external entry point among them), every target of each, for `aarch64-apple-ios`, then
     /// analysed with the workspace's lints. `web`: the crates marked
     /// `web-target = true` for `wasm32-unknown-unknown`, then analysed with
     /// `tools/clippy-web/clippy.toml`. A target not installed is refused (`unavailable`,
