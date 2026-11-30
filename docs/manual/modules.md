@@ -70,18 +70,68 @@ Every module must give this key: a catalogue of modules without it (format
 modules on are prepared rank by rank, then installed at the first service point once the
 graphs that hold their systems are in force.
 
-**Switching on and off.** `module.enable` and `module.disable` are taken at the next service
-point. A module switched on is prepared in the background and installed only once the graphs
-of its new set of modules are in force, so its systems play from the first step after its
-installation; a module switched off stops at once, its systems stop playing in the same lot.
-A switch undone before it is taken — on then off, or off then on — leaves the module as it
-was, and is said: `module.start_failed` with the code `module.start_cancelled`, or
-`module.stop_cancelled`. Every switch-on that fails — its preparation, its installation, its
-graphs, a module it requires — is said by `module.start_failed`, with the number of the
-command that asked it (0 at the launch) and its code; the modules that require it go off
-with it (`module.requirement_failed`). A module whose switch needs the scope `admin` is
-refused by `module.enable` and `module.disable`, dry runs included, with
-`command.permission_denied`: switch it at the launch, by its initial state.
+**Switching on and off.** `module.enable` and `module.disable` deposit a request; the host
+decides it at its next service point, with the view of every module, one request after the
+other in the order they came. The command itself refuses only what does not depend on the
+state: a name no module has (`module.unknown`) or that the program does not hold
+(`module.absent`), a module whose switch needs the scope `admin` (`command.permission_denied`:
+switch it at the launch, by its initial state), a host stopped (`module.host_stopped`), and
+every place of the reserve held (`module.switches_busy`; try again once the modules switching
+have finished). Everything else is decided by the host and comes with the answer:
+
+- switched on: the module and the modules it requires that were off, in the order of the
+  start, prepared in the background and installed once the graphs of the new set of modules
+  are in force, so their systems play from the first step after the installation;
+- switched off: the module and, with `cascade`, the modules asked on that require it, in the
+  reverse order; each stops, its systems stop playing in the same lot;
+- nothing to do — the module was already as asked —: `unchanged`;
+- refused: `module.required` while modules asked on require it (the answer names them; ask the
+  cascade, or switch them off first), `module.blocked` when the module is asked on and waits,
+  blocked (the answer gives the capability and the reason), `command.permission_denied` when
+  a module the switch would change — a requirement, or a dependent taken by `cascade` — needs
+  `admin`, `module.switches_busy` when `module.switch_requests_per_module` switches of the same
+  sense already wait on the module.
+
+A switch undone by the next one — on then off, or off then on — leaves the module as it was:
+the first is said `module.start_failed` with `module.start_cancelled`, or `module.stop_cancelled`,
+and the second is done, its state unchanged. Two switch-ons of a module that is starting both
+end when it is installed, the second naming no module; the same for two switch-offs. Every
+switch-on that fails — its preparation, its installation, its graphs, a module it requires — is
+said by `module.start_failed`, with the number of the command that asked it (0 at the launch)
+and its code; the modules that require it go off with it (`module.requirement_failed`).
+
+**Reading the answer.** For now `module.enable` and `module.disable` answer `done` as soon as
+the request is deposited, with the number of their invocation (`invocation`): the end is read
+by `module.get_switch_outcome {invocation}`, which says `not_applied` while the host has not
+taken the request, `waiting` with the module it waits on, then the answer — `done`, `unchanged`
+or `failed`, with the code and its message, the modules switched in order with the state of
+each, the modules that require it for `module.required`, the capability and the reason for
+`module.blocked`, the module that needs `admin` —, or `not_found` with the records lost once
+the ring of the outcomes no longer holds it. The events that end a switch say it too:
+`module.started`, `module.stopped`, `module.start_failed` (whose fifth word is the head of the
+capability of a block) and `module.stop_cancelled`, each with the invocation.
+
+**The stop of the host.** The host closes its queue, applies every request already deposited,
+then stops every module, in the reverse order of the start; every request waiting gets its
+answer: a switch-off is done, a switch-on is cancelled. A switch sent during the stop is
+refused `module.host_stopped`, even a switch-off of a module that ends off anyway. A host
+dropped without its stop refuses every request it holds, `module.host_stopped`, and every
+switch sent after it at once.
+
+**The settings of the switches**, read when the host is born; a change takes effect at the
+next launch:
+
+- `module.switch_requests_per_module` (4): the switches of one sense that may wait on one
+  module. The reserve of the requests holds twice this value per module present, plus one per
+  module; a value that would make it larger than 65 536 places is refused when the host is born
+  (`module.reserve_too_large`), the message giving the largest value admitted.
+- `module.switch_outcomes_kept` (1 024): the records the ring of the outcomes keeps for
+  `module.get_switch_outcome`; an outcome takes one record, plus one per 192 modules present.
+  The ring always holds at least two whole outcomes.
+- `module.blocked_reasons_kept` (1 024): the distinct reasons of a block kept whole for the
+  life of the process. Past it, a new reason is not kept: the answer says so
+  (`reason_kept: false`) and the reason is in the journal; `module.status` counts them
+  (`blocked_reasons_not_kept`).
 
 **Following a switch.** `module.started` and `module.stopped` say each change: the place of
 the module, the head of the hash of its name, the number of the command that asked it, the
@@ -134,10 +184,12 @@ nothing is stopped.
 
 ## What is not there yet
 
-- `module.enable` answers when the switch is accepted, not when it is done: read its end in
-  `module.started` or `module.start_failed`.
+- `module.enable` and `module.disable` answer `done` when the request is deposited, not when
+  the host has decided it: read the end with `module.get_switch_outcome`, or in the events.
 - A module whose switch needs the scope `admin` cannot be switched by a command yet, whatever
-  the scope of the caller: the check of that scope comes later.
+  the scope of the caller: the check of that scope comes later. Until then a requirement or a
+  dependent that needs it is refused by the answer too.
+- `module.reopen` is refused (`command.unavailable`).
 - The facts a module needs are listed by `module.list`, not checked yet: a module waits,
   blocked, only when its preparation says so (`PrepareContext::blocked`).
 - The copies of the settings of a module switched off stay in each world until a later

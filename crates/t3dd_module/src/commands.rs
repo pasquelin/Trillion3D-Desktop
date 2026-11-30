@@ -251,6 +251,7 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
         service_overran: counts.overran.load(Acquire),
         drop_panicked: counts.drop_panicked.load(Acquire),
         threads_watched: counts.waiting_threads.load(Acquire),
+        blocked_reasons_not_kept: board.reasons.not_kept(),
         blocked,
     }
 }
@@ -1073,6 +1074,9 @@ mod set {
         pub drop_panicked: u64,
         /// The threads of stopped modules still watched.
         pub threads_watched: u32,
+        /// The reasons of a block not kept, past `module.blocked_reasons_kept` distinct reasons
+        /// in the life of the process: each is in the journal, with the invocation.
+        pub blocked_reasons_not_kept: u64,
         /// The modules waiting, blocked, with what they miss.
         pub blocked: Vec<BlockedEntry>,
     }
