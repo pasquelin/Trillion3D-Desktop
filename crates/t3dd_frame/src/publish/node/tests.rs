@@ -2,11 +2,13 @@
 //! §3.9, §12): what a step publishes, by how many parts, with which flags, under which
 //! settings, and at what cost; the graph runs where the allocations are counted.
 
+use core::sync::atomic::Ordering;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::clock::SimInstant;
 use t3dd_base::{TickIndex, TrackId};
+use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
@@ -365,7 +367,6 @@ fn drifting() -> [StepSystem; 1] {
 
 #[test]
 fn never_wins_every_merge() {
-    use t3dd_ecs::change::WorldVersion;
     let (old, new) = (
         PublishCursor::at(WorldVersion(3)),
         PublishCursor::at(WorldVersion(9)),
@@ -581,11 +582,9 @@ fn publish_runs_on_at_most_its_threads() -> Outcome {
     let blocks = blocks_of(&world)?;
     let (node, feed) = bound_node(&world, blocks + 3)?;
     for threads in [1, 2, 5, blocks + 3] {
-        feed.threads
-            .store(threads, core::sync::atomic::Ordering::Relaxed);
-        feed.generation
-            .fetch_add(1, core::sync::atomic::Ordering::Release);
-        let plan = node.plan_at(t3dd_ecs::change::WorldVersion(world.version().0 + 1));
+        feed.threads.store(threads, Ordering::Relaxed);
+        feed.generation.fetch_add(1, Ordering::Release);
+        let plan = node.plan_at(WorldVersion(world.version().0 + 1));
         assert_eq!(plan.blocks, threads.min(blocks), "{threads} threads");
         let _ = feed.output.begin(0);
     }
@@ -643,7 +642,7 @@ fn publish_plans_nothing_when_nothing_moved() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
     let (node, feed) = bound_node(&world, 1)?;
-    let next = t3dd_ecs::change::WorldVersion(world.version().0 + 1);
+    let next = WorldVersion(world.version().0 + 1);
     let input = PlanInput {
         participants: 1,
         version: next.0,
@@ -658,7 +657,7 @@ fn publish_plans_nothing_when_nothing_moved() -> Outcome {
             .map_err(|_| "the state is free")?;
         let generation = feed.generation();
         assert_eq!(t3dd_tasks::FrameTask::plan(&node, &input).blocks, 0);
-        assert!(!node.refused.load(core::sync::atomic::Ordering::Relaxed));
+        assert!(!node.refused.load(Ordering::Relaxed));
         assert_eq!(feed.output.cases(), 0, "no round begun");
         assert_eq!(feed.generation(), generation);
     }
@@ -674,7 +673,7 @@ fn publish_plans_nothing_when_nothing_moved() -> Outcome {
     // no round begun, no version planned, no setting read.
     let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], None)?;
     let _ = bench.step(|_| Ok(()))?;
-    let planned = |feed: &PublishFeed| feed.planned.load(core::sync::atomic::Ordering::Relaxed);
+    let planned = |feed: &PublishFeed| feed.planned.load(Ordering::Relaxed);
     let (at_rest, generation) = (planned(&bench.feed), bench.feed.generation());
     for _ in 0..4 {
         let seen = bench.step(|_| Ok(()))?;
@@ -698,7 +697,7 @@ fn publish_moves_its_cursor_without_work() -> Outcome {
         LatePresented::DECL,
         &LatePresented,
     )]))?;
-    let next = t3dd_ecs::change::WorldVersion(world.version().0 + 1);
+    let next = WorldVersion(world.version().0 + 1);
     assert_eq!(node.plan_at(next).blocks, 0);
     // No round to hand over: the plan moved the cursor itself.
     assert_eq!(feed.output.cases(), 0, "no round begun");
@@ -709,9 +708,9 @@ fn publish_moves_its_cursor_without_work() -> Outcome {
         .try_borrow_mut()
         .map_err(|_| "the state is free")?;
     for later in 1..4 {
-        let version = t3dd_ecs::change::WorldVersion(next.0 + later);
+        let version = WorldVersion(next.0 + later);
         assert_eq!(node.plan_at(version).blocks, 0);
-        assert!(!node.refused.load(core::sync::atomic::Ordering::Relaxed));
+        assert!(!node.refused.load(Ordering::Relaxed));
     }
     Ok(())
 }
@@ -721,7 +720,7 @@ fn publish_refused_plan_fails_its_one_task_once() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
     let (node, _feed) = bound_node(&world, 1)?;
-    let next = t3dd_ecs::change::WorldVersion(world.version().0 + 1);
+    let next = WorldVersion(world.version().0 + 1);
     // The state of the plan held elsewhere while rows moved: the plan gives one block, whose
     // task gives the fault.
     let held = node
@@ -734,7 +733,7 @@ fn publish_refused_plan_fails_its_one_task_once() -> Outcome {
     let fault = |run: Result<(), t3dd_tasks::TaskFault>| run.err().map(|fault| fault.code);
     assert_eq!(fault(node.run_parts(0..1)), busy);
     // Said once: the task that gave it lowered the flag.
-    assert!(!node.refused.load(core::sync::atomic::Ordering::Relaxed));
+    assert!(!node.refused.load(Ordering::Relaxed));
     assert_ne!(fault(node.run_parts(0..1)), busy);
     Ok(())
 }
@@ -742,7 +741,7 @@ fn publish_refused_plan_fails_its_one_task_once() -> Outcome {
 #[test]
 fn a_failed_step_hands_over_nothing() -> Outcome {
     use crate::ring::FrameSlot;
-    use t3dd_ecs::change::{VersionRange, WorldVersion};
+    use t3dd_ecs::change::VersionRange;
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
     // One row whose global placement is sheared: no propagation runs in these steps.
@@ -801,7 +800,7 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
     // The next publication gives those rows again, in its own step, still complete: the run
     // of publications was never opened.
     let (next, sheared) = publish(&mut world, &mut slot, 2, 0)?;
-    assert_eq!(sheared, 1, "the sheared child, handed over");
+    assert_eq!(sheared, 1, "the sheared row, handed over");
     assert_eq!(slot.publication().sheared_rows(), 1);
     assert!(slot.publication().transforms().used() > 0);
     assert_eq!(feed.cursor(), PublishCursor::at(WorldVersion(next)));

@@ -186,10 +186,9 @@ pub(crate) struct PublishFeed {
     threads: AtomicU32,
     /// Under `PublishPolicy::LastOfLot`: whether the step is the last of its lot.
     last_of_lot: AtomicBool,
-    /// The highest version of the copies of the world node 1 read at.
-    read_at: AtomicU64,
-    /// Whether node 1 ever read them: the version 0 is never taken for « read ».
-    read: AtomicBool,
+    /// One past the highest version of the copies of the world node 1 read at; 0 while it never
+    /// read them, so that the version 0 is never taken for « read ».
+    read_through: AtomicU64,
     /// The records of the step, by part.
     output: BlockOutput<PartCase>,
     /// The version node 9 planned to publish at.
@@ -223,8 +222,7 @@ impl PublishFeed {
             // fails.
             threads: AtomicU32::new(publish_threads(None, None, None)),
             last_of_lot: AtomicBool::new(false),
-            read_at: AtomicU64::new(0),
-            read: AtomicBool::new(false),
+            read_through: AtomicU64::new(0),
             output: BlockOutput::with_capacity(cases.get(), || PartCase::new(account)),
             planned: AtomicU64::new(0),
             complete: AtomicBool::new(false),
@@ -266,7 +264,8 @@ impl PublishFeed {
     /// of its lot (`ticks_left`, the steps of the lot from this one, under
     /// `PublishPolicy::LastOfLot` only), then reads the tolerance of the shear and the threads
     /// in the copies of `world` when they changed since its last read, or when it never read
-    /// them, and posts them. A step where nothing changed costs one atomic read.
+    /// them, and posts them. A step where nothing changed costs two atomic reads (the version of
+    /// the copies, and that of the last read), and one store under `PublishPolicy::LastOfLot`.
     ///
     /// # Errors
     ///
@@ -278,7 +277,7 @@ impl PublishFeed {
             self.last_of_lot.store(ticks_left == 1, Ordering::Relaxed);
         }
         let changed = world.settings_changed_at().0;
-        if self.read.load(Ordering::Relaxed) && changed <= self.read_at.load(Ordering::Relaxed) {
+        if changed < self.read_through.load(Ordering::Relaxed) {
             return Ok(());
         }
         self.read_settings(world, changed)
@@ -300,8 +299,7 @@ impl PublishFeed {
         })?;
         self.tolerance.store(tolerance.to_bits(), Ordering::Relaxed);
         self.threads.store(threads, Ordering::Relaxed);
-        self.read_at.store(changed, Ordering::Relaxed);
-        self.read.store(true, Ordering::Relaxed);
+        self.read_through.store(changed.saturating_add(1), Ordering::Relaxed);
         self.generation.fetch_add(1, Ordering::Release);
         Ok(())
     }
