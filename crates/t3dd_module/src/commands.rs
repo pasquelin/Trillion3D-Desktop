@@ -398,8 +398,9 @@ mod set {
         /// Its state.
         #[reflect(trusted)]
         pub state: String,
-        /// The cause of its last change of state the history holds — `host_start`, `command`,
-        /// `failure`, `host_stop` —, empty for none.
+        /// The cause of its last change of state recorded — `host_start`, `command`,
+        /// `failure`, `host_stop` —, kept even once the history lost that change; empty before
+        /// its first.
         #[reflect(trusted)]
         pub last_cause: String,
         /// Its place in the order of the start.
@@ -472,18 +473,11 @@ mod set {
                 .collect()
         };
         let fingerprint = entry.present.fingerprint;
-        let mut last_cause = "";
-        let at = u32::try_from(place).unwrap_or(u32::MAX);
-        board.history().read_after(0, |_, change| {
-            if change.place == at {
-                last_cause = change.cause.as_str();
-            }
-        });
         Ok(ModuleDescription {
             name: entry.name.0.to_owned(),
             state: entry.state().as_str().to_owned(),
-            last_cause: last_cause.to_owned(),
-            place: at,
+            last_cause: entry.last_cause().to_owned(),
+            place: u32::try_from(place).unwrap_or(u32::MAX),
             rank: entry.rank,
             domains: domains_of(entry.present.name.0, entry.present.extra_domains),
             requires: names(&entry.requires),

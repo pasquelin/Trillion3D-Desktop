@@ -53,7 +53,7 @@ impl ChangeCause {
 
     /// The cause of the kind numbered `number`, with the invocation of a command; a number no
     /// cause writes reads as the start of the host.
-    fn of_number(number: u64, invocation: u64) -> Self {
+    pub(crate) fn of_number(number: u64, invocation: u64) -> Self {
         let kind = usize::try_from(number)
             .ok()
             .and_then(|at| CauseKind::ALL.get(at).copied())

@@ -502,6 +502,7 @@ impl ModuleHost {
         };
         if let Some(entry) = self.board.entries.get(place) {
             entry.set_byte(byte);
+            entry.note_cause(cause);
         }
         let change = ModuleChange {
             place: u32::try_from(place).unwrap_or(u32::MAX),

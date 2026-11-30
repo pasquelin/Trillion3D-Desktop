@@ -17,7 +17,7 @@ use t3dd_collections::{BoundedQueue, NameId, RingReader};
 use t3dd_ecs::AuthorityCheck;
 use t3dd_settings::commands::SettingsService;
 
-use super::history::ModuleChange;
+use super::history::{ChangeCause, ModuleChange};
 use super::recipe::GraphRecipe;
 use crate::codes;
 use crate::contract::PresentModule;
@@ -144,6 +144,9 @@ pub(crate) struct BoardEntry {
     /// S3, read by the commands.
     blocked_name: AtomicU64,
     blocked_head: AtomicU64,
+    /// The kind of the cause of its last change of state written in the history, plus one — 0
+    /// for none —: what `module.describe` says without a walk of the history.
+    last_cause: AtomicU8,
 }
 
 /// What a module waiting blocked misses, as the commands read it.
@@ -185,6 +188,24 @@ impl BoardEntry {
             service: AtomicBool::new(false),
             blocked_name: AtomicU64::new(0),
             blocked_head: AtomicU64::new(0),
+            last_cause: AtomicU8::new(0),
+        }
+    }
+
+    /// Notes `cause` as the cause of its last change of state: one atomic store, as the change
+    /// is written in the history.
+    pub(crate) fn note_cause(&self, cause: ChangeCause) {
+        let kind = u8::try_from(cause.kind_number()).unwrap_or(u8::MAX);
+        self.last_cause
+            .store(kind.saturating_add(1), Ordering::Release);
+    }
+
+    /// The cause of its last change of state, as the commands write it; empty before its first
+    /// change. One atomic load.
+    pub(crate) fn last_cause(&self) -> &'static str {
+        match self.last_cause.load(Ordering::Acquire) {
+            0 => "",
+            kind => ChangeCause::of_number(u64::from(kind - 1), 0).as_str(),
         }
     }
 

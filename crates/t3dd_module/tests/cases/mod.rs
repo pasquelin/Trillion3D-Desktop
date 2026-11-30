@@ -4,6 +4,7 @@ pub mod blocked;
 pub mod commands;
 pub mod common;
 pub mod demands;
+pub mod describe;
 pub mod facts;
 pub mod generations;
 pub mod held;
