@@ -82,6 +82,11 @@ impl Documents {
         self.shown() == Some(SCENE)
     }
 
+    /// What the pointer looks like over the band of the tabs, as the band says.
+    pub(crate) fn cursor(&self) -> widgets::Cursor {
+        self.strip.cursor()
+    }
+
     /// The count of the documents open.
     pub(crate) fn count(&self) -> usize {
         self.open.len()

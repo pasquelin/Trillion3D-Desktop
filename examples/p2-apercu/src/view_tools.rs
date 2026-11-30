@@ -439,7 +439,23 @@ impl ViewTools {
         });
     }
 
-    /// The item of the bar `bar` under the pointer and where it lies: the tooltip that names it.
+    /// What the pointer looks like over the item `index` of the bar `bar`, as the bar says of a
+    /// tool; a list is pressed as a tool is; a rule is no item.
+    pub(crate) fn cursor(
+        &mut self,
+        bar: Bar,
+        index: usize,
+        state: (bool, Language),
+    ) -> crate::widgets::Cursor {
+        use crate::widgets::Cursor;
+        self.with(bar, state, |_, items, _| match items.get(index) {
+            Some(ToolItem::Tool(tool)) => Toolbar::cursor(std::slice::from_ref(tool), 0),
+            Some(ToolItem::List(_)) => Cursor::hand(false),
+            Some(ToolItem::Separator) | None => Cursor::Default,
+        })
+    }
+
+    /// The item of the bar `bar` under the pointer that has a tooltip, and its rectangle.
     pub(crate) fn tip(
         &mut self,
         bar: Bar,

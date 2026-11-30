@@ -285,6 +285,16 @@ impl Ui {
             .map(|(rect, _)| *rect)
     }
 
+    /// Where the first control the engine has not yet is drawn, if one is, where nothing lies
+    /// over its middle.
+    pub(crate) fn first_inert(&self) -> Option<Rect> {
+        self.under
+            .iter()
+            .filter(|(_, hit)| matches!(hit, Hit::Inert(_)))
+            .map(|(rect, _)| *rect)
+            .find(|rect| matches!(self.at(rect.middle()), Some(Hit::Inert(_))))
+    }
+
     /// The row of rank `rank` among the rows of the tree drawn, and its entity.
     pub(crate) fn rect_of_row(&self, rank: usize) -> Option<(Rect, EntityHandle)> {
         self.under

@@ -46,7 +46,7 @@ use crate::shell::Row;
 use crate::surfaces::Owner;
 use crate::ui::{Edge, Hit, Look};
 use crate::view_tools::{self, Bar};
-use crate::widgets::{Key, Mods};
+use crate::widgets::{Cursor, Key, Mods};
 
 /// The rounds of sizes.
 const ROUNDS: usize = 3;
@@ -225,6 +225,10 @@ pub(crate) enum Target {
     Away,
     /// The middle of the view.
     View,
+    /// The middle of this piece.
+    Over(Hit),
+    /// The middle of the first control the engine has not yet.
+    Inert,
 }
 
 /// What the loop of events saw as it presented an image.
@@ -302,6 +306,8 @@ pub(crate) struct Seen {
     pub(crate) picker: Option<PickerSeen>,
     /// The steps that can be undone.
     pub(crate) undo_steps: usize,
+    /// The shape of the pointer the window was last given.
+    pub(crate) pointer: crate::widgets::Cursor,
 }
 
 /// What a step waits for once its order is given.
@@ -385,6 +391,8 @@ enum Expect {
     /// Images where no picker of a colour is open, and the steps that can be undone are this many
     /// more than before the order.
     PickerClosed(usize),
+    /// Images after the window was given this shape of the pointer.
+    Pointer(crate::widgets::Cursor),
     /// The preview asked to quit.
     Quit,
 }
@@ -512,17 +520,51 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
                 Expect::Panel(PanelId::SceneTree, true),
             ),
-            // A box made by the « + », undone, redone, removed.
+            // The pointer the window shows, kind by kind, as the control under it says: the hand
+            // over a button, the bar of text over a search, the arrows over the handles between
+            // zones, not allowed over a control the engine has not yet, the arrow over the view.
             step(
-                Gesture::Click(Action::CreateBox),
-                Expect::Entities(entities + 1),
+                Gesture::Point(Target::Button(Action::Window(
+                    WindowKind::NewDocument,
+                    true,
+                ))),
+                Expect::Pointer(Cursor::Pointer),
             ),
+            step(
+                Gesture::Point(Target::Over(Hit::Search(1))),
+                Expect::Pointer(Cursor::Text),
+            ),
+            step(
+                Gesture::Point(Target::Over(Hit::Edge(Edge::Left))),
+                Expect::Pointer(Cursor::ColumnResize),
+            ),
+            step(
+                Gesture::Point(Target::Over(Hit::Edge(Edge::Low))),
+                Expect::Pointer(Cursor::RowResize),
+            ),
+            step(
+                Gesture::Point(Target::Inert),
+                Expect::Pointer(Cursor::NotAllowed),
+            ),
+            step(
+                Gesture::Point(Target::View),
+                Expect::Pointer(Cursor::Default),
+            ),
+            // The « + » of the rail opens the window of a new document, as File › New… does;
+            // Escape closes it.
+            step(
+                Gesture::Click(Action::Window(WindowKind::NewDocument, true)),
+                Expect::Window(WindowKind::NewDocument, true),
+            ),
+            step(
+                Gesture::CloseWindowBySystem(WindowKind::NewDocument),
+                Expect::Window(WindowKind::NewDocument, false),
+            ),
+            // A box made by its key, undone, redone, removed.
+            step(key(KeyCode::KeyN), Expect::Entities(entities + 1)),
             step(command(KeyCode::KeyZ), Expect::Entities(entities)),
             step(command(KeyCode::KeyZ), Expect::Refused),
-            step(
-                Gesture::Click(Action::CreateBox),
-                Expect::Entities(entities + 1),
-            ),
+            step(key(KeyCode::KeyN), Expect::Entities(entities + 1)),
             step(key(KeyCode::Delete), Expect::Entities(entities)),
             // Chosen by the tree, by the view; nothing chosen by Escape.
             step(Gesture::ChooseRow(TREE_ROW), Expect::Chosen),
@@ -1400,6 +1442,7 @@ impl SelfTest {
             Expect::Capture(_, shows) => seen.capture == Some(shows),
             Expect::Page(page) => seen.settings && seen.page == Some(page),
             Expect::Picker(picker) => seen.picker == picker,
+            Expect::Pointer(shape) => seen.pointer == shape,
             Expect::PickerClosed(steps) => {
                 seen.picker.is_none()
                     && self
@@ -1548,6 +1591,7 @@ mod tests {
             page: None,
             picker: None,
             undo_steps: 0,
+            pointer: Cursor::Default,
         }
     }
 

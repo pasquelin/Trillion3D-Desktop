@@ -276,9 +276,10 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
     paint.fill(rect, theme::CHASSIS);
     let look = paint.inputs.look;
     let row = Rect::new(rect.x, rect.y, rect.width, WindowHead::height(&look));
-    // The head of the window, the same as every window of the editor: the brand for its title.
-    let brand = paint.word(Label::Brand);
-    WindowHead::WINDOW.draw(paint.canvas, (paint.text, &look), row.width, brand);
+    // The head of the window, the same as every window of the editor, without a title: in the
+    // editor of the style its start holds the menus alone, which are the system's here (its bar
+    // of menus); the buttons of the window are the system's, at its start.
+    WindowHead::WINDOW.draw(paint.canvas, (paint.text, &look), row.width, "");
     // From the end, in a cell as wide as the rail: the settings; then the scene, the project,
     // the readout. The full screen is the window's own (its green button on macOS, its frame
     // elsewhere): not drawn again here, it stays a command of the menu Fenêtre.
@@ -372,8 +373,8 @@ struct RailButton {
 }
 
 /// Paints the two rails (P3b): on each, the panels of its column at the top and those of the
-/// low zone at the bottom; a button is raised while its panel is open. The « + » that creates
-/// first, in the colour of creation.
+/// low zone at the bottom; a button is raised while its panel is open. The « + » that opens the
+/// window of a new document first, in the colour of creation.
 pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: &Editor) {
     paint.fill(left, theme::CHASSIS);
     paint.fill(right, theme::CHASSIS);
@@ -386,9 +387,12 @@ pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: 
         },
     };
     let button = paint.p(theme::RAIL_BUTTON);
+    // It opens what File › New… opens, the one window that makes a project or a document: the
+    // same gesture as that row of the menu.
     let create = Rect::new(left.x + (left.width - button) / 2, left.y, button, button);
-    paint.note(create, Hit::Act(Action::CreateBox));
-    let ground = if paint.ui.look(Hit::Act(Action::CreateBox)) == crate::ui::Look::Resting {
+    let new = Hit::Act(Action::Window(WindowKind::NewDocument, true));
+    paint.note(create, new);
+    let ground = if paint.ui.look(new) == crate::ui::Look::Resting {
         theme::CREATE
     } else {
         theme::SUCCESS
