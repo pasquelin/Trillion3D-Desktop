@@ -40,6 +40,30 @@ pub(crate) const POOLS: PoolSizes = PoolSizes {
     },
 };
 
+/// The buffers a device of the tests holds at once: a value of the tests, not the default of
+/// `gpu.objects.max_buffers`, which the engine declares and this crate does not see.
+const MAX_BUFFERS: usize = 32;
+
+/// The textures a device of the tests holds at once: a value of the tests, not the default of
+/// `gpu.objects.max_textures`, which the engine declares and this crate does not see.
+const MAX_TEXTURES: usize = 16;
+
+/// The heaps a device of the tests holds at once: a value of the tests, not the default of
+/// `gpu.objects.max_heaps`, which the engine declares and this crate does not see.
+const MAX_HEAPS: usize = 16;
+
+/// The cases of the table of resources of a device of the tests: a value of the tests, not the
+/// default of `gpu.table.resource_slots`, which the engine declares and this crate does not see.
+const TABLE_CASES: usize = 16;
+
+/// The readback slots of the ring of the opening of a device of the tests: a value of the tests,
+/// not the count `t3dd_gpu` gives.
+const READBACK_SLOTS: usize = 4;
+
+/// The bytes of each readback slot of a device of the tests: a value of the tests, not the size
+/// `t3dd_gpu` gives.
+const READBACK_SLOT_BYTES: u64 = 256;
+
 /// The bytes of the neutral buffer of a device of the tests: a value of the tests, not the default
 /// of `gpu.bind.neutral_buffer_bytes`, which the engine declares and this crate does not see.
 const NEUTRAL_BUFFER_BYTES: u64 = 1 << 16;
@@ -58,19 +82,19 @@ pub(crate) fn options(api: ApiPath) -> OpenOptions {
     OpenOptions {
         api,
         queues: QUEUES,
-        max_buffers: 32,
-        max_textures: 16,
+        max_buffers: MAX_BUFFERS,
+        max_textures: MAX_TEXTURES,
         max_pipelines: 0,
         max_accels: 0,
-        max_heaps: 16,
+        max_heaps: MAX_HEAPS,
         close_wait: FAULT_DELAY,
         close_step: CLOSE_STEP,
         snapshots: SNAPSHOTS,
-        table_cases: 16,
+        table_cases: TABLE_CASES,
         neutral_buffer_bytes: NEUTRAL_BUFFER_BYTES,
-        readback_slots: 4,
+        readback_slots: READBACK_SLOTS,
         max_rings: MAX_RINGS,
-        readback_slot_bytes: 256,
+        readback_slot_bytes: READBACK_SLOT_BYTES,
         pools: POOLS,
     }
 }

@@ -26,7 +26,8 @@ pub struct ImageRequest {
     pub at: Nanos,
     /// The instant it is aimed to be shown at, when the platform says it.
     pub display_at: Option<Nanos>,
-    /// Draw it even with nothing new to show (an animation of the stage itself).
+    /// Draw it even with nothing new to show (an animation of the stage itself, a request of the
+    /// system).
     pub redraw: bool,
 }
 
@@ -60,7 +61,7 @@ pub struct ImageReport {
 
 /// An output stage: the test stage of P1, the preparation of the render in P3, a window of
 /// the editor. It decides when its images are due; the conductor decides whether one leaves
-/// (only with news, and never two of a stage at once).
+/// (only with news or a request of the system, and never two of a stage at once).
 pub trait OutputStage: Send {
     /// The image due at `now`, if one is: the stage moves its own schedule on.
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest>;
@@ -82,6 +83,21 @@ pub trait OutputStage: Send {
     fn every_step(&self) -> bool {
         false
     }
+    /// The system asked for an image of this stage (`ImageRequestHandle`): a window exposed,
+    /// resized, a surface made again, a resource of the graphics card made ready. Called by the
+    /// conductor at most once per cycle, before `image_due`, however many requests came. The
+    /// stage asks its next image with `redraw` set; the conductor draws that image even without
+    /// a new step, from the last state published, and only one until it leaves. Nothing by
+    /// default.
+    ///
+    /// A mark the stage keeps for the request is lowered in `image_due`, never in `image_done`:
+    /// a request that comes while its image is out would be lost. The phase master's image may
+    /// leave without `image_due` while the lockstep, the beats of an external clock or the host
+    /// lead it; the conductor's own mark then answers the request, and the stage's mark waits
+    /// for its next `image_due`, which may draw one image more when that lead ends. The stage is
+    /// called all the same: were it not, a request served while it is led would be lost when
+    /// the lead ends before the led image leaves.
+    fn system_image_requested(&mut self) {}
 }
 
 /// Which side limits a stage's images.

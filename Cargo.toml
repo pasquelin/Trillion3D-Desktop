@@ -232,6 +232,11 @@ block2 = { version = "0.6.2", default-features = false, features = ["std"] }
 # invariant 5; amendment 1, line 25): a slot that holds a counted object, replaced without a
 # lock, read without touching the shared count in the common case. No feature.
 arc-swap = "1.9.5"
+# The line of cache each region of the upload ring of `t3dd_metal_bridge` holds alone
+# (`CachePadded`; docs/design/gpu.md §3.8, amendment 10, lines 162 (b) and 163 (b)): the
+# version `crossbeam-queue` 0.3.14 pulls in already, so no package more. Default features off:
+# `CachePadded` needs none, and `crossbeam-queue` turns `std` on by itself.
+crossbeam-utils = { version = "0.8.23", default-features = false }
 # The presentation layer of Metal only (docs/design/gpu.md §10): the layer, its device and
 # its drawables (`objc2-metal`), its size in pixels (`objc2-core-foundation`) and its metadata of
 # extended range (`CAEDRMetadata`, F21 `set_hdr_metadata`); its display link and the range of
