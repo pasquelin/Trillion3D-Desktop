@@ -1599,6 +1599,88 @@ fn a_window_keeps_room_in_its_bar_for_controls_that_do_not_move_it() {
     assert!(window.tools_rect(&look).x >= window.rect().x);
 }
 
+const KEY_WORDS: KeyWords<'static> = KeyWords {
+    mods: ["⇧", "⌘", "⌥"],
+    keys: &[(Key::Enter, "↩"), (Key::Delete, "⌦"), (Key::Up, "↑")],
+};
+
+#[test]
+fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(10, 10, 200, look.control);
+    let mut capture = KeyCapture::default();
+    assert_eq!(
+        capture.event(Event::Key(Key::Letter('k'), COMMAND), rect),
+        CaptureIntent::None,
+        "not before it waits"
+    );
+    let [down, up] = click(center(rect));
+    capture.event(down, rect);
+    assert_eq!(capture.event(up, rect), CaptureIntent::Waiting);
+    assert!(capture.is_waiting());
+    assert_eq!(
+        capture.event(Event::Key(Key::Letter('k'), COMMAND), rect),
+        CaptureIntent::Captured(Key::Letter('k'), COMMAND)
+    );
+    assert!(!capture.is_waiting());
+    capture.event(down, rect);
+    capture.event(up, rect);
+    assert_eq!(
+        capture.event(Event::Key(Key::Escape, NONE), rect),
+        CaptureIntent::Cancelled
+    );
+    capture.event(down, rect);
+    capture.event(up, rect);
+    assert_eq!(
+        capture.event(Event::Down((500.0, 500.0), NONE), rect),
+        CaptureIntent::Cancelled
+    );
+    // Drawn as every shortcut is: the keys held, then the key, its letter in capitals.
+    let mut canvas = canvas(400, 60);
+    let row = Rect::new(0, 0, 400, 40);
+    let shift_k = Mods {
+        shift: true,
+        ..COMMAND
+    };
+    let end = draw_combination(
+        &mut canvas,
+        (&text, &look),
+        (0, row),
+        (Key::Letter('k'), shift_k),
+        &KEY_WORDS,
+    );
+    let mut other = super::test_kit::canvas(400, 60);
+    let same = draw_keys(&mut other, (&text, &look), (0, row), &["⇧", "⌘", "K"]);
+    assert_eq!(end, same);
+    assert!(
+        canvas.bytes() == other.bytes(),
+        "drawn as the keys of a shortcut"
+    );
+    capture.draw(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        (
+            Some((Key::Up, shift_k)),
+            &KEY_WORDS,
+            "Appuyez sur une combinaison",
+        ),
+    );
+    let counted = allocation_counter::measure(|| {
+        capture.draw(
+            &mut canvas,
+            (&text, &look),
+            rect,
+            (
+                Some((Key::Up, shift_k)),
+                &KEY_WORDS,
+                "Appuyez sur une combinaison",
+            ),
+        );
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
 /// The size of the sheet.
 const SHEET: (u32, u32) = (1400, 1700);
 

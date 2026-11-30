@@ -44,6 +44,7 @@
 //! | `Dialog` | confirm, alert, prompt over a veil | `event` → `DialogIntent`; Enter, Escape |
 //! | `Shelves` (with `Catalog`) | things to add by category: a search, sections, lines | `event` → `ShelfIntent` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
+//! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed | `event` → `CaptureIntent`; `draw_combination` |
 //! | `Chip`, `Link`, `draw_tag`, `draw_keys` | a filter, a link, a tag, the keys of a shortcut | `ButtonState` for the first two |
 //! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event` → `FormIntent`; `value`; `draw_floating` last |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
@@ -82,6 +83,7 @@
 mod asset;
 mod browser_bar;
 mod button;
+mod capture;
 mod category;
 mod chip;
 mod choice;
@@ -126,6 +128,7 @@ mod window;
 pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
 pub(crate) use browser_bar::{BarIntent, BarLay, BarView, BarWords, BrowserBar};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
+pub(crate) use capture::{CaptureIntent, KeyCapture, KeyWords, draw_combination};
 pub(crate) use category::{Catalog, ShelfIntent, Shelves};
 pub(crate) use chip::{Chip, Link, draw_keys, draw_tag};
 pub(crate) use choice::{Answer, RadioList, Segmented};
