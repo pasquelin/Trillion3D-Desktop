@@ -723,6 +723,93 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
     Ok(())
 }
 
+/// Fixed (structure): the service points a module switched off is served, without a cost.
+const OFF_SERVICE_POINTS: usize = 1_000;
+
+/// The producers the maker of the module switched off of the tests made.
+static OFF_MADE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// A maker that counts what it makes.
+struct CountingMaker;
+
+impl InputProducerMaker for CountingMaker {
+    fn make(&self) -> Box<dyn crate::producer::InputProducer> {
+        OFF_MADE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        Box::new(KitProducer)
+    }
+
+    fn path_name(&self) -> &'static str {
+        "counted"
+    }
+}
+
+static COUNTING_MAKER: CountingMaker = CountingMaker;
+static STAYS_OFF: InputModule = InputModule::new(&[&COUNTING_MAKER]);
+static P_STAYS_OFF: PresentModule = present("input", &[], &STAYS_OFF);
+
+#[test]
+fn input_off_costs_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let threads = scheduler.thread_list().len();
+    // Not chosen: the module is not in the game; neither its state nor its commands exist.
+    let clock = MonotonicClock::start();
+    let mut absent = ModuleHost::declare(&[&P_WINDOW_ALONE], DIRECTORY, values(), clock)?;
+    assert_eq!(absent.state_of("input"), None);
+    let commands = empty_commands()?;
+    prepare(&mut absent, &scheduler, &commands, &[], false)?;
+    assert!(commands.find("input.status").is_none());
+    // Chosen and switched off.
+    let mut host = ModuleHost::declare(&[&P_STAYS_OFF], DIRECTORY, values(), clock)?;
+    prepare(&mut host, &scheduler, &commands, &[], false)?;
+    let mut world = new_world(input_types())?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    let counted = allocation_counter::measure(|| {
+        for _ in 0..OFF_SERVICE_POINTS {
+            host.serve(&mut ctx, unbounded());
+        }
+    });
+    // No allocation at its service points, no producer made, no thread, no ring nor state in
+    // the world, no fact.
+    assert_eq!(counted.count_total, 0);
+    assert_eq!(host.state_of("input"), Some(ModuleState::Off));
+    assert_eq!(OFF_MADE.load(core::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(scheduler.thread_list().len(), threads);
+    assert!(ctx.world.resource::<InputState>().is_err());
+    let mut published = FactSet::new();
+    host.board().take_facts(&mut published);
+    assert_eq!(published.len(), 0);
+    scheduler.stop();
+    Ok(())
+}
+
+/// A module of the tests alone in its game: no module `input` beside it.
+static P_WINDOW_ALONE: PresentModule = present("window", &[], &ALONE);
+
+/// A module that declares nothing and prepares nothing.
+struct Alone;
+
+impl ModuleDefinition for Alone {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Err(refusal(
+            t3dd_module::codes::OFFER_ABSENT,
+            "a module of the tests, never on",
+        ))
+    }
+}
+
+static ALONE: Alone = Alone;
+
 /// A producer of the kit of the tests: it waits for the stop of its thread.
 struct KitProducer;
 
