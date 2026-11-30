@@ -1268,6 +1268,27 @@ fn a_face_of_the_status_bar_opens_its_flyout_above_it_in_a_surface_of_its_own() 
     let mut own = canvas(size.0 as u32, size.1 as u32);
     flyout.draw_surface(&mut own, (&text, &look), &GENERATIONS, size);
     assert!(holds(&own, look.accent), "the bar of the task in it");
+    // The words of a long task take the room its bar of the status bar leaves: written where a
+    // bar half the line wide would lie, its rail raised so that it shows on the surface.
+    let long = [("Texte vers image en cours de génération", Some(0.4))];
+    let mut lined = canvas(size.0 as u32, size.1 as u32);
+    flyout.draw_surface(&mut lined, (&text, &look), &long, size);
+    let (pad, inset) = (look.menu_padding, look.button_padding);
+    let row = Rect::new(pad + inset, pad, size.0 - 2 * pad - 2 * inset, look.control);
+    let figures = text.width(crate::text::Style::Figures, "100 %");
+    let half_bar = row.right() - figures - look.gap - row.w / 2;
+    let short_bar = row.right() - figures - look.gap - look.status_progress;
+    // Above the band of a bar: only words ink there.
+    let above_bar = row.y + (row.h - look.progress.0) / 2 - 1;
+    let inked = (half_bar..short_bar - look.gap)
+        .any(|x| (row.y..above_bar).any(|y| lined.pixel(x, y).is_some_and(|p| p != look.surface)));
+    assert!(inked, "the words written past half the line");
+    let rail_end = Some(look.elevated);
+    let middle = row.y + row.h / 2;
+    assert_eq!(
+        lined.pixel(row.right() - figures - look.gap - 2, middle),
+        rail_end
+    );
     let [down, _] = click(line_middle(&look, 1));
     assert_eq!(
         flyout.event_surface(down, &look, &GENERATIONS, size),

@@ -7,7 +7,7 @@
 use std::fmt::Write;
 
 use super::{Look, Rect, Small, paint};
-use crate::canvas::{Canvas, mix};
+use crate::canvas::{Canvas, Pixel, mix};
 use crate::text::{Cut, Style, Text};
 
 /// Fixed (format): the dots of a spinner.
@@ -18,7 +18,12 @@ const WIDEST: &str = "100 %";
 
 /// Draws a bar of progress at `rect`, `done` of the way (0 to 1).
 pub(crate) fn draw_progress(canvas: &mut Canvas, look: &Look, rect: Rect, done: f32) {
-    paint::rounded(canvas, rect, look.radius_small, Some(look.surface), None);
+    draw_rail(canvas, look, (rect, look.surface), done);
+}
+
+/// Draws a bar of progress at `rect` on a rail of `rail`, `done` of the way (0 to 1).
+fn draw_rail(canvas: &mut Canvas, look: &Look, (rect, rail): (Rect, Pixel), done: f32) {
+    paint::rounded(canvas, rect, look.radius_small, Some(rail), None);
     let filled = (rect.w as f32 * done.clamp(0.0, 1.0)).round() as i64;
     if filled > 0 {
         let bar = Rect::new(rect.x, rect.y, filled, rect.h);
@@ -42,7 +47,7 @@ pub(crate) fn percent(into: &mut Small, done: f32) {
 fn draw_bar_and_share(
     canvas: &mut Canvas,
     (text, look): (&Text, &Look),
-    row: Rect,
+    (row, rail): (Rect, Pixel),
     (done, bar_width): (f32, i64),
 ) -> i64 {
     let mut written = Small::new();
@@ -65,7 +70,7 @@ fn draw_bar_and_share(
         bar_width,
         look.progress.0,
     );
-    draw_progress(canvas, look, bar, done);
+    draw_rail(canvas, look, (bar, rail), done);
     bar_x
 }
 
@@ -77,7 +82,35 @@ pub(crate) fn draw_task(
     (name, done): (&str, f32),
 ) {
     let bar_width = look.progress.1.min(row.w / 2);
-    let bar_x = draw_bar_and_share(canvas, (text, look), row, (done, bar_width));
+    let bar_x = draw_bar_and_share(canvas, (text, look), (row, look.surface), (done, bar_width));
+    draw_task_name(canvas, (text, look), (row, bar_x), name);
+}
+
+/// Draws the line of a task at `row` in a flyout of the status bar, on the surface: its `name`
+/// taking all the room the bar of the status bar leaves (48 points, on a rail raised from the
+/// surface, so that it shows there), then its percentage.
+pub(crate) fn draw_flyout_task(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    row: Rect,
+    (name, done): (&str, f32),
+) {
+    let bar_x = draw_bar_and_share(
+        canvas,
+        (text, look),
+        (row, look.elevated),
+        (done, look.status_progress),
+    );
+    draw_task_name(canvas, (text, look), (row, bar_x), name);
+}
+
+/// Draws the `name` of the task of the line at `row`, cut before its bar at `bar_x`.
+fn draw_task_name(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    (row, bar_x): (Rect, i64),
+    name: &str,
+) {
     let name_top = text.centred(Style::Row, row.y, row.h);
     text.draw_within(
         canvas,
@@ -108,7 +141,12 @@ pub(crate) fn draw_status_task(
     rect: Rect,
     (words, done): (&str, f32),
 ) {
-    let bar_x = draw_bar_and_share(canvas, (text, look), rect, (done, look.status_progress));
+    let bar_x = draw_bar_and_share(
+        canvas,
+        (text, look),
+        (rect, look.surface),
+        (done, look.status_progress),
+    );
     let top = text.centred(Style::Label, rect.y, rect.h);
     text.draw_within(
         canvas,
