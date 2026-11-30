@@ -639,6 +639,8 @@ pub(crate) struct Look {
     pub(crate) tile_mark: (i64, i64),
     /// The space between two lines of a list of things under a head.
     pub(crate) row_gap: i64,
+    /// The space the ground of a row of a tree keeps clear above and under it.
+    pub(crate) row_clear: i64,
     /// The space such a list keeps at its start and at its end, besides the room of its bar.
     pub(crate) list_inset: (i64, i64),
     /// The space under the last line of a section, above the rule of the next.
@@ -782,6 +784,7 @@ impl Look {
             tile_row: px(48.0),
             tile_mark: (px(32.0), px(18.0)),
             row_gap: px(4.0),
+            row_clear: px(1.0),
             list_inset: (px(12.0), px(4.0)),
             section_foot: px(8.0),
             tile: (px(96.0), px(64.0), px(208.0)),

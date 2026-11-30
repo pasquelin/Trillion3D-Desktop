@@ -285,18 +285,19 @@ fn a_row_pressed_keeps_the_pointer_until_released_and_a_loss_of_the_focus_lets_i
         TreeIntent::None,
         "pressed on one eye, released on another: neither toggles"
     );
-    // The chevron of the first row (a branch open), pressed, out to the next row and back.
+    // The chevron of the first row (a branch open) folds at its press; out to the next row and
+    // back, its release does nothing more.
     let chevron = (
         (rect.x + look.row_padding + look.glyph_small / 2) as f32,
         on_row(&look, rect, 0).1,
     );
-    play(Event::Down(chevron, NONE));
-    play(Event::Move(on_row(&look, rect, 1), NONE));
-    play(Event::Move(chevron, NONE));
     assert_eq!(
-        play(Event::Up(chevron, NONE)),
+        play(Event::Down(chevron, NONE)),
         TreeIntent::Row(0, RowIntent::Fold(false))
     );
+    play(Event::Move(on_row(&look, rect, 1), NONE));
+    play(Event::Move(chevron, NONE));
+    assert_eq!(play(Event::Up(chevron, NONE)), TreeIntent::None);
     play(Event::Down(eye(1), NONE));
     play(Event::FocusLost);
     assert_eq!(
@@ -405,26 +406,18 @@ fn a_tree_folds_by_a_chevron_scrolls_by_the_wheel_and_asks_its_menu() {
         (look.row_padding + look.glyph_small / 2) as f32,
         on_row(&look, rect, 0).1,
     );
+    // The chevron folds at its press; its release, here or on another row, does nothing more.
     let [down, up] = click(chevron);
-    play(&mut tree, down);
     assert_eq!(
-        play(&mut tree, up),
+        play(&mut tree, down),
         TreeIntent::Row(0, RowIntent::Fold(false))
     );
-    // Pressed on a row and let go on another: nothing.
+    assert_eq!(play(&mut tree, up), TreeIntent::None);
     play(&mut tree, Event::Down(chevron, NONE));
     play(&mut tree, Event::Move(on_row(&look, rect, 3), NONE));
     assert_eq!(
         play(&mut tree, Event::Up(on_row(&look, rect, 3), NONE)),
         TreeIntent::None
-    );
-    // Pressed, taken away and brought back before the release: the click holds.
-    play(&mut tree, Event::Down(chevron, NONE));
-    play(&mut tree, Event::Move(on_row(&look, rect, 3), NONE));
-    play(&mut tree, Event::Move(chevron, NONE));
-    assert_eq!(
-        play(&mut tree, Event::Up(chevron, NONE)),
-        TreeIntent::Row(0, RowIntent::Fold(false))
     );
     // Three rows down by the wheel: the top row is the fourth.
     let wheel = Event::Wheel(on_row(&look, rect, 0), (3 * look.control) as f32);

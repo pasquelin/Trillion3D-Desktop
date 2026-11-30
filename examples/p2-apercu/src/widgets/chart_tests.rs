@@ -305,7 +305,7 @@ fn a_vector_shows_an_axis_whose_values_differ_and_cannot_be_played_whole() {
     let spec = NumberSpec::new(0.01, 2);
     let rect = Rect::new(0, 0, 330, look.control);
     let mut vector = VectorField::new([1.0, 2.0, 4.0], true);
-    let mut drawn = |vector: &mut VectorField| {
+    let drawn = |vector: &mut VectorField| {
         let mut canvas = canvas(330, look.control as u32);
         vector.draw(&mut canvas, &text, &look, &spec, rect);
         canvas.bytes().to_vec()
@@ -1204,6 +1204,50 @@ fn a_row_of_a_tree_keeps_the_space_of_a_line_of_a_list_not_of_a_tab() {
 }
 
 #[test]
+fn a_tree_row_keeps_the_spaces_of_the_web_editor() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 300, look.control);
+    let parts = TreeRow::parts(&look, rect, (&ROW, None));
+    assert_eq!(
+        parts.name.x - parts.glyph.right(),
+        look.gap,
+        "8 between glyph and name"
+    );
+    let mut canvas = canvas(300, look.control as u32);
+    canvas.fill(0, 0, 300, look.control, look.panel);
+    TreeRow::default().draw(&mut canvas, (&text, &look), rect, &ROW, None);
+    let at = |x: i64, y: i64| canvas.pixel(x, y);
+    // The ground of the row chosen keeps a point clear above and under it.
+    let middle = parts.name.right() - 2;
+    assert_eq!(at(middle, look.row_clear - 1), Some(look.panel));
+    assert_eq!(at(middle, look.row_clear), Some(look.accent_soft));
+    assert_eq!(at(middle, look.control - look.row_clear), Some(look.panel));
+    // The chevron in the ink of the name: lighter somewhere than the muted ink can be.
+    let muted = look.muted[..3].iter().copied().max().unwrap_or(0);
+    let chevron = (parts.chevron.x..parts.chevron.right()).any(|x| {
+        (0..look.control).any(|y| {
+            at(x, y).is_some_and(|pixel| pixel[..3].iter().all(|channel| *channel > muted))
+        })
+    });
+    assert!(chevron, "the chevron in the text");
+    // The suffix right after the name, half a gap after it, not at the end of the row.
+    let after = parts.name.x + text.width(Style::Row, ROW.name) + look.gap / 2;
+    let inked = |columns: std::ops::Range<i64>| {
+        columns.into_iter().any(|x| {
+            (0..look.control).any(|y| {
+                at(x, y).is_some_and(|pixel| pixel[..3].iter().all(|channel| *channel > 0x60))
+            })
+        })
+    };
+    let width = text.width(Style::Value, ROW.suffix);
+    assert!(inked(after..after + width), "the suffix after the name");
+    assert!(
+        !inked(after + width + look.gap..parts.name.right()),
+        "nothing at the end of the room"
+    );
+}
+
+#[test]
 fn a_tree_row_folds_shows_chooses_and_asks_to_be_renamed() {
     let look = Look::chart(1.0);
     let rect = Rect::new(0, 0, 300, look.control);
@@ -1212,10 +1256,14 @@ fn a_tree_row_folds_shows_chooses_and_asks_to_be_renamed() {
         (look.row_padding + look.indent + look.glyph_small / 2) as f32,
         (look.control / 2) as f32,
     );
-    row.event(Event::Down(chevron, NONE), &look, rect, &ROW);
+    // The chevron folds at the press, as the web editor's does; the release does nothing more.
+    assert_eq!(
+        row.event(Event::Down(chevron, NONE), &look, rect, &ROW),
+        RowIntent::Fold(true)
+    );
     assert_eq!(
         row.event(Event::Up(chevron, NONE), &look, rect, &ROW),
-        RowIntent::Fold(true)
+        RowIntent::None
     );
     let eye = (
         (rect.right() - look.row_padding - look.control_inline / 2) as f32,
