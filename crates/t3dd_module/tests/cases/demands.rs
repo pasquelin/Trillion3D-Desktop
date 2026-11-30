@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Fault, Heard, Inert, Log, Outcome, TRACK, Witness, ask, commands, head_of,
+    DIRECTORY, Fault, Heard, Inert, Log, Outcome, TRACK, Witness, ask, commands, head_of, history,
     launch_target, prepared_host, present, said_host, scheduler, scheduler_refusing_preparations,
     serve, until, values, witness, world,
 };
@@ -16,8 +16,8 @@ use t3dd_command::{JobPriority, JobStep};
 use t3dd_frame::service::{CompiledService, ServicePlace, ServiceTemplate};
 use t3dd_frame::step::StepTemplate;
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
-    PreparedModule, PresentModule, ServeLent, ServiceContext, codes,
+    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
+    PrepareInputs, PreparedModule, PresentModule, ServeLent, ServiceContext, codes,
 };
 use t3dd_settings::FactSet;
 use t3dd_tasks::{
@@ -346,7 +346,8 @@ static PARENT: Witness = Witness {
     fault: Fault::Prepare,
     ..witness("parent", &PARENT_LOG)
 };
-static KID: Witness = witness("kid", &PARENT_LOG);
+static KID_GATE: Gate = Gate::new();
+static KID: Gated = Gated { gate: &KID_GATE };
 static P_PARENT: PresentModule = present("parent", &[], &PARENT);
 static P_KID: PresentModule = present("kid", &["parent"], &KID);
 
@@ -355,7 +356,9 @@ const KID_INVOCATION: u64 = 36;
 
 /// A requirement whose preparation fails fails the switch-on of the module that requires it:
 /// each says `module.start_failed` with the invocation — the requirement its own code, the
-/// dependent `module.requirement_failed` —, once.
+/// dependent `module.requirement_failed` —, once, the dependent while its own preparation still
+/// runs; that preparation ending later says nothing more, and records the dependent off for a
+/// failure.
 #[test]
 fn a_failed_requirement_fails_its_dependents() -> Outcome {
     let scheduler = scheduler()?;
@@ -370,13 +373,22 @@ fn a_failed_requirement_fails_its_dependents() -> Outcome {
     let off = |host: &ModuleHost, name| host.board().state_of(name) == Some(ModuleState::Off);
     assert!(until(|| {
         serve(&mut host, &mut ctx);
-        off(&host, "parent") && off(&host, "kid")
+        off(&host, "parent") && !host.board().pending()
     }));
-    // The preparation of the kid, if it was still in flight, ends here: it says nothing more.
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        !host.board().pending()
-    }));
+    // The preparation of the kid runs behind its gate: once open, its outcome comes and one
+    // pass takes it.
+    assert!(until(|| KID_GATE.prepared() == 1));
+    KID_GATE.open();
+    assert!(until(|| host.board().pending()));
+    serve(&mut host, &mut ctx);
+    assert!(off(&host, "kid"));
+    let kid = u32::try_from(host.board().place_of("kid").ok_or("the kid")?)?;
+    let causes: Vec<ChangeCause> = history(&host)
+        .into_iter()
+        .filter(|(place, _)| *place == kid)
+        .map(|(_, cause)| cause)
+        .collect();
+    assert_eq!(causes, [ChangeCause::Failure]);
     let mut said: Vec<[u64; 3]> = heard
         .said(&commands)
         .iter()
