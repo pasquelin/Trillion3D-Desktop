@@ -65,6 +65,25 @@ fn a_late_answer_near_the_bound_is_measured_with_the_widest_head() -> Outcome {
 }
 
 #[test]
+fn a_written_answer_and_a_late_one_count_alike() -> Outcome {
+    let (registry, _jobs) = probe::registry()?;
+    let envelope = late_answer(1000);
+    // Written to the call 1, the narrowest number but one: its head is short of the widest.
+    let mut out = Vec::new();
+    let mut written = wire::start_answer(&mut out, 1);
+    envelope.write_json(&registry, written.body())?;
+    let kept = crate::endpoint::kept_measure(written.length(), written.head_bytes());
+    let bounds = crate::endpoint::AnswerBounds {
+        message: u64::MAX,
+        keys: u64::MAX,
+    };
+    let (whole, late) = crate::endpoint::measured(&registry, &envelope, bounds);
+    assert!(whole.is_none());
+    assert_eq!(kept, late);
+    Ok(())
+}
+
+#[test]
 fn a_kept_answer_counts_its_measure_and_holds_its_key_once() -> Outcome {
     let (registry, _jobs) = probe::registry()?;
     let envelope = late_answer(1000);

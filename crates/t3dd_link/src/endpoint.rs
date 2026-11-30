@@ -470,33 +470,30 @@ impl Connection {
     /// the call that waits, whose answer comes to it. Called again once that one is answered, it
     /// finds the answer kept.
     fn refuse_call_again(&mut self, registry: &Registry, id: u64, most: u64) {
-        let mut busy = Envelope::link_interrupted(InvocationId::NONE);
-        busy.error = Some(
-            CommandError::new(
-                command_codes::BUSY,
-                ErrorMessage::Encoded {
-                    template: &CALL_AGAIN_WAITS,
-                    args: MessageArgs::EMPTY,
-                },
-            )
-            .worth_retrying(),
-        );
+        let mut busy = link_refusal(InvocationId::NONE, command_codes::BUSY, &CALL_AGAIN_WAITS);
+        busy.error = busy.error.map(CommandError::worth_retrying);
+        self.answer_short(registry, id, &busy, most);
+    }
+
+    /// Writes `short`, an envelope the link made, as the answer to the call `id`: a few hundred
+    /// bytes without result, always written within any bound.
+    fn answer_short(&mut self, registry: &Registry, id: u64, short: &Envelope, most: u64) {
         let mut message = wire::start_answer(&mut self.outbox, id);
-        // A short refusal of the link: always written, within any bound.
-        if busy.write_json(registry, message.body()).is_err() {
+        if short.write_json(registry, message.body()).is_err() {
             message.abandon();
         } else {
             let _whole = message.end(most);
         }
     }
 
-    /// The answer to the call `id`, kept under its key of request with the length of its
-    /// message: `envelope` as JSON, kept whole when it holds in the bound of a message and in
-    /// what a key keeps; otherwise a short envelope is kept in its place, at its own measure: a
-    /// short `pending` for a call that runs still, a refusal that says the call ran for an answer
-    /// of end. Past the bound of a message, a refusal is what is written; past what a key keeps,
-    /// the answer is written whole; an envelope that cannot be written is refused. A refusal kept
-    /// in place of an answer is said again as it was said, never applied again.
+    /// The answer to the call `id`, kept under its key of request with the measure of its
+    /// message, its head the widest: `envelope` as JSON, kept whole when it holds in the bound of
+    /// a message and in what a key keeps; otherwise a short envelope is kept in its place, at its
+    /// own measure: a short `pending` for a call that runs still, a refusal that says the call ran
+    /// for an answer of end. Past what a key keeps, the answer is written whole. Past the bound of
+    /// a message, or without JSON, that short envelope is what is written: the short `pending`,
+    /// with its job to follow, or the refusal. A refusal kept in place of an answer is said again
+    /// as it was said, never applied again.
     fn answer(&mut self, registry: &Registry, id: u64, envelope: &Envelope, bounds: AnswerBounds) {
         if let Some(kept) = InPlace::kept_in(envelope) {
             self.refuse(Some(id), kept.code(), kept.text(), false);
@@ -505,37 +502,38 @@ impl Connection {
         let mut message = wire::start_answer(&mut self.outbox, id);
         let written = envelope.write_json(registry, message.body());
         let head = message.head_bytes();
-        let length = u64::try_from(message.length()).unwrap_or(u64::MAX);
-        let in_place = if written.is_err() {
+        let kept = kept_measure(message.length(), head);
+        let refused = if written.is_err() {
             message.abandon();
             Some(InPlace::Unwritable)
         } else if message.end(bounds.message) {
-            (length > bounds.keys).then_some(InPlace::PastTheKeys)
+            None
         } else {
             // The answer taken back, the room it took is given back down to what the longest
             // answer admitted needs: one cost, on this rare path.
             let room = usize::try_from(bounds.message)
                 .map_or(usize::MAX, |most| most.saturating_add(head));
             self.outbox.shrink_to(room);
-            Some(InPlace::PastTheMessage)
+            Some(InPlace::TooLong)
         };
-        if let Some(said) = in_place.filter(|said| *said != InPlace::PastTheKeys) {
-            self.refuse(Some(id), said.code(), said.text(), false);
+        let keyed = envelope.request_key.is_some();
+        // Made once, when it is written or kept: nothing is kept of an answer without a key.
+        let in_place = refused
+            .or((keyed && kept > bounds.keys).then_some(InPlace::TooLong))
+            .map(|said| said.in_place_of(envelope));
+        match (refused, &in_place) {
+            (Some(_), Some(short)) if envelope.status == Status::Pending => {
+                self.answer_short(registry, id, short, bounds.message);
+            }
+            (Some(said), _) => self.refuse(Some(id), said.code(), said.text(), false),
+            (None, _) => {}
         }
-        // Nothing is kept of an answer without a key: no refusal is made for it.
-        let Some(source) = self
-            .source
-            .as_mut()
-            .filter(|_| envelope.request_key.is_some())
-        else {
+        let Some(source) = self.source.as_mut().filter(|_| keyed) else {
             return;
         };
         match in_place {
-            None => source.remember(envelope, length),
-            Some(in_place) => {
-                let refusal = in_place.in_place_of(envelope);
-                source.remember(&refusal, measure_of(registry, &refusal));
-            }
+            None => source.remember(envelope, kept),
+            Some(in_place) => source.remember(&in_place, measure_of(registry, &in_place)),
         }
     }
 }
@@ -1858,10 +1856,9 @@ struct Retired {
 /// (`InPlace::in_place_of`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InPlace {
-    /// Past `link.max_message_bytes`: it is not written.
-    PastTheMessage,
-    /// Past `link.request_keys_bytes`: it is written, never kept.
-    PastTheKeys,
+    /// Past `link.max_message_bytes`, where it is not written, or past
+    /// `link.request_keys_bytes`, where it is written and never kept.
+    TooLong,
     /// It has no JSON: it is not written.
     Unwritable,
 }
@@ -1882,17 +1879,10 @@ static UNWRITABLE: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
-/// The refusal of an answer past `link.max_message_bytes`.
-static PAST_THE_MESSAGE: MessageTemplate = MessageTemplate::checked(
-    "the call was applied, and its answer is longer than link.max_message_bytes: do not call it again; ask for its result in smaller parts",
-    &[],
-    None,
-    None,
-);
-
-/// What a key of request keeps of an answer past `link.request_keys_bytes`.
-static PAST_THE_KEYS: MessageTemplate = MessageTemplate::checked(
-    "the call was applied, and its answer is longer than what a key of request keeps (link.request_keys_bytes): do not call it again; read its result again",
+/// The refusal of an answer too long, written at once or kept under its key: one text, whatever
+/// bound it passes, since a measure after a cut stops at the lower bound and knows no other.
+static TOO_LONG: MessageTemplate = MessageTemplate::checked(
+    "the call was applied, and its answer is too long to send or to keep under its key: do not call it again; read its result again, in parts smaller than link.max_message_bytes",
     &[],
     None,
     None,
@@ -1900,12 +1890,12 @@ static PAST_THE_KEYS: MessageTemplate = MessageTemplate::checked(
 
 impl InPlace {
     /// Fixed (structure): every one, for a refusal kept to be told apart from any other.
-    const ALL: [Self; 3] = [Self::PastTheMessage, Self::PastTheKeys, Self::Unwritable];
+    const ALL: [Self; 2] = [Self::TooLong, Self::Unwritable];
 
     /// The code of its refusal.
     fn code(self) -> t3dd_base::ErrorCode {
         match self {
-            Self::PastTheMessage | Self::PastTheKeys => crate::codes::ANSWER_TOO_LARGE,
+            Self::TooLong => crate::codes::ANSWER_TOO_LARGE,
             Self::Unwritable => command_codes::IO_FAILED,
         }
     }
@@ -1913,8 +1903,7 @@ impl InPlace {
     /// The template of its refusal.
     fn template(self) -> &'static MessageTemplate {
         match self {
-            Self::PastTheMessage => &PAST_THE_MESSAGE,
-            Self::PastTheKeys => &PAST_THE_KEYS,
+            Self::TooLong => &TOO_LONG,
             Self::Unwritable => &UNWRITABLE,
         }
     }
@@ -1940,24 +1929,49 @@ impl InPlace {
     /// meanwhile follows that job. Of an answer of end: its refusal, which says the call ran,
     /// not worth retrying, since calling it again would apply it again.
     fn in_place_of(self, envelope: &Envelope) -> Envelope {
-        let mut kept = Envelope::link_interrupted(envelope.invocation);
+        let mut kept = if envelope.status == Status::Pending {
+            let mut pending = Envelope::link_interrupted(envelope.invocation);
+            pending.status = Status::Pending;
+            pending.error = None;
+            pending.job = envelope.job;
+            pending
+        } else {
+            link_refusal(envelope.invocation, self.code(), self.template())
+        };
         kept.track = envelope.track;
         kept.request_key.clone_from(&envelope.request_key);
-        if envelope.status == Status::Pending {
-            kept.status = Status::Pending;
-            kept.error = None;
-            kept.job = envelope.job;
-            return kept;
-        }
-        kept.error = Some(CommandError::new(
-            self.code(),
-            ErrorMessage::Encoded {
-                template: self.template(),
-                args: MessageArgs::EMPTY,
-            },
-        ));
         kept
     }
+}
+
+/// A refusal the link makes of the call `invocation`, with `code` and the text of `template`:
+/// an envelope that never enters the registry.
+fn link_refusal(
+    invocation: InvocationId,
+    code: t3dd_base::ErrorCode,
+    template: &'static MessageTemplate,
+) -> Envelope {
+    let mut refusal = Envelope::link_interrupted(invocation);
+    refusal.error = Some(CommandError::new(
+        code,
+        ErrorMessage::Encoded {
+            template,
+            args: MessageArgs::EMPTY,
+        },
+    ));
+    refusal
+}
+
+/// The bytes a key counts for an answer written whole, of `length` past its prefix, `head` its
+/// prefix and its header: its envelope, with the widest head of an answer, as a measure after a
+/// cut counts it (`measured`), so that one answer counts alike on every path.
+pub(crate) fn kept_measure(length: usize, head: usize) -> u64 {
+    let prefix = u64::try_from(wire::LENGTH_PREFIX_BYTES).unwrap_or(u64::MAX);
+    let at = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
+    at(length)
+        .saturating_add(prefix)
+        .saturating_sub(at(head))
+        .saturating_add(wire::widest_answer_head())
 }
 
 /// The bytes a key counts for `envelope`: the measure of the message that answers it, with the
@@ -1983,10 +1997,8 @@ pub(crate) fn measured(
     let most = bounds.message.min(bounds.keys);
     let in_place = match envelope.measure_json(registry, most.saturating_sub(head)) {
         JsonMeasure::Fits(body) => return (None, body.saturating_add(head)),
-        // Past the lower bound: past what a key keeps when it is the lower, else past the bound
-        // of a message; each says the call ran.
-        JsonMeasure::Past if bounds.keys < bounds.message => InPlace::PastTheKeys,
-        JsonMeasure::Past => InPlace::PastTheMessage,
+        // Past the lower bound, whichever it is: one text says it.
+        JsonMeasure::Past => InPlace::TooLong,
         JsonMeasure::Unwritable => InPlace::Unwritable,
     };
     let refusal = in_place.in_place_of(envelope);
