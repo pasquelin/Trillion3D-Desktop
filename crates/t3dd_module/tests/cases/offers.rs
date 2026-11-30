@@ -443,7 +443,9 @@ fn an_offer_dies_with_its_offerer() -> Outcome {
         host.board().state_of("dies_ring") == Some(ModuleState::Off)
     }));
     assert_eq!(host.board().state_of("dies_window"), Some(ModuleState::Off));
-    assert_eq!(DIES_SEEN.dropped.load(Ordering::Relaxed), 1);
+    // The job of a preparation that took the offer may still hold its place a moment, until
+    // its worker drops it: the value drops then.
+    assert!(until(|| DIES_SEEN.dropped.load(Ordering::Relaxed) == 1));
     scheduler.stop();
     Ok(())
 }
