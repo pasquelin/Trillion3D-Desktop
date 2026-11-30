@@ -1236,6 +1236,195 @@ fn a_form_draws_again_without_allocating_and_only_its_lines_in_view() {
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
+/// Models to choose from: five, the third refused; or `many` of the first. It counts the reads.
+struct Studio {
+    many: usize,
+    reads: Cell<usize>,
+}
+
+const MODEL_NAMES: [&str; 5] = ["Flux", "Sana", "Kling", "Veo", "Luma"];
+
+impl Models for Studio {
+    fn count(&self) -> usize {
+        if self.many > 0 {
+            self.many
+        } else {
+            MODEL_NAMES.len()
+        }
+    }
+
+    fn model(&self, index: usize) -> TileSpec<'_> {
+        self.reads.set(self.reads.get() + 1);
+        TileSpec {
+            kind: (Icon::Sparkle, [180, 120, 240, 255]),
+            title: MODEL_NAMES[index % MODEL_NAMES.len()],
+            sentence: "Nuage",
+        }
+    }
+
+    fn refusal(&self, index: usize) -> Option<&str> {
+        (self.many == 0 && index == 2).then_some("Votre abonnement ne l'inclut pas.")
+    }
+}
+
+fn studio(many: usize) -> Studio {
+    Studio {
+        many,
+        reads: Cell::new(0),
+    }
+}
+
+/// The control of a choice of a model, and the middle of the line `place` of its open list.
+fn model_places(look: &Look) -> (Rect, impl Fn(i64) -> (f32, f32)) {
+    let rect = Rect::new(10, 10, 300, look.control);
+    let top = rect.bottom() + look.menu_gap + look.menu_padding + look.control + look.gap;
+    let row = look.tile_row;
+    (rect, move |place| {
+        (100.0, (top + place * row + row / 2) as f32)
+    })
+}
+
+#[test]
+fn a_choice_of_a_model_opens_walks_what_can_be_chosen_and_takes_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let bounds = Rect::new(0, 0, 800, 800);
+    let (rect, line) = model_places(&look);
+    let models = studio(0);
+    let mut choice = ModelChoice::new(64);
+    let play = |choice: &mut ModelChoice, event| {
+        choice.event(event, (&text, &look), rect, &models, bounds)
+    };
+    let [down, up] = click(center(rect));
+    play(&mut choice, down);
+    assert_eq!(play(&mut choice, up), ModelIntent::Opened);
+    for _ in 0..3 {
+        play(&mut choice, Event::Key(Key::Down, NONE));
+    }
+    assert_eq!(
+        play(&mut choice, Event::Key(Key::Enter, NONE)),
+        ModelIntent::Chosen(3),
+        "the refused one stepped over"
+    );
+    assert!(!choice.is_open());
+    // A search: what holds « l »; the refused « Kling » is stepped over.
+    play(&mut choice, Event::Key(Key::Down, NONE));
+    play(&mut choice, Event::Text("l"));
+    play(&mut choice, Event::Key(Key::Down, NONE));
+    play(&mut choice, Event::Key(Key::Down, NONE));
+    assert_eq!(
+        play(&mut choice, Event::Key(Key::Enter, NONE)),
+        ModelIntent::Chosen(4)
+    );
+    // A click on a refused line does nothing; on another, takes it.
+    play(&mut choice, down);
+    play(&mut choice, up);
+    assert_eq!(
+        play(&mut choice, Event::Down(line(2), NONE)),
+        ModelIntent::None
+    );
+    assert!(choice.is_open());
+    assert_eq!(
+        play(&mut choice, Event::Down(line(1), NONE)),
+        ModelIntent::Chosen(1)
+    );
+    // Escape, or a press outside, closes.
+    play(&mut choice, down);
+    play(&mut choice, up);
+    assert_eq!(
+        play(&mut choice, Event::Key(Key::Escape, NONE)),
+        ModelIntent::Closed
+    );
+    play(&mut choice, down);
+    play(&mut choice, up);
+    assert_eq!(
+        play(&mut choice, Event::Down((790.0, 790.0), NONE)),
+        ModelIntent::Closed
+    );
+    assert!(!choice.is_open());
+}
+
+#[test]
+fn a_long_list_of_models_reads_only_its_lines_in_view_and_draws_again_without_allocating() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let bounds = Rect::new(0, 0, 800, 800);
+    let (rect, _) = model_places(&look);
+    let models = studio(5_000);
+    let mut choice = ModelChoice::new(64);
+    choice.event(
+        Event::Key(Key::Down, NONE),
+        (&text, &look),
+        rect,
+        &models,
+        bounds,
+    );
+    let mut canvas = canvas(800, 800);
+    models.reads.set(0);
+    choice.draw(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        (&models, Some(7)),
+        "Aucun",
+    );
+    choice.draw_list(
+        &mut canvas,
+        (&text, &look),
+        (rect, bounds),
+        &models,
+        "Chercher un modèle",
+    );
+    let in_view = usize::try_from(look.flyout_height / look.tile_row + 3).unwrap_or(0);
+    assert!(models.reads.get() <= in_view, "{} read", models.reads.get());
+    let counted = allocation_counter::measure(|| {
+        choice.draw(
+            &mut canvas,
+            (&text, &look),
+            rect,
+            (&models, Some(7)),
+            "Aucun",
+        );
+        choice.draw_list(
+            &mut canvas,
+            (&text, &look),
+            (rect, bounds),
+            &models,
+            "Chercher un modèle",
+        );
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+    // Nothing chosen, nothing found, no room: nothing breaks.
+    let none = studio(0);
+    let mut choice = ModelChoice::new(8);
+    let tiny = Rect::new(0, 0, 2, 2);
+    choice.event(
+        Event::Key(Key::Down, NONE),
+        (&text, &look),
+        tiny,
+        &none,
+        tiny,
+    );
+    choice.event(Event::Text("zzz"), (&text, &look), tiny, &none, tiny);
+    choice.event(
+        Event::Key(Key::Down, NONE),
+        (&text, &look),
+        tiny,
+        &none,
+        tiny,
+    );
+    assert_eq!(
+        choice.event(
+            Event::Key(Key::Enter, NONE),
+            (&text, &look),
+            tiny,
+            &none,
+            tiny
+        ),
+        ModelIntent::None
+    );
+    choice.draw(&mut canvas, (&text, &look), tiny, (&none, None), "Aucun");
+    choice.draw_list(&mut canvas, (&text, &look), (tiny, tiny), &none, "");
+}
+
 /// The size of the sheet.
 const SHEET: (u32, u32) = (1400, 1700);
 
@@ -1336,6 +1525,23 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
         &FIELDS,
         Rect::new(0, 0, 1400, 1700),
     );
+    // The choice of a model, its list open.
+    let model = Rect::new(unit / 2, 11 * unit, 8 * unit, unit);
+    state.model.draw(
+        canvas,
+        (text, look),
+        model,
+        (&state.studio, Some(0)),
+        "Aucun",
+    );
+    let bounds = Rect::new(0, 0, 1400, 1700);
+    state.model.draw_list(
+        canvas,
+        (text, look),
+        (model, bounds),
+        &state.studio,
+        "Chercher un modèle",
+    );
 }
 
 /// The state of the components drawn.
@@ -1348,6 +1554,8 @@ struct ComposedState {
     bar: BrowserBar,
     monitor: Monitor,
     form: Form,
+    model: ModelChoice,
+    studio: Studio,
 }
 
 impl ComposedState {
@@ -1365,6 +1573,19 @@ impl ComposedState {
                 &[FormValue::On(false), FormValue::Number(3.5)],
                 &Look::chart(2.0),
             ),
+            model: {
+                let mut model = ModelChoice::new(64);
+                let (look, text) = (Look::chart(2.0), text(2.0));
+                let rect = Rect::new(0, 0, 400, look.control);
+                let bounds = Rect::new(0, 0, 1400, 1700);
+                let shown = studio(0);
+                for _ in 0..2 {
+                    let down = Event::Key(Key::Down, NONE);
+                    model.event(down, (&text, &look), rect, &shown, bounds);
+                }
+                model
+            },
+            studio: studio(0),
         }
     }
 }

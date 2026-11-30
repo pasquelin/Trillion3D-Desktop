@@ -39,6 +39,7 @@
 //! | `Segmented`, `RadioList`, `Palette` | one answer out of several: buttons, rounds, swatches | `event` → `Chosen` |
 //! | `BrowserBar` | the bar of a collection: search, order, icons or list, tile size, « ⋯ » | `event` → `BarIntent`; `draw_menu` last |
 //! | `Combo` | a field that proposes: free entry, search with suggestions | `event` → `ComboIntent`; `draw_list` last |
+//! | `ModelChoice` (with `Models`) | the model in use, and the list that floats to change it | `event` → `ModelIntent`; `draw_list` last |
 //! | `MenuButton` | a button that opens a menu | `event` → `Opened`, `Chosen`; `draw_menu` last |
 //! | `Dialog` | confirm, alert, prompt over a veil | `event` → `DialogIntent`; Enter, Escape |
 //! | `Shelves` (with `Catalog`) | things to add by category: a search, sections, lines | `event` → `ShelfIntent` |
@@ -94,6 +95,7 @@ mod field;
 mod form;
 mod menu;
 mod menu_button;
+mod model;
 mod monitor;
 mod name;
 mod number;
@@ -136,6 +138,7 @@ pub(crate) use field::{FieldKind, TextField};
 pub(crate) use form::{Form, FormField, FormIntent, FormKind, FormValue};
 pub(crate) use menu::{Choices, Menu, MenuEntry, MenuItem};
 pub(crate) use menu_button::MenuButton;
+pub(crate) use model::{ModelChoice, ModelIntent, Models};
 pub(crate) use monitor::{Monitor, MonitorParts};
 pub(crate) use name::{draw_document_name, draw_unsaved_mark};
 pub(crate) use number::{NumberField, NumberSpec, Shown};
@@ -401,6 +404,8 @@ pub(crate) struct Look {
     pub(crate) menu_gap: i64,
     /// The smallest width of a menu.
     pub(crate) menu_min_width: i64,
+    /// The tallest a list that floats under a control grows (it scrolls beyond).
+    pub(crate) flyout_height: i64,
     /// A glyph of a bar of tools.
     pub(crate) glyph_bar: i64,
     /// A glyph of a row, a header, a menu, a chevron of a section.
@@ -587,6 +592,7 @@ impl Look {
             menu_padding: px(4.0),
             menu_gap: px(2.0),
             menu_min_width: px(176.0),
+            flyout_height: px(320.0),
             glyph_bar: px(16.0),
             glyph_row: px(14.0),
             glyph_small: px(12.0),

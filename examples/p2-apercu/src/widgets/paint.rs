@@ -138,6 +138,11 @@ pub(crate) fn veil(canvas: &mut Canvas, rect: Rect, color: Pixel, coverage: u8) 
     }
 }
 
+/// Greys what is drawn in `rect` over `ground`, as a control that cannot be played is faded.
+pub(crate) fn grey(canvas: &mut Canvas, look: &super::Look, rect: Rect, ground: Pixel) {
+    veil(canvas, rect, ground, u8::MAX - look.disabled_opacity);
+}
+
 /// A disc of `color` centered at `x`, `y` (in pixels) of `radius`, smoothed.
 pub(crate) fn disc(canvas: &mut Canvas, (x, y): (f32, f32), radius: f32, color: Pixel) {
     let reach = radius + 1.0;
