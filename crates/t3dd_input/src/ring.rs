@@ -1342,7 +1342,9 @@ impl InputRings {
         for feed in &mut self.feeds {
             if feed.consumed != feed.consumed_said {
                 feed.consumed_said = feed.consumed;
-                feed.counters.consumed.store(feed.consumed, Ordering::Relaxed);
+                feed.counters
+                    .consumed
+                    .store(feed.consumed, Ordering::Relaxed);
             }
         }
         report
