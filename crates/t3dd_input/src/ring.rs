@@ -992,8 +992,9 @@ impl InputRings {
             .map(|(_, from)| from)
     }
 
-    /// Hands one record over: drops it when its device left its slot, or when it is a front
-    /// that changes nothing the records said; confirms a detach.
+    /// Hands one record over: drops it when its device left its slot, when it is a front
+    /// that changes nothing the records said, or a repeat of a key they say released;
+    /// confirms a detach.
     fn hand_over(
         &mut self,
         record: &InputRecord,
@@ -1005,12 +1006,16 @@ impl InputRings {
             return;
         }
         let slot = InputDeviceId::slot_of_compact(record.device);
-        if let Some(down) = record.pressed()
-            && !record.flags.contains(RecordFlags::REPEAT)
-            && !self.note_front(slot, record.code, down)
-        {
-            report.dropped += 1;
-            return;
+        if let Some(down) = record.pressed() {
+            let passes = if record.flags.contains(RecordFlags::REPEAT) {
+                self.held_by_records(slot, record.code)
+            } else {
+                self.note_front(slot, record.code, down)
+            };
+            if !passes {
+                report.dropped += 1;
+                return;
+            }
         }
         if record.kind == InputKind::Detach {
             self.clear_held(slot);
@@ -1027,14 +1032,29 @@ impl InputRings {
         visit(record);
     }
 
+    /// The word of `held` and the bit of `code` on `slot`.
+    #[inline]
+    fn held_place(&self, slot: usize, code: u16) -> (usize, u64) {
+        let words = self.shared.board.held_words_per_slot();
+        (
+            slot * words + usize::from(code) / BITS_PER_WORD,
+            1_u64 << (usize::from(code) % BITS_PER_WORD),
+        )
+    }
+
+    /// Whether the records said `code` of `slot` held.
+    #[inline]
+    fn held_by_records(&self, slot: usize, code: u16) -> bool {
+        let (at, bit) = self.held_place(slot, code);
+        self.held.get(at).is_some_and(|word| word & bit != 0)
+    }
+
     /// Notes a front of `code` on `slot` as the records said it; whether it changed anything.
     fn note_front(&mut self, slot: usize, code: u16, down: bool) -> bool {
-        let words = self.shared.board.held_words_per_slot();
-        let at = slot * words + usize::from(code) / BITS_PER_WORD;
+        let (at, bit) = self.held_place(slot, code);
         let Some(word) = self.held.get_mut(at) else {
             return false;
         };
-        let bit = 1_u64 << (usize::from(code) % BITS_PER_WORD);
         let before = *word & bit != 0;
         if down {
             *word |= bit;
@@ -1634,6 +1654,33 @@ mod tests {
         assert_eq!(status.free_slots, 4);
         // Nothing more to say at the next boundary: no key stays down, none comes twice.
         assert!(drained(&mut rings, 11).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn repeat_of_released_key_is_dropped() -> Outcome {
+        let mut rings = rings(16, 50)?;
+        let mut ring = rings.open_producer(ProducerKind::Raw).ok_or("open")?;
+        let keys = device(&mut ring, DeviceKind::Keyboard, InputPath::RawInput)?;
+        drained(&mut rings, 1);
+        // Held: its repeat passes. Released: a repeat that comes after is dropped, counted.
+        key(&mut ring, keys, 5, true, 2);
+        ring.key_repeat(keys, 1, 5, at(3));
+        key(&mut ring, keys, 5, false, 4);
+        ring.key_repeat(keys, 1, 5, at(5));
+        let mut seen = Vec::new();
+        let report = rings.drain(Nanos(5), &mut |record| {
+            seen.push((record.pressed(), record.flags.contains(RecordFlags::REPEAT)));
+        });
+        assert_eq!(
+            seen,
+            [
+                (Some(true), false),
+                (Some(true), true),
+                (Some(false), false)
+            ]
+        );
+        assert_eq!((report.records, report.dropped), (3, 1));
         Ok(())
     }
 
