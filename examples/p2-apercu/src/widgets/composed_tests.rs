@@ -1096,6 +1096,146 @@ fn a_name_not_saved_keeps_the_room_of_its_mark_and_gives_way_itself() {
     assert!(marked, "the mark is drawn");
 }
 
+const QUALITIES: [&str; 3] = ["Basse", "Moyenne", "Haute"];
+
+const FIELDS: [FormField<'static>; 6] = [
+    FormField {
+        name: "Ombres",
+        kind: FormKind::Switch,
+        required: false,
+        default: FormValue::On(true),
+    },
+    FormField {
+        name: "Intensité",
+        kind: FormKind::Number(NumberSpec::new(0.1, 1).within(0.0, 10.0)),
+        required: false,
+        default: FormValue::Number(1.0),
+    },
+    FormField {
+        name: "Graine",
+        kind: FormKind::Number(NumberSpec::new(1.0, 0)),
+        required: false,
+        default: FormValue::Number(0.0),
+    },
+    FormField {
+        name: "Nom",
+        kind: FormKind::Text(32),
+        required: true,
+        default: FormValue::Text(""),
+    },
+    FormField {
+        name: "Qualité",
+        kind: FormKind::Choice(&QUALITIES),
+        required: false,
+        default: FormValue::Choice(1),
+    },
+    FormField {
+        name: "Teinte",
+        kind: FormKind::Color,
+        required: false,
+        default: FormValue::Color([200, 120, 40, 255]),
+    },
+];
+
+/// The control of the line `index` of a form 400 wide at the scale 1, and its line.
+fn form_line(look: &Look, index: i64) -> PropertyLine {
+    let y = index * (look.control + look.gap);
+    PropertyLine::at(look, Rect::new(0, y, 400, look.control))
+}
+
+#[test]
+fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = (Rect::new(0, 0, 400, 600), 0);
+    let bounds = Rect::new(0, 0, 800, 800);
+    let mut form = Form::new(&FIELDS, &[], &look);
+    let play = |form: &mut Form, event| form.event(event, (&text, &look), rect, &FIELDS, bounds);
+    let clicked = |form: &mut Form, point| {
+        let [down, up] = click(point);
+        let first = play(form, down);
+        let second = play(form, up);
+        if second == FormIntent::None {
+            first
+        } else {
+            second
+        }
+    };
+    // The switch, then its default back by the button at the end of its line.
+    let switch = form_line(&look, 0);
+    let at = Toggle::at_end(&look, switch.control, 0);
+    assert_eq!(clicked(&mut form, center(at)), FormIntent::Committed(0));
+    assert_eq!(form.value(0), Some(FormValue::On(false)));
+    let reset = switch.action(&look, 1);
+    assert_eq!(clicked(&mut form, center(reset)), FormIntent::Committed(0));
+    assert_eq!(form.value(0), Some(FormValue::On(true)));
+    // A bounded number has its slider: a press in its middle gives the middle.
+    let intensity = form_line(&look, 1).control;
+    let rail = Rect::new(
+        intensity.x,
+        intensity.y,
+        intensity.w - look.readout_width - look.gap,
+        intensity.h,
+    );
+    assert_eq!(
+        play(&mut form, Event::Down(center(rail), NONE)),
+        FormIntent::Changed(1)
+    );
+    assert_eq!(
+        play(&mut form, Event::Up(center(rail), NONE)),
+        FormIntent::Committed(1)
+    );
+    let Some(FormValue::Number(value)) = form.value(1) else {
+        panic!("a number");
+    };
+    assert!((value - 5.0).abs() <= 0.1, "{value}");
+    // An unbounded number has none: its whole control is typed.
+    let seed = form_line(&look, 2).control;
+    let start = ((seed.x + 6) as f32, (seed.y + seed.h / 2) as f32);
+    clicked(&mut form, start);
+    play(&mut form, Event::Key(Key::Letter('a'), COMMAND));
+    play(&mut form, Event::Text("42"));
+    assert_eq!(
+        play(&mut form, Event::Key(Key::Enter, NONE)),
+        FormIntent::Committed(2)
+    );
+    assert_eq!(form.value(2), Some(FormValue::Number(42.0)));
+    // A line of text.
+    clicked(&mut form, center(form_line(&look, 3).control));
+    play(&mut form, Event::Text("Sol"));
+    assert_eq!(
+        play(&mut form, Event::Key(Key::Enter, NONE)),
+        FormIntent::Committed(3)
+    );
+    assert_eq!(form.value(3), Some(FormValue::Text("Sol")));
+    // A list: it opens, the arrows and Enter choose.
+    clicked(&mut form, center(form_line(&look, 4).control));
+    play(&mut form, Event::Key(Key::Down, NONE));
+    assert_eq!(
+        play(&mut form, Event::Key(Key::Enter, NONE)),
+        FormIntent::Committed(4)
+    );
+    assert_eq!(form.value(4), Some(FormValue::Choice(2)));
+    // The keys go only to the field pressed last.
+    assert_eq!(form.value(3), Some(FormValue::Text("Sol")));
+}
+
+#[test]
+fn a_form_draws_again_without_allocating_and_only_its_lines_in_view() {
+    let (look, text) = (Look::chart(2.0), text(2.0));
+    let rect = (Rect::new(0, 0, 800, 3 * (look.control + look.gap)), 0);
+    let values = [FormValue::On(false), FormValue::Number(3.5)];
+    let mut form = Form::new(&FIELDS, &values, &look);
+    let mut canvas = canvas(800, 900);
+    form.draw(&mut canvas, (&text, &look), rect, &FIELDS);
+    // The fourth line lies out of view: nothing of it is drawn.
+    let below = 4 * (look.control + look.gap);
+    let drawn = (0..800).any(|x| canvas.pixel(x, below + look.control / 2) != Some([0, 0, 0, 0]));
+    assert!(!drawn, "a line out of view is drawn");
+    let counted =
+        allocation_counter::measure(|| form.draw(&mut canvas, (&text, &look), rect, &FIELDS));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
 /// The size of the sheet.
 const SHEET: (u32, u32) = (1400, 1700);
 
@@ -1178,6 +1318,24 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
         (at, 6 * unit),
         ("Niveau principal", true, look.text),
     );
+    // A form drawn from a schema.
+    let rect = (
+        Rect::new(
+            frame.right() + unit,
+            y + unit,
+            12 * unit,
+            6 * (unit + look.gap),
+        ),
+        0,
+    );
+    state.form.draw(canvas, (text, look), rect, &FIELDS);
+    state.form.draw_floating(
+        canvas,
+        (text, look),
+        rect,
+        &FIELDS,
+        Rect::new(0, 0, 1400, 1700),
+    );
 }
 
 /// The state of the components drawn.
@@ -1189,6 +1347,7 @@ struct ComposedState {
     shelf: Shelf,
     bar: BrowserBar,
     monitor: Monitor,
+    form: Form,
 }
 
 impl ComposedState {
@@ -1201,6 +1360,11 @@ impl ComposedState {
             shelf: shelf(0),
             bar: BrowserBar::new(64),
             monitor: Monitor::new(MONITOR_TOOLS.len()),
+            form: Form::new(
+                &FIELDS,
+                &[FormValue::On(false), FormValue::Number(3.5)],
+                &Look::chart(2.0),
+            ),
         }
     }
 }

@@ -44,6 +44,7 @@
 //! | `Shelves` (with `Catalog`) | things to add by category: a search, sections, lines | `event` → `ShelfIntent` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
 //! | `Chip`, `Link`, `draw_tag`, `draw_keys` | a filter, a link, a tag, the keys of a shortcut | `ButtonState` for the first two |
+//! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event` → `FormIntent`; `value`; `draw_floating` last |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
 //! | `SettingLine` | a line of a window of settings | `SettingLine::at`, then its control and reset |
 //! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
@@ -90,6 +91,7 @@ mod drop;
 mod edit;
 mod empty;
 mod field;
+mod form;
 mod menu;
 mod menu_button;
 mod monitor;
@@ -131,6 +133,7 @@ pub(crate) use dialog::{Dialog, DialogIntent, DialogKind, DialogWords};
 pub(crate) use drop::{DropIntent, DropTone, DropZone, Landing};
 pub(crate) use empty::EmptyState;
 pub(crate) use field::{FieldKind, TextField};
+pub(crate) use form::{Form, FormField, FormIntent, FormKind, FormValue};
 pub(crate) use menu::{Choices, Menu, MenuEntry, MenuItem};
 pub(crate) use menu_button::MenuButton;
 pub(crate) use monitor::{Monitor, MonitorParts};
@@ -412,6 +415,8 @@ pub(crate) struct Look {
     pub(crate) slider_thumb: i64,
     /// The steps a key moves a slider without a step across its whole length.
     pub(crate) slider_keyboard_steps: f64,
+    /// The most steps a bounded number of a form shows a slider for; beyond, it is typed only.
+    pub(crate) slider_most_steps: f64,
     /// The width of the thumb of a bar of scrolling, and its smallest length.
     pub(crate) scroll_thumb: (i64, i64),
     /// The space between a bar of scrolling and the edge of its view.
@@ -589,6 +594,7 @@ impl Look {
             slider_rail: px(4.0),
             slider_thumb: px(14.0),
             slider_keyboard_steps: 100.0,
+            slider_most_steps: 1000.0,
             scroll_thumb: (px(6.0), px(24.0)),
             scroll_inset: px(2.0),
             scroll_rest_opacity: 128,
