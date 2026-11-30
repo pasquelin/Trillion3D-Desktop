@@ -13,7 +13,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, ErrorCode, ModuleName, NanoDuration, Nanos};
+use t3dd_base::{EngineError, ErrorCode, ModuleName, MonotonicClock, NanoDuration, Nanos};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::OwnedStepTarget;
 use t3dd_settings::commands::SettingsService;
@@ -79,6 +79,10 @@ struct Share {
     unit: Option<NanoDuration>,
     /// Whether a unit was done: at least one is, at each pass.
     done_one: bool,
+    /// The last instant read: the entry of the pass, then the end of each unit.
+    last: Nanos,
+    /// Whether work the units do not measure ran since `last`.
+    stale: bool,
 }
 
 impl Share {
@@ -90,6 +94,8 @@ impl Share {
                 deadline: None,
                 unit: None,
                 done_one: false,
+                last: now,
+                stale: false,
             };
         };
         let part = t3dd_base::noise::whole_of(t3dd_base::noise::real(budget.duration.0) * fraction);
@@ -98,12 +104,30 @@ impl Share {
             deadline: Some(own.min(budget.end())),
             unit: Some(NanoDuration(part)),
             done_one: false,
+            last: now,
+            stale: false,
         }
     }
 
     /// Whether one more unit may start at `now`.
     fn may_go(&self, now: Nanos) -> bool {
         !self.done_one || self.deadline.is_none_or(|deadline| now <= deadline)
+    }
+
+    /// The instant the next unit begins at: the end of the unit before, or the entry of the
+    /// pass, without a reading of the clock; read again only after work the units do not
+    /// measure.
+    fn unit_start(&mut self, clock: &MonotonicClock) -> Nanos {
+        if core::mem::take(&mut self.stale) {
+            self.last = clock.now();
+        }
+        self.last
+    }
+
+    /// Work the units do not measure ran — a module told, a value dropped, a preparation
+    /// posted —: the next unit reads the clock as it begins.
+    fn moved_on(&mut self) {
+        self.stale = true;
     }
 }
 
@@ -389,8 +413,9 @@ impl ModuleHost {
         if !(had_work || sets_changed || facts_moved || threads_wait) {
             return report;
         }
-        // The one reading of the clock of a pass that has something to do: the share counts
-        // from it, and the watch of the threads judges by it.
+        // The reading of the clock at the entry of a pass that has something to do: the share
+        // counts from it, the first unit begins at it, the watch of the threads and the waits
+        // judge by it. Each unit then reads the clock once, as it ends.
         let now = self.clock.now();
         let mut share = Share::begin(now, budget, self.values.install_budget_fraction);
         self.keep_room();
@@ -400,6 +425,7 @@ impl ModuleHost {
                     let registry = settings.as_deref().map(SettingsService::registry);
                     self.fail_running(place, ctx, registry, "trim");
                     report.failed += 1;
+                    share.moved_on();
                 }
             }
             while let Some(outcome) = self.outcomes.results.pop() {
@@ -407,6 +433,7 @@ impl ModuleHost {
                 if self.take_outcome(outcome, facts).is_err() {
                     report.failed += 1;
                 }
+                share.moved_on();
             }
             if !self.switch_off(ctx, &mut settings, &mut share, &mut report)
                 || !self.build_recipe(settings.as_deref(), &mut share, &mut report)
@@ -418,9 +445,11 @@ impl ModuleHost {
         }
         if sets_changed && let Some(service) = settings.as_deref_mut() {
             self.tell_sets(ctx, service.registry(), missed, &mut report);
+            share.moved_on();
         }
         if facts_moved && let Some(service) = settings.as_deref() {
             self.tell_facts(ctx, service.registry(), &mut report);
+            share.moved_on();
         }
         let registry = settings.as_deref().map(SettingsService::registry);
         if had_work
@@ -465,11 +494,14 @@ impl ModuleHost {
         }
     }
 
-    /// Measures the unit begun at `began` of the module at `place`: past the share of one
-    /// unit, it is said and counted.
+    /// Measures the unit begun at `began` of the module at `place`, by one reading of the
+    /// clock, where the next unit begins: past the share of one unit, it is said and counted.
     fn unit_done(&self, began: Nanos, who: &str, step: &str, share: &mut Share) -> bool {
         share.done_one = true;
-        let took = self.clock.now().saturating_since(began);
+        let ended = self.clock.now();
+        share.last = ended;
+        share.stale = false;
+        let took = ended.saturating_since(began);
         let over = share.unit.is_some_and(|unit| took > unit);
         if over {
             self.board.counts.overran.fetch_add(1, Ordering::Relaxed);
@@ -501,7 +533,7 @@ impl ModuleHost {
             let asked_on = entry.asked_on();
             match self.modules[place].phase {
                 Phase::On(_) if !asked_on => {
-                    let began = self.clock.now();
+                    let began = share.unit_start(&self.clock);
                     if !share.may_go(began) {
                         return false;
                     }
@@ -524,6 +556,7 @@ impl ModuleHost {
                     }
                     let facts = facts_of(settings.as_deref());
                     self.fail_start(place, cause, codes::START_CANCELLED, facts);
+                    share.moved_on();
                 }
                 Phase::Off if !asked_on && (entry.start_pending() || entry.stop_pending()) => {
                     // Asked on, then off, before this pass: the switch-on is said cancelled,
@@ -580,13 +613,15 @@ impl ModuleHost {
             match self.modules[place].phase {
                 Phase::Off => {
                     let facts = facts_of(settings.as_deref());
-                    match self.waits_to_start(place) {
+                    match self.waits_to_start(place, share.last) {
                         Some(Ok(awake)) => keep_awake |= awake,
                         Some(Err(code)) => {
                             self.fail_start(place, ChangeCause::Failure, code, facts);
                             report.failed += 1;
+                            share.moved_on();
                         }
                         None => {
+                            share.moved_on();
                             let posted = self
                                 .inputs_now(place, ctx, facts)
                                 .and_then(|inputs| self.post(place, inputs, false));
@@ -606,7 +641,7 @@ impl ModuleHost {
                     }
                 }
                 Phase::Prepared(_) if self.requirements_run(place) && in_force >= mark => {
-                    let began = self.clock.now();
+                    let began = share.unit_start(&self.clock);
                     if !share.may_go(began) {
                         return false;
                     }
@@ -620,6 +655,7 @@ impl ModuleHost {
                     }
                 }
                 Phase::Blocked(_) if self.take_service(place) => {
+                    share.moved_on();
                     let facts = facts_of(settings.as_deref());
                     if let Err(error) = self.prepare_again(place, ctx, facts) {
                         t3dd_journal::journal!(
@@ -652,19 +688,18 @@ impl ModuleHost {
     /// nothing holds it. A wait for the outcome of the module that makes an offer keeps
     /// nothing at work: that outcome, its unblocking or its failure wakes node S3. A wait for
     /// a thread does, since its end wakes nobody; so does a wait for a lease, the one that
-    /// never comes back — a lease forgotten — failing past its time. One atomic load per
-    /// thread or lease watched.
-    fn waits_to_start(&mut self, place: usize) -> Option<Result<bool, ErrorCode>> {
+    /// never comes back — a lease forgotten — failing past its time. Judged at `now`, an
+    /// instant of this pass: no reading of the clock. One atomic load per thread or lease
+    /// watched.
+    fn waits_to_start(&mut self, place: usize, now: Nanos) -> Option<Result<bool, ErrorCode>> {
         let mut thread_alive = false;
         let mut past = false;
-        let mut now = None;
         for waiting in self.waiting.iter().filter(|waiting| waiting.place == place) {
             if waiting.watch.is_finished() {
                 continue;
             }
             thread_alive = true;
-            let at = *now.get_or_insert_with(|| self.clock.now());
-            past |= waiting.outlived(at);
+            past |= waiting.outlived(now);
         }
         if thread_alive {
             return Some(if past {
@@ -683,14 +718,13 @@ impl ModuleHost {
             OfferWait::Supplier => return Some(Ok(false)),
             OfferWait::Lease => {}
         }
-        let at = self.clock.now();
         let module = &mut self.modules[place];
-        let since = *module.held_since.get_or_insert(at);
+        let since = *module.held_since.get_or_insert(now);
         let limit = since
             .0
             .saturating_add(module.stop_wait.0)
             .saturating_add(self.grace.0);
-        Some(if at.0 > limit {
+        Some(if now.0 > limit {
             module.held_since = None;
             Err(codes::OFFER_HELD)
         } else {
@@ -719,7 +753,7 @@ impl ModuleHost {
             if !asked {
                 continue;
             }
-            let began = self.clock.now();
+            let began = share.unit_start(&self.clock);
             if !share.may_go(began) {
                 return false;
             }
@@ -1825,7 +1859,7 @@ impl ModuleHost {
             self.board.raise_in_force(wanted);
             return true;
         }
-        let began = self.clock.now();
+        let began = share.unit_start(&self.clock);
         if !share.may_go(began) {
             return false;
         }
