@@ -852,8 +852,12 @@ fn the_final_answer_names_what_the_host_decided() -> Outcome {
     ));
     let read_again = outcome(&commands, 135)?;
     assert_eq!(
-        (read_again.capability.as_str(), read_again.reason_kept),
-        ("device.gpu", true)
+        (
+            read_again.capability.as_str(),
+            read_again.capability_kept,
+            read_again.reason_kept
+        ),
+        ("device.gpu", true, true)
     );
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();

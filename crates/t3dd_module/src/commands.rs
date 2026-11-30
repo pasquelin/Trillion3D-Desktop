@@ -252,6 +252,7 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
         drop_panicked: counts.drop_panicked.load(Acquire),
         threads_watched: counts.waiting_threads.load(Acquire),
         blocked_reasons_not_kept: board.reasons.not_kept(),
+        blocked_capabilities_not_kept: board.reasons.capabilities_not_kept(),
         blocked,
     }
 }
@@ -355,11 +356,9 @@ fn outcome_entry(
                 Some(refused)
             } else if code == crate::codes::BLOCKED.as_str() {
                 entry.capability_head = head.capability;
-                entry.capability = board
-                    .reasons
-                    .capability(head.capability)
-                    .unwrap_or_default()
-                    .to_owned();
+                let capability = board.reasons.capability(head.capability);
+                entry.capability_kept = capability.is_some();
+                entry.capability = capability.unwrap_or_default().to_owned();
                 entry.reason_kept = !head.reason_not_kept;
                 entry.reason = board
                     .reasons
@@ -966,6 +965,10 @@ mod set {
         pub capability: String,
         /// See `capability`.
         pub capability_head: u64,
+        /// Whether the name of the capability was kept, for `module.blocked`: not kept past
+        /// `module.blocked_reasons_kept` distinct names, it is in the journal, and the head
+        /// still says it.
+        pub capability_kept: bool,
         /// Why it is blocked, whole; and whether the reason was kept — not kept past
         /// `module.blocked_reasons_kept` distinct reasons, it is in the journal, with the
         /// invocation.
@@ -1070,6 +1073,9 @@ mod set {
         /// The reasons of a block not kept, past `module.blocked_reasons_kept` distinct reasons
         /// in the life of the process: each is in the journal, with the invocation.
         pub blocked_reasons_not_kept: u64,
+        /// The blocks whose capability name was not kept, past `module.blocked_reasons_kept`
+        /// distinct names in the life of the process: each name is in the journal.
+        pub blocked_capabilities_not_kept: u64,
         /// The modules waiting, blocked, with what they miss.
         pub blocked: Vec<BlockedEntry>,
     }

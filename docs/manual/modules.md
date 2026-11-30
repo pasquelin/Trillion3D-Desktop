@@ -143,10 +143,13 @@ next launch:
   outcomes keeps for `module.get_switch_outcome`; an outcome takes one record, plus one for
   each slice of 192 modules present begun (two records up to 192 modules). The ring always
   holds at least two whole outcomes.
-- `module.blocked_reasons_kept` (1 024, from 16 to 65 536): the distinct reasons of a block
-  kept whole for the life of the process. Past it, a new reason is not kept: the answer says so
-  (`reason_kept: false`) and the reason is in the journal; `module.status` counts them
-  (`blocked_reasons_not_kept`).
+- `module.blocked_reasons_kept` (1 024, from 16 to 65 536): the distinct reasons of a block,
+  and apart the names of the capabilities that block, kept whole for the life of the process:
+  at most this many of each. Past it, a new reason is not kept: the answer says so
+  (`reason_kept: false`) and the reason is in the journal; a new capability name is not kept
+  either: the answer gives the head of its hash and says so (`capability_kept: false`), the
+  journal names it. `module.status` counts both (`blocked_reasons_not_kept`,
+  `blocked_capabilities_not_kept`).
 
 **Following a switch.** `module.started` and `module.stopped` say each change: the place of
 the module, the head of the hash of its name, the number of the command that asked it, the

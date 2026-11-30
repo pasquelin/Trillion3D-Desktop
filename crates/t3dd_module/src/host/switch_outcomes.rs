@@ -383,7 +383,6 @@ pub(crate) fn find_outcome(
     let newest = reader.newest();
     let capacity = u64::try_from(reader.capacity()).unwrap_or(u64::MAX);
     let oldest = newest.saturating_sub(capacity).saturating_add(1).max(1);
-    let lost = oldest.saturating_sub(1);
     let slices = u64::try_from(modules.div_ceil(MODULES_PER_BITS_RECORD)).unwrap_or(u64::MAX);
     let mut sequence = newest;
     // `oldest` is one at least: the walk never goes below the first record.
@@ -396,11 +395,28 @@ pub(crate) fn find_outcome(
             if read_bits(reader, sequence, invocation, slices, named) {
                 return RingFound::Whole(held);
             }
-            return RingFound::NotFound { lost };
+            return RingFound::NotFound {
+                lost: lost_now(reader, capacity),
+            };
         }
         sequence -= 1;
     }
-    RingFound::NotFound { lost }
+    RingFound::NotFound {
+        lost: lost_now(reader, capacity),
+    }
+}
+
+/// The records the ring read by `reader`, of `capacity` records, lost at the moment of the
+/// answer: the newest read again, less the capacity. The ring may have turned during the read.
+fn lost_now(reader: &RingReader<OutcomeRecord>, capacity: u64) -> u64 {
+    reader.newest().saturating_sub(capacity)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// What a test does between the read of a head and the read of its bits, once.
+    static BEFORE_BITS: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { core::cell::RefCell::new(None) };
 }
 
 /// Reads the `slices` records of bits that follow the head at `head` for `invocation` into
@@ -412,6 +428,10 @@ fn read_bits(
     slices: u64,
     named: &mut [u64],
 ) -> bool {
+    #[cfg(test)]
+    if let Some(between) = BEFORE_BITS.with(|hook| hook.borrow_mut().take()) {
+        between();
+    }
     for slice in 0..slices {
         let RingRead::Record(record) = reader.get(head.saturating_add(slice).saturating_add(1))
         else {
@@ -444,6 +464,8 @@ pub(crate) struct ReasonTable {
     most: usize,
     /// The reasons that could not be kept, the table full.
     not_kept: AtomicU64,
+    /// The blocks whose capability name could not be kept, the list of names full.
+    capabilities_not_kept: AtomicU64,
 }
 
 impl core::fmt::Debug for ReasonTable {
@@ -452,6 +474,7 @@ impl core::fmt::Debug for ReasonTable {
             .field("kept", &self.reasons.count())
             .field("most", &self.most)
             .field("not_kept", &self.not_kept())
+            .field("capabilities_not_kept", &self.capabilities_not_kept())
             .finish()
     }
 }
@@ -464,13 +487,20 @@ impl ReasonTable {
             capabilities: boxcar::Vec::new(),
             most,
             not_kept: AtomicU64::new(0),
+            capabilities_not_kept: AtomicU64::new(0),
         }
     }
 
     /// Keeps the name `name` of a capability missed, found by `head`, the head of its hash:
-    /// once, at most `most` names. Written by the host alone, when a module says it blocked.
+    /// once, at most `most` names, apart from the reasons. Past it, a new name does not enter
+    /// and the block is counted: never lost in silence. Written by the host alone, when a
+    /// module says it blocked.
     pub(crate) fn keep_capability(&self, head: u64, name: &'static str) {
-        if self.capability(head).is_some() || self.capabilities.count() >= self.most {
+        if self.capability(head).is_some() {
+            return;
+        }
+        if self.capabilities.count() >= self.most {
+            self.capabilities_not_kept.fetch_add(1, Ordering::Relaxed);
             return;
         }
         self.capabilities.push((head, name));
@@ -510,6 +540,11 @@ impl ReasonTable {
     /// The reasons that could not be kept.
     pub(crate) fn not_kept(&self) -> u64 {
         self.not_kept.load(Ordering::Relaxed)
+    }
+
+    /// The blocks whose capability name could not be kept.
+    pub(crate) fn capabilities_not_kept(&self) -> u64 {
+        self.capabilities_not_kept.load(Ordering::Relaxed)
     }
 }
 
@@ -600,6 +635,46 @@ mod tests {
             find_outcome(&ring.reader(), 9, modules, &mut read),
             RingFound::NotFound { lost: 3 }
         );
+    }
+
+    /// An outcome whose head is read, then whose bits two whole outcomes overwrite before they
+    /// are read: not found, and the records lost are counted at the moment of the answer, the
+    /// ring having turned during the read.
+    #[test]
+    fn an_outcome_overwritten_while_read_counts_what_was_lost() {
+        let modules = 1;
+        let mut ring = OutcomeRing::new(ring_capacity(4, modules));
+        assert_eq!(ring.capacity(), 4);
+        ring.copy(9, head().held(), &[1], modules);
+        let reader = ring.reader();
+        super::BEFORE_BITS.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                ring.copy(10, head().held(), &[1], modules);
+                ring.copy(11, head().held(), &[1], modules);
+            }));
+        });
+        assert_eq!(
+            find_outcome(&reader, 9, modules, &mut [0]),
+            RingFound::NotFound { lost: 2 }
+        );
+    }
+
+    /// The names of the capabilities are bounded apart from the reasons: a table of bound 16
+    /// keeps sixteen names; the seventeenth does not enter, is counted, and is not found.
+    #[test]
+    fn a_capability_name_past_the_bound_is_counted() {
+        const NAMES: [&str; 17] = [
+            "c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11", "c12", "c13",
+            "c14", "c15", "c16",
+        ];
+        let table = ReasonTable::new(16);
+        for (head, name) in (1_u64..).zip(NAMES) {
+            table.keep_capability(head, name);
+        }
+        assert_eq!(table.capability(16), Some("c15"));
+        assert_eq!(table.capability(17), None);
+        assert_eq!(table.capabilities_not_kept(), 1);
+        assert_eq!(table.not_kept(), 0, "the reasons have their own bound");
     }
 
     /// A reason is kept once; past the bound a new one is not kept, and counted.

@@ -100,10 +100,12 @@ pub struct ModuleStateSettings {
               takes_effect = reload(host, reason = "the ring of the outcomes is made when the host is born"))]
     pub switch_outcomes_kept: u32,
 
-    /// The distinct reasons of a block the host keeps whole for the life of the process
+    /// The distinct reasons of a block, and the names of the capabilities that block, the host
+    /// keeps whole for the life of the process: at most this many of each; past it, a new one
+    /// is not kept, counted, and the answer says so and points to the journal
     #[reflect(range(16..=65536), unit = "count(entries)")]
     #[setting(default = 1024, machine = none,
-              origin = "reasoning: a process sees few distinct reasons of a block, a capability, a device, a fact that misses; 1024 hold far more; the bound plays only when a reason carries a measured value that changes at each block; past it a new reason is not kept, the answer says so and points to the journal, module.status counts them; at worst 1024 messages kept for the life of the process",
+              origin = "reasoning: a process sees few distinct reasons of a block, a capability, a device, a fact that misses; 1024 hold far more; the bound plays only when a reason carries a measured value that changes at each block; the names of the capabilities are bounded apart, so that a burst of measured reasons never costs a name; past it a new one is not kept, the answer says so and points to the journal, module.status counts them; at worst 1024 messages and 1024 names kept for the life of the process",
               sources = "project, session", writer = author, scope = global,
               takes_effect = reload(host, reason = "the table of the reasons is made when the host is born"))]
     pub blocked_reasons_kept: u32,
