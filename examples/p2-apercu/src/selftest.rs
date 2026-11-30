@@ -556,8 +556,16 @@ impl SelfTest {
             }
             Expect::Size(size) if elapsed >= SETTLE_TIMEOUT && self.held < HOLD_IMAGES => {
                 Next::Failed(format!(
-                    "the size {}x{} was not shown in time ({} images at it)",
-                    size.width, size.height, self.held
+                    "the size {}x{} was not shown in time ({} images at it){}",
+                    size.width,
+                    size.height,
+                    self.held,
+                    if showing {
+                        ""
+                    } else {
+                        "; the system says the window cannot be seen (covered by another \
+                         window, or hidden): it gives it no image meanwhile"
+                    }
                 ))
             }
             Expect::Shown if elapsed >= SETTLE_TIMEOUT && self.held == 0 => {

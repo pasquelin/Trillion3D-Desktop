@@ -73,15 +73,30 @@ the panel, a tool of the bar) and its answer: `ok`, or why it was refused.
 | `preview.list.toggle` | LIST (bar): the left column | L |
 | `preview.entity.create` | NEW ENTITY: an entity still, over the middle of the floor, chosen | N |
 | `preview.entity.remove` | DELETE: the entity chosen | Delete, Backspace |
-| `preview.edit.undo` | UNDO: the last entity made or removed | Cmd+Z |
+| `preview.tool.choose` | CHOOSE: a click in the view chooses, a drag turns the camera | V |
+| `preview.tool.move` | MOVE: a drag on an axis of the entity chosen moves it along that axis | M |
+| `preview.entity.move` | (no button, no key) played by that drag, when the mouse is released | drag |
+| `preview.entity.recolour` | COLOUR: the next colour of the palette | K |
+| `preview.value.next` | (no button) the value of the fiche the keys change: position x, y, z, colour | Tab |
+| `preview.value.raise`, `.lower` | (no button) that value up or down: 0.5 m, or one colour along | `]`, `[` |
+| `preview.edit.undo` | UNDO: the last edit (made, removed, moved, coloured) | Cmd+Z |
 | `preview.edit.redo` | REDO | Cmd+Shift+Z |
 | `preview.app.quit` | QUIT | Escape, Cmd+Q |
 | `preview.camera.left`, `.right` | (no button) turn the camera around the world | A, D |
 | `preview.camera.up`, `.down` | (no button) raise or lower the camera | W, S |
 | `preview.camera.closer`, `.farther` | (no button) bring the camera closer or farther | Z, X |
 
-Undo and redo keep at most 64 edits (`history::DEPTH`); a world made anew by `+` or `-` forgets
-them, and the entity chosen. The close button of the window closes it too. The middle of the window
+With the tool MOVE, the entity chosen carries its three axes (x red, y green, z blue): pressed
+within 6 points of one, the mouse drags the entity along it, through the point of the axis nearest
+the ray under the mouse (`space::axis_under`, `space::along_axis`: pure functions with their
+tests); released, the move is one command and one step of undo. Pressed elsewhere, the tool does
+what CHOOSE does. While the world plays, an entity that has a velocity keeps moving: pause it (P) to
+place one. The fiche says which value the keys change (KEYS CHANGE), and the keys that do it; the values
+are not typed in (the preview has no field to type in).
+
+Undo and redo keep at most 64 edits (`history::DEPTH`); an entity removed and made again by an undo
+keeps its edits under its new handle; a world made anew by `+` or `-` forgets them, and the entity
+chosen. The close button of the window closes it too. The middle of the window
 is always the 3D view: the preview has no other picture. The table is the preview's own: the engine's registry of commands is
 not wired here.
 
