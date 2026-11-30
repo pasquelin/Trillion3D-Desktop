@@ -370,34 +370,38 @@ fn a_color_typed_then_undone_or_validated_unreadable_comes_back_to_the_color_of_
 }
 
 #[test]
-fn a_drag_in_the_picker_cut_by_the_loss_of_the_focus_ends_with_its_color() {
+fn a_drag_in_the_picker_cut_by_the_loss_of_the_focus_ends_and_the_picker_keeps_its_color() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = Rect::new(20, 20, 200, look.control);
     let mut field = ColorField::new(rgb(40, 80, 160), None);
     let swatch = Rect::new(rect.x, rect.y, look.swatch.0, rect.h);
-    let [down, up] = click(center(swatch));
-    field.event_field(down, rect, &look, &text);
-    field.event_field(up, rect, &look, &text);
-    let Some(surface) = field.surface(&look, rect) else {
-        panic!("open");
-    };
-    let size = surface.size;
+    for event in click(center(swatch)) {
+        field.event_field(event, rect, &look, &text);
+    }
+    let window = (ColorField::window_size(&look), PICKER_WORDS);
+    let size = window.0;
     let middle = ((size.0 / 2) as f32, (look.gap + 40) as f32);
     let corner = ((size.0 - look.gap - 1) as f32, look.gap as f32);
-    field.event_surface(Event::Down(middle, NONE), (&text, &look), size);
+    field.event_window(Event::Down(middle, NONE), (&text, &look), window);
     let ColorIntent::Changed(dragged) =
-        field.event_surface(Event::Move(corner, NONE), (&text, &look), size)
+        field.event_window(Event::Move(corner, NONE), (&text, &look), window)
     else {
         panic!("the drag changes the color");
     };
     assert_eq!(
-        field.event_surface(Event::FocusLost, (&text, &look), size),
-        ColorIntent::Committed(dragged),
-        "the color dragged is kept, as the setting will be"
+        field.event_window(Event::FocusLost, (&text, &look), window),
+        ColorIntent::None,
+        "the drag ends, the picker stays open"
     );
-    assert!(
-        field.surface(&look, rect).is_none(),
-        "and the picker closes"
+    assert_eq!(
+        field.event_window(Event::Move(middle, NONE), (&text, &look), window),
+        ColorIntent::None,
+        "a move after it drags nothing"
+    );
+    assert_eq!(
+        field.close_window(),
+        ColorIntent::Committed(dragged),
+        "the color dragged is kept"
     );
 }
 
@@ -545,10 +549,9 @@ fn a_channel_typed_in_the_picker_changes_the_color() {
     for event in click((20.0, 20.0)) {
         field.event_field(event, rect, &look, &text);
     }
-    let Some(size) = field.surface(&look, rect).map(|surface| surface.size) else {
-        panic!("the picker is open");
-    };
-    // The field of red, first of the row under the band of hues, in the pixels of the surface.
+    assert!(field.is_open(), "the picker is open");
+    let window = (ColorField::window_size(&look), PICKER_WORDS);
+    // The field of red, first of the row under the band of hues, in the pixels of the window.
     let row = look.gap * 3 + 140 + 12;
     let red = ((look.gap + 30) as f32, (row + look.control / 2) as f32);
     let mut last = ColorIntent::None;
@@ -559,7 +562,7 @@ fn a_channel_typed_in_the_picker_changes_the_color() {
         Event::Text("200"),
         Event::Key(Key::Enter, NONE),
     ] {
-        let intent = field.event_surface(event, (&text, &look), size);
+        let intent = field.event_window(event, (&text, &look), window);
         if intent != ColorIntent::None {
             last = intent;
         }
@@ -567,7 +570,7 @@ fn a_channel_typed_in_the_picker_changes_the_color() {
     assert_eq!(last, ColorIntent::Changed(rgb(200, 0, 0)));
     assert!(field.is_open(), "the picker stays open");
     assert_eq!(
-        field.event_surface(Event::FocusLost, (&text, &look), size),
+        field.close_window(),
         ColorIntent::Committed(rgb(200, 0, 0)),
         "final when the picker closes"
     );

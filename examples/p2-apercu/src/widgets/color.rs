@@ -20,9 +20,8 @@
 
 use std::fmt::Write;
 
-use super::empty::Align;
+use super::number::NumberFace;
 use super::pointer::Pointer;
-use super::surface::{Closes, Side, Surface, SurfaceKeys};
 use super::{
     Button, ButtonKind, ButtonState, Cursor, Event, FieldKind, Intent, Key, Look, NumberField,
     NumberSpec, Rect, ResetButton, Small, TextField, paint,
@@ -53,6 +52,16 @@ pub(crate) enum ColorIntent {
 /// The words of the two buttons of the window of a picker: the one that keeps the color, and the
 /// one that puts it back.
 pub(crate) type PickerWords<'a> = (&'a str, &'a str);
+
+/// What is seen of the content of the window of a picker: its color, its hue kept, what is
+/// dragged, its two buttons, the face of each field of a channel.
+type WindowFace = (
+    Pixel,
+    [u32; 3],
+    Option<Drag>,
+    [ButtonState; 2],
+    [NumberFace; 3],
+);
 
 /// What is dragged in the picker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,14 +238,22 @@ impl ColorField {
     /// that put back and keep, at the end of the row under it.
     fn window_parts(
         (text, look): (&Text, &Look),
-        size: (i64, i64),
+        frame: Rect,
         (keep, put_back): PickerWords<'_>,
     ) -> (Picker, [Rect; 2]) {
         let row = look.control + look.gap;
-        let picker = Self::picker(look, Rect::new(0, 0, size.0, (size.1 - row).max(0)));
-        let y = size.1 - look.gap - look.control;
+        let picker = Self::picker(
+            look,
+            Rect::new(frame.x, frame.y, frame.w, (frame.h - row).max(0)),
+        );
+        let y = frame.bottom() - look.gap - look.control;
         let keep_width = Button::width(text, look, keep);
-        let keep_rect = Rect::new(size.0 - look.gap - keep_width, y, keep_width, look.control);
+        let keep_rect = Rect::new(
+            frame.right() - look.gap - keep_width,
+            y,
+            keep_width,
+            look.control,
+        );
         let back_width = Button::width(text, look, put_back);
         let back_rect = Rect::new(
             keep_rect.x - look.gap - back_width,
@@ -245,6 +262,45 @@ impl ColorField {
             look.control,
         );
         (picker, [back_rect, keep_rect])
+    }
+
+    /// The rectangles of the two buttons of the content of the window of the picker, `size` large,
+    /// `words` their words: the one that puts back, the one that keeps.
+    pub(crate) fn window_buttons(
+        (text, look): (&Text, &Look),
+        (size, words): ((i64, i64), PickerWords<'_>),
+    ) -> [Rect; 2] {
+        Self::window_parts((text, look), Rect::new(0, 0, size.0, size.1), words).1
+    }
+
+    /// What is seen of the content of the window of the picker: two equal faces draw the same.
+    fn window_face(&self) -> WindowFace {
+        let [red, green, blue] = &self.channels;
+        (
+            self.color,
+            self.hsv.map(f32::to_bits),
+            self.drag,
+            self.buttons,
+            [red.face(), green.face(), blue.face()],
+        )
+    }
+
+    /// Takes `event` as [`Self::event_window`] does, and says whether what the window shows
+    /// changed: when it did not (a move that lights nothing, a drag that changes no color), the
+    /// window need not be drawn again.
+    pub(crate) fn event_window_seen(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        window: ((i64, i64), PickerWords<'_>),
+    ) -> (ColorIntent, bool) {
+        let before = self.window_face();
+        let intent = self.event_window(event, (text, look), window);
+        let open = self.open;
+        (
+            intent,
+            intent != ColorIntent::None || !open || self.window_face() != before,
+        )
     }
 
     /// Takes `event`, in the pixels of the content of the window of its picker (`size` large,
@@ -261,7 +317,8 @@ impl ColorField {
         if !self.open {
             return ColorIntent::None;
         }
-        let (picker, [back, keep]) = Self::window_parts((text, look), size, words);
+        let frame = Rect::new(0, 0, size.0, size.1);
+        let (picker, [back, keep]) = Self::window_parts((text, look), frame, words);
         if event.is_pointer() || event == Event::FocusLost {
             if self.buttons[0].event(event, back) == Intent::Pressed {
                 return self.cancel();
@@ -298,11 +355,24 @@ impl ColorField {
         (text, look): (&Text, &Look),
         (size, words): ((i64, i64), PickerWords<'_>),
     ) {
+        self.draw_window_at(canvas, (text, look), ((0, 0), size, words));
+    }
+
+    /// Draws the content of the window of its picker with its top left at `origin` of `canvas`
+    /// (a canvas the host lays under the head of the window), `size` large, `words` the words of
+    /// its buttons; its events stay in the pixels of the content, from its own top left.
+    pub(crate) fn draw_window_at(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (origin, size, words): ((i64, i64), (i64, i64), PickerWords<'_>),
+    ) {
         if !self.open {
             return;
         }
-        canvas.fill(0, 0, size.0, size.1, look.panel);
-        let (picker, [back, keep]) = Self::window_parts((text, look), size, words);
+        let frame = Rect::new(origin.0, origin.1, size.0, size.1);
+        canvas.fill(frame.x, frame.y, frame.w, frame.h, look.panel);
+        let (picker, [back, keep]) = Self::window_parts((text, look), frame, words);
         self.draw_parts(canvas, (text, look), picker);
         let (keep_word, back_word) = words;
         Button::draw(
@@ -321,28 +391,6 @@ impl ColorField {
             (keep_word, ButtonKind::Primary),
             &self.buttons[1],
         );
-    }
-
-    /// What the picker of the field at `rect` (in the pixels of its window) opens over the
-    /// content, when it is open: under the field, over it when only the room above holds it; it
-    /// takes the keys (its values are typed). The old form, withdrawn once its last caller opens
-    /// the picker in a window of its own ([`Self::window_size`]).
-    pub(crate) fn surface(&self, look: &Look, rect: Rect) -> Option<Surface> {
-        if !self.open {
-            return None;
-        }
-        let size = Self::picker_size(look);
-        Some(Surface {
-            anchor: rect,
-            side: Side::Below,
-            align: Align::Start,
-            gap: look.menu_gap,
-            size,
-            least: size,
-            keys: SurfaceKeys::Takes,
-            pointer_through: false,
-            closes: Closes::ALL,
-        })
     }
 
     /// The parts of the picker at `frame`.
@@ -384,26 +432,6 @@ impl ColorField {
             return ColorIntent::None;
         }
         self.field_event(event, rect, look, text)
-    }
-
-    /// Takes `event`, in the pixels of the surface of its picker (`size` large): the old form,
-    /// where a press away or the loss of the focus closes it keeping the color; withdrawn with
-    /// [`Self::surface`].
-    pub(crate) fn event_surface(
-        &mut self,
-        event: Event<'_>,
-        (text, look): (&Text, &Look),
-        size: (i64, i64),
-    ) -> ColorIntent {
-        if !self.open {
-            return ColorIntent::None;
-        }
-        let picker = Self::picker(look, Rect::new(0, 0, size.0, size.1));
-        match event {
-            Event::Down(point, _) if !picker.frame.contains(point) => self.close(),
-            Event::FocusLost => self.close(),
-            _ => self.picker_event(event, (text, look), picker),
-        }
     }
 
     /// Takes `event` for the field at `rect`, its picker closed.
@@ -623,21 +651,6 @@ impl ColorField {
         }
     }
 
-    /// Draws its picker at (0, 0) of the canvas of its surface, `size` large, when it is open.
-    pub(crate) fn draw_surface(
-        &mut self,
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        size: (i64, i64),
-    ) {
-        if !self.open {
-            return;
-        }
-        let picker = Self::picker(look, Rect::new(0, 0, size.0, size.1));
-        paint::surface_frame(canvas, look, picker.frame);
-        self.draw_parts(canvas, (text, look), picker);
-    }
-
     /// Draws the parts of the picker at `picker`: its square, its band, its markers, its fields.
     fn draw_parts(&mut self, canvas: &mut Canvas, (text, look): (&Text, &Look), picker: Picker) {
         self.draw_square(canvas, picker.square);
@@ -840,11 +853,12 @@ mod tests {
             field.event_field(event, rect, &look, &text);
         }
         assert!(field.is_open());
-        let size = ColorField::picker_size(&look);
+        let content = (ColorField::window_size(&look), ("Valider", "Annuler"));
+        let size = content.0;
         let mut canvas = test_kit::canvas(size.0 as u32, size.1 as u32);
-        field.draw_surface(&mut canvas, (&text, &look), size);
+        field.draw_window(&mut canvas, (&text, &look), content);
         let made = MADE.with(std::cell::Cell::get);
-        field.draw_surface(&mut canvas, (&text, &look), size);
+        field.draw_window(&mut canvas, (&text, &look), content);
         assert_eq!(MADE.with(std::cell::Cell::get), made);
     }
 
@@ -898,7 +912,8 @@ mod tests {
         // starts at once.
         let words = ("Valider", "Annuler");
         let size = ColorField::window_size(&look);
-        let (picker, _) = ColorField::window_parts((&text, &look), size, words);
+        let frame = Rect::new(0, 0, size.0, size.1);
+        let (picker, _) = ColorField::window_parts((&text, &look), frame, words);
         let in_picker = |field: &mut ColorField, event| {
             field.event_window(event, (&text, &look), (size, words))
         };

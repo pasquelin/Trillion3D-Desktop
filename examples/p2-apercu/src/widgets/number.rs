@@ -162,6 +162,9 @@ pub(crate) enum Shown {
     Follows,
 }
 
+/// What is seen of the field of a number: its value, and the face of its text.
+pub(super) type NumberFace = (u64, (bool, bool, bool, (usize, usize, usize)));
+
 /// A press on the field, until it is released.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Press {
@@ -222,6 +225,12 @@ impl NumberField {
     /// Whether it is being edited.
     pub(crate) fn is_editing(&self) -> bool {
         self.field.is_editing()
+    }
+
+    /// What is seen of it: its value, and the face of its text (edited, its caret and its
+    /// selection). Two equal faces draw the same.
+    pub(super) fn face(&self) -> NumberFace {
+        (self.value.to_bits(), self.field.face())
     }
 
     /// The text last copied or cut.
