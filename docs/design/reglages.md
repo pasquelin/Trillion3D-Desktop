@@ -3324,6 +3324,7 @@ impl SettingsService {
     pub fn apply(&mut self, invocation: u64, entry: SettingsEntry) -> ReplyOutcome;   // S2, inside the pass
     pub fn close_pass(&mut self, commands: &Registry) -> Option<SettingsVersion>;     // end of S2
     pub fn take_changed_sets(&mut self) -> &[usize];                // S3
+    pub fn set_count(&self) -> usize;                               // the sets of the frozen registry, read once by the host at launch_recipe (core.md amendment 25 point 199)
     pub fn free_released(&mut self);                                // S5
     pub fn next_due(&self) -> Option<Nanos>;                        // facts that mature, player files to write
     pub fn start_due_saves(&mut self, commands: &Registry, now: Nanos);   // S1: calls setting.user.save
@@ -3510,7 +3511,7 @@ Réglages ajoutés au §9 par les points 19 et 22 :
 | 3 | (`core.md` amendement 25 point 42) **le défaut d'une clé peut venir du manifeste d'un module** : texte d'origine `manifest: <clé du manifeste>` (ici `manifest: initial-state`), avec le module dans `KeyDefault::module` ; `setting.coverage.check` ne cherche pas de constante pour une telle clé et la range sous la sorte « manifeste » ; le schéma, le manuel généré et `setting.describe` disent la même origine. Lot : `core-L6`, exception sur le seul fichier de `t3dd_settings` qui fait la jointure des défauts de clé (l'auteur le nomme) | §3.3, §3.15 |
 | 4 | (`core.md` amendement 25 point 46, performance) `SettingsRegistry::changed_set(&self, rank: usize) -> Option<(&'static SettingSetDecl, &FieldBits, &dyn SettingSetValue)>` : un ensemble changé par son rang, une lecture, sans parcours. Test `a_changed_set_is_read_by_its_rank`. Lot : `core-L6`, exception sur `crates/t3dd_settings/src/registry/mod.rs`, cette seule lecture | §4 |
 
-**Amendement 22 (2026-11-29, validé par DEC-233)** : ce que la reprise du contrat des modules demande à ce design (`core.md` amendement 25 points 56 à 67) : un module peut fournir un fait ; un compteur de génération des faits. Conformité de ces lignes à faire. Le statut et le bloc « Validation » ne changent pas. **Conformité du 2026-11-29 : non conforme, mais proche** (`core.md` amendement 25 point 86) : retouches chez un architecte. **Retouche versée le 2026-11-29 : point 6.** **Points 7 à 9 versés le 2026-11-29.**
+**Amendement 22 (2026-11-29, validé par DEC-233)** : ce que la reprise du contrat des modules demande à ce design (`core.md` amendement 25 points 56 à 67) : un module peut fournir un fait ; un compteur de génération des faits. Conformité de ces lignes à faire. Le statut et le bloc « Validation » ne changent pas. **Conformité du 2026-11-29 : non conforme, mais proche** (`core.md` amendement 25 point 86) : retouches chez un architecte. **Retouche versée le 2026-11-29 : point 6.** **Points 7 à 9 versés le 2026-11-29.** **Point 10 versé le 2026-11-30.**
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|
@@ -3523,6 +3524,7 @@ Réglages ajoutés au §9 par les points 19 et 22 :
 | 7 | (M8 ; **précise** le point 6) `known_fact` cherche d'abord un nom exact, puis la famille au plus long préfixe. Coût : deux passes sur une table statique, à la déclaration et à la publication. Essai : `an_exact_fact_wins_over_its_family`. Lot : `core-L6` | §3.6 |
 | 8 | (m7 du contrat ; **précise** `core.md` point 98 (c)) `FactSet::members(&self, pattern: &'static str) -> FactMembers<'_>` : un itérateur concret sur la plage triée des membres d'une famille, trouvée par recherche dichotomique. L'empreinte d'une famille coûte alors ses membres, pas tous les faits. Lot : `core-L6`, exception sur `crates/t3dd_settings/src/fact.rs`. Essai : `family_members_are_its_range` | §3.6, §4 |
 | 9 | (mineur 12 de la première relecture de l'hôte ; **précise** le point 3) le refus d'un catalogue `t3dd.modules.v1` donne la commande qui le régénère, mot pour mot : `t3dd project.module.export_catalog`. Lot : `core-L6`, `crates/t3dd_project/src/catalog.rs`. Essai : `an_old_catalog_names_its_regeneration` | §3.3 |
+| 10 | (`core.md` amendement 25 point 214 ; **précise** le §4) `SettingsRegistry::set_count(&self) -> usize` entre au §4 : le nombre de jeux du registre figé, lu une fois par l'hôte au lancement de la recette, pour réserver le tampon des rangs (`core.md` amendement 25 point 199) ; rien par image ni par pas. Lot : `core-L6`, par exception sur `crates/t3dd_settings/src/registry/mod.rs`, déjà écrite | §4 |
 
 ## 16. Validation
 
