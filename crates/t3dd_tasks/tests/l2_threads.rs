@@ -1614,3 +1614,107 @@ fn wait_on_worker_refused() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }
+
+/// The threads of `scheduler`, as `task.status` and `task.thread.list` give them: the workers
+/// alive, the workers listed, every thread listed.
+fn threads_of(scheduler: &Scheduler) -> (u32, usize, usize) {
+    let list = scheduler.thread_list();
+    let workers = list
+        .iter()
+        .filter(|record| matches!(record.kind, ThreadKind::Worker(_)))
+        .count();
+    (scheduler.status().live_workers, workers, list.len())
+}
+
+/// TSK-F5 (§3.10): no thread is made to stand for one that waits. Under a load that makes
+/// everyone wait — every worker held, one by a blocking task, blocking tasks past their places
+/// and tasks of every band queued behind them, two attached threads asleep in a wait — the
+/// threads are those of the start, plus the two the test attached; and so after the load.
+#[test]
+fn thread_count_constant_under_load() {
+    within(|| {
+        let mut config = quiet_config();
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(2);
+        config.max_blocking = Count::Set(1);
+        // Each family holds its own: the service takes no task of a frame.
+        config.service_helps_frame = t3dd_tasks::Choice::Off;
+        let scheduler = Scheduler::start(&config, &one_level(8))?;
+        let (live, workers, threads) = threads_of(&scheduler);
+        assert_eq!((live, workers), (4, 4));
+        let release = Arc::new(AtomicBool::new(false));
+        let let_go = LetGo(Arc::clone(&release));
+        let blocking = TaskTraits {
+            blocking: true,
+            family: None,
+        };
+        // The one place of blocking task taken, held, by a worker of service.
+        let started = Arc::new(AtomicBool::new(false));
+        let (running, held) = (Arc::clone(&started), Arc::clone(&release));
+        let mut posted = vec![scheduler.spawn_boxed(
+            Band::Service,
+            blocking,
+            Box::new(move |_| {
+                running.store(true, Ordering::Release);
+                let since = Instant::now();
+                while !held.load(Ordering::Acquire) && since.elapsed() < LIMIT {
+                    std::thread::yield_now();
+                }
+            }),
+        )?];
+        assert!(until(|| started.load(Ordering::Acquire)));
+        // Every other worker held.
+        for band in [Band::Frame, Band::Frame, Band::Service] {
+            posted.push(hold(&scheduler, band, &release)?);
+        }
+        // Blocking tasks wait for their place; tasks of every band wait for a worker.
+        for _ in 0..4 {
+            posted.push(scheduler.spawn_boxed(Band::Service, blocking, Box::new(|_| {}))?);
+        }
+        for band in [Band::Service, Band::Deferred] {
+            for _ in 0..16 {
+                posted.push(scheduler.spawn_boxed(
+                    band,
+                    TaskTraits::default(),
+                    Box::new(|_| {}),
+                )?);
+            }
+        }
+        // One waiter per task: each waits for a task of its own, still held.
+        let awaited = [posted[0], posted[1]];
+        let (slept, during) = std::thread::scope(|scope| {
+            let scheduler = &scheduler;
+            let waiters: Vec<_> = awaited
+                .into_iter()
+                .map(|awaited| {
+                    scope.spawn(move || {
+                        let mut me = scheduler.attach_current_thread(
+                            AttachedRole::Participant("waiter"),
+                            CoreOccupancy::Sleeping,
+                        )?;
+                        me.wait_task(awaited)
+                    })
+                })
+                .collect();
+            let slept = until(|| scheduler.status().counter(Counter::BlockingWaits) >= 2);
+            let during = threads_of(scheduler);
+            drop(let_go);
+            for waiter in waiters {
+                assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
+            }
+            (slept, during)
+        });
+        assert!(slept, "the attached threads never slept in their wait");
+        assert_eq!(
+            during,
+            (live, workers, threads + 2),
+            "a thread was made under the load"
+        );
+        assert!(until(|| posted
+            .iter()
+            .all(|handle| scheduler.is_finished(*handle))));
+        assert_eq!(threads_of(&scheduler), (live, workers, threads));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
