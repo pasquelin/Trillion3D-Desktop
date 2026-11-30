@@ -300,9 +300,15 @@ impl InputStateBoard {
         for word in self.held.of(slot) {
             word.store(0, Ordering::Relaxed);
         }
+        // Under the sequence number: a reader that crosses it never takes the times of the
+        // device before for a whole reading.
+        let sequence = self.begin_write(header);
         for word in self.axes.of(slot) {
             word.store(0, Ordering::Relaxed);
         }
+        header
+            .sequence
+            .store(sequence + WRITE_SPAN, Ordering::Release);
         header.newest_at.store(0, Ordering::Relaxed);
     }
 
@@ -553,6 +559,7 @@ fn axis_value(word: u64) -> f32 {
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroU16;
+    use core::sync::atomic::Ordering;
 
     use t3dd_base::Nanos;
 
@@ -636,6 +643,22 @@ mod tests {
         assert_eq!(snapshot.values()[2], 0.5);
         assert_eq!(board.stale_reads(1), 2);
         assert_eq!(board.stale_reads(0), 0);
+        // A slot readied for the next device writes its axes under its sequence number: a
+        // read that crosses it tries again.
+        board.write_axis(2, 0, 0.25, Nanos(20));
+        let mut other = AxisSnapshot::new(shape().axes);
+        board.read_axes(2, &mut other, 0);
+        let sequence = board.headers[2].sequence.load(Ordering::Relaxed);
+        board.ready_slot(2, false);
+        assert_eq!(
+            board.headers[2].sequence.load(Ordering::Relaxed),
+            sequence + super::WRITE_SPAN
+        );
+        assert_eq!(
+            board.read_axes(2, &mut other, 0),
+            AxisRead::Fresh { tries: 1 }
+        );
+        assert_eq!((other.values()[0], other.times()[0]), (0.0, 0));
     }
 
     #[test]
