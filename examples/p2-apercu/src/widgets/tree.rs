@@ -130,6 +130,28 @@ impl TreeRow {
         }
     }
 
+    /// The width the name of `spec` has in the room of the name at `name`, and the width of its
+    /// suffix at the end of that room if it is drawn: a suffix that does not hold there is left
+    /// out, never drawn over the glyph and the chevron.
+    fn name_room(text: &Text, look: &Look, name: Rect, spec: &TreeSpec<'_>) -> (i64, Option<i64>) {
+        if spec.suffix.is_empty() {
+            return (name.w, None);
+        }
+        let width = text.width(Style::Readout, spec.suffix);
+        if width > name.w {
+            return (name.w, None);
+        }
+        ((name.w - width - look.gap).max(0), Some(width))
+    }
+
+    /// Whether the name of the row at `rect` showing `spec` is cut to fit: its whole name is then
+    /// for a tooltip.
+    pub(crate) fn name_cut(text: &Text, look: &Look, rect: Rect, spec: &TreeSpec<'_>) -> bool {
+        let name = Self::parts(look, rect, (spec, None)).name;
+        let (room, _) = Self::name_room(text, look, name, spec);
+        text.width(Style::Row, spec.name) > room
+    }
+
     /// The room of the name of the row at `rect`: where the field of a rename goes.
     pub(crate) fn name_rect(look: &Look, rect: Rect, spec: &TreeSpec<'_>) -> Rect {
         Self::parts(look, rect, (spec, None)).name
@@ -253,42 +275,43 @@ impl TreeRow {
                 tint,
             );
         }
-        let mut name_end = parts.name.right();
-        let width = text.width(Style::Readout, spec.suffix);
-        // A suffix that does not hold in the room of the name is left out, never drawn over the
-        // glyph and the chevron.
-        if !spec.suffix.is_empty() && width <= parts.name.w {
+        let (room, suffix) = Self::name_room(text, look, parts.name, spec);
+        if let Some(width) = suffix {
             let top = text.centred(Style::Readout, rect.y, rect.h);
             text.draw(
                 canvas,
-                (name_end - width, top),
+                (parts.name.right() - width, top),
                 Style::Readout,
                 look.muted,
                 spec.suffix,
             );
-            name_end -= width + look.gap;
         }
         match rename {
             Some(field) => {
                 let room = Rect::new(
                     parts.name.x,
                     rect.y + look.edge,
-                    (name_end - parts.name.x).max(0),
+                    room,
                     rect.h - 2 * look.edge,
                 );
                 field.draw(canvas, text, look, room, "");
             }
             None => {
                 let top = text.centred(Style::Row, rect.y, rect.h);
-                text.draw_within(
+                let end = text.draw_within(
                     canvas,
                     (parts.name.x, top),
                     Style::Row,
                     ink,
                     spec.name,
-                    (name_end - parts.name.x).max(0),
+                    room,
                     Cut::End,
                 );
+                if hidden {
+                    // A row hidden is struck through, across its name, at the middle of its line.
+                    let middle = top + text.line_height(Style::Row) / 2;
+                    canvas.fill(parts.name.x, middle, end - parts.name.x, look.edge, ink);
+                }
             }
         }
         if let (Some(eye), Some(shown)) = (parts.eye, spec.shown) {
@@ -379,6 +402,19 @@ impl ScrolledTree {
     /// The row the keys walk from: the one chosen last.
     pub(crate) fn lead(&self) -> Option<usize> {
         self.lead
+    }
+
+    /// The row under the pointer in the tree at `rect` showing `branches`, if its name is cut to
+    /// fit: the caller shows its whole name in a tooltip.
+    pub(crate) fn cut_under<B: Branches + ?Sized>(
+        &self,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        branches: &B,
+    ) -> Option<usize> {
+        let rows = self.rows(look, rect, branches);
+        let (index, _) = self.under.filter(|(index, _)| *index < rows.count)?;
+        TreeRow::name_cut(text, look, rows.place(index), &branches.row(index)).then_some(index)
     }
 
     /// The row the key `key` walks to from `from`, of `branches`.

@@ -500,6 +500,41 @@ impl Branches for Broad {
 }
 
 #[test]
+fn a_row_hidden_is_struck_through_and_a_name_cut_is_for_a_tooltip() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = tree_rect(&look);
+    // The first row of the forest is hidden (a fifth), a branch at the root named « Sol ».
+    let forest = Forest::new(30);
+    let tree = ScrolledTree::default();
+    let mut canvas = canvas(300, 400);
+    tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
+    let name_x =
+        rect.x + look.tab_padding + look.glyph_small + look.gap / 2 + look.glyph_row + look.gap / 2;
+    let middle = text.centred(Style::Row, rect.y, look.control) + text.line_height(Style::Row) / 2;
+    let struck = (name_x..rect.right())
+        .filter(|x| canvas.pixel(*x, middle) == Some(look.muted))
+        .count();
+    let width = text.width(Style::Row, "Sol");
+    assert!(
+        struck + 1 >= usize::try_from(width).unwrap_or(0),
+        "{struck} of {width} pixels struck"
+    );
+    // A narrow tree cuts « Lumière du soleil » (the third row): its whole name is for a tooltip;
+    // a wide one does not.
+    let third = on_row(&look, rect, 2);
+    for (width, cut) in [(120, Some(2)), (600, None)] {
+        let rect = Rect::new(0, 0, width, rect.h);
+        let mut tree = ScrolledTree::default();
+        tree.event(Event::Move((10.0, third.1), NONE), &look, rect, &forest);
+        assert_eq!(
+            tree.cut_under((&text, &look), rect, &forest),
+            cut,
+            "{width}"
+        );
+    }
+}
+
+#[test]
 fn left_from_the_last_of_a_hundred_thousand_children_asks_its_parent_of_the_source() {
     let look = Look::chart(1.0);
     let rect = tree_rect(&look);
