@@ -9,10 +9,10 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, ask, commands, prepared_host, present, put_facts, scheduler,
-    serve_with, settings_service, until, values, world, write_setting,
+    DIRECTORY, Outcome, TRACK, ask, commands, installed, prepared_host, present, put_facts,
+    scheduler, serve_with, settings_service, until, values, world, write_setting,
 };
-use super::settings::{TunedSettings, installed};
+use super::settings::TunedSettings;
 use super::threads::LingerSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};

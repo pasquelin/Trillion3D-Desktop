@@ -1203,6 +1203,42 @@ pub fn launch_target(world: &World) -> Outcome<OwnedStepTarget> {
     })
 }
 
+/// A host of `present` and the world that reads the sets of `service`: every module asked on
+/// under `all_on`, none otherwise, and the recipe of the launch taken with those sets.
+pub fn launched(
+    present: &[&'static PresentModule],
+    all_on: bool,
+    service: &mut SettingsService,
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+) -> Outcome<(ModuleHost, World)> {
+    let mut world = world()?;
+    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
+    let mut host = prepared_host(present, all_on, scheduler, commands)?;
+    let set_count = service.registry().set_count();
+    host.launch_recipe(launch_target(&world)?, set_count)?;
+    Ok((host, world))
+}
+
+/// The host of `launched`, every module asked on and installed with the service lent.
+pub fn installed(
+    present: &[&'static PresentModule],
+    service: &mut SettingsService,
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+) -> Outcome<(ModuleHost, World)> {
+    let (mut host, mut world) = launched(present, true, service, scheduler, commands)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let report = serve_with(&mut host, &mut ctx, service);
+    if report.installed != u32::try_from(present.len())? {
+        return Err(format!("the launch is not installed: {report:?}").into());
+    }
+    Ok((host, world))
+}
+
 /// The modules of the launch installed by the first service point, once the graphs of their
 /// generation are in force: an installation that failed is the error.
 pub fn install_launch(

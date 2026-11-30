@@ -6,8 +6,8 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, ask, behind, commands, install_launch, launch_target, prepared_host,
-    present, scheduler, serve_with, settings_service, values, world, write_setting,
+    DIRECTORY, Outcome, TRACK, ask, behind, commands, install_launch, installed, launched,
+    prepared_host, present, scheduler, serve_with, settings_service, values, world, write_setting,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NameKey};
@@ -220,30 +220,6 @@ impl RunningModule for Counted {
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
-/// A host of `present` and the world that reads the sets of `service`: the recipe of the launch
-/// taken with those sets, every module installed with the service lent.
-pub fn installed(
-    present: &[&'static PresentModule],
-    service: &mut SettingsService,
-    scheduler: &t3dd_tasks::Scheduler,
-    commands: &std::sync::Arc<t3dd_command::Registry>,
-) -> Outcome<(ModuleHost, t3dd_ecs::World)> {
-    let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
-    let mut host = prepared_host(present, true, scheduler, commands)?;
-    let set_count = service.registry().set_count();
-    let _launch = host.launch_recipe(launch_target(&world)?, set_count)?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    let report = serve_with(&mut host, &mut ctx, service);
-    if report.installed != u32::try_from(present.len())? {
-        return Err(format!("the launch is not installed: {report:?}").into());
-    }
-    Ok((host, world))
-}
-
 /// The settings service of the counted module, the world that reads its set, and its host
 /// installed with the recipe of the launch, lent the service.
 fn counted_host(
@@ -310,11 +286,13 @@ fn a_set_changed_in_the_installing_pass_reaches_its_module() -> Outcome {
     let commands = commands()?;
     let mut service =
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
-    let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
-    let mut host = prepared_host(&[&P_INSTALLING_COUNTED], false, &scheduler, &commands)?;
-    let set_count = service.registry().set_count();
-    let _launch = host.launch_recipe(launch_target(&world)?, set_count)?;
+    let (mut host, mut world) = launched(
+        &[&P_INSTALLING_COUNTED],
+        false,
+        &mut service,
+        &scheduler,
+        &commands,
+    )?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -423,9 +401,11 @@ mod keyed_codes {
     pub static ALL: &[&t3dd_base::ErrorCode] = &[&KEYED_FAILED];
 }
 
-/// A module that declares its error codes, and a set of keys under `keys`.
+/// A module that declares, under `keys`, a set of keys and a set of resources, and its error
+/// codes under `codes`.
 struct Keyed {
     keys: bool,
+    codes: bool,
 }
 
 impl ModuleDefinition for Keyed {
@@ -436,7 +416,9 @@ impl ModuleDefinition for Keyed {
             declared.setting_keys("keyed_lanes", vec![key("near")?, key("far")?]);
             declared.resources(&KEYED_RESOURCES);
         }
-        declared.error_codes(keyed_codes::ALL);
+        if self.codes {
+            declared.error_codes(keyed_codes::ALL);
+        }
         Ok(declared)
     }
 
@@ -458,10 +440,22 @@ static KEYED_RESOURCES: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
     events: &[],
 };
 
-static KEYED: Keyed = Keyed { keys: true };
-static CODED: Keyed = Keyed { keys: false };
+static KEYED: Keyed = Keyed {
+    keys: true,
+    codes: true,
+};
+static CODED: Keyed = Keyed {
+    keys: false,
+    codes: true,
+};
+/// Keys alone: two of them declare one set of keys twice, and nothing else.
+static KEYS_ONLY: Keyed = Keyed {
+    keys: true,
+    codes: false,
+};
 static P_KEYED: PresentModule = present("keyed", &[], &KEYED);
-static P_KEYED_TOO: PresentModule = present("k2", &[], &KEYED);
+static P_KEYS_ONLY: PresentModule = present("k1", &[], &KEYS_ONLY);
+static P_KEYS_ONLY_TOO: PresentModule = present("k2", &[], &KEYS_ONLY);
 static P_CODED: PresentModule = present("c1", &[], &CODED);
 static P_CODED_TOO: PresentModule = present("c2", &[], &CODED);
 
@@ -525,7 +519,7 @@ fn a_code_declared_twice_is_refused() {
     };
     for (pair, what) in [
         ([&P_CODED, &P_CODED_TOO], "error code"),
-        ([&P_KEYED, &P_KEYED_TOO], "set of keys"),
+        ([&P_KEYS_ONLY, &P_KEYS_ONLY_TOO], "set of keys"),
     ] {
         let Some((code, text)) = declare(pair) else {
             panic!("two modules declared the same {what}");
