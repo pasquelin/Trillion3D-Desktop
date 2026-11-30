@@ -1781,26 +1781,11 @@ impl ModuleHost {
         report
     }
 
-    /// The facts the module at `place` gives go absent: each fact it declared, and each member
-    /// `facts` holds of a family it declared. Through the box of the module, which the facade
-    /// takes with the others.
+    /// The facts the module at `place` gives go absent: each fact it declared, each name its
+    /// life published, and each member `facts` holds of a family it declared. Through the box
+    /// of the module, which the facade takes with the others.
     fn facts_absent(&self, place: usize, facts: Option<&FactSet>) {
-        let declared = self.modules[place].declarations.facts();
-        if declared.is_empty() {
-            return;
-        }
-        // Off a step, at the end of a life that gives facts only.
-        let mut absent: Vec<&str> = Vec::with_capacity(declared.len());
-        for &name in declared {
-            if name.ends_with(".*") {
-                if let Some(facts) = facts {
-                    absent.extend(facts.members(name).map(|(member, _)| member));
-                }
-            } else {
-                absent.push(name);
-            }
-        }
-        self.board.publish_absent(place, &absent);
+        self.board.publish_absent(place, facts);
     }
 
     /// Says the switch-on of the module at `place`, by `invocation`, failed with `code`:
