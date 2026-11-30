@@ -78,9 +78,12 @@ pub enum Written {
     StaleDevice,
     /// The element is past what a slot holds: nothing written.
     UnknownCode,
-    /// A finger more than the places of the ring (`input.touch.max_points`): nothing
-    /// written.
+    /// The start of a finger more than the places of the ring (`input.touch.max_points`):
+    /// nothing written.
     TouchPointsFull,
+    /// A move or an end of a finger the ring does not follow (its start refused, or its place
+    /// given back by a cancel): nothing written.
+    UnknownFinger,
 }
 
 /// What a loss of focus wrote: a release of every held button, a cancel of every finger
@@ -172,6 +175,7 @@ pub(crate) struct ProducerCounters {
     unknown_code: AtomicU64,
     stale_device: AtomicU64,
     touch_points_full: AtomicU64,
+    touch_unknown_finger: AtomicU64,
     time_raised: AtomicU64,
     capacity: AtomicU64,
     consumed: CacheAligned<AtomicU64>,
@@ -192,8 +196,10 @@ pub struct ProducerStatus {
     pub unknown_code: u64,
     /// The events refused for a device no longer in its slot: written nowhere.
     pub stale_device: u64,
-    /// The events of a finger refused for want of a place: written nowhere.
+    /// The starts of a finger refused for want of a place: written nowhere.
     pub touch_points_full: u64,
+    /// The moves and ends of a finger the ring does not follow: written nowhere.
+    pub touch_unknown_finger: u64,
     /// The records dated earlier than the record before them in the ring, given its time.
     pub time_raised: u64,
     /// The free slots of its ring: its capacity less what was pushed and not yet read by the
@@ -297,6 +303,7 @@ impl InputShared {
             unknown_code: counters.unknown_code.load(Ordering::Relaxed),
             stale_device: counters.stale_device.load(Ordering::Relaxed),
             touch_points_full: counters.touch_points_full.load(Ordering::Relaxed),
+            touch_unknown_finger: counters.touch_unknown_finger.load(Ordering::Relaxed),
             time_raised: counters.time_raised.load(Ordering::Relaxed),
             free_slots: capacity.saturating_sub(pushed.saturating_sub(consumed)),
         }
@@ -471,7 +478,8 @@ impl ProducerRing {
     /// again once the one before it ended. The ring gives it a place, from 0 to
     /// `input.touch.max_points` − 1, at its start, and takes it back when it receives its end
     /// or its cancel, whether the record fits the ring or not: the place is the code of the
-    /// record. A finger more than the places is refused and counted. At most
+    /// record. A start more than the places is refused and counted, and so, apart, is the
+    /// rest of a finger the ring does not follow. At most
     /// `input.touch.max_points` comparisons, in lines of this ring.
     #[inline]
     #[expect(
@@ -513,8 +521,9 @@ impl ProducerRing {
                 Some(at) => at,
                 None => return self.refused(Written::TouchPointsFull),
             },
-            // A finger that has no place was refused at its start: so is the rest of it.
-            (None, _) => return self.refused(Written::TouchPointsFull),
+            // A finger the ring does not follow: its start was refused, or a cancel gave its
+            // place back.
+            (None, _) => return self.refused(Written::UnknownFinger),
         };
         let (Ok(code), Some(kept)) = (u16::try_from(place), self.fingers.get_mut(place)) else {
             return self.refused(Written::TouchPointsFull);
@@ -750,6 +759,7 @@ impl ProducerRing {
         let count = match refusal {
             Written::StaleDevice => &counters.stale_device,
             Written::TouchPointsFull => &counters.touch_points_full,
+            Written::UnknownFinger => &counters.touch_unknown_finger,
             _ => &counters.unknown_code,
         };
         count.fetch_add(1, Ordering::Relaxed);
@@ -1444,7 +1454,7 @@ mod tests {
                 })
                 .collect()
         };
-        // Two places: a third finger is refused, and so is the rest of it, each counted.
+        // Two places: a third finger is refused, counted.
         assert_eq!(
             touch(&mut ring, first, 1000, TouchPhase::Start, 2),
             Written::Pushed
@@ -1455,10 +1465,6 @@ mod tests {
         );
         assert_eq!(
             touch(&mut ring, first, 3000, TouchPhase::Start, 2),
-            Written::TouchPointsFull
-        );
-        assert_eq!(
-            touch(&mut ring, first, 3000, TouchPhase::Move, 2),
             Written::TouchPointsFull
         );
         assert_eq!(
@@ -1475,7 +1481,7 @@ mod tests {
             ]
         );
         let status = rings.shared().producer_status(ProducerKind::Window);
-        assert_eq!(status.touch_points_full, 2);
+        assert_eq!(status.touch_points_full, 1);
         // An end that does not fit the ring gives its place back all the same.
         for _ in 0..8 {
             touch(&mut ring, second, 2000, TouchPhase::Move, 4);
@@ -1533,6 +1539,41 @@ mod tests {
         let second = device(ring, DeviceKind::Gamepad, InputPath::Gilrs)?;
         drained(rings, 1);
         Ok((first, second))
+    }
+
+    #[test]
+    fn unknown_finger_counted_apart() -> Outcome {
+        let mut rings = rings(16, 50)?;
+        let mut ring = rings.open_producer(ProducerKind::Window).ok_or("open")?;
+        let screen = device(&mut ring, DeviceKind::Touch, InputPath::WindowEvents)?;
+        let touch = |ring: &mut ProducerRing, finger: u64, phase| {
+            ring.touch(screen, 1, finger, phase, [1.0, 2.0], None, at(2))
+        };
+        touch(&mut ring, 1, TouchPhase::Start);
+        touch(&mut ring, 2, TouchPhase::Start);
+        // A third start finds no place; its move and its end are of a finger unknown.
+        assert_eq!(
+            touch(&mut ring, 3, TouchPhase::Start),
+            Written::TouchPointsFull
+        );
+        assert_eq!(
+            touch(&mut ring, 3, TouchPhase::Move),
+            Written::UnknownFinger
+        );
+        assert_eq!(touch(&mut ring, 3, TouchPhase::End), Written::UnknownFinger);
+        // A loss of focus cancels the fingers down; what the system says of them after is
+        // of fingers unknown, though places are free.
+        ring.focus_lost(1, at(3));
+        assert_eq!(
+            touch(&mut ring, 1, TouchPhase::Move),
+            Written::UnknownFinger
+        );
+        let status = rings.shared().producer_status(ProducerKind::Window);
+        assert_eq!(
+            (status.touch_points_full, status.touch_unknown_finger),
+            (1, 3)
+        );
+        Ok(())
     }
 
     #[test]
