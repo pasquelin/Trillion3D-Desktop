@@ -61,7 +61,9 @@ Options:
                      debug, compiler, view, devices, shortcuts or mcp
   --open <line>      with --settings, press the control of the line of that name at the opening:
                      its list or its picker opens in a window of its own (general.theme…;
-                     shortcut.held: the capture of the undo given the key of the pause);
+                     shortcut.held: the capture of the undo given the key of the pause;
+                     shortcut.replaced: the second place of the undo given Backspace, taken
+                     from removing);
                      without, press that control of the main window: view.add, view.light,
                      view.mode, view.speed, view.field, view.surface, view.grid, view.angle,
                      view.scale, palette.category, browser.order, project, details.background, quality.<rank>, outliner.order,
@@ -146,6 +148,14 @@ pub(crate) enum Parsed {
 /// The help text.
 pub(crate) fn usage() -> &'static str {
     USAGE
+}
+
+impl Options {
+    /// Whether the run closes by itself (the self-test, a snapshot, a run of seconds): it then
+    /// never takes the hand from the application the person works in.
+    pub(crate) fn unattended(&self) -> bool {
+        self.self_test || self.snapshot.is_some() || self.seconds.is_some()
+    }
 }
 
 /// Reads the arguments (the program's name already taken off).

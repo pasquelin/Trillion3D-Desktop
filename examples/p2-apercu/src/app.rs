@@ -22,7 +22,7 @@ use winit::event::{
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NativeKey, PhysicalKey};
-use winit::platform::macos::WindowAttributesExtMacOS;
+use winit::platform::macos::{EventLoopBuilderExtMacOS, WindowAttributesExtMacOS};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use t3dd_ecs::EntityHandle;
@@ -114,7 +114,14 @@ pub(crate) fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let event_loop = match EventLoop::<Wake>::with_user_event().build() {
+    // A run that closes by itself (the self-test, a snapshot, a run of seconds) never takes the
+    // hand from the application the person works in: the application is not made active, and
+    // its windows open without the focus.
+    let mut builder = EventLoop::<Wake>::with_user_event();
+    if options.unattended() {
+        builder.with_activate_ignoring_other_apps(false);
+    }
+    let event_loop = match builder.build() {
         Ok(event_loop) => event_loop,
         Err(error) => {
             eprintln!("p2-apercu: the loop of events: {error}");
@@ -393,6 +400,11 @@ struct Running {
     readout_intervals: u32,
     readout_total: Duration,
     cursor: Option<(f64, f64)>,
+    /// Whether the run closes by itself: a window asked to the front then never takes the hand
+    /// from the application the person works in.
+    quiet: bool,
+    /// The shape of the pointer the window was last given: given again only when it changes.
+    pointer_shape: widgets::Cursor,
     modifiers: ModifiersState,
     occluded: bool,
     proxy: EventLoopProxy<Wake>,
@@ -806,7 +818,7 @@ impl Running {
         let active = self.focused.is_some();
         if let Some(window) = self.picker.as_mut() {
             if front {
-                window.pane.window.focus_window();
+                bring_front(&window.pane.window, self.quiet);
             }
             window.lie_over(active);
             if window.pane.stale {
@@ -951,7 +963,7 @@ impl Running {
         if std::mem::take(&mut self.session.editor.settings_front)
             && let Some(pane) = self.settings_pane.as_ref()
         {
-            pane.window.focus_window();
+            bring_front(&pane.window, self.quiet);
         }
         self.follow_language();
     }
@@ -1780,7 +1792,7 @@ impl Running {
             if std::mem::take(&mut self.session.editor.windows_front[place])
                 && let Some(window) = self.windows.iter().find(|window| window.kind == kind)
             {
-                window.pane.window.focus_window();
+                bring_front(&window.pane.window, self.quiet);
             }
         }
     }
@@ -1976,7 +1988,7 @@ impl Running {
                 .find(|window| window.kind == WindowKind::Modules)
             {
                 window.pane.stale = true;
-                window.pane.window.focus_window();
+                bring_front(&window.pane.window, self.quiet);
             }
             if drop {
                 // Off, with the modules on that need it.
@@ -1997,7 +2009,7 @@ impl Running {
         }
         if let Some(pane) = self.settings_pane.as_mut() {
             pane.stale = true;
-            pane.window.focus_window();
+            bring_front(&pane.window, self.quiet);
         }
         let Some(config) = self.config.as_mut() else {
             return;
@@ -2541,6 +2553,120 @@ impl Running {
             self.layer_stale = true;
             self.woken = true;
         }
+        self.follow_pointer();
+    }
+
+    /// Gives the window the shape of the pointer of what lies under it, as its control says, when
+    /// it changed: the hand over what is pressed, the bar of text over a field, the arrows over
+    /// an edge (all along its drag), not allowed over what cannot be played.
+    fn follow_pointer(&mut self) {
+        let wanted = self.pointer_wanted();
+        if wanted != self.pointer_shape {
+            self.pointer_shape = wanted;
+            self.window.set_cursor(pointer_icon(wanted));
+        }
+    }
+
+    /// The pointer left the window: what it lit is put out, each control that follows it told so,
+    /// and the pointer given back its arrow.
+    fn pointer_left(&mut self) {
+        let lost = widgets::Event::FocusLost;
+        if std::mem::take(&mut self.over_shelves) {
+            self.give_shelves(lost);
+        }
+        if std::mem::take(&mut self.over_browser) {
+            self.give_browser(lost);
+        }
+        if let Some(hit) = self.over_documents.take() {
+            let rect = self.ui.rect_of(hit).unwrap_or_default().control();
+            let setup = (&self.text, &self.inputs.look);
+            let ask = if hit == Hit::Tabs {
+                self.inputs.documents.event_band(lost, setup, rect)
+            } else {
+                self.inputs.documents.event_home(lost, setup)
+            };
+            self.take_documents(ask);
+        }
+        if let Some(bar) = self.over_tools.take() {
+            let state = (self.session.editor.moving, self.language);
+            let setup = (&self.text, &self.inputs.look);
+            let _ = self.tools.event(bar, lost, setup, state);
+            self.tool_tip = None;
+        }
+        self.layer_stale = true;
+        self.woken = true;
+        self.hover();
+    }
+
+    /// The shape of the pointer over the handle of `edge`, as the handle says.
+    fn edge_cursor(&self, edge: Edge) -> widgets::Cursor {
+        self.sash_place(edge)
+            .map_or(widgets::Cursor::Default, |(_, spec, _)| {
+                widgets::Sash::cursor(&spec)
+            })
+    }
+
+    /// The shape of the pointer of what lies under it.
+    fn pointer_wanted(&mut self) -> widgets::Cursor {
+        use widgets::Cursor;
+        if let Some(Drag::Edge(edge)) = self.drag {
+            return self.edge_cursor(edge);
+        }
+        let Some(hit) = self.cursor.and_then(|at| self.ui.at(at)) else {
+            return Cursor::Default;
+        };
+        if let Hit::Tools(bar) = hit {
+            // The item of the bar under the pointer, as the bar says; between its items, the
+            // arrow.
+            let state = (self.session.editor.moving, self.language);
+            return match self.tool_tip {
+                Some((tipped, index, _)) if tipped == bar => self.tools.cursor(bar, index, state),
+                _ => Cursor::Default,
+            };
+        }
+        let inputs = &self.inputs;
+        match hit {
+            Hit::Shelves => inputs.shelves.cursor(&panels::Palette(self.language)),
+            Hit::Tabs => inputs.documents.cursor(),
+            Hit::Asset(place) => inputs
+                .assets
+                .get(usize::from(place))
+                .map_or(Cursor::Default, widgets::AssetField::cursor),
+            Hit::Model => inputs.model.cursor(),
+            Hit::Edge(edge) => self.edge_cursor(edge),
+            Hit::Field(place) => inputs
+                .fields
+                .get(usize::from(place))
+                .map_or(Cursor::Default, widgets::NumberField::cursor),
+            Hit::Search(place) => inputs
+                .searches
+                .get(usize::from(place))
+                .map_or(Cursor::Default, widgets::TextField::cursor),
+            Hit::Colour(place) => inputs
+                .colours
+                .get(usize::from(place))
+                .map_or(Cursor::Default, widgets::ColorField::cursor),
+            Hit::List(place) => inputs
+                .lists
+                .get(usize::from(place))
+                .map_or(Cursor::Default, widgets::Select::cursor),
+            // A form is its fields of text.
+            Hit::Form(_) => Cursor::Text,
+            Hit::Inert(_) => Cursor::NotAllowed,
+            Hit::Act(_)
+            | Hit::Fold(_)
+            | Hit::Row(_)
+            | Hit::RootFold
+            | Hit::LibraryKinds
+            | Hit::LibraryTiles
+            | Hit::Browser
+            | Hit::Project
+            | Hit::Collections
+            | Hit::FileTiles
+            | Hit::Tools(_)
+            | Hit::Home
+            | Hit::Status(_) => Cursor::hand(false),
+        }
     }
 
     /// Writes the readout of the header, the counts of the status bar, the readout of the
@@ -2818,7 +2944,8 @@ impl App {
             ))
             .with_titlebar_transparent(title_bar)
             .with_title_hidden(title_bar)
-            .with_fullsize_content_view(title_bar);
+            .with_fullsize_content_view(title_bar)
+            .with_active(!self.options.unattended());
         let window = event_loop
             .create_window(attributes)
             .map_err(|error| format!("the window: {error}"))?;
@@ -2877,7 +3004,8 @@ impl App {
             parts: [Duration::ZERO; 4],
             parts_count: 0,
             readout_changed: true,
-            surface: SurfaceHost::default(),
+            surface: SurfaceHost::quiet(self.options.unattended()),
+            quiet: self.options.unattended(),
             focus_lost: false,
             focused: None,
             tools: ViewTools::new(),
@@ -2912,6 +3040,7 @@ impl App {
             readout_intervals: 0,
             readout_total: Duration::ZERO,
             cursor: None,
+            pointer_shape: widgets::Cursor::Default,
             modifiers: ModifiersState::empty(),
             occluded: false,
             config: None,
@@ -3131,6 +3260,7 @@ impl App {
                         page: running.config.as_ref().and_then(Config::page_id),
                         picker: running.picker.as_ref().map(|picker| picker.owner.seen()),
                         undo_steps: running.session.editor.history.depths().0,
+                        pointer: running.pointer_shape,
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -3231,7 +3361,9 @@ impl App {
                 let mods = mods_of(running.modifiers);
                 running.give_sash(edge, widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
                 running.drag = Some(Drag::Edge(edge));
+                running.follow_pointer();
             }
+            (None, None) => running.pointer_left(),
             (None, Some(at)) if running.button_down && running.focus.is_some() => {
                 let mods = mods_of(running.modifiers);
                 running.give_focused(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
@@ -3441,9 +3573,16 @@ impl App {
                     running.give_focused(widgets::Event::Up((at.0 as f32, at.1 as f32), mods));
                 }
                 let drag = running.drag.take();
-                if let (Some(Drag::Edge(edge)), Some(at)) = (drag, running.cursor) {
-                    let mods = mods_of(running.modifiers);
-                    running.give_sash(edge, widgets::Event::Up((at.0 as f32, at.1 as f32), mods));
+                if let Some(Drag::Edge(edge)) = drag {
+                    // Let go wherever the pointer is, then put out: the handle is lit only under
+                    // the pointer and while it is dragged.
+                    if let Some(at) = running.cursor {
+                        let mods = mods_of(running.modifiers);
+                        let up = widgets::Event::Up((at.0 as f32, at.1 as f32), mods);
+                        running.give_sash(edge, up);
+                    }
+                    running.give_sash(edge, widgets::Event::FocusLost);
+                    running.follow_pointer();
                     return;
                 }
                 if let Some(Drag::Axis {
@@ -4201,11 +4340,11 @@ impl App {
                 }
                 Ok(())
             }
-            Gesture::Shortcut(action, combination) => {
+            Gesture::Shortcut(action, slot, combination) => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 let config = running.config.as_mut().ok_or("no window of settings")?;
                 let setup = (&running.text, &running.inputs.look);
-                if !config.press_shortcut(action, setup, &running.session) {
+                if !config.press_shortcut((action, slot), setup, &running.session) {
                     return Err(format!("no shortcut of {action:?} shown whole"));
                 }
                 if let Some((key, mods)) = combination {
@@ -4286,6 +4425,18 @@ impl App {
                 let setup = (&running.text, &running.inputs.look);
                 if !config.press_replace(setup, &running.session) {
                     return Err("no warning of a shortcut held shown".to_owned());
+                }
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+                Ok(())
+            }
+            Gesture::ResetShortcut(action) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let config = running.config.as_mut().ok_or("no window of settings")?;
+                let setup = (&running.text, &running.inputs.look);
+                if !config.press_shortcut_reset(action, setup, &running.session) {
+                    return Err(format!("no line of the shortcut of {action:?} shown whole"));
                 }
                 if let Some(pane) = running.settings_pane.as_mut() {
                     pane.stale = true;
@@ -4462,6 +4613,16 @@ impl App {
                 .map(|rect| rect.middle())
                 .ok_or_else(|| format!("no button plays {action:?}"))?,
             Target::View => running.zones.viewport().middle(),
+            Target::Over(hit) => running
+                .ui
+                .rect_of(hit)
+                .map(|rect| rect.middle())
+                .ok_or_else(|| format!("no {hit:?} drawn"))?,
+            Target::Inert => running
+                .ui
+                .first_inert()
+                .map(|rect| rect.middle())
+                .ok_or("no control the engine has not yet drawn")?,
             // Off the middle, where the box of the scene and its axes are: on the floor.
             Target::Away => {
                 let view = running.zones.view;
@@ -5296,6 +5457,29 @@ fn apply(window: &Window, order: WindowOrder) {
         }
         WindowOrder::Minimize(minimized) => window.set_minimized(minimized),
         WindowOrder::Show(visible) => window.set_visible(visible),
+    }
+}
+
+/// Brings `window` to the front with the focus, the application made active; never in a run that
+/// closes by itself (`quiet`), which leaves the hand to the application the person works in.
+fn bring_front(window: &Window, quiet: bool) {
+    if !quiet {
+        window.focus_window();
+    }
+}
+
+/// The pointer of the system that shows `shape`.
+fn pointer_icon(shape: widgets::Cursor) -> winit::window::CursorIcon {
+    use widgets::Cursor;
+    use winit::window::CursorIcon;
+    match shape {
+        Cursor::Default => CursorIcon::Default,
+        Cursor::Pointer => CursorIcon::Pointer,
+        Cursor::Text => CursorIcon::Text,
+        Cursor::ResizeHorizontal => CursorIcon::EwResize,
+        Cursor::ColumnResize => CursorIcon::ColResize,
+        Cursor::RowResize => CursorIcon::RowResize,
+        Cursor::NotAllowed => CursorIcon::NotAllowed,
     }
 }
 

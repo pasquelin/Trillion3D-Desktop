@@ -67,9 +67,20 @@ pub(crate) struct SurfaceHost {
     /// The size the surface was last drawn at, in pixels: its window's, which the system may
     /// round to its points; its events are read at that size.
     drawn: Option<(i64, i64)>,
+    /// Whether the run closes by itself: a surface that takes the keys then opens without taking
+    /// the hand from the application the person works in.
+    quiet: bool,
 }
 
 impl SurfaceHost {
+    /// No surface open yet; `quiet` in a run that closes by itself.
+    pub(crate) fn quiet(quiet: bool) -> Self {
+        Self {
+            quiet,
+            ..Self::default()
+        }
+    }
+
     /// Follows what is asked now: `asked`, the owner and the surface its control gives over
     /// `opener` (none: nothing open). Shows the window at its place when it opens or moves, hides
     /// it when nothing is asked. Off the images: the window is made at the first opening.
@@ -120,7 +131,7 @@ impl SurfaceHost {
                     u32::try_from(placed.h.max(1)).unwrap_or(1),
                 ));
                 pane.window.set_visible(true);
-                if surface.keys == SurfaceKeys::Takes {
+                if surface.keys == SurfaceKeys::Takes && !self.quiet {
                     pane.window.focus_window();
                 }
                 pane.stale = true;

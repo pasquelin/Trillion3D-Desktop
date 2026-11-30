@@ -36,6 +36,8 @@ pub(crate) enum Row {
     SaveAs,
     /// Not in the engine yet: dim, it does nothing.
     Inert(Label),
+    /// The heading of a group of rows: dim, never played.
+    Heading(Label),
     /// A rule between two groups.
     Separator,
 }
@@ -70,16 +72,40 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
             Row::Act(Action::Window(WindowKind::Modules, true)),
         ],
     ),
+    // As the editor of the style: a heading per family, then what it places; what the engine
+    // does not place yet is greyed.
     (
         Label::MenuActor,
         &[
+            Row::Heading(Label::GroupShapes),
             Row::Act(Action::CreateBox),
-            Row::Separator,
-            Row::Act(Action::MoreBoxes),
-            Row::Act(Action::FewerBoxes),
-            Row::Separator,
-            Row::Inert(Label::Lights),
+            Row::Inert(Label::PlaceSphere),
+            Row::Inert(Label::PlaceCylinder),
+            Row::Inert(Label::PlaceCone),
+            Row::Inert(Label::PlaceTorus),
+            Row::Inert(Label::PlacePlane),
+            Row::Inert(Label::PlaceShapeCapsule),
+            Row::Heading(Label::GroupLights),
+            Row::Inert(Label::PlaceSun),
+            Row::Inert(Label::PlacePoint),
+            Row::Inert(Label::PlaceSpot),
+            Row::Inert(Label::LightRect),
+            Row::Inert(Label::LightAmbient),
+            Row::Inert(Label::LightSky),
+            Row::Heading(Label::GroupGameplay),
+            Row::Inert(Label::PlaceStart),
+            Row::Inert(Label::PlaceTrigger),
             Row::Inert(Label::PlaceCamera),
+            Row::Inert(Label::PlaceGroup),
+            Row::Heading(Label::GroupVisualEffects),
+            Row::Inert(Label::PlaceParticles),
+            Row::Heading(Label::GroupAudio),
+            Row::Inert(Label::PlaceAmbientSound),
+            Row::Inert(Label::PlaceAudioVolume),
+            Row::Heading(Label::GroupCinematic),
+            Row::Inert(Label::PlaceSequencePlayer),
+            Row::Inert(Label::PlaceCameraRail),
+            Row::Inert(Label::PlaceCameraCrane),
         ],
     ),
     (
@@ -142,7 +168,9 @@ impl Row {
             // The window of settings, whose page the menu chooses first.
             Self::Shortcuts => Some(Action::Settings(true)),
             // A box of the system, which the menu asks.
-            Self::Import | Self::SaveAs | Self::Inert(_) | Self::Separator => None,
+            Self::Import | Self::SaveAs | Self::Inert(_) | Self::Heading(_) | Self::Separator => {
+                None
+            }
         }
     }
 
@@ -158,7 +186,7 @@ impl Row {
             Self::Shortcuts => Label::Shortcuts,
             Self::Import => Label::ImportFiles,
             Self::SaveAs => Label::SaveSceneAs,
-            Self::Inert(label) => label,
+            Self::Inert(label) | Self::Heading(label) => label,
             Self::Separator => Label::Brand,
         }
     }
@@ -276,16 +304,34 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
     paint.fill(rect, theme::CHASSIS);
     let look = paint.inputs.look;
     let row = Rect::new(rect.x, rect.y, rect.width, WindowHead::height(&look));
-    // The head of the window, the same as every window of the editor: the brand for its title.
-    let brand = paint.word(Label::Brand);
-    WindowHead::WINDOW.draw(paint.canvas, (paint.text, &look), row.width, brand);
-    // From the end, in a cell as wide as the rail: the settings; then the scene, the project,
-    // the readout. The full screen is the window's own (its green button on macOS, its frame
-    // elsewhere): not drawn again here, it stays a command of the menu Fenêtre.
+    // The head of the window, the same as every window of the editor, without a title: in the
+    // editor of the style its start holds the menus alone, which are the system's here (its bar
+    // of menus); the buttons of the window are the system's, at its start.
+    WindowHead::WINDOW.draw(paint.canvas, (paint.text, &look), row.width, "");
+    // At the end, in a cell as wide as the rail, the button of the full screen, a button of the
+    // rail in size and place, over the right rail; before it, a gutter in: the settings (8 after
+    // the scene), the scene (12 after the project), the project, the readout (12 before it), as
+    // the editor of the style lays them.
     let button = paint.p(theme::CONTROL);
-    let gap = paint.p(theme::GAP);
+    let rail_button = paint.p(theme::RAIL_BUTTON);
+    let full = Rect::new(
+        rect.right() - rail + (rail - rail_button) / 2,
+        row.y + (row.height - rail_button) / 2,
+        rail_button,
+        rail_button,
+    );
+    // The button of a bar, the size of a control, while the components have no button of the
+    // size of a rail: the place is the rail's.
+    let fullscreen = state.editor.fullscreen;
+    paint.tool(
+        full,
+        Hit::Act(Action::Fullscreen(!fullscreen)),
+        Icon::Fullscreen,
+        ToolHost::Bar,
+        Tool::default(),
+    );
     let settings = Rect::new(
-        rect.right() - rail + (rail - button) / 2,
+        rect.right() - rail - paint.p(theme::GUTTER) - button,
         row.y + (row.height - button) / 2,
         button,
         button,
@@ -297,7 +343,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         ToolHost::Bar,
         Tool::default(),
     );
-    let mut right = settings.x - gap;
+    let mut right = settings.x - paint.p(theme::GAP);
     // The scene not saved since its last edit: the mark of a document not saved after its name.
     if state.editor.history.depths().0 > 0 {
         let look = paint.inputs.look;
@@ -306,12 +352,18 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         crate::widgets::draw_unsaved_mark(paint.canvas, &look, center);
         right -= mark + paint.p(4.0);
     }
-    right = labelled(paint, (right, row), Icon::Scene, state.scene, theme::TEXT);
-    right -= gap * 2;
-    // The chooser of the project, a flat button of the title bar whose menu opens in a window of
-    // the system; the glyph of a folder before it.
+    // The scene wears the glyph and the colour of its kind; its name muted, as the project's.
+    right = labelled(
+        paint,
+        (right, row),
+        state.scene,
+        (Icon::Scene, theme::TINT_SCENE),
+    );
+    right -= paint.p(12.0);
+    // The chooser of the project, a flat button of the title bar with the glyph of a folder,
+    // whose menu opens in a window of the system.
     let look = paint.inputs.look;
-    let width = crate::widgets::MenuButton::width(paint.text, &look, state.project);
+    let width = crate::widgets::MenuButton::flat_width(paint.text, &look, (true, state.project));
     let chooser = Rect::new(
         right - width,
         row.y + (row.height - button) / 2,
@@ -319,21 +371,13 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         button,
     );
     paint.note(chooser, Hit::Project);
-    paint.inputs.project_menu.draw_flat(
+    paint.inputs.project_menu.draw_flat_with(
         paint.canvas,
         (paint.text, &look),
         chooser.control(),
-        state.project,
+        (Some(Icon::Folder), state.project),
     );
-    let small = paint.p(theme::ICON_SMALL);
-    right = chooser.x - small;
-    paint.icon(
-        Icon::Folder,
-        (right, row.y + (row.height - small) / 2),
-        theme::ICON_SMALL,
-        theme::MUTED,
-    );
-    right -= gap * 2;
+    right = chooser.x - paint.p(12.0);
     paint.write_right(
         (right, row.y, row.height),
         Style::Figures,
@@ -342,24 +386,28 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
     );
 }
 
-/// Writes `words` with `icon` before it, ending at `right` in the middle of `row`; where it
-/// starts.
+/// Writes `words` muted with `icon` in `tint` before it (12 points, 4 apart), ending at `right`
+/// in the middle of `row`; where it starts.
 fn labelled(
     paint: &mut Paint<'_>,
     (right, row): (i64, Rect),
-    icon: Icon,
     words: &str,
-    ink: Pixel,
+    (icon, tint): (Icon, Pixel),
 ) -> i64 {
-    let small = paint.p(theme::ICON_SMALL);
+    let small = paint.p(theme::ICON_TINY);
     let gap = paint.p(4.0);
-    let start = paint.write_right((right, row.y, row.height), Style::Label, ink, words);
+    let start = paint.write_right(
+        (right, row.y, row.height),
+        Style::Label,
+        theme::MUTED,
+        words,
+    );
     let icon_x = start - gap - small;
     paint.icon(
         icon,
         (icon_x, row.y + (row.height - small) / 2),
-        theme::ICON_SMALL,
-        ink,
+        theme::ICON_TINY,
+        tint,
     );
     icon_x
 }
@@ -372,8 +420,8 @@ struct RailButton {
 }
 
 /// Paints the two rails (P3b): on each, the panels of its column at the top and those of the
-/// low zone at the bottom; a button is raised while its panel is open. The « + » that creates
-/// first, in the colour of creation.
+/// low zone at the bottom; a button is raised while its panel is open. The « + » that opens the
+/// window of a new document first, in the colour of creation.
 pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: &Editor) {
     paint.fill(left, theme::CHASSIS);
     paint.fill(right, theme::CHASSIS);
@@ -386,9 +434,12 @@ pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: 
         },
     };
     let button = paint.p(theme::RAIL_BUTTON);
+    // It opens what File › New… opens, the one window that makes a project or a document: the
+    // same gesture as that row of the menu.
     let create = Rect::new(left.x + (left.width - button) / 2, left.y, button, button);
-    paint.note(create, Hit::Act(Action::CreateBox));
-    let ground = if paint.ui.look(Hit::Act(Action::CreateBox)) == crate::ui::Look::Resting {
+    let new = Hit::Act(Action::Window(WindowKind::NewDocument, true));
+    paint.note(create, new);
+    let ground = if paint.ui.look(new) == crate::ui::Look::Resting {
         theme::CREATE
     } else {
         theme::SUCCESS
@@ -635,7 +686,11 @@ mod tests {
                     assert!(
                         matches!(
                             row,
-                            Row::Inert(_) | Row::Separator | Row::Import | Row::SaveAs
+                            Row::Inert(_)
+                                | Row::Heading(_)
+                                | Row::Separator
+                                | Row::Import
+                                | Row::SaveAs
                         ),
                         "the row {place} of the menu {menu} plays nothing"
                     );
