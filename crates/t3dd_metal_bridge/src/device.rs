@@ -4394,12 +4394,12 @@ mod tests {
         metal4_adapter().map(|adapter| open(adapter, &options(ApiPath::Metal4)).must())
     }
 
-    /// Spins until `done`, the delay bounding a fault alone.
-    fn spin_until(what: &str, mut done: impl FnMut() -> bool) {
+    /// Waits until `done`, yielding the core, the delay bounding a fault alone.
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
         let start = std::time::Instant::now();
         while !done() {
             assert!(start.elapsed() < FAULT_DELAY, "{what}");
-            std::hint::spin_loop();
+            std::thread::yield_now();
         }
     }
 
@@ -4431,7 +4431,7 @@ mod tests {
         let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
         pool.recycle(send(device, batch, &[]).spent).must();
         for round in 1..=ROUNDS {
-            spin_until("the feedback never came", || {
+            wait_until("the feedback never came", || {
                 hold.entered.load(SeqCst) >= round
             });
             assert_eq!(
@@ -4448,7 +4448,7 @@ mod tests {
         }
         hold.armed.store(false, SeqCst);
         hold.reopened.store(u64::MAX, SeqCst);
-        spin_until("the last feedback never came", || pool.is_free());
+        wait_until("the last feedback never came", || pool.is_free());
         assert!(!hold.let_go.load(SeqCst), "the block let go");
         assert_eq!(
             device.timelines().feedback_counts(queue),
@@ -4485,7 +4485,7 @@ mod tests {
             }
             device.submit(&mut batches, &[], &mut spent).must();
             pool.recycle(spent.pop().must()).must();
-            spin_until("the feedback never came", || pool.is_free());
+            wait_until("the feedback never came", || pool.is_free());
             assert_eq!(
                 device.timelines().feedback_counts(queue),
                 (commit, commit),
@@ -4534,7 +4534,7 @@ mod tests {
         }
         held.setSignaledValue(1);
         for pool in &mut pools {
-            spin_until("the feedback never came", || pool.is_free());
+            wait_until("the feedback never came", || pool.is_free());
             let batch = device.open_batch(pool, BatchKind::Frame).must();
             assert_eq!(pool.sets_made(), 1, "its own parts, reopened");
             pool.discard(batch).must();

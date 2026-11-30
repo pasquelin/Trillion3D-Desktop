@@ -662,6 +662,7 @@ impl CommandPool {
     pub(crate) fn place_index(&self) -> Option<usize> {
         self.shared.place.as_ref().map(PoolPlace::index)
     }
+
     /// The address of the set of parts at home, if any, for the tests that follow it home.
     pub(crate) fn parts_address(&self) -> Option<usize> {
         self.spare
