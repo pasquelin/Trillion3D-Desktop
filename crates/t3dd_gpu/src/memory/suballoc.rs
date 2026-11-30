@@ -126,6 +126,12 @@ fn class_holding(bytes: u64) -> Option<(usize, usize)> {
     Some(class_of(rounded))
 }
 
+/// The class and subdivision a take of `bytes` aligned on `align` (a power of two, at least
+/// one) asks: room for any padding the alignment may need, rounded up as the lists round.
+fn class_asked(bytes: u64, align: u64) -> Option<(usize, usize)> {
+    bytes.checked_add(align - 1).and_then(class_holding)
+}
+
 impl SubAllocator {
     /// A sub-allocator for at most `blocks` blocks and `nodes` ranges, reserved now.
     pub(crate) fn new(blocks: u32, nodes: u32) -> Self {
@@ -189,10 +195,7 @@ impl SubAllocator {
         if block_bytes == 0 || bytes == 0 || !align.is_power_of_two() {
             return false;
         }
-        let Some(asked) = bytes.checked_add(align - 1).and_then(class_holding) else {
-            return false;
-        };
-        class_of(block_bytes) >= asked
+        class_asked(bytes, align).is_some_and(|asked| class_of(block_bytes) >= asked)
     }
 
     /// The lists of the open block `block`.
@@ -253,13 +256,9 @@ impl SubAllocator {
         if lists.free_bytes != lists.bytes {
             return;
         }
-        let head = lists
-            .heads
-            .iter()
-            .flatten()
-            .copied()
-            .find(|&node| node != NONE);
-        if let Some(node) = head {
+        // The one free range of an empty block, found by the two bit searches of a take
+        // rather than a walk of every head of its lists.
+        if let Some(node) = self.find_free(block, 0, 0) {
             self.remove_free(node);
             self.give_node(node);
         }
@@ -287,8 +286,7 @@ impl SubAllocator {
         if bytes == 0 || !align.is_power_of_two() || !self.nodes_left(SPLIT_NODES) {
             return None;
         }
-        let asked = bytes.checked_add(align - 1)?;
-        let (class, subdivision) = class_holding(asked)?;
+        let (class, subdivision) = class_asked(bytes, align)?;
         let node = self.find_free(block, class, subdivision)?;
         self.remove_free(node);
         let found = self.nodes[widen(node)];
@@ -513,6 +511,57 @@ mod tests {
         assert!(!ranges.needs_lists(0));
         assert!(ranges.open_block(0, 4096, None));
         assert!(ranges.take(0, 4096, 1).is_some());
+    }
+
+    /// Fixed (test): the bytes of the block of the tests of closing.
+    const CLOSED_BLOCK_BYTES: u64 = 1 << 20;
+    /// Fixed (test): the nodes of the sub-allocator of those tests: one per block and two per
+    /// range taken.
+    const CLOSING_NODES: u32 = 5;
+
+    #[test]
+    fn a_closed_block_gives_its_one_range_back() {
+        let mut ranges = SubAllocator::new(1, CLOSING_NODES);
+        assert!(ranges.open_block(0, CLOSED_BLOCK_BYTES, Some(Lists::new())));
+        // More rounds than nodes: a node a closing kept would leave the block unopenable.
+        for _ in 0..CLOSING_NODES * 2 {
+            let a = ranges
+                .take(0, 1000, 256)
+                .unwrap_or_else(|| panic!("a range"));
+            let b = ranges.take(0, 3000, 1).unwrap_or_else(|| panic!("a range"));
+            assert!(ranges.give(b) && ranges.give(a));
+            ranges.close_block(0);
+            assert!(!ranges.is_empty(0), "closed");
+            assert!(ranges.open_block(0, CLOSED_BLOCK_BYTES, None));
+            // Open again, whole: its one free range is the block.
+            assert!(ranges.is_empty(0));
+            let whole = ranges
+                .take(0, CLOSED_BLOCK_BYTES, 1)
+                .unwrap_or_else(|| panic!("the whole block"));
+            assert_eq!(whole.offset, 0);
+            assert!(ranges.give(whole));
+        }
+    }
+
+    #[test]
+    fn a_block_number_makes_its_lists_once() {
+        let mut ranges = SubAllocator::new(1, CLOSING_NODES);
+        // The first opening of its number takes lists, made by the caller off the lock.
+        assert!(ranges.needs_lists(0));
+        assert!(ranges.open_block(
+            0,
+            CLOSED_BLOCK_BYTES,
+            ranges.needs_lists(0).then(Lists::new)
+        ));
+        ranges.close_block(0);
+        // Opened again: its lists kept, nothing allocated.
+        let mut opened = false;
+        let counted = allocation_counter::measure(|| {
+            let lists = ranges.needs_lists(0).then(Lists::new);
+            opened = ranges.open_block(0, CLOSED_BLOCK_BYTES, lists);
+        });
+        assert!(opened);
+        assert_eq!(counted.count_total, 0, "{counted:?}");
     }
 
     #[test]
