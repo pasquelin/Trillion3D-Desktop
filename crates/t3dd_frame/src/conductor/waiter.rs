@@ -285,8 +285,9 @@ fn centile(classes: &[u32; CLASSES], permille: u64) -> u64 {
 /// and nothing is allocated per wake. Its fill and its histogram are shared with a reader.
 ///
 /// A waiter written outside this crate keeps one: it makes it when it is made, calls
-/// `outcome` when each of its waits returns, and gives `reader` from
-/// `ConductorWaiter::lateness`, so that the state of the loop says the precision of its wakes.
+/// `outcome` when each of its waits returns, gives `reader` from `ConductorWaiter::lateness`
+/// and `precision` from `ConductorWaiter::precision`, so that the state of the loop says the
+/// precision of its wakes.
 #[derive(Debug)]
 pub struct LatenessWindow {
     values: Vec<u64>,
@@ -338,8 +339,11 @@ impl LatenessWindow {
         self.next = (self.next + 1) % window;
     }
 
-    /// The precision the window gives, for `method`.
-    pub(crate) fn precision(&self, method: WaitMethod) -> WaitPrecision {
+    /// The precision the window gives, for a waiter that waits by `method`: the centiles 99
+    /// and 99.9 of the wakes it holds, computed on the calling thread, with their count. What
+    /// a waiter gives from `ConductorWaiter::precision`.
+    #[inline]
+    pub fn precision(&self, method: WaitMethod) -> WaitPrecision {
         self.counts.precision(method)
     }
 

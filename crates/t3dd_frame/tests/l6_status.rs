@@ -74,14 +74,7 @@ impl ConductorWaiter for OutsideWaiter {
     }
 
     fn precision(&self) -> WaitPrecision {
-        // The window computes no centile outside the crate: the board computes them, through
-        // the reader this waiter gives; the precision this says is not what the test reads.
-        WaitPrecision {
-            p99_ns: 0,
-            p999_ns: 0,
-            method: WaitMethod::Park,
-            samples: 0,
-        }
+        self.window.precision(WaitMethod::Park)
     }
 
     fn lateness(&self) -> LatenessReader {
@@ -371,7 +364,8 @@ fn wait_centiles_read_by_the_command() {
 }
 
 /// A waiter written outside the crate feeds the board through its own window: the wakes it
-/// measured, and only those at their deadline, are what `frame.status` says.
+/// measured, and only those at their deadline, are what `frame.status` says, and what the
+/// waiter says of its precision.
 #[test]
 fn an_outside_waiter_feeds_the_board() {
     within(|| {
@@ -408,6 +402,12 @@ fn an_outside_waiter_feeds_the_board() {
         let said = &status.conductor;
         assert_eq!(said.wait_samples, WAKES_MEASURED);
         assert_eq!(said.wait_method, "park");
+        // The precision the waiter says, drawn from its window, is the one the board says.
+        let window = rig.conductor.wait_precision();
+        assert_eq!(window.samples, said.wait_samples);
+        assert_eq!(window.p99_ns, said.wait_p99_ns);
+        assert_eq!(window.p999_ns, said.wait_p999_ns);
+        assert_eq!(window.method, WaitMethod::Park);
         // Rounded up to the top of the class of the lateness, less than a quarter above it.
         for centile in [said.wait_p99_ns, said.wait_p999_ns] {
             assert!(
