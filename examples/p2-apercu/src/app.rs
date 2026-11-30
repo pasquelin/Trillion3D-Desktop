@@ -398,6 +398,14 @@ impl Running {
         self.window.scale_factor() * self.zoom
     }
 
+    /// The look of the controls at the density of the window, numbers written with the decimal
+    /// sign of its language.
+    fn chart(&self) -> widgets::Look {
+        let mut look = widgets::Look::chart(self.scale());
+        look.decimal = self.language.decimal_sign();
+        look
+    }
+
     /// Calls the command of `action`, played by `source`: applied at the next boundary; an image
     /// is asked for it. A call refused at once is written in the log at once.
     fn call(&mut self, action: Action, source: Source) {
@@ -455,7 +463,7 @@ impl Running {
                 Ok(pane) => {
                     let bounds = pane.bounds();
                     self.settings_pane = Some(pane);
-                    self.inputs.look = widgets::Look::chart(self.scale());
+                    self.inputs.look = self.chart();
                     let page = self.config_page.take();
                     let mut config = Config::open(
                         &self.session,
@@ -1629,7 +1637,7 @@ impl Running {
         self.layer.resize(width, height);
         self.ui.begin_under();
         let scale = self.scale();
-        self.inputs.look = widgets::Look::chart(scale);
+        self.inputs.look = self.chart();
         let zones = self.zones;
         let texts = std::mem::replace(
             &mut self.texts,
