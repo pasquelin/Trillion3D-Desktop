@@ -1115,7 +1115,7 @@ retirée quand il en lance un ; l'écrivain qui voit son anneau passer de vide �
 (une lecture relâchée) et, si elle est posée, l'échange contre « non armé » avant de réveiller.
 **La forme, chez `core.md` (`ee9006c`)** : le journal, en couche 0, ne connaît pas `t3dd_frame` ;
 il garde la valeur « réveil armé » et un `std::task::Waker` que chaque hôte lui pose à son lancement et retire à son arrêt (`core.md` amendement 25 point 205), posé au
-démarrage (`set_idle_waker`), construit depuis le `WakeHandle` de ce design (le réveil du
+démarrage (`hold_idle_waker`, puis `IdleWakerHold::set_waker`), construit depuis le `WakeHandle` de ce design (le réveil du
 `Waker` appelle `WakeHandle::wake`) ; le conducteur arme et désarme par les crochets de service
 de la façade, qui appellent `arm_idle_wake` et `disarm_idle_wake`. Pendant le jeu, une lecture de plus à la première écriture après un vidage, et aucun
 réveil ; au repos, un seul réveil pour une rafale d'écritures.
