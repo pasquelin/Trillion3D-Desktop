@@ -814,7 +814,7 @@ impl SelfTest {
             ),
             step(Gesture::ChooseInSurface(4), Expect::Picking(true)),
             step(
-                Gesture::Folder(Some("/Users/one/Projects/Rivage")),
+                Gesture::Folder(Some("Projects/Rivage")),
                 Expect::Recent("Rivage"),
             ),
             step(
