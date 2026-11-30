@@ -146,7 +146,7 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
         .transforms_mut()
         .exchange(&mut roomy);
     assert!(roomy.is_empty());
-    assert!((100..1_000).contains(&roomy.capacity()), "{}", roomy.capacity());
+    assert!((100..1_000).contains(&roomy.capacity()));
 }
 
 /// The value of the set of the tests in a copy.
