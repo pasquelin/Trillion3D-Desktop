@@ -437,6 +437,31 @@ impl Connection {
         self.closing |= closing;
     }
 
+    /// Refuses the call `id`, a call again of a key whose call already waits on this connection:
+    /// `busy`, worth retrying, written as any answer now, never kept, its key left in flight for
+    /// the call that waits, whose answer comes to it. Called again once that one is answered, it
+    /// finds the answer kept.
+    fn refuse_call_again(&mut self, registry: &Registry, id: u64, most: u64) {
+        let mut busy = Envelope::link_interrupted(InvocationId::NONE);
+        busy.error = Some(
+            CommandError::new(
+                command_codes::BUSY,
+                ErrorMessage::Encoded {
+                    template: &CALL_AGAIN_WAITS,
+                    args: MessageArgs::EMPTY,
+                },
+            )
+            .worth_retrying(),
+        );
+        let mut message = wire::start_answer(&mut self.outbox, id);
+        // A short refusal of the link: always written, within any bound.
+        if busy.write_json(registry, message.body()).is_err() {
+            message.abandon();
+        } else {
+            let _whole = message.end(most);
+        }
+    }
+
     /// The answer to the call `id`, kept under its key of request with the length of its
     /// message: `envelope` as JSON, kept whole when it holds in the bound of a message and in
     /// what a key keeps; otherwise a short refusal is kept in its place, at its own measure, which
@@ -963,6 +988,18 @@ impl Endpoint {
             .map(|(_, slot)| slot)
     }
 
+    /// The most calls waiting for their envelope on one connection, for the tests that look at
+    /// what a client that calls again makes the endpoint hold.
+    #[cfg(all(test, unix))]
+    pub(crate) fn most_calls_waiting(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .map(|connection| connection.pending.len())
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The largest room held to write to a connection, for the tests that look at the memory.
     #[cfg(all(test, unix))]
     pub(crate) fn largest_outbox(&self) -> usize {
@@ -1396,38 +1433,47 @@ impl Endpoint {
         if let Some(key) = header.request_key.as_deref() {
             request = request.key(key);
         }
-        let awaited = |invocation| Awaited {
-            invocation,
-            id: header.id,
-        };
-        match registry.call(source, request) {
-            CallTicket::Ready(envelope) if envelope.answer_follows => {
-                connection.pending.push(awaited(envelope.invocation));
-            }
+        let invocation = match registry.call(source, request) {
+            CallTicket::Ready(envelope) if envelope.answer_follows => envelope.invocation,
             CallTicket::Ready(envelope) => {
                 connection.answer(registry, header.id, &envelope, bounds);
+                return;
             }
-            CallTicket::Queued(invocation) => {
-                connection.pending.push(awaited(invocation));
-            }
+            CallTicket::Queued(invocation) => invocation,
+        };
+        // One call at most waits for an invocation on its connection, which holds every wait of
+        // its source: a call again of a key whose call already waits here is refused at once.
+        // Only a call with a key joins another; a call without one pays nothing.
+        if header.request_key.is_some()
+            && connection
+                .pending
+                .iter()
+                .any(|awaited| awaited.invocation == invocation)
+        {
+            connection.refuse_call_again(registry, header.id, bounds.message);
+            return;
         }
+        connection.pending.push(Awaited {
+            invocation,
+            id: header.id,
+        });
     }
 
     /// Hands every envelope that waits for the endpoint to its connection.
     fn route_outbound(&mut self) {
-        while let Some(mut envelope) = self.registry.take_outbound() {
-            self.route(&mut envelope);
+        while let Some(envelope) = self.registry.take_outbound() {
+            self.route(&envelope);
         }
     }
 
-    /// Hands `envelope` to the connection whose source made the call, written to every call
-    /// that waits for it there — the call itself, and the calls again that joined it under its
-    /// key of request — and kept under that key, which the registry sets on every answer of a
+    /// Hands `envelope` to the connection whose source made the call, written once, to the one
+    /// call that waits for it there — the call itself, or a call again that joined it under its
+    /// key of request —, and kept under that key, which the registry sets on every answer of a
     /// call that holds one, the end of a wait included. A source taken back after
     /// a cut keeps the answer of a call made before the cut, which its client asks again by its
     /// key; the source of a connection gone keeps it the same way, measured first; an answer
     /// nobody can ask again is counted unclaimed.
-    fn route(&mut self, envelope: &mut Envelope) {
+    fn route(&mut self, envelope: &Envelope) {
         let bounds = self.answer_bounds();
         let owner = envelope.invocation.source;
         let registry = &self.registry;
@@ -1449,13 +1495,9 @@ impl Endpoint {
                     }
                     return;
                 }
-                let mut answered = false;
-                while let Some(at) = connection.pending.iter().position(waits) {
+                if let Some(at) = connection.pending.iter().position(waits) {
                     let awaited = connection.pending.swap_remove(at);
                     connection.answer(registry, awaited.id, envelope, bounds);
-                    answered = true;
-                }
-                if answered {
                     return;
                 }
                 connection.source.as_deref_mut()
@@ -1492,8 +1534,8 @@ impl Endpoint {
                 answered.extend(self.registry.service_waits(source));
             }
         }
-        for mut envelope in answered {
-            self.route(&mut envelope);
+        for envelope in answered {
+            self.route(&envelope);
         }
     }
 
@@ -1602,6 +1644,14 @@ enum InPlace {
     /// It has no JSON: it is not written.
     Unwritable,
 }
+
+/// The refusal of a call again of a key whose call already waits on its connection.
+static CALL_AGAIN_WAITS: MessageTemplate = MessageTemplate::checked(
+    "a call of this key already waits on this connection: its answer goes to it; call again once it is answered",
+    &[],
+    None,
+    None,
+);
 
 /// The refusal of an answer that cannot be written.
 static UNWRITABLE: MessageTemplate = MessageTemplate::checked(

@@ -197,8 +197,16 @@ fn a_call_again_before_the_end_of_the_first_runs_it_once() -> Outcome {
     Ok(())
 }
 
+/// Whether `envelope` is the refusal of a call again whose call already waits on its
+/// connection: `busy`, worth retrying.
+fn busy_again(envelope: &str) -> bool {
+    envelope.contains(r#""code":"command.busy""#)
+        && envelope.contains(r#""retryable":true"#)
+        && envelope.contains("already waits on this connection")
+}
+
 #[test]
-fn two_calls_again_with_one_key_both_get_its_answer() -> Outcome {
+fn two_calls_again_with_one_key_one_waits_the_other_is_busy() -> Outcome {
     let (registry, jobs) = probe::registry()?;
     let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
     let start = Instant::now();
@@ -210,15 +218,102 @@ fn two_calls_again_with_one_key_both_get_its_answer() -> Outcome {
     push_keyed(&mut then, 3);
     push_call(&mut then, 4, "command.status", "{}");
     let mut back = taken_back(&mut stepped, start, source, &then)?;
+    // The first call again waits; the second is refused at once, before the quick call.
+    let (id, refused) = answered(&mut back)?;
+    assert_eq!(id, Some(3));
+    assert!(busy_again(&refused), "{refused}");
     assert_eq!(answered(&mut back)?.0, Some(4));
+    // The job ends: its answer is written once, to the call that waits.
     finish_then_read(&mut stepped, &registry, &jobs, start, &back)?;
-    let mut ids = [answered(&mut back)?, answered(&mut back)?].map(|(id, envelope)| {
-        assert!(envelope.contains("\"status\":\"done\""), "{envelope}");
-        id
-    });
-    ids.sort_unstable();
-    assert_eq!(ids, [Some(2), Some(3)]);
+    let (id, envelope) = answered(&mut back)?;
+    assert_eq!(id, Some(2));
+    assert!(envelope.contains("\"status\":\"done\""), "{envelope}");
+    stepped.turn_now(start)?;
+    assert!(!readable(&back));
     assert_eq!(jobs.given(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_call_again_while_the_first_waits_on_its_connection_is_busy() -> Outcome {
+    let (registry, jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
+    let start = Instant::now();
+    let mut raw = stepped.raw()?;
+    let mut sent = hello(&stepped.token);
+    push_keyed(&mut sent, 1);
+    send_raw(&mut raw, &sent)?;
+    stepped.turn_until(start, |_| jobs.given() == 1)?;
+    welcomed(&mut raw)?;
+    // Called again, twice, while the first waits on this connection: refused each time, its key
+    // still in flight, nothing run again.
+    for id in [2, 3] {
+        let mut again = Vec::new();
+        push_keyed(&mut again, id);
+        send_raw(&mut raw, &again)?;
+        stepped.turn_until(start, |_| readable(&raw) || jobs.given() > 1)?;
+        let (answered_id, refused) = answered(&mut raw)?;
+        assert_eq!(answered_id, Some(id));
+        assert!(busy_again(&refused), "{refused}");
+        assert_eq!(jobs.given(), 1);
+    }
+    // The first answered; called again after, the answer kept.
+    finish_then_read(&mut stepped, &registry, &jobs, start, &raw)?;
+    let (id, first) = answered(&mut raw)?;
+    assert_eq!(id, Some(1));
+    assert!(first.contains("\"status\":\"done\""), "{first}");
+    let mut after = Vec::new();
+    push_keyed(&mut after, 4);
+    send_raw(&mut raw, &after)?;
+    stepped.turn_until(start, |_| readable(&raw) || jobs.given() > 1)?;
+    let (id, kept) = answered(&mut raw)?;
+    assert_eq!(id, Some(4));
+    assert_eq!(kept, first);
+    assert_eq!(jobs.given(), 1);
+    Ok(())
+}
+
+#[test]
+fn ten_thousand_calls_again_of_one_key_hold_one_wait() -> Outcome {
+    // Fixed (structure): the calls again a client sends without waiting for their answers.
+    const AGAIN: u64 = 10_000;
+    let (registry, jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
+    let start = Instant::now();
+    let raw = stepped.raw()?;
+    let mut sent = hello(&stepped.token);
+    push_keyed(&mut sent, 0);
+    for id in 1..=AGAIN {
+        push_keyed(&mut sent, id);
+    }
+    // Written at once, and read while the endpoint turns: each call again is refused, and the
+    // calls that wait on the connection never pass one.
+    let most = std::cell::Cell::new(0);
+    let refused = while_turning_watched(
+        &mut stepped,
+        &raw,
+        start,
+        move |raw| {
+            send_raw(raw, &sent)?;
+            read_raw(raw)?;
+            let mut refused = 0_u64;
+            for _ in 0..AGAIN {
+                let message = read_raw(raw)?;
+                refused += u64::from(busy_again(&String::from_utf8_lossy(&message)));
+            }
+            Ok(refused)
+        },
+        |endpoint| most.set(most.get().max(endpoint.most_calls_waiting())),
+    )?;
+    assert_eq!(refused, AGAIN);
+    assert_eq!(most.get(), 1);
+    assert_eq!(jobs.given(), 1);
+    // The job ends: one answer goes, to the first call, and nothing after it.
+    finish_then_read(&mut stepped, &registry, &jobs, start, &raw)?;
+    let mut raw = raw;
+    assert_eq!(answered(&mut raw)?.0, Some(0));
+    stepped.turn_now(start)?;
+    assert!(!readable(&raw));
     Ok(())
 }
 
