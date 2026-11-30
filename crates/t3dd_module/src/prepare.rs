@@ -25,12 +25,29 @@
 //! of the stop (`priming_context_cannot_be_kept`):
 //!
 //! ```compile_fail,E0521
-//! // A preparation that sends its context away, to enlist after `prepare` returned.
-//! fn keep(
-//!     context: &mut t3dd_module::PrepareContext<'_>,
-//!     send: std::sync::mpsc::Sender<&'static mut t3dd_module::PrepareContext<'static>>,
-//! ) {
-//!     let _ = send.send(context);
+//! use t3dd_base::EngineError;
+//! use t3dd_module::{ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule};
+//!
+//! // A module whose preparation sends its context away, to enlist after `prepare` returned.
+//! struct Keeper;
+//!
+//! impl ModuleDefinition for Keeper {
+//!     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+//!         Ok(ModuleDeclarations::new())
+//!     }
+//!
+//!     fn prepare(
+//!         &self,
+//!         context: &mut PrepareContext<'_>,
+//!     ) -> Result<Box<dyn PreparedModule>, EngineError> {
+//!         let (send, _receive) =
+//!             std::sync::mpsc::channel::<&'static mut PrepareContext<'static>>();
+//!         let _ = send.send(context);
+//!         Err(EngineError::new(
+//!             t3dd_module::codes::STEP_FAILED,
+//!             t3dd_base::message!("kept its context"),
+//!         ))
+//!     }
 //! }
 //! ```
 //!
