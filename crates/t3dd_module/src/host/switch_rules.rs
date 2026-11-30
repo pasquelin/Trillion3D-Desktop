@@ -2250,8 +2250,10 @@ mod tests {
         suite(host, &[on(2), Letter::Pass, Letter::Fell]);
     }
 
+    /// The drop says unchanged the switch-off of A, which ran: seen at the answer, before the
+    /// rest would compare it to the reference.
     #[test]
-    #[should_panic(expected = "each answer is that of the reference")]
+    #[should_panic(expected = "an answer says what the module did")]
     fn a_drop_saying_a_running_module_unchanged_is_found() {
         let host = started(
             two_modules(Some(RuleFault::DropSaysRunningUnchanged)),
@@ -2260,8 +2262,10 @@ mod tests {
         suite(host, &[cascade(0), Letter::Pass, Letter::Drop]);
     }
 
+    /// A switch-off of A, which never ran, said done at the end of its preparation: seen at the
+    /// answer, before the rest would compare it to the reference.
     #[test]
-    #[should_panic(expected = "each answer is that of the reference")]
+    #[should_panic(expected = "an answer says what the module did")]
     fn a_switch_off_of_a_module_that_never_ran_said_done_is_found() {
         let host = two_modules(Some(RuleFault::OffOfUnstartedSaidDone));
         suite(host, &[on(0), Letter::Pass, off(0)]);

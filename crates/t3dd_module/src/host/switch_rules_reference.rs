@@ -72,7 +72,12 @@ struct Waiting {
 struct Imposed {
     /// The code its act says to the switch-ons waiting on the module.
     enables: u64,
+    /// The end its act records: the cause, and the head of the code.
+    record: (ChangeCause, u64),
 }
+
+/// An end recorded to the history: the module, the cause, the head of the code.
+type Recorded = (usize, ChangeCause, u64);
 
 /// The reference.
 #[derive(Clone, Debug)]
@@ -81,6 +86,9 @@ struct Reference {
     needs_admin: Vec<bool>,
     bound: usize,
     demand: Vec<bool>,
+    /// The cause that last changed the demand of each module: the command, by its invocation,
+    /// a failure, or the stop of the host.
+    changed_by: Vec<ChangeCause>,
     /// The fall a module asked on keeps when a failure takes it while it prepares: its cause
     /// and its code, the end its outcome records; gone once the module ends or its outcome
     /// comes asked on.
@@ -93,6 +101,9 @@ struct Reference {
     /// The acts the entry being told decides, in their order: taken by the host of the test
     /// once the entry is told to both.
     acts: Vec<Act>,
+    /// The ends recorded to the history, in their order: the switch-ons of an entry that end
+    /// off for a failure first, then the ends its acts play, as they are told back.
+    recorded: Vec<Recorded>,
 }
 
 impl Reference {
@@ -226,6 +237,7 @@ impl Reference {
         }
         for &at in &r {
             self.demand[at] = true;
+            self.changed_by[at] = ChangeCause::Command { invocation };
             self.answer_waiting(
                 at,
                 Direction::Off,
@@ -317,6 +329,9 @@ impl Reference {
             );
         }
         for &at in taken.iter().rev() {
+            if self.demand[at] {
+                self.changed_by[at] = ChangeCause::Command { invocation };
+            }
             self.demand[at] = false;
             self.answer_waiting(
                 at,
@@ -380,10 +395,16 @@ impl Reference {
     }
 
     /// The end of `module` imposed now, by `act`, decided in the entry after those decided
-    /// before it: its switch-ons waiting are said failed with `enables` by its act.
-    fn impose(&mut self, module: usize, act: Act, enables: u64) {
-        self.imposed[module] = Some(Imposed { enables });
+    /// before it: its act records `record`, and says its switch-ons waiting failed with
+    /// `enables`.
+    fn impose(&mut self, module: usize, act: Act, record: (ChangeCause, u64), enables: u64) {
+        self.imposed[module] = Some(Imposed { enables, record });
         self.acts.push(act);
+    }
+
+    /// The end of `module` recorded, for `cause` and the code of head `code`.
+    fn record(&mut self, module: usize, cause: ChangeCause, code: u64) {
+        self.recorded.push((module, cause, code));
     }
 
     /// The act that ends `module` now, by its phase: running, a stop; prepared or blocked, an
@@ -397,36 +418,54 @@ impl Reference {
         }
     }
 
-    /// Rule 9: `module`, still asked on, fails with `code`: its demand withdrawn. Off, it ends
-    /// now, its switch-ons said failed with `code`. Preparing, it keeps a fall until its
-    /// outcome — the first fall stays, never replaced by a second failure — and its switch-ons
-    /// are said failed now with `code`, its own. Prepared or blocked, it ends now without
-    /// having run, by its act; running, it stops now, by its act: each act says its
-    /// switch-ons failed with `code`.
+    /// Rule 9: `module`, still asked on, fails with `code`: its demand withdrawn, for a
+    /// failure. Off, it ends now, its switch-ons said failed with `code`, and the failure is
+    /// recorded. Preparing, it keeps a fall until its outcome — the first fall stays, never
+    /// replaced by a second failure — and its switch-ons are said failed now with `code`, its
+    /// own. Prepared or blocked, it ends now without having run, by its act; running, it stops
+    /// now, by its act: each act records the failure and says its switch-ons failed with
+    /// `code`.
     fn fail(&mut self, module: usize, code: u64, phases: &[RulePhase]) {
+        let failure = (ChangeCause::Failure, code);
         self.demand[module] = false;
+        self.changed_by[module] = ChangeCause::Failure;
         match phases[module] {
-            RulePhase::Off => self.end(module, false, code),
+            RulePhase::Off => {
+                self.record(module, ChangeCause::Failure, code);
+                self.end(module, false, code);
+            }
             RulePhase::Preparing => {
-                self.fall[module].get_or_insert((ChangeCause::Failure, code));
+                self.fall[module].get_or_insert(failure);
                 self.answer_waiting(module, Direction::On, (SwitchDecision::Failed, code, false));
             }
             RulePhase::Prepared | RulePhase::Blocked => {
-                self.impose(module, Act::EndUnstarted(module), code);
+                self.impose(module, Act::EndUnstarted(module), failure, code);
             }
-            RulePhase::On => self.impose(module, Act::Stop(module), code),
+            RulePhase::On => self.impose(module, Act::Stop(module), failure, code),
         }
     }
 
     /// Rule 9′: `module`, whose demand was withdrawn before the failure that takes it, keeps the
-    /// end of that withdrawal: prepared or blocked, it ends now without having run, by its act;
-    /// running, it stops now, by its act; preparing or off, nothing — its outcome, or nothing,
-    /// ends it. Nothing is said failed for it: it was not asked on.
+    /// end of that withdrawal — the cause that withdrew it: prepared or blocked, it ends now
+    /// without having run, by its act, a switch-on cancelled; running, it stops now, by its
+    /// act; preparing or off, nothing — its outcome, or nothing, ends it. Nothing is said
+    /// failed for it: it was not asked on.
     fn end_withdrawn(&mut self, module: usize, phases: &[RulePhase]) {
-        if phases[module] != RulePhase::Preparing
-            && let Some(act) = Self::act_ending(module, phases[module])
-        {
-            self.impose(module, act, CODES.start_cancelled);
+        let cause = self.changed_by[module];
+        match phases[module] {
+            RulePhase::Prepared | RulePhase::Blocked => {
+                let record = (cause, CODES.start_cancelled);
+                self.impose(
+                    module,
+                    Act::EndUnstarted(module),
+                    record,
+                    CODES.start_cancelled,
+                );
+            }
+            RulePhase::On => {
+                self.impose(module, Act::Stop(module), (cause, 0), CODES.start_cancelled);
+            }
+            RulePhase::Off | RulePhase::Preparing => {}
         }
     }
 
@@ -452,39 +491,76 @@ impl Reference {
 
     /// Rule 11: the code of `module`, running, panicked: its dependents first, by decreasing
     /// rank — one asked on fails, one withdrawn keeps its end —, then the module, its demand
-    /// withdrawn, torn down by its act, which says its switch-offs done.
+    /// withdrawn, torn down by its act, which records its panic, whatever withdrew it, and
+    /// says its switch-offs done.
     fn panicked(&mut self, module: usize, phases: &[RulePhase]) {
         self.fail_dependents(module, phases);
-        self.demand[module] = false;
-        self.impose(module, Act::TearDown(module), CODES.panicked);
+        if self.demand[module] {
+            self.demand[module] = false;
+            self.changed_by[module] = ChangeCause::Failure;
+        }
+        let record = (ChangeCause::Failure, CODES.panicked);
+        self.impose(module, Act::TearDown(module), record, CODES.panicked);
     }
 
-    /// Rule 12: the host stops, every request deposited applied: module by module, by
-    /// decreasing rank, the demand withdrawn; running, it stops by its act; prepared or
+    /// Rule 12: the host stops, for `cause`, every request deposited applied: module by
+    /// module, by decreasing rank, the demand withdrawn; the cause of its end is that of the
+    /// first switch-off waiting on it, else `cause`. Running, it stops by its act; prepared or
     /// blocked, it ends without having run by its act; preparing, its preparation is left by
-    /// its act; each act says the switch-ons waiting cancelled, the switch-offs stopped. Off,
-    /// what waits on it is answered now: a switch-on cancelled, a switch-off unchanged.
-    fn host_stops(&mut self, phases: &[RulePhase]) {
+    /// its act, which records the fall it keeps, if any; each act says the switch-ons waiting
+    /// cancelled, the switch-offs stopped. Off, what waits on it is answered now — a switch-on
+    /// cancelled, a switch-off unchanged — and nothing is recorded: nothing changed.
+    fn host_stops(&mut self, cause: ChangeCause, phases: &[RulePhase]) {
         for module in (0..self.demand.len()).rev() {
-            self.demand[module] = false;
+            if self.demand[module] {
+                self.demand[module] = false;
+                self.changed_by[module] = cause;
+            }
+            let ends = self
+                .waiting
+                .iter()
+                .find(|it| it.target == module && it.kind.sense() == Direction::Off)
+                .map_or(cause, |it| ChangeCause::Command {
+                    invocation: it.invocation,
+                });
+            let unstarted = (ends, CODES.start_cancelled);
             match Self::act_ending(module, phases[module]) {
-                Some(act) => self.impose(module, act, CODES.start_cancelled),
+                Some(act @ Act::Stop(_)) => {
+                    self.impose(module, act, (ends, 0), CODES.start_cancelled);
+                }
+                Some(act @ Act::LeavePreparation(_)) => {
+                    let record = self.fall[module].unwrap_or(unstarted);
+                    self.impose(module, act, record, CODES.start_cancelled);
+                }
+                Some(act) => self.impose(module, act, unstarted, CODES.start_cancelled),
                 None => self.end(module, false, CODES.start_cancelled),
             }
         }
     }
 
     /// Rule 14: the outcome of the preparation of `module`, no longer asked on, came and
-    /// dropped: it ends without having run, the switch-ons said cancelled.
+    /// dropped: it ends without having run, the switch-ons said cancelled; it records the fall
+    /// it keeps, else the cause that withdrew it, a switch-on cancelled.
     fn preparation_ended(&mut self, module: usize) {
+        let (cause, code) =
+            self.fall[module].unwrap_or((self.changed_by[module], CODES.start_cancelled));
+        self.record(module, cause, code);
         self.end(module, false, CODES.start_cancelled);
     }
 
-    /// The act that ends `module` is told back — or, imposed on nothing, the stop due of a
-    /// module asked off: it ends, having `ran` or not, its switch-ons said failed with the code
-    /// of the end imposed, or cancelled.
+    /// The act that ends `module` is told back: it records the end imposed. Or, imposed on
+    /// nothing, the stop due of a module asked off: it records the cause that withdrew it, a
+    /// switch-on cancelled when it never ran. It ends, having `ran` or not, its switch-ons said
+    /// failed with the code of the end imposed, or cancelled.
     fn act_done(&mut self, module: usize, ran: bool) {
-        let code = self.imposed[module].map_or(CODES.start_cancelled, |it| it.enables);
+        let (record, code) = self.imposed[module].map_or_else(
+            || {
+                let code = if ran { 0 } else { CODES.start_cancelled };
+                ((self.changed_by[module], code), CODES.start_cancelled)
+            },
+            |it| (it.record, it.enables),
+        );
+        self.record(module, record.0, record.1);
         self.end(module, ran, code);
     }
 
@@ -586,7 +662,7 @@ impl Reference {
                 self.start_failed(module, code, phases);
             }
             HostEvent::Panicked(module) => self.panicked(module, phases),
-            HostEvent::HostStops(_) => self.host_stops(phases),
+            HostEvent::HostStops(cause) => self.host_stops(cause, phases),
             // The outcome of a module asked on again since its fall: the switch-on is taken up
             // again with this preparation, and the fall forgotten.
             HostEvent::Blocked { module, by } => {
@@ -684,6 +760,13 @@ pub(super) struct TestHost {
     /// Whether an event withdrew the demand of each module while it prepared, its preparation
     /// not ended since: the fall it keeps from before a command.
     fell_preparing: Vec<bool>,
+    /// Whether each module asked on ran since its demand was posed (4).
+    ran_asked: Vec<bool>,
+    /// The requests applied and not answered, by invocation: whether their module ran since
+    /// they were applied (5).
+    ran_since: BTreeMap<u64, bool>,
+    /// The ends the host records to the history, as it computes them from the decider (I11).
+    recorded: Vec<Recorded>,
     out: Buffers,
     /// The letters played since the host was made, its start included: what a failed check
     /// says, so that the suite that found it reads at once.
@@ -770,12 +853,14 @@ impl TestHost {
                 needs_admin: needs_admin.to_vec(),
                 bound: usize::try_from(bound).unwrap_or(usize::MAX),
                 demand: vec![false; count],
+                changed_by: vec![ChangeCause::HostStart; count],
                 fall: vec![None; count],
                 imposed: vec![None; count],
                 blocked: vec![0; count],
                 waiting: Vec::new(),
                 answers: BTreeMap::new(),
                 acts: Vec::new(),
+                recorded: Vec::new(),
             },
             held: vec![
                 Held {
@@ -799,6 +884,9 @@ impl TestHost {
             table: vec![StateByte::Off; count],
             withdrawn_by_command: vec![false; count],
             fell_preparing: vec![false; count],
+            ran_asked: vec![false; count],
+            ran_since: BTreeMap::new(),
+            recorded: Vec::new(),
             out,
             played: Vec::new(),
             room,
@@ -902,8 +990,15 @@ impl TestHost {
     }
 
     /// Carries out what the decider gave: the acts compared to those the reference decided for
-    /// the same entry (I12), the answers (I1 at each), the published state, the acts in order,
-    /// each told back. Then the checks of a step.
+    /// the same entry (I12), the switch-ons ended off for a failure recorded, the answers (I1
+    /// at each), the published state, the acts in order, each recorded and told back. Then the
+    /// checks of a step.
+    ///
+    /// What the host records it computes from the decider as the host of the engine does — a
+    /// copy of its rule of recording, which the tests of the host on the real one cover: a
+    /// switch-on that ended, the module off, for a failure or the launch; an act, with the end
+    /// imposed — the cause and, for a failure, the code; a stop of the host where none is —;
+    /// a teardown, with its panic.
     fn carry_out(&mut self) {
         self.check_order();
         let decided = core::mem::take(&mut self.reference.acts);
@@ -912,6 +1007,15 @@ impl TestHost {
             "the acts are those of the reference, after {:?}",
             self.played
         );
+        for at in 0..self.out.failed_starts.len() {
+            let failed = self.out.failed_starts[at];
+            if matches!(failed.cause, ChangeCause::Failure | ChangeCause::HostStart)
+                && self.held[failed.module].phase == RulePhase::Off
+            {
+                self.recorded
+                    .push((failed.module, failed.cause, failed.code));
+            }
+        }
         let answers = core::mem::take(&mut self.out.answers);
         for answered in &answers {
             self.answered(answered.place, answered.invocation, answered.head);
@@ -922,6 +1026,26 @@ impl TestHost {
         }
         let acts: Vec<Act> = self.out.acts.clone();
         for act in acts {
+            let imposed =
+                |module: usize| self.rules.ending(module).map(|end| (end.cause, end.code));
+            let record = match act {
+                Act::Stop(module) => {
+                    let (cause, code) = imposed(module).unwrap_or((ChangeCause::HostStop, 0));
+                    let code = if cause == ChangeCause::Failure {
+                        code
+                    } else {
+                        0
+                    };
+                    (module, cause, code)
+                }
+                Act::EndUnstarted(module) | Act::LeavePreparation(module) => {
+                    let (cause, code) =
+                        imposed(module).unwrap_or((ChangeCause::HostStop, CODES.start_cancelled));
+                    (module, cause, code)
+                }
+                Act::TearDown(module) => (module, ChangeCause::Failure, CODES.panicked),
+            };
+            self.recorded.push(record);
             let event = match act {
                 Act::Stop(module) => {
                     self.held[module].phase = RulePhase::Off;
@@ -956,8 +1080,27 @@ impl TestHost {
         self.carry_out();
     }
 
-    /// One answer of the decider: I1.
+    /// One answer of the decider: I1; and (5), an answer says what the module did — a
+    /// switch-off unchanged, a module that did not run since it was applied; a switch-off done,
+    /// a module that ran and is off; a switch-on done or unchanged, a module on.
     fn answered(&mut self, place: u32, invocation: u64, head: OutcomeHead) {
+        if let (Some(ran), Some(&(target, _))) = (
+            self.ran_since.remove(&invocation),
+            self.asked.get(&invocation),
+        ) {
+            let on = self.held[target].phase == RulePhase::On;
+            let true_to_the_module = match (head.kind.sense(), head.decision) {
+                (Direction::Off, SwitchDecision::Unchanged) => !ran,
+                (Direction::Off, SwitchDecision::Done) => ran && !on,
+                (Direction::On, SwitchDecision::Done | SwitchDecision::Unchanged) => on,
+                (_, SwitchDecision::Failed) => true,
+            };
+            assert!(
+                true_to_the_module,
+                "an answer says what the module did: {invocation} said {:?} on {target}, after {:?}",
+                head.decision, self.played
+            );
+        }
         let bits = self.rules.named(place);
         let named = (0..self.held.len())
             .filter(|&at| {
@@ -992,8 +1135,11 @@ impl TestHost {
 
     /// After an entry, the demands of `before` read by the host before it, `by_command` when it
     /// applied a request: (9), every module whose demand changed is in the list the entry
-    /// gives (`wanted`); and the host notes which modules a command asked off last, and which
-    /// an event asked off while they prepared.
+    /// gives (`wanted`); (4), a switch-on asked that ends without the module having run is
+    /// said once a period of demand — one entry of `failed_starts`, answered by a switch-on
+    /// waiting on the module or else by the host —, never for a module not asked before the
+    /// entry; and the host notes which modules a command asked off last, which an event asked
+    /// off while they prepared, and which ran.
     fn entered(&mut self, before: &[bool], by_command: bool) {
         for (module, &was) in before.iter().enumerate() {
             let now = self.rules.asked(module);
@@ -1002,15 +1148,57 @@ impl TestHost {
                 "every demand changed is said: {module}, after {:?}",
                 self.played
             );
+            let ended_unstarted = was && !now && !self.ran_asked[module];
+            let said = self
+                .out
+                .failed_starts
+                .iter()
+                .filter(|it| it.module == module)
+                .count();
+            assert_eq!(
+                said,
+                usize::from(ended_unstarted),
+                "a failed start is said once, for a module asked on: {module}, after {:?}",
+                self.played
+            );
+        }
+        for failed in &self.out.failed_starts {
+            let waits = self.asked.iter().any(|(invocation, &(target, sense))| {
+                target == failed.module
+                    && sense == Direction::On
+                    && !self.queue.iter().any(|&(_, it, _)| it == *invocation)
+            });
+            assert_eq!(
+                failed.answered, waits,
+                "a failed start is said once, by a switch-on waiting on {} or by the host, after {:?}",
+                failed.module, self.played
+            );
+        }
+        for (module, &was) in before.iter().enumerate() {
+            let now = self.rules.asked(module);
+            let on = self.held[module].phase == RulePhase::On;
             let preparing = self.held[module].phase == RulePhase::Preparing;
             if was != now {
                 self.withdrawn_by_command[module] = by_command && !now;
                 if !by_command && !now && preparing {
                     self.fell_preparing[module] = true;
                 }
+                if now {
+                    self.ran_asked[module] = false;
+                }
             }
             if !preparing {
                 self.fell_preparing[module] = false;
+            }
+            if now && on {
+                self.ran_asked[module] = true;
+            }
+        }
+        for (invocation, ran) in &mut self.ran_since {
+            if let Some(&(target, _)) = self.asked.get(invocation)
+                && self.held[target].phase == RulePhase::On
+            {
+                *ran = true;
             }
         }
     }
@@ -1133,6 +1321,13 @@ impl TestHost {
             "no buffer grows, after {:?}",
             self.played
         );
+        // (3) I11: each end the host records — the cause, its invocation, the code — is that of
+        // the reference, in the same order.
+        assert_eq!(
+            self.recorded, self.reference.recorded,
+            "each end recorded is that of the reference, after {:?}",
+            self.played
+        );
         // S: a request applied and not answered waits on its module, whose list holds the sense
         // of its demand alone — save a module whose imposed end waits for its act.
         for (&invocation, &(target, sense)) in &self.asked {
@@ -1157,8 +1352,11 @@ impl TestHost {
     fn take_queue(&mut self) {
         while let Some((place, invocation, word)) = self.queue.pop_front() {
             let phases = self.phases();
-            self.reference
-                .apply(invocation, SwitchRequest::of_word(word), &phases);
+            let request = SwitchRequest::of_word(word);
+            let target = usize::try_from(request.module).unwrap_or(usize::MAX);
+            self.ran_since
+                .insert(invocation, phases[target] == RulePhase::On);
+            self.reference.apply(invocation, request, &phases);
             let before = self.demands();
             self.rules.apply(place, invocation, word, &mut self.out);
             self.entered(&before, true);
@@ -1182,6 +1380,8 @@ impl TestHost {
         let mut below = self.held.len();
         while let Some(module) = self.rules.next_stop(below) {
             below = module;
+            // Recorded with the cause of the change the decider gives, as the host does.
+            let cause = self.rules.cause_of_change(module);
             match self.held[module].phase {
                 RulePhase::On => {
                     if budget == 0 {
@@ -1189,10 +1389,12 @@ impl TestHost {
                     }
                     budget -= 1;
                     self.held[module].phase = RulePhase::Off;
+                    self.recorded.push((module, cause, 0));
                     self.tell(HostEvent::Stopped(module));
                 }
                 _ => {
                     self.held[module].phase = RulePhase::Off;
+                    self.recorded.push((module, cause, CODES.start_cancelled));
                     self.tell(HostEvent::EndedUnstarted(module));
                 }
             }
@@ -1246,7 +1448,14 @@ impl TestHost {
             return;
         }
         if !self.rules.asked(module) {
+            // Recorded as the host does: the fall the decider keeps, else the cause of the
+            // change, a switch-on cancelled.
+            let ending = self.rules.fall(module).map_or_else(
+                || (self.rules.cause_of_change(module), CODES.start_cancelled),
+                |fall| (fall.cause, fall.code),
+            );
             self.held[module].phase = RulePhase::Off;
+            self.recorded.push((module, ending.0, ending.1));
             self.tell(HostEvent::PreparationEnded(module));
         } else {
             match outcome {
