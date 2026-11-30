@@ -6,13 +6,12 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Inert, Outcome, TRACK, closed, command_settings, host_facts, install_launch,
+    DIRECTORY, Heard, Inert, Outcome, TRACK, closed, command_settings, host_facts, install_launch,
     prepared_host, present, scheduler, switch_and_serve, world,
 };
 use t3dd_base::{EngineError, ErrorCode, ModuleName};
 use t3dd_command::{
-    CommandSet, EVENT_PAYLOAD_WORDS, EventSorter, InvocationId, MAIN_TRACK, Registry,
-    RegistryBuilder, SourceId, TopicDecl, TopicId,
+    CommandSet, EVENT_PAYLOAD_WORDS, InvocationId, MAIN_TRACK, Registry, RegistryBuilder, TopicDecl,
 };
 use t3dd_module::commands::ModuleEventWords;
 use t3dd_module::{
@@ -65,43 +64,29 @@ fn registry() -> Outcome<Arc<Registry>> {
     Ok(Arc::new(builder.freeze()?))
 }
 
-/// A listener of the topic the emitting modules declare.
-struct Listener {
-    topics: [TopicId; 1],
-    sorter: EventSorter,
-}
-
-impl Listener {
-    /// Subscribes to `emits.plugged` in `commands`, and takes its one sorter of events.
-    fn of(commands: &Registry) -> Outcome<Self> {
-        let topics = [commands
-            .topic(PLUGGED.name)
-            .ok_or("no topic emits.plugged")?];
-        commands
-            .subscribe(SourceId::live(1), &topics)
-            .ok_or("the subscription was refused")?;
-        let sorter = commands.event_sorter().ok_or("the sorter was taken")?;
-        Ok(Self { topics, sorter })
+/// The events of `emits.plugged` that `heard` heard so far: the first word of each payload,
+/// after checking that each was emitted on the main track, at step 0, for no invocation, with
+/// the payload of the tests.
+fn plugged(heard: &mut Heard, commands: &Registry) -> Outcome<Vec<u64>> {
+    let said = heard.said(commands);
+    let topic = commands
+        .topic(PLUGGED.name)
+        .ok_or("no topic emits.plugged")?;
+    let records = commands.read_events(&[topic], 0, said.len() + 1).events;
+    assert_eq!(records.len(), said.len());
+    let none = InvocationId::NONE;
+    for record in &records {
+        assert_eq!(record.track, MAIN_TRACK.to_raw());
+        assert_eq!(record.tick, 0);
+        assert_eq!(record.invocation, (none.source.to_word(), none.seq));
     }
-
-    /// The events heard so far: the first word of each payload, after checking that each was
-    /// emitted on the main track, at step 0, for no invocation, with the payload of the tests.
-    fn heard(&mut self, commands: &Registry) -> Vec<u64> {
-        commands.sort_events(&mut self.sorter);
-        let none = InvocationId::NONE;
-        commands
-            .read_events(&self.topics, 0, usize::from(u8::MAX))
-            .events
-            .iter()
-            .map(|event| {
-                assert_eq!(event.track, MAIN_TRACK.to_raw());
-                assert_eq!(event.tick, 0);
-                assert_eq!(event.invocation, (none.source.to_word(), none.seq));
-                assert_eq!(event.payload, payload(event.payload[0]));
-                event.payload[0]
-            })
-            .collect()
-    }
+    Ok(said
+        .iter()
+        .map(|(_, words)| {
+            assert_eq!(*words, payload(words[0]));
+            words[0]
+        })
+        .collect())
 }
 
 /// A module that declares `emits.plugged` and keeps, in `kept`, the emitter its preparation
@@ -166,12 +151,12 @@ fn a_running_module_emits_its_topic() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    let mut listener = Listener::of(&commands)?;
+    let mut heard = Heard::of(&commands, &[PLUGGED.name])?;
     let emitter = emitter_of(&RUNNING_KEPT, 0)?;
     shared(&emitter);
     assert!(emitter.emit(payload(7)));
     assert!(emitter.clone().emit(payload(8)));
-    assert_eq!(listener.heard(&commands), [7, 8]);
+    assert_eq!(plugged(&mut heard, &commands)?, [7, 8]);
     drop(emitter);
     clear(&RUNNING_KEPT);
     scheduler.stop();
@@ -197,7 +182,7 @@ fn an_emitter_of_a_dead_life_emits_nothing() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    let mut listener = Listener::of(&commands)?;
+    let mut heard = Heard::of(&commands, &[PLUGGED.name])?;
     let first = emitter_of(&DEAD_KEPT, 0)?;
     assert!(first.emit(payload(1)));
     switch_and_serve(&mut host, &mut ctx, "emits", false)?;
@@ -209,7 +194,7 @@ fn an_emitter_of_a_dead_life_emits_nothing() -> Outcome {
         "a life before emitted in the next one"
     );
     assert!(second.emit(payload(4)));
-    assert_eq!(listener.heard(&commands), [1, 4]);
+    assert_eq!(plugged(&mut heard, &commands)?, [1, 4]);
     drop((first, second));
     clear(&DEAD_KEPT);
     scheduler.stop();
