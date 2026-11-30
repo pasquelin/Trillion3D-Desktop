@@ -532,11 +532,74 @@ fn the_cross_of_a_tab_shows_without_the_pointer_and_its_mark_not_saved_follows_i
 }
 
 #[test]
+fn tabs_that_do_not_fit_stay_in_their_band_the_chosen_shown_the_rest_in_the_menu_of_the_overflow() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    // Room for about one tab and the button of the overflow.
+    let band = Rect::new(0, 0, 150, look.tab_band);
+    let mut wide = canvas(600, look.tab_band as u32);
+    wide.fill(0, 0, 600, look.tab_band, crate::theme::CHASSIS);
+    let mut strip = TabStrip::default();
+    // The last tab chosen: it is shown, nothing is drawn past the band.
+    strip.draw(
+        &mut wide,
+        &text,
+        &look,
+        (band, TabKind::Documents { focused: true }),
+        (&TABS, 2),
+    );
+    let past = (band.right()..600)
+        .any(|x| (0..look.tab_band).any(|y| wide.pixel(x, y) != Some(crate::theme::CHASSIS)));
+    assert!(!past, "nothing past the band");
+    let middle = look.tab_band / 2;
+    assert!(
+        (band.x..band.right()).any(|x| wide.pixel(x, middle) == Some(look.elevated)),
+        "the tab chosen, the last, is shown with its ground"
+    );
+    let play = |strip: &mut TabStrip, event| strip.event(event, (&text, &look), band, (&TABS, 2));
+    // Nothing chosen past the band either.
+    assert_eq!(
+        play(&mut strip, Event::Down((300.0, 20.0), NONE)),
+        TabIntent::None
+    );
+    // The button of the overflow at the end of the band opens the menu of every tab.
+    let side = look.control_inline;
+    let button = (
+        (band.right() - look.tab_margin.1 - side / 2) as f32,
+        (band.h / 2) as f32,
+    );
+    for event in click(button) {
+        play(&mut strip, event);
+    }
+    let Some(surface) = strip.surface((&text, &look), (&TABS, 2)) else {
+        panic!("the menu of the overflow is open");
+    };
+    let lines = 3 * look.control + 2 * look.menu_gap + 2 * look.menu_padding;
+    assert_eq!(surface.size.1, lines, "every tab");
+    let size = surface.size;
+    let first = (
+        (size.0 / 2) as f32,
+        (look.menu_padding + look.control / 2) as f32,
+    );
+    strip.event_surface(Event::Down(first, NONE), &look, (&TABS, 2), size);
+    assert_eq!(
+        strip.event_surface(Event::Up(first, NONE), &look, (&TABS, 2), size),
+        TabIntent::Choose(0)
+    );
+    // Wide enough again: no overflow, every tab where it was.
+    let roomy = Rect::new(0, 0, 600, look.tab_band);
+    let second = (look.gutter as f32 + 140.0, 20.0);
+    assert_eq!(
+        strip.event(Event::Down(second, NONE), (&text, &look), roomy, (&TABS, 2)),
+        TabIntent::Choose(1)
+    );
+}
+
+#[test]
 fn a_tab_is_chosen_closed_on_its_button_and_asks_its_menu() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let band = Rect::new(0, 0, 600, look.title_bar);
     let mut strip = TabStrip::default();
-    let play = |strip: &mut TabStrip, event| strip.event(event, (&text, &look), band, &TABS);
+    let play = |strip: &mut TabStrip, event| strip.event(event, (&text, &look), band, (&TABS, 0));
     // The second tab: past the gutter and the first tab; its button at its end.
     let second = (look.gutter as f32 + 140.0, 20.0);
     assert_eq!(
@@ -1222,7 +1285,7 @@ fn the_sheet_of_the_components_of_the_windows() {
         Event::Move(first, NONE),
         (&text, &look),
         Rect::new(0, 0, 800, look.title_bar),
-        &TABS,
+        (&TABS, 0),
     );
     draw_panels(&mut canvas, &text, &look, &mut state);
     keep_sheet(&canvas, "P2_APERCU_PANELS_SHEET");
