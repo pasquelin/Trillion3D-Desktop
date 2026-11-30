@@ -1465,7 +1465,7 @@ fn injected_time_outside_the_window_is_refused() -> Outcome {
 
 #[test]
 fn injected_values_are_bounded() -> Outcome {
-    let (_rings, state) = state_over(RING_RECORDS_LEAST, InputInjectSettings::default())?;
+    let (mut rings, state) = state_over(RING_RECORDS_LEAST, InputInjectSettings::default())?;
     let most = f64::from(InputInjectSettings::default().max_motion);
     let slot = state.port.devices()[0].slot();
     let touch = |position: [f64; 2]| SimulatedEvent {
@@ -1477,7 +1477,6 @@ fn injected_values_are_bounded() -> Outcome {
         simulated("axis", 0, [1e300, 0.0], None),
         simulated("relative", 0, [most + 1.0, 0.0], None),
         simulated("wheel", 0, [0.0, -most - 1.0], None),
-        touch([1e39, 0.0]),
     ] {
         let refused = inject(&state, vec![event.clone()])
             .err()
@@ -1489,19 +1488,33 @@ fn injected_values_are_bounded() -> Outcome {
     let mut axes = crate::board::AxisSnapshot::new(state.shared.board.shape().axes);
     state.shared.board.read_axes(slot, &mut axes, 0);
     assert_eq!(axes.values()[0], 0.0);
-    // At their bounds, they pass.
+    // A touch only needs a finite position: JSON carries no other, so the check is tried on
+    // its own.
+    for position in [[f64::INFINITY, 0.0], [0.0, f64::NAN]] {
+        assert!(!crate::commands::inject::value_fits(
+            InputKind::Touch,
+            position,
+            InputInjectSettings::default().max_motion
+        ));
+    }
+    // At their bounds, they pass; a touch far outside any window, as its record keeps it.
     let (passed, _) = inject(
         &state,
         vec![
             simulated("axis", 0, [1.0, 0.0], None),
             simulated("axis", 1, [-1.0, 0.0], None),
             simulated("relative", 0, [most, -most], None),
-            touch([f64::from(f32::MAX), 0.0]),
+            touch([1e39, -1e39]),
         ],
     )?;
     assert_eq!(passed.accepted, 4);
     state.shared.board.read_axes(slot, &mut axes, 0);
     assert_eq!(&axes.values()[..2], [1.0, -1.0]);
+    let mut touched = Vec::new();
+    rings.drain(t3dd_base::Nanos(u64::MAX), &mut |record| {
+        touched.extend(record.touch_value().map(|(_, position, _)| position));
+    });
+    assert_eq!(touched, [[1e39, -1e39]]);
     Ok(())
 }
 

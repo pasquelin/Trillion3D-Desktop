@@ -67,7 +67,8 @@ t3dd call input.event.simulate --args '{"events":[{"kind":"text","code":0,"value
   value; a motion and a wheel take both; a touch takes its position, its phase and, when
   given, its pressure, `code` being the place of its finger.
 - An axis takes a value from −1 to 1, a motion or a wheel at most `input.inject.max_motion`
-  per event; past that, the call is refused `input.value_out_of_range`.
+  per event; past that, the call is refused `input.value_out_of_range`. A touch takes any
+  finite position, even outside the window.
 - A text is cut into whole keystrokes: each piece counts as one event of the call. An empty
   text is no keystroke: it is refused `input.missing_argument`.
 - A call injects at most `input.inject.max_events` events, a text counting one per piece: a

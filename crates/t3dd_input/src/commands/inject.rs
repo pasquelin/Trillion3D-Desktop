@@ -281,15 +281,18 @@ pub(crate) fn outside_window(given: u64, now: Nanos, window: u64) -> bool {
 }
 
 /// Whether `value` lies within what an injected event of `kind` takes: an axis within
-/// `AXIS_VALUE_MOST` of rest, each value of a motion or a wheel within `max_motion`, each
-/// position of a touch within the finite numbers its record keeps; anything for a key, a button
-/// or a text, which read no number. JSON carries no infinity nor « not a number ».
-fn value_fits(kind: InputKind, value: [f64; PAIR], max_motion: u32) -> bool {
+/// `AXIS_VALUE_MOST` of rest, each value of a motion or a wheel within `max_motion`; each
+/// position of a touch finite, nothing more: its record keeps it in 64 bits, a position outside
+/// the window is a real one (a finger leaving the window gives it), and no sum folds over a
+/// position. Anything for a key, a button or a text, which read no number. JSON carries no
+/// infinity nor « not a number »: only a caller in the process that makes its arguments itself
+/// meets the check of a touch, which keeps the record sound.
+pub(crate) fn value_fits(kind: InputKind, value: [f64; PAIR], max_motion: u32) -> bool {
     let within = |most: f64| value.iter().all(|number| number.abs() <= most);
     match kind {
         InputKind::Axis => value[0].abs() <= AXIS_VALUE_MOST,
         InputKind::Relative | InputKind::Wheel => within(f64::from(max_motion)),
-        InputKind::Touch => within(f64::from(f32::MAX)),
+        InputKind::Touch => value.iter().all(|number| number.is_finite()),
         InputKind::Key
         | InputKind::Button
         | InputKind::Text
