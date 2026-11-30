@@ -599,3 +599,38 @@ fn a_thousand_readouts_that_change_draw_without_allocating() {
         assert_eq!(counted.count_total, 0, "{style:?}: {counted:?}");
     }
 }
+
+#[test]
+fn ideographs_take_a_regular_face_and_a_bold_one_from_the_families_set_first() {
+    // The first family of the setting the system has draws the ideographs and the kana: a
+    // regular face for the regular and the medium, a bold one for the semibold; never the heavier
+    // face the system gives first.
+    let Some(text) = system_text(1.0) else {
+        return;
+    };
+    let face = |style, sample| {
+        text.faces(style, sample)
+            .into_iter()
+            .find(|(family, _)| HAN_FALLBACKS.iter().any(|set| family.starts_with(set)))
+    };
+    let han = "\u{4e2d}\u{6587}";
+    let Some((regular, light)) = face(Style::Row, han) else {
+        let installed = HAN_FALLBACKS.iter().find(|family| text.has_family(family));
+        assert!(
+            installed.is_none(),
+            "{installed:?} is on this system, yet {:?} draws the ideographs",
+            text.faces(Style::Row, han)
+        );
+        return;
+    };
+    assert!(light < 500.0, "{regular} at {light}");
+    assert_eq!(face(Style::Button, han), Some((regular.clone(), light)));
+    assert_eq!(
+        face(Style::Row, "\u{3072}\u{3089}"),
+        Some((regular.clone(), light))
+    );
+    let Some((bold, heavy)) = face(Style::Title, han) else {
+        panic!("no bold face for the ideographs");
+    };
+    assert!(heavy > light, "{bold} at {heavy}");
+}

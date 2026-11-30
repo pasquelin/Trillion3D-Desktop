@@ -23,10 +23,46 @@
 //! field.draw(&mut canvas, &text, &look, &NumberSpec::new(0.1, 2), rect);
 //! ```
 //!
-//! What is written once and shared: the editing of a line of text (`edit`, inside the one field
+//! # The components, one line each
+//!
+//! | Component | What it is | How it is placed |
+//! |---|---|---|
+//! | `TextField` | a line of text, a search | `event` → `Edited`, `Submitted`, `Reverted`; `draw` |
+//! | `NumberField`, `VectorField` | a number dragged or typed; X Y Z | `event` → `Changed`, `Committed` |
+//! | `Slider` | a value on a rail | `event` → `Changed`, `Committed` |
+//! | `Select` | a list to choose from | `event` → `Chosen`; `draw`, then `draw_menu` last |
+//! | `Menu` | a context menu, a submenu | `open(point)`; `event` → `Chosen`, `ChosenIn`; `draw` last |
+//! | `ColorField` | a swatch, its value, its picker | `event` → `ColorIntent`; `draw`, then `draw_picker` |
+//! | `AssetField` | a file of the project | `event` → `AssetIntent`; `draw`, then `draw_list` |
+//! | `Button`, `ToolButton`, `ButtonState` | a button with words, with a glyph | `ButtonState::event` → `Pressed` |
+//! | `Toggle`, `Checkbox` | on or off | `event` → `Toggled` |
+//! | `Segmented`, `RadioList`, `Palette` | one answer out of several: buttons, rounds, swatches | `event` → `Chosen` |
+//! | `Combo` | a field that proposes: free entry, search with suggestions | `event` → `ComboIntent`; `draw_list` last |
+//! | `MenuButton` | a button that opens a menu | `event` → `Opened`, `Chosen`; `draw_menu` last |
+//! | `Dialog` | confirm, alert, prompt over a veil | `event` → `DialogIntent`; Enter, Escape |
+//! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
+//! | `Chip`, `Link`, `draw_tag`, `draw_keys` | a filter, a link, a tag, the keys of a shortcut | `ButtonState` for the first two |
+//! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
+//! | `SettingLine` | a line of a window of settings | `SettingLine::at`, then its control and reset |
+//! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
+//! | `TabStrip`, `NavList` | tabs; the categories of a window | `event` → `TabIntent`; `Chosen` |
+//! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
+//! | `TreeRow` | a row of a tree | `event` → `RowIntent`; renamed by a `TextField` |
+//! | `Crumbs` | a trail of folders | `event` → `Chosen` |
+//! | `Toolbar` | a bar of tools and its rules | `event` → the index pressed |
+//! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
+//! | `Tooltip` | the bubble of help | `hover`, `Tick`; `draw` last |
+//! | `Toast` | a notification | `Toast::place`; `event` → `ToastIntent` |
+//! | `FloatingWindow` | a window over the editor | `event` → `WindowIntent`; `content` is its room |
+//! | `EmptyState`, `draw_progress`, `draw_task`, `draw_spinner` | waiting and empty | drawn only |
+//! | `draw_readout`, `draw_help`, `draw_alert`, `draw_block` | words of a line | drawn only |
+//!
+//! Written once and shared by them: the editing of a line of text (`edit`, inside the one field
 //! of text, which the number, the value of a color and a renamed name use bare); the pointer over
-//! a part (`pointer`); the frame of a field and the surface of what floats (`paint`); the floating
-//! list (`menu`: the context menu, a submenu, the list of a select).
+//! a part (`pointer`); one answer out of several (`choice`); the frame of a field and the surface
+//! of what floats (`paint`); the floating list (`menu`: the context menu, a submenu, the list of
+//! a select, the list of a file, the proposals of a field); the filter of a list by the words
+//! typed (`combo::Found`).
 //!
 //! Drawing a control already seen allocates nothing; the text a field edits lives in storage
 //! reserved when its state is made. No ring of focus (the chart forbids it): a field being edited
@@ -34,14 +70,22 @@
 
 mod asset;
 mod button;
+mod chip;
+mod choice;
 mod color;
+mod combo;
+mod crumbs;
+mod dialog;
 mod edit;
 mod empty;
 mod field;
 mod menu;
+mod menu_button;
 mod number;
 mod paint;
+mod palette;
 mod pointer;
+mod progress;
 mod property;
 mod sash;
 mod scroll;
@@ -52,6 +96,9 @@ mod slider;
 mod table;
 mod tabs;
 mod tick;
+mod tile;
+mod toast;
+mod toolbar;
 mod tooltip;
 mod tree;
 mod vector;
@@ -59,11 +106,19 @@ mod window;
 
 pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
+pub(crate) use chip::{Chip, Link, draw_keys, draw_tag};
+pub(crate) use choice::{Answer, RadioList, Segmented};
 pub(crate) use color::{ColorField, ColorIntent};
-pub(crate) use empty::{EmptyState, draw_progress};
+pub(crate) use combo::{Combo, ComboIntent};
+pub(crate) use crumbs::Crumbs;
+pub(crate) use dialog::{Dialog, DialogIntent, DialogKind, DialogWords};
+pub(crate) use empty::EmptyState;
 pub(crate) use field::{FieldKind, TextField};
-pub(crate) use menu::{Menu, MenuEntry, MenuItem};
+pub(crate) use menu::{Choices, Menu, MenuEntry, MenuItem};
+pub(crate) use menu_button::MenuButton;
 pub(crate) use number::{NumberField, NumberSpec, Shown};
+pub(crate) use palette::Palette;
+pub(crate) use progress::{draw_progress, draw_spinner, draw_task};
 pub(crate) use property::{
     PropertyLine, ResetButton, draw_alert, draw_block, draw_help, draw_readout,
 };
@@ -76,6 +131,9 @@ pub(crate) use slider::{Slider, SliderSpec};
 pub(crate) use table::{Cells, Column, Order, Table, TableIntent};
 pub(crate) use tabs::{NavList, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::{Checkbox, Tick, Toggle};
+pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
+pub(crate) use toast::{Toast, ToastIntent};
+pub(crate) use toolbar::{Lay, ToolItem, Toolbar};
 pub(crate) use tooltip::{Placement, Tip, Tooltip};
 pub(crate) use tree::{RowIntent, TreeRow, TreeSpec};
 pub(crate) use vector::{VectorField, VectorIntent};
@@ -422,10 +480,36 @@ pub(crate) struct Look {
     pub(crate) window_shadow: (Pixel, i64, i64),
     /// The smallest a floating window gets.
     pub(crate) window_min: (i64, i64),
+    /// The space at each end of a chip.
+    pub(crate) chip_padding: i64,
+    /// The space across and down inside a tag, and inside a key of a shortcut.
+    pub(crate) tag_padding: (i64, i64),
+    /// The width of a notification, and the milliseconds it stays.
+    pub(crate) toast: (i64, u64),
+    /// The danger under the pointer.
+    pub(crate) danger_hover: Pixel,
+    /// The veil over the editor under a dialog.
+    pub(crate) veil: Pixel,
+    /// The width of a dialog, and the space inside it.
+    pub(crate) dialog_width: i64,
+    /// The space inside a dialog.
+    pub(crate) dialog_padding: i64,
+    /// The side of a swatch of a palette.
+    pub(crate) palette_swatch: i64,
+    /// The height of a line with a tile (a picture, a title, a sentence).
+    pub(crate) tile_row: i64,
+    /// The side of a tile of a grid, and its least and greatest.
+    pub(crate) tile: (i64, i64, i64),
+    /// How much of the color of its kind the ground of a tile takes, out of 255.
+    pub(crate) tile_tint: u8,
 }
 
 /// Default (setting): the shadow of what floats, black at 55 % (the chart's `0 8px 24px`).
 const FLOAT_SHADOW: Pixel = [0, 0, 0, 140];
+/// Default (setting): the danger under the pointer, a little lighter.
+const DANGER_HOVER: Pixel = crate::canvas::rgb(0xff, 0x8a, 0x78);
+/// Default (setting): the veil under a dialog, black at 40 %.
+const VEIL: Pixel = [0, 0, 0, 102];
 /// Default (setting): the shadow of a window that floats, black at 25 %, wide and low.
 const WINDOW_SHADOW: Pixel = [0, 0, 0, 64];
 /// Default (setting): the shadow of a bar of tools, black at 25 % (the chart's `0 1px 2px`).
@@ -519,6 +603,17 @@ impl Look {
             modified_mark: px(6.0),
             window_shadow: (WINDOW_SHADOW, px(50.0), px(25.0)),
             window_min: (px(320.0), px(200.0)),
+            chip_padding: px(8.0),
+            tag_padding: (px(8.0), px(4.0)),
+            toast: (px(360.0), 6000),
+            danger_hover: DANGER_HOVER,
+            veil: VEIL,
+            dialog_width: px(420.0),
+            dialog_padding: px(16.0),
+            palette_swatch: px(20.0),
+            tile_row: px(44.0),
+            tile: (px(96.0), px(64.0), px(256.0)),
+            tile_tint: 40,
         }
     }
 

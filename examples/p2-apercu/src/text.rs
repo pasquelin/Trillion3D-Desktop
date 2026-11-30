@@ -31,7 +31,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use parley::fontique::Blob;
+use parley::fontique::{Blob, FamilyId, Script};
 use parley::{
     Cluster, FontContext, FontFamily, FontFamilyName, FontFeature, FontFeatures, FontVariation,
     FontVariations, FontWeight, GenericFamily, Layout, LayoutContext, PositionedLayoutItem,
@@ -321,6 +321,20 @@ pub(crate) const CACHE_DIRECT: usize = 1024;
 /// Default (setting): the hinting instances kept (a font at a size and a weight each).
 pub(crate) const CACHE_HINTERS: usize = 64;
 
+/// Default (setting): the families asked first, in this order, for the ideographs and the kana,
+/// before the fallbacks of the system; one a system lacks is passed. The first fallback a system
+/// gives can be a heavier face that calls itself regular (on macOS, Heiti SC Medium, weight 400
+/// in its table, drawn as a medium): these hold a regular face and a bold one apart.
+pub(crate) const HAN_FALLBACKS: [&str; 4] = [
+    "Hiragino Sans GB",
+    "Noto Sans CJK SC",
+    "Source Han Sans SC",
+    "Microsoft YaHei",
+];
+
+/// Fixed (format): the scripts of the ideographs, the kana and the zhuyin.
+const HAN_SCRIPTS: [[u8; 4]; 4] = [*b"Hani", *b"Hira", *b"Kana", *b"Bopo"];
+
 /// Fixed (format): the start of a digest FNV-1a of 64 bits.
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 
@@ -399,6 +413,7 @@ impl Text {
     pub(crate) fn try_load(sans: &Path, mono: &[&Path]) -> Result<Self, TextError> {
         let mut fonts = FontContext::new();
         let (sans, variable) = register(&mut fonts, sans)?;
+        prefer_fallbacks(&mut fonts, &HAN_FALLBACKS);
         let mono = mono
             .iter()
             .find_map(|path| register(&mut fonts, path).ok())
@@ -434,6 +449,67 @@ impl Text {
     #[cfg(test)]
     pub(crate) fn smooth(&self) -> bool {
         self.smooth.is_some()
+    }
+
+    /// Whether the system has the family `name`.
+    #[cfg(test)]
+    pub(crate) fn has_family(&self, name: &str) -> bool {
+        self.smooth.as_ref().is_some_and(|smooth| {
+            smooth
+                .borrow_mut()
+                .fonts
+                .collection
+                .family_id(name)
+                .is_some()
+        })
+    }
+
+    /// The family and the weight in its table of each face that draws `text` in `style`.
+    #[cfg(test)]
+    pub(crate) fn faces(&self, style: Style, text: &str) -> Vec<(String, f32)> {
+        let Some(smooth) = &self.smooth else {
+            return Vec::new();
+        };
+        let mut smooth = smooth.borrow_mut();
+        let Smooth {
+            fonts,
+            shaper,
+            sans,
+            ..
+        } = &mut *smooth;
+        let look = STYLES[place(style)];
+        let families = [
+            FontFamilyName::named(sans.as_str()),
+            FontFamilyName::Generic(GenericFamily::SystemUi),
+        ];
+        let mut builder = shaper.ranged_builder(fonts, text, 1.0, false);
+        builder.push_default(StyleProperty::FontFamily(FontFamily::List(Cow::Borrowed(
+            &families,
+        ))));
+        builder.push_default(StyleProperty::FontWeight(FontWeight::new(
+            look.weight.css_number(),
+        )));
+        let mut layout = builder.build(text);
+        layout.break_all_lines(None);
+        let mut faces = Vec::new();
+        for line in layout.lines() {
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(run) = item else {
+                    continue;
+                };
+                let font = run.run().font();
+                let Ok(face) = skrifa::FontRef::from_index(font.data.data(), font.index) else {
+                    continue;
+                };
+                let family = face
+                    .localized_strings(skrifa::string::StringId::FAMILY_NAME)
+                    .english_or_first()
+                    .map(|name| name.to_string())
+                    .unwrap_or_default();
+                faces.push((family, face.attributes().weight.value()));
+            }
+        }
+        faces
     }
 
     /// Whether a monospace font was read (else the sans-serif draws the values, digits at one
@@ -1011,6 +1087,29 @@ impl Smooth {
         builder.build_into(layout, shown);
         layout.break_all_lines(None);
         place
+    }
+}
+
+/// Puts the families of `families` the system has before its own fallbacks for the ideographs
+/// and the kana. Off the images.
+fn prefer_fallbacks(fonts: &mut FontContext, families: &[&str]) {
+    let chosen: Vec<FamilyId> = families
+        .iter()
+        .filter_map(|name| fonts.collection.family_id(name))
+        .collect();
+    if chosen.is_empty() {
+        return;
+    }
+    for script in HAN_SCRIPTS {
+        let script = Script::from_bytes(script);
+        let rest: Vec<FamilyId> = fonts
+            .collection
+            .fallback_families(script)
+            .filter(|family| !chosen.contains(family))
+            .collect();
+        fonts
+            .collection
+            .set_fallbacks(script, chosen.iter().copied().chain(rest));
     }
 }
 
