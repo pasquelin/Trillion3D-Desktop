@@ -136,7 +136,7 @@ pub(super) struct HeldJobs {
 impl HeldJobs {
     /// The jobs given so far.
     pub(super) fn given(&self) -> usize {
-        self.given.load(Ordering::Relaxed)
+        self.given.load(Ordering::Acquire)
     }
 
     /// Steps every job held to its end; their envelopes go to the outbound queue.
@@ -156,12 +156,14 @@ struct SharedJobs(Arc<HeldJobs>);
 
 impl BackgroundRunner for SharedJobs {
     fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
-        self.0.given.fetch_add(1, Ordering::Relaxed);
+        // Held before it is counted: a test that sees it given, on another thread, finds it to
+        // step.
         self.0
             .held
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push_back(job);
+        self.0.given.fetch_add(1, Ordering::Release);
         Ok(())
     }
 }
