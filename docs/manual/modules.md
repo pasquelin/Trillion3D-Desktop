@@ -57,6 +57,10 @@ review of the code. Keep a handle in the value of the module, or on one of its t
 
 ## How the host runs your module
 
+No program starts the host yet: the facade that does comes with a later version of the
+engine; until then the host runs in the tests of the engine only. This section says what it
+does once it runs.
+
 **At the launch.** Each module present is on or off according to `module.<name>.initial_state`.
 Its default comes from the key `initial-state` of the module's manifest, for the profile of
 the launch: `initial-state = { development = "on", shipped = "off" }` turns a module on while
@@ -75,7 +79,20 @@ was, and is said: `module.start_failed` with the code `module.start_cancelled`, 
 `module.stop_cancelled`. Every switch-on that fails — its preparation, its installation, its
 graphs, a module it requires — is said by `module.start_failed`, with the number of the
 command that asked it (0 at the launch) and its code; the modules that require it go off
-with it (`module.requirement_failed`).
+with it (`module.requirement_failed`). A module whose switch needs the scope `admin` (the
+module `link`, for one) is refused by `module.enable` and `module.disable`, dry runs
+included, with `command.permission_denied`: switch it at the launch, by its initial state.
+
+**Following a switch.** `module.started` and `module.stopped` say each change: the place of
+the module, the head of the hash of its name, the number of the command that asked it, the
+instant, then a word whose low byte is the kind of the cause (0 the start of the host, 1 a
+command, 2 a failure, 3 the stop of the host) and whose bit 8 says the state did not change —
+a switch undone, a switch-on that ended before the module ran —, then the head of the hash
+of the code of the change (`module.panicked`, `module.requirement_failed`,
+`module.start_cancelled`, the code of a failed switch-on), 0 for none. A module that waits,
+blocked, for a capability the machine does not offer is said by `module.blocked`, with the
+head of the hash of the capability; the journal names it and says why; `module.unblocked`
+says it is prepared again.
 
 **What you are told at the service point.** Each time a set of your settings changes,
 `settings_changed` gives the fields that changed; at your installation, every field. When a
@@ -97,9 +114,28 @@ past that, it is said once (`module.stop_left_over`, kind `thread_outlived_stop`
 switched on again waits, within that time, for the threads and the leases of its life before,
 then fails with `module.earlier_thread_alive` or `module.offer_held`.
 
-**Reading the host.** `module.status` gives the generations of the set of modules wanted and
-in force, whether graphs are being compiled, the last graphs refused and why, the mode of
-authority awaited, the lots that came without the host, the steps past their share, the
-threads still watched, and each module blocked with the capability it misses.
+**Reading the host.** `module.list` gives every module of the engine: its state (absent,
+off, on, starting, stopping, blocked), its domains of commands, the modules it requires, the
+facts it needs and, when it is blocked, the capability it misses. `module.describe` gives one
+module: its state and the cause of its last change, its place and rank, what it requires and
+what requires it, the systems, commands, settings, journal channels and memory accounts it
+declares, and its load fingerprint. `module.list_changes` gives the changes of state and their
+causes, from the history (`module.history_records` changes are kept). `module.status` gives
+the generations of the set of modules wanted and in force, whether graphs are being compiled,
+the last graphs refused and why, the mode of authority awaited with the track and the lots
+its graphs were carried over, the lots that came without the host, the steps past their
+share, the threads still watched, and each module blocked with the capability it misses.
 `task.thread.list` gives, for each thread a module opened, the module, its life and its
-index.
+index. A preparation that lasts past `engine.module_prepare_warn_ms` is said in the journal;
+nothing is stopped.
+
+## What is not there yet
+
+- `module.enable` answers when the switch is accepted, not when it is done: read its end in
+  `module.started` or `module.start_failed`.
+- A module whose switch needs the scope `admin` cannot be switched by a command yet, whatever
+  the scope of the caller: the check of that scope comes later.
+- The copies of the settings of a module switched off stay in each world until a later
+  version takes them out.
+- The capabilities the engine says it has are those of the launch: a module that gives one,
+  switched on or off later, does not change them yet.
