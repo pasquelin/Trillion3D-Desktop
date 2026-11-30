@@ -499,6 +499,8 @@ mod tests {
         SwapRelease,
         /// Presses are written while the process has not the focus.
         IgnoreFocus,
+        /// Axes and motions, never a press, are written while the process has not the focus.
+        MovesWithoutFocus,
         /// Nothing is released when the focus falls.
         KeepHeld,
     }
@@ -529,6 +531,7 @@ mod tests {
                 }
                 self.focused = accepts;
                 let writes = accepts || self.fault == Fault::IgnoreFocus;
+                let moves = writes || self.fault == Fault::MovesWithoutFocus;
                 match (step, self.device) {
                     (HarnessStep::Attach, _) => {
                         let Ok(name) = intern("trial pad") else {
@@ -541,10 +544,10 @@ mod tests {
                     (HarnessStep::Press(code), Some(device)) if writes => {
                         out.front(device, NO_WINDOW, InputKind::Button, code, true, time);
                     }
-                    (HarnessStep::Axis(axis, value), Some(device)) if writes => {
+                    (HarnessStep::Axis(axis, value), Some(device)) if moves => {
                         out.axis(device, NO_WINDOW, axis, value, time);
                     }
-                    (HarnessStep::Motion(delta), Some(device)) if writes => {
+                    (HarnessStep::Motion(delta), Some(device)) if moves => {
                         out.motion(device, NO_WINDOW, InputKind::Relative, delta, time);
                     }
                     (HarnessStep::Release(code), Some(device)) => {
@@ -708,6 +711,26 @@ mod tests {
         assert_eq!(
             failure.check,
             "a press while the process has not the focus is not written, a release is"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn background_axes_and_motions_dropped() -> Outcome {
+        let scheduler = threads_only_scheduler()?;
+        // The producer that keeps the rule passes `input_conformance`; one that drops the
+        // presses but writes an axis or a motion while the process has not the focus is
+        // caught, by name.
+        let failure = check_producer(
+            &mut harness(Fault::MovesWithoutFocus)?,
+            setup()?,
+            &scheduler,
+        )
+        .err()
+        .ok_or("an axis or a motion written without the focus passes")?;
+        assert_eq!(
+            failure.check,
+            "an axis or a motion while the process has not the focus is not written"
         );
         Ok(())
     }
