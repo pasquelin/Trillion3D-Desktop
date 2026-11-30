@@ -6,8 +6,9 @@
 use super::test_kit::{NONE, canvas, center, click, drag, text};
 use super::{
     BarIntent, BarLay, BarView, BarWords, BrowserBar, ColorField, ColorIntent, Combo, ComboIntent,
-    Event, FieldKind, Intent, Key, Level, Look, MenuButton, MenuEntry, MenuItem, Placement, Rect,
-    Select, SurfaceKeys, Tip, Tooltip,
+    Dialog, DialogIntent, DialogKind, DialogWords, Event, FieldKind, Grip, Intent, Key, Level,
+    Look, MenuButton, MenuEntry, MenuItem, Placement, Rect, SYSTEM_BUTTONS, Select, SurfaceKeys,
+    Tip, Tooltip, WindowButton, WindowHead, WindowZone,
 };
 use crate::canvas::Canvas;
 
@@ -516,4 +517,122 @@ fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
         bar.surface((&text, &look), lay, shown).is_none(),
         "Escape closes it"
     );
+}
+
+const QUESTION: DialogWords<'static> = DialogWords {
+    title: "Fermer sans appliquer ?",
+    message: "Trois réglages changés seront perdus.",
+    confirm: "Fermer",
+    cancel: "Annuler",
+};
+
+#[test]
+fn a_dialog_is_the_content_of_its_window_and_enter_never_approves_a_loss() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let loses = DialogKind::Confirm { danger: true };
+    let size = Dialog::size(loses, (&text, &look), &QUESTION);
+    assert_eq!(size.0, look.dialog_width);
+    let mut dialog = Dialog::in_window(loses, (&text, &look), (&QUESTION, 64));
+    let play =
+        |dialog: &mut Dialog, event| dialog.event_window(event, (&text, &look), &QUESTION, size);
+    assert_eq!(
+        play(&mut dialog, Event::Key(Key::Enter, NONE)),
+        DialogIntent::Cancelled,
+        "Enter keeps the work"
+    );
+    assert_eq!(
+        play(&mut dialog, Event::Key(Key::Escape, NONE)),
+        DialogIntent::Cancelled
+    );
+    let mut safe = Dialog::in_window(
+        DialogKind::Confirm { danger: false },
+        (&text, &look),
+        (&QUESTION, 64),
+    );
+    assert_eq!(
+        safe.event_window(
+            Event::Key(Key::Enter, NONE),
+            (&text, &look),
+            &QUESTION,
+            size
+        ),
+        DialogIntent::Confirmed
+    );
+    // Drawn from (0, 0) of its own canvas, no veil: its ground is the chassis to its edges.
+    let mut own = canvas(size.0 as u32, size.1 as u32);
+    dialog.draw_window(&mut own, (&text, &look), &QUESTION, size);
+    assert_eq!(own.pixel(0, size.1 - 1), Some(look.chassis));
+    assert_eq!(own.pixel(size.0 - 1, 0), Some(look.chassis));
+    // The button that loses work is in danger; pressing it is the only way to confirm.
+    let x = size.0 - look.dialog_padding - 4;
+    let Some(y) = (0..size.1)
+        .rev()
+        .find(|y| own.pixel(x, *y) == Some(look.danger))
+    else {
+        panic!("the button that loses work is in danger");
+    };
+    let [down, up] = click((x as f32, (y - 2) as f32));
+    play(&mut dialog, down);
+    assert_eq!(play(&mut dialog, up), DialogIntent::Confirmed);
+}
+
+#[test]
+fn a_prompt_keeps_what_is_typed_after_a_press_away_from_its_field() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let words = DialogWords {
+        title: "Renommer",
+        message: "Le nouveau nom de la scène.",
+        confirm: "Renommer",
+        cancel: "Annuler",
+    };
+    let size = Dialog::size(DialogKind::Prompt, (&text, &look), &words);
+    let mut prompt = Dialog::in_window(DialogKind::Prompt, (&text, &look), (&words, 64));
+    let play =
+        |prompt: &mut Dialog, event| prompt.event_window(event, (&text, &look), &words, size);
+    play(&mut prompt, Event::Text("Sol"));
+    let message = (
+        (look.dialog_padding + 4) as f32,
+        (WindowHead::height(&look) + 4) as f32,
+    );
+    for event in click(message) {
+        play(&mut prompt, event);
+    }
+    play(&mut prompt, Event::Text("eil"));
+    assert_eq!(prompt.typed(), "Soleil");
+}
+
+#[test]
+fn the_head_of_a_window_says_what_lies_under_a_point() {
+    let look = Look::chart(1.0);
+    let mut head = WindowHead::WINDOW;
+    head.tools = 120;
+    let size = (800, 600);
+    let zone = |point: (f32, f32)| head.zone(&look, (size, true), point);
+    let tools = head.tools_rect(&look, size.0);
+    assert_eq!(tools.w, 120);
+    assert_eq!(
+        zone(center(tools)),
+        WindowZone::Content,
+        "the commands of the caller"
+    );
+    assert_eq!(zone((400.0, 300.0)), WindowZone::Content);
+    let title = (
+        (look.window_start.0 + 20) as f32,
+        (look.title_bar / 2) as f32,
+    );
+    assert_eq!(zone(title), WindowZone::Drag);
+    let side = (2.0, 300.0);
+    let close = ((size.0 - look.gap / 2 - look.control / 2) as f32, title.1);
+    if SYSTEM_BUTTONS {
+        assert_eq!(zone(side), WindowZone::Content, "the system resizes it");
+    } else {
+        assert_eq!(zone(side), WindowZone::Edge(Grip::West));
+        assert_eq!(zone(close), WindowZone::Button(WindowButton::Close));
+        assert!(
+            tools.right() <= close.0 as i64,
+            "the commands before the buttons"
+        );
+    }
+    let not_resized = head.zone(&look, (size, false), side);
+    assert_eq!(not_resized, WindowZone::Content);
 }

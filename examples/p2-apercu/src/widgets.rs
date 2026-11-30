@@ -167,7 +167,9 @@ pub(crate) use tooltip::{Placement, Tip, Tooltip};
 pub(crate) use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
 pub(crate) use vector::{VectorField, VectorIntent};
 pub(crate) use waiting::Waiting;
-pub(crate) use window::{FloatingWindow, WindowIntent};
+pub(crate) use window::{
+    FloatingWindow, Grip, SYSTEM_BUTTONS, WindowButton, WindowHead, WindowIntent, WindowZone,
+};
 
 use crate::canvas::{Pixel, rgb};
 use crate::text::Style;
@@ -517,6 +519,9 @@ pub(crate) struct Look {
     pub(crate) spinner_period: u64,
     /// The height of the bar of the title of a window, of a header of a panel.
     pub(crate) title_bar: i64,
+    /// The room the system keeps for its buttons of a window at the start of a head (where it
+    /// puts them there), and the space before a title where it does not.
+    pub(crate) window_start: (i64, i64),
     /// The width of the list of categories of a window, and the space inside it.
     pub(crate) nav: (i64, i64),
     /// The space above and under a line of a setting.
@@ -657,6 +662,7 @@ impl Look {
             sash_step: px(8.0),
             spinner_period: 900,
             title_bar: px(theme::TITLE_BAR),
+            window_start: (px(theme::WINDOW_BUTTONS), px(theme::INSET)),
             nav: (px(224.0), px(8.0)),
             setting_padding: px(12.0),
             setting_share: 400,
