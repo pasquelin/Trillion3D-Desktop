@@ -56,6 +56,7 @@ mod set {
 
     use super::{GpuState, status_without_state, unknown_capability};
     use crate::commands::status::{AdapterList, CapabilityEntry, CapabilityList, GpuStatus};
+    use crate::model::path::CAPABILITY_NAME_MAX_BYTES;
 
     /// The device of the module: its state, realization, generation, adapter and choice.
     ///
@@ -199,7 +200,7 @@ mod set {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct CapabilityGetArgs {
         /// The capability, as the table of paths names it.
-        #[reflect(length(1..=64))]
+        #[reflect(length(1..=CAPABILITY_NAME_MAX_BYTES))]
         pub name: String,
     }
 

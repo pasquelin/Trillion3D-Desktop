@@ -1067,6 +1067,25 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     assert_eq!(binding.forced_by, Technique::Binding.row().forced_by);
     let unknown = gate.run(ctx.world, "gpu.capability.get", r#"{"name":"nothing"}"#)?;
     assert_eq!(unknown.error_code(), Some(t3dd_command::codes::NOT_FOUND));
+    // The longest name of the table is taken; one byte more is refused before it is looked
+    // for.
+    let longest = Technique::ALL
+        .into_iter()
+        .map(Technique::name)
+        .max_by_key(|name| name.len())
+        .ok_or("the table names its capabilities")?;
+    let named = |name: &str| format!(r#"{{"name":"{name}"}}"#);
+    let entry: CapabilityEntry = gate.result(ctx.world, "gpu.capability.get", &named(longest))?;
+    assert_eq!(entry.name, longest);
+    let longer = gate.run(
+        ctx.world,
+        "gpu.capability.get",
+        &named(&format!("{longest}x")),
+    )?;
+    assert_eq!(
+        longer.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS)
+    );
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     scheduler.stop();
     Ok(())

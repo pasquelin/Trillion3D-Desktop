@@ -947,6 +947,23 @@ const _: () = {
     }
 };
 
+/// Fixed (format): the longest name of a capability in the table, in bytes, read off the table
+/// at compile time: the bound of a name of capability given in an argument. The assertion
+/// makes the cast exact.
+pub(crate) const CAPABILITY_NAME_MAX_BYTES: u32 = {
+    let mut longest = 0;
+    let mut row = 0;
+    while row < PATH_TABLE.len() {
+        let bytes = PATH_TABLE[row].capability.len();
+        if bytes > longest {
+            longest = bytes;
+        }
+        row += 1;
+    }
+    assert!(longest <= u32::MAX as usize);
+    longest as u32
+};
+
 /// Fixed (format): the three levels of driving by the GPU, in order.
 pub(crate) const INDIRECT_LEVELS: [u8; 3] = [1, 2, 3];
 
