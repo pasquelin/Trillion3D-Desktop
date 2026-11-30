@@ -81,6 +81,16 @@ stays `pending`, and nothing is wrong, only that worker may make its structure o
 an image. The table of enlistments is made at start: `task.priming.max_entries` (8 by
 default) bounds them, and 0 refuses them all.
 
+## Waiting from your code
+
+A thread of yours that you attach to the scheduler (a tool, a test, the main thread) may
+wait for a task or for a run of a graph; while it waits, it runs work. A task never waits:
+inside a task, a wait — or attaching the thread — is refused at once with the error
+`task.wait_inside_task`; declare a dependency, a child task or a milestone instead. A
+worker thread is never attached: from code the scheduler calls on a worker outside a task
+(your sink of the performance hint), attaching it is refused at once with
+`task.wait_on_worker`. Neither refusal waits: the thread gets the error and goes on.
+
 ## When a system panics
 
 In a shipped game, a panic inside one of your systems does not stop the game. The system's

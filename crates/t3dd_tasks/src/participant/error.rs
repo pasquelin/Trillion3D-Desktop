@@ -50,7 +50,12 @@ pub mod codes {
         pub UNSUPPORTED_ON_PLATFORM = "task.unsupported_on_platform"
     );
     t3dd_base::error_code!(
-        /// A wait from a worker, or from a task.
+        /// A wait or an attach from inside a task (§3.10): refused at once, never a wait.
+        pub WAIT_INSIDE_TASK = "task.wait_inside_task"
+    );
+    t3dd_base::error_code!(
+        /// A wait or an attach on a worker, outside a task (§3.10): refused at once, never a
+        /// wait.
         pub WAIT_ON_WORKER = "task.wait_on_worker"
     );
     t3dd_base::error_code!(
@@ -111,6 +116,7 @@ pub mod codes {
         &TOO_MANY_THREADS,
         &STOPPING,
         &UNSUPPORTED_ON_PLATFORM,
+        &WAIT_INSIDE_TASK,
         &WAIT_ON_WORKER,
         &WAIT_TAKEN,
         &LANE_FULL,
@@ -159,7 +165,9 @@ pub enum TaskError {
         /// What is missing.
         what: &'static str,
     },
-    /// `task.wait_on_worker`.
+    /// `task.wait_inside_task`: a task asked to wait, or to attach its thread.
+    WaitInsideTask,
+    /// `task.wait_on_worker`: a worker asked to wait, or to be attached, outside a task.
     WaitOnWorker,
     /// `task.wait_taken`.
     WaitTaken,
@@ -254,6 +262,7 @@ impl HasErrorCode for TaskError {
             Self::TooManyThreads { .. } => codes::TOO_MANY_THREADS,
             Self::Stopping => codes::STOPPING,
             Self::UnsupportedOnPlatform { .. } => codes::UNSUPPORTED_ON_PLATFORM,
+            Self::WaitInsideTask => codes::WAIT_INSIDE_TASK,
             Self::WaitOnWorker => codes::WAIT_ON_WORKER,
             Self::WaitTaken => codes::WAIT_TAKEN,
             Self::LaneFull => codes::LANE_FULL,
@@ -304,8 +313,11 @@ impl fmt::Display for TaskError {
             Self::UnsupportedOnPlatform { what } => {
                 write!(f, "{what} does not exist on this platform")
             }
+            Self::WaitInsideTask => f.write_str(
+                "a task never waits nor attaches its thread: declare a dependency, a child or a milestone instead",
+            ),
             Self::WaitOnWorker => f.write_str(
-                "a worker never waits: declare a dependency, a child or a milestone instead",
+                "a worker never waits nor is attached: post the work as a task, and let it end",
             ),
             Self::AccountsFull => f.write_str(
                 "every tag of memory is taken: the arenas of the participants have none",
