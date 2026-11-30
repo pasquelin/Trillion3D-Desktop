@@ -346,6 +346,16 @@ fn trial(
         if !shared.board.is_held(slot, code) {
             return Err(failed("every key pressed is held on the board", code));
         }
+        // Read from its ring, or written by the resynchronisation in the place of a lost one.
+        if !seen
+            .iter()
+            .any(|record| record.code == code && record.pressed() == Some(true))
+        {
+            return Err(failed(
+                "the boundary hands over every press, the ones that did not fit included",
+                code,
+            ));
+        }
     }
     // Release all keys but two, a ring's worth at a time; then detach: a release for each
     // key still held, then the detach record; the boundary frees the slot.
