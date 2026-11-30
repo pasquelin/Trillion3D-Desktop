@@ -7,7 +7,7 @@ use std::cell::Cell;
 
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::text::Text;
+use crate::text::{Style, Text};
 
 /// A slider of 0 to 100 by ones, whose value at a point `x` is `(x - 7) / 2` at the scale 1.
 const PERCENT: SliderSpec = SliderSpec {
@@ -1016,8 +1016,88 @@ fn a_drop_over_a_row_lands_before_into_or_after_it() {
     );
 }
 
+const MONITOR_TOOLS: [ToolItem; 3] = [
+    ToolItem::Tool(Icon::Play, false, false),
+    ToolItem::Tool(Icon::Stop, false, false),
+    ToolItem::Tool(Icon::Fullscreen, false, true),
+];
+
+#[test]
+fn a_monitor_gives_its_surface_what_its_bar_and_its_line_leave_and_plays_its_bar() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 400, 300);
+    let mut monitor = Monitor::new(MONITOR_TOOLS.len());
+    let parts = monitor.parts((&text, &look), rect, &MONITOR_TOOLS);
+    let role = text.line_height(look.menu_style);
+    assert_eq!(parts.surface.h, 300 - look.control - role - 2 * look.gap);
+    assert_eq!(parts.role.bottom(), rect.bottom(), "the line at the bottom");
+    let side = look.control;
+    assert_eq!(parts.bar.0, (400 - 3 * side) / 2, "the bar in the middle");
+    let second = (
+        (parts.bar.0 + side + side / 2) as f32,
+        (parts.bar.1 + side / 2) as f32,
+    );
+    let [down, up] = click(second);
+    monitor.event(down, (&text, &look), rect, &MONITOR_TOOLS);
+    assert_eq!(
+        monitor.event(up, (&text, &look), rect, &MONITOR_TOOLS),
+        Some(1)
+    );
+    let mut canvas = canvas(400, 300);
+    let surface = monitor.draw(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        (&MONITOR_TOOLS, "Source"),
+    );
+    assert_eq!(surface, parts.surface);
+    assert_eq!(canvas.pixel(200, 10), Some(look.chassis));
+    // No room: the surface is empty, nothing breaks.
+    let tiny = Rect::new(0, 0, 10, 10);
+    let parts = monitor.parts((&text, &look), tiny, &MONITOR_TOOLS);
+    assert_eq!(parts.surface.h, 0);
+    monitor.draw(
+        &mut canvas,
+        (&text, &look),
+        tiny,
+        (&MONITOR_TOOLS, "Programme"),
+    );
+}
+
+#[test]
+fn a_name_not_saved_keeps_the_room_of_its_mark_and_gives_way_itself() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let mut canvas = canvas(400, 40);
+    let name = "Niveau principal de la démonstration";
+    let saved = draw_document_name(
+        &mut canvas,
+        (&text, &look),
+        ((0, 10), 400),
+        (name, false, look.text),
+    );
+    let unsaved = draw_document_name(
+        &mut canvas,
+        (&text, &look),
+        ((0, 10), 400),
+        (name, true, look.text),
+    );
+    assert_eq!(unsaved, saved + look.modified_mark + look.gap / 2);
+    // Narrow: the name is cut, the mark stays whole within the room.
+    canvas.fill(0, 0, 400, 40, look.panel);
+    let room = 120;
+    let end = draw_document_name(
+        &mut canvas,
+        (&text, &look),
+        ((0, 10), room),
+        (name, true, look.text),
+    );
+    assert!(end <= room, "{end} over {room}");
+    let marked = (0..400).any(|x| (0..40).any(|y| canvas.pixel(x, y) == Some(look.warning)));
+    assert!(marked, "the mark is drawn");
+}
+
 /// The size of the sheet.
-const SHEET: (u32, u32) = (1400, 1400);
+const SHEET: (u32, u32) = (1400, 1700);
 
 /// The components drawn: once seen, drawn again with no allocation.
 fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut ComposedState) {
@@ -1085,6 +1165,19 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
     }
     let row = Rect::new(15 * unit, y, 6 * unit, unit);
     DropZone::draw_landing(canvas, look, (row, row.x + look.indent), Landing::After);
+    // A monitor, and a name not saved.
+    let y = y + unit + look.gap;
+    let frame = Rect::new(unit / 2, y, 8 * unit, 5 * unit);
+    state
+        .monitor
+        .draw(canvas, (text, look), frame, (&MONITOR_TOOLS, "Source"));
+    let at = (frame.right() + unit, text.centred(Style::Row, y, unit));
+    draw_document_name(
+        canvas,
+        (text, look),
+        (at, 6 * unit),
+        ("Niveau principal", true, look.text),
+    );
 }
 
 /// The state of the components drawn.
@@ -1095,6 +1188,7 @@ struct ComposedState {
     panel: Shelves,
     shelf: Shelf,
     bar: BrowserBar,
+    monitor: Monitor,
 }
 
 impl ComposedState {
@@ -1106,6 +1200,7 @@ impl ComposedState {
             panel: Shelves::new(3, 64),
             shelf: shelf(0),
             bar: BrowserBar::new(64),
+            monitor: Monitor::new(MONITOR_TOOLS.len()),
         }
     }
 }

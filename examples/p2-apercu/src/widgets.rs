@@ -60,6 +60,8 @@
 //! | `FloatingWindow` | a window over the editor | `event` → `WindowIntent`; `content` is its room |
 //! | `DropZone` | where a thing dragged is dropped: its outline, a row's landing | `event` → `DropIntent`; `landing` |
 //! | `Waiting` | a group greyed while it waits on something else, saying why | `pass` filters its events; `draw` after its controls |
+//! | `Monitor` | the frame of a monitor: its surface, its bar, which it is | `event` → the tool pressed; `draw` gives the surface |
+//! | `draw_document_name`, `draw_unsaved_mark` | a document's name and the mark of a file not saved | drawn only |
 //! | `EmptyState`, `draw_progress`, `draw_task`, `draw_spinner` | waiting and empty | drawn only |
 //! | `draw_readout`, `draw_help`, `draw_alert`, `draw_block` | words of a line | drawn only |
 //!
@@ -90,6 +92,8 @@ mod empty;
 mod field;
 mod menu;
 mod menu_button;
+mod monitor;
+mod name;
 mod number;
 mod paint;
 mod palette;
@@ -129,6 +133,8 @@ pub(crate) use empty::EmptyState;
 pub(crate) use field::{FieldKind, TextField};
 pub(crate) use menu::{Choices, Menu, MenuEntry, MenuItem};
 pub(crate) use menu_button::MenuButton;
+pub(crate) use monitor::{Monitor, MonitorParts};
+pub(crate) use name::{draw_document_name, draw_unsaved_mark};
 pub(crate) use number::{NumberField, NumberSpec, Shown};
 pub(crate) use palette::Palette;
 pub(crate) use progress::{draw_progress, draw_spinner, draw_task};
