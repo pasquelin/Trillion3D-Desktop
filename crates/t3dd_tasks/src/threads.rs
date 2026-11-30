@@ -420,14 +420,16 @@ impl ThreadRegistry {
             .collect()
     }
 
-    /// The threads listed, each with its place in the list: the place a refusal of class
-    /// names (`task.thread.class_refused`).
-    pub(crate) fn list_with_places(&self) -> Vec<(usize, ThreadRecord)> {
+    /// The threads listed, each with its place in the list — the place a refusal of class
+    /// names (`task.thread.class_refused`) — and what opened it.
+    pub(crate) fn list_with_places(&self) -> Vec<(usize, ThreadRecord, Opened)> {
         lock(&self.records)
             .iter()
             .enumerate()
             .filter_map(|(place, listed)| {
-                listed.as_ref().map(|listed| (place, listed.record.clone()))
+                listed
+                    .as_ref()
+                    .map(|listed| (place, listed.record.clone(), listed.opened))
             })
             .collect()
     }

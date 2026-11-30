@@ -54,3 +54,52 @@ check sees a handle written on the same line as such a container, as in
 `Mutex<Option<ModuleOpener>>`. It does not see a container of a type of your own that holds
 the handle, as in `Mutex<State>` where `State` holds the opener: that case is left to the
 review of the code. Keep a handle in the value of the module, or on one of its threads.
+
+## How the host runs your module
+
+**At the launch.** Each module present is on or off according to `module.<name>.initial_state`.
+Its default comes from the key `initial-state` of the module's manifest, for the profile of
+the launch: `initial-state = { development = "on", shipped = "off" }` turns a module on while
+you develop and off in a shipped game; a host without a window takes the development state.
+Every module must give this key: a catalogue of modules without it (format
+`t3dd.modules.v1`) is refused, and `t3dd project.module.export_catalog` writes it again. The
+modules on are prepared rank by rank, then installed at the first service point once the
+graphs that hold their systems are in force.
+
+**Switching on and off.** `module.enable` and `module.disable` are taken at the next service
+point. A module switched on is prepared in the background and installed only once the graphs
+of its new set of modules are in force, so its systems play from the first step after its
+installation; a module switched off stops at once, its systems stop playing in the same lot.
+A switch undone before it is taken — on then off, or off then on — leaves the module as it
+was, and is said: `module.start_failed` with the code `module.start_cancelled`, or
+`module.stop_cancelled`. Every switch-on that fails — its preparation, its installation, its
+graphs, a module it requires — is said by `module.start_failed`, with the number of the
+command that asked it (0 at the launch) and its code; the modules that require it go off
+with it (`module.requirement_failed`).
+
+**What you are told at the service point.** Each time a set of your settings changes,
+`settings_changed` gives the fields that changed; at your installation, every field. When a
+fact you declared with `reads_fact` changes — or changed while you were being prepared —,
+`facts_changed` gives the names you declared, a family by its pattern. When you asked your
+service (`request_service`), `serve` is called. The service point takes a share of its lot
+(`module.install_budget_fraction`): one stop, installation or service at least per lot, the
+rest at the next one. A step of yours that lasts past that share is said
+(`module.service_overran`): keep long work on your threads.
+
+**If your code panics** at the service point — in `install`, `settings_changed`,
+`facts_changed`, `serve`, `trim` or `stop` — only your module goes off, after the modules that
+require it. Your value is dropped without `stop`; what it wrote in the world before the panic
+stays there; the engine goes on.
+
+**After your stop.** Your facts go absent. Each thread of yours still running is watched: it
+may take the time your setting named by `stop_wait` gives, plus `module.thread_stop_grace_ms`;
+past that, it is said once (`module.stop_left_over`, kind `thread_outlived_stop`). A module
+switched on again waits, within that time, for the threads and the leases of its life before,
+then fails with `module.earlier_thread_alive` or `module.offer_held`.
+
+**Reading the host.** `module.status` gives the generations of the set of modules wanted and
+in force, whether graphs are being compiled, the last graphs refused and why, the mode of
+authority awaited, the lots that came without the host, the steps past their share, the
+threads still watched, and each module blocked with the capability it misses.
+`task.thread.list` gives, for each thread a module opened, the module, its life and its
+index.

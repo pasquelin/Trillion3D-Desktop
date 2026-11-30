@@ -22,6 +22,7 @@ mod foundation;
 mod global;
 mod passes;
 mod service;
+mod service_nodes;
 mod tally;
 
 /// The steps a track of nothing plays before it falls asleep, at most: it falls asleep at the

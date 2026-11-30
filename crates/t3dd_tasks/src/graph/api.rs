@@ -5,7 +5,7 @@
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use t3dd_base::ModuleName;
+use t3dd_base::{ModuleName, MonotonicClock};
 
 use super::GraphWork;
 use super::body::{NodeTask, accept_signal, mark_as_range, withdraw_signal};
@@ -16,7 +16,7 @@ use super::spec::{AccessSet, Determinism, GpuVariantId, GraphSpec, NodeOrigin};
 use super::table::{GraphSlot, PortId};
 use crate::fixed::{PooledTask, TaskKind, TaskPayload};
 use crate::participant::{
-    NodeRank, Poster, Route, Scheduler, TaskContext, TaskError, post_ref, run_pooled,
+    NodeRank, Poster, Route, Scheduler, Shared, TaskContext, TaskError, post_ref, run_pooled,
 };
 use crate::queue::{Band, TaskRef};
 
@@ -74,6 +74,43 @@ pub struct NodeReading {
     pub suspended: bool,
 }
 
+/// What compiles a graph without the scheduler in hand (`Scheduler::graph_compiler`): a
+/// clonable handle on the shared state, for a work of the background that compiles while the
+/// owner of the scheduler keeps it. It reads what `Scheduler` reads — the places of the
+/// participants, the clock — and compiles as it does; binding and installing stay with
+/// `Scheduler` and the service lot. Its cost: one clone of an `Arc` per handle.
+#[derive(Clone)]
+pub struct GraphCompiler {
+    shared: Arc<Shared>,
+}
+
+impl GraphCompiler {
+    /// Time 1 (§3.7): compiles `spec`, as `Scheduler::compile_graph` does.
+    ///
+    /// # Errors
+    ///
+    /// Those of `Scheduler::compile_graph`.
+    pub fn compile_graph(&self, spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
+        compile(spec)
+    }
+
+    /// The places of the participants, as `Scheduler::participant_slots` gives them.
+    pub fn participant_slots(&self) -> usize {
+        self.shared.participant_count()
+    }
+
+    /// The clock of the scheduler, as `Scheduler::clock` gives it.
+    pub fn clock(&self) -> MonotonicClock {
+        self.shared.clock
+    }
+}
+
+impl core::fmt::Debug for GraphCompiler {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("GraphCompiler").finish_non_exhaustive()
+    }
+}
+
 impl Scheduler {
     /// Time 1 (§3.7): compiles `spec`, off the frame and without the world. The same spec
     /// always gives the same graph.
@@ -85,6 +122,13 @@ impl Scheduler {
     /// `task.gpu_variant_on_deterministic_node`.
     pub fn compile_graph(&self, spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
         compile(spec)
+    }
+
+    /// What compiles a graph without the scheduler in hand: a work of the background holds it.
+    pub fn graph_compiler(&self) -> GraphCompiler {
+        GraphCompiler {
+            shared: Arc::clone(&self.shared),
+        }
     }
 
     /// Reserves a slot of graph (§3.7): the table grows by a segment when it must. Off the
