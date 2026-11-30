@@ -185,8 +185,9 @@ mod set {
     ///
     /// Each event goes into the queue the boundary reads, then advances the slot of its
     /// injected device as a real device's: the next boundary hands it over in its order, by
-    /// its time. Every event is checked before any is written; a full queue refuses the events
-    /// that do not fit, and the answer says how many passed (warning `input.ring_full`).
+    /// its time. Every event is checked before any is written, the first refusal met said; at
+    /// a full queue, the event that does not fit and those after it are not injected, and the
+    /// answer says those that passed (warning `input.ring_full`).
     #[command(
         name = "input.event.simulate",
         effect = control,

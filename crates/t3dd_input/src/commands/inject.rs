@@ -8,7 +8,7 @@ use t3dd_command::CommandError;
 
 use super::status::{InputState, kind_name};
 use crate::devices::InputDeviceId;
-use crate::inject::{InjectedEvent, InputError};
+use crate::inject::{CheckedInjection, InjectedEvent, InputError, QueueFull};
 use crate::record::{InputKind, NO_WINDOW, PAIR, TouchPhase, text_pieces};
 
 /// One event to inject, as a call writes it.
@@ -92,13 +92,13 @@ fn refused(error: InputError, at: usize) -> CommandError {
     )
 }
 
-/// The refusal of a call of more events than `input.inject.max_events`.
-fn too_many(events: usize, most: u32) -> CommandError {
+/// The refusal of a call of more events than `input.inject.max_events`, a text counting one
+/// event per piece.
+fn too_many(most: u32) -> CommandError {
     CommandError::new(
         t3dd_command::codes::LIMIT_EXCEEDED,
         t3dd_base::message!(
-            "the call injects {events} events, more than input.inject.max_events ({most})",
-            events = events,
+            "the call injects more events than input.inject.max_events ({most}), a text counting one event per piece",
             most = most;
             hint = "inject fewer events per call"
         ),
@@ -117,21 +117,25 @@ fn phase_of(name: &str) -> Option<TouchPhase> {
 }
 
 impl InputState {
-    /// The events of `args`, a text cut into its pieces, each checked as the door checks it:
-    /// nothing is written.
+    /// The events of `args`, a text cut into its pieces, each checked as the door checks it
+    /// and its record made: nothing is written. One pass, in the order of the call.
     ///
     /// # Errors
     ///
-    /// The first event the door refuses, or a text of more pieces than
-    /// `input.inject.max_events` (`input.text_too_long`); then more events than it
-    /// (`command.limit_exceeded`).
+    /// The first refusal met: more events in the call than `input.inject.max_events`
+    /// (`command.limit_exceeded`), before anything is reserved; then, event by event, what the
+    /// door refuses, or a text of more pieces than that bound (`input.text_too_long`); and,
+    /// once the pieces of the events so far are more than it, `command.limit_exceeded`.
     pub(crate) fn check<'a>(
         &self,
         args: &'a SimulateArgs,
-    ) -> Result<Vec<InjectedEvent<'a>>, CommandError> {
+    ) -> Result<Vec<CheckedInjection<'a>>, CommandError> {
         let most = usize::try_from(self.max_events).unwrap_or(usize::MAX);
+        if args.events.len() > most {
+            return Err(too_many(self.max_events));
+        }
         let now = self.clock.now();
-        let mut events = Vec::with_capacity(args.events.len());
+        let mut checked = Vec::with_capacity(args.events.len());
         for (at, asked) in args.events.iter().enumerate() {
             let kind = InputKind::ALL
                 .iter()
@@ -155,39 +159,43 @@ impl InputState {
                 pressure: asked.pressure,
                 text: None,
             };
-            if kind != InputKind::Text {
-                self.port
-                    .check(&event)
-                    .map_err(|error| refused(error, at))?;
-                events.push(event);
-                continue;
+            if kind == InputKind::Text {
+                let text = asked
+                    .text
+                    .as_deref()
+                    .ok_or_else(|| refused(InputError::MissingArgument, at))?;
+                for (piece_at, piece) in text_pieces(text).enumerate() {
+                    if piece_at >= most {
+                        return Err(refused(InputError::TextTooLong, at));
+                    }
+                    let piece = InjectedEvent {
+                        text: Some(piece),
+                        ..event
+                    };
+                    checked.push(
+                        self.port
+                            .check(&piece)
+                            .map_err(|error| refused(error, at))?,
+                    );
+                }
+            } else {
+                checked.push(
+                    self.port
+                        .check(&event)
+                        .map_err(|error| refused(error, at))?,
+                );
             }
-            let text = asked
-                .text
-                .as_deref()
-                .ok_or_else(|| refused(InputError::MissingArgument, at))?;
-            if text_pieces(text).count() > most {
-                return Err(refused(InputError::TextTooLong, at));
-            }
-            for piece in text_pieces(text) {
-                let piece = InjectedEvent {
-                    text: Some(piece),
-                    ..event
-                };
-                self.port
-                    .check(&piece)
-                    .map_err(|error| refused(error, at))?;
-                events.push(piece);
+            if checked.len() > most {
+                return Err(too_many(self.max_events));
             }
         }
-        if events.len() > most {
-            return Err(too_many(events.len(), self.max_events));
-        }
-        Ok(events)
+        Ok(checked)
     }
 
     /// Injects the events of `args`, in their order, and writes what passed in `result`:
-    /// whether the queue filled before the last.
+    /// whether the queue filled before the last. Each was checked once, before any is
+    /// written: only a full queue stops the call, and the events from the first that did not
+    /// fit on are not injected.
     ///
     /// # Errors
     ///
@@ -197,14 +205,13 @@ impl InputState {
         args: &SimulateArgs,
         result: &mut SimulateResult,
     ) -> Result<bool, CommandError> {
-        for event in self.check(args)? {
-            match self.port.push(&event) {
+        for checked in self.check(args)? {
+            match self.port.write(&checked, || {}) {
                 Ok(number) => {
                     result.injections.push(number.0);
                     result.accepted += 1;
                 }
-                Err(InputError::RingFull) => return Ok(true),
-                Err(error) => return Err(refused(error, result.injections.len())),
+                Err(QueueFull) => return Ok(true),
             }
         }
         Ok(false)

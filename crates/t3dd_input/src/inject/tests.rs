@@ -267,12 +267,14 @@ fn writer(
             return false;
         }
         let mut waited = true;
-        let pushed = port.push_then(&event, || {
-            step.store(queued, Ordering::Release);
-            waited = wait_for(&step, resume);
+        let pushed = port.check(&event).map(|checked| {
+            port.write(&checked, || {
+                step.store(queued, Ordering::Release);
+                waited = wait_for(&step, resume);
+            })
         });
         step.store(done, Ordering::Release);
-        waited && pushed.is_ok()
+        waited && matches!(pushed, Ok(Ok(_)))
     })
 }
 

@@ -604,6 +604,38 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
             "{call}"
         );
     }
+    // A call of two faults: the first met is said. The events of the call are counted
+    // before any is checked; then, event by event, its own refusals, and the pieces so far.
+    let key = r#"{"kind":"key","code":1,"value":[1.0,0.0]}"#;
+    let past = r#"{"kind":"key","code":600,"value":[1.0,0.0]}"#;
+    let stale = r#"{"kind":"key","code":1,"value":[1.0,0.0],"device":"99v1"}"#;
+    let long_text = format!(
+        r#"{{"kind":"text","code":0,"value":[0.0,0.0],"text":"{}"}}"#,
+        "é".repeat(80)
+    );
+    let two_pieces = format!(
+        r#"{{"kind":"text","code":0,"value":[0.0,0.0],"text":"{}"}}"#,
+        "é".repeat(20)
+    );
+    for (events, code) in [
+        (
+            [key, past, key, key].join(","),
+            t3dd_command::codes::LIMIT_EXCEEDED,
+        ),
+        ([stale, long_text.as_str()].join(","), codes::UNKNOWN_DEVICE),
+        ([long_text.as_str(), stale].join(","), codes::TEXT_TOO_LONG),
+        (
+            [two_pieces.as_str(), two_pieces.as_str(), past].join(","),
+            t3dd_command::codes::LIMIT_EXCEEDED,
+        ),
+    ] {
+        let call = format!(r#"{{"events":[{events}]}}"#);
+        assert_eq!(
+            gate.refusal(ctx.world, "input.event.simulate", &call)?,
+            code.as_str(),
+            "{call}"
+        );
+    }
     for (name, args) in [
         ("input.device.get", r#"{"id":"99v1"}"#),
         ("input.state.get", r#"{"device":"99v1"}"#),
