@@ -881,7 +881,7 @@ fn producer_line(
 
 /// The times of the system the ring of the window refused, as `input.status` says them.
 fn window_stamps_rejected(world: &World) -> Outcome<u64> {
-    Ok(producer_line(&world.resource::<InputState>()?, "window")?.stamp_rejected)
+    Ok(producer_line(&*world.resource::<InputState>()?, "window")?.stamp_rejected)
 }
 
 /// Fixed (structure): how much earlier than its receipt the tests date a time of the system,
