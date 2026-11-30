@@ -18,14 +18,20 @@ pub(crate) struct Found<'a> {
     pub(crate) query: &'a str,
 }
 
+/// Whether `name` holds the words of `query` (letters of either case alike); an empty query is
+/// held by every name.
+pub(super) fn holds(name: &str, query: &str) -> bool {
+    let query = query.trim();
+    query.is_empty()
+        || name
+            .char_indices()
+            .any(|(at, _)| starts_alike(&name[at..], query))
+}
+
 impl Found<'_> {
     /// Whether `name` holds the query.
     fn holds(&self, name: &str) -> bool {
-        let query = self.query.trim();
-        query.is_empty()
-            || name
-                .char_indices()
-                .any(|(at, _)| starts_alike(&name[at..], query))
+        holds(name, self.query)
     }
 
     /// The index among all the lines of the line found at `index`.

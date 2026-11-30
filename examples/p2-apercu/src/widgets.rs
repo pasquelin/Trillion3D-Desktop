@@ -29,7 +29,7 @@
 //! |---|---|---|
 //! | `TextField` | a line of text, a search | `event` → `Edited`, `Submitted`, `Reverted`; `draw` |
 //! | `NumberField`, `VectorField` | a number dragged or typed; X Y Z | `event` → `Changed`, `Committed` |
-//! | `Slider` | a value on a rail | `event` → `Changed`, `Committed` |
+//! | `Slider` | a value on a rail; a span, two thumbs on it | `event` → `Changed`, `Committed`; `event_span` → `SpanIntent` |
 //! | `Select` | a list to choose from | `event` → `Chosen`; `draw`, then `draw_menu` last |
 //! | `Menu` | a context menu, a submenu | `open(point)`; `event` → `Chosen`, `ChosenIn`; `draw` last |
 //! | `ColorField` | a swatch, its value, its picker | `event` → `ColorIntent`; `draw`, then `draw_picker` |
@@ -37,9 +37,11 @@
 //! | `Button`, `ToolButton`, `ButtonState` | a button with words, with a glyph | `ButtonState::event` → `Pressed` |
 //! | `Toggle`, `Checkbox` | on or off | `event` → `Toggled` |
 //! | `Segmented`, `RadioList`, `Palette` | one answer out of several: buttons, rounds, swatches | `event` → `Chosen` |
+//! | `BrowserBar` | the bar of a collection: search, order, icons or list, tile size, « ⋯ » | `event` → `BarIntent`; `draw_menu` last |
 //! | `Combo` | a field that proposes: free entry, search with suggestions | `event` → `ComboIntent`; `draw_list` last |
 //! | `MenuButton` | a button that opens a menu | `event` → `Opened`, `Chosen`; `draw_menu` last |
 //! | `Dialog` | confirm, alert, prompt over a veil | `event` → `DialogIntent`; Enter, Escape |
+//! | `Shelves` (with `Catalog`) | things to add by category: a search, sections, lines | `event` → `ShelfIntent` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
 //! | `Chip`, `Link`, `draw_tag`, `draw_keys` | a filter, a link, a tag, the keys of a shortcut | `ButtonState` for the first two |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
@@ -47,13 +49,19 @@
 //! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
 //! | `TabStrip`, `NavList` | tabs; the categories of a window | `event` → `TabIntent`; `Chosen` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
+//! | `ColumnHead` | the titles of columns that sort, over a table or a tree | `event` → the new sort |
 //! | `TreeRow` | a row of a tree | `event` → `RowIntent`; renamed by a `TextField` |
+//! | `ScrolledTree` (with `Branches`) | a tree that scrolls, only its rows in view read | `event` → `TreeIntent` |
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` |
 //! | `Toolbar` | a bar of tools and its rules | `event` → the index pressed |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
 //! | `Tooltip` | the bubble of help | `hover`, `Tick`; `draw` last |
 //! | `Toast` | a notification | `Toast::place`; `event` → `ToastIntent` |
 //! | `FloatingWindow` | a window over the editor | `event` → `WindowIntent`; `content` is its room |
+//! | `DropZone` | where a thing dragged is dropped: its outline, a row's landing | `event` → `DropIntent`; `landing` |
+//! | `Waiting` | a group greyed while it waits on something else, saying why | `pass` filters its events; `draw` after its controls |
+//! | `Monitor` | the frame of a monitor: its surface, its bar, which it is | `event` → the tool pressed; `draw` gives the surface |
+//! | `draw_document_name`, `draw_unsaved_mark` | a document's name and the mark of a file not saved | drawn only |
 //! | `EmptyState`, `draw_progress`, `draw_task`, `draw_spinner` | waiting and empty | drawn only |
 //! | `draw_readout`, `draw_help`, `draw_alert`, `draw_block` | words of a line | drawn only |
 //!
@@ -62,25 +70,30 @@
 //! a part (`pointer`); one answer out of several (`choice`); the frame of a field and the surface
 //! of what floats (`paint`); the floating list (`menu`: the context menu, a submenu, the list of
 //! a select, the list of a file, the proposals of a field); the filter of a list by the words
-//! typed (`combo::Found`).
+//! typed (`combo::Found`); the lines in view of a list, a table, a tree, a grid (`scroll::Rows`).
 //!
 //! Drawing a control already seen allocates nothing; the text a field edits lives in storage
 //! reserved when its state is made. No ring of focus (the chart forbids it): a field being edited
 //! shows its caret and its selection.
 
 mod asset;
+mod browser_bar;
 mod button;
+mod category;
 mod chip;
 mod choice;
 mod color;
 mod combo;
 mod crumbs;
 mod dialog;
+mod drop;
 mod edit;
 mod empty;
 mod field;
 mod menu;
 mod menu_button;
+mod monitor;
+mod name;
 mod number;
 mod paint;
 mod palette;
@@ -102,20 +115,26 @@ mod toolbar;
 mod tooltip;
 mod tree;
 mod vector;
+mod waiting;
 mod window;
 
 pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
+pub(crate) use browser_bar::{BarIntent, BarLay, BarView, BarWords, BrowserBar};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
+pub(crate) use category::{Catalog, ShelfIntent, Shelves};
 pub(crate) use chip::{Chip, Link, draw_keys, draw_tag};
 pub(crate) use choice::{Answer, RadioList, Segmented};
 pub(crate) use color::{ColorField, ColorIntent};
 pub(crate) use combo::{Combo, ComboIntent};
 pub(crate) use crumbs::Crumbs;
 pub(crate) use dialog::{Dialog, DialogIntent, DialogKind, DialogWords};
+pub(crate) use drop::{DropIntent, DropTone, DropZone, Landing};
 pub(crate) use empty::EmptyState;
 pub(crate) use field::{FieldKind, TextField};
 pub(crate) use menu::{Choices, Menu, MenuEntry, MenuItem};
 pub(crate) use menu_button::MenuButton;
+pub(crate) use monitor::{Monitor, MonitorParts};
+pub(crate) use name::{draw_document_name, draw_unsaved_mark};
 pub(crate) use number::{NumberField, NumberSpec, Shown};
 pub(crate) use palette::Palette;
 pub(crate) use progress::{draw_progress, draw_spinner, draw_task};
@@ -127,16 +146,17 @@ pub(crate) use scroll::ScrollBar;
 pub(crate) use section::{SectionHead, SectionSpec};
 pub(crate) use select::Select;
 pub(crate) use setting::SettingLine;
-pub(crate) use slider::{Slider, SliderSpec};
-pub(crate) use table::{Cells, Column, Order, Table, TableIntent};
+pub(crate) use slider::{Slider, SliderSpec, Span, SpanIntent};
+pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavList, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::{Checkbox, Tick, Toggle};
 pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
 pub(crate) use toast::{Toast, ToastIntent};
 pub(crate) use toolbar::{Lay, ToolItem, Toolbar};
 pub(crate) use tooltip::{Placement, Tip, Tooltip};
-pub(crate) use tree::{RowIntent, TreeRow, TreeSpec};
+pub(crate) use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
 pub(crate) use vector::{VectorField, VectorIntent};
+pub(crate) use waiting::Waiting;
 pub(crate) use window::{FloatingWindow, WindowIntent};
 
 use crate::canvas::{Pixel, rgb};
@@ -398,6 +418,8 @@ pub(crate) struct Look {
     pub(crate) scroll_inset: i64,
     /// The opacity of the thumb of a bar of scrolling at rest, out of 255 (full under the pointer).
     pub(crate) scroll_rest_opacity: u8,
+    /// The room a list that scrolls keeps at its end, for the bar drawn over it.
+    pub(crate) scroll_room: i64,
     /// The pixels the pointer moves before a press on a number becomes a drag.
     pub(crate) drag_threshold: f32,
     /// How much Shift multiplies a step.
@@ -502,6 +524,14 @@ pub(crate) struct Look {
     pub(crate) tile: (i64, i64, i64),
     /// How much of the color of its kind the ground of a tile takes, out of 255.
     pub(crate) tile_tint: u8,
+    /// The pixels a press on smaller or larger changes the side of a tile by.
+    pub(crate) tile_step: i64,
+    /// The width of the search in the title of a panel, and the least it shrinks to.
+    pub(crate) header_search: (i64, i64),
+    /// The outline of a place a drag is over, and of a zone of a list (also the rule of insertion).
+    pub(crate) drop_edge: (i64, i64),
+    /// The milliseconds a drag rests on a folded folder before it opens.
+    pub(crate) drop_open_delay: u64,
 }
 
 /// Default (setting): the shadow of what floats, black at 55 % (the chart's `0 8px 24px`).
@@ -562,6 +592,7 @@ impl Look {
             scroll_thumb: (px(6.0), px(24.0)),
             scroll_inset: px(2.0),
             scroll_rest_opacity: 128,
+            scroll_room: px(8.0),
             drag_threshold: (4.0 * scale) as f32,
             shift_factor: 10.0,
             decimal: ',',
@@ -612,8 +643,12 @@ impl Look {
             dialog_padding: px(16.0),
             palette_swatch: px(20.0),
             tile_row: px(44.0),
-            tile: (px(96.0), px(64.0), px(256.0)),
+            tile: (px(96.0), px(64.0), px(208.0)),
             tile_tint: 40,
+            tile_step: px(24.0),
+            header_search: (px(280.0), px(140.0)),
+            drop_edge: (theme::EDGE_PIXELS.max(px(1.0)), px(2.0)),
+            drop_open_delay: 600,
         }
     }
 
@@ -677,5 +712,9 @@ impl std::fmt::Debug for Small {
 
 #[cfg(test)]
 mod chart_tests;
+#[cfg(test)]
+mod composed_tests;
+#[cfg(test)]
+mod test_kit;
 #[cfg(test)]
 mod tests;

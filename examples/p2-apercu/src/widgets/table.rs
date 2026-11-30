@@ -3,7 +3,12 @@
 //! on the soft accent and no ground under the pointer (a list does not take a hover); only the
 //! rows in view are drawn. A narrow table lets go of columns in the order they give, the first
 //! column always kept.
+//!
+//! The head of the columns is its own component ([`ColumnHead`]): the titles, the order shown by
+//! a chevron, the columns let go when narrow; it stays out of what scrolls, over a table or over a
+//! tree with columns, and gives both one geometry ([`ColumnHead::spans`]).
 
+use super::scroll::Rows;
 use super::{Event, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::{self, Icon};
@@ -52,20 +57,27 @@ pub(crate) enum TableIntent {
     Open(usize),
 }
 
+/// The head of columns: their titles, the order chosen by a press on one, kept by the caller.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ColumnHead {
+    /// The sort.
+    pub(crate) sort: Option<(usize, Order)>,
+    /// Whether a third click on a head goes back to the order of the data.
+    pub(crate) back_to_data: bool,
+    /// The title the main button went down on.
+    down: Option<usize>,
+}
+
 /// The state of a table, kept by the caller with its rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Table {
-    /// The sort.
-    pub(crate) sort: Option<(usize, Order)>,
+    /// Its head.
+    pub(crate) head: ColumnHead,
     /// The row chosen.
     pub(crate) chosen: Option<usize>,
-    /// Whether a third click on a head goes back to the order of the data.
-    pub(crate) back_to_data: bool,
-    /// The head the main button went down on.
-    down_head: Option<usize>,
 }
 
-impl Table {
+impl ColumnHead {
     /// The columns of `columns` shown in a table `width` wide: those let go when narrow are off.
     fn shown(columns: &[Column<'_>], width: i64) -> [bool; MAX_COLUMNS] {
         let mut shown = [false; MAX_COLUMNS];
@@ -95,8 +107,9 @@ impl Table {
         shown
     }
 
-    /// The left and the width of each column shown in the table at `rect`.
-    fn spans(columns: &[Column<'_>], rect: Rect) -> [Option<(i64, i64)>; MAX_COLUMNS] {
+    /// The left and the width of each column shown across `rect`: the head and the rows it
+    /// stands over share them.
+    pub(crate) fn spans(columns: &[Column<'_>], rect: Rect) -> [Option<(i64, i64)>; MAX_COLUMNS] {
         let shown = Self::shown(columns, rect.w);
         let mut spans = [None; MAX_COLUMNS];
         let others: i64 = columns
@@ -122,88 +135,62 @@ impl Table {
         spans
     }
 
-    /// Takes `event` for the table at `rect` (its head the first line) of `columns` and `cells`,
-    /// scrolled down by `offset` pixels.
-    pub(crate) fn event<C: Cells + ?Sized>(
+    /// The title under `x`, of the columns at `spans`.
+    fn column_at(spans: &[Option<(i64, i64)>; MAX_COLUMNS], x: f32) -> Option<usize> {
+        spans.iter().position(|span| {
+            span.is_some_and(|(left, width)| x >= left as f32 && x < (left + width) as f32)
+        })
+    }
+
+    /// Takes `event` for the head at `rect` of `columns`: the new sort on a click released on the
+    /// title it went down on (up, then down, then back to the order of the data if allowed).
+    pub(crate) fn event(
         &mut self,
         event: Event<'_>,
-        look: &Look,
-        (rect, offset): (Rect, i64),
-        (columns, cells): (&[Column<'_>], &C),
-    ) -> TableIntent {
-        let head = Rect::new(rect.x, rect.y, rect.w, look.control);
-        let body = Rect::new(rect.x, head.bottom(), rect.w, rect.h - head.h);
+        rect: Rect,
+        columns: &[Column<'_>],
+    ) -> Option<Option<(usize, Order)>> {
         let spans = Self::spans(columns, rect);
-        let column_at = |x: f32| {
-            spans.iter().position(|span| {
-                span.is_some_and(|(left, width)| x >= left as f32 && x < (left + width) as f32)
-            })
-        };
-        let row_at = |y: f32| {
-            let row = ((y - body.y as f32 + offset as f32) / look.control as f32).floor();
-            (row >= 0.0)
-                .then_some(row as usize)
-                .filter(|row| *row < cells.rows())
-        };
         match event {
-            Event::Down(point, _) if head.contains(point) => {
-                self.down_head = column_at(point.0);
-                TableIntent::None
+            Event::Down(point, _) => {
+                self.down = rect
+                    .contains(point)
+                    .then(|| Self::column_at(&spans, point.0))
+                    .flatten();
+                None
             }
-            Event::Up(point, _) if head.contains(point) => {
-                let Some(column) = self
-                    .down_head
-                    .take()
-                    .filter(|down| Some(*down) == column_at(point.0))
-                else {
-                    return TableIntent::None;
-                };
-                self.sort = match self.sort {
-                    Some((sorted, Order::Up)) if sorted == column => Some((column, Order::Down)),
-                    Some((sorted, Order::Down)) if sorted == column && self.back_to_data => None,
-                    _ => Some((column, Order::Up)),
-                };
-                TableIntent::Sort(self.sort)
-            }
-            Event::Down(point, _) if body.contains(point) => match row_at(point.1) {
-                Some(row) if self.chosen == Some(row) => TableIntent::Open(row),
-                Some(row) => {
-                    self.chosen = Some(row);
-                    TableIntent::Choose(row)
+            Event::Up(point, _) => {
+                let down = self.down.take()?;
+                if !rect.contains(point) || Self::column_at(&spans, point.0) != Some(down) {
+                    return None;
                 }
-                None => TableIntent::None,
-            },
-            Event::Key(Key::Down, _) if cells.rows() > 0 => {
-                let row = self.chosen.map_or(0, |row| (row + 1).min(cells.rows() - 1));
-                self.chosen = Some(row);
-                TableIntent::Choose(row)
+                self.sort = match self.sort {
+                    Some((sorted, Order::Up)) if sorted == down => Some((down, Order::Down)),
+                    Some((sorted, Order::Down)) if sorted == down && self.back_to_data => None,
+                    _ => Some((down, Order::Up)),
+                };
+                Some(self.sort)
             }
-            Event::Key(Key::Up, _) if cells.rows() > 0 => {
-                let row = self.chosen.map_or(0, |row| row.saturating_sub(1));
-                self.chosen = Some(row);
-                TableIntent::Choose(row)
+            Event::FocusLost => {
+                self.down = None;
+                None
             }
-            Event::Key(Key::Enter, _) => self.chosen.map_or(TableIntent::None, TableIntent::Open),
-            Event::Up(..) | Event::FocusLost => {
-                self.down_head = None;
-                TableIntent::None
-            }
-            _ => TableIntent::None,
+            _ => None,
         }
     }
 
-    /// Draws the table at `rect` of `columns` and `cells`, scrolled down by `offset` pixels: only
-    /// the rows in view.
-    pub(crate) fn draw<C: Cells + ?Sized>(
+    /// Draws the head at `rect` of `columns`: each title muted, the chevron of the order after
+    /// the title sorted.
+    pub(crate) fn draw(
         &self,
         canvas: &mut Canvas,
         text: &Text,
         look: &Look,
-        (rect, offset): (Rect, i64),
-        (columns, cells): (&[Column<'_>], &C),
+        rect: Rect,
+        columns: &[Column<'_>],
     ) {
         let spans = Self::spans(columns, rect);
-        let head = Rect::new(rect.x, rect.y, rect.w, look.control);
+        let head = rect;
         let style = look.menu_style;
         for (index, column) in columns.iter().enumerate().take(MAX_COLUMNS) {
             let Some((left, width)) = spans[index] else {
@@ -238,17 +225,76 @@ impl Table {
                 );
             }
         }
+    }
+}
+
+impl Table {
+    /// Takes `event` for the table at `rect` (its head the first line) of `columns` and `cells`,
+    /// scrolled down by `offset` pixels.
+    pub(crate) fn event<C: Cells + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        (rect, offset): (Rect, i64),
+        (columns, cells): (&[Column<'_>], &C),
+    ) -> TableIntent {
+        let head = Rect::new(rect.x, rect.y, rect.w, look.control);
         let body = Rect::new(rect.x, head.bottom(), rect.w, rect.h - head.h);
-        let row_height = look.control;
-        let first = usize::try_from(offset.max(0) / row_height.max(1)).unwrap_or(0);
-        let mut row = first;
-        loop {
-            let index = i64::try_from(row).unwrap_or(i64::MAX);
-            let y = body.y + index * row_height - offset;
-            if row >= cells.rows() || y >= body.bottom() {
-                break;
+        if let Some(sort) = self.head.event(event, head, columns) {
+            return TableIntent::Sort(sort);
+        }
+        let rows = Rows {
+            view: body,
+            pitch: look.control,
+            count: cells.rows(),
+            offset,
+        };
+        match event {
+            Event::Down(point, _) if body.contains(point) => match rows.at(point) {
+                Some(row) if self.chosen == Some(row) => TableIntent::Open(row),
+                Some(row) => {
+                    self.chosen = Some(row);
+                    TableIntent::Choose(row)
+                }
+                None => TableIntent::None,
+            },
+            Event::Key(Key::Down, _) if cells.rows() > 0 => {
+                let row = self.chosen.map_or(0, |row| (row + 1).min(cells.rows() - 1));
+                self.chosen = Some(row);
+                TableIntent::Choose(row)
             }
-            let line = Rect::new(body.x, y, body.w, row_height);
+            Event::Key(Key::Up, _) if cells.rows() > 0 => {
+                let row = self.chosen.map_or(0, |row| row.saturating_sub(1));
+                self.chosen = Some(row);
+                TableIntent::Choose(row)
+            }
+            Event::Key(Key::Enter, _) => self.chosen.map_or(TableIntent::None, TableIntent::Open),
+            _ => TableIntent::None,
+        }
+    }
+
+    /// Draws the table at `rect` of `columns` and `cells`, scrolled down by `offset` pixels: only
+    /// the rows in view.
+    pub(crate) fn draw<C: Cells + ?Sized>(
+        &self,
+        canvas: &mut Canvas,
+        text: &Text,
+        look: &Look,
+        (rect, offset): (Rect, i64),
+        (columns, cells): (&[Column<'_>], &C),
+    ) {
+        let spans = ColumnHead::spans(columns, rect);
+        let head = Rect::new(rect.x, rect.y, rect.w, look.control);
+        self.head.draw(canvas, text, look, head, columns);
+        let body = Rect::new(rect.x, head.bottom(), rect.w, rect.h - head.h);
+        let rows = Rows {
+            view: body,
+            pitch: look.control,
+            count: cells.rows(),
+            offset,
+        };
+        for row in rows.seen() {
+            let line = rows.place(row);
             if self.chosen == Some(row) {
                 paint::rounded(
                     canvas,
@@ -288,7 +334,6 @@ impl Table {
                     );
                 }
             }
-            row += 1;
         }
     }
 }

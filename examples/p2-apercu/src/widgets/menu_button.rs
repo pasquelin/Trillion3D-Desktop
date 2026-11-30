@@ -3,7 +3,7 @@
 //! that turn on and off.
 
 use super::menu::{Lines, Menu};
-use super::{Button, ButtonKind, ButtonState, Event, Intent, Look, Rect};
+use super::{Button, ButtonKind, ButtonState, Event, Intent, Look, Rect, ToolButton, ToolHost};
 use crate::canvas::Canvas;
 use crate::icons::{self, Icon};
 use crate::text::{Cut, Text};
@@ -93,6 +93,26 @@ impl MenuButton {
             rect.y + (rect.h - side) / 2,
             side,
             ink,
+        );
+    }
+
+    /// Draws the button as a glyph alone at `host` with its top left at `at` (the menu « ⋯ » of a
+    /// bar), raised while its menu is open.
+    pub(crate) fn draw_glyph(
+        &self,
+        canvas: &mut Canvas,
+        look: &Look,
+        (host, icon): (ToolHost, Icon),
+        at: (i64, i64),
+    ) {
+        let active = self.menu.is_open();
+        ToolButton::draw(
+            canvas,
+            look,
+            (host, icon),
+            at,
+            &self.button,
+            (active, false, None),
         );
     }
 

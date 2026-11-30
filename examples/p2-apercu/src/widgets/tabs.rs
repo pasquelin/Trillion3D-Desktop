@@ -13,6 +13,7 @@
 //! A click on a tab chooses it; on its button, closes it; a right click asks for its menu.
 
 use super::choice::{Answer, Choice};
+use super::name::draw_unsaved_mark;
 use super::pointer::Pointer;
 use super::{Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
@@ -244,12 +245,7 @@ impl TabStrip {
                     ink,
                 );
             } else if tab.unsaved {
-                paint::disc(
-                    canvas,
-                    center,
-                    look.modified_mark as f32 / 2.0,
-                    look.warning,
-                );
+                draw_unsaved_mark(canvas, look, center);
             }
         }
     }
