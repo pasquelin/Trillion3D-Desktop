@@ -6,7 +6,7 @@ use std::error::Error;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -33,11 +33,11 @@ mod wire_fuzz;
 
 type Outcome = Result<(), Box<dyn Error>>;
 
-/// A read that never waits for ever: a test that fails fails, it does not hang. Not a measure:
-/// every test waits for a fact, this bounds a fact that never comes.
+/// Fixed (structure): a read that never waits for ever: a test that fails fails, it does not
+/// hang. Not a measure: every test waits for a fact, this bounds a fact that never comes.
 const READ_GUARD: Duration = Duration::from_secs(30);
 
-/// The events one turn of a test takes at most.
+/// Fixed (structure): the events one turn of a test takes at most.
 const EVENTS_OF_A_TURN: usize = 16;
 
 /// The number of the next folder of a test.
@@ -374,6 +374,39 @@ fn welcomed(stream: &mut impl std::io::Read) -> Result<(u32, bool), Box<dyn Erro
     }
 }
 
+/// Writes `sent` to `raw`, then reads the welcome and `answers` answers, on a thread of its own
+/// while the endpoint turns at `start`, which the thread wakes once done: the length of the
+/// longest answer. A message longer than the buffers is written while the endpoint reads it.
+fn read_while_turning(
+    stepped: &mut Stepped,
+    raw: &UnixStream,
+    sent: Vec<u8>,
+    answers: u64,
+    start: Instant,
+) -> Result<usize, Box<dyn Error>> {
+    let read = Arc::new(AtomicUsize::new(0));
+    let longest = Arc::new(AtomicUsize::new(0));
+    let reader = {
+        let (read, longest) = (Arc::clone(&read), Arc::clone(&longest));
+        let mut raw = raw.try_clone()?;
+        let waker = stepped.endpoint.handle().outbound_waker();
+        std::thread::spawn(move || -> std::io::Result<()> {
+            send_raw(&mut raw, &sent)?;
+            read_raw(&mut raw)?;
+            for _ in 0..answers {
+                longest.fetch_max(read_raw(&mut raw)?.len(), Ordering::Relaxed);
+                read.fetch_add(1, Ordering::Relaxed);
+            }
+            waker.wake();
+            Ok(())
+        })
+    };
+    let all = usize::try_from(answers)?;
+    stepped.turn_until(start, |_| read.load(Ordering::Relaxed) == all)?;
+    reader.join().map_err(|_| "the reader panicked")??;
+    Ok(longest.load(Ordering::Relaxed))
+}
+
 /// Whether bytes wait to be read on `stream`, without reading them nor waiting.
 fn readable(stream: &UnixStream) -> bool {
     use nix::sys::socket::{MsgFlags, recv};
@@ -559,46 +592,64 @@ fn connections_past_the_bound_are_busy() -> Outcome {
         max_connections: 1,
         ..LinkSettings::default()
     };
-    let served = serve(settings)?;
-    let mut first = served.client()?;
-    match served.client() {
-        Err(LinkError::Refused { code, .. }) => assert_eq!(code, "command.busy"),
-        other => return Err(format!("{other:?}").into()),
-    }
-    assert_eq!(served.handle.status().busy_refused, 1);
-    first.call(&ClientCall::new("command.status", "{}"))?;
+    let mut stepped = Stepped::open(settings)?;
+    let start = Instant::now();
+    let mut first = stepped.raw()?;
+    send_raw(&mut first, &hello(&stepped.token))?;
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    // Every place taken by a connection that greeted: the next one is refused, then closed.
+    let mut second = stepped.raw()?;
+    send_raw(&mut second, &hello(&stepped.token))?;
+    stepped.turn_until(start, |endpoint| {
+        endpoint.handle().status().busy_refused == 1
+    })?;
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut second)?)?,
+        ToClient::Refused { code, .. } if code == "command.busy"
+    ));
+    assert!(ended(&mut second)?);
     // Its place given back, the next connection is taken.
     drop(first);
-    let mut next = loop {
-        match served.client() {
-            Ok(client) => break client,
-            Err(LinkError::Refused { .. }) => std::thread::yield_now(),
-            Err(other) => return Err(other.into()),
-        }
-    };
-    next.call(&ClientCall::new("command.status", "{}"))?;
+    stepped.turn_until(start, |endpoint| endpoint.handle().status().open == 0)?;
+    let mut next = stepped.raw()?;
+    send_raw(&mut next, &hello(&stepped.token))?;
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    assert!(welcomed(&mut next).is_ok());
     Ok(())
 }
 
 #[test]
 fn a_long_wait_holds_no_call_behind_it() -> Outcome {
     let served = serve(LinkSettings::default())?;
-    let mut client = served.client()?;
-    let waiting = client.send(&ClientCall::new(
+    // A call that waits, then a quick one, in one write: both read in the same turn, so that
+    // the order of the answers never hangs on how long the machine takes between them.
+    let mut raw = served.raw()?;
+    let mut messages = hello(&served.token);
+    let (waiting, quick) = (1, 2);
+    push_call(
+        &mut messages,
+        waiting,
         "event.read",
         r#"{"topics":["job.finished"],"wait_ms":20}"#,
-    ))?;
-    let quick = client.send(&ClientCall::new("command.status", "{}"))?;
-    let first = client.receive()?;
-    assert_eq!(first.id, Some(quick));
-    let second = client.receive()?;
-    assert_eq!(second.id, Some(waiting));
-    let envelope = second.outcome?;
-    assert!(
-        text(&envelope)?.contains("\"status\":\"done\""),
-        "{}",
-        text(&envelope)?
     );
+    push_call(&mut messages, quick, "command.status", "{}");
+    send_raw(&mut raw, &messages)?;
+    welcomed(&mut raw)?;
+    let first = read_raw(&mut raw)?;
+    assert!(matches!(
+        wire::read_to_client(&first)?,
+        ToClient::Answer { id, .. } if id == quick
+    ));
+    match wire::read_to_client(&read_raw(&mut raw)?)? {
+        ToClient::Answer { id, envelope } if id == waiting => {
+            assert!(
+                text(envelope)?.contains("\"status\":\"done\""),
+                "{}",
+                text(envelope)?
+            );
+        }
+        other => return Err(format!("{other:?}").into()),
+    }
     Ok(())
 }
 
@@ -723,6 +774,63 @@ fn the_scopes_of_a_connection_follow_the_settings() {
     };
     let agent = all.grants_of(false);
     assert!(agent.admin() && agent.grants(Effect::Destroy) && !agent.approve());
+}
+
+#[test]
+fn link_settings_are_declared_whole() -> Outcome {
+    use t3dd_settings::{
+        DefaultRule, FactSet, FactValue, FactView, ReloadTarget, SettingSetValue as _,
+        SettingValue, TakesEffect,
+    };
+
+    let decl = LinkSettings::default().decl();
+    // The check of the set is the one of the buffers, wired by the derivation.
+    let check = decl.check.ok_or("the set has a check")?;
+    let hole = LinkSettings {
+        socket_buffer_bytes: 1,
+        ..LinkSettings::default()
+    };
+    assert!(check(&hole).is_err_and(|refused| refused.settings == ["link.socket_buffer_bytes"]));
+    assert!(check(&LinkSettings::default()).is_ok());
+    // Three settings wait for the module to start again; the others take effect while it serves.
+    let reloads = [
+        "link.socket_dir",
+        "link.local_transport",
+        "link.max_message_bytes",
+    ];
+    for setting in decl.settings {
+        let reload = matches!(
+            setting.takes_effect,
+            TakesEffect::Reload {
+                target: ReloadTarget::Module,
+                ..
+            }
+        );
+        assert_eq!(reload, reloads.contains(&setting.name), "{}", setting.name);
+    }
+    // The private folder: `t3dd` under the folder of run of the user, empty without it.
+    let socket_dir = decl
+        .settings
+        .iter()
+        .find(|setting| setting.name == "link.socket_dir")
+        .ok_or("link.socket_dir is declared")?;
+    let DefaultRule::Derived { rule, reads } = socket_dir.default else {
+        return Err("the default of link.socket_dir is derived".into());
+    };
+    let mut facts = FactSet::new();
+    assert_eq!(
+        rule(&FactView::of_facts(&facts, reads)),
+        SettingValue::Text(Box::from(""))
+    );
+    facts.set(
+        t3dd_settings::fact_names::USER_RUNTIME_DIR,
+        FactValue::Text(Box::from("/run/user/7")),
+    );
+    assert_eq!(
+        rule(&FactView::of_facts(&facts, reads)),
+        SettingValue::Text(Box::from("/run/user/7/t3dd"))
+    );
+    Ok(())
 }
 
 #[test]

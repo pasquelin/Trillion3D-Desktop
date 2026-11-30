@@ -1,8 +1,7 @@
 //! The external entry point of a host: how another process of the machine — a terminal, an
 //! agent through the tool `t3dd`, the editor — sends commands to the engine running.
 //!
-//! Work package P1, lot `commandes-L3`. Design: `docs/design/commandes.md` (§3.1, §3.1.1,
-//! §3.9, §4, §5, §9.4, §12).
+//! Design: `docs/design/commandes.md` (§3.1, §3.1.1, §3.9, §4, §5, §9.4, §12).
 //!
 //! - **The endpoint** ([`Endpoint`]), in the form B: one thread and its loop of `mio` serve
 //!   every connection; a socket of the Unix domain in the private folder of the user, the
@@ -37,8 +36,8 @@ pub use client::{ClientAnswer, ClientCall, ClientEnvelope, ClientIdentity, LinkC
 pub use endpoint::{Endpoint, EndpointHandle, EndpointStatus, HostDescription};
 pub use error::{LinkError, codes};
 pub use settings::{
-    ENGINE_SUBDIR, LinkClass, LinkScope, LinkSettings, LocalTransport, PATH_BYTES_MOST,
-    SOCKET_BUFFER_LEAST, TerminalScope,
+    ENGINE_SUBDIR, LinkClass, LinkScope, LinkSettings, LocalTransport, MESSAGE_BYTES_LEAST,
+    MESSAGE_BYTES_MOST, PATH_BYTES_MOST, SOCKET_BUFFER_LEAST, SOCKET_BUFFER_MOST, TerminalScope,
 };
 pub use token::{NoRandom, SessionToken, TOKEN_BYTES, TOKEN_TEXT_BYTES};
 

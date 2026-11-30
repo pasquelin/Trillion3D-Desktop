@@ -176,7 +176,8 @@ fn ask_buffers(
     }
     let send = bounded(wanted, ceilings.send);
     let receive = bounded(wanted, ceilings.receive);
-    // A size past what this system can say is asked as the most it can say: the system judges.
+    // Never past the most the setting admits, far under what `usize` and the integer of the
+    // system say.
     let bytes = |size: u64| usize::try_from(size).unwrap_or(usize::MAX);
     if ask(bytes(send), bytes(receive)) {
         BuffersSet::Asked { send, receive }
@@ -254,16 +255,21 @@ mod tests {
         );
         let set = send_size(&ours)?;
         assert!(set >= before * 2, "{set} after asking {}", before * 2);
-        // The ceiling is read from the system where it publishes one, and bounds what is asked.
+        // The ceiling is read from the system where it publishes one, and bounds what is asked:
+        // under Linux and Android, where `/proc` lets it be read (Android keeps it from an
+        // application; then the size is asked as set).
         let read = buffer_ceilings();
-        if cfg!(any(
-            target_os = "linux",
-            target_os = "android",
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "tvos",
-            target_os = "visionos"
-        )) {
+        let published = if cfg!(any(target_os = "linux", target_os = "android")) {
+            linux_ceilings_readable()
+        } else {
+            cfg!(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "tvos",
+                target_os = "visionos"
+            ))
+        };
+        if published {
             let (Some(send), Some(receive)) = (read.send, read.receive) else {
                 return Err(format!("no ceiling read: {read:?}").into());
             };
@@ -279,6 +285,19 @@ mod tests {
         (&theirs).read_exact(&mut got)?;
         assert_eq!(&got, b"still");
         Ok(())
+    }
+
+    /// Whether `/proc` lets the ceilings of Linux be read here.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn linux_ceilings_readable() -> bool {
+        std::fs::read_to_string(LINUX_CEILINGS.0).is_ok()
+            && std::fs::read_to_string(LINUX_CEILINGS.1).is_ok()
+    }
+
+    /// No ceiling of Linux on this system.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn linux_ceilings_readable() -> bool {
+        false
     }
 
     #[test]

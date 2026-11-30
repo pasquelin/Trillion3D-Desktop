@@ -3,9 +3,15 @@
 
 use super::*;
 
-/// Fixed (structure): a bound of a message far under the whole catalogue of the foundation,
-/// over every other message of these tests.
-const SMALL_BOUND: u64 = 4096;
+/// The least bound of a message the setting admits: every message of these tests but the long
+/// answers is under it.
+const SMALL_BOUND: u64 = crate::MESSAGE_BYTES_LEAST;
+
+/// The arguments of a call of `probe.text.get` whose answer passes the small bound: a text
+/// twice as long.
+fn past_the_bound_args() -> String {
+    format!(r#"{{"bytes":{}}}"#, 2 * SMALL_BOUND)
+}
 
 /// The settings whose bound of a message is small.
 fn small() -> LinkSettings {
@@ -15,17 +21,10 @@ fn small() -> LinkSettings {
     }
 }
 
-/// A call of the whole catalogue: its answer passes the small bound.
-fn whole_catalogue(request_key: Option<&str>) -> ClientCall<'_> {
-    ClientCall {
-        request_key,
-        ..ClientCall::new("command.get_catalog", r#"{"format":"full"}"#)
-    }
-}
-
 #[test]
 fn an_answer_past_the_bound_says_the_call_ran() -> Outcome {
-    let served = serve(small())?;
+    let (registry, _jobs) = probe::registry()?;
+    let served = serve_with(registry, small(), |_| {})?;
     let mut client = served.client()?;
     let refused = |outcome: Result<crate::ClientEnvelope, LinkError>| match outcome {
         Err(LinkError::Refused { code, message }) => {
@@ -33,9 +32,14 @@ fn an_answer_past_the_bound_says_the_call_ran() -> Outcome {
         }
         _ => false,
     };
-    assert!(refused(client.call(&whole_catalogue(Some("k-1")))));
+    let args = past_the_bound_args();
+    let keyed = ClientCall {
+        request_key: Some("k-1"),
+        ..ClientCall::new("probe.text.get", &args)
+    };
+    assert!(refused(client.call(&keyed)));
     // Called again with its key: the same refusal, from the result kept.
-    assert!(refused(client.call(&whole_catalogue(Some("k-1")))));
+    assert!(refused(client.call(&keyed)));
     // The connection goes on.
     client.call(&ClientCall::new("command.status", "{}"))?;
     Ok(())
@@ -43,16 +47,12 @@ fn an_answer_past_the_bound_says_the_call_ran() -> Outcome {
 
 #[test]
 fn an_answer_past_the_bound_leaves_a_small_buffer() -> Outcome {
-    let mut stepped = Stepped::open(small())?;
+    let (registry, _jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(registry, small())?;
     let mut raw = stepped.raw()?;
     let mut messages = hello(&stepped.token);
     let id = 1;
-    push_call(
-        &mut messages,
-        id,
-        "command.get_catalog",
-        r#"{"format":"full"}"#,
-    );
+    push_call(&mut messages, id, "probe.text.get", &past_the_bound_args());
     send_raw(&mut raw, &messages)?;
     let start = Instant::now();
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
@@ -116,7 +116,7 @@ fn a_bound_posted_waits_for_the_reload() -> Outcome {
     send_raw(&mut raw, &hello(&stepped.token))?;
     let start = Instant::now();
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
-    // A bound far lower posted and taken: the announcement every client read still says the
+    // A bound lower posted and taken: the announcement every client read still says the
     // bound of the opening, and the endpoint keeps it.
     let lowered = LinkSettings {
         max_message_bytes: SMALL_BOUND,
@@ -128,21 +128,13 @@ fn a_bound_posted_waits_for_the_reload() -> Outcome {
         stepped.endpoint.announcement().max_message_bytes,
         opened.max_message_bytes
     );
-    // A call, and its answer, both past the bound posted and under the one announced: served.
+    // A call, and its answer, both past the bound posted and under the one announced: served,
+    // its answer longer than the bound posted, where a refusal is a short sentence.
     let past = usize::try_from(SMALL_BOUND)?;
     let args = format!(r#"{{"bytes":{past}{}}}"#, " ".repeat(past));
     let mut call = Vec::new();
     push_call(&mut call, 1, "probe.text.get", &args);
-    send_raw(&mut raw, &call)?;
-    assert!(matches!(
-        wire::read_to_client(&read_raw(&mut raw)?)?,
-        ToClient::Welcome { .. }
-    ));
-    stepped.turn_until(start, |_| readable(&raw))?;
-    let answer = read_raw(&mut raw)?;
-    match wire::read_to_client(&answer)? {
-        ToClient::Answer { id: 1, envelope } => assert!(envelope.len() > past),
-        other => return Err(format!("{other:?}").into()),
-    }
+    assert!(read_while_turning(&mut stepped, &raw, call, 1, start)? > past);
+    drop(raw);
     Ok(())
 }

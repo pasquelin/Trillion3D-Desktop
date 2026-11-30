@@ -3,7 +3,6 @@
 //! are reached by the clock of the test, never waited for.
 
 use std::io::Read as _;
-use std::sync::atomic::AtomicUsize;
 
 use super::*;
 
@@ -31,39 +30,6 @@ fn greeting_and_texts(token: &SessionToken, calls: u64, bytes: u32) -> Vec<u8> {
         push_call(&mut messages, id, "probe.text.get", &args);
     }
     messages
-}
-
-/// Writes `sent` to `raw`, then reads the welcome and `answers` answers, on a thread of its own
-/// while the endpoint turns at `start`, which the thread wakes once done: the length of the
-/// longest answer. A message longer than the buffers is written while the endpoint reads it.
-fn read_while_turning(
-    stepped: &mut Stepped,
-    raw: &UnixStream,
-    sent: Vec<u8>,
-    answers: u64,
-    start: Instant,
-) -> Result<usize, Box<dyn Error>> {
-    let read = Arc::new(AtomicUsize::new(0));
-    let longest = Arc::new(AtomicUsize::new(0));
-    let reader = {
-        let (read, longest) = (Arc::clone(&read), Arc::clone(&longest));
-        let mut raw = raw.try_clone()?;
-        let waker = stepped.endpoint.handle().outbound_waker();
-        std::thread::spawn(move || -> std::io::Result<()> {
-            send_raw(&mut raw, &sent)?;
-            read_raw(&mut raw)?;
-            for _ in 0..answers {
-                longest.fetch_max(read_raw(&mut raw)?.len(), Ordering::Relaxed);
-                read.fetch_add(1, Ordering::Relaxed);
-            }
-            waker.wake();
-            Ok(())
-        })
-    };
-    let all = usize::try_from(answers)?;
-    stepped.turn_until(start, |_| read.load(Ordering::Relaxed) == all)?;
-    reader.join().map_err(|_| "the reader panicked")??;
-    Ok(longest.load(Ordering::Relaxed))
 }
 
 #[test]

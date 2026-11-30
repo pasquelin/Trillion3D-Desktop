@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use t3dd_base::{KIB, MIB};
+use t3dd_base::{GIB, KIB, MIB};
 use t3dd_command::settings::PATH_SETTING_MAX_BYTES;
 use t3dd_command::{Effect, Grants};
 use t3dd_reflect::{Reflect, Reflected as _, value_as};
@@ -27,6 +27,17 @@ pub const PATH_BYTES_MOST: u32 = {
 /// Setting bound (link.socket_buffer_bytes): the least size asked of the system, 0 aside (0
 /// keeps the buffers of the system).
 pub const SOCKET_BUFFER_LEAST: u64 = 4 * KIB;
+
+/// Setting bound (link.socket_buffer_bytes): the most size asked of the system.
+pub const SOCKET_BUFFER_MOST: u64 = 64 * MIB;
+
+/// Setting bound (link.max_message_bytes, link.greeting_max_bytes): the least bound of a
+/// message, and the most of a greeting: one bound for both, so that a greeting never passes the
+/// bound of a message and no combination is to check.
+pub const MESSAGE_BYTES_LEAST: u64 = 64 * KIB;
+
+/// Setting bound (link.max_message_bytes): the most bound of a message.
+pub const MESSAGE_BYTES_MOST: u64 = GIB;
 
 /// The way to the host a connection takes (`link.local_transport`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
@@ -167,7 +178,7 @@ const SOCKET_BUFFER_SETTING: &[&str] = &["link.socket_buffer_bytes"];
 
 /// Why a size of buffer between 1 byte and the least is refused.
 const SOCKET_BUFFER_HOLE: &str =
-    "0 keeps the buffers of the system; any other size is at least 4 KiB";
+    "0 keeps the buffers of the system; any other size is at least the least the setting admits";
 
 /// `link.socket_dir`: `t3dd/` under the folder of run of the user; empty where the system
 /// gives none (the module then takes its fallback, §3.9.1).
@@ -216,7 +227,8 @@ pub struct LinkSettings {
               takes_effect = reload(module, reason = "the transport is chosen when the module starts"))]
     pub(crate) local_transport: LocalTransport,
 
-    /// The connections served at once; past it, a connection is refused `busy`.
+    /// The connections served at once; past it, a connection is refused `busy`. Takes effect
+    /// for the next connections; the open ones keep their places.
     #[reflect(range(1..=64), unit = "count(connections)")]
     #[setting(default = 4, machine = none,
               origin = "reasoning: the tool t3dd, which gathers the agents, and three direct calls",
@@ -224,8 +236,9 @@ pub struct LinkSettings {
     pub(crate) max_connections: u32,
 
     /// The buffers of sending and of receiving asked for each connection; 0 keeps those of the
-    /// system; bounded by the most the system allows, read when the module starts.
-    #[reflect(range(0..=67108864), unit = "bytes")]
+    /// system; bounded by the most the system allows, read when the module starts. Takes
+    /// effect for the next connections; the open ones keep theirs.
+    #[reflect(range(0..=SOCKET_BUFFER_MOST), unit = "bytes")]
     #[setting(default = 256 * KIB, machine = none,
               origin = "to_measure: prep-commandes-socket (b), 64 KiB measured again with 0, 64 KiB, 256 KiB and 1 MiB; four messages of 64 KiB, and a page of the catalogue in one send, where small buffers of the system cut a message of 64 KiB into pieces",
               sources = "project, platform", writer = author)]
@@ -234,7 +247,7 @@ pub struct LinkSettings {
     /// The longest message read or written: a longer one read is refused `limit_exceeded`
     /// without being read; a longer answer is not written, its call refused
     /// `link.answer_too_large`. Takes effect when the module starts again.
-    #[reflect(range(65536..=1073741824), unit = "bytes")]
+    #[reflect(range(MESSAGE_BYTES_LEAST..=MESSAGE_BYTES_MOST), unit = "bytes")]
     #[setting(default = 64 * MIB, machine = none,
               origin = "trillion3d: trillion3d-actions-et-mcp.md §6.3",
               sources = "project", writer = author,
@@ -257,7 +270,8 @@ pub struct LinkSettings {
               sources = "project, user", writer = author)]
     pub(crate) write_timeout_ms: u32,
 
-    /// How long a new connection may stay without a valid greeting before it is closed.
+    /// How long a new connection may stay without a valid greeting before it is closed. Takes
+    /// effect for the next connections; the open ones keep theirs.
     #[reflect(range(10..=60000), unit = "ms")]
     #[setting(default = 1_000, machine = none,
               origin = "reasoning: a local client reads the announcement and the token before it connects, then greets at once (a round trip under a millisecond at the median, 2.27 ms at the 99th percentile on saturated cores, prep-commandes-socket); a second covers a loaded machine with a wide margin, and bounds to a second the time a place stays taken without the token",
@@ -265,14 +279,15 @@ pub struct LinkSettings {
     pub(crate) greeting_timeout_ms: u32,
 
     /// Largest first message a connection may send before it greeted.
-    #[reflect(range(256..=65536), unit = "bytes")]
+    #[reflect(range(256..=MESSAGE_BYTES_LEAST), unit = "bytes")]
     #[setting(default = 4 * KIB, machine = none,
               origin = "reasoning: a greeting carries the name of the wire, the token as text (64 characters), the name of the client and two small fields, under a KiB; four times that; the high bound never passes the low bound of link.max_message_bytes, so that no combination is to check",
               sources = "project", writer = author)]
     pub(crate) greeting_max_bytes: u64,
 
     /// The scopes granted to a connection out of a terminal: the classes of effect and
-    /// `admin`, never `approve`.
+    /// `admin`, never `approve`. Takes effect for the next connections, or at their next
+    /// greeting; the open ones keep theirs.
     #[setting(default = SettingList::of(&[LinkScope::Observe, LinkScope::Control,
                                           LinkScope::Edit, LinkScope::Persist]),
               machine = none,
@@ -282,6 +297,8 @@ pub struct LinkSettings {
     pub(crate) grants: SettingList<LinkScope>,
 
     /// The scopes granted to a connection of a terminal: a person at the keyboard, presumed.
+    /// Takes effect for the next connections, or at their next greeting; the open ones keep
+    /// theirs.
     #[setting(default = SettingList::of(&[TerminalScope::Observe, TerminalScope::Control,
                                           TerminalScope::Edit, TerminalScope::Persist,
                                           TerminalScope::Admin, TerminalScope::Approve]),
@@ -292,7 +309,8 @@ pub struct LinkSettings {
     pub(crate) terminal_grants: SettingList<TerminalScope>,
 
     /// The classes of effect that wait for a person; a class both granted and confirmed is
-    /// granted.
+    /// granted. Takes effect for the next connections, or at their next greeting; the open
+    /// ones keep theirs.
     #[setting(default = SettingList::of(&[LinkClass::Destroy, LinkClass::External]),
               machine = none,
               origin = "reasoning: what cannot be undone or leaves the machine waits for a person",
