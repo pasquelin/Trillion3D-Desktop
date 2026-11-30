@@ -837,20 +837,7 @@ mod tests {
         if cargo_configuration.is_file() {
             read.push(cargo_configuration);
         }
-        let mut folders = vec![tool.join("src")];
-        while let Some(folder) = folders.pop() {
-            for entry in std::fs::read_dir(&folder).map_err(Error::io("read", &folder))? {
-                let path = entry.map_err(Error::io("read", &folder))?.path();
-                if path.is_dir() {
-                    folders.push(path);
-                } else if path
-                    .extension()
-                    .is_some_and(|extension| extension == crate::math_api::RUST_EXTENSION)
-                {
-                    read.push(path);
-                }
-            }
-        }
+        read.extend(crate::math_api::rust_files(&tool.join("src"))?);
         let mut found = Vec::new();
         for path in read {
             let text = std::fs::read_to_string(&path).map_err(Error::io("read", &path))?;
