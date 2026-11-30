@@ -998,6 +998,12 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
         assert!(state.status().producers.iter().all(
             |producer| producer.producer == "injection" || producer.time_source == "reception"
         ));
+        // A motion at the bound before, lowered since, is refused: no clock read.
+        let before = f64::from(InputInjectSettings::default().max_motion);
+        let refused = inject(&state, vec![simulated("relative", 0, [before, 0.0], None)])
+            .err()
+            .map(|refused| refused.code());
+        assert_eq!(refused, Some(codes::VALUE_OUT_OF_RANGE));
     }
     // `reception`: the time of the system is not read, so none is refused.
     window.front(
@@ -1327,7 +1333,7 @@ fn a_full_queue_says_what_passed_and_warns() -> Outcome {
 }
 
 #[test]
-fn the_preparation_reads_the_bounds_of_the_injection() -> Outcome {
+fn preparation_reads_the_inject_settings() -> Outcome {
     let given = InputInjectSettings {
         max_events: 6,
         time_window_ms: 2_000,
