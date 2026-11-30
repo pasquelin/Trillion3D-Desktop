@@ -3,8 +3,10 @@
 //! of skinning and crowds), so nothing in it is shared: no lock. It keeps the bytes last sent,
 //! so that a write compares before it marks anything: a range unchanged sends nothing.
 //!
-//! What a write pays: a comparison of the bytes written with those kept, and their copy where
-//! they differ; no allocation (the copy and the spans are reserved at its creation). What it
+//! What a write pays: a comparison of its generation, of the bytes written with those kept,
+//! and their copy where they differ; then the mark of its range, in a constant time: one span
+//! per range, widened to its writes, kept in the place of the range's node. No allocation (the
+//! copy, the spans and the list of the ranges marked are reserved at its creation). What it
 //! costs to hold: its own size again in processor memory, the copy kept so that the comparison
 //! is exact.
 
@@ -13,6 +15,10 @@ use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind};
 use crate::memory::suballoc::{Range, SubAllocator};
 use crate::model::error::GpuError;
 use crate::model::handles::BufferId;
+use crate::retire::widen;
+
+/// Fixed (format): what a range is called in a refusal.
+const RANGE: &str = "range";
 
 /// Fixed (structure): the one block of the sub-allocator of a buffer of ranges.
 const ONE_BLOCK: u32 = 0;
@@ -39,11 +45,24 @@ impl RangeId {
     }
 }
 
+/// What `RangeBuffer::send` hands each span to: its offset in the buffer and its bytes; a
+/// refusal (`gpu.upload_full`) stops the send.
+pub type SendSpan<'a> = dyn FnMut(u64, &[u8]) -> Result<(), GpuError> + 'a;
+
 /// A span of bytes changed, to send.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Span {
     start: u64,
     end: u64,
+}
+
+/// What waits to be sent of the range of one node.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Pending {
+    /// The span of the range changed since the last send.
+    span: Option<Span>,
+    /// Whether the node is in the list of the ranges marked.
+    listed: bool,
 }
 
 /// A buffer of ranges: see the module.
@@ -52,8 +71,10 @@ pub struct RangeBuffer {
     ranges: SubAllocator,
     /// The bytes last written, the whole buffer.
     kept: Box<[u8]>,
-    /// The spans changed since the last send, at most one per range, merged when they touch.
-    changed: Vec<Span>,
+    /// What waits to be sent, by node of a range: one span per range.
+    pending: Box<[Pending]>,
+    /// The nodes marked since the last send, each once, in the order they were marked.
+    marked: Vec<u32>,
 }
 
 impl GpuDevice {
@@ -83,14 +104,15 @@ impl GpuDevice {
             reason: "a buffer of ranges is kept on the processor too",
         })?;
         let buffer = self.create_buffer(desc, None)?;
-        let mut cut =
-            SubAllocator::new(1, ranges.saturating_mul(NODES_PER_RANGE).saturating_add(1));
+        let nodes = ranges.saturating_mul(NODES_PER_RANGE).saturating_add(1);
+        let mut cut = SubAllocator::new(1, nodes);
         cut.open_block(ONE_BLOCK, desc.bytes);
         Ok(RangeBuffer {
             buffer,
             ranges: cut,
             kept: vec![0; bytes].into_boxed_slice(),
-            changed: Vec::with_capacity(usize::try_from(ranges).unwrap_or(0)),
+            pending: vec![Pending::default(); widen(nodes)].into_boxed_slice(),
+            marked: Vec::with_capacity(widen(nodes)),
         })
     }
 }
@@ -110,16 +132,30 @@ impl RangeBuffer {
         if let Some(kept) = self.kept.get_mut(start..end) {
             kept.fill(0);
         }
-        self.mark(Span {
-            start: range.offset,
-            end: range.offset + bytes,
-        });
+        self.mark(
+            range,
+            Span {
+                start: range.offset,
+                end: range.offset + bytes,
+            },
+        );
         Some(RangeId { range, bytes })
     }
 
-    /// Gives `range` back.
-    pub fn give_range(&mut self, range: RangeId) {
-        self.ranges.give(range.range);
+    /// Gives `range` back: what it had still to send is forgotten.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.stale_handle` for a range given back already, or taken again by another since:
+    /// nothing changed.
+    pub fn give_range(&mut self, range: RangeId) -> Result<(), GpuError> {
+        if !self.ranges.give(range.range) {
+            return Err(GpuError::StaleHandle { object: RANGE });
+        }
+        if let Some(pending) = self.pending.get_mut(widen(range.range.node())) {
+            pending.span = None;
+        }
+        Ok(())
     }
 
     /// Writes `bytes` at `offset` of `range`: only what differs from what was written before is
@@ -127,8 +163,12 @@ impl RangeBuffer {
     ///
     /// # Errors
     ///
-    /// `gpu.out_of_bounds` for bytes past the range.
+    /// `gpu.stale_handle` for a range given back, or taken again by another since;
+    /// `gpu.out_of_bounds` for bytes past the range. Nothing written.
     pub fn write(&mut self, range: RangeId, offset: u64, bytes: &[u8]) -> Result<(), GpuError> {
+        if !self.ranges.holds(range.range) {
+            return Err(GpuError::StaleHandle { object: RANGE });
+        }
         let out = || GpuError::OutOfBounds {
             what: "a write of a range",
         };
@@ -152,63 +192,81 @@ impl RangeBuffer {
             .rposition(|(old, new)| old != new)
             .unwrap_or(first);
         kept[first..=last].copy_from_slice(&bytes[first..=last]);
-        let widen = |index: usize| u64::try_from(index).unwrap_or(u64::MAX);
-        self.mark(Span {
-            start: start + widen(first),
-            end: start + widen(last) + 1,
-        });
+        let wide = |index: usize| u64::try_from(index).unwrap_or(u64::MAX);
+        self.mark(
+            range.range,
+            Span {
+                start: start + wide(first),
+                end: start + wide(last) + 1,
+            },
+        );
         Ok(())
     }
 
-    /// Marks `span` to send, merged with a span it touches.
-    fn mark(&mut self, span: Span) {
-        // A span merges with every span it touches, the merged one with every other it then
-        // touches, so that no byte is ever sent twice.
-        let mut merged = span;
-        let mut index = 0;
-        while index < self.changed.len() {
-            let held = self.changed[index];
-            if held.start <= merged.end && merged.start <= held.end {
-                merged = Span {
-                    start: held.start.min(merged.start),
-                    end: held.end.max(merged.end),
-                };
-                self.changed.swap_remove(index);
-                index = 0;
-            } else {
-                index += 1;
-            }
-        }
-        let span = merged;
-        if self.changed.len() == self.changed.capacity() {
-            // Every place taken: the spans become one, so that nothing grows.
-            let whole = self.changed.iter().fold(span, |whole, held| Span {
-                start: whole.start.min(held.start),
-                end: whole.end.max(held.end),
-            });
-            self.changed.clear();
-            self.changed.push(whole);
+    /// Marks `span` of `range` to send: the span of the range widened to it, the range listed
+    /// once. A constant time; the spans of two ranges never merge, so that no byte is sent
+    /// twice and none that did not change in a range of its own.
+    fn mark(&mut self, range: Range, span: Span) {
+        let node = range.node();
+        let Some(pending) = self.pending.get_mut(widen(node)) else {
             return;
+        };
+        pending.span = Some(pending.span.map_or(span, |held| Span {
+            start: held.start.min(span.start),
+            end: held.end.max(span.end),
+        }));
+        if !pending.listed {
+            pending.listed = true;
+            // One place per node, reserved at the creation: the push never grows the list.
+            self.marked.push(node);
         }
-        self.changed.push(span);
     }
 
     /// The bytes marked to send.
     pub fn pending_bytes(&self) -> u64 {
-        self.changed.iter().map(|span| span.end - span.start).sum()
+        self.marked
+            .iter()
+            .filter_map(|&node| {
+                self.pending
+                    .get(widen(node))
+                    .and_then(|pending| pending.span)
+            })
+            .map(|span| span.end - span.start)
+            .sum()
     }
 
-    /// Hands each span marked to `send`, its offset in the buffer and its bytes, then forgets
-    /// them: what goes through the upload ring.
-    pub fn send(&mut self, send: &mut dyn FnMut(u64, &[u8])) {
-        for span in self.changed.drain(..) {
-            let range = usize::try_from(span.start)
-                .ok()
-                .zip(usize::try_from(span.end).ok());
-            if let Some(bytes) = range.and_then(|(start, end)| self.kept.get(start..end)) {
-                send(span.start, bytes);
+    /// Hands each span marked to `send`, its offset in the buffer and its bytes, and forgets
+    /// those it took: what goes through the upload ring.
+    ///
+    /// # Errors
+    ///
+    /// The first refusal of `send` (`gpu.upload_full` when the region of the image is full),
+    /// returned at once: the span refused and those after it stay marked, sent by the next
+    /// `send`.
+    pub fn send(&mut self, send: &mut SendSpan<'_>) -> Result<(), GpuError> {
+        let mut done = 0;
+        let mut outcome = Ok(());
+        for &node in &self.marked {
+            let Some(pending) = self.pending.get_mut(widen(node)) else {
+                done += 1;
+                continue;
+            };
+            if let Some(span) = pending.span {
+                let range = usize::try_from(span.start)
+                    .ok()
+                    .zip(usize::try_from(span.end).ok());
+                if let Some(bytes) = range.and_then(|(start, end)| self.kept.get(start..end))
+                    && let Err(refused) = send(span.start, bytes)
+                {
+                    outcome = Err(refused);
+                    break;
+                }
             }
+            *pending = Pending::default();
+            done += 1;
         }
+        self.marked.drain(..done);
+        outcome
     }
 
     /// Destroys its buffer on `device`; its ranges go with it.
@@ -226,7 +284,7 @@ impl core::fmt::Debug for RangeBuffer {
         f.debug_struct("RangeBuffer")
             .field("buffer", &self.buffer)
             .field("bytes", &self.kept.len())
-            .field("changed", &self.changed.len())
+            .field("marked", &self.marked.len())
             .finish_non_exhaustive()
     }
 }

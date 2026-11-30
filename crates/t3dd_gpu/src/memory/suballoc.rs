@@ -26,6 +26,9 @@ struct Node {
     bytes: u64,
     block: u32,
     free: bool,
+    /// Raised at each take of the node as a range: a range given back, or the range of an
+    /// owner before, never matches the node again.
+    generation: u32,
     /// The ranges before and after it in the block.
     previous: u32,
     next: u32,
@@ -53,6 +56,15 @@ pub(crate) struct Range {
     /// Its offset in the block.
     pub(crate) offset: u64,
     node: u32,
+    generation: u32,
+}
+
+impl Range {
+    /// The number of its node, below the nodes the sub-allocator was made for: a range taken
+    /// has its own until it is given back.
+    pub(crate) fn node(&self) -> u32 {
+        self.node
+    }
 }
 
 /// The ranges of every block of a device.
@@ -109,7 +121,12 @@ impl SubAllocator {
             let index = self.spare;
             let slot = &mut self.nodes[widen(index)];
             self.spare = slot.next_free;
-            *slot = node;
+            // The generation stays with the node, so that a range of an owner before never
+            // matches it again.
+            *slot = Node {
+                generation: slot.generation,
+                ..node
+            };
             self.spares -= 1;
             return Some(index);
         }
@@ -144,6 +161,7 @@ impl SubAllocator {
             bytes,
             block,
             free: true,
+            generation: 0,
             previous: NONE,
             next: NONE,
             previous_free: NONE,
@@ -225,11 +243,24 @@ impl SubAllocator {
         if before > 0 {
             self.insert_free(node);
         }
-        self.nodes[widen(taken)].free = false;
+        let entry = &mut self.nodes[widen(taken)];
+        entry.free = false;
+        entry.generation = entry.generation.wrapping_add(1);
         Some(Range {
             block,
             offset: aligned,
             node: taken,
+            generation: entry.generation,
+        })
+    }
+
+    /// Whether `range` is taken now, by the owner it was given to: one comparison of its node.
+    pub(crate) fn holds(&self, range: Range) -> bool {
+        self.nodes.get(widen(range.node)).is_some_and(|node| {
+            !node.free
+                && node.generation == range.generation
+                && node.offset == range.offset
+                && node.block == range.block
         })
     }
 
@@ -242,6 +273,7 @@ impl SubAllocator {
             bytes: cut.bytes - bytes,
             block: cut.block,
             free: true,
+            generation: 0,
             previous: node,
             next: cut.next,
             previous_free: NONE,
@@ -256,15 +288,14 @@ impl SubAllocator {
         Some(after)
     }
 
-    /// Gives `range` back, merged with the free ranges beside it.
-    pub(crate) fn give(&mut self, range: Range) {
-        let mut node = range.node;
-        let Some(given) = self.nodes.get(widen(node)).copied() else {
-            return;
-        };
-        if given.free || given.offset != range.offset || given.block != range.block {
-            return;
+    /// Gives `range` back, merged with the free ranges beside it; false, and nothing changed,
+    /// for a range not taken now (given back already, or taken again by another since).
+    pub(crate) fn give(&mut self, range: Range) -> bool {
+        if !self.holds(range) {
+            return false;
         }
+        let mut node = range.node;
+        let given = self.nodes[widen(node)];
         self.nodes[widen(node)].free = true;
         if given.next != NONE && self.nodes[widen(given.next)].free {
             let next = given.next;
@@ -278,6 +309,7 @@ impl SubAllocator {
             node = previous;
         }
         self.insert_free(node);
+        true
     }
 
     /// Merges `second`, right after `first`, into `first`.
@@ -390,9 +422,9 @@ mod tests {
             assert!(pair[0].0 + pair[0].1 <= pair[1].0, "{spans:?}");
         }
         assert!(!ranges.is_empty(0));
-        ranges.give(b);
-        ranges.give(a);
-        ranges.give(c);
+        for range in [b, a, c] {
+            assert!(ranges.give(range));
+        }
         assert!(ranges.is_empty(0));
         let whole = ranges
             .take(0, 1 << 20, 1)
@@ -407,7 +439,7 @@ mod tests {
         assert!(ranges.open_block(0, 4096));
         let a = ranges.take(0, 4000, 1).unwrap_or_else(|| panic!("a range"));
         assert!(ranges.take(0, 200, 1).is_none());
-        ranges.give(a);
+        assert!(ranges.give(a));
         ranges.close_block(0);
         assert!(!ranges.is_empty(0));
         assert!(ranges.open_block(0, 4096));

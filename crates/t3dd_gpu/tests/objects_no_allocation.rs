@@ -125,8 +125,15 @@ fn round(
         .write(range, 0, &[byte; 32])
         .unwrap_or_else(|error| panic!("written: {error}"));
     let mut sent = 0;
-    ranges.send(&mut |_, bytes| sent += bytes.len());
-    ranges.give_range(range);
+    ranges
+        .send(&mut |_, bytes| {
+            sent += bytes.len();
+            Ok(())
+        })
+        .unwrap_or_else(|error| panic!("sent: {error}"));
+    ranges
+        .give_range(range)
+        .unwrap_or_else(|error| panic!("given back: {error}"));
     for object in [
         DeviceObject::Heap(heap),
         DeviceObject::Buffer(placed),

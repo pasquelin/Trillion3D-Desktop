@@ -75,7 +75,7 @@ pub use memory::kinds::{
     BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, ResourceState,
     TextureDesc, TextureFormat, TextureUsage,
 };
-pub use memory::range_buffer::{RangeBuffer, RangeId};
+pub use memory::range_buffer::{RangeBuffer, RangeId, SendSpan};
 pub use memory::upload_ring::{UploadChunk, UploadRing};
 pub use model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 pub use model::error::{GpuError, codes};

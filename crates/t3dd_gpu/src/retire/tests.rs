@@ -25,6 +25,7 @@ use crate::memory::kinds::{
     BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, TextureDesc,
     TextureFormat, TextureUsage,
 };
+use crate::memory::range_buffer::{RangeBuffer, RangeId};
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex};
@@ -228,6 +229,16 @@ fn test_account() -> MemoryAccount {
 /// The name of the objects of these tests.
 fn test_name() -> NameId {
     intern("test").unwrap_or_else(|_| panic!("a name"))
+}
+
+/// Sends every span `ranges` marked to `seen`, none refused.
+fn send_all(ranges: &mut RangeBuffer, seen: &mut dyn FnMut(u64, &[u8])) {
+    ranges
+        .send(&mut |offset, bytes| {
+            seen(offset, bytes);
+            Ok(())
+        })
+        .unwrap_or_else(|error| panic!("sent: {error}"));
 }
 
 /// A buffer of `bytes` of device memory, read and written by shaders.
@@ -966,7 +977,7 @@ fn a_buffer_of_ranges_sends_each_byte_once() {
     let range = ranges
         .take_range(64, 1)
         .unwrap_or_else(|| panic!("a range"));
-    ranges.send(&mut |_, _| {});
+    send_all(&mut ranges, &mut |_, _| {});
     // Two spans apart, a third that widens the first, then one that joins them: one span,
     // sent once.
     for (offset, bytes) in [(0, [1_u8; 4]), (20, [2; 4]), (2, [3; 4])] {
@@ -978,7 +989,9 @@ fn a_buffer_of_ranges_sends_each_byte_once() {
         .write(range, 6, &[4; 16])
         .unwrap_or_else(|error| panic!("written: {error}"));
     let mut sent = Vec::new();
-    ranges.send(&mut |offset, bytes| sent.push((offset, bytes.len())));
+    send_all(&mut ranges, &mut |offset, bytes| {
+        sent.push((offset, bytes.len()))
+    });
     assert_eq!(sent, vec![(range.offset(), 24)]);
 }
 
@@ -1287,7 +1300,9 @@ fn range_buffer_sends_only_changes() {
     // A range taken is sent whole once.
     assert_eq!(ranges.pending_bytes(), 256);
     let mut sent = Vec::new();
-    ranges.send(&mut |offset, bytes| sent.push((offset, bytes.len())));
+    send_all(&mut ranges, &mut |offset, bytes| {
+        sent.push((offset, bytes.len()))
+    });
     assert_eq!(sent, vec![(range.offset(), 256)]);
     // The same bytes again: nothing to send.
     ranges
@@ -1302,7 +1317,9 @@ fn range_buffer_sends_only_changes() {
         .unwrap_or_else(|error| panic!("written: {error}"));
     assert_eq!(ranges.pending_bytes(), 1);
     sent.clear();
-    ranges.send(&mut |offset, bytes| sent.push((offset, bytes.len())));
+    send_all(&mut ranges, &mut |offset, bytes| {
+        sent.push((offset, bytes.len()))
+    });
     assert_eq!(sent, vec![(range.offset() + 10, 1)]);
     assert_eq!(ranges.pending_bytes(), 0);
     assert!(matches!(
@@ -1398,4 +1415,142 @@ fn a_full_table_of_the_process_is_named_by_a_gpu_code() {
         assert!(said.contains(cause.as_str()), "{said}");
         assert!(said.contains(part), "{said}");
     }
+}
+
+/// Fixed (test): the ranges of a buffer of ranges an essay of its marks takes.
+const RANGES_MARKED: u32 = 64;
+/// Fixed (test): the bytes of each of these ranges.
+const RANGE_BYTES: u64 = 64;
+
+/// Fixed (test): two fields apart in a range, at these offsets, of four bytes each.
+const FIELDS: [u64; 2] = [8, 20];
+
+/// A buffer of ranges of `RANGES_MARKED` ranges of `RANGE_BYTES`, each taken and sent once.
+fn ranges_taken(device: &GpuDevice) -> (RangeBuffer, Vec<RangeId>) {
+    let mut ranges = device
+        .create_range_buffer(
+            &buffer_desc(RANGE_BYTES * u64::from(RANGES_MARKED)),
+            RANGES_MARKED,
+        )
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    let taken = (0..RANGES_MARKED)
+        .map(|_| {
+            ranges
+                .take_range(RANGE_BYTES, 1)
+                .unwrap_or_else(|| panic!("a range"))
+        })
+        .collect();
+    send_all(&mut ranges, &mut |_, _| {});
+    (ranges, taken)
+}
+
+#[test]
+fn a_refused_send_keeps_what_it_did_not_send() {
+    let device = device(&DeviceOptions::default());
+    let (mut ranges, taken) = ranges_taken(&device);
+    for (rank, range) in taken.iter().enumerate() {
+        let byte = u8::try_from(rank + 1).unwrap_or(u8::MAX);
+        ranges
+            .write(*range, 8, &[byte; 8])
+            .unwrap_or_else(|error| panic!("written: {error}"));
+    }
+    let whole = ranges.pending_bytes();
+    // The region fills in the middle of the send: what it took is sent, the rest refused.
+    let mut left = whole / 2;
+    let mut first = Vec::new();
+    let refused = ranges.send(&mut |offset, bytes| {
+        let asked = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if asked > left {
+            return Err(GpuError::UploadFull { asked, left });
+        }
+        left -= asked;
+        first.push((offset, bytes.to_vec()));
+        Ok(())
+    });
+    assert!(matches!(refused, Err(GpuError::UploadFull { .. })));
+    let sent: u64 = first
+        .iter()
+        .map(|(_, bytes)| u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+        .sum();
+    assert!(sent > 0 && sent < whole, "{sent} of {whole}");
+    assert_eq!(ranges.pending_bytes(), whole - sent);
+    // The next send takes the rest, byte for byte, none twice.
+    let mut second = Vec::new();
+    send_all(&mut ranges, &mut |offset, bytes| {
+        second.push((offset, bytes.to_vec()));
+    });
+    assert_eq!(ranges.pending_bytes(), 0);
+    let mut every: Vec<(u64, Vec<u8>)> = first.into_iter().chain(second).collect();
+    every.sort_unstable();
+    let expected: Vec<(u64, Vec<u8>)> = taken
+        .iter()
+        .enumerate()
+        .map(|(rank, range)| {
+            let byte = u8::try_from(rank + 1).unwrap_or(u8::MAX);
+            (range.offset() + 8, vec![byte; 8])
+        })
+        .collect();
+    assert_eq!(every, expected);
+}
+
+#[test]
+fn a_range_given_back_is_refused_by_its_generation() {
+    let device = device(&DeviceOptions::default());
+    let mut ranges = device
+        .create_range_buffer(&buffer_desc(RANGE_BYTES), 1)
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    let old = ranges
+        .take_range(RANGE_BYTES, 1)
+        .unwrap_or_else(|| panic!("a range"));
+    ranges
+        .give_range(old)
+        .unwrap_or_else(|error| panic!("given back: {error}"));
+    // Written after its return: refused.
+    let stale = Err(GpuError::StaleHandle { object: "range" });
+    assert_eq!(ranges.write(old, 0, &[1; 4]), stale);
+    // Taken again by another, at the same place.
+    let new = ranges
+        .take_range(RANGE_BYTES, 1)
+        .unwrap_or_else(|| panic!("a range"));
+    assert_eq!(new.offset(), old.offset());
+    send_all(&mut ranges, &mut |_, _| {});
+    // The old handle is refused, and the range of the new owner left whole.
+    assert_eq!(ranges.give_range(old), stale);
+    assert_eq!(ranges.write(old, 0, &[1; 4]), stale);
+    assert_eq!(ranges.pending_bytes(), 0);
+    ranges
+        .write(new, 0, &[2; 4])
+        .unwrap_or_else(|error| panic!("the new owner writes: {error}"));
+    assert_eq!(ranges.pending_bytes(), 4);
+    ranges
+        .give_range(new)
+        .unwrap_or_else(|error| panic!("the new owner gives it back: {error}"));
+}
+
+#[test]
+fn the_marks_of_many_ranges_stay_one_per_range() {
+    let device = device(&DeviceOptions::default());
+    let (mut ranges, taken) = ranges_taken(&device);
+    // Two fields apart in each range, in every range: one span per range, from the first to
+    // the last byte changed of the range, never one across the buffer.
+    for range in &taken {
+        for offset in FIELDS {
+            ranges
+                .write(*range, offset, &[9; 4])
+                .unwrap_or_else(|error| panic!("written: {error}"));
+        }
+    }
+    let span = FIELDS[1] + 4 - FIELDS[0];
+    assert_eq!(ranges.pending_bytes(), span * u64::from(RANGES_MARKED));
+    let mut spans = 0;
+    send_all(&mut ranges, &mut |_, bytes| {
+        spans += 1;
+        assert_eq!(u64::try_from(bytes.len()).ok(), Some(span));
+    });
+    assert_eq!(spans, RANGES_MARKED);
+    // A write of the same bytes marks nothing.
+    ranges
+        .write(taken[0], FIELDS[0], &[9; 4])
+        .unwrap_or_else(|error| panic!("written: {error}"));
+    assert_eq!(ranges.pending_bytes(), 0);
 }
