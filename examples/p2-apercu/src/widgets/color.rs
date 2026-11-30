@@ -33,10 +33,6 @@ use crate::text::{Style, Text};
 /// Fixed (format): the bytes a value in hexadecimal holds.
 const HEX_BYTES: usize = 16;
 
-/// Default (setting): the size of the picker, in points: its width, the height of its square,
-/// the height of its band of hues.
-const PICKER: (f64, f64, f64) = (224.0, 140.0, 12.0);
-
 /// What the field of a color means.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ColorIntent {
@@ -221,9 +217,8 @@ impl ColorField {
     /// The size of the picker: its width, and its height with its square, its band and its
     /// fields.
     fn picker_size(look: &Look) -> (i64, i64) {
-        let px = |points: f64| crate::theme::px(points, look.scale);
-        let height = look.gap * 4 + px(PICKER.1) + px(PICKER.2) + look.control;
-        (px(PICKER.0), height)
+        let (width, square, hues) = look.picker;
+        (width, look.gap * 4 + square + hues + look.control)
     }
 
     /// The size of the content of the window of the picker: the picker, and the row of its two
@@ -356,12 +351,10 @@ impl ColorField {
 
     /// The parts of the picker at `frame`.
     fn picker(look: &Look, frame: Rect) -> Picker {
-        let px = |points: f64| crate::theme::px(points, look.scale);
         let inset = look.gap;
         let (x, y) = (frame.x, frame.y);
         let inner = frame.w - 2 * inset;
-        let square_height = px(PICKER.1);
-        let hue_height = px(PICKER.2);
+        let (_, square_height, hue_height) = look.picker;
         let square = Rect::new(x + inset, y + inset, inner, square_height);
         let hue = Rect::new(x + inset, square.bottom() + inset, inner, hue_height);
         let third = (inner - 2 * look.gap) / 3;

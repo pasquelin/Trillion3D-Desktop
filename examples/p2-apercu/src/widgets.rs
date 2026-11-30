@@ -475,6 +475,8 @@ pub(crate) struct Look {
     pub(crate) glyph_small: i64,
     /// The band of an axis at the start of a field.
     pub(crate) axis_band: i64,
+    /// The slot of the letter of an axis before a value, and the space between it and the value.
+    pub(crate) letter_slot: (i64, i64),
     /// The height of the rail of a slider.
     pub(crate) slider_rail: i64,
     /// The diameter of the thumb of a slider.
@@ -554,6 +556,8 @@ pub(crate) struct Look {
     pub(crate) readout_width: i64,
     /// The width of the swatch of a color, and the space inside it.
     pub(crate) swatch: (i64, i64),
+    /// The picker of a color: its width, the height of its square, the height of its band of hues.
+    pub(crate) picker: (i64, i64, i64),
     /// The height of a bar of progress, and its width in an empty panel.
     pub(crate) progress: (i64, i64),
     /// The width of the bar of a task in the status bar.
@@ -583,8 +587,16 @@ pub(crate) struct Look {
     pub(crate) modified_mark: i64,
     /// The space at each end of a chip.
     pub(crate) chip_padding: i64,
-    /// The space across and down inside a tag, and inside a key of a shortcut.
+    /// The space across and down inside a tag.
     pub(crate) tag_padding: (i64, i64),
+    /// The space across inside a key of a shortcut, and between two keys.
+    pub(crate) key_padding: (i64, i64),
+    /// The style of the word of a chip.
+    pub(crate) chip_style: Style,
+    /// The style of the word of a tag.
+    pub(crate) tag_style: Style,
+    /// The style of a key of a shortcut.
+    pub(crate) key_style: Style,
     /// The danger under the pointer.
     pub(crate) danger_hover: Pixel,
     /// The widest the legend of a page runs before it wraps.
@@ -670,6 +682,7 @@ impl Look {
             glyph_row: px(theme::ICON_SMALL),
             glyph_small: px(theme::ICON_TINY),
             axis_band: px(theme::AXIS_BAND),
+            letter_slot: (px(theme::GAP), px(theme::GAP / 4.0)),
             slider_rail: px(4.0),
             slider_thumb: px(14.0),
             slider_keyboard_steps: 100.0,
@@ -708,6 +721,7 @@ impl Look {
             line_actions: 2,
             readout_width: px(56.0),
             swatch: (px(32.0), px(2.0)),
+            picker: (px(224.0), px(140.0), px(12.0)),
             progress: (px(4.0), px(160.0)),
             status_progress: px(48.0),
             flyout_width: px(320.0),
@@ -723,6 +737,10 @@ impl Look {
             modified_mark: px(6.0),
             chip_padding: px(8.0),
             tag_padding: (px(8.0), px(4.0)),
+            key_padding: (px(4.0), px(theme::GAP / 2.0)),
+            chip_style: Style::Row,
+            tag_style: Style::Label,
+            key_style: Style::Readout,
             danger_hover: DANGER_HOVER,
             legend_width: px(512.0),
             dialog_width: px(420.0),

@@ -5,7 +5,7 @@
 
 use super::{ButtonState, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
-use crate::text::{Style, Text};
+use crate::text::{Cut, Style, Text};
 
 /// A button of filter: the height of a control, 12 points, small corners, no edge; on, it is
 /// raised in the color of the text; off, clear and muted, in the color of the text under the
@@ -15,10 +15,11 @@ pub(crate) struct Chip;
 impl Chip {
     /// The width of a chip of `label`.
     pub(crate) fn width(text: &Text, look: &Look, label: &str) -> i64 {
-        2 * look.chip_padding + text.width(Style::Row, label)
+        2 * look.chip_padding + text.width(look.chip_style, label)
     }
 
-    /// Draws the chip `label` at `rect`, `on` or not, in `state`.
+    /// Draws the chip `label` at `rect`, `on` or not, in `state`: its word cut with an ellipsis
+    /// when it passes its rectangle; faded, its ground too, when it cannot be played.
     pub(crate) fn draw(
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
@@ -32,16 +33,20 @@ impl Chip {
             look.muted
         };
         if on {
-            paint::rounded(canvas, rect, look.radius_small, Some(look.elevated), None);
+            let ground = look.faded(look.elevated, state.disabled);
+            paint::rounded(canvas, rect, look.radius_small, Some(ground), None);
         }
-        let top = text.centred(Style::Row, rect.y, rect.h);
+        let style = look.chip_style;
+        let top = text.centred(style, rect.y, rect.h);
         let ink = look.faded(ink, state.disabled);
-        text.draw(
+        text.draw_within(
             canvas,
             (rect.x + look.chip_padding, top),
-            Style::Row,
+            style,
             ink,
             label,
+            (rect.w - 2 * look.chip_padding).max(0),
+            Cut::End,
         );
     }
 }
@@ -56,7 +61,7 @@ pub(crate) fn draw_tag(
     tint: Option<Pixel>,
 ) -> i64 {
     let (across, down) = look.tag_padding;
-    let style = Style::Label;
+    let style = look.tag_style;
     let rect = Rect::new(
         at.0,
         at.1,
@@ -112,16 +117,17 @@ pub(crate) fn draw_keys(
     (x, row): (i64, Rect),
     keys: &[&str],
 ) -> i64 {
-    let style = Style::Readout;
+    let style = look.key_style;
+    let (across, between) = look.key_padding;
     let height = text.line_height(style) + 2 * look.edge;
     let top = row.y + (row.h - height) / 2;
     let mut left = x;
     for (index, key) in keys.iter().enumerate() {
         if index > 0 {
-            left += look.gap / 2;
+            left += between;
         }
         let inner = text.width(style, key);
-        let width = (inner + 2 * look.tag_padding.1).max(height);
+        let width = (inner + 2 * across).max(height);
         let cap = Rect::new(left, top, width, height);
         paint::field_frame(canvas, look, cap, false, None);
         text.draw(

@@ -7,6 +7,64 @@ use crate::canvas::Canvas;
 use crate::text::{Style, Text};
 
 #[test]
+fn a_chip_cuts_its_word_within_its_rectangle_and_fades_its_ground_when_it_cannot_play() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 40, look.control);
+    let mut canvas = canvas(200, look.control as u32);
+    let ground = canvas.pixel(0, 0);
+    let mut state = ButtonState::default();
+    state.disabled = true;
+    Chip::draw(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        ("Matériaux et textures", true),
+        &state,
+    );
+    let past = (rect.right()..200).all(|x| (0..rect.h).all(|y| canvas.pixel(x, y) == ground));
+    assert!(past, "nothing past its rectangle");
+    let middle = canvas.pixel(rect.x + look.radius_small, rect.h - 2);
+    assert_eq!(
+        middle,
+        Some(look.faded(look.elevated, true)),
+        "its ground faded"
+    );
+}
+
+#[test]
+fn a_field_of_values_that_differ_or_of_none_starts_its_typing_empty() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(1.0, 0);
+    let rect = Rect::new(10, 10, 120, look.control);
+    for shown in [Shown::Mixed, Shown::Unset] {
+        let mut field = NumberField::new(42.0);
+        field.shown = shown;
+        for event in click(center(rect)) {
+            field.event(event, rect, &spec, &look, &text);
+        }
+        assert!(field.is_editing(), "{shown:?}");
+        assert_eq!(
+            field.event(Event::Text("5"), rect, &spec, &look, &text),
+            Intent::Changed(5.0),
+            "{shown:?}: typed alone, never into a value unseen"
+        );
+    }
+}
+
+#[test]
+fn a_field_of_an_axis_that_cannot_play_fades_beside_its_band_too() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(1.0, 0).axis(look.axes[0]);
+    let rect = Rect::new(0, 0, 120, look.control);
+    let mut canvas = canvas(120, look.control as u32);
+    let mut field = NumberField::new(4.0);
+    field.disabled = true;
+    field.draw(&mut canvas, &text, &look, &spec, rect);
+    let beside = canvas.pixel(look.axis_band + look.edge, rect.h / 2);
+    assert_eq!(beside, Some(look.faded(look.surface, true)));
+}
+
+#[test]
 fn the_keys_held_are_added_one_by_one_and_taken_away_the_same() {
     let all = Mods::NONE
         .with_shift(true)

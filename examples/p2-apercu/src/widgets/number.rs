@@ -314,8 +314,13 @@ impl NumberField {
                     return Intent::Committed(self.value);
                 }
                 // A click: the field is edited, the caret where it was clicked.
+                // Values that differ, or none: the typing starts empty, never on a value unseen.
                 let formatted = format(self.value, spec, look);
-                self.field.set(formatted.as_str());
+                let shown = match self.shown {
+                    Shown::Value | Shown::Follows => formatted.as_str(),
+                    Shown::Mixed | Shown::Unset => "",
+                };
+                self.field.set(shown);
                 let room = value_room(rect, spec, look, text);
                 self.field.start(room, look, text, point.0);
                 Intent::None
@@ -394,13 +399,13 @@ impl NumberField {
         self.field.set_style(look.value_style);
         paint::field_frame(canvas, look, rect, disabled, None);
         if let Some(axis) = spec.axis {
-            draw_axis_band(canvas, look, rect, look.faded(axis, disabled));
+            draw_axis_band(canvas, look, rect, (axis, disabled));
         }
         let inner = inner(rect, spec, look);
         let style = look.value_style;
         if !spec.letter.is_empty() {
-            let slot = look.gap;
-            let letter_x = inner.x - look.gap / 4 - slot;
+            let (slot, space) = look.letter_slot;
+            let letter_x = inner.x - space - slot;
             let width = text.width(style, spec.letter);
             text.draw(
                 canvas,
@@ -473,7 +478,7 @@ fn inner(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
     let letter = if spec.letter.is_empty() {
         0
     } else {
-        look.gap + look.gap / 4
+        look.letter_slot.0 + look.letter_slot.1
     };
     Rect::new(
         rect.x + look.field_padding + band + letter,
@@ -483,11 +488,18 @@ fn inner(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
     )
 }
 
-/// The band of an axis on the start edge of the field at `rect`, following its rounded corners.
-pub(crate) fn draw_axis_band(canvas: &mut Canvas, look: &Look, rect: Rect, color: Pixel) {
+/// The band of an axis of `color` on the start edge of the field at `rect`, following its rounded
+/// corners; both faded when the field cannot be played.
+fn draw_axis_band(canvas: &mut Canvas, look: &Look, rect: Rect, (color, disabled): (Pixel, bool)) {
     let radius = look.radius_small;
     let corner = Rect::new(rect.x, rect.y, 2 * radius + look.axis_band, rect.h);
-    paint::rounded(canvas, corner, radius, Some(color), None);
+    paint::rounded(
+        canvas,
+        corner,
+        radius,
+        Some(look.faded(color, disabled)),
+        None,
+    );
     let inside = Rect::new(
         rect.x + look.axis_band,
         rect.y + look.edge,
@@ -498,7 +510,7 @@ pub(crate) fn draw_axis_band(canvas: &mut Canvas, look: &Look, rect: Rect, color
         canvas,
         inside,
         (radius - look.axis_band).max(0),
-        Some(look.surface),
+        Some(look.faded(look.surface, disabled)),
         None,
     );
 }
