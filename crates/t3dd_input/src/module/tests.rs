@@ -963,6 +963,8 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
         ("input.read_retries", SettingValue::Unsigned(9)),
         ("input.focus_loss.release", SettingValue::Bool(false)),
         ("input.inject.max_events", SettingValue::Unsigned(7)),
+        ("input.inject.time_window_ms", SettingValue::Unsigned(2_000)),
+        ("input.inject.max_motion", SettingValue::Unsigned(500)),
     ] {
         assert_eq!(
             change(&mut host, &mut ctx, &mut service, &commands, written)?,
@@ -971,7 +973,15 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
     }
     {
         let state = ctx.world.resource::<InputState>()?;
-        assert_eq!((state.read_retries, state.max_events), (9, 7));
+        assert_eq!(
+            (
+                state.read_retries,
+                state.max_events,
+                state.time_window_ms,
+                state.max_motion
+            ),
+            (9, 7, 2_000, 500)
+        );
         assert!(state.status().producers.iter().all(
             |producer| producer.producer == "injection" || producer.time_source == "reception"
         ));
@@ -986,8 +996,9 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
         early(30_000_000),
     );
     assert_eq!(window_stamps_rejected(ctx.world)?, 1);
-    // The focus falls: with `keep`, presses are still written; without the release, nothing
-    // held is released.
+    // The focus falls: with `keep`, the producers are still told to write presses (with
+    // `ignore`, the focus gone, they would be told not to); without the release, nothing held
+    // is released.
     assert!(window.set_process_focus(false));
     assert_eq!(
         window
@@ -1237,6 +1248,32 @@ fn a_full_queue_says_what_passed_and_warns() -> Outcome {
     let envelope = gate.run(&mut world, "input.event.simulate", &presses(1))?;
     assert_eq!(envelope.status, Status::Unchanged);
     assert!(envelope.warnings.codes().contains(&codes::RING_FULL));
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+#[test]
+fn the_preparation_reads_the_bounds_of_the_injection() -> Outcome {
+    let given = InputInjectSettings {
+        max_events: 6,
+        time_window_ms: 2_000,
+        max_motion: 500,
+        ..InputInjectSettings::default()
+    };
+    let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(given.clone())];
+    let (scheduler, mut host, mut world, _gate) = running_with(&settings)?;
+    {
+        let state = world.resource::<InputState>()?;
+        assert_eq!(
+            (state.max_events, state.time_window_ms, state.max_motion),
+            (given.max_events, given.time_window_ms, given.max_motion)
+        );
+    }
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
