@@ -236,8 +236,8 @@ pub mod commands {
     /// `web`: the crates marked `web-target = true` for `wasm32-unknown-unknown`, then analysed
     /// with `tools/clippy-web/clippy.toml`. A target not installed is refused (`unavailable`,
     /// `details.reason` = `target_missing`), as a missing compiler of the kit
-    /// (`c_compiler_missing`), before anything is compiled; the targets are installed by the
-    /// CI only. A selection of no crate passes. A step that refuses fails the command with
+    /// (`c_compiler_missing`), before anything is compiled; the tooling installs no target (the
+    /// CI does, and `rustup target add` elsewhere). A selection of no crate passes. A step that refuses fails the command with
     /// `dev.target.step_failed`, the crates and the calls it refused in the result.
     #[command(name = "dev.target.check", effect = control, phase = immediate, scope = global,
               idempotent, errors(STEP_FAILED), example(args = r#"{"selection": "web"}"#))]

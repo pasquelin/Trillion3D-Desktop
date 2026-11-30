@@ -8,7 +8,8 @@
 #     the CI: the loops of prep-maths read the maths library of Trillion3D, which only that
 #     machine has;
 #   - `web-target` and `mobile-targets` run only when named: they compile for targets the
-#     tooling does not install; only the CI installs them (DEC-142, DEC-211).
+#     tooling does not install: the CI installs them, `rustup target add` elsewhere, and a
+#     target that is missing is refused by its name (DEC-142, DEC-211).
 #     `mobile-targets` also needs, for the foundation, the C compiler and the archiver of
 #     the Android kit, named by CC_aarch64_linux_android and AR_aarch64_linux_android, which
 #     the CI sets; without them its part of the foundation says so, naming both, before it
@@ -68,7 +69,7 @@ default_steps="fmt clippy clippy-all-features test test-all-features settings-no
 # copy of the workspace three times and holds the machine. `bench` checks the projects of bench/,
 # outside the workspace (`dev.bench.check`); the loops of prep-maths read the maths
 # library of Trillion3D, present on the machine of the maintainer only. `web-target` and
-# `mobile-targets` need targets that only the CI installs, and `mobile-targets` the C
+# `mobile-targets` need targets the tooling does not install, and `mobile-targets` the C
 # compiler of the Android kit (see the head of this file). `profiler-capture` needs the
 # capture tools of Tracy on the PATH. `frame-realtime` needs a machine at rest.
 # `build-settings` builds the crates that read a numeric build setting twice more, at either
@@ -345,11 +346,11 @@ step() {
             shown="cargo xtask call dev.build_time.measure, mode <$(printf '%s' "$build_time_measures" | tr ' ' '|')>, one trial, in \$T3DD_BUILD_TIME_TOOL_DIR"
             set -- build_time_tool ;;
         web-target)
-            description="the crates marked web-target compiled and analysed for wasm32-unknown-unknown (target installed by the CI)"
+            description="the crates marked web-target compiled and analysed for wasm32-unknown-unknown (target not installed by the tooling: the CI installs it)"
             shown="cargo xtask call dev.target.check (web); dev.ignored_test.run, test features::tests::web_target_refuses_what_fails_on_the_web of xtask"
             set -- web_target ;;
         mobile-targets)
-            description="the libraries of the crates of the foundation compiled for an iOS and an Android target; the crates of the engine with code of Apple's phones and tablets (the Metal layer among them), with their tests, compiled and analysed for iOS, then again with the options behind which such code sits (targets installed by the CI; the C compiler and archiver of the Android kit named by CC_aarch64_linux_android and AR_aarch64_linux_android, set by the CI, for the foundation only)"
+            description="the libraries of the crates of the foundation compiled for an iOS and an Android target; the crates of the engine with code of Apple's phones and tablets (the Metal layer among them), with their tests, compiled and analysed for iOS, then again with the options behind which such code sits (targets not installed by the tooling: the CI installs them; the C compiler and archiver of the Android kit named by CC_aarch64_linux_android and AR_aarch64_linux_android, set by the CI, for the foundation only)"
             shown="cargo xtask call dev.target.check (socle); dev.ignored_test.run, test features::tests::phone_targets_refuse_an_unguarded_system_call of xtask; cargo xtask call dev.target.check (apple_mobile); dev.ignored_test.run, test features::tests::apple_mobile_target_refuses_an_unguarded_system_call of xtask"
             set -- mobile_targets ;;
         profiler-capture)

@@ -825,8 +825,9 @@ cargo xtask call dev.target.check --args '{"selection": "web"}'
 | `apple_mobile` | compiles the crates of the engine that carry code of iPhone and iPad (among them `t3dd_metal_bridge`, the Metal layer, and the crates of the foundation that have such code), every target of each, their tests among them, for `aarch64-apple-ios`, without linking; then analyses them with the lints of the workspace, as the `clippy` step does on the machine; then does the same again for the crates with options of their own behind which such code sits, with those options on |
 | `web` | compiles the crates marked `web-target = true` in `[package.metadata.t3dd]` for `wasm32-unknown-unknown`, then analyses them with the configuration of `tools/clippy-web/`, which refuses what compiles for the web and fails when it runs: the clock and the date of the standard library, its threads, its files, its processes, its sockets and the resolution of a name into addresses, the directories and the executable of its environment |
 
-The targets must be installed. They are not installed by the tooling; only the CI installs
-them. A target that is missing is refused before anything is compiled (status `3`,
+The targets must be installed. The tooling installs none: the CI installs them; on another
+machine, `rustup target add <target>` does. A target that is missing is refused by its name
+before anything is compiled (status `3`,
 `details.reason` = `target_missing`), with the command that installs it. When no crate is
 selected, the result says so (no crate in `crates`, no target in `targets`) and the command
 succeeds. Each target is compiled on its own, so that what is refused belongs to its target.
@@ -889,9 +890,10 @@ is. Today, `mimalloc` does not compile for iOS: `t3dd_alloc`, and `t3dd_engine`,
 
 A test of the tool reads the manifest and every Rust file of each crate of the engine,
 whitespace left out, for `target_os = "ios"` or `target_vendor = "apple"`, and, in the
-manifest only, for the name of an iOS target (`-apple-ios`, in a table
-`[target.<target>.…]`); a condition between escaped quotes in a key of a manifest is read
-too. A crate that names one and is not in the list fails it, and so does a crate of the list
+manifest only, for the name of an iOS target (`-apple-ios`, as in a table
+`[target.<target>.…]`, but sought anywhere in the manifest, comments included); a condition
+between escaped quotes in a key of a manifest is read too. The marks are read in the whole text
+of a Rust file, its comments and strings included. A crate that names one and is not in the list fails it, and so does a crate of the list
 that names none: the list is exactly the crates of the engine with such code. A marked file
 whose module is declared behind an option the list does not turn on fails it too, and so does
 an option of the list that is none of its crate's. The options of a module are read in the
@@ -903,7 +905,11 @@ by this selection for now.
 
 The test reads the code as text, not as the compiler does. What it does not see:
 
+- a condition written another way: through an alias of configuration (a name that a build
+  script sets for a group of systems, used as `#[cfg(<name>)]`), it is no mark;
 - a condition on an option written elsewhere in a file, around an item rather than a module;
+- a raw string (`r"…"`) holding `]` or `"` in an inner attribute at the head of a file: the
+  head is read to the bracket that closes each attribute, skipping ordinary strings only;
 - a module whose file is named by `#[path = "…"]`: the condition before its `mod` is not
   linked to that file;
 - a test, an example or a benchmark that `required-features` keeps out of a build: the
@@ -917,10 +923,15 @@ The test reads the code as text, not as the compiler does. What it does not see:
   there and lost;
 - two modules of the same name in one crate: each lends its condition to the other's file.
 
-What it refuses that the compiler would accept: a condition such as `any(test, feature =
-"x")` or `any(target_os = "ios", feature = "x")` before a marked module asks for `x`, though
-the pass with the default options compiles that module already. Add the option to the crate
-in the list to lift the refusal.
+What it refuses, or asks for, that the compiler would not:
+
+- a condition such as `any(test, feature = "x")` or `any(target_os = "ios", feature = "x")`
+  before a marked module asks for `x`, though the pass with the default options compiles that
+  module already: add the option to the crate in the list to lift the refusal;
+- a mark in a comment or a string of a Rust file, or a target named in a comment of a
+  manifest, makes the crate one with code of iPhone and iPad: it must then be in the list;
+- `target_vendor = "apple"` holds on macOS as well: a crate that guards code of macOS by that
+  mark is compiled for iOS too, and is in the list, rightly, since that code compiles there.
 
 The phone targets are compiled without linking, but a build script of the foundation
 compiles C: `t3dd_collections` depends on `t3dd_alloc`, whose allocator, mimalloc, is
@@ -1590,8 +1601,8 @@ Eight steps are left out of a plain run:
 | `advisories` | security advisories and yanked releases: `cargo deny check advisories` | it reads live data through the network, so it can fail without any change in your tree |
 | `build-time-tool` | the build-time tool works from end to end | it builds a copy of the workspace three times and holds the machine |
 | `bench` | the projects under bench/, outside the workspace: `cargo xtask call dev.bench.check` (format, lints of their manifests, lints, tests, licences) | they are not in the workspace, and the loops of prep-maths need a link to the maths library of Trillion3D that only the bench command makes: a project without it is reported not verified and does not fail the step |
-| `web-target` | `dev.target.check` with the selection `web`, then the test that shows the analysis refuses a crate that reads the clock or a file (`dev.ignored_test.run`) | it needs the `wasm32-unknown-unknown` target, which only the CI installs |
-| `mobile-targets` | `dev.target.check` with the selection `socle`, then the test that shows the compilation refuses a call of one system left unguarded; then `dev.target.check` with the selection `apple_mobile`, then the test that shows it refuses such a call, in a library as in its tests, and a warning of the analysis (`dev.ignored_test.run`); both parts run even when one fails | it needs the phone targets, which only the CI installs, and, for the foundation, the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the part of the foundation says so and names both, and the part of iOS runs all the same |
+| `web-target` | `dev.target.check` with the selection `web`, then the test that shows the analysis refuses a crate that reads the clock or a file (`dev.ignored_test.run`) | it needs the `wasm32-unknown-unknown` target, which the tooling does not install: the CI installs it; elsewhere, `rustup target add`; a target that is missing is refused by its name |
+| `mobile-targets` | `dev.target.check` with the selection `socle`, then the test that shows the compilation refuses a call of one system left unguarded; then `dev.target.check` with the selection `apple_mobile`, then the test that shows it refuses such a call, in a library as in its tests, and a warning of the analysis (`dev.ignored_test.run`); both parts run even when one fails | it needs the phone targets, which the tooling does not install (the CI installs them; elsewhere, `rustup target add`; a target that is missing is refused by its name), and, for the foundation, the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the part of the foundation says so and names both, and the part of iOS runs all the same |
 | `profiler-capture` | in a build of the example of P0 that records on demand, a capture by `tracy-capture` started once the run is under way receives `frame` zones, and fewer than the run had: what came before the capture is not kept | it needs `tracy-capture` and `tracy-csvexport` on the PATH, which the tooling does not install |
 | `frame-realtime` | first, its list of tests is counted against the tests the sources of `t3dd_frame` leave out of a plain run (`#[ignore]`): a difference fails the step, before any test runs; then the tests of the frame conductor that bound a duration of real time (lots of steps on time under long images, the waits of the loop, the waiters), each alone; the ordinary tests prove the logic of the conductor in simulated time, and only this step shows the timing: the steps on time on a real machine, the master leaving its newest slot when its images come back late, the waiters keeping their deadlines | a loaded machine makes them fail for no fault of the code: run it on a machine at rest |
 | `build-settings` | the tests of each crate that reads a numeric build setting, every one of its build settings at the least value it admits, then at the most: `cargo xtask call dev.build_settings.check` | it builds those crates, and what their tests take, twice more, in a build directory of its own; the CI runs it in a job of its own |

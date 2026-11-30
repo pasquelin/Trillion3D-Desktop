@@ -159,7 +159,8 @@ pub enum Error {
         heading: String,
     },
     /// A target a compilation is asked for is not installed for the compiler of the
-    /// workspace. The tooling does not install it; only the continuous integration does.
+    /// workspace. The tooling does not install it: the continuous integration does, and
+    /// `rustup target add` on another machine.
     TargetMissing {
         /// The target.
         target: String,
@@ -482,8 +483,8 @@ impl fmt::Display for Error {
             Self::TargetMissing { target } => write!(
                 formatter,
                 "the target `{target}` is not installed for the compiler of the workspace \
-                 ({TARGET_MISSING}): it is not installed by the tooling; only the CI installs it, \
-                 with `rustup target add {target}`"
+                 ({TARGET_MISSING}): the tooling does not install it; install it with \
+                 `rustup target add {target}`"
             ),
             Self::KitCompilerMissing {
                 target,
