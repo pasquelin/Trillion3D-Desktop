@@ -9,8 +9,10 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use super::common::{
     CAUSE_COMMAND, CAUSE_FAILURE, Heard, Inert, KeptOpener, Log, Outcome, Step, TRACK, UNCHANGED,
     Witness, ask, commands, head_of, history, install_launch, open_thread, prepared_host, present,
-    present_now, said_host, scheduler, serve, serve_with, settings_service, until, witness, world,
+    present_now, remove_nothing, said_host, scheduler, serve, serve_with, settings_service, until,
+    witness, world,
 };
+use super::threads::LingerSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
 use t3dd_ecs::World;
@@ -586,48 +588,80 @@ static TUNED_FRAGILE: Fragile = Fragile {
     set: Some(super::settings::TunedSettings::DECL),
 };
 static P_TUNED_FRAGILE: PresentModule = present("tuned", &[], &TUNED_FRAGILE);
+static TUNED_CHILD_HELD: Held = Held::new();
+/// A module that requires the tuned one, with a set of its own; its service is never asked.
+static TUNED_CHILD: Fragile = Fragile {
+    gives: None,
+    held: &TUNED_CHILD_HELD,
+    remove: remove_nothing,
+    panics_in: PanicsIn::Serve,
+    set: Some(LingerSettings::DECL),
+};
+static P_TUNED_CHILD: PresentModule = present("linger", &["tuned"], &TUNED_CHILD);
 
-/// Whether the registry of `service` holds the module that declares `tuned.width` on.
-fn tuned_on(service: &t3dd_settings::commands::SettingsService) -> Outcome<bool> {
+/// Whether the registry of `service` holds the module that declares the setting `key` on.
+fn module_on(service: &t3dd_settings::commands::SettingsService, key: &str) -> Outcome<bool> {
     let registry = service.registry();
-    let t3dd_settings::Lookup::Found { key, .. } = registry.decl_index().lookup("tuned.width")
-    else {
-        return Err("tuned.width is declared".into());
+    let t3dd_settings::Lookup::Found { key: found, .. } = registry.decl_index().lookup(key) else {
+        return Err(format!("{key} is declared").into());
     };
     let provenance = registry
-        .provenance(key, t3dd_settings::Address::Common)
-        .ok_or("tuned.width has its provenance")?;
+        .provenance(found, t3dd_settings::Address::Common)
+        .ok_or_else(|| format!("{key} has its provenance"))?;
     let row = provenance.rows.first().ok_or("one row")?;
     Ok(row.module_on)
 }
 
 /// A module torn down by a panic is off in the registry of the settings too, as a module
-/// stopped is: a write to its settings says the module is off.
+/// stopped is, and so is the module that requires it, stopped with it: a write to their
+/// settings says the module is off.
 #[test]
 fn a_module_torn_down_is_off_in_the_settings() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut service = settings_service(
-        &[("tuned", super::settings::TunedSettings::DECL)],
+        &[
+            ("tuned", super::settings::TunedSettings::DECL),
+            ("linger", LingerSettings::DECL),
+        ],
         &[],
         t3dd_settings::FactSet::new(),
         &[],
     )?;
-    let mut host = prepared_host(&[&P_TUNED_FRAGILE], true, &scheduler, &commands)?;
+    let mut host = prepared_host(
+        &[&P_TUNED_FRAGILE, &P_TUNED_CHILD],
+        true,
+        &scheduler,
+        &commands,
+    )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
     };
-    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).installed, 1);
-    assert!(
-        tuned_on(&service)?,
-        "an installation switches the module on"
-    );
+    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).installed, 2);
+    for key in ["tuned.width", "linger.wait_ms"] {
+        assert!(
+            module_on(&service, key)?,
+            "{key}: installed, the module is on"
+        );
+    }
     TUNED_HELD.opener.take()?.request_service();
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).failed, 1);
-    assert_eq!(host.board().state_of("tuned"), Some(ModuleState::Off));
-    assert!(!tuned_on(&service)?, "the module torn down is still on");
+    for name in ["tuned", "linger"] {
+        assert_eq!(
+            host.board().state_of(name),
+            Some(ModuleState::Off),
+            "{name}"
+        );
+    }
+    for key in ["tuned.width", "linger.wait_ms"] {
+        assert!(
+            !module_on(&service, key)?,
+            "{key}: torn down, the module is still on"
+        );
+    }
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
 }

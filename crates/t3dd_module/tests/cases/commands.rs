@@ -7,10 +7,10 @@ use super::common::{
     scheduler, serve, serve_until, values, witness, world,
 };
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
-use t3dd_command::{CallRequest, Registry};
+use t3dd_command::{CallRequest, Plan, Registry};
 use t3dd_ecs::AuthorityCheck;
 use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleList, Switched};
-use t3dd_module::{ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
+use t3dd_module::{ChangeCause, ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
 
 static LOG: Log = Log::new();
 static CORE: Witness = witness("core_part", &LOG);
@@ -272,6 +272,50 @@ fn every_example_of_the_module_commands_passes_the_gate() -> Outcome {
     Ok(())
 }
 
+/// The plan of `name` called with `args` as a dry run through `gate`.
+fn plan(gate: &mut Gate, name: &str, args: &str) -> Outcome<Plan> {
+    let envelope = gate.answer(CallRequest::json(name, args).dry_run())?;
+    envelope
+        .result_as::<Plan>()
+        .cloned()
+        .ok_or_else(|| format!("{name} {args}: no plan, {:?}", envelope.error).into())
+}
+
+/// The switches through the gate, as dry runs: `module.enable` plans each module it switches
+/// on, in order, and a job; `module.disable` of a module another switched on requires is
+/// refused, naming it, unless the cascade is asked, which plans both, in the reverse order.
+#[test]
+fn module_switch_plans_and_refusals_through_the_gate() -> Outcome {
+    let (registry, host) = registry()?;
+    let mut gate = Gate::open(registry)?;
+    let enable = plan(&mut gate, "module.enable", r#"{"name":"top_part"}"#)?;
+    assert_eq!(enable.changes, ["core_part", "top_part"]);
+    assert!(enable.starts_job, "{enable:?}");
+    assert_eq!(
+        host.board().wanted_generation(),
+        0,
+        "a dry run asks nothing"
+    );
+    ask(&host, "top_part", true, 6)?;
+    let refused = gate.answer(
+        CallRequest::json("module.disable", r#"{"name":"core_part","cascade":false}"#).dry_run(),
+    )?;
+    assert_eq!(refused.error_code(), Some(codes::REQUIRED));
+    let text = refused
+        .error
+        .as_ref()
+        .map(|error| error.0.to_string())
+        .unwrap_or_default();
+    assert!(text.contains("top_part"), "{text}");
+    let cascade = plan(
+        &mut gate,
+        "module.disable",
+        r#"{"name":"core_part","cascade":true}"#,
+    )?;
+    assert_eq!(cascade.changes, ["top_part", "core_part"]);
+    Ok(())
+}
+
 /// A name of a module as long as the longest name of the engine passes the gate of the commands
 /// that take one; one byte more is refused for its arguments.
 #[test]
@@ -360,6 +404,7 @@ fn module_describe_says_the_last_cause() -> Outcome {
         ModuleState::Off
     ));
     assert_eq!(cause(&commands)?, "command");
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
 }

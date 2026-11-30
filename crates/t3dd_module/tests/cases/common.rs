@@ -495,17 +495,36 @@ pub fn scheduler() -> Outcome<Scheduler> {
 
 /// The scheduler of `scheduler`, its threads started by `provider`.
 pub fn scheduler_with(provider: Box<dyn ThreadProvider>) -> Outcome<Scheduler> {
-    scheduler_of(provider, Count::Set(1))
+    scheduler_of(
+        provider,
+        Count::Set(1),
+        SchedulerConfig::default().max_blocking,
+    )
 }
 
 /// A scheduler without a worker of service: it refuses every job that blocks in the system,
 /// as a preparation does.
 pub fn scheduler_refusing_preparations() -> Outcome<Scheduler> {
-    scheduler_of(Box::new(NativeThreads), Count::Set(0))
+    scheduler_of(
+        Box::new(NativeThreads),
+        Count::Set(0),
+        SchedulerConfig::default().max_blocking,
+    )
 }
 
-/// The scheduler of `scheduler` with `service_workers`, its threads started by `provider`.
-fn scheduler_of(provider: Box<dyn ThreadProvider>, service_workers: Count) -> Outcome<Scheduler> {
+/// A scheduler of `scheduler` with two workers of service, each free to block: two
+/// preparations run at once.
+pub fn scheduler_of_two_services() -> Outcome<Scheduler> {
+    scheduler_of(Box::new(NativeThreads), Count::Set(2), Count::Set(2))
+}
+
+/// The scheduler of `scheduler` with `service_workers`, `max_blocking` of them free to block at
+/// once, its threads started by `provider`.
+fn scheduler_of(
+    provider: Box<dyn ThreadProvider>,
+    service_workers: Count,
+    max_blocking: Count,
+) -> Outcome<Scheduler> {
     let description = TopologyDescription::of_levels(
         vec![LevelDescription::cores("Performance", 4)],
         128,
@@ -515,6 +534,7 @@ fn scheduler_of(provider: Box<dyn ThreadProvider>, service_workers: Count) -> Ou
     let config = SchedulerConfig {
         frame_workers: Count::Set(2),
         service_workers,
+        max_blocking,
         max_participants: Count::Set(4),
         stack_bytes_frame: 256 << 10,
         stack_bytes_service: 256 << 10,

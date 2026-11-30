@@ -205,8 +205,9 @@ fn a_second_enable_posts_no_second_preparation() -> Outcome {
 }
 
 static REFUSED_LAUNCH_LOG: Log = Log::new();
-static REFUSED_LAUNCH: Witness = witness("refused_launch", &REFUSED_LAUNCH_LOG);
-static P_REFUSED_LAUNCH: PresentModule = present("refused_launch", &[], &REFUSED_LAUNCH);
+/// A short name: the message of the failure, bounded, then holds the code of the refusal whole.
+static REFUSED_LAUNCH: Witness = witness("no_job", &REFUSED_LAUNCH_LOG);
+static P_REFUSED_LAUNCH: PresentModule = present("no_job", &[], &REFUSED_LAUNCH);
 
 /// A preparation the scheduler refuses at the launch fails the launch and leaves its module
 /// off, never starting.
@@ -223,11 +224,17 @@ fn a_preparation_refused_at_the_launch_leaves_its_module_off() -> Outcome {
         &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
         &mut |_| {},
     );
-    assert!(launched.is_err());
-    assert_eq!(
-        host.board().state_of("refused_launch"),
-        Some(ModuleState::Off)
+    // The step failed, for the refusal of the scheduler and no other.
+    let refusal = launched.err().map(|error| (error.code, error.to_string()));
+    let Some((code, text)) = refusal else {
+        return Err("a launch whose preparation is refused succeeded".into());
+    };
+    assert_eq!(code, codes::STEP_FAILED);
+    assert!(
+        text.contains(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER.as_str()),
+        "{text}"
     );
+    assert_eq!(host.board().state_of("no_job"), Some(ModuleState::Off));
     assert!(REFUSED_LAUNCH_LOG.of(Step::Prepare).is_empty());
     scheduler.stop();
     Ok(())
