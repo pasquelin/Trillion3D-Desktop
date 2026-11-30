@@ -54,7 +54,7 @@ sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` e
 | [`renderer-shading-et-eclairage`](renderer-shading-et-eclairage.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 10 | 2 | 8856 |
 | [`upscaling-temporel`](upscaling-temporel.md) | P3 | `TSR-F#` | 11 | 4 | 18 | 12 | 7 | 8150 |
 | [`interface-en-jeu`](interface-en-jeu.md) | P3b | `GUI-F#` | 15 | 5 | 16 | 13 | 10 | 8720 |
-| [`editeur`](editeur.md) | P3b | `EDT-F#` | 17 | 8 | 14 | 15 | 8 | 7534 |
+| [`editeur`](editeur.md) | P3b | `EDT-F#` | 32 | 10 | 26 | 25 | 24 | 15225 |
 | [`assets-registre-et-cook`](assets-registre-et-cook.md) | P4 | `AST-F#` | 13 | 6 | 22 | 12 | 9 | 8294 |
 | [`assets-chargement-et-streaming`](assets-chargement-et-streaming.md) | P4 | `STR-F#` | 16 | 7 | 12 | 10 | 3 | 8302 |
 | [`physique`](physique.md) | P5 | `PHY-F#` | 16 | 6 | 20 | 14 | 7 | 9062 |
@@ -67,7 +67,7 @@ sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` e
 | [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 3 | 8360 |
 | [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 7 | 7532 |
 | [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 4 | 8506 |
-| **Total : 27 specs** | | | **444** | **147** | | | | **263067** |
+| **Total : 27 specs** | | | **459** | **149** | | | | **270758** |
 
 `core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
@@ -80,7 +80,7 @@ concernées. Un défaut de spec peut citer plusieurs références.
 | Référence | Défauts de spec | Specs concernées |
 |:---:|:---:|:---:|
 | D1 | 31 | 13 |
-| D2 | 49 | 19 |
+| D2 | 50 | 19 |
 | D3 | 11 | 8 |
 | D4 | 49 | 20 |
 | D5 | 11 | 6 |
@@ -93,9 +93,9 @@ concernées. Un défaut de spec peut citer plusieurs références.
 | D12 | 13 | 4 |
 | D13 | 18 | 8 |
 | D14 | 7 | 2 |
-| D15 | 37 | 10 |
-| D16 | 65 | 24 |
-| hors liste | 138 | |
+| D15 | 38 | 11 |
+| D16 | 66 | 24 |
+| hors liste | 150 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.
