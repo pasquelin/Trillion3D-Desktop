@@ -3,19 +3,24 @@
 //! and their refusals.
 
 use super::common::{
-    Gate, Log, Outcome, Witness, ask, board_registry, call, present, result, values, witness,
+    Gate, Log, Outcome, TRACK, Witness, ask, board_registry, call, present, result, said_host,
+    scheduler, serve, until, values, witness, world,
 };
-use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock};
+use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
 use t3dd_command::{CallRequest, Registry};
 use t3dd_ecs::AuthorityCheck;
 use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleList};
-use t3dd_module::{ModuleHost, PresentModule, codes};
+use t3dd_module::{ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
 
 static LOG: Log = Log::new();
 static CORE: Witness = witness("core_part", &LOG);
 static TOP: Witness = witness("top_part", &LOG);
 static P_CORE: PresentModule = present("core_part", &[], &CORE);
-static P_TOP: PresentModule = present("top_part", &["core_part"], &TOP);
+/// It needs a fact, which `module.list` says.
+static P_TOP: PresentModule = PresentModule {
+    needs: &["device.gpu"],
+    ..present("top_part", &["core_part"], &TOP)
+};
 static GUARD: Witness = witness("guard_part", &LOG);
 /// A module whose switch needs the scope `admin`, which requires `core_part`.
 static P_GUARD: PresentModule = PresentModule {
@@ -110,12 +115,16 @@ fn module_list_and_describe_read_the_board() -> Outcome {
         ]
     );
     assert_eq!(list.modules[1].requires, ["core_part"]);
+    assert_eq!(list.modules[1].needs, ["device.gpu"]);
+    assert!(list.modules.iter().all(|entry| entry.capability.is_empty()));
     assert_eq!(list.modules[2].domains, ["far_part", "far_extra"]);
     let described: ModuleDescription =
         result(&registry, "module.describe", r#"{"name":"top_part"}"#)?;
     assert_eq!(described.requires, ["core_part"]);
     assert_eq!(described.rank, 1);
     assert_eq!(described.channels, ["top_part"]);
+    assert_eq!(described.systems, ["witness.system"]);
+    assert_eq!(described.last_cause, "", "no change yet");
     let core: ModuleDescription = result(&registry, "module.describe", r#"{"name":"core_part"}"#)?;
     assert_eq!(core.required_by, ["top_part"]);
     let absent = call(
@@ -239,5 +248,71 @@ fn every_example_of_the_module_commands_passes_the_gate() -> Outcome {
             );
         }
     }
+    Ok(())
+}
+
+/// The track and the lots the facade carries graphs of the mode waited over.
+const CARRIED_TRACK: u16 = 2;
+const CARRIED_LOTS: u32 = 5;
+
+/// `module.status` says the mode of authority waited with the track and the lots the facade
+/// carried its graphs over; a new wait forgets them.
+#[test]
+fn module_status_says_the_carried_authority() -> Outcome {
+    let (registry, host) = registry()?;
+    let board = host.board();
+    board.authority_waits(AuthorityCheck::Remote);
+    board.authority_carried(TrackId::from_raw(CARRIED_TRACK), CARRIED_LOTS);
+    let status: HostStatus = result(&registry, "module.status", "{}")?;
+    assert_eq!(
+        (
+            status.authority_waited.as_str(),
+            status.authority_track,
+            status.authority_lots
+        ),
+        ("remote", u32::from(CARRIED_TRACK), CARRIED_LOTS)
+    );
+    board.authority_waits(AuthorityCheck::Off);
+    let status: HostStatus = result(&registry, "module.status", "{}")?;
+    assert_eq!(
+        (
+            status.authority_waited.as_str(),
+            status.authority_track,
+            status.authority_lots
+        ),
+        ("off", 0, 0)
+    );
+    Ok(())
+}
+
+static CAUSED_LOG: Log = Log::new();
+static CAUSED: Witness = witness("caused_part", &CAUSED_LOG);
+static P_CAUSED: PresentModule = present("caused_part", &[], &CAUSED);
+
+/// `module.describe` says the cause of the last change of state of the module: the start of
+/// the host, then the command that switched it off.
+#[test]
+fn module_describe_says_the_last_cause() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_CAUSED], true, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let cause = |commands| -> Outcome<String> {
+        let described: ModuleDescription =
+            result(commands, "module.describe", r#"{"name":"caused_part"}"#)?;
+        Ok(described.last_cause)
+    };
+    serve(&mut host, &mut ctx);
+    assert_eq!(cause(&commands)?, "host_start");
+    ask(&host, "caused_part", false, 81)?;
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        host.board().state_of("caused_part") == Some(ModuleState::Off)
+    }));
+    assert_eq!(cause(&commands)?, "command");
+    scheduler.stop();
     Ok(())
 }

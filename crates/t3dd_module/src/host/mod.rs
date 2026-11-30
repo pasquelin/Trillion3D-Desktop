@@ -35,6 +35,7 @@ use t3dd_frame::step::{OwnedStepTarget, StepSystem};
 use t3dd_settings::{DeclaredKey, SettingKey, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};
 
+pub(crate) use board::authority_name;
 pub use board::{ModuleBoard, ModuleDemand, Switch};
 pub use history::{ChangeCause, ModuleChange, RecordedState};
 pub use recipe::GraphRecipe;

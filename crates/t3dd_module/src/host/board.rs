@@ -12,7 +12,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::num::NonZeroUsize;
 
-use t3dd_base::{EngineError, KnownModule, ModuleName};
+use t3dd_base::{EngineError, KnownModule, ModuleName, TrackId};
 use t3dd_collections::{BoundedQueue, NameId, RingReader};
 use t3dd_ecs::AuthorityCheck;
 
@@ -73,6 +73,7 @@ impl StateByte {
 /// What a module declared, by name, as `module.describe` says it.
 #[derive(Debug, Default)]
 pub(crate) struct DeclaredNames {
+    pub(crate) systems: Vec<&'static str>,
     pub(crate) commands: Vec<&'static str>,
     pub(crate) settings: Vec<&'static str>,
     pub(crate) channels: Vec<&'static str>,
@@ -83,6 +84,11 @@ impl DeclaredNames {
     /// The names of what `declarations` declares.
     pub(crate) fn of(declarations: &ModuleDeclarations) -> Self {
         Self {
+            systems: declarations
+                .systems()
+                .iter()
+                .map(|system| system.name)
+                .collect(),
             commands: declarations
                 .command_sets()
                 .iter()
@@ -214,7 +220,7 @@ impl BoardEntry {
     }
 
     /// Its state, with what it misses when it is blocked: empty when the name is unknown.
-    fn state(&self) -> ModuleState {
+    pub(crate) fn state(&self) -> ModuleState {
         let capability = self
             .blocked_by()
             .and_then(|by| by.capability)
@@ -391,6 +397,10 @@ pub(crate) struct HostCounts {
     pub(crate) authority_waited: AtomicU8,
     /// Whether the last compilation the facade made while a mode was waited was refused.
     pub(crate) authority_refused: AtomicBool,
+    /// The track whose graphs came back with the mode waited, carried again by the facade, and
+    /// the lots it carried them over: written at each carry (`ModuleBoard::authority_carried`).
+    pub(crate) authority_track: AtomicU32,
+    pub(crate) authority_lots: AtomicU32,
 }
 
 /// Fixed (structure): the bit of the word of sequence of the last refusal that says it is being
@@ -437,6 +447,17 @@ impl HostCounts {
 
 /// Fixed (structure): the modes of authority, each at the place its byte names, less one.
 const AUTHORITY_MODES: [AuthorityCheck; 2] = [AuthorityCheck::Off, AuthorityCheck::Remote];
+/// Fixed (format): the name `module.status` gives each mode of `AUTHORITY_MODES`, at its place.
+const AUTHORITY_NAMES: [&str; 2] = ["off", "remote"];
+
+/// The name of the mode of authority `mode`, as `module.status` writes it.
+pub(crate) fn authority_name(mode: AuthorityCheck) -> &'static str {
+    AUTHORITY_MODES
+        .iter()
+        .zip(AUTHORITY_NAMES)
+        .find(|(known, _)| **known == mode)
+        .map_or("", |(_, name)| name)
+}
 
 /// The byte of a mode of authority: one more than its place, 0 being none.
 fn authority_byte(mode: AuthorityCheck) -> u8 {
@@ -568,16 +589,35 @@ impl ModuleBoard {
         self.counts
             .authority_refused
             .store(false, Ordering::Release);
+        self.forget_carried();
         self.wake();
     }
 
+    /// The graphs of the main world came back with the mode of authority waited, and the
+    /// facade carries them again: on `track`, over `lots` lots so far. What `module.status`
+    /// says of the mode waited. Two atomic stores, at each carry.
+    pub fn authority_carried(&self, track: TrackId, lots: u32) {
+        self.counts
+            .authority_track
+            .store(u32::from(track.to_raw()), Ordering::Release);
+        self.counts.authority_lots.store(lots, Ordering::Release);
+    }
+
+    /// Forgets the carry of the graphs of a mode of authority: a new mode waited, or the mode
+    /// reached.
+    fn forget_carried(&self) {
+        self.counts.authority_track.store(0, Ordering::Release);
+        self.counts.authority_lots.store(0, Ordering::Release);
+    }
+
     /// The main world has the mode of authority it waited for: the graphs built for it are in
-    /// force. Two atomic stores, at that change only.
+    /// force. Four atomic stores, at that change only.
     pub(crate) fn authority_reached(&self) {
         self.counts.authority_waited.store(0, Ordering::Release);
         self.counts
             .authority_refused
             .store(false, Ordering::Release);
+        self.forget_carried();
     }
 
     /// The mode of authority the main world waits for.

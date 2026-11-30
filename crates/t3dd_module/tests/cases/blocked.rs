@@ -9,10 +9,11 @@ use std::sync::{Mutex, PoisonError};
 
 use super::common::{
     Heard, Inert, Outcome, TRACK, ask, commands, head_of, install_launch, prepared_host, present,
-    said_host, scheduler, serve, serve_until, until, world,
+    result, said_host, scheduler, serve, serve_until, until, world,
 };
 use t3dd_base::EngineError;
 use t3dd_command::EVENT_PAYLOAD_WORDS;
+use t3dd_module::commands::{HostStatus, ModuleList};
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleState, PrepareContext, PreparedModule,
     PresentModule, ServiceContext,
@@ -248,6 +249,26 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
         "saying_watch",
         ModuleState::Blocked { capability: CARD }
     ));
+    let list: ModuleList = result(&commands, "module.list", "{}")?;
+    let listed: Vec<(&str, &str)> = list
+        .modules
+        .iter()
+        .map(|entry| (entry.state.as_str(), entry.capability.as_str()))
+        .collect();
+    assert_eq!(listed, [("blocked", CARD)]);
+    let status: HostStatus = result(&commands, "module.status", "{}")?;
+    let blocked: Vec<(&str, &str, u64)> = status
+        .blocked
+        .iter()
+        .map(|entry| {
+            (
+                entry.module.as_str(),
+                entry.capability.as_str(),
+                entry.capability_head,
+            )
+        })
+        .collect();
+    assert_eq!(blocked, [("saying_watch", CARD, head_of(CARD))]);
     SAYING_SEEN.card_arrives()?;
     assert!(serve_until(
         &mut host,
@@ -255,6 +276,8 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
         "saying_watch",
         ModuleState::On
     ));
+    let status: HostStatus = result(&commands, "module.status", "{}")?;
+    assert!(status.blocked.is_empty(), "unblocked");
     let said = heard.said(&commands);
     let mut blocked_words = [0; EVENT_PAYLOAD_WORDS];
     blocked_words[1] = head_of(CARD);

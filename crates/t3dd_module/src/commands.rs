@@ -220,9 +220,11 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
         refused_code_head: refused_head,
         authority_waited: board
             .authority_waited()
-            .map(|mode| format!("{mode:?}").to_lowercase())
-            .unwrap_or_default(),
+            .map_or("", crate::host::authority_name)
+            .to_owned(),
         authority_refused: counts.authority_refused.load(Acquire),
+        authority_track: counts.authority_track.load(Acquire),
+        authority_lots: counts.authority_lots.load(Acquire),
         host_not_lent: counts.not_lent.load(Acquire),
         settings_missed: counts.missed_lots.load(Acquire),
         service_overran: counts.overran.load(Acquire),
@@ -261,7 +263,7 @@ mod set {
 
     use super::{HEX_DIGITS_PER_BYTE, board_of, invocation_number, invocation_of};
     use crate::codes::{ABSENT, REQUIRED, UNKNOWN};
-    use crate::host::{ModuleBoard, Switch};
+    use crate::host::Switch;
     use crate::state::ModuleState;
 
     /// One module of the engine, as `module.list` says it.
@@ -281,6 +283,13 @@ mod set {
         /// The modules it requires; empty for a module absent.
         #[reflect(trusted)]
         pub requires: Vec<String>,
+        /// The facts it needs to run, as it declares them; empty for a module absent.
+        #[reflect(trusted)]
+        pub needs: Vec<String>,
+        /// When it waits blocked, the capability it misses — empty when unknown, the table of
+        /// names having refused its name —; the journal says why. Empty otherwise.
+        #[reflect(trusted)]
+        pub capability: String,
     }
 
     /// What `module.list` answers.
@@ -293,10 +302,11 @@ mod set {
         pub modules: Vec<ModuleEntry>,
     }
 
-    /// The modules of the engine: absent, off, on, or switching; their domains and requirements.
+    /// The modules of the engine: their state, domains, requirements and needs.
     ///
     /// Every module of the directory is listed: those this program holds, in the order of their
-    /// start, with their state read without a lock; then those it does not hold, absent.
+    /// start, with their state read without a lock and, for one blocked, the capability it
+    /// misses; then those it does not hold, absent.
     #[command(
         name = "module.list",
         effect = observe,
@@ -309,14 +319,15 @@ mod set {
         let board = board_of(ctx.registry())?;
         let present = board.entries.iter().map(|entry| ModuleEntry {
             name: entry.name.0.to_owned(),
-            state: entry_state(board, entry.name.0),
+            state: entry.state().as_str().to_owned(),
             domains: domains_of(entry.present.name.0, entry.present.extra_domains),
-            requires: entry
-                .present
-                .requires
-                .iter()
-                .map(|&name| name.to_owned())
-                .collect(),
+            requires: texts(entry.present.requires),
+            needs: texts(entry.present.needs),
+            capability: entry
+                .blocked_by()
+                .and_then(|by| by.capability)
+                .unwrap_or_default()
+                .to_owned(),
         });
         let absent = board
             .directory()
@@ -326,20 +337,16 @@ mod set {
                 name: known.name.0.to_owned(),
                 state: ModuleState::Absent.as_str().to_owned(),
                 domains: domains_of(known.name.0, known.extra_domains),
-                requires: Vec::new(),
+                ..ModuleEntry::default()
             });
         Ok(ModuleList {
             modules: present.chain(absent).collect(),
         })
     }
 
-    /// The state of `name` on `board`, as text.
-    fn entry_state(board: &ModuleBoard, name: &str) -> String {
-        board
-            .state_of(name)
-            .unwrap_or(ModuleState::Absent)
-            .as_str()
-            .to_owned()
+    /// The texts of `list`, owned.
+    fn texts(list: &[&str]) -> Vec<String> {
+        list.iter().map(|&text| text.to_owned()).collect()
     }
 
     /// The domains of the module `name`: its name, then `extra`.
@@ -383,6 +390,10 @@ mod set {
         /// Its state.
         #[reflect(trusted)]
         pub state: String,
+        /// The cause of its last change of state the history holds — `host_start`, `command`,
+        /// `failure`, `host_stop` —, empty for none.
+        #[reflect(trusted)]
+        pub last_cause: String,
         /// Its place in the order of the start.
         pub place: u32,
         /// The length of the longest path of requirements up to it.
@@ -396,6 +407,9 @@ mod set {
         /// The modules present that require it.
         #[reflect(trusted)]
         pub required_by: Vec<String>,
+        /// The systems it declares.
+        #[reflect(trusted)]
+        pub systems: Vec<String>,
         /// The commands it declares.
         #[reflect(trusted)]
         pub commands: Vec<String>,
@@ -420,10 +434,10 @@ mod set {
     /// The description of a module: state, requirements, what it declares, its memory, its
     /// fingerprint.
     ///
-    /// For a module this program holds: its state, its place and rank in the order of the
-    /// start, the modules it requires and that require it, the commands, settings, journal
-    /// channels and memory accounts it declares with what each account counts now, whether it
-    /// may be reloaded and its load fingerprint.
+    /// For a module this program holds: its state and the cause of its last change, its place
+    /// and rank in the order of the start, the modules it requires and that require it, the
+    /// systems, commands, settings, journal channels and memory accounts it declares with what
+    /// each account counts now, whether it may be reloaded and its load fingerprint.
     #[command(
         name = "module.describe",
         effect = observe,
@@ -449,17 +463,24 @@ mod set {
                 .filter_map(|&at| board.entries.get(at).map(|other| other.name.0.to_owned()))
                 .collect()
         };
-        let texts =
-            |list: &[&str]| -> Vec<String> { list.iter().map(|&text| text.to_owned()).collect() };
         let fingerprint = entry.present.fingerprint;
+        let mut last_cause = "";
+        let at = u32::try_from(place).unwrap_or(u32::MAX);
+        board.history().read_after(0, |_, change| {
+            if change.place == at {
+                last_cause = change.cause.as_str();
+            }
+        });
         Ok(ModuleDescription {
             name: entry.name.0.to_owned(),
-            state: entry_state(board, entry.name.0),
-            place: u32::try_from(place).unwrap_or(u32::MAX),
+            state: entry.state().as_str().to_owned(),
+            last_cause: last_cause.to_owned(),
+            place: at,
             rank: entry.rank,
             domains: domains_of(entry.present.name.0, entry.present.extra_domains),
             requires: names(&entry.requires),
             required_by: names(&entry.required_by),
+            systems: texts(&entry.declared.systems),
             commands: texts(&entry.declared.commands),
             settings: texts(&entry.declared.settings),
             channels: texts(&entry.declared.channels),
@@ -766,12 +787,18 @@ mod set {
         pub refused_code: String,
         /// See `refused_generation`.
         pub refused_code_head: u64,
-        /// The mode of authority the main world waits for, empty for none, and whether its last
-        /// compilation was refused.
+        /// The mode of authority the main world waits for, `off` or `remote`, empty for none;
+        /// whether its last compilation was refused (the code is the last refusal's); and the
+        /// track whose graphs came back with the mode, which the facade carries again, with
+        /// the lots it carried them over, 0 for none.
         #[reflect(trusted)]
         pub authority_waited: String,
         /// See `authority_waited`.
         pub authority_refused: bool,
+        /// See `authority_waited`.
+        pub authority_track: u32,
+        /// See `authority_waited`.
+        pub authority_lots: u32,
         /// The lots of the main track that came without the host, and those of them that took
         /// sets changed, told since or still to be told.
         pub host_not_lent: u64,
