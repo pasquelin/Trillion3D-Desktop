@@ -6,8 +6,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Heard, Inert, Outcome, TRACK, closed, command_settings, host_facts, install_launch,
-    prepared_host, present, scheduler, switch_and_serve, world,
+    DIRECTORY, Heard, Inert, Outcome, TRACK, closed, command_settings, commands, host_facts,
+    install_launch, prepared_host, present, scheduler, switch_and_serve, world,
 };
 use t3dd_base::{EngineError, ErrorCode, ModuleName};
 use t3dd_command::{
@@ -280,6 +280,54 @@ fn a_topic_of_another_module_is_refused() -> Outcome {
             true
         )
     );
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// What the preparation of the unmerged module was answered for its own topic.
+static UNMERGED_ASKED: Mutex<Option<Option<ErrorCode>>> = Mutex::new(None);
+
+/// A module that declares `emits.plugged` and asks an emitter of it.
+struct Unmerged;
+
+impl ModuleDefinition for Unmerged {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.commands(&EMITS_SET);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let asked = context.emitter(PLUGGED.name).err().map(|error| error.code);
+        *UNMERGED_ASKED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(asked);
+        Ok(Box::new(Inert))
+    }
+}
+
+static UNMERGED: Unmerged = Unmerged;
+static P_UNMERGED: PresentModule = present("emits", &[], &UNMERGED);
+
+/// A topic the module declares, in a registry frozen without the sets of the module, gives no
+/// emitter: `command.not_found`, not a topic of another module.
+#[test]
+fn a_topic_the_registry_does_not_hold_is_not_found() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let host = prepared_host(&[&P_UNMERGED], true, &scheduler, &commands)?;
+    assert!(commands.topic(PLUGGED.name).is_none());
+    let asked = UNMERGED_ASKED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .ok_or("the module was never prepared")?;
+    assert_eq!(asked, Some(t3dd_command::codes::NOT_FOUND));
     scheduler.stop();
     drop(commands);
     assert!(closed(host), "the host kept its board");
