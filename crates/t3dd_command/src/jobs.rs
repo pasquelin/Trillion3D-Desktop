@@ -675,6 +675,15 @@ pub enum WaitOn {
     Prepared(PreparedWait),
 }
 
+impl WaitOn {
+    /// Whether the answer of end of its call comes from a service of the waits alone (events,
+    /// the report of a job): dropped, nothing answers its call any more. A job started or a
+    /// prepared call answers through the outbound queue all the same.
+    pub(crate) fn answers_its_end(&self) -> bool {
+        matches!(self, Self::Events { .. } | Self::Job { report: true, .. })
+    }
+}
+
 /// Fixed (structure): the word of a source that has no wait, above every deadline.
 const NO_WAIT: u64 = u64::MAX;
 
@@ -3059,6 +3068,8 @@ impl Registry {
         let now = self.clock.now().0;
         let mut answered = Vec::new();
         self.service_confirmations(source, &mut answered);
+        // The answers of the calls approved carry their keys already; those of the waits follow.
+        let born = answered.len();
         let (origin, author) = (source.origin, source.author);
         let answer = |invocation, status| {
             let mut envelope = Box::new(Envelope::new(
@@ -3145,6 +3156,13 @@ impl Registry {
         });
         if let Some(nearest) = &source.nearest {
             nearest.set(&source.waits);
+        }
+        // An answer born of a wait carries the key of request its call holds in flight, whatever
+        // the route that hands it back: it is kept under it. Nothing for a source that holds none.
+        if source.holds_keys_in_flight() {
+            for envelope in &mut answered[born..] {
+                envelope.request_key = source.key_in_flight(envelope.invocation).map(str::to_owned);
+            }
         }
         answered
     }

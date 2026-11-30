@@ -354,9 +354,6 @@ struct Awaited {
     invocation: InvocationId,
     /// The number its client gave.
     id: u64,
-    /// Its key of request: given back with an answer that comes without it (the end of a wait
-    /// of its source), so that the answer is kept under it.
-    key: Option<Box<str>>,
 }
 
 /// The bounds an answer is held to: the bound of a message, and what a key of request keeps.
@@ -1447,7 +1444,6 @@ impl Endpoint {
         let awaited = |invocation| Awaited {
             invocation,
             id: header.id,
-            key: header.request_key.as_deref().map(Box::from),
         };
         match registry.call(source, request) {
             CallTicket::Ready(envelope) if envelope.answer_follows => {
@@ -1475,8 +1471,8 @@ impl Endpoint {
 
     /// Hands `envelope` to the connection whose source made the call, written to every call
     /// that waits for it there — the call itself, and the calls again that joined it under its
-    /// key of request — and kept under that key. An answer that comes without its key (the end
-    /// of a wait of the source) takes the key of the call it answers. A source taken back after
+    /// key of request — and kept under that key, which the registry sets on every answer of a
+    /// call that holds one, the end of a wait included. A source taken back after
     /// a cut keeps the answer of a call made before the cut, which its client asks again by its
     /// key; the source of a connection gone keeps it the same way, measured first; an answer
     /// nobody can ask again is counted unclaimed.
@@ -1505,9 +1501,6 @@ impl Endpoint {
                 let mut answered = false;
                 while let Some(at) = connection.pending.iter().position(waits) {
                     let awaited = connection.pending.swap_remove(at);
-                    if envelope.request_key.is_none() {
-                        envelope.request_key = awaited.key.map(String::from);
-                    }
                     connection.answer(registry, awaited.id, envelope, bounds);
                     answered = true;
                 }

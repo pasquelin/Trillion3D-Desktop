@@ -273,12 +273,37 @@ impl Registry {
         if let Some(track) = request.track {
             call = call.on(track);
         }
+        // One key holds the call, the one its answer carries: a call again by the other alone
+        // would find nothing, and apply again.
+        if let (Some(inside), Some(outside)) = (inner.request_key.as_deref(), request.request_key)
+            && inside != outside
+        {
+            return refused(two_keys());
+        }
         let key = inner.request_key.as_deref().or(request.request_key);
         if let Some(key) = key {
             call = call.key(key);
         }
         self.call(source, call)
     }
+}
+
+/// `command.call` given a key of request in the call and another in its arguments: refused at
+/// the field `request_key` of its arguments.
+fn two_keys() -> CommandError {
+    let mut field = t3dd_base::FieldPath::EMPTY;
+    let rank = <CallByNameArgs as t3dd_reflect::Reflected>::TYPE_DESC
+        .field_rank("request_key")
+        .and_then(|rank| u32::try_from(rank).ok());
+    if let Some(rank) = rank {
+        // One step from the value as a whole always fits.
+        let _pushed = field.push(rank);
+    }
+    CommandError::new(
+        codes::INVALID_ARGUMENTS,
+        t3dd_base::message!("command.call is given two different keys of request"; hint = "give the key of request once: in the call or in command.call"),
+    )
+    .at_field(field)
 }
 
 /// The check of the scopes of a batch: every step, against the grants of the caller.

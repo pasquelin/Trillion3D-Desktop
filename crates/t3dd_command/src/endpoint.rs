@@ -439,6 +439,25 @@ impl CallSource {
         }
     }
 
+    /// The key of request the call `invocation` holds in flight, if any: the key an answer of its
+    /// that comes without one is kept under. One pass over the table.
+    pub(crate) fn key_in_flight(&self, invocation: InvocationId) -> Option<&str> {
+        self.request_keys
+            .iter()
+            .find_map(|entry| match entry.state {
+                KeyState::Running(first) if first == invocation => Some(&*entry.key),
+                _ => None,
+            })
+    }
+
+    /// Whether a key of request of this source is in flight. One pass over the table, nothing
+    /// for a source that holds no key.
+    pub(crate) fn holds_keys_in_flight(&self) -> bool {
+        self.request_keys
+            .iter()
+            .any(|entry| matches!(entry.state, KeyState::Running(_)))
+    }
+
     /// Lets go the keys held in flight by the calls `invocations`, which will never be answered
     /// (the source ended while they waited for a person or for events): a call again under
     /// their key runs anew. One pass over the table.
@@ -584,11 +603,21 @@ impl CallSource {
     /// The call `invocation` waits no more: the gate refused it, or its caller left (it
     /// cancelled the call, or its connection ended). Its wait leaves now, with its place among
     /// `command.max_waiting_calls`, and the nearest deadline (`nearest_wait`) is set again
-    /// without it; nothing answers it. Nothing changes when the call has no wait.
+    /// without it; nothing answers it, and a key of request its answer of end would have been
+    /// kept under is let go, nothing else answering it. Nothing changes when the call has no wait.
     pub fn drop_wait(&mut self, invocation: InvocationId) {
         let held = self.waits.len();
-        self.waits
-            .retain(|waiting| waiting.invocation != invocation);
+        let mut answered_by_the_wait = false;
+        self.waits.retain(|waiting| {
+            let leaves = waiting.invocation == invocation;
+            answered_by_the_wait |= leaves && waiting.on.answers_its_end();
+            !leaves
+        });
+        if answered_by_the_wait {
+            self.request_keys.retain(
+                |entry| !matches!(entry.state, KeyState::Running(first) if first == invocation),
+            );
+        }
         if self.waits.len() != held
             && let Some(nearest) = &self.nearest
         {
