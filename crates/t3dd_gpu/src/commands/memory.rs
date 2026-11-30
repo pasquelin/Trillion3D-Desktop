@@ -10,6 +10,7 @@ use crate::memory::budget::MemoryPressure;
 use crate::memory::kinds::{DeviceObject, MemoryKind, Placement};
 use crate::model::handles::{BufferId, HeapId, TextureId};
 use crate::retire::{Backing, HeapInfo, Held, ResourceInfo};
+use crate::settings::memory::CardLimited;
 
 /// A resource held that passes the filter of its account: what an entry is built from.
 enum Passing {
@@ -24,7 +25,6 @@ thread_local! {
     /// For the tests: the entries of resources this thread built.
     pub(crate) static ENTRIES_BUILT: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
-use crate::settings::memory::CardLimited;
 
 /// The sort of a resource, as the commands filter it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

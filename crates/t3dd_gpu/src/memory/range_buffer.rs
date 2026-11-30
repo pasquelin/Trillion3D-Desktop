@@ -170,7 +170,8 @@ pub struct RangeBuffer {
     ranges: SubAllocator,
     /// The bytes last written, the whole buffer.
     kept: Box<[u8]>,
-    /// What waits to be sent, by node of a range: one span per range.
+    /// What waits to be sent, by node of a range: two spans per node, the one leaving and the
+    /// fresh one.
     pending: Box<[Pending]>,
     /// The nodes marked since the last send, each once, in the order they were marked.
     marked: Vec<u32>,
