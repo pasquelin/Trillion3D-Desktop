@@ -28,7 +28,7 @@ mod switch_rules;
 mod waiting;
 
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
@@ -260,7 +260,7 @@ impl Drop for ModuleHost {
     fn drop(&mut self) {
         self.board.close_recipes();
         self.drop_all();
-        self.drop_kept();
+        self.outcomes.drop_kept();
     }
 }
 
@@ -598,24 +598,6 @@ impl ModuleHost {
         };
         self.history.push(change);
         serve::Said { change, said }
-    }
-
-    /// Empties the cell of the value each module kept for the host, in the reverse order of the
-    /// sort, each value dropped caught once the lock of its cell is let go: the end of the host,
-    /// one of the takers of that lock with the preparations.
-    fn drop_kept(&self) {
-        for (place, shelf) in self.outcomes.shelves.iter().enumerate().rev() {
-            let kept = shelf
-                .kept
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            let name = self
-                .modules
-                .get(place)
-                .map_or(ModuleName(""), |module| module.present.name);
-            serve::drop_caught(&self.board.counts, name, kept);
-        }
     }
 }
 

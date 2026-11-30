@@ -13,7 +13,7 @@
 //! - [`prepare`]: what its step `prepare` reads.
 //! - [`opener`]: what it opens of the scheduler, out of a step, under its own name.
 //! - [`facts`]: the facts it gives, published through its outbox.
-//! - [`TopicEmitter`]: what emits its own topics, while it runs.
+//! - [`TopicEmitter`]: what emits its own topics, for one life of it.
 //! - [`offer`]: a value passed from a module required to the module that requires it.
 //! - [`settings`]: the settings of the host of the modules.
 //! - [`output`]: what its installation registers, and what its stop gives back.

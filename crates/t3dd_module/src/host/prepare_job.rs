@@ -75,33 +75,39 @@ pub(crate) struct ModuleShelf {
 impl Drop for Outcomes {
     /// The outcomes not taken — what the modules prepared, offered or kept — drop caught, on
     /// whichever thread lets the queue go last; then a value a preparation handed the host after
-    /// the host ended, the cells held by nothing else by then.
+    /// the host ended.
     fn drop(&mut self) {
         while let Some(outcome) = self.results.pop() {
-            let name = self
-                .board
-                .entries
-                .get(outcome.place)
-                .map_or(ModuleName(""), |entry| entry.name);
-            drop_caught(&self.board.counts, name, outcome);
+            drop_caught(&self.board.counts, self.name_at(outcome.place), outcome);
         }
-        for (place, shelf) in self.shelves.iter_mut().enumerate().rev() {
-            let left = Arc::get_mut(&mut shelf.kept).and_then(|cell| {
-                cell.get_mut()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take()
-            });
-            let name = self
-                .board
-                .entries
-                .get(place)
-                .map_or(ModuleName(""), |entry| entry.name);
-            drop_caught(&self.board.counts, name, left);
-        }
+        self.drop_kept();
     }
 }
 
 impl Outcomes {
+    /// The name of the module at `place`; empty for a place no module holds.
+    fn name_at(&self, place: usize) -> ModuleName {
+        self.board
+            .entries
+            .get(place)
+            .map_or(ModuleName(""), |entry| entry.name)
+    }
+
+    /// Empties the cell of the value each module kept for the host, in the reverse order of the
+    /// sort, each value dropped caught once the lock of its cell is let go: at the end of the
+    /// host, one of the takers of that lock with the preparations, and again as the outcomes
+    /// drop, for a value a preparation handed after the end of the host.
+    pub(crate) fn drop_kept(&self) {
+        for (place, shelf) in self.shelves.iter().enumerate().rev() {
+            let kept = shelf
+                .kept
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            drop_caught(&self.board.counts, self.name_at(place), kept);
+        }
+    }
+
     /// Gives `outcome` of the module `name`, then wakes whoever waits, always: the push comes
     /// before the wake, so the pass or the start it wakes sees the outcome.
     fn give(&self, name: ModuleName, outcome: Outcome) {

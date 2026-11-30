@@ -64,10 +64,12 @@ on the main track, at step 0 and for no command, as the host sends the `module.*
 allocates nothing and takes no lock, so it may be called anywhere, a step included: when nobody
 listens, it costs two atomic loads and returns `false`.
 
-The emitter belongs to one life of the module. Once that life ended, `emit` sends nothing and
-returns `false`. It reads the life without a lock: a call that read it just before the stop may
-still send one event after it, so after `module.stopped`. A client must not take an event that
-closely follows the stop of its module for a false one.
+The emitter belongs to one life of the module, which begins with the preparation that made it:
+an event sent while that preparation runs is sent, even if the switch-on then fails. Once that
+life ended, `emit` sends nothing and returns `false`. It reads the life without a lock: a call
+that read it just before the stop may still send one event after it, so after `module.stopped`
+— after the next `module.started` too, should that call be held up that long. A client must not
+take an event that closely follows the stop of its module for a false one.
 
 ## Handing a value to the host
 
@@ -81,8 +83,11 @@ value. Nothing ever takes it away. One value per module: a second call replaces 
 `take_kept`, what a blocked preparation kept for its next try, is a separate thing and does not
 touch it.
 
-When the host ends, it drops each value; a drop that panics is caught, counted and written to
-the journal (`module.drop_panicked`), as for every value of yours.
+When the host ends, it lets go of each value; a drop that panics there is caught, counted and
+written to the journal (`module.drop_panicked`), as for every value of yours. A clone that one
+of your threads still holds keeps the value alive: it drops with that clone, on that thread. A
+value replaced by a second call drops at once, in your preparation: a drop that panics there is
+a panic of your preparation (`module.prepare_interrupted`).
 
 ## Keeping a handle out of the world
 
