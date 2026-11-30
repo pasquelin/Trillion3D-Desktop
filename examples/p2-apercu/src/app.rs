@@ -1768,18 +1768,19 @@ impl Running {
                 let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
                     return false;
                 };
+                let was_open = field.is_open();
                 let intent = field.event_field(event, rect, &self.inputs.look, &self.text);
+                // Its value typed in the field keeps the focus; its picker closed gives it back.
+                let closed = was_open && !field.is_open();
                 self.layer_stale = true;
                 self.woken = true;
-                match intent {
-                    // The colour is final: one command, one step of undo.
-                    widgets::ColorIntent::Committed(colour) => {
-                        let [blue, green, red, _] = colour;
-                        self.call(Action::Colour([red, green, blue]), Source::Mouse);
-                    }
-                    // The picker closed: the field gives the focus back.
-                    widgets::ColorIntent::Closed => self.focus = None,
-                    _ => {}
+                // The colour is final: one command, one step of undo. Cancelled, the field shows
+                // the colour it opened with again and no command was played: nothing to undo.
+                if let widgets::ColorIntent::Committed([blue, green, red, _]) = intent {
+                    self.call(Action::Colour([red, green, blue]), Source::Mouse);
+                }
+                if closed || intent == widgets::ColorIntent::Closed {
+                    self.focus = None;
                 }
                 return true;
             }
@@ -2887,17 +2888,27 @@ impl App {
             return;
         };
         running.woken = true;
+        // What the surface open hangs from: a press away from it that closes the surface is not
+        // swallowed, it acts on what lies under it.
+        let anchor = running.surface.anchor_in(running.window.id());
+        let away = |at: (f64, f64)| {
+            anchor.is_some_and(|anchor| !anchor.contains((at.0 as f32, at.1 as f32)))
+        };
         if running.picker_open() {
-            if let Some(at) = running.cursor {
-                let point = (at.0 as f32, at.1 as f32);
-                let mods = mods_of(running.modifiers);
-                running.button_down = state == ElementState::Pressed;
-                running.give_focused(match state {
-                    ElementState::Pressed => widgets::Event::Down(point, mods),
-                    ElementState::Released => widgets::Event::Up(point, mods),
-                });
+            let Some(at) = running.cursor else {
+                return;
+            };
+            let point = (at.0 as f32, at.1 as f32);
+            let mods = mods_of(running.modifiers);
+            running.button_down = state == ElementState::Pressed;
+            running.give_focused(match state {
+                ElementState::Pressed => widgets::Event::Down(point, mods),
+                ElementState::Released => widgets::Event::Up(point, mods),
+            });
+            if state == ElementState::Released || running.picker_open() || !away(at) {
+                return;
             }
-            return;
+            running.focus = None;
         }
         match state {
             ElementState::Pressed => {
@@ -2935,8 +2946,14 @@ impl App {
                     | Hit::Home),
                 ) = under
                 {
+                    let same = running.focus == Some(hit);
                     running.focus = Some(hit);
                     running.give_focused(widgets::Event::Down(point, mods));
+                    // The press closed the surface its own control had open, away from what
+                    // opened it (another item of the same bar): given again, it acts there.
+                    if same && away(at) && running.surface_asked().is_none() {
+                        running.give_focused(widgets::Event::Down(point, mods));
+                    }
                     return;
                 }
                 if let Some(Hit::Edge(edge)) = under {

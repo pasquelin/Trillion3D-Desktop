@@ -863,6 +863,34 @@ impl SelfTest {
                 Expect::Played("preview.entity.create"),
             ),
             step(command(KeyCode::KeyZ), Expect::Played("preview.edit.undo")),
+            // A list open closes at a press on its own field, and does not open again; a press
+            // elsewhere closes it and acts there (the drawer of the content browser).
+            step(
+                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
+                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+            ),
+            step(
+                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
+                Expect::Surface(None),
+            ),
+            step(
+                Gesture::ClickPiece(Hit::Project),
+                Expect::Surface(Some(Owner::Project)),
+            ),
+            step(Gesture::ClickPiece(Hit::Project), Expect::Surface(None)),
+            step(
+                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
+                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Files, false)),
+                Expect::Panel(PanelId::Files, false),
+            ),
+            step(Gesture::Point(Target::Away), Expect::Surface(None)),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Files, true)),
+                Expect::Panel(PanelId::Files, true),
+            ),
             // The documents: the tab of the scene closed shows the welcome; its button opens the
             // window of a new document; a recent material opened shows its editor, closed shows
             // the welcome again, whose scene opened shows the view.
