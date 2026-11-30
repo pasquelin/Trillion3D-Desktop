@@ -8,8 +8,8 @@
 //!   foundation compiled for the phone targets; the crates of the engine that carry code of
 //!   Apple's phone and tablet systems compiled, with their tests, and analysed for iOS; and the
 //!   crates the web target compiles, compiled and analysed for it (DEC-142, DEC-211). The
-//!   targets are not installed by the tooling; only the continuous
-//!   integration installs them. A target that is missing is refused, before anything is
+//!   targets are not installed by the tooling: the continuous integration installs them, and
+//!   `rustup target add` on another machine. A target that is missing is refused, before anything is
 //!   compiled, and so is a phone target whose C compiler is not named
 //!   ([`KIT_COMPILER_TARGETS`]). A step that fails says which, with the crates it refused and,
 //!   for the analysis, the calls it refused (file and line).
@@ -37,11 +37,15 @@ const FEATURE_SEPARATOR: &str = ",";
 /// compiles C: `t3dd_collections` depends on `t3dd_alloc`, whose allocator, mimalloc, is
 /// written in C. For iOS, the compiler of Apple's kit serves; for Android, the compiler of
 /// the Android kit, named by its variables ([`KIT_COMPILER_TARGETS`]).
-pub const PHONE_TARGETS: &[&str] = &[IOS_TARGET, "aarch64-linux-android"];
+pub const PHONE_TARGETS: &[&str] = &[IOS_TARGET, ANDROID_TARGET];
 
 /// The target of iOS and iPadOS (DEC-148): the first of [`PHONE_TARGETS`], and the one of
 /// [`APPLE_MOBILE_TARGETS`].
 const IOS_TARGET: &str = "aarch64-apple-ios";
+
+/// The target of Android (DEC-148): the second of [`PHONE_TARGETS`], and the one of
+/// [`KIT_COMPILER_TARGETS`].
+const ANDROID_TARGET: &str = "aarch64-linux-android";
 
 /// The targets the selection `apple_mobile` compiles for: iOS and iPadOS, one target. tvOS and
 /// visionOS wait for an interface to try them on (DEC-256).
@@ -52,7 +56,8 @@ pub const APPLE_MOBILE_TARGETS: &[&str] = &[IOS_TARGET];
 /// (DEC-142: a path that does not run on the machine is compiled at each check). The selection
 /// `socle` compiles the libraries of the foundation only, so a crate of the foundation with such
 /// code is here too. Among them, the Metal layer, whose surface takes a view of UIKit there
-/// (docs/design/gpu.md §12, "le chemin UIKit compilé"), and the external entry point of a host,
+/// (docs/design/gpu.md §12, the criterion that the UIKit path compiles), and the external entry
+/// point of a host,
 /// which reads its system's limits through `sysctl` there. A test of the tool holds the list to
 /// exactly the crates of the engine that name one of those systems, and the options of each to
 /// those behind which such code sits.
@@ -108,7 +113,7 @@ const KEEP_GOING_OPTION: &str = "--keep-going";
 /// ([`kit_variables`]), or `dev.target.check` refuses before it compiles anything. The Android
 /// kit gives them (`toolchains/llvm/prebuilt/<host>/bin/`: `<target><API level>-clang` and
 /// `llvm-ar`); the continuous integration names those of the kit its runner holds.
-const KIT_COMPILER_TARGETS: &[&str] = &["aarch64-linux-android"];
+const KIT_COMPILER_TARGETS: &[&str] = &[ANDROID_TARGET];
 
 /// What the variable that names the C compiler of a target starts with, the target
 /// following with `_` for `-`: the convention of the `cc` library the build scripts call.
