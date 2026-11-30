@@ -182,8 +182,8 @@ impl InFlightParts {
     }
 
     /// Parts let go before they were free, from any thread: in play, into the guard, counted once
-    /// as a set (the guard full, by defense: kept until the end of the process, their objects
-    /// counted at close); once the destruction began, what is not free kept until the end of the
+    /// as a set (the guard full, under Metal 4 by defense, under Metal 3 past its size: kept until
+    /// the end of the process, their objects counted at close); once the destruction began, what is not free kept until the end of the
     /// process and counted at close. One atomic read, one atomic addition and one push on a queue
     /// without a lock; no wait, no allocation.
     pub(crate) fn hold(&self, parts: AwaitedParts) {
@@ -200,8 +200,8 @@ impl InFlightParts {
     }
 
     /// At a service point: each set the guard holds now is read once; free, it is given back, its
-    /// place with it; else it goes back into the guard (full meanwhile, by defense: kept until the
-    /// end of the process, counted at close). An empty guard costs the reading of its length; each
+    /// place with it; else it goes back into the guard (full meanwhile, under Metal 4 by defense,
+    /// under Metal 3 past its size: kept until the end of the process, counted at close). An empty guard costs the reading of its length; each
     /// set held, a pop, its reading (under Metal 4 three atomic reads, under Metal 3 one message)
     /// and a push while it awaits. No allocation of its own.
     pub(crate) fn serve(&self) {
