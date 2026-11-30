@@ -856,6 +856,48 @@ fn a_tab_is_chosen_closed_on_its_button_and_asks_its_menu() {
 }
 
 #[test]
+fn a_list_of_a_window_shows_its_choice_soft_and_the_glyph_of_each_kind_in_its_color() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, look.nav.0, 200);
+    let items: [(Option<Icon>, &str); 2] =
+        [(Some(Icon::Cube), "Scène"), (Some(Icon::Cube), "Matière")];
+    let tint = rgb(0xcb, 0x8f, 0xde);
+    let mut canvas = canvas(look.nav.0 as u32, 200);
+    canvas.fill(0, 0, look.nav.0, 200, look.chassis);
+    // The pointer over the second line: its ground darkens to the panel's.
+    let mut nav = NavList::default();
+    let over = (
+        (look.nav.0 / 2) as f32,
+        (look.nav.1 + look.control + look.menu_gap + look.control / 2) as f32,
+    );
+    nav.event(Event::Move(over, NONE), &look, rect, (&items, 0));
+    nav.draw_tinted(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        (&items, 0),
+        &[tint, tint],
+    );
+    let (x, y) = (look.nav.1, look.nav.1);
+    // The line chosen on the soft accent, at the small radius.
+    assert_eq!(canvas.pixel(x + 2, y + 1), Some(look.accent_soft));
+    assert_eq!(
+        canvas.pixel(x + look.nav.0 / 2, y + look.control / 2),
+        Some(look.accent_soft)
+    );
+    // The glyph of the second line in the color of its kind.
+    let second = y + look.control + look.menu_gap;
+    let tinted = (x..x + look.nav.0 / 3)
+        .any(|px| (second..second + look.control).any(|py| canvas.pixel(px, py) == Some(tint)));
+    assert!(tinted, "the glyph in the color of its kind");
+    assert_eq!(
+        canvas.pixel(x + look.nav.0 - 3 * look.nav.1, second + look.control / 2),
+        Some(look.panel),
+        "under the pointer"
+    );
+}
+
+#[test]
 fn a_category_is_chosen_by_click_and_by_arrows() {
     let look = Look::chart(1.0);
     let rect = Rect::new(0, 0, look.nav.0, 400);
@@ -2292,6 +2334,51 @@ const TILES: [TileSpec<'static>; 5] = [
         sentence: "",
     },
 ];
+
+#[test]
+fn the_cards_of_templates_lie_6_apart_and_show_their_kind_their_choice_and_the_pointer() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let lay = (TileLay::Cards(96), TILES.len());
+    let rect = Rect::new(0, 0, 400, 200);
+    let mut tiles = Tiles::default();
+    tiles.chosen = Some(0);
+    let second = Tiles::place(&text, &look, (rect, 0), TileLay::Cards(96), 1);
+    assert_eq!((second.x, second.w, second.h), (96 + 6, 96, 96));
+    tiles.event(
+        Event::Move(center(second), NONE),
+        (&text, &look),
+        (rect, 0),
+        lay,
+    );
+    let mut canvas = canvas(400, 200);
+    canvas.fill(0, 0, 400, 200, look.panel);
+    tiles.draw(
+        &mut canvas,
+        (&text, &look),
+        (rect, 0),
+        (TileLay::Cards(96), &TILES),
+        None,
+    );
+    assert_eq!(canvas.pixel(48, 0), Some(look.border), "its edge");
+    assert_eq!(
+        canvas.pixel(10, 10),
+        Some(look.accent_soft),
+        "the card chosen"
+    );
+    assert_eq!(
+        canvas.pixel(second.x + 10, 10),
+        Some(look.elevated),
+        "under the pointer"
+    );
+    let third = Tiles::place(&text, &look, (rect, 0), TileLay::Cards(96), 2);
+    assert_eq!(
+        canvas.pixel(third.x + 10, 10),
+        Some(look.surface),
+        "at rest"
+    );
+    let glyph = (0..96).any(|x| (0..96).any(|y| canvas.pixel(x, y) == Some(TILES[0].kind.1)));
+    assert!(glyph, "the glyph in the color of its kind");
+}
 
 #[test]
 fn a_grid_of_tiles_chooses_opens_and_moves_by_rows() {

@@ -2636,6 +2636,40 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
 /// Forty files in a table.
 struct ManyFiles;
 
+#[test]
+fn the_row_chosen_of_a_table_keeps_a_point_clear_and_lifts_its_quiet_columns() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 300, 4 * look.control);
+    let table = Table {
+        chosen: Some(0),
+        ..Table::default()
+    };
+    let mut canvas = canvas(300, 4 * look.control as u32);
+    canvas.fill(0, 0, 300, 4 * look.control, look.panel);
+    table.draw(&mut canvas, &text, &look, (rect, 0), (&HEADS, &ManyFiles));
+    let top = look.control;
+    assert_eq!(
+        canvas.pixel(150, top + look.row_clear - 1),
+        Some(look.panel)
+    );
+    assert_eq!(
+        canvas.pixel(150, top + look.row_clear),
+        Some(look.accent_soft)
+    );
+    let muted = look.muted[..3].iter().copied().max().unwrap_or(0);
+    let lifted = (200..300).any(|x| {
+        (top..top + look.control).any(|y| {
+            canvas
+                .pixel(x, y)
+                .is_some_and(|pixel| pixel[..3].iter().all(|channel| *channel > muted))
+        })
+    });
+    assert!(
+        lifted,
+        "the last column in the color of text on the row chosen"
+    );
+}
+
 impl Cells for ManyFiles {
     fn rows(&self) -> usize {
         40

@@ -110,6 +110,7 @@ mod name;
 mod number;
 mod paint;
 mod palette;
+mod panel_head;
 mod pointer;
 mod progress;
 mod property;
@@ -154,6 +155,7 @@ pub(crate) use monitor::{Monitor, MonitorParts};
 pub(crate) use name::{draw_document_name, draw_unsaved_mark};
 pub(crate) use number::{NumberField, NumberSpec, Shown};
 pub(crate) use palette::Palette;
+pub(crate) use panel_head::{PanelHead, PanelHeadIntent};
 pub(crate) use progress::{
     draw_progress, draw_spinner, draw_status_task, draw_task, status_task_width,
 };
@@ -467,6 +469,15 @@ pub(crate) struct Look {
     pub(crate) control_inline: i64,
     /// The side of a button of a rail of panels, and of its glyph.
     pub(crate) rail_button: (i64, i64),
+    /// The space at the start of the head of a panel (before its title) and at its end.
+    pub(crate) panel_head_inset: (i64, i64),
+    /// A card (a template of a new document): its glyph, the space between two cards and between
+    /// its glyph and its name, and the space inside it.
+    pub(crate) card: (i64, i64, i64),
+    /// The space between two buttons of the head of a panel.
+    pub(crate) panel_head_gap: i64,
+    /// The rule before the button that closes a panel: its height, and the space at each side.
+    pub(crate) panel_head_rule: (i64, i64),
     /// The side of a box to check.
     pub(crate) tick: i64,
     /// The width and the height of a switch.
@@ -702,6 +713,10 @@ impl Look {
             control: px(theme::CONTROL),
             control_inline: px(theme::CONTROL_INLINE),
             rail_button: (px(36.0), px(22.0)),
+            panel_head_inset: (px(theme::HEADER_START), px(6.0)),
+            card: (px(32.0), px(6.0), px(8.0)),
+            panel_head_gap: px(2.0),
+            panel_head_rule: (px(16.0), px(4.0)),
             tick: px(16.0),
             toggle: (px(theme::TOGGLE_WIDTH), px(16.0)),
             radius_small: px(theme::RADIUS_SMALL),

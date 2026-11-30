@@ -329,9 +329,15 @@ impl Table {
         let before = paint::clip(canvas, rows.view);
         for row in rows.seen() {
             let line = rows.place(row);
-            if self.chosen == Some(row) {
-                paint::chosen(canvas, look, line, look.radius_small);
+            let chosen = self.chosen == Some(row);
+            if chosen {
+                // A point clear above and under, as a row of a tree.
+                let clear = look.row_clear.min(line.h / 2);
+                let ground = Rect::new(line.x, line.y + clear, line.w, line.h - 2 * clear);
+                paint::chosen(canvas, look, ground, look.radius_small);
             }
+            // The quiet ink of the other columns reads in the color of text on the row chosen.
+            let quiet = if chosen { look.text } else { look.muted };
             for (index, column) in columns.iter().enumerate().take(MAX_COLUMNS) {
                 let Some((left, width)) = spans[index] else {
                     continue;
@@ -340,9 +346,9 @@ impl Table {
                 let (cell_style, ink) = if index == 0 {
                     (Style::Row, look.text)
                 } else if column.numeric {
-                    (Style::Figures, look.muted)
+                    (Style::Figures, quiet)
                 } else {
-                    (look.menu_style, look.muted)
+                    (look.menu_style, quiet)
                 };
                 let room = (width - 2 * look.field_padding).max(0);
                 let top = text.centred(cell_style, line.y, line.h);

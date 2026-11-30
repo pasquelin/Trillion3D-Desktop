@@ -164,6 +164,20 @@ pub(crate) enum TileLay {
     Lines,
     /// A grid of tiles of the side given, their name under them.
     Grid(i64),
+    /// A row of square cards of the side given (the templates of a new document): each a field
+    /// holding the glyph of its kind in its color and its name under the glyph.
+    Cards(i64),
+}
+
+impl TileLay {
+    /// The side of a tile across, and the space between two, of a lay in rows and columns.
+    fn cell(self, look: &Look) -> Option<(i64, i64)> {
+        match self {
+            Self::Lines => None,
+            Self::Grid(side) => Some((side, look.gap)),
+            Self::Cards(side) => Some((side, look.card.1)),
+        }
+    }
 }
 
 impl Tiles {
@@ -174,9 +188,9 @@ impl Tiles {
 
     /// The columns of a lay in `rect`.
     fn columns(look: &Look, lay: TileLay, rect: Rect) -> usize {
-        match lay {
-            TileLay::Lines => 1,
-            TileLay::Grid(side) => usize::try_from((rect.w + look.gap) / (side + look.gap).max(1))
+        match lay.cell(look) {
+            None => 1,
+            Some((side, space)) => usize::try_from((rect.w + space) / (side + space).max(1))
                 .unwrap_or(1)
                 .max(1),
         }
@@ -190,6 +204,7 @@ impl Tiles {
                 let height = side + look.gap / 2 + text.line_height(Style::Row);
                 (height, height + look.gap)
             }
+            TileLay::Cards(side) => (side, side + look.card.1),
         }
     }
 
@@ -209,9 +224,9 @@ impl Tiles {
         );
         let (height, pitch) = Self::heights(text, look, lay);
         let y = rect.y + row * pitch - offset;
-        match lay {
-            TileLay::Lines => Rect::new(rect.x, y, rect.w, height),
-            TileLay::Grid(side) => Rect::new(rect.x + column * (side + look.gap), y, side, height),
+        match lay.cell(look) {
+            None => Rect::new(rect.x, y, rect.w, height),
+            Some((side, space)) => Rect::new(rect.x + column * (side + space), y, side, height),
         }
     }
 
@@ -240,10 +255,10 @@ impl Tiles {
         point: (f32, f32),
     ) -> Option<usize> {
         let line = Self::lines(text, look, (rect, offset), (lay, count)).at(point)?;
-        let column = match lay {
-            TileLay::Lines => 0.0,
-            TileLay::Grid(side) => {
-                ((point.0 - rect.x as f32) / (side + look.gap).max(1) as f32).floor()
+        let column = match lay.cell(look) {
+            None => 0.0,
+            Some((side, space)) => {
+                ((point.0 - rect.x as f32) / (side + space).max(1) as f32).floor()
             }
         };
         let columns = Self::columns(look, lay, rect);
@@ -368,9 +383,64 @@ impl Tiles {
                     draw_ground(canvas, look, place, (chosen, self.hover == Some(index)));
                     Self::draw_cell(canvas, (text, look), (place, side), spec, field)
                 }
+                TileLay::Cards(_) => Self::draw_card(
+                    canvas,
+                    (text, look),
+                    place,
+                    spec,
+                    (chosen, self.hover == Some(index)),
+                ),
             }
         }
         canvas.restore(before);
+    }
+
+    /// Draws a card at `card`: a field, on the soft accent if `chosen`, raised if under the
+    /// pointer; the glyph of its kind in its color and its name under it, the two at its middle.
+    fn draw_card(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        card: Rect,
+        spec: &TileSpec<'_>,
+        (chosen, hover): (bool, bool),
+    ) {
+        let ground = if chosen {
+            look.accent_soft
+        } else if hover {
+            look.elevated
+        } else {
+            look.surface
+        };
+        // Its edge stays the same whatever its ground.
+        paint::rounded(
+            canvas,
+            card,
+            look.radius_small,
+            Some(ground),
+            Some((look.border, look.edge)),
+        );
+        let (glyph, space, padding) = look.card;
+        let words = text.line_height(Style::Label);
+        let top = card.y + (card.h - glyph - space - words) / 2;
+        let (icon, color) = spec.kind;
+        text.icon(
+            canvas,
+            icon,
+            card.x + (card.w - glyph) / 2,
+            top,
+            glyph,
+            color,
+        );
+        let room = (card.w - 2 * padding).max(0);
+        let fitted = text.fit_cut(Style::Label, spec.title, room, Cut::End);
+        let x = card.x + (card.w - fitted.width()) / 2;
+        text.draw_fitted(
+            canvas,
+            (x, top + glyph + space),
+            Style::Label,
+            look.text,
+            fitted,
+        );
     }
 
     /// Draws a tile of a grid at `cell`, its picture `side` square, its name under it.
