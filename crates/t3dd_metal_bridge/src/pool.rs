@@ -145,7 +145,7 @@ pub(crate) struct PoolHome {
     grown: AtomicU64,
     /// The guard of the parts let go in flight, and its counts; shared with each set of parts,
     /// not with the pools, so that no pool on the way back holds the home that holds it.
-    dropped_in_flight: Arc<InFlightParts>,
+    in_flight_parts: Arc<InFlightParts>,
 }
 
 /// What the parts of a device let go while the GPU or Metal may still use them become (§3.10, P4):
@@ -159,9 +159,10 @@ pub(crate) struct PoolHome {
 #[derive(Debug)]
 pub(crate) struct InFlightParts {
     /// The guard: parts let go in play before they were free. Reserved at the opening at the sum,
-    /// over the queues of the device, of `gpu.pools.max_per_queue`: parts keep their place, so it
-    /// never holds more sets than there are places; full all the same, by defense, a set is kept
-    /// until the end of the process.
+    /// over the queues of the device, of `gpu.pools.max_per_queue`: under Metal 4, parts keep
+    /// their place, so it never holds more sets than there are places; under Metal 3, which has no
+    /// places, its size alone bounds the sets it holds. Full, on either path, a set is kept until
+    /// the end of the process, counted at close.
     awaiting: ArrayQueue<AwaitedParts>,
     /// The sets of parts let go in flight, in play.
     sets: AtomicU64,
@@ -308,30 +309,30 @@ impl PoolHome {
             spare_refused: AtomicU64::new(0),
             background_refused: AtomicU64::new(0),
             grown: AtomicU64::new(0),
-            dropped_in_flight: Arc::new(InFlightParts::new(places)),
+            in_flight_parts: Arc::new(InFlightParts::new(places)),
         }))
     }
 
     /// A count of the guard of the parts let go in flight, for a set of parts: off the image.
-    pub(crate) fn dropped_in_flight(&self) -> Arc<InFlightParts> {
-        Arc::clone(&self.dropped_in_flight)
+    pub(crate) fn in_flight_parts(&self) -> Arc<InFlightParts> {
+        Arc::clone(&self.in_flight_parts)
     }
 
     /// The destruction of the device begins ([`InFlightParts::close`]).
     pub(crate) fn close(&self) {
-        self.dropped_in_flight.close();
+        self.in_flight_parts.close();
     }
 
     /// The parts the guard holds that are free given back ([`InFlightParts::serve`]): the first
     /// step of the service of the reservoirs.
     pub(crate) fn serve_guard(&self) {
-        self.dropped_in_flight.serve();
+        self.in_flight_parts.serve();
     }
 
     /// The guard of the parts let go in flight emptied, after the one wait of the destruction of
     /// the device ([`InFlightParts::empty_at_close`]). The objects kept.
     pub(crate) fn empty_guard_at_close(&self) -> usize {
-        self.dropped_in_flight.empty_at_close()
+        self.in_flight_parts.empty_at_close()
     }
 
     /// Fills the reservoirs of every family to their starting sizes, each pool with its parts
@@ -463,7 +464,7 @@ impl PoolHome {
             spare_refused: self.spare_refused.load(Ordering::Relaxed),
             background_refused: self.background_refused.load(Ordering::Relaxed),
             grown: self.grown.load(Ordering::Relaxed),
-            dropped_in_flight: self.dropped_in_flight.sets(),
+            dropped_in_flight: self.in_flight_parts.sets(),
         }
     }
 
@@ -702,7 +703,7 @@ mod tests {
     use crate::device::{OpenOptions, open};
     use crate::epoch::BatchKind;
     use crate::queue::ApiPath;
-    use crate::test_support::{Must, metal4_adapter};
+    use crate::test_support::{Must, metal4_adapter, wait_until};
     use objc2_metal::MTLSharedEvent;
 
     /// `pools_are_reserved_without_allocation` (F15, P115): two workers whose
@@ -1014,18 +1015,12 @@ mod tests {
         );
         drop(created);
         held.setSignaledValue(1);
-        let start = std::time::Instant::now();
-        while device.completed(queue) < value || !device.timelines().feedback_up_to(queue, value) {
-            assert!(start.elapsed() < FAULT_DELAY, "never done");
-            std::thread::yield_now();
-        }
+        wait_until("never done", || {
+            device.completed(queue) >= value && device.timelines().feedback_up_to(queue, value)
+        });
         opened.service.service(&opened.device).must();
         for object in &watched {
-            let start = std::time::Instant::now();
-            while object.load().is_some() {
-                assert!(start.elapsed() < FAULT_DELAY, "kept past their feedback");
-                std::thread::yield_now();
-            }
+            wait_until("kept past their feedback", || object.load().is_none());
         }
         assert_eq!(
             opened.device.create_pool(queue).must().place_index(),

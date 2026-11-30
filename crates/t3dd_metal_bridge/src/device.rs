@@ -1043,12 +1043,13 @@ impl Drop for BridgeDevice {
     /// is done giving the memory of a command buffer back to its allocator), the last two read
     /// again every `close_step`, sleeping between, never woken;
     /// (3) reached: everything is given back, the parts of the batches of the pools it holds, and
-    /// those its guard of the parts awaiting their return holds, included, the listener and the blocks a dead watcher gave back after the rest of what this
-    /// body touches. Not reached (a GPU, or Metal, that does not finish): what the GPU or Metal
-    /// may still read or write, the listener and the blocks included, is kept until the end of the
-    /// process, and counted ([`kept_at_close`]), the parts of its pools as they die, never as parts
-    /// let go in flight (a close is no fault). The loss of the device, after which nothing would
-    /// be awaited, is not read yet (F4, §14).
+    /// those its guard of the parts awaiting their return holds, included, the listener and the
+    /// blocks a dead watcher gave back after the rest of what this body touches. Not reached (a
+    /// GPU, or Metal, that does not finish): what the GPU or Metal may still read or write, the
+    /// listener and the blocks included, is kept until the end of the process, and counted
+    /// ([`kept_at_close`]), the parts of its pools as they die, never as parts let go in flight (a
+    /// close is no fault). The loss of the device, after which nothing would be awaited, is not
+    /// read yet (F4, §14).
     ///
     /// No surface is awaited (P194): a live surface holds what it uses of the core of the device
     /// (its layer holds the native device, the queues it set the residency set of its images on,
@@ -1168,7 +1169,7 @@ mod tests {
     use crate::queue::NativeWait;
     use crate::readback::ReadOutcome;
     use crate::table::{NotYet, ReleaseRefusal};
-    use crate::test_support::{Must, metal4_adapter};
+    use crate::test_support::{Must, metal4_adapter, wait_until};
     use crate::upload::RegionOutcome;
     use core::time::Duration;
     use objc2_metal::MTLSharedEvent;
@@ -4587,15 +4588,6 @@ mod tests {
         metal4_adapter().map(|adapter| open(adapter, &options(ApiPath::Metal4)).must())
     }
 
-    /// Waits until `done`, yielding the core, the delay bounding a fault alone.
-    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-        let start = std::time::Instant::now();
-        while !done() {
-            assert!(start.elapsed() < FAULT_DELAY, "{what}");
-            std::thread::yield_now();
-        }
-    }
-
     /// `metal4_reopen_while_feedback_is_held` (§3.10, P38, P209): a thousand rounds under Metal 4.
     /// The block of the commit feedback, held by the test, holds the thread Metal calls it on at
     /// the very instant its mark turns visible; meanwhile the test reopens the parts by
@@ -4831,7 +4823,7 @@ mod tests {
         let opened = open(adapter, &short).must();
         let device = &opened.device;
         let queue = device.queue(0).must();
-        let in_flight = device.pool_home().dropped_in_flight();
+        let in_flight = device.pool_home().in_flight_parts();
         let mut pool = device.create_pool(queue).must();
         let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
         let held = batch.hold_on_gpu(device);

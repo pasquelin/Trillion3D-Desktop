@@ -591,6 +591,16 @@ mod apple {
         /// Submits `batch`, waits for the GPU at most `FAULT_DELAY`, and takes its parts back.
         fn submit(&mut self, device: &BridgeDevice, batch: NativeBatch) -> Result<(), String> {
             self.batches.push(batch);
+            self.submit_and_wait(device)?;
+            while let Some(parts) = self.spent.pop() {
+                must(self.pool.recycle(parts), "the parts back to their pool")?;
+            }
+            Ok(())
+        }
+
+        /// Submits the batches of the list, and waits for the GPU at most `FAULT_DELAY`; their
+        /// parts are left in the list of the spent batches.
+        fn submit_and_wait(&mut self, device: &BridgeDevice) -> Result<(), String> {
             let value = must(
                 device.submit(&mut self.batches, &[], &mut self.spent),
                 "the submission",
@@ -603,9 +613,6 @@ mod apple {
                     "the GPU never reached the submission",
                 )?;
                 std::thread::yield_now();
-            }
-            while let Some(parts) = self.spent.pop() {
-                must(self.pool.recycle(parts), "the parts back to their pool")?;
             }
             Ok(())
         }
@@ -627,19 +634,7 @@ mod apple {
             let presented = shown.present(device, surface, self.texture, image, None);
             let last = open_in(device, after)?;
             self.batches.extend([first, shown, last]);
-            let value = must(
-                device.submit(&mut self.batches, &[], &mut self.spent),
-                "the submission",
-            )?;
-            let queue = must(device.queue(0), "the queue")?;
-            let start = Instant::now();
-            while device.completed(queue) < value {
-                check(
-                    start.elapsed() < FAULT_DELAY,
-                    "the GPU never reached the submission",
-                )?;
-                std::thread::yield_now();
-            }
+            self.submit_and_wait(device)?;
             for (parts, pool) in self.spent.drain(..).zip([before, &mut self.pool, after]) {
                 must(pool.recycle(parts), "the parts back to their pool")?;
             }

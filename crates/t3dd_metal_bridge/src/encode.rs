@@ -356,7 +356,7 @@ struct BatchParts {
     /// The guard of the device that holds parts let go in play before they are free, and its
     /// counts (`gpu.pool_dropped_in_flight` in play, the objects kept at close once its
     /// destruction began), reached by their death alone.
-    dropped_in_flight: Arc<InFlightParts>,
+    in_flight_parts: Arc<InFlightParts>,
 }
 
 impl BatchParts {
@@ -693,7 +693,7 @@ impl Drop for BatchParts {
             value: self.value,
             shown: self.shown.take(),
         };
-        self.dropped_in_flight.hold(awaited);
+        self.in_flight_parts.hold(awaited);
     }
 }
 
@@ -2071,7 +2071,7 @@ impl BridgeDevice {
             value: NOTHING_SUBMITTED,
             presenting: None,
             shown: None,
-            dropped_in_flight: self.pool_home().dropped_in_flight(),
+            in_flight_parts: self.pool_home().in_flight_parts(),
         }))
     }
 
