@@ -70,11 +70,10 @@ pub(crate) struct RunState {
     /// The steps played by `RepeatStep`.
     pub(crate) steps: AtomicU32,
     /// The mark of the step in flight: moved at each start and each step armed again. A
-    /// signal of a milestone carries the mark of its step; a signal of a step gone is dropped
-    /// (amendment 16 point 2).
+    /// signal of a milestone carries the mark of its step; a signal of a step gone is dropped.
     pub(crate) step_mark: AtomicU32,
     /// The signals of milestones posted and not played yet: the installation and the release
-    /// of the slot wait for none (amendment 18 point 2).
+    /// of the slot wait for none.
     pub(crate) signals: AtomicU32,
     /// The base of versions of the step.
     pub(crate) version_base: AtomicU64,
@@ -120,8 +119,8 @@ pub(crate) struct SlotState {
     /// The code of the first fault of the run, in a queue of one place: the first that
     /// records the fault writes it, without a lock.
     pub(crate) fault: BoundedQueue<ErrorCode>,
-    /// How the last run of the slot ended, with its generation: what `wait` and `is_done` give
-    /// (amendment 14 point 9), until the next run of the slot ends.
+    /// How the last run of the slot ended, with its generation: what `wait` and `is_done` give,
+    /// until the next run of the slot ends.
     pub(super) outcome: KeptOutcome,
 }
 
@@ -203,11 +202,11 @@ fn text_of(raw: u32) -> &'static str {
     t3dd_collections::NameId::from_raw(raw).map_or("", t3dd_collections::NameId::text)
 }
 
-/// The outcome of the last run of a slot, in atomic words under a count of sequence
-/// (amendment 18 point 3): the worker that ends a run writes them, odd count while it writes,
-/// and never waits; a reader reads the count, the words, then the count again, and starts over
-/// when a write passed meanwhile. Nothing is ever lost to a reader held off its core. Over the
-/// atomics `A`: the hardware's in the engine, the model checker's in its model.
+/// The outcome of the last run of a slot, in atomic words under a count of sequence: the worker
+/// that ends a run writes them, odd count while it writes, and never waits; a reader reads the
+/// count, the words, then the count again, and starts over when a write passed meanwhile. Nothing
+/// is ever lost to a reader held off its core. Over the atomics `A`: the hardware's in the engine,
+/// the model checker's in its model.
 pub(super) struct KeptOutcome<A: Atomics = Hardware> {
     sequence: A::U64,
     generation: A::U64,
@@ -312,7 +311,7 @@ impl SlotState {
     }
 
     /// Whether the run of generation `generation` ended and its slot is free again: the count
-    /// of closed runs alone (amendment 16 point 1).
+    /// of closed runs alone.
     #[inline]
     pub(crate) fn closed_past(&self, generation: u64) -> bool {
         self.run.closed.load(Ordering::SeqCst) > generation
@@ -339,9 +338,8 @@ struct SlotBook {
     free: Vec<u32>,
 }
 
-/// The stack of a panic a body kept and has not written, taken out of the body when it is
-/// replaced or given back: it survives the body until the pump writes it (amendment 25
-/// point 15).
+/// The stack of a panic a body kept and has not written, taken out of the body when it is replaced
+/// or given back: it survives the body until the pump writes it.
 pub(crate) struct KeptStack {
     /// The node that panicked.
     pub(crate) node: &'static str,
@@ -349,7 +347,7 @@ pub(crate) struct KeptStack {
     pub(crate) stack: Box<Backtrace>,
 }
 
-/// The graphs and the ports of the scheduler: a field of `Shared` (amendment 12 point 1).
+/// The graphs and the ports of the scheduler: a field of `Shared`.
 pub(crate) struct GraphRuntime {
     segments: [OnceLock<Box<[SlotState]>>; SEGMENTS],
     /// The slots of the first segment; each next one is twice the size of the one before.
@@ -381,7 +379,7 @@ pub(crate) struct GraphRuntime {
     pub(crate) cache_misses: AtomicU64,
     /// The participants woken to clean their cache after a replacement.
     pub(crate) retire_wakes: AtomicU64,
-    /// The last batches a slow helper gave back to the fast family (amendment 16 point 4).
+    /// The last batches a slow helper gave back to the fast family.
     pub(crate) tail_handoffs: AtomicU64,
     /// The lists of waiting tasks grown during a run: every queue full and the list full too.
     pub(crate) spill_growths: AtomicU64,
@@ -505,7 +503,7 @@ impl GraphRuntime {
                 let _ = cell.get_or_init(|| Self::make_segment(segment, self.initial));
                 book.made += 1;
                 // The slots of every segment up to this one: `initial` doubled each time.
-                // Never past what a reference of a task holds (amendment 18 point 7).
+                // Never past what a reference of a task holds.
                 let slots = (u64::from(self.initial) * ((1_u64 << (segment + 1)) - 1))
                     .min(u64::from(MOST_GRAPHS));
                 self.made.fetch_max(
@@ -524,6 +522,38 @@ impl GraphRuntime {
     /// Gives a slot back (a track removed): no run may be in flight; its body is retired, its
     /// generation moves so that old tickets and handles read it gone. Off the frame.
     pub(crate) fn release(&self, shared: &Shared, slot: GraphSlot) -> Result<(), GraphError> {
+        self.take_body(shared, slot, true)?;
+        let mut book = lock(&self.book);
+        book.living = book.living.saturating_sub(1);
+        book.free.push(slot.index);
+        Ok(())
+    }
+
+    /// Empties `slot` without giving it back (a track that changes its graph): no run may be in
+    /// flight; its reservation and its generation stay, its version moves, the places of the
+    /// inboxes its body kept are given back and its stacks of panics kept for the pump; the body
+    /// comes back, none for a slot already empty. The body also goes to the retired ones, as a
+    /// body replaced does: the caches of the participants are cleaned of it, and its last
+    /// reference is never a participant's. A swap of pointer, no allocation. Off the frame.
+    pub(crate) fn clear(
+        &self,
+        shared: &Shared,
+        slot: GraphSlot,
+    ) -> Result<Option<Arc<GraphBody>>, GraphError> {
+        self.take_body(shared, slot, false)
+    }
+
+    /// Takes the body out of `slot`, no run in flight, for `release` (`gives_back`: its
+    /// generation moves, its version always) or `clear` (its version moves when a body was
+    /// there): the places of the inboxes the body kept given back, its stacks of panics kept for
+    /// the pump, the body retired, as a body replaced is. The body comes back for `clear`;
+    /// `release` gives it to the retired ones without a copy of its reference.
+    fn take_body(
+        &self,
+        shared: &Shared,
+        slot: GraphSlot,
+        gives_back: bool,
+    ) -> Result<Option<Arc<GraphBody>>, GraphError> {
         let state = self.reserved(slot)?;
         if state
             .run
@@ -534,16 +564,16 @@ impl GraphRuntime {
             return Err(GraphError::Busy);
         }
         // A reader that holds the cell (a reading of the nodes, a signal on its way), or a
-        // signal of a milestone still to be played, read with the cell held: nothing is given
-        // back by half (amendment 19 point 3).
+        // signal of a milestone still to be played, read with the cell held: nothing is taken
+        // out by half.
         let Some(mut cell) = hold_without_signals::<Hardware, _>(&state.run.signals, || {
             state.body.try_borrow_mut().ok()
         }) else {
             state.run.busy.store(false, Ordering::Release);
             return Err(GraphError::Busy);
         };
-        // A body given away goes to the retired ones: a place there first, never a body
-        // dropped while a participant may hold it (amendment 20 point 6).
+        // A place among the retired ones first, never a body dropped while a participant may
+        // hold it, nor left to a participant's cache.
         if cell.is_some() && !self.reserve_retirement() {
             drop(cell);
             state.run.busy.store(false, Ordering::Release);
@@ -551,18 +581,25 @@ impl GraphRuntime {
         }
         let old = cell.take();
         drop(cell);
-        state.version.fetch_add(1, Ordering::AcqRel);
-        state.reservation.fetch_add(1, Ordering::AcqRel);
-        state.run.busy.store(false, Ordering::Release);
-        if let Some(old) = old {
-            self.unkeep_inbox(&old);
-            self.keep_stacks(&old);
-            self.retire(shared, old);
+        if gives_back || old.is_some() {
+            state.version.fetch_add(1, Ordering::AcqRel);
         }
-        let mut book = lock(&self.book);
-        book.living = book.living.saturating_sub(1);
-        book.free.push(slot.index);
-        Ok(())
+        if gives_back {
+            state.reservation.fetch_add(1, Ordering::AcqRel);
+        }
+        state.run.busy.store(false, Ordering::Release);
+        let Some(old) = old else {
+            return Ok(None);
+        };
+        self.unkeep_inbox(&old);
+        self.keep_stacks(&old);
+        if gives_back {
+            // Given back, the slot keeps nothing of it: the body goes to the retired ones whole.
+            self.retire(shared, old);
+            return Ok(None);
+        }
+        self.retire(shared, Arc::clone(&old));
+        Ok(Some(old))
     }
 
     /// Time 3 (§3.7): installs `body` in `slot`, no run of it in flight. An exclusive take of
@@ -578,9 +615,8 @@ impl GraphRuntime {
             Ok(state) => state,
             Err(error) => return Err((error, body)),
         };
-        // The names of its nodes kept by the table of names, off the frame and before the cell
-        // is taken, which stays held only for the swap: an outcome names its node by that
-        // number (amendment 18 point 3, amendment 20 point 3).
+        // The names of its nodes kept by the table of names, off the frame and before the cell is
+        // taken, which stays held only for the swap: an outcome names its node by that number.
         for (node, node_state) in body.nodes.iter().zip(body.state.iter()) {
             if node_state.name.load(Ordering::Relaxed) == NO_TEXT
                 && let Ok(name) = t3dd_collections::intern(node.name)
@@ -588,8 +624,8 @@ impl GraphRuntime {
                 node_state.name.store(name.raw(), Ordering::Relaxed);
             }
         }
-        // A run in flight, or a signal of a milestone still to be played, read with the cell
-        // held: it would read the new body (amendment 18 point 2, amendment 19 point 3).
+        // A run in flight, or a signal of a milestone still to be played, read with the cell held:
+        // it would read the new body.
         if state.run.busy.load(Ordering::Acquire) {
             return Err((GraphError::Busy, body));
         }
@@ -599,12 +635,12 @@ impl GraphRuntime {
             return Err((GraphError::Busy, body));
         };
         // A run started between the first reading and the cell taken: never a body replaced
-        // in the middle of a run (amendment 20 point 3).
+        // in the middle of a run.
         if state.run.busy.load(Ordering::Acquire) {
             return Err((GraphError::Busy, body));
         }
         // The body replaced goes to the retired ones: a place there first, never a body
-        // dropped while a participant may hold it (amendment 20 point 6).
+        // dropped while a participant may hold it.
         let replaces = cell.is_some();
         if replaces && !self.reserve_retirement() {
             return Err((GraphError::RetiredFull, body));
@@ -616,7 +652,7 @@ impl GraphRuntime {
             return Err((GraphError::InboxTooSmall, body));
         }
         // Its milestones armed past the mark of the slot: none takes a signal before a run of
-        // it opens a step (amendment 19 point 7).
+        // it opens a step.
         arm_past(body.milestone_words(), &state.run.step_mark);
         let old = cell.replace(body);
         drop(cell);
@@ -762,7 +798,7 @@ impl GraphRuntime {
     }
 
     /// A cache for a participant made now: a place per slot made, and the list of waiting
-    /// tasks, reserved at once, never during an image (amendment 16 points 3 and 5).
+    /// tasks, reserved at once, never during an image.
     pub(crate) fn new_cache(&self) -> GraphCache {
         let mut entries = Vec::new();
         entries.resize_with(self.made.load(Ordering::Acquire) as usize, || None);
@@ -879,13 +915,13 @@ impl GraphRuntime {
 
     /// The body of slot `index` for participant cache `cache`: one read of its place and one
     /// comparison when it holds it at the version installed, whatever the number of graphs;
-    /// otherwise a clone, once per participant and per installation, in its place (amendment
-    /// 16 point 5). A slot made since the last rest of the participant uses the spare place,
-    /// until that rest makes it one: never a growth here.
+    /// otherwise a clone, once per participant and per installation, in its place. A slot made
+    /// since the last rest of the participant uses the spare place, until that rest makes it one:
+    /// never a growth here.
     ///
     /// `Err(CellHeld)` when the body must be read and its cell is held an instant by an
     /// installation or a release: the caller plays its task again a moment later, never drops
-    /// it (amendment 19 point 6); `Ok(None)` when no body is installed.
+    /// it; `Ok(None)` when no body is installed.
     #[inline]
     pub(crate) fn body<'c>(
         &self,
@@ -957,7 +993,7 @@ impl GraphRuntime {
     ) -> Result<PortId, GraphError> {
         // A place seen free in a shared reading, then taken exclusively and seen free again:
         // a place in use is never taken, even for an instant, from the run that ends through
-        // it (amendment 20 point 1).
+        // it.
         for (at, cell) in self.ports.iter().enumerate() {
             let free = cell.try_borrow().is_ok_and(|place| place.is_none());
             if free
@@ -989,7 +1025,7 @@ impl GraphRuntime {
 
     /// The port of place `at`, lent for one call. Held an instant by a registration or an
     /// unregistration, its cell is read again: a port registered is never taken for one
-    /// absent, and the input of a run is never dropped for it (amendment 20 point 1).
+    /// absent, and the input of a run is never dropped for it.
     pub(crate) fn port(
         &self,
         at: u32,
@@ -1058,7 +1094,7 @@ pub(crate) struct BodyCache {
 
 /// What a participant keeps for the graphs it runs: its cache of bodies, reserved when the
 /// participant is made and grown only at its rest; the tasks every queue refused while it
-/// ran, played by its loop rather than by a nested call (amendment 14 point 10), in room
+/// ran, played by its loop rather than by a nested call, in room
 /// reserved the same way, with the most it ever held; and its count of batches between two
 /// timed ones.
 pub(crate) struct GraphCache {
@@ -1095,7 +1131,7 @@ mod tests {
     }
 
     /// The cache of a participant reads the place of the slot, by its number: one read and
-    /// one comparison per task, whatever the number of graphs (amendment 16 point 5).
+    /// one comparison per task, whatever the number of graphs.
     #[test]
     fn the_cache_reads_the_place_of_its_slot() {
         use core::sync::atomic::Ordering;
@@ -1169,7 +1205,7 @@ mod tests {
     }
 
     /// The cache of a participant never passes `MOST_GRAPHS` places, however many segments
-    /// the table made (amendment 18 point 7).
+    /// the table made.
     #[test]
     fn the_cache_never_passes_the_most_graphs() {
         use crate::graph::MOST_GRAPHS;

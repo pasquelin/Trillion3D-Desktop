@@ -24,6 +24,7 @@ serde_json = "=1.0.154"
 unsafe_code = "forbid"
 missing_docs = "warn"
 unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }

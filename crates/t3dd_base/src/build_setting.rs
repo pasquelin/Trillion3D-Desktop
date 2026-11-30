@@ -1,21 +1,31 @@
-//! The one reading of a numeric build setting (docs/design/reglages.md §3.13, amendment 19
-//! points 10 and 34): a whole number given by a variable of the build, read at compile time
-//! by `option_env!`, its default when the variable is not set. A key that is not a name of
-//! the engine, a variable that is not the one of its key, a default outside its own bounds,
-//! a text that is not a whole number in canonical decimal or a value outside the bounds
-//! stops the compilation, the key, the variable and the bounds in the message; nothing is
-//! ever brought back within the bounds. The text is read once, when the setting is
-//! declared, and its value kept. The same refusal is given at run time by
-//! `BuildSetting::declare`, for the tests. Only `core` is used, and nothing allocates: a
-//! crate of derivation reads its build settings with it too.
+//! The one reading of a numeric build setting (docs/design/reglages.md §3.13): a whole number given
+//! by a variable of the build, read at compile time by `option_env!`, its default when the variable
+//! is not set. The variable may also give one of two words, [`BUILD_VALUE_LEAST`] and
+//! [`BUILD_VALUE_MOST`], which stand for the least and the most value the setting admits, whatever
+//! they are: a check of the build compiles every setting of a crate at either bound without knowing
+//! them. A key that is not a name of the engine, a variable that is not the one of its key, a
+//! default outside its own bounds, a text that is neither a whole number in canonical decimal nor
+//! one of the two words, or a value outside the bounds stops the compilation, the key, the variable
+//! and the bounds in the message; nothing is ever brought back within the bounds. The text is read
+//! once, when the setting is declared, and its value kept. The same refusal is given at run time by
+//! `BuildSetting::declare`, for the tests. Only `core` is used, and nothing allocates: a crate of
+//! derivation reads its build settings with it too.
 
-use crate::label::{DOTTED_NAME_MIN_SEGMENTS, NAME_MAX_BYTES, is_dotted_name};
+use crate::label::{DOTTED_NAME_MIN_SEGMENTS, NAME_MAX_BYTES, is_dotted_name, same_text};
 use crate::text::{DECIMAL_64_BYTES, DECIMAL_BASE, decimal_digits, write_unsigned_decimal};
 
 /// Fixed (format): what the variable of a build setting starts with, before its key in
 /// capitals, each dot an underscore: the form of the variables of the build that the
 /// configuration of a project writes (docs/design/reglages.md §3.13).
 pub const BUILD_VARIABLE_PREFIX: &str = "T3DD_";
+
+/// Fixed (format): the word the variable of a build setting gives for the least value the
+/// setting admits, resolved when the setting is declared, at compile time.
+pub const BUILD_VALUE_LEAST: &str = "least";
+
+/// Fixed (format): the word the variable of a build setting gives for the most value the
+/// setting admits, resolved when the setting is declared, at compile time.
+pub const BUILD_VALUE_MOST: &str = "most";
 
 /// Fixed (format): the text of a refusal before the key.
 const REFUSAL_OPENING: &str = "the build setting `";
@@ -54,9 +64,18 @@ const REFUSAL_DEFAULT_OPENING: &str = ": its default, ";
 /// Fixed (format): the end of the refusal of a default outside its bounds.
 const REFUSAL_DEFAULT_CLOSING: &str = ", is outside them";
 
-/// Fixed (format): the end of the refusal of a text that is not a whole number.
+/// Fixed (format): the refusal of a text that is neither a whole number nor a word of a
+/// bound, before the word of the least value.
 const REFUSAL_NOT_WHOLE: &str =
-    ": the build gives a text that is not a whole number in canonical decimal";
+    ": the build gives a text that is neither a whole number in canonical decimal nor `";
+
+/// Fixed (format): the refusal of a text that is neither a whole number nor a word of a
+/// bound, between the two words.
+const REFUSAL_NOT_WHOLE_WORDS: &str = "` nor `";
+
+/// Fixed (format): the end of the refusal of a text that is neither a whole number nor a word
+/// of a bound, after the word of the most value.
+const REFUSAL_NOT_WHOLE_END: &str = "`";
 
 /// Fixed (format): the text of the refusal of a value outside the bounds, before the value.
 const REFUSAL_OUTSIDE: &str = ": the build gives ";
@@ -105,7 +124,11 @@ const BUILD_SETTING_MESSAGE_BYTES: usize = REFUSAL_OPENING.len()
             + REFUSAL_KEY_END.len(),
         REFUSAL_NAME.len() + BUILD_VARIABLE_PREFIX.len() + REFUSAL_NAME_END.len(),
         REFUSAL_DEFAULT_OPENING.len() + DECIMAL_64_BYTES + REFUSAL_DEFAULT_CLOSING.len(),
-        REFUSAL_NOT_WHOLE.len(),
+        REFUSAL_NOT_WHOLE.len()
+            + BUILD_VALUE_LEAST.len()
+            + REFUSAL_NOT_WHOLE_WORDS.len()
+            + BUILD_VALUE_MOST.len()
+            + REFUSAL_NOT_WHOLE_END.len(),
         REFUSAL_OUTSIDE.len() + DECIMAL_64_BYTES,
         REFUSAL_ABOVE.len() + DECIMAL_64_BYTES,
         REFUSAL_WIDTH.len() + DECIMAL_64_BYTES + REFUSAL_WIDTH_BOUND.len() + DECIMAL_64_BYTES,
@@ -136,8 +159,9 @@ pub enum BuildSettingFault {
     VariableNotOfKey,
     /// The default is outside its own bounds.
     DefaultOutside,
-    /// The text is not a whole number in canonical decimal: digits only, no sign, no
-    /// leading zero but for `0` itself.
+    /// The text is neither a whole number in canonical decimal (digits only, no sign, no
+    /// leading zero but for `0` itself) nor one of the words [`BUILD_VALUE_LEAST`] and
+    /// [`BUILD_VALUE_MOST`], written as such.
     NotWhole,
     /// The value is outside the bounds.
     Outside(u64),
@@ -168,9 +192,10 @@ pub struct BuildSettingRefusal {
 }
 
 impl BuildSetting {
-    /// The setting `key`, read from the variable `variable`, which gave `given`, with its
-    /// default and bounds; the refusal when any of them is refused, the key and the
-    /// variable first. Prefer `build_setting!`, which takes `given` from `option_env!` of
+    /// The setting `key`, read from the variable `variable`, which gave `given`, with its default
+    /// and bounds; the refusal when any of them is refused, the key and the variable first. `given`
+    /// is a whole number, or [`BUILD_VALUE_LEAST`] or [`BUILD_VALUE_MOST`], which give the least or
+    /// the most value admitted. Prefer `build_setting!`, which takes `given` from `option_env!` of
     /// that same variable, at compile time.
     pub const fn declare(
         key: &'static str,
@@ -204,6 +229,8 @@ impl BuildSetting {
         }
         let value = match given {
             None => default,
+            Some(text) if same_text(text.as_bytes(), BUILD_VALUE_LEAST.as_bytes()) => least,
+            Some(text) if same_text(text.as_bytes(), BUILD_VALUE_MOST.as_bytes()) => most,
             Some(text) => match canonical_decimal(text) {
                 Ok(value) => value,
                 Err(fault) => return Err(BuildSettingRefusal { fault, ..refused }),
@@ -247,8 +274,9 @@ impl BuildSetting {
         }
     }
 
-    /// The value this build was compiled with: what its variable gave, or its default when
-    /// the variable was not set, read once when the setting was declared.
+    /// The value this build was compiled with: what its variable gave, the bound its word
+    /// names, or its default when the variable was not set, read once when the setting was
+    /// declared.
     #[inline]
     pub const fn value(&self) -> u64 {
         self.value
@@ -428,7 +456,12 @@ impl BuildSettingRefusal {
                 .text(REFUSAL_DEFAULT_OPENING)
                 .number(self.default)
                 .text(REFUSAL_DEFAULT_CLOSING),
-            BuildSettingFault::NotWhole => message.text(REFUSAL_NOT_WHOLE),
+            BuildSettingFault::NotWhole => message
+                .text(REFUSAL_NOT_WHOLE)
+                .text(BUILD_VALUE_LEAST)
+                .text(REFUSAL_NOT_WHOLE_WORDS)
+                .text(BUILD_VALUE_MOST)
+                .text(REFUSAL_NOT_WHOLE_END),
             BuildSettingFault::Outside(value) => message.text(REFUSAL_OUTSIDE).number(value),
             BuildSettingFault::Above => message.text(REFUSAL_ABOVE).number(self.most),
             // Widening cast: exact.
@@ -499,9 +532,10 @@ impl BuildSettingMessage {
 /// A numeric build setting, read at compile time wherever the macro stands:
 /// `build_setting!("scene.diff.window", "T3DD_SCENE_DIFF_WINDOW", DEFAULT, LEAST, MOST)`
 /// reads the variable once, by `option_env!`, which takes only a text written as such, and
-/// gives the `BuildSetting` whose `value` the build was compiled with. Any refusal of
-/// `BuildSetting::declare` stops the compilation, its message the refusal's: the caller
-/// need not read the value in a constant for the check to run.
+/// gives the `BuildSetting` whose `value` the build was compiled with. The variable gives a
+/// whole number, or `least` or `most` for the least or the most value the setting admits.
+/// Any refusal of `BuildSetting::declare` stops the compilation, its message the refusal's:
+/// the caller need not read the value in a constant for the check to run.
 ///
 /// The one form of a crate (docs/design/reglages.md, amendment 19 point 34): the default
 /// and each bound in a public constant of its own, named by the declaration of the
@@ -578,8 +612,9 @@ impl BuildSettingMessage {
 /// );
 /// ```
 ///
-/// Nor what the variable gives when it is not a whole number, or outside the bounds: the
-/// macro reads it by `BuildSetting::read`, here given the text the build would give.
+/// Nor what the variable gives when it is neither a whole number nor `least` or `most`, or
+/// when it is outside the bounds: the macro reads it by `BuildSetting::read`, here given the
+/// text the build would give.
 ///
 /// ```compile_fail
 /// const WINDOW: t3dd_base::BuildSetting = t3dd_base::BuildSetting::read(
@@ -782,13 +817,36 @@ mod tests {
         );
     }
 
+    /// The end of the refusal of a text that is neither a whole number nor a word of a bound:
+    /// the two words named.
+    const NOT_WHOLE_RULE: &str = ": the build gives a text that is neither a whole number in canonical decimal nor `least` nor `most`";
+
+    /// The two words give the least and the most value the setting admits, whatever the
+    /// default, at run time as in a constant, read in any width the bound fits.
+    #[test]
+    fn the_words_of_the_bounds_give_the_bounds() {
+        assert_eq!(read(Some("least")), Ok(1));
+        assert_eq!(read(Some("most")), Ok(4096));
+        assert_eq!(declared(KEY, VARIABLE, Some("least"), 4096), Ok(1));
+        assert_eq!(declared(KEY, VARIABLE, Some("most"), 1), Ok(4096));
+        const LEAST: BuildSetting = BuildSetting::read(KEY, VARIABLE, Some("least"), 64, BOUNDS);
+        const MOST: BuildSetting = BuildSetting::read(KEY, VARIABLE, Some("most"), 64, BOUNDS);
+        const MOST_IN_16_BITS: u16 = MOST.value_u16();
+        assert_eq!((LEAST.value(), MOST_IN_16_BITS), (1, 4096));
+        let widest = BuildSetting::read(KEY, VARIABLE, Some("most"), 64, (0, u64::MAX));
+        assert_eq!(widest.value(), u64::MAX);
+        assert_eq!(
+            BuildSetting::read(KEY, VARIABLE, Some("least"), 64, (0, u64::MAX)).value(),
+            0
+        );
+    }
+
     #[test]
     fn a_text_that_is_not_a_whole_number_in_canonical_decimal_is_refused() {
-        let refused = format!(
-            "{RANGE}: the build gives a text that is not a whole number in canonical decimal"
-        );
+        let refused = format!("{RANGE}{NOT_WHOLE_RULE}");
         for text in [
-            "eight", "", "-1", "1.5", "+1", "+8", "08", "0008", " 8", "8 ", "0x10",
+            "eight", "", "-1", "1.5", "+1", "+8", "08", "0008", " 8", "8 ", "0x10", "Least",
+            "MOST", " least", "most ", "lowest", "max",
         ] {
             assert_eq!(read(Some(text)), Err(refused.clone()), "{text:?}");
         }
@@ -906,7 +964,7 @@ mod tests {
                 BuildSettingFault::Above,
                 ": the build gives a number above 18446744073709551615".to_owned(),
             ),
-            (BuildSettingFault::NotWhole, REFUSAL_NOT_WHOLE.to_owned()),
+            (BuildSettingFault::NotWhole, NOT_WHOLE_RULE.to_owned()),
             (
                 BuildSettingFault::PastWidth {
                     most: u64::MAX,

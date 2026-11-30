@@ -8,22 +8,33 @@
 
 use std::time::Instant;
 
-/// A change of the clock at most this many times the smallest change seen is one step; above,
-/// the reader missed a step (taken off its core, or a read longer than a step). A clock of
-/// 24 MHz read in nanoseconds changes by 41 or 42 ns, two steps by 83: any factor between the two
-/// would do. Part of what the step is, not a setting. The noise rule reads it too: a gap between
+/// Fixed (math): the midpoint between one step of the clock and two. A change of the clock at
+/// most this many times the smallest change seen is one step; above, the reader missed a step
+/// (taken off its core, or a read longer than a step). A clock of 24 MHz read in nanoseconds
+/// changes by 41 or 42 ns, two steps by 83: any factor between the two would do, and the
+/// midpoint keeps the farthest from both. The noise rule reads it too: a gap between
 /// two medians under this many steps is one step at most. Public, for a bench that reads the
 /// step its own way.
 pub const ONE_STEP_FACTOR: f64 = 1.5;
 
-/// The changes of the clock a bench gives [`clock_step_ns`] when it has no reason of its own to
-/// give another: enough to see both readings of a step that is not a whole number of
-/// nanoseconds (41 and 42 ns for 41.67 at 24 MHz) many times over, so that their mean is the
-/// step; the read lasts that many steps at least (about 42 µs at a step of 41.67 ns), once, out
-/// of what is measured. It describes the clock, not the measure: not a setting. A bench that
-/// wants the mean to a finer share of a nanosecond gives more (`prep-ordonnanceur`'s probe,
-/// 10 000).
+/// Setting default (dev.bench.clock_step_changes): the changes of the clock a bench gives
+/// [`clock_step_ns`] when it has no reason of its own to give another, 1 000: enough to see both
+/// readings of a step that is not a whole number of nanoseconds (41 and 42 ns for 41.67 at
+/// 24 MHz) many times over, so that their mean is the step; the read lasts that many steps at
+/// least (about 42 µs at a step of 41.67 ns), once, out of what is measured. A bench that wants
+/// the mean to a finer share of a nanosecond gives more (`prep-ordonnanceur`'s probe, 10 000).
 pub const DEFAULT_CLOCK_STEP_CHANGES: u64 = 1000;
+
+/// Setting bound (dev.bench.clock_step_changes): the fewest changes, one: none reads no step.
+pub const LEAST_CLOCK_STEP_CHANGES: u64 = 1;
+
+/// Setting bound (dev.bench.clock_step_changes): the most changes, a million. [`clock_step_ns`]
+/// reserves eight bytes for each change before it reads the clock (8 MB at this bound) and reads
+/// it at least that many steps (about 42 ms at a step of 41.67 ns); the mean is the step long
+/// before it. A value far past it, a slip of the keyboard, would ask for gigabytes (8 GB at a
+/// thousand times the bound) after the wait and the build of a bench: it is refused at its start
+/// instead.
+pub const MOST_CLOCK_STEP_CHANGES: u64 = 1_000_000;
 
 /// The step of `Instant`, in ns: the clock read in a row until it has changed `changes` times,
 /// then the mean of the changes of one step (`step_of`). A clock whose step is not a whole

@@ -1,11 +1,10 @@
 //! The state of the families in a world, and the parameter of their systems
-//! (`docs/design/frame.md` §3.16 point 9, amendment 12 points 67 and 70 (c), (f), amendment 13
-//! points 73, 74 and 76): node 1 opens the step of each family — its passes, its cadence, the
-//! rule of the entities due, its quota and the share of each of its nodes — and the plans and
-//! tasks of its systems read it through `StepQuota`. What does not change from one step to the
-//! next is computed once: the budget in nanoseconds, the duration of a sub-step and the share
-//! follow what they depend on, the target of « one step in n » moves by a subtraction, and a
-//! family at a rate of its own keeps the instant it opens next.
+//! (`docs/design/frame.md` §3.16): node 1 opens the step of each family — its passes, its
+//! cadence, the rule of the entities due, its quota and the share of each of its nodes — and
+//! the plans and tasks of its systems read it through `StepQuota`. What does not change from
+//! one step to the next is computed once: the budget in nanoseconds, the duration of a
+//! sub-step and the share follow what they depend on, the target of « one step in n » moves by
+//! a subtraction, and a family at a rate of its own keeps the instant it opens next.
 
 use core::cell::Cell;
 use core::num::{NonZeroU32, NonZeroU64};
@@ -13,30 +12,31 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_alloc::CacheAligned;
 use t3dd_base::{MonotonicClock, Nanos, PERMILLE, Rate, TickIndex};
+use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::AccessMode;
 use t3dd_ecs::{
-    AccessKey, EcsError, EntityHandle, NeedBuild, NeedPlan, ResourceRead, RunCtx, SystemNeed, World,
+    AccessKey, EcsError, EntityHandle, NeedBuild, NeedPlan, ResourceKey, ResourceRead, RunCtx,
+    SystemNeed, World,
 };
-use t3dd_settings::{SettingSetDecl, SettingSetValue, SettingValue};
+use t3dd_settings::{SettingSetDecl, SettingValue};
 
-use super::{Families, FamilyCadence, FamilyPasses, SystemFamily};
+use super::{
+    FAMILY_BUDGET_DEFAULT_PERMILLE, FAMILY_BUDGET_PERMILLE, Families, FamilyCadence, FamilyPasses,
+    SystemFamily,
+};
 use crate::clock::SimClock;
-use crate::settings::FrameFamilySettings;
+use crate::settings::{FrameFamilyBudgets, FrameFamilySettings, read_copy};
 
 /// Fixed (structure): the least quota of a step for each node of the family that plays in it,
 /// one unit: every pass of a family moves on, and the duration of its units is measured again,
 /// even when one unit alone costs more than its budget; past the budget by at most the nodes of
-/// the family (amendment 12 point 70 (f)).
+/// the family.
 const LEAST_QUOTA: u32 = 1;
 
 /// Fixed (format): why a system that takes `StepQuota` without being a member of a family is
 /// refused when it is built; the error of the step that meets it says it whole.
 const QUOTA_WANTS_A_FAMILY: &str =
     "it takes a `StepQuota`, which only a member of a family takes (`family = \"…\"`)";
-
-/// Fixed (structure): no copy of a set of settings in the world at this step, kept in an atomic
-/// of node 1 beside the versions: the versions of a world never reach it.
-const NO_COPY: u64 = u64::MAX;
 
 /// The units of a step whose budget is `budget_ns`, for units of a mean duration `mean_ns`:
 /// as many as the budget holds, at least `LEAST_QUOTA`; `LEAST_QUOTA` while no duration was
@@ -177,6 +177,9 @@ struct FamilyState {
     stale: bool,
     /// The version of the copy of the setting `n` the passes were read from.
     passes_seen: Option<u64>,
+    /// Its budget, in thousandths of the nominal step: the value of its key in the copy of
+    /// `frame.family.*.budget_permille`, the default of its module without a copy.
+    budget_permille: u32,
     budget_ns: u64,
     sub_step_ns: u64,
     quota: u32,
@@ -218,8 +221,7 @@ impl FamilyState {
         }
         if self.stale {
             self.budget_ns = u64::try_from(
-                u128::from(step_ns) * u128::from(self.family.default_budget_permille)
-                    / u128::from(PERMILLE),
+                u128::from(step_ns) * u128::from(self.budget_permille) / u128::from(PERMILLE),
             )
             .unwrap_or(u64::MAX);
             self.sub_step_ns = step_ns / NonZeroU64::from(self.passes);
@@ -231,7 +233,7 @@ impl FamilyState {
             let quota = next_quota(self.budget_ns, self.mean_ns)
                 .max(self.active.saturating_mul(LEAST_QUOTA));
             // The share follows the quota and the nodes that play: a change of the passes
-            // shares it again even when the quota stays (amendment 13 point 76).
+            // shares it again even when the quota stays.
             if quota != self.quota || self.active != active_before || served == 0 {
                 self.quota = quota;
                 if let (Some(share), Some(extra)) = (
@@ -270,6 +272,11 @@ pub struct FamilySteps {
     weight: f64,
     /// The version of the copy of `frame.family.*` the weight was read from.
     weight_seen: Option<u64>,
+    /// The version of the copy of `frame.family.*.budget_permille` the budgets were read from.
+    budgets_seen: Option<u64>,
+    /// The boundary the copies were last compared at; none before the first step, which
+    /// compares them with what the binding read.
+    compared_at: Option<WorldVersion>,
     families: Vec<FamilyState>,
     /// The place of the node of each rank of the graph that is in a family, made with the
     /// state: what the gate of a node reads, never a search.
@@ -314,16 +321,22 @@ impl FamilySteps {
             step_ns: None,
             weight: FrameFamilySettings::default().quota_weight,
             weight_seen: None,
+            budgets_seen: None,
+            compared_at: None,
             families: families
                 .iter()
                 .zip(nodes)
                 .map(|(family, nodes)| FamilyState {
-                    family: *family,
+                    family: family.clone(),
                     members: nodes.members,
                     open: true,
                     passes: family.cadence.pass_bound(),
                     stale: true,
                     passes_seen: None,
+                    // Judged when the family was declared: never out of its range.
+                    budget_permille: family
+                        .default_budget_permille()
+                        .unwrap_or(FAMILY_BUDGET_DEFAULT_PERMILLE),
                     budget_ns: 0,
                     sub_step_ns: 0,
                     quota: 0,
@@ -354,11 +367,17 @@ impl FamilySteps {
             places,
         };
         // The copies that exist already, read once here; the first step reads them again only
-        // if they moved since (amendment 13 point 76).
+        // if they moved since.
         if let Some(version) = copy_version(world, FrameFamilySettings::DECL) {
             steps.weight_seen = Some(version);
             if let Some(weight) = read_weight(world) {
                 steps.weight = weight;
+            }
+        }
+        if let Some(version) = copy_version(world, FrameFamilyBudgets::DECL) {
+            steps.budgets_seen = Some(version);
+            for at in 0..steps.families.len() {
+                steps.set_budget(at, read_budget(world, at));
             }
         }
         for at in 0..steps.families.len() {
@@ -418,6 +437,29 @@ impl FamilySteps {
         }
     }
 
+    /// The budget of the family at `at` read from its key: `None` when the copy gave nothing,
+    /// the budget before staying. A value out of `FAMILY_BUDGET_PERMILLE`, which the registry
+    /// never gives, is said in the journal and the budget before stays.
+    fn set_budget(&mut self, at: usize, read: Option<u32>) {
+        let (Some(state), Some(budget)) = (self.families.get_mut(at), read) else {
+            return;
+        };
+        if !FAMILY_BUDGET_PERMILLE.contains(&budget) {
+            t3dd_journal::journal!(
+                warn,
+                "frame",
+                "the budget of the family {}, {} thousandths of a step, is out of its range: the budget before stays",
+                state.family.name.as_str(),
+                budget
+            );
+            return;
+        }
+        if budget != state.budget_permille {
+            state.budget_permille = budget;
+            state.stale = true;
+        }
+    }
+
     /// Opens the step of `clock`, of `step_ns` nanoseconds: for each family, what its nodes
     /// reported of the step before moves its mean duration per unit, then its quota, its
     /// cadence and its entities due follow, each computed again only when what it depends on
@@ -436,6 +478,11 @@ impl FamilySteps {
         for state in &mut self.families {
             state.begin(clock, step_ns, consecutive, weight);
         }
+    }
+
+    /// The budget of the family `name`, in thousandths of the nominal step.
+    pub fn budget_permille(&self, name: &str) -> Option<u32> {
+        Some(self.find(name)?.budget_permille)
     }
 
     /// The quota of the step of the family `name`: the units of all its nodes.
@@ -471,28 +518,29 @@ impl FamilySteps {
     }
 }
 
-/// What node 1 reads of the settings of the families: made with the graph, it compares one
-/// version per set at each step with the version the state of the families last read, under one
-/// borrow of that state, and reads a copy only when its version moved (then borrows the state
-/// once more, off the steady state).
+/// What node 1 reads of the settings of the families: made with the graph, it finds the state of
+/// the families by its key (`resource_mut_at`) and compares, at each step, the version of the
+/// settings of the world with the boundary they were last compared at, under one borrow of that
+/// state. Only when a copy changed since does it look at the copies it follows, reading again
+/// those whose version differs from the one it read (then borrows the state once more per copy
+/// read, off the steady state). No allocation.
 pub(crate) struct FamilyReads {
+    /// The key of the state of the families in the frozen types of the world.
+    key: ResourceKey,
     passes: Vec<PassesRead>,
 }
 
-/// The reading of the setting `n` of one family of sub-steps, and the version of its copy at
-/// this step: node 1 notes it before it borrows the state of the families. Node 1 runs through
-/// `&self`, a task of the graph, so the version is kept in an atomic, which node 1 alone writes
-/// and reads, with `NO_COPY` for a world without the copy.
+/// The reading of the setting `n` of one family of sub-steps.
 struct PassesRead {
     family: usize,
     read: FamilyPasses,
-    version: AtomicU64,
 }
 
 impl FamilyReads {
-    /// The readings of `families`.
-    pub(crate) fn of(families: &Families) -> Self {
+    /// The readings of `families`, whose state is the resource of `key`.
+    pub(crate) fn of(families: &Families, key: ResourceKey) -> Self {
         Self {
+            key,
             passes: families
                 .iter()
                 .enumerate()
@@ -500,75 +548,96 @@ impl FamilyReads {
                     Some(PassesRead {
                         family,
                         read: declared.passes?,
-                        version: AtomicU64::new(NO_COPY),
                     })
                 })
                 .collect(),
         }
     }
 
-    /// Node 1 opens the step of `clock`, of `step_ns` nanoseconds, in `world`: the versions of
-    /// the copies are compared with those the state of the families read, under one borrow;
-    /// a copy that moved is read, then the state is borrowed again. No allocation.
-    pub(crate) fn open(&self, world: &mut World, clock: SimClock, step_ns: u64) {
-        let weight_now = copy_version(world, FrameFamilySettings::DECL);
-        for passes in &self.passes {
-            let now = copy_version(world, passes.read.set).unwrap_or(NO_COPY);
-            passes.version.store(now, Ordering::Relaxed);
-        }
-        let Ok(mut steps) = world.resource_mut::<FamilySteps>() else {
+    /// Node 1 opens the step of `clock`, of `step_ns` nanoseconds, in `world`, whose boundary
+    /// was at `boundary` (its version before the step opened, after step 1c): nothing changed
+    /// since the last comparison, the state is borrowed once and the step opens; otherwise each
+    /// copy followed whose version differs from the one read is read again, and the comparison
+    /// moves to this boundary. A copy changed after it is changed at a version past it, the
+    /// step being open. No allocation.
+    pub(crate) fn open(
+        &self,
+        world: &mut World,
+        clock: SimClock,
+        step_ns: u64,
+        boundary: WorldVersion,
+    ) {
+        let changed_at = world.settings_changed_at();
+        let Ok(mut steps) = world.resource_mut_at::<FamilySteps>(self.key) else {
             return;
         };
-        let weight_moved = weight_now.is_some() && weight_now != steps.weight_seen;
-        let passes_moved = self.passes.iter().any(|passes| {
-            let now = passes.version.load(Ordering::Relaxed);
-            now != NO_COPY
-                && steps
-                    .families
-                    .get(passes.family)
-                    .is_some_and(|state| state.passes_seen != Some(now))
-        });
-        if !weight_moved && !passes_moved {
+        if steps.compared_at.is_some_and(|at| changed_at <= at) {
             steps.begin_step(clock, step_ns);
             return;
         }
+        steps.compared_at = Some(boundary);
         drop(steps);
-        let weight = if weight_moved {
-            read_weight(world)
-        } else {
-            None
+        self.read_moved(world);
+        if let Ok(mut steps) = world.resource_mut_at::<FamilySteps>(self.key) {
+            steps.begin_step(clock, step_ns);
+        }
+    }
+
+    /// Reads again the copies followed whose version differs from the one the state read.
+    fn read_moved(&self, world: &mut World) {
+        let seen = |world: &World, of: &dyn Fn(&FamilySteps) -> Option<u64>| {
+            world
+                .resource_at::<FamilySteps>(self.key)
+                .ok()
+                .map(|steps| of(&steps))
         };
-        let Ok(mut steps) = world.resource_mut::<FamilySteps>() else {
-            return;
-        };
-        if weight_moved {
-            steps.weight_seen = weight_now;
-            if let Some(weight) = weight {
-                steps.weight = weight;
+        if let Some(now) = copy_version(world, FrameFamilySettings::DECL)
+            && seen(world, &|steps| steps.weight_seen) != Some(Some(now))
+        {
+            let weight = read_weight(world);
+            if let Ok(mut steps) = world.resource_mut_at::<FamilySteps>(self.key) {
+                steps.weight_seen = Some(now);
+                if let Some(weight) = weight {
+                    steps.weight = weight;
+                }
             }
         }
-        drop(steps);
+        if let Some(now) = copy_version(world, FrameFamilyBudgets::DECL)
+            && seen(world, &|steps| steps.budgets_seen) != Some(Some(now))
+        {
+            let families = world
+                .resource_at::<FamilySteps>(self.key)
+                .map_or(0, |steps| steps.families.len());
+            for at in 0..families {
+                let budget = read_budget(world, at);
+                if let Ok(mut steps) = world.resource_mut_at::<FamilySteps>(self.key) {
+                    steps.set_budget(at, budget);
+                }
+            }
+            if let Ok(mut steps) = world.resource_mut_at::<FamilySteps>(self.key) {
+                steps.budgets_seen = Some(now);
+            }
+        }
         for passes in &self.passes {
-            let now = passes.version.load(Ordering::Relaxed);
-            let seen = world.resource::<FamilySteps>().ok().and_then(|steps| {
+            let Some(now) = copy_version(world, passes.read.set) else {
+                continue;
+            };
+            let read = seen(world, &|steps| {
                 steps
                     .families
                     .get(passes.family)
-                    .map(|state| state.passes_seen)
+                    .and_then(|state| state.passes_seen)
             });
-            if now == NO_COPY || seen == Some(Some(now)) {
+            if read == Some(Some(now)) {
                 continue;
             }
             let value = read_copy(world, passes.read.set, passes.read.read);
-            if let Ok(mut steps) = world.resource_mut::<FamilySteps>() {
+            if let Ok(mut steps) = world.resource_mut_at::<FamilySteps>(self.key) {
                 steps.set_passes(passes.family, Some(value));
                 if let Some(state) = steps.families.get_mut(passes.family) {
                     state.passes_seen = Some(now);
                 }
             }
-        }
-        if let Ok(mut steps) = world.resource_mut::<FamilySteps>() {
-            steps.begin_step(clock, step_ns);
         }
     }
 }
@@ -592,15 +661,16 @@ fn read_weight(world: &World) -> Option<f64> {
     })
 }
 
-/// What `read` gives of the copy of `set` in `world`.
-fn read_copy<T>(
-    world: &World,
-    set: &'static SettingSetDecl,
-    read: impl Fn(&dyn SettingSetValue) -> Option<T>,
-) -> Option<T> {
-    let mut value = None;
-    let _ = world.with_settings(set, &mut |copy, _| value = read(copy));
-    value
+/// The budget of the family at `at` in the copy of `world`: the value of its key, whose rank is
+/// the place of the family in the order of the declarations, the order the host gives the keys
+/// of `frame_families` in at the freeze.
+fn read_budget(world: &World, at: usize) -> Option<u32> {
+    read_copy(world, FrameFamilyBudgets::DECL, |copy| {
+        match copy.read_keyed(FrameFamilyBudgets::BUDGET_PERMILLE.field, at) {
+            SettingValue::Unsigned(budget) => u32::try_from(budget).ok(),
+            _ => None,
+        }
+    })
 }
 
 /// What the parameter `StepQuota` keeps of its node: its pass and its rank, by which the state
@@ -608,6 +678,9 @@ fn read_copy<T>(
 pub struct QuotaNeed {
     pass: u32,
     rank: usize,
+    /// The key of the state of the families, found when the system is built: the gate and the
+    /// tasks read it by its key, never by a search.
+    key: ResourceKey,
 }
 
 /// The parameter of a system of a family: the units its node may serve at this step, the
@@ -705,16 +778,17 @@ impl<'w> SystemNeed for StepQuota<'w> {
             .push(AccessKey::Resource(key), AccessMode::Read);
         need.accesses().changes_every_step();
         // One task: each task of a node cut in blocks would be given the whole share, and the
-        // rows served would follow the cut, so the machine (amendment 13 point 73).
+        // rows served would follow the cut, so the machine.
         need.single_task();
         Ok(QuotaNeed {
             pass: need.pass(),
             rank,
+            key,
         })
     }
 
     fn gate(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
-        let Ok(steps) = plan.share().resource_read::<FamilySteps>() else {
+        let Ok(steps) = plan.share().resource_read_at::<FamilySteps>(state.key) else {
             return false;
         };
         let Some(place) = steps.place(state.rank) else {
@@ -729,7 +803,7 @@ impl<'w> SystemNeed for StepQuota<'w> {
         state: &'a Self::State,
         ctx: &'a RunCtx<'c, 'b>,
     ) -> Result<Self::Item<'a, 'b>, EcsError> {
-        let steps = ctx.share().resource_read::<FamilySteps>()?;
+        let steps = ctx.share().resource_read_at::<FamilySteps>(state.key)?;
         let place = steps.place(state.rank).ok_or(EcsError::UnknownType)?;
         let due = steps.families.get(place.family).and_then(|step| step.due);
         let since = Cell::new(steps.clock.now());
@@ -794,7 +868,10 @@ mod tests {
         families.declare(SystemFamily {
             name: NameKey::new(name)?,
             cadence,
-            default_budget_permille: 100,
+            default_budget: t3dd_settings::key_default!(
+                t3dd_base::ModuleName("frame_test"),
+                crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
+            ),
             passes: None,
         })?;
         Ok(families)

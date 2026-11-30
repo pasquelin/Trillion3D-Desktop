@@ -4,13 +4,13 @@
 
 use super::{DESIGNS, Found, SPECS};
 use crate::repository::File;
-use crate::spec_index::{SPEC_HEAD, SPEC_INDEX};
+use crate::spec_index::{DEFAULTS, SPEC_HEAD, SPEC_INDEX};
 use crate::text::numbered_lines;
 
 /// The files of the folder of the specs that are no specs: its index and the head of P1.
-const NOT_SPECS: [&str; 2] = [SPEC_INDEX, SPEC_HEAD];
+const NOT_SPECS: &[&str] = &[SPEC_INDEX, SPEC_HEAD];
 /// The sections every spec holds: a line that holds each text.
-const SPEC_SECTIONS: [&str; 5] = [
+const SPEC_SECTIONS: &[&str] = &[
     "## 4. Flux de bout en bout",
     "## 11. Défauts identifiés",
     "## 13. Ce qu",
@@ -19,9 +19,9 @@ const SPEC_SECTIONS: [&str; 5] = [
 ];
 
 /// The file of the folder of the designs that is no design: its index.
-const NOT_DESIGNS: [&str; 1] = ["docs/design/README.md"];
+const NOT_DESIGNS: &[&str] = &["docs/design/README.md"];
 /// The sections every design holds.
-const DESIGN_SECTIONS: [&str; 7] = [
+const DESIGN_SECTIONS: &[&str] = &[
     "## 7. Défauts évités",
     "## 8. Techniques appliquées",
     "### État de l'art",
@@ -30,8 +30,6 @@ const DESIGN_SECTIONS: [&str; 7] = [
     "## 11. Alternatives rejetées",
     "## 16. Validation",
 ];
-/// The defaults D1 to D16 a design answers, each a row of its table: `| D<n> |`.
-const DEFAULTS: usize = 16;
 
 /// The folder of the studies, and how the name of a study of Trillion3D starts and ends.
 const REFERENCES: &str = "docs/references";
@@ -40,11 +38,12 @@ const STUDY_SUFFIX: &str = ".md";
 /// The note every study of Trillion3D carries (DEC-057).
 const STUDY_NOTE: &str = "Notions, pas plafond (DEC-057)";
 /// Former references a study must no longer hold: the former name of the rule on Trillion3D,
-/// anywhere, and the former number of the duty to read it again, in the head of the study.
+/// anywhere, and the former number of the duty to read it again, in the head of the study (its
+/// lines before its first section).
 const STALE_RULE: &str = "11-heritage-trillion3d.md";
 const STALE_DUTY: &str = "T3D-14";
-/// The lines of the head of a study.
-const STUDY_HEAD_LINES: u32 = 14;
+/// What opens the heading of a section of a study, and so ends its head.
+const SECTION_HEADING: &str = "## ";
 
 /// What a file is to the section.
 enum Kind {
@@ -75,8 +74,8 @@ pub fn reads(file: &File) -> bool {
 pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
     let text = text.unwrap_or_default();
     match kind(file) {
-        Some(Kind::Spec) => sections_present(file, text, &SPEC_SECTIONS, false, found),
-        Some(Kind::Design) => sections_present(file, text, &DESIGN_SECTIONS, true, found),
+        Some(Kind::Spec) => sections_present(file, text, SPEC_SECTIONS, false, found),
+        Some(Kind::Design) => sections_present(file, text, DESIGN_SECTIONS, true, found),
         Some(Kind::Study) => study(file, text, found),
         None => {}
     }
@@ -156,8 +155,10 @@ fn study(file: &File, text: &str, found: &mut Found) {
             ),
         );
     }
+    let mut in_head = true;
     for (number, line) in numbered_lines(text) {
-        if line.contains(STALE_RULE) || (number <= STUDY_HEAD_LINES && line.contains(STALE_DUTY)) {
+        in_head &= !line.starts_with(SECTION_HEADING);
+        if line.contains(STALE_RULE) || (in_head && line.contains(STALE_DUTY)) {
             found.error(
                 "study-stale-reference",
                 &file.path,

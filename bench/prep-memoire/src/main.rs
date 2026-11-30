@@ -833,9 +833,14 @@ const FIXED_BY_THE_COMPLEMENTS: [&str; 3] = [
 
 /// The settings of `bench/shared` left free with the complements: the pause after the build
 /// loads nothing, and the load is checked after it all the same; how many programs the
-/// conditions list changes no check.
-const FREE_SHARED_SETTINGS: [bench_runner::SettingName; 2] =
-    [bench_runner::COOLDOWN, bench_runner::LISTED];
+/// conditions list changes no check; the changes of the clock read for its step and the factor
+/// of the noise rule touch neither the wait for a machine at rest nor its check.
+const FREE_SHARED_SETTINGS: &[bench_runner::SettingName] = &[
+    bench_runner::COOLDOWN,
+    bench_runner::LISTED,
+    bench_runner::CLOCK_STEP_CHANGES,
+    bench_runner::NOISE_IQR,
+];
 
 /// The settings of `bench/shared` that set the wait for a machine at rest or its check: every
 /// one of `bench_runner::SETTINGS` but [`FREE_SHARED_SETTINGS`] (the load under which a run
@@ -3085,7 +3090,7 @@ fn a5_case<'a>(cases: &[&'a Merged], variant: &str, mode: &str) -> Option<&'a Me
 /// The condition of Q-A2 on the memory, as this bench reads it (written before the measure):
 /// version 2 « gives the memory back more slowly » when, in a mode of A5 both builds ran, at an
 /// instant of the readings, the share of the footprint version 3 gave back exceeds version 2's by
-/// more than the noise (DEC-103: `noise_threshold`, `NOISE_IQRS` times the larger interquartile
+/// more than the noise (DEC-103: `noise_threshold`, `noise_iqrs()` times the larger interquartile
 /// range of the two series of processes). It holds when no such instant is found; it is not read
 /// when neither mode ran in both.
 fn memory_given_back_no_slower(cases: &[&Merged], p: &Params) -> Value {
@@ -3929,7 +3934,7 @@ mod tests {
         // `T3DD_BENCH_ALLOW_COMPILERS`); and the message names the value set.
         for setting in rest_check_settings() {
             let name = setting.variable;
-            for value in [setting.default, "0", "1", "5000"] {
+            for value in [setting.default.written().as_str(), "0", "1", "5000"] {
                 let busy = (name, value);
                 let refused = complements(&[busy], false);
                 assert!(
@@ -3943,6 +3948,14 @@ mod tests {
         for setting in FREE_SHARED_SETTINGS {
             let name = setting.variable;
             assert!(complements(&[(name, "0")], false).is_ok(), "{name}");
+        }
+        // The changes of the clock read for its step and the factor of the noise rule touch
+        // neither the wait for a machine at rest nor its check: a measure takes them.
+        for free in [
+            (bench_runner::CLOCK_STEP_CHANGES.variable, "2000"),
+            (bench_runner::NOISE_IQR.variable, "2500"),
+        ] {
+            assert!(complements(&[free], false).is_ok(), "{free:?}");
         }
         // A trial may leave out what the rules read (they then say « not applied »), not the
         // nudge.
