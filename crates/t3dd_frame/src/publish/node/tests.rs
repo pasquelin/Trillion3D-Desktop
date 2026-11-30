@@ -841,7 +841,7 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
     use crate::ring::FrameSlot;
     use t3dd_ecs::change::VersionRange;
     let mut world = world(SMALL_L1D)?;
-    let _ = row_of(&mut world, ENTITIES)?;
+    let rows = row_of(&mut world, ENTITIES)?;
     let jumper = spawn(&mut world, placed(300.0, [1.0; 3], 0.0), None, false, false)?;
     let jumpers = BTreeSet::from([jumper]);
     let (node, feed) = bound_node(&world, 1)?;
@@ -916,6 +916,18 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
     shift_in::<GlobalPlacement>(&mut world, &jumpers, 1.0, |global| &mut global.position)?;
     assert_eq!(publish(&mut world, 10, None)?, None);
     assert!(!teleports(publish(&mut world, 11, Some(0))?)?);
+    // A jump whose step fails, then every row gone: the next plan throws the round and closes
+    // it, so that no node 10 walks its cases again, and moves the cursor itself.
+    jump(&mut world)?;
+    assert_eq!(publish(&mut world, 12, None)?, None);
+    for row in rows {
+        world.destroy_now(row)?;
+    }
+    world.destroy_now(jumper)?;
+    let cursor = feed.cursor();
+    assert_eq!(publish(&mut world, 13, None)?, None);
+    assert_eq!(feed.output.cases(), 0, "the round thrown is closed");
+    assert_ne!(feed.cursor(), cursor, "the cursor moved without work");
     Ok(())
 }
 

@@ -340,7 +340,6 @@ impl PublishFeed {
         let Some(slot) = slot.filter(|_| step.is_some_and(|step| step.contains(planned))) else {
             // Nothing given, the cursor where it was; the round closed.
             self.throw_round(parts)?;
-            self.output.begin(0)?;
             return Ok(0);
         };
         let round = self.round.load(Ordering::Relaxed);
@@ -381,8 +380,9 @@ impl PublishFeed {
     }
 
     /// Throws the first `parts` cases of a round never handed over: their records dropped,
-    /// their capacity kept, and the jumps they published carried, since the walk cleared their
-    /// bit. Whether a jump is carried. After a fault only.
+    /// their capacity kept, the jumps they published carried, since the walk cleared their bit,
+    /// and the round closed, so that node 10 walks no empty case after it. Whether a jump is
+    /// carried. After a fault only.
     ///
     /// # Errors
     ///
@@ -402,6 +402,7 @@ impl PublishFeed {
                 case.restart();
             })?;
         }
+        self.output.begin(0)?;
         Ok(!carried.is_empty())
     }
 
