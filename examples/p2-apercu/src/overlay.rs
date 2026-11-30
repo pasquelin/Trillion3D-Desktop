@@ -160,11 +160,32 @@ impl Overlay {
         }
     }
 
+    /// The marks the clicks left, up to [`MAX_MARKS`].
+    pub(crate) fn marks(&self) -> usize {
+        self.mark_count
+    }
+
+    /// Whether the cross of the mouse is drawn.
+    pub(crate) fn has_cursor(&self) -> bool {
+        self.cursor.is_some()
+    }
+
     /// Draws the live elements over `canvas`, `scale` pixels to the point; the period of the
-    /// screen, `period_ms`, sets the scale of the graph. Moves the square by one step.
-    pub(crate) fn draw(&mut self, canvas: &mut Canvas, scale: f64, period_ms: f32) {
+    /// screen, `period_ms`, sets the scale of the graph. The graph and the moving square keep to
+    /// the `free_width` pixels on the left of the image, which the panel does not cover. Moves the
+    /// square by one step.
+    pub(crate) fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        scale: f64,
+        period_ms: f32,
+        free_width: i64,
+    ) {
         let pixels = |points: f64| (points * scale).round().max(1.0) as i64;
-        let (width, height) = (i64::from(canvas.width()), i64::from(canvas.height()));
+        let (width, height) = (
+            free_width.clamp(0, i64::from(canvas.width())),
+            i64::from(canvas.height()),
+        );
         let margin = pixels(MARGIN_POINTS);
 
         // The graph, at the bottom left.
@@ -197,6 +218,10 @@ impl Overlay {
         let mark = pixels(MARK_POINTS);
         for &(mark_x, mark_y) in &self.marks[..self.mark_count] {
             let (left, top) = (mark_x - mark / 2, mark_y - mark / 2);
+            // A mark left where the panel now is stays under it.
+            if left + mark > width {
+                continue;
+            }
             canvas.fill(left, top, mark, mark, MARK);
             canvas.frame(left, top, mark, mark, 1, MARK_OUTLINE);
         }
@@ -205,8 +230,13 @@ impl Overlay {
         if let Some((cursor_x, cursor_y)) = self.cursor {
             let arm = pixels(CROSS_POINTS);
             let thickness = pixels(CROSS_THICKNESS_POINTS);
-            canvas.fill(cursor_x - arm, cursor_y, 2 * arm + 1, thickness, CROSS);
-            canvas.fill(cursor_x, cursor_y - arm, thickness, 2 * arm + 1, CROSS);
+            // Its arm stops at the panel: never over a button.
+            let left = cursor_x - arm;
+            let right = (cursor_x + arm + 1).min(width);
+            canvas.fill(left, cursor_y, right - left, thickness, CROSS);
+            if cursor_x < width {
+                canvas.fill(cursor_x, cursor_y - arm, thickness, 2 * arm + 1, CROSS);
+            }
         }
     }
 
@@ -309,7 +339,25 @@ mod tests {
         for (width, height) in [(1, 1), (7, 3), (640, 400)] {
             let mut canvas = Canvas::with_capacity(640 * 400);
             canvas.resize(width, height);
-            overlay.draw(&mut canvas, 2.0, 8.3);
+            overlay.draw(&mut canvas, 2.0, 8.3, i64::from(width));
+        }
+    }
+
+    #[test]
+    fn the_live_elements_keep_to_the_free_width() {
+        let mut overlay = Overlay::new();
+        overlay.record_time(8.0);
+        // A mark left where the panel now is, and the mouse just left of the panel.
+        overlay.set_cursor(Some((400.0, 200.0)));
+        overlay.mark();
+        overlay.set_cursor(Some((295.0, 200.0)));
+        let mut canvas = Canvas::with_capacity(640 * 400);
+        canvas.resize(640, 400);
+        overlay.draw(&mut canvas, 1.0, 8.3, 300);
+        for x in 300..640 {
+            for y in 0..400 {
+                assert_eq!(canvas.pixel(x, y), Some(Pixel::default()), "{x}, {y}");
+            }
         }
     }
 }

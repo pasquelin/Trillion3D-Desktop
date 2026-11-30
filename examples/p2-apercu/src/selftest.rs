@@ -2,19 +2,32 @@
 //! library, as a person would by hand, and checks what it shows. Several rounds of sizes (smaller,
 //! larger, odd in points, very small, back to the start), then minimized and restored, hidden and
 //! shown, then ten times the entities of the world and back, made off the image while the images
-//! go on, then the starting size again.
+//! go on, then the starting size again. Then the panel: through the very functions the events of
+//! the mouse and of the keys call, with positions and clicks given, it points at a button (seen
+//! lighter, no cross over it), holds it down (seen lit), releases it (the world paused), and clicks
+//! every button in turn (the world started again, ten times the entities and back, the next
+//! pattern and back, the panel hidden, then shown again by its key); a button held down and
+//! released off it does nothing; no click on the panel leaves a mark; at last it clicks the button
+//! that quits.
 //!
 //! It fails, and the preview ends with a code other than 0, when: an image is composed or presented
 //! at another size than the window's; a size asked is not reached in time; the surface gives no
 //! image more than a few times in a row; an image is presented while the window is hidden; the loop
 //! spins while there is nothing to show; the images do not come back once the window shows again;
-//! or the bridge refuses anything (the error ends the preview by itself).
+//! the panel spills over the image or its buttons overlap, at any size; a click does not do what
+//! its button says, or does something when released off it; or the bridge refuses anything (the
+//! error ends the preview by itself).
 //!
 //! This module decides, from values; the loop of events applies its orders and reports to it.
 
 use std::time::{Duration, Instant};
 
 use winit::dpi::{LogicalSize, PhysicalSize, Size};
+use winit::keyboard::KeyCode;
+
+use crate::card::Pattern;
+use crate::input::Action;
+use crate::panel::Look;
 
 /// The rounds of sizes.
 const ROUNDS: usize = 3;
@@ -55,17 +68,79 @@ const MAX_MISSES_IN_A_ROW: u32 = 3;
 /// The turns of the loop of events a second allowed while nothing is shown: above, it spins.
 const MAX_IDLE_TURNS_PER_SECOND: f64 = 30.0;
 
-/// What the loop of events does to the window.
+/// What the loop of events does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Order {
+    /// Asks this of the window, through the window library.
+    Window(WindowOrder),
+    /// Makes a world of this many entities, as the keys `+` and `-` do.
+    Entities(u64),
+    /// Plays this with the mouse or the keys, through the functions their events call.
+    Gesture(Gesture),
+}
+
+/// What the loop of events asks of the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum WindowOrder {
     /// Asks the window for this inner size.
     Resize(Size),
     /// Minimizes the window, or restores it.
     Minimize(bool),
     /// Shows the window, or hides it.
     Show(bool),
-    /// Makes a world of this many entities, as the keys `+` and `-` do.
-    Entities(u64),
+}
+
+/// What the loop of events plays as a person would with the mouse and the keys.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Gesture {
+    /// Moves the mouse to this place.
+    Point(Target),
+    /// Presses the left button of the mouse where it is.
+    Press,
+    /// Releases the left button of the mouse where it is.
+    Release,
+    /// Moves the mouse to the middle of the button of this action, presses and releases there.
+    Click(Action),
+    /// Presses the key at this place of the keyboard.
+    Key(KeyCode),
+}
+
+/// A place the mouse is moved to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// The middle of the button of this action.
+    Button(Action),
+    /// The middle of the part of the image the panel leaves.
+    Away,
+}
+
+/// What the loop of events saw as it presented an image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Seen {
+    /// The size of the image composed, in pixels.
+    pub(crate) composed: PhysicalSize<u32>,
+    /// The size of the images of the surface, in pixels.
+    pub(crate) surface: PhysicalSize<u32>,
+    /// The inner size of the window, in pixels.
+    pub(crate) window: PhysicalSize<u32>,
+    /// Whether the window shows anything.
+    pub(crate) showing: bool,
+    /// The entities of the world drawn, and whether another is being made.
+    pub(crate) entities: u64,
+    pub(crate) making: bool,
+    /// Whether the world is paused, and the steps it played.
+    pub(crate) paused: bool,
+    pub(crate) steps: u64,
+    /// The pattern drawn.
+    pub(crate) pattern: Pattern,
+    /// Whether the panel is drawn, and what its check of the layout found.
+    pub(crate) panel: bool,
+    pub(crate) layout: Result<(), &'static str>,
+    /// How the button [`SelfTest::watched`] names looks in the image, read from its pixels.
+    pub(crate) look: Option<Look>,
+    /// Whether the cross of the mouse is drawn, and the marks the clicks left.
+    pub(crate) cross: bool,
+    pub(crate) marks: usize,
 }
 
 /// What a step waits for once its order is given.
@@ -79,6 +154,20 @@ enum Expect {
     Shown,
     /// Images presented with a world of this many entities.
     Entities(u64),
+    /// Images where the button of this action looks so; under the mouse or held down, no cross
+    /// over it.
+    Look(Action, Look),
+    /// Images where the world is paused and does not move, or plays and moves.
+    Paused(bool),
+    /// Images of this pattern.
+    Pattern(Pattern),
+    /// Images where the panel is drawn, or not.
+    Panel(bool),
+    /// Images where nothing changed: the entities, the pattern and the panel as at the start, the
+    /// world playing, no world being made, the cross drawn.
+    Calm,
+    /// The preview asked to quit.
+    Quit,
 }
 
 /// One step: an order, and what it waits for.
@@ -122,20 +211,33 @@ pub(crate) struct SelfTest {
     start: PhysicalSize<u32>,
     /// A failure seen in a report, given at the next turn.
     failure: Option<String>,
+    /// The steps of the world at the first image held, in this step.
+    held_steps: Option<u64>,
+    /// The entities and the pattern at the start: a calm image shows them.
+    start_entities: u64,
+    start_pattern: Pattern,
 }
 
 impl SelfTest {
     /// The test of a window of `start` pixels at `scale` pixels to the point, its world of
-    /// `entities` entities. Off the image: it allocates its list of steps once.
-    pub(crate) fn new(start: PhysicalSize<u32>, scale: f64, entities: u64, now: Instant) -> Self {
+    /// `entities` entities, showing `pattern`. Off the image: it allocates its list of steps once.
+    pub(crate) fn new(
+        start: PhysicalSize<u32>,
+        scale: f64,
+        entities: u64,
+        pattern: Pattern,
+        now: Instant,
+    ) -> Self {
         let pixels =
             |(width, height): (f64, f64)| LogicalSize::new(width, height).to_physical::<u32>(scale);
         let resize_points = |points: (f64, f64)| Step {
-            order: Order::Resize(Size::Logical(LogicalSize::new(points.0, points.1))),
+            order: Order::Window(WindowOrder::Resize(Size::Logical(LogicalSize::new(
+                points.0, points.1,
+            )))),
             expect: Expect::Size(pixels(points)),
         };
         let back = Step {
-            order: Order::Resize(Size::Physical(start)),
+            order: Order::Window(WindowOrder::Resize(Size::Physical(start))),
             expect: Expect::Size(start),
         };
         let mut steps = Vec::new();
@@ -147,15 +249,15 @@ impl SelfTest {
             steps.push(back);
         }
         for (hide, show) in [
-            (Order::Minimize(true), Order::Minimize(false)),
-            (Order::Show(false), Order::Show(true)),
+            (WindowOrder::Minimize(true), WindowOrder::Minimize(false)),
+            (WindowOrder::Show(false), WindowOrder::Show(true)),
         ] {
             steps.push(Step {
-                order: hide,
+                order: Order::Window(hide),
                 expect: Expect::Hidden,
             });
             steps.push(Step {
-                order: show,
+                order: Order::Window(show),
                 expect: Expect::Shown,
             });
         }
@@ -167,6 +269,57 @@ impl SelfTest {
             });
         }
         steps.push(back);
+        let step = |gesture, expect| Step {
+            order: Order::Gesture(gesture),
+            expect,
+        };
+        let pointed = |action| Gesture::Point(Target::Button(action));
+        steps.extend([
+            step(
+                pointed(Action::TogglePause),
+                Expect::Look(Action::TogglePause, Look::Hovered),
+            ),
+            step(
+                Gesture::Press,
+                Expect::Look(Action::TogglePause, Look::Pressed),
+            ),
+            step(Gesture::Release, Expect::Paused(true)),
+            step(Gesture::Click(Action::TogglePause), Expect::Paused(false)),
+            step(Gesture::Click(Action::MoreEntities), Expect::Entities(more)),
+            step(
+                Gesture::Click(Action::FewerEntities),
+                Expect::Entities(entities),
+            ),
+            step(
+                Gesture::Click(Action::NextPattern),
+                Expect::Pattern(pattern.next()),
+            ),
+            step(
+                Gesture::Click(Action::NextPattern),
+                Expect::Pattern(pattern),
+            ),
+            // Held down, then dragged off before the release: nothing.
+            step(
+                pointed(Action::MoreEntities),
+                Expect::Look(Action::MoreEntities, Look::Hovered),
+            ),
+            step(
+                Gesture::Press,
+                Expect::Look(Action::MoreEntities, Look::Pressed),
+            ),
+            step(
+                Gesture::Point(Target::Away),
+                Expect::Look(Action::MoreEntities, Look::Resting),
+            ),
+            step(Gesture::Release, Expect::Calm),
+            step(Gesture::Click(Action::TogglePanel), Expect::Panel(false)),
+            step(Gesture::Key(KeyCode::KeyH), Expect::Panel(true)),
+            step(
+                pointed(Action::Quit),
+                Expect::Look(Action::Quit, Look::Hovered),
+            ),
+            step(Gesture::Click(Action::Quit), Expect::Quit),
+        ]);
         Self {
             steps,
             step: 0,
@@ -178,7 +331,45 @@ impl SelfTest {
             sizes_reached: 0,
             start,
             failure: None,
+            held_steps: None,
+            start_entities: entities,
+            start_pattern: pattern,
         }
+    }
+
+    /// The step under way, once its order is given.
+    fn current(&self) -> Option<Step> {
+        self.steps.get(self.step).copied().filter(|_| self.applied)
+    }
+
+    /// The action of the button whose look the step under way watches, if it watches one.
+    pub(crate) fn watched(&self) -> Option<Action> {
+        match self.current()?.expect {
+            Expect::Look(action, _) => Some(action),
+            _ => None,
+        }
+    }
+
+    /// The preview asked to quit, by the click the last step gave: the step is done. Asked at
+    /// any other step, the test fails.
+    pub(crate) fn quit_asked(&mut self) {
+        match self.current() {
+            Some(Step {
+                expect: Expect::Quit,
+                ..
+            }) => self.advance(),
+            _ => self.fail("the preview was asked to quit before the last step".to_owned()),
+        }
+    }
+
+    /// Whether every step is done.
+    pub(crate) fn done(&self) -> bool {
+        self.step >= self.steps.len()
+    }
+
+    /// A failure the loop of events saw while it applied an order.
+    pub(crate) fn report(&mut self, reason: String) {
+        self.fail(reason);
     }
 
     /// The size the window comes back to at the end.
@@ -209,6 +400,7 @@ impl SelfTest {
             self.applied = true;
             self.since = now;
             self.held = 0;
+            self.held_steps = None;
             self.idle_turns = 0;
             return Next::Apply(step.order);
         }
@@ -250,23 +442,37 @@ impl SelfTest {
                     self.held
                 ))
             }
-            Expect::Size(_) | Expect::Shown => Next::WaitUntil(self.since + SETTLE_TIMEOUT),
+            Expect::Look(..)
+            | Expect::Paused(_)
+            | Expect::Pattern(_)
+            | Expect::Panel(_)
+            | Expect::Calm
+                if elapsed >= SETTLE_TIMEOUT && self.held < HOLD_IMAGES =>
+            {
+                Next::Failed(format!(
+                    "the panel did not show {:?} in time ({} images)",
+                    step.expect, self.held
+                ))
+            }
+            Expect::Quit if elapsed >= SETTLE_TIMEOUT => {
+                Next::Failed("the button that quits did not quit".to_owned())
+            }
+            Expect::Size(_)
+            | Expect::Shown
+            | Expect::Look(..)
+            | Expect::Paused(_)
+            | Expect::Pattern(_)
+            | Expect::Panel(_)
+            | Expect::Calm
+            | Expect::Quit => Next::WaitUntil(self.since + SETTLE_TIMEOUT),
             Expect::Entities(_) => Next::WaitUntil(self.since + WORLD_TIMEOUT),
         }
     }
 
-    /// An image presented: `composed` the size of the image composed, `surface` the size of the
-    /// images of the surface, `window` the inner size of the window, all in pixels, read as the
-    /// image was made; `entities` the entities of the world drawn in it.
-    pub(crate) fn presented(
-        &mut self,
-        composed: PhysicalSize<u32>,
-        surface: PhysicalSize<u32>,
-        window: PhysicalSize<u32>,
-        showing: bool,
-        entities: u64,
-    ) {
+    /// An image presented, and what the loop of events saw as it was made.
+    pub(crate) fn presented(&mut self, seen: &Seen) {
         self.misses_in_a_row = 0;
+        let (composed, surface, window) = (seen.composed, seen.surface, seen.window);
         if composed != surface || surface != window {
             self.fail(format!(
                 "an image of {}x{} for a surface of {}x{} in a window of {}x{}",
@@ -279,37 +485,65 @@ impl SelfTest {
             ));
             return;
         }
-        if !showing {
+        if !seen.showing {
             self.fail("an image was presented while the window was hidden".to_owned());
             return;
         }
-        let Some(step) = self.steps.get(self.step).copied() else {
-            return;
-        };
-        if !self.applied {
+        if let Err(reason) = seen.layout {
+            self.fail(format!("at {}x{}: {reason}", surface.width, surface.height));
             return;
         }
-        match step.expect {
-            Expect::Size(size) if size == surface => {
-                self.held += 1;
-                if self.held >= HOLD_IMAGES {
+        if seen.marks > 0 {
+            self.fail("a click of the test left a mark".to_owned());
+            return;
+        }
+        let Some(step) = self.current() else {
+            return;
+        };
+        let held = match step.expect {
+            Expect::Size(size) => size == surface,
+            Expect::Shown => true,
+            Expect::Entities(count) => count == seen.entities,
+            Expect::Look(_, look) => {
+                seen.look == Some(look) && (look == Look::Resting || !seen.cross)
+            }
+            Expect::Paused(paused) => {
+                let first = *self.held_steps.get_or_insert(seen.steps);
+                if paused && seen.steps != first {
+                    self.fail("the world moved while paused".to_owned());
+                    return;
+                }
+                if !paused && self.held + 1 >= HOLD_IMAGES && seen.steps <= first {
+                    self.fail("the world did not move once started again".to_owned());
+                    return;
+                }
+                seen.paused == paused
+            }
+            Expect::Pattern(pattern) => seen.pattern == pattern,
+            Expect::Panel(drawn) => seen.panel == drawn,
+            Expect::Calm => {
+                let calm = seen.entities == self.start_entities
+                    && !seen.making
+                    && !seen.paused
+                    && seen.pattern == self.start_pattern
+                    && seen.panel
+                    && seen.cross;
+                if !calm {
+                    self.fail(format!("a button released off it did something: {seen:?}"));
+                    return;
+                }
+                true
+            }
+            Expect::Hidden | Expect::Quit => false,
+        };
+        if held {
+            self.held += 1;
+            if self.held >= HOLD_IMAGES {
+                if matches!(step.expect, Expect::Size(_)) {
                     self.sizes_reached += 1;
-                    self.advance();
                 }
+                self.advance();
             }
-            Expect::Shown => {
-                self.held += 1;
-                if self.held >= HOLD_IMAGES {
-                    self.advance();
-                }
-            }
-            Expect::Entities(count) if count == entities => {
-                self.held += 1;
-                if self.held >= HOLD_IMAGES {
-                    self.advance();
-                }
-            }
-            Expect::Size(_) | Expect::Hidden | Expect::Entities(_) => {}
         }
     }
 
@@ -352,57 +586,259 @@ mod tests {
 
     const START: PhysicalSize<u32> = PhysicalSize::new(2560, 1600);
 
-    /// Plays the test to its end as a window that does what it is told would.
-    #[test]
-    fn a_window_that_obeys_passes() {
-        let mut now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 400, now);
-        let mut size = START;
-        let mut showing = true;
-        let mut entities = 400;
-        for _ in 0..10_000 {
-            now += Duration::from_millis(8);
-            match test.next(now, showing) {
-                Next::Apply(Order::Resize(Size::Physical(asked))) => size = asked,
-                Next::Apply(Order::Resize(Size::Logical(asked))) => size = asked.to_physical(2.0),
-                Next::Apply(Order::Minimize(hidden)) => showing = !hidden,
-                Next::Apply(Order::Show(shown)) => showing = shown,
-                Next::Apply(Order::Entities(count)) => entities = count,
-                // Shown, an image per turn; hidden, the loop sleeps until the instant given.
-                Next::WaitUntil(until) => {
-                    if showing {
-                        test.presented(size, size, size, showing, entities);
-                    } else {
-                        now = until;
-                    }
-                }
-                Next::Passed => {
-                    assert_eq!(test.sizes_reached(), (ROUNDS * 5 + 1) as u32);
-                    assert_eq!(test.check_end(size), Ok(()));
-                    assert_eq!(entities, 400);
-                    return;
-                }
-                Next::Failed(reason) => panic!("{reason}"),
+    /// A window, a world and a panel that do what they are told, as the preview should.
+    #[derive(Debug)]
+    struct Obedient {
+        size: PhysicalSize<u32>,
+        showing: bool,
+        entities: u64,
+        paused: bool,
+        steps: u64,
+        pattern: Pattern,
+        panel: bool,
+        /// The button under the mouse, the one held, and whether the mouse is on the image.
+        hovered: Option<Action>,
+        pressed: Option<Action>,
+        away: bool,
+        /// What the button of the mouse released over a button does: `false` for a preview whose
+        /// buttons do nothing.
+        buttons_work: bool,
+    }
+
+    impl Obedient {
+        fn new() -> Self {
+            Self {
+                size: START,
+                showing: true,
+                entities: 400,
+                paused: false,
+                steps: 0,
+                pattern: Pattern::Card,
+                panel: true,
+                hovered: None,
+                pressed: None,
+                away: false,
+                buttons_work: true,
             }
         }
-        panic!("the test never ended");
+
+        fn act(&mut self, test: &mut SelfTest, action: Action) {
+            if !self.buttons_work {
+                return;
+            }
+            match action {
+                Action::TogglePause => self.paused = !self.paused,
+                Action::MoreEntities => self.entities *= ENTITY_FACTOR,
+                Action::FewerEntities => self.entities /= ENTITY_FACTOR,
+                Action::NextPattern => self.pattern = self.pattern.next(),
+                Action::TogglePanel => self.panel = !self.panel,
+                Action::Quit => test.quit_asked(),
+                Action::Nothing => {}
+            }
+        }
+
+        fn apply(&mut self, test: &mut SelfTest, order: Order) {
+            match order {
+                Order::Window(WindowOrder::Resize(Size::Physical(asked))) => self.size = asked,
+                Order::Window(WindowOrder::Resize(Size::Logical(asked))) => {
+                    self.size = asked.to_physical(2.0);
+                }
+                Order::Window(WindowOrder::Minimize(hidden)) => self.showing = !hidden,
+                Order::Window(WindowOrder::Show(shown)) => self.showing = shown,
+                Order::Entities(count) => self.entities = count,
+                Order::Gesture(Gesture::Point(Target::Button(action))) => {
+                    self.hovered = Some(action);
+                    self.away = false;
+                }
+                Order::Gesture(Gesture::Point(Target::Away)) => {
+                    self.hovered = None;
+                    self.away = true;
+                }
+                Order::Gesture(Gesture::Press) => self.pressed = self.hovered,
+                Order::Gesture(Gesture::Release) => {
+                    let pressed = self.pressed.take();
+                    if let Some(action) = pressed.filter(|_| self.hovered == pressed) {
+                        self.act(test, action);
+                    }
+                }
+                Order::Gesture(Gesture::Click(action)) => {
+                    self.hovered = Some(action);
+                    self.away = false;
+                    self.act(test, action);
+                }
+                Order::Gesture(Gesture::Key(_)) => self.panel = !self.panel,
+            }
+        }
+
+        /// An image: the world steps unless paused; the look of the button watched.
+        fn present(&mut self, test: &mut SelfTest) {
+            if !self.paused {
+                self.steps += 1;
+            }
+            let look = test.watched().map(|action| {
+                match (self.hovered == Some(action), self.pressed == Some(action)) {
+                    (true, true) => Look::Pressed,
+                    (true, false) => Look::Hovered,
+                    (false, _) => Look::Resting,
+                }
+            });
+            let size = self.size;
+            test.presented(&Seen {
+                composed: size,
+                surface: size,
+                window: size,
+                showing: self.showing,
+                entities: self.entities,
+                making: false,
+                paused: self.paused,
+                steps: self.steps,
+                pattern: self.pattern,
+                panel: self.panel,
+                layout: Ok(()),
+                look,
+                cross: self.away,
+                marks: 0,
+            });
+        }
+
+        /// Plays the test to its end: `Ok` if it passed, the reason if it failed.
+        fn play(&mut self) -> Result<SelfTest, String> {
+            let mut now = Instant::now();
+            let mut test = SelfTest::new(START, 2.0, self.entities, self.pattern, now);
+            for _ in 0..100_000 {
+                now += Duration::from_millis(8);
+                match test.next(now, self.showing) {
+                    Next::Apply(order) => self.apply(&mut test, order),
+                    // Shown, an image per turn; hidden, the loop sleeps until the instant given.
+                    Next::WaitUntil(until) => {
+                        if self.showing {
+                            self.present(&mut test);
+                        } else {
+                            now = until;
+                        }
+                    }
+                    Next::Passed => return Ok(test),
+                    Next::Failed(reason) => return Err(reason),
+                }
+            }
+            Err("the test never ended".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_window_that_obeys_passes() -> Result<(), String> {
+        let mut obedient = Obedient::new();
+        let test = obedient.play()?;
+        assert!(test.done());
+        assert_eq!(test.sizes_reached(), (ROUNDS * 5 + 1) as u32);
+        assert_eq!(test.check_end(obedient.size), Ok(()));
+        assert_eq!(obedient.entities, 400);
+        assert_eq!(obedient.pattern, Pattern::Card);
+        assert!(obedient.panel && !obedient.paused);
+        Ok(())
+    }
+
+    #[test]
+    fn buttons_that_do_nothing_fail() {
+        let mut obedient = Obedient::new();
+        obedient.buttons_work = false;
+        assert!(obedient.play().is_err());
+    }
+
+    #[test]
+    fn a_click_released_off_its_button_that_plays_fails() {
+        let now = Instant::now();
+        let mut test = SelfTest::new(START, 2.0, 400, Pattern::Card, now);
+        // Up to the step of the release off the button.
+        test.step = test
+            .steps
+            .iter()
+            .position(|step| step.expect == Expect::Calm)
+            .unwrap_or_default();
+        assert!(matches!(test.next(now, true), Next::Apply(_)));
+        let seen = Seen {
+            composed: START,
+            surface: START,
+            window: START,
+            showing: true,
+            entities: 4000,
+            making: false,
+            paused: false,
+            steps: 1,
+            pattern: Pattern::Card,
+            panel: true,
+            layout: Ok(()),
+            look: None,
+            cross: true,
+            marks: 0,
+        };
+        test.presented(&seen);
+        assert!(matches!(test.next(now, true), Next::Failed(_)));
+    }
+
+    #[test]
+    fn quitting_before_the_last_step_fails() {
+        let now = Instant::now();
+        let mut test = SelfTest::new(START, 2.0, 400, Pattern::Card, now);
+        assert!(matches!(test.next(now, true), Next::Apply(_)));
+        test.quit_asked();
+        assert!(matches!(test.next(now, true), Next::Failed(_)));
+    }
+
+    fn seen_at(window: PhysicalSize<u32>) -> Seen {
+        Seen {
+            composed: START,
+            surface: START,
+            window,
+            showing: true,
+            entities: 400,
+            making: false,
+            paused: false,
+            steps: 0,
+            pattern: Pattern::Card,
+            panel: true,
+            layout: Ok(()),
+            look: None,
+            cross: false,
+            marks: 0,
+        }
     }
 
     #[test]
     fn an_image_of_the_wrong_size_fails() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 400, now);
+        let mut test = SelfTest::new(START, 2.0, 400, Pattern::Card, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
-        test.presented(START, START, PhysicalSize::new(2560, 1598), true, 400);
+        test.presented(&seen_at(PhysicalSize::new(2560, 1598)));
         assert!(matches!(test.next(now, true), Next::Failed(_)));
+    }
+
+    #[test]
+    fn a_panel_that_spills_over_or_a_mark_fails() {
+        let now = Instant::now();
+        for seen in [
+            Seen {
+                layout: Err("the panel spills over the image"),
+                ..seen_at(START)
+            },
+            Seen {
+                marks: 1,
+                ..seen_at(START)
+            },
+        ] {
+            let mut test = SelfTest::new(START, 2.0, 400, Pattern::Card, now);
+            assert!(matches!(test.next(now, true), Next::Apply(_)));
+            test.presented(&seen);
+            assert!(matches!(test.next(now, true), Next::Failed(_)));
+        }
     }
 
     #[test]
     fn a_size_never_reached_fails() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 400, now);
+        let mut test = SelfTest::new(START, 2.0, 400, Pattern::Card, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
-        test.presented(START, START, START, true, 400);
+        test.presented(&seen_at(START));
         let later = now + SETTLE_TIMEOUT;
         assert!(matches!(test.next(later, true), Next::Failed(_)));
     }
@@ -410,7 +846,7 @@ mod tests {
     #[test]
     fn refused_images_in_a_row_fail() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 400, now);
+        let mut test = SelfTest::new(START, 2.0, 400, Pattern::Card, now);
         for _ in 0..=MAX_MISSES_IN_A_ROW {
             test.missed();
         }
@@ -419,7 +855,7 @@ mod tests {
 
     #[test]
     fn the_end_must_be_the_starting_size() {
-        let test = SelfTest::new(START, 2.0, 400, Instant::now());
+        let test = SelfTest::new(START, 2.0, 400, Pattern::Card, Instant::now());
         assert!(test.check_end(START).is_ok());
         assert!(test.check_end(PhysicalSize::new(1, 1)).is_err());
     }

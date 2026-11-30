@@ -14,17 +14,18 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, ModifiersState, PhysicalKey};
+use winit::keyboard::{Key, ModifiersState, NativeKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::args::{self, Options, Parsed};
-use crate::banner::{Banner, Figures};
+use crate::banner::{self, Banner, Figures};
 use crate::canvas::{Canvas, pixel_count};
 use crate::card::{self, Pattern};
 use crate::input::{self, Action};
 use crate::overlay::Overlay;
+use crate::panel::Panel;
 use crate::presenter::{self, Presenter, Shown};
-use crate::selftest::{Next, Order, SelfTest};
+use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
 use crate::snapshot;
 use crate::swarm::{BASE_ENTITIES, Swarm};
 
@@ -211,6 +212,10 @@ struct Running {
     title: Title,
     /// The status banner at the top of the image.
     banner: Banner,
+    /// The panel of commands, on the right side of the image.
+    panel: Panel,
+    /// The mouse, in pixels of the image, if over the window.
+    cursor: Option<(f64, f64)>,
     modifiers: ModifiersState,
     /// Whether the system says the window cannot be seen (minimized, hidden, covered).
     occluded: bool,
@@ -279,6 +284,14 @@ impl Running {
         Ok(())
     }
 
+    /// Gives the mouse to the panel, and to the cross and the marks where the panel does not
+    /// cover the image: no cross over a button, no mark under the panel.
+    fn follow_cursor(&mut self) {
+        self.panel.pointer_moved(self.cursor);
+        let over_image = self.cursor.filter(|cursor| !self.panel.covers(*cursor));
+        self.overlay.set_cursor(over_image);
+    }
+
     /// The size of the image composed last, in pixels.
     fn composed_size(&self) -> PhysicalSize<u32> {
         PhysicalSize::new(self.frame.width(), self.frame.height())
@@ -301,6 +314,7 @@ impl Running {
             (0.0, 0.0)
         };
         let (world_ms, squares_ms) = self.swarm.take_times_ms();
+        let panel_ms = self.panel.take_time_ms();
         let extent = self.presenter.extent();
         self.title.text.clear();
         let _ = write!(
@@ -321,9 +335,11 @@ impl Running {
             making: self.making.as_ref().map(|(entities, _)| *entities),
             world_ms,
             squares_ms,
+            panel_ms,
             paused: self.swarm.paused(),
         };
         self.banner.update(BANNER_NAME, &figures);
+        self.panel.update(&figures);
         self.title.since = now;
         self.title.intervals = 0;
         self.title.total = Duration::ZERO;
@@ -436,6 +452,8 @@ impl App {
                 text: String::with_capacity(TITLE_BYTES),
             },
             banner: Banner::new(BANNER_NAME),
+            panel: Panel::new(),
+            cursor: None,
             modifiers: ModifiersState::empty(),
             occluded: false,
         })
@@ -463,30 +481,67 @@ impl App {
             running.card_drawn = false;
         }
         let scale = running.window.scale_factor();
-        if !running.card_drawn {
-            let extent = running.presenter.extent();
-            running.card.resize(extent.width, extent.height);
+        // The panel under the banner, down to the bottom of the image; the mouse follows it.
+        let (width, height) = (extent.width, extent.height);
+        running.panel.place(
+            width,
+            height,
+            scale,
+            banner::height_px(scale) + 1,
+            i64::from(height),
+        );
+        running.follow_cursor();
+        // The panel is painted in the layer of the pattern, which is drawn again when the panel
+        // leaves a place.
+        if !running.card_drawn || running.panel.layer_outdated() {
+            running.card.resize(width, height);
             card::draw(&mut running.card, scale, running.pattern);
+            running.panel.layer_redrawn();
             running.card_drawn = true;
         }
+        running
+            .panel
+            .paint(&mut running.card, running.swarm.paused());
         running.frame.copy_from(&running.card);
         running.take_made_world()?;
-        running.swarm.step_and_draw(&mut running.frame, scale)?;
+        // What lives keeps to the part of the image the panel leaves.
+        let free_width = running.panel.free_width(width);
+        running
+            .swarm
+            .step_and_draw(&mut running.frame, scale, free_width)?;
         running
             .overlay
-            .draw(&mut running.frame, scale, running.period_ms);
+            .draw(&mut running.frame, scale, running.period_ms, free_width);
         running.banner.draw(&mut running.frame, scale);
         let shown = running.presenter.present(running.frame.bytes())?;
         if let Some(test) = self.self_test.as_mut() {
-            let surface = running.presenter.extent();
             match shown {
-                Shown::Presented => test.presented(
-                    running.composed_size(),
-                    PhysicalSize::new(surface.width, surface.height),
-                    window_size,
-                    running.showing(),
-                    running.swarm.entities(),
-                ),
+                Shown::Presented => {
+                    let surface = running.presenter.extent();
+                    let layout = running
+                        .panel
+                        .drawn_layout()
+                        .map_or(Ok(()), |layout| layout.check(width, height, scale));
+                    let look = test
+                        .watched()
+                        .and_then(|action| running.panel.look_in(&running.frame, action));
+                    test.presented(&Seen {
+                        composed: running.composed_size(),
+                        surface: PhysicalSize::new(surface.width, surface.height),
+                        window: window_size,
+                        showing: running.showing(),
+                        entities: running.swarm.entities(),
+                        making: running.making.is_some(),
+                        paused: running.swarm.paused(),
+                        steps: running.swarm.steps(),
+                        pattern: running.pattern,
+                        panel: running.panel.drawn(),
+                        layout,
+                        look,
+                        cross: running.overlay.has_cursor(),
+                        marks: running.overlay.marks(),
+                    });
+                }
                 Shown::NoImage => test.missed(),
                 Shown::InFlight => {}
             }
@@ -504,14 +559,18 @@ impl App {
         Ok(())
     }
 
-    /// A key pressed: Escape or Cmd+Q closes, Space changes the pattern, `+` and `-` (and the
-    /// arrows up and down) change the entities by ten times, P pauses the world.
-    fn key(&mut self, event_loop: &ActiveEventLoop, logical: &Key, physical: PhysicalKey) {
+    /// Plays `action`, whether a key or a button of the panel asks it: one code per action.
+    fn perform(&mut self, event_loop: &ActiveEventLoop, action: Action) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        match input::key_action(logical, physical, running.modifiers) {
-            Action::Quit => event_loop.exit(),
+        match action {
+            Action::Quit => {
+                if let Some(test) = self.self_test.as_mut() {
+                    test.quit_asked();
+                }
+                event_loop.exit();
+            }
             Action::NextPattern => {
                 running.pattern = running.pattern.next();
                 running.card_drawn = false;
@@ -519,7 +578,51 @@ impl App {
             Action::MoreEntities => running.make_world(ENTITY_FACTOR, 1),
             Action::FewerEntities => running.make_world(1, ENTITY_FACTOR),
             Action::TogglePause => running.swarm.toggle_pause(),
+            Action::TogglePanel => {
+                running.panel.toggle_shown();
+                running.follow_cursor();
+            }
             Action::Nothing => {}
+        }
+    }
+
+    /// A key pressed: Escape or Cmd+Q closes, Space changes the pattern, `+` and `-` (and the
+    /// arrows up and down) change the entities by ten times, P pauses the world, H hides or
+    /// shows the panel.
+    fn key(&mut self, event_loop: &ActiveEventLoop, logical: &Key, physical: PhysicalKey) {
+        let Some(running) = self.running.as_ref() else {
+            return;
+        };
+        let action = input::key_action(logical, physical, running.modifiers);
+        self.perform(event_loop, action);
+    }
+
+    /// The mouse moved to `cursor`, in pixels of the image, or left the window (`None`).
+    fn cursor_moved(&mut self, cursor: Option<(f64, f64)>) {
+        if let Some(running) = self.running.as_mut() {
+            running.cursor = cursor;
+            running.follow_cursor();
+        }
+    }
+
+    /// The left button of the mouse went down or up. Down on the panel, it holds the button
+    /// under it; down elsewhere, it leaves a mark. Up, the button held plays its action if the
+    /// mouse is still over it.
+    fn left_button(&mut self, event_loop: &ActiveEventLoop, state: ElementState) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        match state {
+            ElementState::Pressed => {
+                if !running.panel.press() {
+                    running.overlay.mark();
+                }
+            }
+            ElementState::Released => {
+                if let Some(action) = running.panel.release() {
+                    self.perform(event_loop, action);
+                }
+            }
         }
     }
 
@@ -548,28 +651,21 @@ impl App {
                 }
                 None
             }
-            Next::Apply(order) => {
+            Next::Apply(Order::Gesture(gesture)) => {
+                if let Err(reason) = self.play_as_a_person(event_loop, gesture)
+                    && let Some(test) = self.self_test.as_mut()
+                {
+                    test.report(reason);
+                }
+                None
+            }
+            Next::Apply(Order::Window(order)) => {
                 apply(&running.window, order);
                 None
             }
             Next::WaitUntil(until) => Some(until),
             Next::Passed => {
-                match test.check_end(running.composed_size()) {
-                    Ok(()) => {
-                        let (steps, _) = test.progress();
-                        println!(
-                            "p2-apercu: self-test passed: {steps} steps, {} sizes shown and \
-                             checked image by image, minimized and restored, hidden and shown, \
-                             ten times the entities and back, back to {}x{} pixels",
-                            test.sizes_reached(),
-                            test.start_size().width,
-                            test.start_size().height,
-                        );
-                        self.self_test_passed = true;
-                        event_loop.exit();
-                    }
-                    Err(reason) => self.fail(event_loop, format!("self-test: {reason}")),
-                }
+                self.conclude_self_test(event_loop);
                 None
             }
             Next::Failed(reason) => {
@@ -580,6 +676,109 @@ impl App {
                 );
                 None
             }
+        }
+    }
+
+    /// Plays an order of the self-test for the mouse or the keys through the very functions the
+    /// events call, with the positions and the clicks given; checks on the way that the button
+    /// pointed at is under the mouse, and held once pressed.
+    fn play_as_a_person(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        gesture: Gesture,
+    ) -> Result<(), String> {
+        match gesture {
+            Gesture::Point(target) => self.point_at(target),
+            Gesture::Press => {
+                self.left_button(event_loop, ElementState::Pressed);
+                Ok(())
+            }
+            Gesture::Release => {
+                self.left_button(event_loop, ElementState::Released);
+                Ok(())
+            }
+            Gesture::Click(action) => {
+                self.point_at(Target::Button(action))?;
+                self.left_button(event_loop, ElementState::Pressed);
+                let held = self
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.panel.pressed());
+                if held != Some(action) {
+                    return Err(format!("{action:?} not held once pressed ({held:?} held)"));
+                }
+                self.left_button(event_loop, ElementState::Released);
+                Ok(())
+            }
+            // By its place on the keyboard, as the keys of the panel and of the pause are read.
+            Gesture::Key(code) => {
+                self.key(
+                    event_loop,
+                    &Key::Unidentified(NativeKey::Unidentified),
+                    PhysicalKey::Code(code),
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// Moves the mouse to `target`, as the event of a move would; checks the button under it.
+    fn point_at(&mut self, target: Target) -> Result<(), String> {
+        let Some(running) = self.running.as_ref() else {
+            return Ok(());
+        };
+        let point = match target {
+            Target::Button(action) => running
+                .panel
+                .middle_of(action)
+                .ok_or_else(|| format!("no button {action:?}: the panel is not drawn"))?,
+            Target::Away => {
+                let free = running.panel.free_width(running.frame.width());
+                (free as f64 / 2.0, f64::from(running.frame.height()) / 2.0)
+            }
+        };
+        self.cursor_moved(Some(point));
+        let hovered = self
+            .running
+            .as_ref()
+            .and_then(|running| running.panel.hovered());
+        let expected = match target {
+            Target::Button(action) => Some(action),
+            Target::Away => None,
+        };
+        if hovered == expected {
+            Ok(())
+        } else {
+            Err(format!("{expected:?} not under the mouse ({hovered:?} is)"))
+        }
+    }
+
+    /// The self-test played all its steps: it passes if the image is back at its starting size.
+    /// Once; the loop then ends.
+    fn conclude_self_test(&mut self, event_loop: &ActiveEventLoop) {
+        if self.self_test_passed || self.failure.is_some() {
+            return;
+        }
+        let (Some(test), Some(running)) = (self.self_test.as_ref(), self.running.as_ref()) else {
+            return;
+        };
+        match test.check_end(running.composed_size()) {
+            Ok(()) => {
+                let (steps, _) = test.progress();
+                println!(
+                    "p2-apercu: self-test passed: {steps} steps, {} sizes shown and checked \
+                     image by image, minimized and restored, hidden and shown, ten times the \
+                     entities and back, every button of the panel clicked and its effect seen, a \
+                     click released off its button doing nothing, back to {}x{} pixels, closed \
+                     by its button",
+                    test.sizes_reached(),
+                    test.start_size().width,
+                    test.start_size().height,
+                );
+                self.self_test_passed = true;
+                event_loop.exit();
+            }
+            Err(reason) => self.fail(event_loop, format!("self-test: {reason}")),
         }
     }
 
@@ -609,6 +808,7 @@ impl App {
         }
         let extent = running.presenter.extent();
         let (world_ms, squares_ms) = running.swarm.mean_times_ms();
+        let panel_ms = running.panel.mean_time_ms();
         let span = self.stats.span().as_secs_f64();
         let per_second = self.stats.per_second();
         println!(
@@ -616,7 +816,8 @@ impl App {
              frame time mean {:.2} ms, worst {:.2} ms; screen period {:.2} ms; \
              image {}x{} pixels; adapter {}; {}; \
              skipped {} (GPU still reading), {} (no image from the surface); \
-             {} entities, world step {world_ms:.2} ms, squares {squares_ms:.2} ms",
+             {} entities, world step {world_ms:.2} ms, squares {squares_ms:.2} ms, \
+             panel {panel_ms:.3} ms",
             self.stats.presented,
             millis(self.stats.mean()),
             millis(self.stats.worst),
@@ -649,7 +850,8 @@ impl ApplicationHandler for App {
                     let size = running.window.inner_size();
                     let scale = running.window.scale_factor();
                     let entities = running.swarm.entities();
-                    self.self_test = Some(SelfTest::new(size, scale, entities, now));
+                    self.self_test =
+                        Some(SelfTest::new(size, scale, entities, running.pattern, now));
                 }
                 self.running = Some(running);
             }
@@ -677,26 +879,14 @@ impl ApplicationHandler for App {
             } => self.key(event_loop, &logical_key, physical_key),
             // The position is in pixels of the window, which are the pixels of the image.
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(running) = self.running.as_mut() {
-                    running
-                        .overlay
-                        .set_cursor(Some(input::cursor_in_image(position)));
-                }
+                self.cursor_moved(Some(input::cursor_in_image(position)));
             }
-            WindowEvent::CursorLeft { .. } => {
-                if let Some(running) = self.running.as_mut() {
-                    running.overlay.set_cursor(None);
-                }
-            }
+            WindowEvent::CursorLeft { .. } => self.cursor_moved(None),
             WindowEvent::MouseInput {
-                state: ElementState::Pressed,
+                state,
                 button: MouseButton::Left,
                 ..
-            } => {
-                if let Some(running) = self.running.as_mut() {
-                    running.overlay.mark();
-                }
-            }
+            } => self.left_button(event_loop, state),
             WindowEvent::RedrawRequested => self.draw_or_fail(event_loop),
             // Drawn at once at the new size: while the system resizes the window by hand, it
             // shows the image of the right size, never the one before stretched.
@@ -743,22 +933,25 @@ impl ApplicationHandler for App {
 
     /// Also reached by Cmd+Q from the menu of the application, after which the system ends the
     /// process: the end is written here.
-    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        // The last step of the self-test is the button that quits: once it played, the test
+        // concludes here.
+        if self.self_test.as_ref().is_some_and(SelfTest::done) {
+            self.conclude_self_test(event_loop);
+        }
         self.finish();
     }
 }
 
 /// Gives `order` to `window`, through the window library, as a person would by hand.
-fn apply(window: &Window, order: Order) {
+fn apply(window: &Window, order: WindowOrder) {
     match order {
         // The size given back, when the system gives one at once, comes again as an event.
-        Order::Resize(size) => {
+        WindowOrder::Resize(size) => {
             let _ = window.request_inner_size(size);
         }
-        Order::Minimize(minimized) => window.set_minimized(minimized),
-        Order::Show(visible) => window.set_visible(visible),
-        // Given to the swarm by the turn of the self-test, not to the window.
-        Order::Entities(_) => {}
+        WindowOrder::Minimize(minimized) => window.set_minimized(minimized),
+        WindowOrder::Show(visible) => window.set_visible(visible),
     }
 }
 

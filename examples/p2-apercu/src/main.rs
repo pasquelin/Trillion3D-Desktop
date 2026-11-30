@@ -22,6 +22,8 @@ mod input;
 #[cfg(target_os = "macos")]
 mod overlay;
 #[cfg(target_os = "macos")]
+mod panel;
+#[cfg(target_os = "macos")]
 mod presenter;
 #[cfg(target_os = "macos")]
 mod selftest;

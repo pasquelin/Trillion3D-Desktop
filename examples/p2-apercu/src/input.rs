@@ -4,7 +4,7 @@
 use winit::dpi::PhysicalPosition;
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
-/// What a key pressed asks.
+/// What a key pressed, or a button of the panel clicked, asks: one action, whichever plays it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     /// Close the preview: Escape, or Cmd+Q.
@@ -18,6 +18,8 @@ pub(crate) enum Action {
     FewerEntities,
     /// Stop the world, or start it again: P.
     TogglePause,
+    /// Hide the panel of commands, or show it again: H.
+    TogglePanel,
     /// Nothing.
     Nothing,
 }
@@ -48,6 +50,8 @@ pub(crate) fn key_action(
         Action::FewerEntities
     } else if physical == PhysicalKey::Code(KeyCode::KeyP) {
         Action::TogglePause
+    } else if physical == PhysicalKey::Code(KeyCode::KeyH) {
+        Action::TogglePanel
     } else {
         Action::Nothing
     }
@@ -70,16 +74,9 @@ pub(crate) fn cursor_in_image(position: PhysicalPosition<f64>) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canvas::{Canvas, Pixel};
+    use crate::canvas::Canvas;
     use crate::card::Pattern;
     use crate::overlay::{CROSS, MARK, Overlay};
-
-    /// The pixel at `x`, `y` of `canvas`.
-    fn at(canvas: &Canvas, x: u32, y: u32) -> Pixel {
-        let index = (y as usize * canvas.width() as usize + x as usize) * 4;
-        let bytes = &canvas.bytes()[index..index + 4];
-        [bytes[0], bytes[1], bytes[2], bytes[3]]
-    }
 
     fn canvas() -> Canvas {
         let mut canvas = Canvas::with_capacity(400 * 300);
@@ -129,6 +126,14 @@ mod tests {
             ),
             Action::TogglePause
         );
+        assert_eq!(
+            key_action(
+                &Key::Character("h".into()),
+                PhysicalKey::Code(KeyCode::KeyH),
+                none
+            ),
+            Action::TogglePanel
+        );
         // Space goes through the patterns and comes back.
         assert_eq!(Pattern::Card.next(), Pattern::Field);
         assert_eq!(Pattern::Field.next(), Pattern::Card);
@@ -139,13 +144,17 @@ mod tests {
         let mut overlay = Overlay::new();
         overlay.set_cursor(Some(cursor_in_image(PhysicalPosition::new(120.0, 80.0))));
         let mut image = canvas();
-        overlay.draw(&mut image, 1.0, 8.3);
-        assert_eq!(at(&image, 120, 80), CROSS);
-        assert_eq!(at(&image, 125, 80), CROSS, "an arm of the cross");
+        overlay.draw(&mut image, 1.0, 8.3, 400);
+        assert_eq!(image.pixel(120, 80), Some(CROSS));
+        assert_eq!(image.pixel(125, 80), Some(CROSS), "an arm of the cross");
         overlay.set_cursor(None);
         let mut image = canvas();
-        overlay.draw(&mut image, 1.0, 8.3);
-        assert_ne!(at(&image, 120, 80), CROSS, "no cross once the mouse left");
+        overlay.draw(&mut image, 1.0, 8.3, 400);
+        assert_ne!(
+            image.pixel(120, 80),
+            Some(CROSS),
+            "no cross once the mouse left"
+        );
     }
 
     #[test]
@@ -155,12 +164,12 @@ mod tests {
         overlay.mark();
         overlay.set_cursor(Some(cursor_in_image(PhysicalPosition::new(300.0, 40.0))));
         let mut image = canvas();
-        overlay.draw(&mut image, 1.0, 8.3);
+        overlay.draw(&mut image, 1.0, 8.3, 400);
         assert_eq!(
-            at(&image, 50, 40),
-            MARK,
+            image.pixel(50, 40),
+            Some(MARK),
             "the mark stays where the click was"
         );
-        assert_eq!(at(&image, 300, 40), CROSS, "the cross moved on");
+        assert_eq!(image.pixel(300, 40), Some(CROSS), "the cross moved on");
     }
 }

@@ -18,6 +18,9 @@ const DOT_POINTS: f64 = 1.5;
 /// The space around the text, and between its lines, in dots.
 const PADDING_DOTS: i64 = 3;
 
+/// The lines of the banner.
+const LINES: usize = 2;
+
 /// The background of the banner.
 const BACKGROUND: Pixel = rgb(10, 10, 14);
 
@@ -52,6 +55,8 @@ pub(crate) struct Figures<'a> {
     pub(crate) world_ms: f64,
     /// The mean time of the drawing of its squares, in milliseconds.
     pub(crate) squares_ms: f64,
+    /// The mean time of the drawing of the panel, in milliseconds.
+    pub(crate) panel_ms: f64,
     /// Whether the world is paused.
     pub(crate) paused: bool,
 }
@@ -59,7 +64,7 @@ pub(crate) struct Figures<'a> {
 /// The banner and its two lines.
 #[derive(Debug)]
 pub(crate) struct Banner {
-    lines: [String; 2],
+    lines: [String; LINES],
 }
 
 impl Banner {
@@ -103,9 +108,9 @@ impl Banner {
 
     /// Draws the banner across the top of `canvas`, `scale` pixels to the point.
     pub(crate) fn draw(&self, canvas: &mut Canvas, scale: f64) {
-        let dot = (DOT_POINTS * scale).round().max(1.0) as i64;
+        let dot = dot_px(scale);
         let line = (font::GLYPH_HEIGHT + PADDING_DOTS) * dot;
-        let height = PADDING_DOTS * dot + line * self.lines.len() as i64;
+        let height = height_px(scale);
         let width = i64::from(canvas.width());
         canvas.fill(0, 0, width, height, BACKGROUND);
         canvas.fill(0, height, width, 1, RULE);
@@ -114,6 +119,18 @@ impl Banner {
             font::draw(canvas, PADDING_DOTS * dot, top, dot, INK, text);
         }
     }
+}
+
+/// The side of a dot of the banner, in pixels, at `scale` pixels to the point.
+fn dot_px(scale: f64) -> i64 {
+    (DOT_POINTS * scale).round().max(1.0) as i64
+}
+
+/// The height of the banner, in pixels, at `scale` pixels to the point; its rule is the row under
+/// it.
+pub(crate) fn height_px(scale: f64) -> i64 {
+    let dot = dot_px(scale);
+    PADDING_DOTS * dot + (font::GLYPH_HEIGHT + PADDING_DOTS) * dot * LINES as i64
 }
 
 #[cfg(test)]
@@ -136,6 +153,7 @@ mod tests {
             making: Some(40000),
             world_ms: 0.126,
             squares_ms: 1.5,
+            panel_ms: 0.05,
             paused: true,
         };
         banner.update("TRILLION3D DESKTOP", &figures);

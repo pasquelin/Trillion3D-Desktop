@@ -61,13 +61,24 @@ impl Canvas {
         self.pixels.copy_from_slice(&other.pixels);
     }
 
+    /// The place in the storage of the pixel at `x`, `y`, if inside.
+    #[inline]
+    fn index(&self, x: i64, y: i64) -> Option<usize> {
+        let inside =
+            (0..i64::from(self.width)).contains(&x) && (0..i64::from(self.height)).contains(&y);
+        inside.then(|| y as usize * self.width as usize + x as usize)
+    }
+
+    /// The pixel at `x`, `y`, if inside.
+    pub(crate) fn pixel(&self, x: i64, y: i64) -> Option<Pixel> {
+        self.index(x, y).map(|index| self.pixels[index])
+    }
+
     /// Sets the pixel at `x`, `y`, if inside.
     #[inline]
     pub(crate) fn put(&mut self, x: i64, y: i64, color: Pixel) {
-        let inside =
-            (0..i64::from(self.width)).contains(&x) && (0..i64::from(self.height)).contains(&y);
-        if inside {
-            self.pixels[y as usize * self.width as usize + x as usize] = color;
+        if let Some(index) = self.index(x, y) {
+            self.pixels[index] = color;
         }
     }
 

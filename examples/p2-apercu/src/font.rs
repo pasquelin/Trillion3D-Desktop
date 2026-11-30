@@ -163,6 +163,15 @@ pub(crate) fn width_in_dots(text: &str) -> i64 {
     (count * ADVANCE - 1).max(0)
 }
 
+/// The start of `text` that is no wider than `dots` dots: all of it when it fits. No allocation.
+pub(crate) fn prefix_within(text: &str, dots: i64) -> &str {
+    let signs = usize::try_from((dots + 1) / ADVANCE).unwrap_or(0);
+    match text.char_indices().nth(signs) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    }
+}
+
 /// Draws `text` on `canvas`, its top left corner at `x`, `y`, each dot a square of `dot` pixels.
 /// What falls outside the canvas is not drawn. No allocation.
 pub(crate) fn draw(canvas: &mut Canvas, x: i64, y: i64, dot: i64, color: Pixel, text: &str) {
@@ -224,5 +233,14 @@ mod tests {
         assert_eq!(lit(&canvas), 44, "each dot is two pixels by two");
         assert_eq!(width_in_dots("AB"), 11);
         assert_eq!(width_in_dots(""), 0);
+    }
+
+    #[test]
+    fn a_text_too_wide_is_cut_to_its_room() {
+        assert_eq!(prefix_within("ABC", width_in_dots("ABC")), "ABC");
+        assert_eq!(prefix_within("ABC", width_in_dots("AB")), "AB");
+        assert_eq!(prefix_within("A×C", width_in_dots("AB")), "A×");
+        assert_eq!(prefix_within("ABC", 0), "");
+        assert_eq!(prefix_within("ABC", -5), "");
     }
 }
