@@ -24,7 +24,7 @@ use super::run::{CompletionPort, RunOutcome};
 use super::spec::RunInput;
 use crate::atomics::{AtomicWord, Atomics, Hardware};
 use crate::participant::{Occupant, Shared, lock, put_cell};
-use crate::queue::Band;
+use crate::queue::{Band, Shelf, TaskRef, Token};
 
 /// Fixed (structure): the segments the table may ever have (§9): 32 segments doubled from
 /// two slots already pass what a reference of a task holds.
@@ -366,8 +366,8 @@ pub(crate) struct GraphRuntime {
     /// is freed — so that a body retired always finds its place, and the task of retirement,
     /// which takes one out and may put it back, always finds room.
     retired_taken: AtomicU32,
-    /// A task of retirement is posted and has not lowered this yet, at its start
-    /// (`raise_posted`, `lower_posted`).
+    /// A token of the retirement is posted, on its shelf or waiting in its list of resumes, and
+    /// its task has not lowered this yet, at its start (`raise_posted`, `lower_posted`).
     retire_posted: AtomicBool,
     /// Per place of participant and band: the places of its inbox kept for bound nodes.
     kept_inbox: Box<[AtomicU32]>,
@@ -775,30 +775,21 @@ impl GraphRuntime {
         // reserved than the list has.
         let _kept = self.retired.push(Retired { epoch, body: old });
         if raise_posted::<Hardware>(&self.retire_posted, || !self.retired.is_empty()) {
-            self.post_retirement(shared, None);
+            self.post_retirement(shared, usize::try_from(epoch).unwrap_or_default());
         }
     }
 
-    /// Posts the task of service that frees the retired bodies, `task.graph.retire`: its flag
-    /// raised by the caller (`raise_posted`), lowered again when the post is refused.
-    fn post_retirement(&self, shared: &Shared, place: Option<usize>) {
-        let poster = match place {
-            Some(place) => crate::participant::Poster::Participant(place),
-            None => crate::participant::Poster::Outside,
-        };
-        let posted = crate::participant::post(
+    /// Posts the token of the retirement, `task.graph.retire`, its flag raised by the caller
+    /// (`raise_posted`), and wakes a participant from `start`: never refused — a full shelf
+    /// keeps it in its list of resumes — and never a slot of the reserve.
+    fn post_retirement(&self, shared: &Shared, start: usize) {
+        crate::job::post_background(
             shared,
-            crate::fixed::PooledTask::Fixed {
-                kind: &RETIRE,
-                payload: crate::fixed::TaskPayload::default(),
-            },
-            Band::Service,
-            crate::fixed::TaskTraits::default(),
-            poster,
+            Shelf::Band(Band::Service),
+            TaskRef::token(Token::Retire),
+            start,
+            true,
         );
-        if posted.is_err() {
-            self.retire_posted.store(false, Ordering::Release);
-        }
     }
 
     /// The room of the list of waiting tasks of a participant: what one task posts at most
@@ -878,7 +869,7 @@ impl GraphRuntime {
             .get(place)
             .is_some_and(|announced| announce::<Hardware>(announced, now));
         if moved && rest_posts::<Hardware>(&self.retire_posted, || !self.retired.is_empty()) {
-            self.post_retirement(shared, Some(place));
+            self.post_retirement(shared, place);
         }
     }
 
@@ -1149,9 +1140,11 @@ pub(crate) struct GraphCache {
 // single order, and the reads after the later one see the writes before the earlier one. So
 // either the rest finds the body listed — and raises the flag, or finds it raised by a task
 // still to lower it — or the task reads the announcement. The flag is raised and lowered by
-// exchanges only, but for a post refused (`post_retirement`): every exchange reads the one
-// before it, so the task that lowers the flag acquires what was written before every
-// exchange that found it raised — the body an installation listed, an announcement.
+// exchanges only, and lowered once per task, at its start: every exchange reads the one before
+// it, so the task that lowers the flag acquires what was written before every exchange that
+// found it raised — the body an installation listed, an announcement. A token is posted only
+// by the exchange that raises the flag, and the flag is lowered only once the token is taken:
+// at most one token waits.
 
 /// A participant at rest announces that its cache is clean of the installations up to `now`:
 /// written only when it moves. Whether it moved.
@@ -1195,14 +1188,24 @@ pub(crate) fn round_again<A: Atomics>(newest: &A::U64, behind: impl FnOnce(u64) 
     !behind(newest.load(Ordering::Acquire))
 }
 
-/// The task of service that frees the retired bodies.
-static RETIRE: crate::fixed::TaskKind = crate::fixed::TaskKind {
-    name: "task.graph.retire",
-    run: retire,
-};
+/// The name of the task of retirement: the text of its zone and of its window of the probe.
+const RETIREMENT: &str = "task.graph.retire";
 
-fn retire(ctx: &crate::participant::TaskContext<'_>, _: crate::fixed::TaskPayload) {
-    ctx.shared.graphs.retire_now(ctx.shared);
+/// The arm of the token of the retirement in `run_found`: the zone `task.run` and the window
+/// of the probe named after the task, as for a task of the reserve, then the task itself. No
+/// context of a task is made: the retirement reads none.
+pub(crate) fn run_retirement(shared: &Shared) {
+    let zone = crate::probe::outside(|| {
+        let zone = t3dd_profiling::cpu_zone!("task.run");
+        zone.attach_text(RETIREMENT);
+        zone
+    });
+    #[cfg(feature = "allocation-probe")]
+    let probed = crate::probe::open();
+    shared.graphs.retire_now(shared);
+    #[cfg(feature = "allocation-probe")]
+    crate::probe::close(probed, RETIREMENT);
+    crate::probe::outside(|| drop(zone));
 }
 
 #[cfg(test)]
@@ -1212,12 +1215,13 @@ mod tests {
     use t3dd_base::NanoDuration;
 
     use super::{GraphSlot, locate, segment_size};
+    use crate::fixed::{TaskKind, TaskPayload};
     use crate::graph::{
         ExclusiveOutcome, ExclusiveTask, GraphError, GraphSpec, MOST_GRAPHS, NodeKind, NodeSpec,
         RunInput, TaskFault, VersionBase,
     };
     use crate::participant::{
-        AttachedRole, AttachedThread, Count, Scheduler, SchedulerConfig, TaskContext,
+        AttachedRole, AttachedThread, Count, Scheduler, SchedulerConfig, TaskContext, TaskError,
         given_machine, until,
     };
     use crate::queue::Band;
@@ -1386,5 +1390,95 @@ mod tests {
             graphs.retired.is_empty(),
             "every cache is clean and the body retired is never freed"
         );
+    }
+
+    /// A task that does nothing: what fills a shelf or the reserve.
+    fn nothing(_: &TaskContext<'_>, _: TaskPayload) {}
+
+    /// The kind of `nothing`.
+    static NOTHING: TaskKind = TaskKind {
+        name: "test.nothing",
+        run: nothing,
+    };
+
+    /// Plays a retirement whose participant rests while a shelf or the reserve is full: the
+    /// scheduler of `adjust`, one participant, a body retired; its first task finds the
+    /// participant behind and puts the body back; the band `Service` filled until a post is
+    /// refused with `refusal`; the participant rests, which posts the retirement; every task
+    /// is then played. Whether the body was freed, and the tokens a full shelf kept.
+    fn retire_while_full(
+        adjust: impl FnOnce(&mut SchedulerConfig),
+        refusal: TaskError,
+    ) -> (bool, u64) {
+        let scheduler = threadless(adjust);
+        let mut me = match scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        {
+            Ok(attached) => attached,
+            Err(error) => panic!("not attached: {error}"),
+        };
+        let (Ok(slot), Ok(empty)) = (
+            scheduler.reserve_graph_slot(),
+            scheduler.reserve_graph_slot(),
+        ) else {
+            panic!("no slots");
+        };
+        install_finishes(&scheduler, slot);
+        install_finishes(&scheduler, slot);
+        let graphs = &scheduler.shared.graphs;
+        assert_eq!(graphs.retired.len(), 1);
+        // One task played, without a rest: the retirement, which finds this participant behind.
+        assert_eq!(me.pump(NanoDuration(0)).ran, 1);
+        assert_eq!(graphs.retired.len(), 1);
+        // Filled until a post is refused.
+        let most = scheduler.status().global_queue_slots;
+        let refused = (0..=most).find_map(|_| {
+            scheduler
+                .spawn_fixed(&NOTHING, TaskPayload::default(), Band::Service)
+                .err()
+        });
+        assert_eq!(refused, Some(refusal));
+        // The participant rests: its announcement moves, and it posts the retirement.
+        assert_eq!(
+            me.run_graph(empty, Band::Frame, VersionBase(0)).err(),
+            Some(GraphError::UnknownGraph)
+        );
+        // Every task played, the fillers and the retirement.
+        let _ = me.pump(NanoDuration(u64::MAX));
+        (
+            graphs.retired.is_empty(),
+            scheduler.shared.jobs.status().overflowed,
+        )
+    }
+
+    /// The band `Service` full when the last participant behind rests: its token of
+    /// retirement is refused by the shelf, kept in the list of resumes, and taken back when
+    /// the shelf empties; the body is freed, and the refusal counted in `task.overflowed`.
+    #[test]
+    fn a_retirement_refused_by_a_full_shelf_still_frees_the_graph() {
+        let slots = *crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start();
+        let (freed, overflowed) = retire_while_full(
+            |config| config.global_queue_slots = Count::Set(slots),
+            TaskError::QueueFull,
+        );
+        assert!(freed, "a retirement refused by a full shelf is never freed");
+        assert_eq!(overflowed, 1);
+    }
+
+    /// The reserve of the tasks full when the last participant behind rests: the token of
+    /// retirement takes no slot of it, goes onto its shelf, and the body is freed; nothing is
+    /// counted in `task.overflowed`.
+    #[test]
+    fn a_retirement_on_a_full_reserve_still_frees_the_graph() {
+        let reserve = *crate::commands::TaskSettings::FIXED_TASK_SLOTS_RANGE.start();
+        let (freed, overflowed) = retire_while_full(
+            |config| {
+                config.fixed_task_slots = Count::Set(reserve);
+                config.global_queue_slots = Count::Set(reserve.saturating_mul(2));
+            },
+            TaskError::PoolFull,
+        );
+        assert!(freed, "a retirement on a full reserve is never freed");
+        assert_eq!(overflowed, 0);
     }
 }

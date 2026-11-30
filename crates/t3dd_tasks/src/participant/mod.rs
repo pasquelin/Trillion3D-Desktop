@@ -45,7 +45,7 @@ pub use scheduler::{
 pub use throttle::{Hysteresis, ThrottleReading};
 
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
-pub(crate) use post::{Inboxed, Poster, Route, notify_shelf, post, post_ref, push_to_inbox};
+pub(crate) use post::{Inboxed, Poster, Route, notify_shelf, post_ref, push_to_inbox};
 pub(crate) use scheduler::close_frame_run;
 pub(crate) use take::Seeker;
 pub(crate) use take::{SleeperWork, sleeper_work};

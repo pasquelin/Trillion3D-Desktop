@@ -309,6 +309,10 @@ const RESUME_PLACES: [usize; 5] = [
     DEFERRED_BLOCKING_RESUMES,
 ];
 
+/// Fixed (structure): the tokens of the retirement of the bodies replaced a list of resumes
+/// holds at most: one, the flag of the retirement being lowered once per task.
+const RETIREMENT_TOKENS: usize = 1;
+
 /// The background shelves that have a list of resumes: one per place, each place below
 /// their count and no two shelves on one place (checked when this compiles).
 const RESUMED_SHELVES: usize = {
@@ -669,7 +673,7 @@ impl JobTable {
             respect_energy: AtomicBool::new(config.respect_energy),
             pause_at_thermal: AtomicU8::new(thermal_code(Some(config.pause_at_thermal))),
             overruns_before_demotion: AtomicU32::new(config.step_overruns_before_demotion),
-            resumes: Resumes::new(total as usize + lanes as usize),
+            resumes: Resumes::new(total as usize + lanes as usize + RETIREMENT_TOKENS),
             overflowed: AtomicU64::new(0),
             registry_gone: AtomicU64::new(0),
             step_overruns: AtomicU64::new(0),

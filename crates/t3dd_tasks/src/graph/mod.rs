@@ -44,7 +44,7 @@ pub(crate) use run::{
     start_after, wait_for_run,
 };
 pub(crate) use spec::NoInput;
-pub(crate) use table::{GraphCache, GraphRuntime};
+pub(crate) use table::{GraphCache, GraphRuntime, run_retirement};
 
 /// A task of a graph, as its reference carries it (§3.5).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

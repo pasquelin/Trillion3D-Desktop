@@ -50,6 +50,8 @@ const TOKEN_KIND_MASK: u64 = 0b11;
 const TOKEN_JOB: u64 = 1;
 /// Fixed (structure): a token of a drain of a lane.
 const TOKEN_LANE: u64 = 2;
+/// Fixed (structure): a token of the retirement of the bodies replaced: no field.
+const TOKEN_RETIRE: u64 = 3;
 /// Fixed (structure): the bits of the place of a token.
 const TOKEN_PLACE_SHIFT: u32 = 40;
 /// Fixed (structure): the width of the place of a token, in bits: more than the most places of
@@ -78,6 +80,8 @@ pub(crate) enum Token {
         /// Its generation, masked by `TOKEN_GENERATION_MASK`.
         generation: u64,
     },
+    /// The retirement of the bodies replaced (`task.graph.retire`): at most one waits.
+    Retire,
 }
 
 /// A task, as the queues carry it: an index, never a pointer.
@@ -124,6 +128,7 @@ impl TaskRef {
         let (kind, place, generation) = match token {
             Token::Job { place, generation } => (TOKEN_JOB, place, generation),
             Token::Lane { case, generation } => (TOKEN_LANE, case, generation),
+            Token::Retire => (TOKEN_RETIRE, 0, 0),
         };
         Self(
             (FORM_POOLED << FORM_SHIFT)
@@ -148,6 +153,7 @@ impl TaskRef {
                 case: place,
                 generation,
             }),
+            TOKEN_RETIRE => Some(Token::Retire),
             _ => None,
         }
     }
@@ -254,6 +260,7 @@ mod tests {
                 case: 4_095,
                 generation: 7,
             },
+            Token::Retire,
         ];
         for token in tokens {
             let word = TaskRef::token(token);

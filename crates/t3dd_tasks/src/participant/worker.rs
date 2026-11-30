@@ -198,7 +198,8 @@ pub(crate) fn run_found(
         let scratch = arena.lend();
         crate::graph::run_task(shared, place, &scratch, &mut stage.graphs, task, found.band);
     } else if let Some(token) = found.task.as_token() {
-        // A token of L4 (amendment 21 point 4): a step of a job, a drain of a lane.
+        // A token of L4 (amendment 21 point 4): a step of a job, a drain of a lane, the
+        // retirement of the bodies replaced.
         let scratch = arena.lend();
         match token {
             Token::Job {
@@ -210,6 +211,7 @@ pub(crate) fn run_found(
             Token::Lane { case, generation } => {
                 crate::lane::run_drain(shared, place, found.band, &scratch, case, generation);
             }
+            Token::Retire => crate::graph::run_retirement(shared),
         }
     }
     slot.state.running.store(0, Ordering::Release);
