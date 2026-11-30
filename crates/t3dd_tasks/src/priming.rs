@@ -331,8 +331,14 @@ impl<A: Atomics> CaseWords<A> {
     }
 
     /// Reopens the end of the enlistment `number` told played only, counted in `untold` before
-    /// it can be told: the count given back when it was not to reopen.
+    /// it can be told: the count given back when another changed the mark meanwhile. The mark
+    /// is read first, after the caller's barrier, so that a fault before « played » (the common
+    /// case) counts nothing: a read after the barrier pairs with the other side as an exchange
+    /// would — whoever does not see the other's write is seen by it, and that other reopens.
     fn reopen(&self, number: u64, untold: &A::U32) {
+        if self.told.load(Ordering::Acquire) != told_mark(number, TOLD_PLAYED) {
+            return;
+        }
         untold.fetch_add(1, Ordering::AcqRel);
         if self
             .told
