@@ -69,6 +69,14 @@ impl RangeId {
 /// What `RangeBuffer::send` hands each span to: its offset in the buffer and its bytes. It
 /// gives back the bytes it took from the start of the span, from none to all of them (more
 /// count as all): fewer, and the rest waits for a later send. A refusal stops the send.
+///
+/// What it holds to: it takes of the span what the room of the region holds, its offset
+/// aligned, rounded down to the copy step of the realization, read from
+/// `GpuLimits::upload_align_bytes`: the whole span when it fits; otherwise at least one step
+/// when one step is left. It never refuses a span for being larger than the room: a lack of
+/// room says `Ok(0)`, never a refusal. What it gives back is a multiple of the copy step, unless
+/// it took the whole span. A head of a send that takes nothing keeps its place, so a callback
+/// that took all or nothing would starve it and every range behind it.
 pub type SendSpan<'a> = dyn FnMut(u64, &[u8]) -> Result<u64, GpuError> + 'a;
 
 /// A span of bytes of the buffer, its two bounds.
