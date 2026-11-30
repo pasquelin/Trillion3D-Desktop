@@ -83,10 +83,12 @@ impl Lingers {
 /// A module whose preparation starts a thread that never reads its stop: it ends once the
 /// channel its module holds closed — as the module drops, at its stop — and the test released
 /// it. Its time to end
-/// is `linger.wait_ms` under `stop_wait`, the margin alone otherwise.
+/// is `linger.wait_ms` under `stop_wait`, the margin alone otherwise. Under `trim_panics`, its
+/// trim panics.
 struct Lingering {
     seen: &'static Lingers,
     stop_wait: bool,
+    trim_panics: bool,
 }
 
 impl ModuleDefinition for Lingering {
@@ -119,14 +121,19 @@ impl ModuleDefinition for Lingering {
             }),
         )?;
         *seen.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(thread.watch());
-        Ok(Box::new(Holding { closed }))
+        Ok(Box::new(Holding {
+            closed,
+            trim_panics: self.trim_panics,
+        }))
     }
 }
 
 /// A lingering module prepared, then running: the channel of its thread, open while it
-/// lives, closed as it drops — a flag, so that closing it allocates nothing.
+/// lives, closed as it drops — a flag, so that closing it allocates nothing —; under
+/// `trim_panics`, its trim panics.
 struct Holding {
     closed: Arc<AtomicBool>,
+    trim_panics: bool,
 }
 
 impl Drop for Holding {
@@ -146,7 +153,9 @@ impl PreparedModule for Holding {
 }
 
 impl RunningModule for Holding {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
+        assert!(!self.trim_panics, "the trim panics on purpose");
+    }
 
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
@@ -179,6 +188,7 @@ static CLOSED_SEEN: Lingers = Lingers::new();
 static CLOSED: Lingering = Lingering {
     seen: &CLOSED_SEEN,
     stop_wait: false,
+    trim_panics: false,
 };
 static P_CLOSED: PresentModule = present("closed", &[], &CLOSED);
 
@@ -223,6 +233,7 @@ static EXTENDED_SEEN: Lingers = Lingers::new();
 static EXTENDED: Lingering = Lingering {
     seen: &EXTENDED_SEEN,
     stop_wait: true,
+    trim_panics: false,
 };
 static P_EXTENDED: PresentModule = present("linger", &[], &EXTENDED);
 
@@ -271,6 +282,7 @@ static OUTLIVING_SEEN: Lingers = Lingers::new();
 static OUTLIVING: Lingering = Lingering {
     seen: &OUTLIVING_SEEN,
     stop_wait: false,
+    trim_panics: false,
 };
 static P_OUTLIVING: PresentModule = present("outliving", &[], &OUTLIVING);
 
@@ -321,10 +333,57 @@ fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
     Ok(())
 }
 
+static PANICKED_SEEN: Lingers = Lingers::new();
+static PANICKED: Lingering = Lingering {
+    seen: &PANICKED_SEEN,
+    stop_wait: false,
+    trim_panics: true,
+};
+static P_PANICKED: PresentModule = present("panicked_linger", &[], &PANICKED);
+
+/// A module whose trim panics, its panic the first stop of the session, gives its thread the
+/// margin in force — a short one —, not the margin the host started with: past it, the thread
+/// is said once to outlive its stop.
+#[test]
+fn a_panic_gives_its_threads_the_grace_in_force() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_PANICKED], true, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
+    let mut service = service(SHORT_GRACE_MS)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert!(serve_until_with(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        "panicked_linger",
+        ModuleState::On
+    ));
+    let mut trimmed = TrimReport::new();
+    host.trim(TrimScope::All, &mut trimmed, None);
+    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).failed, 1);
+    let stopped = Instant::now();
+    assert!(past(stopped, SHORT_GRACE_MS));
+    for _ in 0..SERVICE_POINTS_PAST {
+        serve_with(&mut host, &mut ctx, &mut service);
+    }
+    assert_eq!(outlived(&mut heard, &commands), 1);
+    PANICKED_SEEN.release();
+    scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
 static RESTART_SEEN: Lingers = Lingers::new();
 static RESTART: Lingering = Lingering {
     seen: &RESTART_SEEN,
     stop_wait: false,
+    trim_panics: false,
 };
 static P_RESTART: PresentModule = present("restart", &[], &RESTART);
 
@@ -390,6 +449,7 @@ static LATE_SEEN: Lingers = Lingers::new();
 static LATE: Lingering = Lingering {
     seen: &LATE_SEEN,
     stop_wait: false,
+    trim_panics: false,
 };
 static P_LATE: PresentModule = present("late_restart", &[], &LATE);
 
@@ -456,6 +516,7 @@ static QUIET_SEEN: Lingers = Lingers::new();
 static QUIET: Lingering = Lingering {
     seen: &QUIET_SEEN,
     stop_wait: false,
+    trim_panics: false,
 };
 static P_QUIET: PresentModule = present("quiet_stop", &[], &QUIET);
 
@@ -648,12 +709,14 @@ static FIRST_SEEN: Lingers = Lingers::new();
 static FIRST: Lingering = Lingering {
     seen: &FIRST_SEEN,
     stop_wait: false,
+    trim_panics: false,
 };
 static P_FIRST: PresentModule = present("first_stop", &[], &FIRST);
 static SECOND_SEEN: Lingers = Lingers::new();
 static SECOND: Lingering = Lingering {
     seen: &SECOND_SEEN,
     stop_wait: false,
+    trim_panics: false,
 };
 static P_SECOND: PresentModule = present("second_stop", &[], &SECOND);
 
