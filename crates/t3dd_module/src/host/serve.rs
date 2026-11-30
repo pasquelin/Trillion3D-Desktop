@@ -864,8 +864,11 @@ impl ModuleHost {
     }
 
     /// Stops every module running, in the reverse order of the sort, in the world of `ctx`, and
-    /// drops what was prepared and not installed: the stop of the host. Gives back what they
-    /// left, which the host removed itself.
+    /// drops what was prepared and not installed: the stop of the host. A module whose
+    /// preparation runs has its switch-on said cancelled and its life ended: its handles
+    /// refuse, what it opened is closed and its threads still running are watched; the outcome
+    /// of its preparation drops when it comes. Gives back what they left, which the host
+    /// removed itself.
     pub fn stop_all(&mut self, ctx: &mut ServiceContext<'_>, cause: ChangeCause) -> LeftOver {
         let mut left_over = LeftOver::default();
         for place in (0..self.modules.len()).rev() {
@@ -879,7 +882,12 @@ impl ModuleHost {
                 Phase::Prepared(_) | Phase::Blocked(_) => {
                     self.fail_start(place, cause, codes::START_CANCELLED, None);
                 }
-                Phase::Off | Phase::Preparing => {}
+                Phase::Preparing => {
+                    // No longer the preparation under way: its outcome drops when it comes.
+                    self.modules[place].phase = Phase::Off;
+                    self.fail_start(place, cause, codes::START_CANCELLED, None);
+                }
+                Phase::Off => {}
             }
         }
         left_over

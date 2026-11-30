@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::common::{
-    Heard, Outcome, TRACK, ask, commands, head_of, prepared_host, present, result, said_host,
-    scheduler, serve_with, settings_service, until, world,
+    Heard, Inert, Outcome, TRACK, ask, commands, head_of, history, prepared_host, present, result,
+    said_host, scheduler, serve, serve_with, settings_service, until, world,
 };
 use super::opener::open_thread;
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -20,7 +20,7 @@ use t3dd_base::EngineError;
 use t3dd_command::Registry;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
+    ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
     ModuleStateSettings, PrepareContext, PreparedModule, PresentModule, RunningModule, ServeReport,
     ServiceContext, StartOutput, StopContext, codes,
 };
@@ -490,6 +490,113 @@ fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
     );
     assert_eq!(counted.count_total, 0, "{counted:?}");
     QUIET_SEEN.release();
+    scheduler.stop();
+    Ok(())
+}
+
+/// What the stalling module of the tests sees and is told.
+struct Stalls {
+    /// Whether its preparation opened its thread.
+    opened: AtomicBool,
+    /// Whether its preparation may end.
+    go: AtomicBool,
+    /// Whether its thread was asked to stop.
+    stop_seen: AtomicBool,
+    /// Whether its thread may end.
+    release: AtomicBool,
+}
+
+/// A module whose preparation opens a thread, then waits for the test: the stop of the host
+/// comes while it prepares.
+struct Stalling {
+    seen: &'static Stalls,
+}
+
+impl ModuleDefinition for Stalling {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let seen = self.seen;
+        let thread = open_thread(
+            context.opener(),
+            "test-stalling",
+            Box::new(move |thread| {
+                until(|| {
+                    if thread.should_stop() {
+                        seen.stop_seen.store(true, Ordering::Release);
+                    }
+                    seen.release.load(Ordering::Acquire)
+                });
+            }),
+        )?;
+        drop(thread);
+        seen.opened.store(true, Ordering::Release);
+        until(|| seen.go.load(Ordering::Acquire));
+        Ok(Box::new(Inert))
+    }
+}
+
+static STALLS: Stalls = Stalls {
+    opened: AtomicBool::new(false),
+    go: AtomicBool::new(false),
+    stop_seen: AtomicBool::new(false),
+    release: AtomicBool::new(false),
+};
+static STALLING: Stalling = Stalling { seen: &STALLS };
+static P_STALLING: PresentModule = present("stalling", &[], &STALLING);
+
+/// The invocation that asks the stalling module on.
+const STALLING_INVOCATION: u64 = 51;
+
+/// The stop of the host while a module prepares closes its life: its switch-on is said
+/// cancelled for the stop of the host, the thread its preparation opened is asked to stop and
+/// watched, and the outcome that comes later drops, recording nothing more.
+#[test]
+fn stop_all_during_a_preparation_closes_its_life() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_STALLING], false, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.start_failed"])?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "stalling", true, STALLING_INVOCATION)?;
+    serve(&mut host, &mut ctx);
+    assert!(until(|| STALLS.opened.load(Ordering::Acquire)));
+    let left = host.stop_all(&mut ctx, ChangeCause::HostStop);
+    assert_eq!(left, LeftOver::default(), "nothing was installed");
+    assert_eq!(host.board().state_of("stalling"), Some(ModuleState::Off));
+    let place = u64::try_from(host.board().place_of("stalling").ok_or("stalling")?)?;
+    let said: Vec<[u64; 4]> = heard
+        .said(&commands)
+        .iter()
+        .map(|(_, words)| [words[0], words[1], words[2], words[3]])
+        .collect();
+    assert_eq!(
+        said,
+        [[
+            place,
+            head_of("stalling"),
+            STALLING_INVOCATION,
+            head_of(codes::START_CANCELLED.as_str())
+        ]]
+    );
+    assert_eq!(history(&host), [(0, ChangeCause::HostStop)]);
+    assert_eq!(watched(&commands)?, 1, "its thread is watched");
+    assert!(until(|| STALLS.stop_seen.load(Ordering::Acquire)));
+    // The preparation ends: its outcome comes, and drops.
+    STALLS.go.store(true, Ordering::Release);
+    assert!(until(|| host.board().pending()));
+    serve(&mut host, &mut ctx);
+    assert_eq!(host.board().state_of("stalling"), Some(ModuleState::Off));
+    assert_eq!(history(&host), [(0, ChangeCause::HostStop)]);
+    STALLS.release.store(true, Ordering::Release);
     scheduler.stop();
     Ok(())
 }
