@@ -10,7 +10,7 @@
 //! its cost follows these sets, never the world.
 //!
 //! A lane is never copied: the closing node of the step exchanges the case where the
-//! publication wrote against a lane of the slot (three words), and the case gets the lane's
+//! publication wrote against a lane of the slot (a vector and its account), and the case gets the lane's
 //! former buffer, with its capacity, for its next round. A slot grows a lane only past its
 //! highest mark, counted; it never shrinks but by `release_capacity`, off the frame.
 
@@ -58,11 +58,13 @@ impl Lanes {
         }
     }
 
-    /// The cold path of `exchange`: one more lane than ever before.
+    /// The cold path of `exchange`: one more lane than ever before, made with the capacity of
+    /// `case`, which it gets in the exchange: one allocation, and the case keeps its room.
     #[cold]
     #[inline(never)]
     fn grow(&mut self, case: &FrameBuffer<TransformRecord>) {
-        self.lanes.push(FrameBuffer::new(case.account(), 0));
+        self.lanes
+            .push(FrameBuffer::new(case.account(), case.capacity()));
         self.grown += 1;
     }
 

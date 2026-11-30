@@ -9,8 +9,8 @@ use t3dd_base::PERMILLE;
 /// The threads past which the copies stop gaining, from `throughputs`, the best throughput
 /// measured with one thread, two, three and so on (in any unit, the same for all), and
 /// `min_gain_permille` (`frame.publish.probe.min_gain_permille`): the first count whose next
-/// gains less than that, in thousandths of its own throughput; the last count when every one
-/// gains. `None` without a throughput, or when the first is zero (nothing was copied). Exact:
+/// falls, or gains less than that, in thousandths of its own throughput; the last count when
+/// every one gains. A fall is never a gain, whatever the threshold. `None` without a throughput, or when the first is zero (nothing was copied). Exact:
 /// integers on 128 bits.
 pub fn copy_saturation_threads(throughputs: &[u64], min_gain_permille: u32) -> Option<u32> {
     let first = *throughputs.first()?;
@@ -23,8 +23,10 @@ pub fn copy_saturation_threads(throughputs: &[u64], min_gain_permille: u32) -> O
         let next = u128::from(next);
         // The gain of one thread more, against the throughput of `threads`:
         // `(next − current) / current` in thousandths, compared without a division.
-        let gain = next.saturating_sub(current) * u128::from(PERMILLE);
-        if gain < wanted * current {
+        let Some(gain) = next.checked_sub(current) else {
+            return Some(threads);
+        };
+        if gain * u128::from(PERMILLE) < wanted * current {
             return Some(threads);
         }
         current = next;

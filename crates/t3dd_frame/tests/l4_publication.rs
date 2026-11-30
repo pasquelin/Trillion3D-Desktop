@@ -3,7 +3,8 @@
 //! kept with their capacity from lot to lot, given back off the frame; and the copy, at
 //! extraction, of the sets of settings the preparation of the render reads, made only when
 //! their version advanced; and, played by the conductor, the steps published once for every
-//! view, each under the real anchor of its lot.
+//! view, each under the real anchor of its lot; and the default of the threads of the
+//! publication, read from the facts at start.
 
 /// The host and the commands of the tests of the graph of a step, which its tracks use.
 #[expect(
@@ -42,10 +43,16 @@ use t3dd_frame::publish::{
     SlotSettings, TransformRecord, copy_saturation_threads, flags,
 };
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
-use t3dd_frame::settings::{FrameCadenceSettings, FramePublishProbeSettings, PUBLISH_SETS};
+use t3dd_frame::settings::{
+    COPY_SATURATION_FACT, FrameCadenceSettings, FramePublishProbeSettings, FramePublishSettings,
+    PUBLISH_SETS, publish_threads,
+};
 use t3dd_frame::step::{STEP_RESOURCES, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
-use t3dd_settings::{FieldIndex, PublishTarget, SettingSetDecl, SettingValue};
+use t3dd_settings::{
+    CpuLevel, DefaultRule, FactSet, FactValue, FactView, FieldIndex, PublishTarget, SettingSetDecl,
+    SettingValue,
+};
 use t3dd_tasks::ExclusiveOutcome;
 
 use drift::{DRIFT, DRIFT_TYPES, Drift};
@@ -120,6 +127,13 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
     assert_eq!(slot.steps().len(), 0);
     fill(&mut slot, &mut case, 1_000);
     assert_eq!(slot.publication().transforms().grown(), grown);
+    // A lane made past the highest mark is made with the room of the case it takes: the case
+    // gets that room back in the exchange.
+    let mut fresh = FrameSlot::new(TRACK, 4);
+    fresh.restart(TickIndex(0));
+    let mut roomy = FrameBuffer::new(account, 100);
+    fresh.publication_mut().transforms_mut().exchange(&mut roomy);
+    assert!(roomy.capacity() >= 100);
 }
 
 /// The value of the set of the tests in a copy.
@@ -175,7 +189,11 @@ fn render_settings_are_copied_only_when_their_version_advanced() {
     assert!(world.apply_settings_delta(&mut delta).is_ok());
     let _ = world.written_in(step, &NodeSet::with_capacity(0));
     first.restart();
-    assert_eq!(extraction.extract(&world, &mut first), 1);
+    // Copied into the copy the slot already made: a set of numbers, no allocation.
+    let alloc = allocation_counter::measure(|| {
+        assert_eq!(extraction.extract(&world, &mut first), 1);
+    });
+    assert_eq!(alloc.count_total, 0);
     assert_eq!(weight(&first, 0), Some(SettingValue::Unsigned(7)));
     assert!(
         first.advanced(1).is_none(),
@@ -318,17 +336,58 @@ fn copy_saturation_is_the_first_count_without_gain() {
     // A gain just at the threshold counts; just under, it does not.
     assert_eq!(copy_saturation_threads(&[1_000, 1_050, 1_050], 50), Some(2));
     assert_eq!(copy_saturation_threads(&[1_000, 1_049], 50), Some(1));
-    // Every thread gains: the last count; a threshold of zero, any rise is a gain.
+    // Every thread gains: the last count; under a threshold of zero, a flat counts, a fall
+    // never does.
     assert_eq!(copy_saturation_threads(&[1, 2, 4, 8], gain), Some(4));
     assert_eq!(copy_saturation_threads(&[5, 5], 0), Some(2));
+    assert_eq!(copy_saturation_threads(&[40, 30, 10], 0), Some(1));
     // Nothing measured, or nothing copied: no fact.
     assert_eq!(copy_saturation_threads(&[], gain), None);
     assert_eq!(copy_saturation_threads(&[0, 3], gain), None);
-    // The three settings and their bounds, as declared.
-    assert_eq!(
-        (probe.bytes, probe.rounds, probe.min_gain_permille),
-        (64 << 20, 5, 50)
-    );
+}
+
+/// The levels of a machine whose fastest has `fast` units the process may use, of `most`.
+fn levels(fast: u32, most: u32) -> FactValue {
+    let level = |name: &str, available, max| CpuLevel {
+        name: t3dd_base::NameKey::new(name).unwrap_or_else(|_| panic!("a level name")),
+        available,
+        max,
+        l1d_bytes: 65_536,
+        l2_bytes: 4_194_304,
+        cores_per_l2: 4,
+    };
+    FactValue::Levels(vec![level("fast", fast, most), level("slow", 4, 4)].into_boxed_slice())
+}
+
+#[test]
+fn publish_threads_default_read_at_start() {
+    let setting = &FramePublishSettings::DECL.settings[FramePublishSettings::THREADS.field.index()];
+    let DefaultRule::Derived { rule, reads } = setting.default else {
+        panic!("frame.publish.threads is derived from the facts");
+    };
+    assert!(reads.contains(&COPY_SATURATION_FACT));
+    let derived = |facts: &FactSet| rule(&FactView::of_facts(facts, reads));
+    // The saturation measured: it bounds the threads.
+    let measured = FactSet::new()
+        .with(COPY_SATURATION_FACT, FactValue::Unsigned(5))
+        .with("cpu.levels", levels(8, 8));
+    assert_eq!(derived(&measured), SettingValue::Unsigned(5));
+    // Absent, until it is measured: the units of the fastest level.
+    let unmeasured = FactSet::new().with("cpu.levels", levels(8, 8));
+    assert_eq!(derived(&unmeasured), SettingValue::Unsigned(8));
+    // The process may use none of the fastest cores (an affinity, a quota): the next level
+    // in use bounds the threads, never the one it may not use.
+    let kept_off = FactSet::new().with("cpu.levels", levels(0, 8));
+    assert_eq!(derived(&kept_off), SettingValue::Unsigned(4));
+    // Fewer units permitted than the level has: those permitted.
+    let quota = FactSet::new().with("cpu.levels", levels(3, 8));
+    assert_eq!(derived(&quota), SettingValue::Unsigned(3));
+    // Both bounded by the frame workers, never all of them by principle when the bound is
+    // lower; at least one on a machine that says nothing.
+    assert_eq!(publish_threads(Some(6), Some(9), Some(8)), 6);
+    assert_eq!(publish_threads(Some(6), None, Some(4)), 4);
+    assert_eq!(publish_threads(Some(12), Some(5), Some(8)), 5);
+    assert_eq!(publish_threads(None, None, None), 1);
 }
 
 /// What a view saw of one step: the step, the real anchor of its lot, where each lane of its

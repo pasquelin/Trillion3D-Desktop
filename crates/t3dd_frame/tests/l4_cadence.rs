@@ -1,9 +1,8 @@
 //! The cadence of the images (`docs/design/frame.md` §3.9, §12): the case `auto` takes at
 //! each display, `follow_sim` where the display allows it, the measure of D (its centile in
 //! classes, the raw value past the last class, its slew, the raise of a starved image) without
-//! allocation, the instant an image shows, and the default of the threads of the publication
-//! read from the facts at start; and the rules of a stage, read from its own copies when a
-//! version changed them.
+//! allocation, the instant an image shows; and the rules of a stage, read from its own copies
+//! when a version changed them.
 
 /// The entry of a file of the project, shared with the tests of the graph of a step.
 #[expect(
@@ -31,14 +30,10 @@ use t3dd_frame::interp::{InterpolationMode, codes};
 use t3dd_frame::pacing::DisplayCadence;
 use t3dd_frame::publish::{TransformRecord, flags};
 use t3dd_frame::ring::FrameSlot;
-use t3dd_frame::settings::{
-    COPY_SATURATION_FACT, FrameCadenceSettings, FrameInterpolationSettings, FramePublishSettings,
-    publish_threads,
-};
+use t3dd_frame::settings::{FrameCadenceSettings, FrameInterpolationSettings};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{
-    CpuLevel, DefaultRule, FactSet, FactValue, FactView, PublishTarget, PublishedCopies,
-    SettingValue, SettingsPublisher, SettingsVersion,
+    PublishTarget, PublishedCopies, SettingValue, SettingsPublisher, SettingsVersion,
 };
 
 use l2_common::facts::session_write;
@@ -383,48 +378,6 @@ fn cadence_allocates_nothing_once_warm() {
     });
     assert_eq!(alloc.count_total, 0);
     assert!(cadence.changes() > 0);
-}
-
-/// The levels of a machine whose fastest has `fast` units available.
-fn levels(fast: u32) -> FactValue {
-    let level = |name: &str, available| CpuLevel {
-        name: t3dd_base::NameKey::new(name).unwrap_or_else(|_| panic!("a level name")),
-        available,
-        max: available,
-        l1d_bytes: 65_536,
-        l2_bytes: 4_194_304,
-        cores_per_l2: 4,
-    };
-    FactValue::Levels(vec![level("fast", fast), level("slow", 4)].into_boxed_slice())
-}
-
-#[test]
-fn publish_threads_default_read_at_start() {
-    let setting = &FramePublishSettings::DECL.settings[FramePublishSettings::THREADS.field.index()];
-    let DefaultRule::Derived { rule, reads } = setting.default else {
-        panic!("frame.publish.threads is derived from the facts");
-    };
-    assert!(reads.contains(&COPY_SATURATION_FACT));
-    // The saturation measured: it bounds the threads.
-    let measured = FactSet::new()
-        .with(COPY_SATURATION_FACT, FactValue::Unsigned(5))
-        .with("cpu.levels", levels(8));
-    assert_eq!(
-        rule(&FactView::of_facts(&measured, reads)),
-        SettingValue::Unsigned(5)
-    );
-    // Absent, until it is measured: the units of the fastest level.
-    let unmeasured = FactSet::new().with("cpu.levels", levels(8));
-    assert_eq!(
-        rule(&FactView::of_facts(&unmeasured, reads)),
-        SettingValue::Unsigned(8)
-    );
-    // Both bounded by the frame workers, never all of them by principle when the bound is
-    // lower; at least one on a machine that says nothing.
-    assert_eq!(publish_threads(Some(6), Some(9), Some(8)), 6);
-    assert_eq!(publish_threads(Some(6), None, Some(4)), 4);
-    assert_eq!(publish_threads(Some(12), Some(5), Some(8)), 5);
-    assert_eq!(publish_threads(None, None, None), 1);
 }
 
 /// The copies of the stage `name` at the start of an image, once the buffer `version` holds for

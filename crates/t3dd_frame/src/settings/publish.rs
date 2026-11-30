@@ -103,7 +103,8 @@ pub struct FramePublishSettings {
     /// The threads the publication of a step runs on: the fewest of the frame workers and of
     /// the threads past which the copies of the processor stop gaining
     /// (`memory.copy_saturation_threads`, measured in the background); until that is
-    /// measured, the units of the fastest level of cores, bounded by the frame workers.
+    /// measured, the units of the fastest level of cores the process may use, bounded by the
+    /// frame workers.
     #[reflect(range(1..=PUBLISH_THREADS_MOST), unit = "count(threads)")]
     #[setting(default = derived(publish_threads_rule, reads = ["task.frame_workers", "memory.copy_saturation_threads", "cpu.levels"]),
               origin = "measure: bench/resultats/P1/prep-frame-attente.json, part D, on the machine of measure only (5 to 7 threads, a collapse at 11 and 12); the other platforms to measure",
@@ -175,7 +176,13 @@ fn publish_threads_rule(view: &FactView<'_>) -> SettingValue {
     let saturation = view
         .unsigned(COPY_SATURATION_FACT)
         .and_then(|threads| u32::try_from(threads).ok());
-    let fastest = view.levels(LEVELS).first().map(|level| level.available);
+    // The fastest level in use: one whose cores the process may not use bounds nothing (an
+    // affinity, a quota or a mode of energy that leaves only the slower cores).
+    let fastest = view
+        .levels(LEVELS)
+        .iter()
+        .map(|level| level.available.min(level.max))
+        .find(|&units| units > 0);
     SettingValue::Unsigned(u64::from(publish_threads(workers, saturation, fastest)))
 }
 
