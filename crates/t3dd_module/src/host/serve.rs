@@ -1201,7 +1201,14 @@ impl ModuleHost {
                 // What it prepared or kept drops before its life ends.
                 drop(core::mem::replace(&mut module.phase, Phase::Off));
             }
-            let said = core::mem::take(&mut module.starting);
+            // Said once: a switch-on posted, or asked by a command and not posted yet — one
+            // that waits for a thread or an offer of an earlier life.
+            let said = core::mem::take(&mut module.starting)
+                || self
+                    .board
+                    .entries
+                    .get(at)
+                    .is_some_and(super::board::BoardEntry::start_pending);
             self.ask(at, false);
             if !preparing {
                 if alive {
