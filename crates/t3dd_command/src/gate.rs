@@ -161,6 +161,12 @@ enum Checked {
 /// The main track: the one that accepts the global commands.
 pub const MAIN_TRACK: TrackId = TrackId::from_raw(0);
 
+/// Fixed (format): the longest key of request, in bytes, on every route. A field of the
+/// format a client makes without reading the settings of its host: a bound that changed from
+/// one project to another would make a key good here and refused there, and calling again
+/// would no longer be safe. It holds a UUID (36) or a hash in hexadecimal (64), with room.
+pub const REQUEST_KEY_MAX_BYTES: u32 = 128;
+
 /// The confirmations that wait for a person: fixed places, each a box of one call.
 pub(crate) struct Confirmations {
     /// The places, as many as `confirmation.max_pending`; taken and given back under the
@@ -549,6 +555,17 @@ impl Registry {
             source.origin,
             source.author,
         ));
+        // A key out of its bounds is refused before it is copied, noted or kept anywhere.
+        if request.request_key.is_some_and(|key| {
+            key.is_empty()
+                || u32::try_from(key.len()).map_or(true, |bytes| bytes > REQUEST_KEY_MAX_BYTES)
+        }) {
+            envelope.fail(CommandError::new(
+                codes::INVALID_ARGUMENTS,
+                t3dd_base::message!("the key of request is empty or too long"; hint = "a key of request holds 1 to 128 bytes: a UUID fits"),
+            ));
+            return CallTicket::Ready(envelope);
+        }
         envelope.request_key = request.request_key.map(str::to_owned);
         envelope.dry_run = request.dry_run;
         envelope.group = request.group;

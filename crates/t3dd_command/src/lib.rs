@@ -135,7 +135,9 @@ pub use error::{CommandError, RegistrationError};
 pub use events::{
     EVENT_PAYLOAD_WORDS, EventRecord, EventSorter, EventsRead, SubscriptionId, TopicId,
 };
-pub use gate::{CallArgs, CallRequest, CallTicket, MAIN_TRACK, RecordedStamp};
+pub use gate::{
+    CallArgs, CallRequest, CallTicket, MAIN_TRACK, REQUEST_KEY_MAX_BYTES, RecordedStamp,
+};
 pub use history::{
     ChangeKey, DocumentAccess, EditExpectations, HistoryBounds, HistoryOutcome, HistoryStore,
     NoDocuments, OpenDocuments, RecordedStep, Step, StepSink, TileDiff, TileTarget, UndoCtx,

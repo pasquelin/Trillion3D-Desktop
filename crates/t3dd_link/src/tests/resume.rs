@@ -470,6 +470,30 @@ fn a_joined_call_hears_the_expiry_of_its_parked_call_at_its_hour() -> Outcome {
 }
 
 #[test]
+fn a_long_key_over_the_link_is_refused() -> Outcome {
+    let (registry, jobs) = probe::registry()?;
+    let served = serve_with(Arc::clone(&registry), LinkSettings::default(), |_| {})?;
+    let mut client = served.client()?;
+    let longest = usize::try_from(t3dd_command::REQUEST_KEY_MAX_BYTES)?;
+    let key = "k".repeat(longest + 1);
+    let keyed = ClientCall {
+        request_key: Some(&key),
+        wait_ms: WAITS_FOR_ITS_JOB_MS,
+        ..ClientCall::new("probe.text.run", r#"{"bytes":1}"#)
+    };
+    let refused = client.call(&keyed)?;
+    assert!(
+        text(&refused)?.contains("command.invalid_arguments"),
+        "{}",
+        text(&refused)?
+    );
+    // Refused at the gate: nothing ran, and the refusal does not carry the key back.
+    assert!(!text(&refused)?.contains(&key));
+    assert_eq!(jobs.given(), 0);
+    Ok(())
+}
+
+#[test]
 fn the_sources_kept_follow_the_places_posted() -> Outcome {
     let opened = LinkSettings::default();
     let mut stepped = Stepped::open(opened.clone())?;

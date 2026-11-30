@@ -1233,3 +1233,47 @@ fn an_expired_confirmation_is_said_resolved() -> Outcome {
     assert_ne!(again.invocation, asked.invocation);
     Ok(())
 }
+
+#[test]
+fn a_key_longer_than_its_bound_is_refused_before_any_copy() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, MAIN)?;
+    let mut source = keeping();
+    let longest = usize::try_from(crate::gate::REQUEST_KEY_MAX_BYTES)?;
+    let args = value_args(9);
+    for key in ["k".repeat(longest + 1), String::new()] {
+        let refused =
+            ready(registry.call(&mut source, CallRequest::json("demo.set", &args).key(&key)))?;
+        assert_eq!(refused.error_code(), Some(codes::INVALID_ARGUMENTS));
+        // Neither carried by its refusal nor noted.
+        assert!(refused.request_key.is_none(), "{refused:?}");
+        assert!(source.request_keys.is_empty());
+    }
+    // At its bound, the key is taken.
+    let key = "k".repeat(longest);
+    assert!(matches!(
+        registry.call(&mut source, CallRequest::json("demo.set", &args).key(&key)),
+        CallTicket::Queued(_)
+    ));
+    assert_eq!(source.request_keys.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_kept_answer_holds_its_key_once() -> Outcome {
+    let registry = registry()?;
+    let mut source = keeping();
+    let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("once");
+    let first = ready(registry.call(&mut source, call()))?;
+    source.remember(&first, 0);
+    // The table holds the key; the answer kept holds none.
+    assert!(source.request_keys.iter().all(|entry| match &entry.state {
+        crate::endpoint::KeyState::Kept { envelope, .. } => envelope.request_key.is_none(),
+        crate::endpoint::KeyState::Running(_) => false,
+    }));
+    // Given back, it carries its key.
+    let again = ready(registry.call(&mut source, call()))?;
+    assert_eq!(again.invocation, first.invocation);
+    assert_eq!(again.request_key.as_deref(), Some("once"));
+    Ok(())
+}

@@ -37,9 +37,6 @@ const STEP_KEY: &str = "$step";
 /// The key of the JSON pointer of a reference.
 const POINTER_KEY: &str = "pointer";
 
-/// Fixed (format): the longest key of request of a call, a limit of the protocol.
-const REQUEST_KEY_MAX_BYTES: u32 = 128;
-
 /// The arguments of `command.call`.
 #[crate::command_args]
 #[reflect(name = "command.call_args", default)]
@@ -55,7 +52,7 @@ pub struct CallByNameArgs {
     /// How long to wait for a job, in milliseconds.
     pub wait_ms: u32,
     /// The key of request: a call sent again with the same key answers the first result.
-    #[reflect(length(1..=REQUEST_KEY_MAX_BYTES))]
+    #[reflect(length(1..=crate::gate::REQUEST_KEY_MAX_BYTES))]
     pub request_key: Option<String>,
 }
 

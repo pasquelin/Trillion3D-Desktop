@@ -386,7 +386,10 @@ impl CallSource {
                 return match &entry.state {
                     KeyState::Running(first) => KeyLookup::Running(*first),
                     KeyState::Kept { envelope, .. } => {
-                        KeyLookup::Kept(Box::new(envelope.duplicate()))
+                        // Kept without its key, which the table holds: given back with it.
+                        let mut kept = Box::new(envelope.duplicate());
+                        kept.request_key = Some(String::from(&*entry.key));
+                        KeyLookup::Kept(kept)
                     }
                 };
             }
@@ -519,8 +522,11 @@ impl CallSource {
         if nothing_ran {
             self.request_keys.remove(at);
         } else {
+            // One copy of the key, the table's: the answer is kept without it.
+            let mut kept = Box::new(envelope.duplicate());
+            kept.request_key = None;
             entry.state = KeyState::Kept {
-                envelope: Box::new(envelope.duplicate()),
+                envelope: kept,
                 bytes,
             };
             self.request_keys_held = self.request_keys_held.saturating_add(bytes);
