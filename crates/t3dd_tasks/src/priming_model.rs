@@ -284,44 +284,76 @@ impl Case {
 
 /// The pump tells a live case played everywhere while its task fails on a late thread: the
 /// fault is still to tell after both — reopened by the pump or by the failer, once — and the
-/// count of the ends untold holds it, one; a pump that sees the case failed sees it counted.
+/// count of the ends untold holds it, one; a pump that sees the case failed sees it counted, or
+/// told. With a withdrawal racing them too (a module turned off, or the stop): the count comes
+/// back to zero, the case is free, and nothing is left to tell.
 #[test]
 fn a_fault_after_played_is_told_too() {
-    checker().check(|| {
-        let case = Case::live();
-        let untold = Arc::new(AtomicU32::new(1));
-        let pump = {
-            let (case, untold) = (Arc::clone(&case), Arc::clone(&untold));
-            thread::spawn(move || {
-                if case.words.tell_played(1) {
-                    untold.fetch_sub(1, Ordering::AcqRel);
-                    case.words.reopen_if_failed(1, &untold);
-                }
-                if phase_of(case.words.seen()) == FAILED {
-                    assert!(
-                        untold.load(Ordering::Acquire) >= 1,
-                        "a fault seen failed before it was counted"
-                    );
-                }
-            })
-        };
-        let _kept = case.fail_and(|| case.words.reopen_while_failing(1, &untold));
-        assert!(pump.join().is_ok());
-        assert!(
-            !case.words.is_told(1, phase_of(case.words.seen())),
-            "a fault after played left untold"
-        );
+    checker().check(|| fault_after_played(false));
+    checker().check(|| fault_after_played(true));
+}
+
+/// The model of `a_fault_after_played_is_told_too`, its enlistment `withdrawn` meanwhile or not.
+fn fault_after_played(withdrawn: bool) {
+    let case = Case::live();
+    let untold = Arc::new(AtomicU32::new(1));
+    let pump = {
+        let (case, untold) = (Arc::clone(&case), Arc::clone(&untold));
+        thread::spawn(move || {
+            if case.words.tell_played(1) {
+                untold.fetch_sub(1, Ordering::AcqRel);
+                case.words.reopen_if_failed(1, &untold);
+            }
+            if phase_of(case.words.seen()) == FAILED {
+                assert!(
+                    untold.load(Ordering::Acquire) >= 1 || case.words.is_told(1, FAILED),
+                    "a fault seen failed before it was counted"
+                );
+            }
+        })
+    };
+    let withdrawal = withdrawn.then(|| {
+        let (case, untold) = (Arc::clone(&case), Arc::clone(&untold));
+        thread::spawn(move || {
+            if case.words.retire(1) {
+                untold.fetch_sub(1, Ordering::AcqRel);
+            }
+        })
+    });
+    let _kept = case.fail_and(|| case.words.reopen_while_failing(1, &untold));
+    assert!(pump.join().is_ok());
+    if let Some(withdrawal) = withdrawal {
+        assert!(withdrawal.join().is_ok());
         assert_eq!(
             untold.load(Ordering::Acquire),
-            1,
-            "the fault not counted once"
+            0,
+            "a count left after the withdrawal"
         );
         assert_eq!(
             case.words.tell_last(1),
-            Some(true),
-            "the fault told without its count"
+            None,
+            "an end left to tell after the withdrawal"
         );
-    });
+        assert!(
+            case.words.claim(2),
+            "the case left taken after the withdrawal"
+        );
+        return;
+    }
+    assert!(
+        !case.words.is_told(1, phase_of(case.words.seen())),
+        "a fault after played left untold"
+    );
+    assert_eq!(
+        untold.load(Ordering::Acquire),
+        1,
+        "the fault not counted once"
+    );
+    assert_eq!(
+        case.words.tell_last(1),
+        Some(true),
+        "the fault told without its count"
+    );
 }
 
 /// The word of a case moves by number and phase: (a) a reader that copied the enlistment 1
