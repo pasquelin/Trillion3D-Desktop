@@ -5,8 +5,8 @@
 | **Chantier** | P3b |
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
-| **Date** | 2026-11-16 |
-| **Modules UE parcourus** | UnrealEd, LevelEditor, PropertyEditor, EditorFramework, ContentBrowser, ContentBrowserData, Slate, SlateCore, SlateRHIRenderer, CoreUObject, Core, Engine (clients de vue), Launch, InteractiveToolsFramework, TypedElementFramework, TypedElementRuntime, SourceControl, DirectoryWatcher ; plugins expérimentaux d'automatisation (présence et esprit seulement) |
+| **Date** | 2026-11-16 (section 17 ajoutée le 2026-11-30) |
+| **Modules UE parcourus** | UnrealEd, LevelEditor, PropertyEditor, EditorFramework, ContentBrowser, ContentBrowserData, Slate, SlateCore, SlateRHIRenderer, CoreUObject, Core, Engine (clients de vue), Launch, InteractiveToolsFramework, TypedElementFramework, TypedElementRuntime, SourceControl, DirectoryWatcher ; plugins expérimentaux d'automatisation (présence et esprit seulement) ; pour la section 17 : ApplicationCore (Windows, Mac, Linux), MainFrame, Settings, EditorSettingsViewer, ProjectSettingsViewer, DesktopPlatform, MacMenu, AppFramework |
 | **Design associé** | `docs/design/editeur.md` (P3b) ; `docs/design/editeur-complet.md` et `docs/design/mode-play.md` (P8) |
 
 ## 1. Périmètre
@@ -17,7 +17,9 @@ Cette spec décrit l'éditeur d'Unreal tel qu'il se comporte : sa place dans le 
 
 Renvois : build et rechargement à chaud du code (`modules-et-build`), cook et registre d'assets (`assets-registre-et-cook`), scripting et automatisation de l'éditeur (`pilotage-et-automatisation`), modèle objet, réflexion, ramasse-miettes (`core-modele-objet`), boucle de frame (`core-boucle-de-frame`), présentation (`presentation-et-latence`), RHI (`rhi`).
 
-Hors lecture : docking et gestion des onglets, éditeurs d'assets spécialisés (matériaux, animation, Blueprint, Sequencer), World Partition éditeur, pipeline d'import, VR, mobile. Les points non lus sont repris en section 15.
+La section 17 décrit l'éditeur comme application de bureau (fenêtres, en-têtes, menus, dialogues, surfaces ouvertes par-dessus le contenu, notifications, glisser-déposer, écrans multiples) sur Windows, macOS et Linux ; le docking y est lu seulement pour ce qui crée, place et enregistre des fenêtres.
+
+Hors lecture : docking et gestion des onglets (hors fenêtres, voir section 17), éditeurs d'assets spécialisés (matériaux, animation, Blueprint, Sequencer), World Partition éditeur, pipeline d'import, VR, mobile. Les points non lus sont repris en section 15.
 
 ## 2. Rôle du système
 
@@ -264,7 +266,7 @@ Constats de lecture, pas mesures.
 
 ## 15. Limites de cette spec
 
-- Non lus : docking et gestion des onglets, disposition persistée, fenêtre principale ; éditeurs d'assets spécialisés ; World Partition et instances de niveau côté éditeur ; pipeline d'import ; vignettes en détail ; accessibilité et saisie de texte.
+- Non lus : docking et gestion des onglets (lus pour la création, le placement et l'enregistrement des fenêtres seulement : section 17), éditeurs d'assets spécialisés ; World Partition et instances de niveau côté éditeur ; pipeline d'import ; vignettes en détail ; accessibilité et saisie de texte.
 - Non lus ou peu lus, et dont les designs de P3b auront besoin : la relecture de début de chantier doit les lire d'abord.
   - panneaux ancrables et disposition persistée ;
   - arbre de scène (hiérarchie des objets de la scène) ;
@@ -326,4 +328,219 @@ Règle : `docs/regles/09-tout-pilotable.md`. Inventaire de ce qu'UE permet de d�
 | Piloter toute l'interface par simulation d'entrées | action | plugin expérimental d'automatisation d'interface | partiel | existe parce que les commandes sont fermées |
 | Lancer l'éditeur sans fenêtre | action | exécutables sans interface (commandlets), arguments de ligne de commande | partiel | le périmètre des commandes disponibles est limité |
 
-Trous à ne pas reproduire : commandes d'interface fermées (pas de nom, d'arguments ni de résultat), absence de lecture de l'historique et de la sélection par commande, impossibilité de piloter les réglages de Play sans interface, dialogues modaux dans les chemins de sauvegarde et de rechargement, absence d'abonnement externe aux événements d'éditeur.
+Trous à ne pas reproduire : commandes d'interface fermées (pas de nom, d'arguments ni de résultat), absence de lecture de l'historique et de la sélection par commande, impossibilité de piloter les réglages de Play sans interface, dialogues modaux dans les chemins de sauvegarde et de rechargement, absence d'abonnement externe aux événements d'éditeur. Les actions de fenêtre (ouvrir un réglage, placer une fenêtre, lister les fenêtres) sont inventoriées en 17.10.
+
+## 17. L'éditeur comme application de bureau : fenêtres et surfaces du système
+
+Section ajoutée le 2026-11-30, à la demande du mainteneur (DEC-275 : l'éditeur est une application native qui utilise le système, avec pour référence de comportement l'éditeur d'Unreal). Elle décrit ce que fait l'éditeur d'Unreal en tant qu'application de bureau, sur Windows, macOS et Linux, tel que le source le montre. Elle ne décide rien pour notre moteur.
+
+Méthode et lecture : source lu seulement, rien lancé. La colonne « Source » renvoie aux repères L17-n de la trace locale de lecture (fichiers, fonctions et lignes), conformément à la règle d'écriture des specs ; aucun nom de fichier ni de classe n'est donné ici. Les consoles de jeu, Android, iOS et la réalité virtuelle ne sont pas lus. Les noms de bibliothèques ou de systèmes (SDL, OLE, Wayland, X11, Cocoa) sont ceux des systèmes eux-mêmes, pas ceux d'Unreal.
+
+Une idée reçue à corriger d'entrée : Unreal n'a pas de « fenêtre du système avec barre de titre du système ». Toutes ses fenêtres de bureau sont des fenêtres du système sans bandeau de titre natif, dont l'en-tête est dessiné par son cadre d'interface Slate ; ce que le système fait pour elles (déplacer, redimensionner, agrandir, menu système, cadre) est obtenu en répondant au système sur la zone sous le pointeur. C'est exactement ce que le mainteneur demande pour notre éditeur (en-tête à nous, boutons du système dans cet en-tête) ; la spec montre comment Unreal s'y prend sur chaque système et ce qui y est fragile.
+
+### 17.1 La fenêtre principale et son en-tête
+
+| Point | Windows | macOS | Linux | Source |
+|---|---|---|---|---|
+| Barre de titre | Dessinée par Slate : 34 unités de haut (valeur figée), fond actif ou inactif, titre centré (depuis Windows 8), icône d'application à gauche. Aucune fenêtre lue ne demande la barre native (l'option existe, valeur par défaut : non). | Dessinée par Slate dans la même bande, titre centré ; le système fournit les trois boutons ronds. | Dessinée par Slate, titre à gauche (défaut générique). | L17-1, L17-5, L17-6 |
+| Création de la fenêtre | Créée comme fenêtre « surgissante » sans cadre, puis passée en style « légende + menu système + cadre épais + boutons réduire et agrandir » sans les afficher : le système garde ainsi déplacement, redimensionnement, animations et ancrage de bord, alors que le dessin du cadre est coupé (rendu non client désactivé, peinture non client interceptée). | Créée comme fenêtre « titrée » à contenu pleine taille, barre de titre transparente, titre masqué, fond clair avec ombre du système. | Fenêtre SDL sans bordure, redimensionnable si la définition le demande ; X11 et Wayland. | L17-2, L17-3, L17-4 |
+| Boutons de fenêtre (réduire, agrandir ou restaurer, fermer) | Dessinés par Slate : trois boutons à images pour repos, survol, appui et désactivé ; réduire et agrandir appellent la fenêtre native ; fermer demande la destruction de la fenêtre. Pas de bouton quitter le plein écran fenêtré : le bouton agrandir en tient lieu. | Boutons du système, dessinés par lui par-dessus le contenu ; l'éditeur réserve 64 sur 10 unités à gauche (valeur figée) et aligne le menu sur eux. Les boutons peuvent être cachés pour une fenêtre. Plein écran natif disponible. | Dessinés par Slate comme sur Windows. | L17-3, L17-7 |
+| Déplacer la fenêtre | Le système déplace seul : à chaque test de zone, l'application demande à Slate la zone sous le pointeur et répond par le code de « légende » ; le système gère aussi le double clic sur la légende (agrandir ou restaurer), la boucle de déplacement, le clic droit (menu système). | Pas de test de zone par le système : à chaque mouvement de souris, l'éditeur interroge Slate et règle la fenêtre « déplaçable » et « déplaçable par le fond » selon que la zone est la légende ou un bord ; le clic suivant déplace alors la fenêtre. | SDL demande la zone à chaque test ; seule la zone « légende » répond « déplaçable » ; le gestionnaire de fenêtres fait le reste. | L17-2, L17-3, L17-4 |
+| Redimensionner | Cadre épais du système ; l'application répond par les 8 codes de bord et de coin ; taille minimale et maximale données au système. Pendant le redimensionnement, l'application attend la prochaine synchronisation verticale du compositeur du système avant de rendre la main au système. | Redimensionnement par le système (fenêtre déclarée redimensionnable) ; un clic gauche en zone de bord n'est pas transmis à Slate. | SDL : 8 codes de redimensionnement répondus par zone ; sous Wayland aussi. | L17-2, L17-3, L17-4 |
+| Double clic sur l'en-tête | Géré par le système (légende) ; en plein écran, Slate l'intercepte pour basculer. | Réduire si la préférence système « réduire au double clic » est active, sinon zoom : la préférence système est lue. | Aucun traitement lu ; dépend du gestionnaire de fenêtres. `[à vérifier : observer sur X11 et Wayland]` | L17-3, L17-4 |
+| Clic droit sur l'en-tête | Menu système natif (la ligne « fermer » en est retirée pour éviter la fermeture par erreur au double clic sur l'icône). L'icône d'application se déclare « menu système » : clic = menu, double clic = fermer. | Rien d'ajouté lu. | Rien lu. | L17-2, L17-3 |
+| Bords | Zone de bord = marge réglable par fenêtre ; les coins sont agrandis de 5 unités de tolérance (valeur figée) par rapport au bord réel. Bords inactifs pendant qu'un menu est ouvert, fenêtre maximisée ou plein écran. | Un bord compte comme « déplaçable » pour le système afin de laisser le redimensionnement natif. | Idem Windows pour le calcul de zone. | L17-1 |
+| Fenêtre maximisée | Le système fait déborder la fenêtre hors de l'écran du double de la largeur du cadre ; l'application recalcule la zone cliente vers l'intérieur et décale ses tests de zone. | Zoom du système. | Selon le gestionnaire de fenêtres. | L17-2, L17-3 |
+| Menu de l'application | Un menu Slate placé dans l'en-tête, à droite de l'icône, uniquement dans une fenêtre qui porte un onglet « majeur » et dont le gestionnaire d'onglets l'autorise. Aucune barre de menus native. | Barre de menus du système : un menu « application » (à propos, préférences, services, masquer, quitter) et un menu « fenêtre » standard créés au démarrage, plus les menus de l'éditeur convertis depuis leur description Slate. Les touches équivalentes sont celles du système. | Comme Windows : menu Slate dans l'en-tête. | L17-7 |
+
+Remarques de lecture, en vrac :
+
+- Le même chemin de création sert à toutes les fenêtres : une « définition » commune (type, emplacement et taille souhaités, bordure du système oui ou non, transparence, barre des tâches oui ou non, toujours au-dessus, accepte l'entrée, politique d'activation, boutons, modale, régulière, cadre de redimensionnement, taille changeant souvent, échelle gérée à la main) est remplie par Slate et interprétée par chaque plateforme. L'écart entre plateformes tient presque entièrement à cette interprétation (L17-17).
+- L'alignement du titre (gauche ou centre) est une propriété de la plateforme (L17-5).
+- Dans les fenêtres d'ancrage, l'en-tête n'est pas une bande séparée : la bande d'onglets est l'en-tête. La zone d'ancrage réserve dans l'une de ses piles d'onglets la place de l'icône et des boutons, décale ses barres latérales de 35 unités quand un menu est présent, et fabrique elle-même la barre de titre (L17-7, L17-9).
+- Un widget peut déclarer sa zone (légende, menu système, bord) : c'est ainsi que le titre, l'icône et les zones libres de la bande d'onglets deviennent « légende ». Un widget cliquable (bouton, onglet) reste en zone cliente : le système ne le voit pas. Aucun widget ne déclare « bouton agrandir », « bouton réduire » ou « bouton fermer » : le menu d'ancrage de Windows 11 au survol du bouton agrandir n'est donc pas obtenu `[à vérifier : observer sous Windows 11]` (L17-2).
+- Le menu de l'application sous macOS est reconstruit à partir de la description Slate ; l'état de chaque ligne (titre, touche, coche, activé) est un cache mis à jour côté jeu, jamais quand le viewport de jeu a le focus, et seulement si une fenêtre régulière est visible (L17-7).
+- Taille minimale de la fenêtre principale : 900 sur 640 (figée). Taille et position par défaut des fenêtres de réglages : 65 % de la zone de travail de l'écran principal (L17-6).
+
+### 17.2 Les fenêtres secondaires
+
+**Réglages du projet, préférences de l'éditeur, gestionnaire de modules.** Ce sont des onglets de rôle « nomade » (déposables dans n'importe quelle fenêtre) enregistrés auprès du gestionnaire d'onglets global ; l'éditeur et le projet les ouvrent par la même demande (« invoquer l'onglet »). La disposition par défaut les place, fermés, dans une zone à part ; à la première ouverture, la zone s'ouvre dans sa propre fenêtre du système, de 65 % de la zone de travail principale. L'utilisateur peut tirer l'onglet dans la fenêtre principale (il s'y ancre) ou le détacher à nouveau. Une seule instance par type d'onglet : redemander ramène l'onglet vivant au premier plan en attirant l'attention (L17-6, L17-8, L17-9). Sous macOS, « préférences » du menu de l'application ouvre ce même onglet sur la catégorie d'apparence (L17-7).
+
+**Fenêtres flottantes et onglet détaché.** Tirer un onglet hors d'une bande crée une fenêtre-fantôme (type « décor de curseur » : sans entrée, toujours au-dessus, transparente à 45 %, taille bornée à 800 unités) qui suit le curseur ; ce n'est pas un glisser-déposer du système mais une opération simulée par Slate (voir 17.6). Au lâcher : sur une cible d'ancrage (bande d'onglets ou croix de cibles), l'onglet est redocké et le fantôme disparaît ; sur rien, une vraie fenêtre du système est créée à la position du fantôme, sans barre native, de taille déduite du contenu plus l'en-tête. Elle est enfant natif de la fenêtre racine pour les onglets majeurs et nomades, ou de la fenêtre du gestionnaire d'onglets pour les autres. Quand la dernière pile d'une zone se vide, la fenêtre est détruite ; pendant un glisser-déposer elle est seulement masquée, car certaines plateformes ne supportent pas la destruction en cours de glisser (L17-9).
+
+**En-tête des fenêtres secondaires.** Le même mécanisme que la fenêtre principale (bande d'onglets comme en-tête, boutons Slate sur Windows et Linux, boutons du système sur macOS). Les fenêtres de dialogue et de sélecteur de couleur ont l'en-tête Slate simple (titre et boutons), sans min ni max (L17-1, L17-11, L17-16).
+
+**Lien avec la fenêtre principale.**
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| Parenté | Propriétaire du système : la fille reste au-dessus de la mère et la suit à la réduction. Le style « fenêtre d'application » est cependant demandé pour toute fenêtre régulière, ce qui donne normalement un bouton dans la barre des tâches, alors qu'un commentaire du gestionnaire d'onglets affirme que les fenêtres filles n'y apparaissent pas `[à vérifier par observation]`. | Aucun lien parent-enfant du système n'est créé dans le code lu ; l'ordre repose sur les niveaux de fenêtre (normal, flottant pour une modale). Les fenêtres régulières sont inscrites au menu « Fenêtre » du système. `[à vérifier : ordre des fenêtres filles, réduction avec la mère]` | Parent SDL pour les dialogues modaux et les fenêtres « utilitaires », mais le type de chaque fenêtre est déduit d'une combinaison de drapeaux de sa définition (voir EDT-F26). Sous Wayland pur, un niveau supérieur ne se positionne pas : tout niveau supérieur est ramené à la position (0, 0). |
+| Barre des tâches | Fenêtre régulière : oui (demandé). Menus, bulles, notifications, fantômes : non. | Fenêtre régulière : Dock via le menu Fenêtre. Autres : ni inscrites ni cyclables. | Non pour les utilitaires, menus, bulles, notifications. |
+| Toujours au-dessus | Seulement bulles et fantômes. | Niveaux : menu = statut, bulle = menu surgissant, notification = panneau modal, fantôme = barre de menus. | Drapeau « toujours au-dessus » pour bulles et fantômes. |
+
+**Ce qui est gardé d'une session à l'autre.** La disposition entière (zones, piles, onglets, fenêtres, séparateurs) est enregistrée dans un fichier de configuration d'utilisateur sous un nom de disposition versionné (un changement de version abandonne les anciennes avec un message). Pour chaque fenêtre : position, taille cliente (hors bordure, divisée par l'échelle de l'écran du coin haut gauche, donc indépendante de l'échelle), indicateur maximisé (la taille non maximisée est alors retenue). L'écran n'est pas mémorisé, seulement les coordonnées. À la restauration, un coin hors de l'étendue virtuelle des écrans ramène la fenêtre dans la zone de travail préférée. Enregistrement : cinq secondes (valeur figée) après la dernière ouverture, fermeture, relocalisation d'onglet ou glissement de séparateur, replanifié à chaque nouvelle demande, et à la fermeture du gestionnaire. Un simple déplacement ou redimensionnement de fenêtre ne déclenche aucun enregistrement. L'utilisateur peut nommer et recharger des dispositions (L17-9, L17-10).
+
+### 17.3 Dialogues et alertes
+
+- **Dans l'éditeur, une boîte de message, de confirmation ou de choix est une fenêtre Slate**, pas l'alerte du système : un point d'entrée unique, branché par l'éditeur au démarrage, remplace l'alerte de la plateforme. La fenêtre a son titre, une taille automatique, ni réduire ni agrandir, et s'ouvre au centre de la zone de travail préférée (L17-11).
+- **Modale = boucle imbriquée sur le thread de jeu.** À l'ouverture, la fenêtre est empilée, les bulles sont fermées, toute capture de souris est relâchée, le mode souris précise est coupé, la fenêtre est parentée à la fenêtre régulière active (sinon à la principale). Puis le moteur n'est plus tické : une boucle de Slate (au plus 60 passes par seconde, valeur figée) pompe le système, tique et dessine l'interface jusqu'à la fermeture de la modale en tête. Les autres fenêtres ne sont pas désactivées au niveau du système : Slate jette leur entrée ; au test de zone elles répondent « zone cliente » pour qu'on voie le retour visuel d'un clic sur une fenêtre non modale. Seules la modale en tête et ses descendantes reçoivent l'entrée. Une variante pour les tâches lentes rend la boucle à l'appelant (L17-11).
+- **Alerte du système, réservée aux moments où l'éditeur n'a pas encore branché ses boîtes** : avant le démarrage de l'interface, dans les outils en ligne de commande, sur erreur fatale. Windows : boîte de message système. macOS : alerte du système (les libellés de boutons « OK », « Yes », « No » sont en anglais, écrits en dur). Linux : boîte de message SDL. En mode sans surveillance, aucune boîte : la valeur par défaut est renvoyée et un message est journalisé (L17-11).
+- **Ouvrir, enregistrer, choisir un dossier.** Windows : boîtes communes du système (composants COM), exécutées en mode « modal système » (toutes les fenêtres désactivées au niveau du système, menus et bulles fermés avant). macOS : panneaux d'ouverture et d'enregistrement du système exécutés de façon modale sur le fil principal de l'application (capture souris relâchée avant, modificateurs de clavier réinitialisés après). **Linux : boîtes dessinées par Slate** (un module à part, avec aussi un choix de police maison) : il n'y a pas de boîte système. La fenêtre parente du système est trouvée à partir du widget appelant (L17-12).
+
+### 17.4 Ce qui s'ouvre par-dessus le contenu
+
+**La règle qui choisit entre « fenêtre neuve » et « couche de la fenêtre courante ».** Il n'existe pas de réglage global. Tout menu (déroulant d'une barre, menu du clic droit, sous-menu, liste d'un champ à choix, saisie à complétion) passe par une même pile de menus. À l'ouverture d'un menu racine, la pile détermine la méthode en interrogeant les widgets du chemin, du plus proche de l'ancre vers la racine ; le premier qui répond décide ; sans réponse, le défaut est « fenêtre neuve ». Un appelant peut aussi imposer la méthode. Les sous-menus gardent celle du menu racine ; les menus « hébergés » (qu'un widget hôte dessine lui-même) sont toujours dans la fenêtre courante. Dans le code lu, deux sortes de widgets répondent toujours « fenêtre courante » : un viewport de jeu (avec en plus « ne pas passer en mode réactif ») et une fenêtre « virtuelle » (rendue hors écran, par exemple dans le monde) ; un navigateur web intégré répond selon une option de son appelant, sinon ne dit rien. Conséquence : dans l'éditeur, un menu ouvert depuis le cadre de l'éditeur est une fenêtre du système, un menu ouvert depuis un viewport de jeu en plein écran est dessiné dans la fenêtre. Un clic droit dans un viewport d'édition utilise le défaut (fenêtre neuve), car le client de vue d'édition n'en dit rien (L17-13).
+
+| Surface | Fenêtre du système ou couche | Détails constatés | Source |
+|---|---|---|---|
+| Menu déroulant, menu du clic droit, sous-menu, liste d'un champ à choix | Fenêtre du système par défaut ; couche de la fenêtre hôte dans les cas ci-dessus | Fenêtre de type « menu », surgissante (pas de barre des tâches), taille automatique calculée avant création, enfant natif de la fenêtre hôte ou du menu parent, hauteur bornée à 80 % de la zone de travail ou de la fenêtre hôte (figé), largeur minimale égale à l'ancre pour une liste à choix. Fondu et glissement existent dans le code mais les animations de menu sont éteintes à la construction et ne jouent qu'au-dessus de 35 images par seconde (réglage de console). Le menu du système n'est pas utilisé pour le menu contextuel. | L17-13, L17-14 |
+| Bulle d'aide | Fenêtre du système, une seule réutilisée (une par fenêtre propriétaire sous Linux) | Type « bulle », surgissante, toujours au-dessus, jamais activée, n'accepte pas l'entrée sauf bulle interactive ; délai d'apparition 0,15 s, fondu 0,1 s (réglages de console, défauts du code) ; la fenêtre est déplacée à chaque image pour suivre le curseur et évite de le recouvrir (décalage figé 16 sur 12). Un widget peut présenter lui-même la bulle (en jeu : dans la fenêtre). | L17-15 |
+| Sélecteur de couleur | Fenêtre ordinaire du système, non modale par défaut | Fenêtre Slate titrée « Color Picker », sans min ni max, taille automatique, posée près du curseur dans la zone de travail (estimation de taille avant création), enfant natif de la fenêtre du widget appelant. Variantes : modale, ou ouverte « comme menu » par la pile de menus. Le sélecteur de couleur du système n'est pas utilisé. Absent sur console. | L17-16 |
+| Palette de recherche ou de commandes | Aucune trouvée | Recherche par noms dans les modules de l'éditeur : aucun résultat ; la saisie à complétion passe par la pile de menus. `[à vérifier : plugins]` | L17-16 |
+| Notification | Fenêtre du système, une par notification (voir 17.5) | | L17-18 |
+| Fantôme de glisser d'onglet | Fenêtre du système sans entrée (voir 17.2) | | L17-9 |
+
+**Ne pas prendre le focus du clavier.** Chaque fenêtre porte une politique d'activation (jamais, toujours, première fois) et un drapeau « accepte l'entrée ». Windows : affichage sans activation ; la fenêtre de bulle ou de fantôme est aussi transparente à la souris ; les menus et notifications sont affichés sans activation quand la politique est « jamais ». macOS : une fenêtre non régulière est sans bordure et ne peut jamais devenir fenêtre clé (le focus clavier reste donc géré par Slate, et l'activation du système n'est signalée qu'à la main pour les fenêtres qui l'acceptent). Linux : bulles non « focusables », types de fenêtre explicites (utilitaire, dialogue, glisser-déposer). Le menu, lui, prend l'activation seulement si son ouverture demande le focus immédiat (le cas d'un menu ouvert au clic) ; sinon jamais (L17-13, L17-17). `[à vérifier : routage du clavier vers un menu sur macOS]`
+
+**Fermeture.** Échap ferme toute la pile. Une autre fenêtre activée (hors piles de menus) la ferme. Le focus Slate qui sort des menus la ferme (chemin de secours : sous macOS, les messages d'activation de fenêtre peuvent ne pas arriver). L'application qui perd l'activation ferme menus et bulles. Un clic dans la zone non cliente (en-tête) ferme les menus. L'ouverture d'une boîte du système les ferme. La destruction de la fenêtre hôte vide la pile. Aucune capture « clic dehors » séparée : c'est la perte d'activation ou de focus qui fait le travail (L17-13).
+
+**Placement.** L'ancre est le rectangle du contrôle (ou le point du clic). Le point d'extension de la plateforme pour calculer la position existe mais n'est surchargé nulle part. Sinon : zone de travail du moniteur qui contient le coin haut gauche de l'ancre ; position par défaut sous l'ancre (menu vertical) ou à droite (sous-menu) ; si cela déborde, le menu bascule du côté qui tient (au-dessus, à gauche) ; puis décalage pour rester entièrement dans la zone de travail ; taille d'un surgissant bornée à celle de l'écran principal. Une bulle évite en plus le curseur. Sous Wayland et X11, les coordonnées d'un surgissant sont converties en coordonnées relatives à son parent (L17-4, L17-14).
+
+### 17.5 Les notifications
+
+- **Les avis de l'éditeur sont des fenêtres du système, pas des couches dessinées, et pas des notifications du système.** Une fenêtre par avis : type « notification », surgissante, taille automatique, transparence par fenêtre pour le fondu, jamais activée. Une tentative de ne faire qu'une fenêtre pour tous les avis est restée désactivée dans le code avec la mention que la transparence par pixel est cassée (L17-18).
+- **Placement.** Pile verticale depuis le coin bas droit de la zone de travail de la fenêtre qui les demande (ou, sous Wayland, de la fenêtre parente), décalée de 15 sur 20 unités (figé), remontée au-dessus de la barre d'état ; un avis hors zone est masqué. Un avis n'est enfant de la fenêtre demandeuse que si celle-ci est visible, non réduite et possède une poignée valide ; sinon c'est une fenêtre indépendante. À chaque activation de fenêtre, les avis sont remis devant sauf si une modale est ouverte. Les avis demandés depuis un autre fil passent par une file. Un réglage de console les coupe tous ; fondu d'entrée 0,5 s, de sortie 2 s, durée de vie 1 s par défaut (L17-18).
+- **Emploi des notifications du système.** Aucune API de notification du système (centre de notifications, toasts, notifications de bureau Linux) n'a été trouvée dans les modules de bureau lus ; le seul emploi de plateforme est un module de notifications locales pour iOS. Le seul signal vers le système est le clignotement de la barre des tâches de Windows jusqu'à activation, demandé par quelques outils seulement (fin d'une tâche longue de fabrication de paquets, boîte des paquets, séquenceur) ; l'implémentation de base, utilisée sur macOS et Linux, ne fait rien `[à vérifier : rebond du Dock sur macOS]`. Pour attirer l'œil sur une fenêtre déjà ouverte (une modale attend, une fenêtre de projet est redemandée), l'éditeur fait seulement clignoter son propre en-tête dessiné, pas le système (L17-18).
+
+### 17.6 Le glisser-déposer
+
+- **Entre fenêtres de l'éditeur : simulé.** Tout glisser interne (onglet, asset, nœud) est une opération Slate : le système voit des mouvements de souris bouton enfoncé ; la fenêtre-fantôme et le curseur sont dessinés par l'éditeur, qui décide seul de la cible. Il n'y a donc pas de retour du système (curseur, animation) pendant ces glissers (L17-9, L17-19).
+- **Depuis le bureau vers l'éditeur : par le système, puis converti.** Windows : le système de dépôt OLE, une cible enregistrée par fenêtre régulière ; événements différés vers le fil de jeu (le curseur d'effet n'est alors plus modifiable). macOS : types « fichier » et « texte » du presse-papiers de glisser. Linux : événements SDL de début, fichier, texte, fin ; le dépôt est reçu en bloc à la fin, sans survol préalable. Dans les trois cas, l'opération externe devient une opération Slate (faux événement de souris) qui suit le chemin d'un glisser interne (L17-19).
+- **Depuis l'éditeur vers l'extérieur : non trouvé.** Aucun appel de source de glisser du système n'a été trouvé dans l'exécutable, l'éditeur ou les outils de développement : un asset ou un fichier ne se glisse pas de l'éditeur vers le bureau ou un autre programme `[à vérifier : plugins]` (L17-19).
+
+### 17.7 Barres de défilement, police, presse-papiers
+
+- **Barres de défilement : celles de l'éditeur.** Widgets Slate, jamais les barres du système. Sous macOS, le delta de molette précis et le sens « naturel » sont transmis. Aucune lecture des réglages système de vitesse de molette trouvée `[à vérifier]` (L17-20).
+- **Police : celle de l'éditeur.** Polices embarquées (famille sans empattement, variantes normale, italique, grasse, grasse condensée) rastérisées par un moteur de rendu de polices maison au-dessus d'une bibliothèque tierce, avec une voie à champ de distance. Aucune police du système pour l'interface `[à vérifier : polices de repli par langue]`. Un sélecteur de police du système existe (boîte commune sous Windows, panneau de polices sous macOS, boîte Slate sous Linux) mais sert à l'import d'une police, pas à l'interface (L17-12, L17-20).
+- **Presse-papiers : celui du système.** Windows : API du presse-papiers, avec des échecs d'ouverture connus (le code coupe des optimisations autour) et un écouteur de changement enregistré par fenêtre ; macOS : presse-papiers du système ; Linux : SDL, où un échec de collage est une erreur fatale. Seul le texte est constaté `[à vérifier : autres formats]` (L17-20).
+- **Curseur, méthode de saisie, accessibilité :** curseurs du système sur chaque plateforme ; système de méthode de saisie (IME) par plateforme ; fournisseurs d'accessibilité présents pour Windows et macOS. Non lus en détail (L17-20).
+
+### 17.8 Plusieurs écrans et échelle d'affichage
+
+| Point | Windows | macOS | Linux |
+|---|---|---|---|
+| Échelle | Processus rendu « conscient du DPI par moniteur » au démarrage si l'option est active ; échelle lue au moniteur le plus proche du point demandé. | Facteur d'échelle de l'écran trouvé à partir de la position. | Échelle de contenu de l'écran du point, arrondie au demi-pas (1,25 donne 1,5). |
+| Fenêtre créée | Échelle au coin haut gauche. Une fenêtre a une seule échelle à un instant donné. | Idem, au point demandé. | Au centre de la fenêtre. |
+| Fenêtre déplacée vers un autre écran | Le système signale le changement ; l'échelle de la fenêtre change, la mise en page est refaite ; pendant un déplacement, le rectangle est ajusté ; option pour gérer soi-même les changements. | Le facteur d'échelle en cache de la fenêtre est celui de l'écran où elle se trouve ; notification de changement d'écran traitée. | Recalcul au changement d'écran `[à vérifier : événement exact]`. |
+| Fenêtre à cheval sur deux écrans d'échelles différentes | Une seule échelle pour toute la fenêtre ; l'autre moitié est mise à l'échelle par le système. `[à vérifier : observer]` | Le système compose chaque moitié selon son écran. `[à vérifier : observer]` | Un commentaire du code dit que le recadrage de SDL choisit le mauvais moniteur quand un niveau supérieur chevauche deux écrans : c'est donc Slate qui décide. |
+| Surgissant à cheval | La zone de travail est celle du moniteur du coin haut gauche de l'ancre ; la taille d'un surgissant est déjà exprimée en pixels du bureau (la mise à l'échelle initiale est désactivée) ; le surgissant ne dépasse pas la zone de travail de cet écran. | Idem. | Idem ; coordonnées parent-relatives. |
+| Notifications | Placées dans la zone de travail de la fenêtre demandeuse ; régions recalculées à chaque image si la configuration des écrans change. | Idem ; sur macOS la taille est recalculée avant déplacement pour éviter que le système croie à un changement d'écran. | Idem ; sous Wayland, ancrées à la fenêtre parente. |
+
+La « zone de travail préférée » (utilisée pour centrer les dialogues et replacer une fenêtre hors écran) est choisie dans l'ordre : écran de la fenêtre qui a le focus clavier, écran du curseur s'il y a une fenêtre dessus, écran de la fenêtre de haut niveau active, écran de la modale active, écran principal (L17-14, L17-21).
+
+### 17.9 Invariants, cas limites, défauts, exigences et questions de la section 17
+
+**Invariants**
+
+- INV-12 : toute fenêtre de bureau de l'éditeur est une fenêtre du système sans bandeau de titre natif, avec en-tête dessiné par Slate ; le choix inverse n'est fait par aucune fenêtre lue.
+- INV-13 : une seule pile de menus est ouverte à la fois ; ses sous-menus gardent la méthode (fenêtre ou couche) du menu racine.
+- INV-14 : tant qu'une modale est ouverte, seule la modale en tête et ses descendantes reçoivent l'entrée ; les autres fenêtres répondent « zone cliente ».
+- INV-15 : l'ouverture d'un menu ferme les bulles ; l'ouverture d'une boîte du système ou d'une modale ferme menus et bulles.
+- INV-16 : menus, bulles, notifications et fantômes ne sont jamais « fenêtres régulières » : ni barre des tâches, ni redimensionnement par l'utilisateur, ni compte pour la fermeture de l'application ; l'application se termine quand plus aucune fenêtre régulière n'existe.
+
+**Cas limites et pièges**
+
+- CL-15 : un menu est ouvert pendant un redimensionnement : les bords sont désactivés tant qu'un menu est ouvert (cohérent avec le système, évite des plantages dans des widgets coupés par le redimensionnement).
+- CL-16 : l'application perd l'activation avec des menus ouverts : menus et bulles sont fermés ; sur macOS les messages d'activation de fenêtre peuvent manquer, d'où un chemin de secours par le focus Slate.
+- CL-17 : fenêtre maximisée sous Windows : le cadre épais déborde de l'écran ; zone cliente, région de découpe et tests de zone sont décalés à la main, sinon le contenu dessine sur l'écran voisin et le test de zone décale de 8 pixels. Piège de maintenance.
+- CL-18 : dernière pile d'une zone vidée pendant un glisser d'onglet : la fenêtre n'est que masquée jusqu'à la fin du glisser.
+- CL-19 : position enregistrée hors de l'étendue des écrans (écran débranché) : la fenêtre revient dans la zone de travail préférée ; une taille plus grande que la zone est bornée.
+- CL-20 : sous Wayland, la position des fenêtres de niveau supérieur ne dépend pas de l'application ; les fenêtres flottantes sont toutes à (0, 0) et la disposition enregistrée n'y est pas applicable.
+- CL-21 : une notification dont la fenêtre demandeuse est réduite ou sans poignée (changement de projet) devient une fenêtre indépendante, sinon elle ne serait pas peinte.
+- CL-22 : boîte de fichiers du système ouverte sur macOS : la capture de souris est relâchée avant et les modificateurs de clavier sont réinitialisés après.
+- CL-23 : dépôt de fichiers depuis le bureau sous Linux : pas de survol, le dépôt arrive d'un coup ; sous Windows l'effet du curseur n'est plus réglable car le dépôt est différé.
+- CL-24 : un menu ouvert depuis un viewport de jeu (y compris pendant le Play dans l'éditeur) peut être une couche de la fenêtre au lieu d'une fenêtre du système, selon le widget d'où il part.
+
+**Défauts identifiés**
+
+| Id | Défaut | Mécanisme en cause | Conséquence | Réf. D1–D16 | Gravité |
+|---|---|---|---|:---:|:---:|
+| EDT-F18 | L'en-tête, les boutons de fenêtre et le menu sont redessinés par l'éditeur sur Windows et Linux alors que le système les offre | Cadre non client coupé, zones répondues au système message par message, correction manuelle du débordement maximisé, aucune zone de bouton, menu Slate dans l'en-tête | Beaucoup de code de contournement par plateforme ; fonctions du système perdues ou non vérifiées (menu d'ancrage de Windows 11, accessibilité des boutons, menu natif) ; comportement différent sur macOS | hors liste | haute |
+| EDT-F19 | Trois façons de déplacer et de menu selon le système, sans raison pour l'utilisateur | Windows et Linux : le système interroge l'application à chaque test de zone ; macOS : l'application règle « déplaçable » à chaque mouvement de souris, avant le clic ; menu natif sur macOS seulement | Un déplacement macOS qui n'est précédé d'aucun mouvement (écran tactile, automatisation) peut échouer `[à vérifier]` ; expérience différente de l'en-tête et du menu | hors liste | moyenne |
+| EDT-F20 | Attente de synchronisation verticale dans le gestionnaire de messages du système pendant un redimensionnement | Chaque pas de redimensionnement dort jusqu'à une période de rafraîchissement avant de rendre la main au système | Latence de redimensionnement, thread des messages bloqué | D15 | moyenne |
+| EDT-F21 | Une fenêtre du système (surface, chaîne d'échange) est créée à chaque ouverture de menu, de sous-menu, de liste ou de notification ; seule la bulle est réutilisée | Pile de menus qui crée une fenêtre par niveau ; appels synchrones vers le fil principal du système sous macOS ; commentaires du code Linux sur des pertes de périphérique sur des surfaces de taille nulle | Coût de création à chaque ouverture, risques de plantage de pilote ; fermeture d'un menu = destruction | D16 | moyenne |
+| EDT-F22 | Avis sans lien avec le système | Une fenêtre par avis, transparence par pixel abandonnée, aucune API de notification de bureau, clignotement de la barre des tâches sous Windows seulement | L'utilisateur qui est dans une autre application ne voit rien (sauf Windows) ; pile d'avis liée à l'écran de la fenêtre | hors liste | moyenne |
+| EDT-F23 | Les boîtes de fichiers diffèrent selon la plateforme | Système sur Windows et macOS, réimplémentation Slate sur Linux | Fonctions inégales (favoris, volumes, aperçus, portails de bac à sable) ; dette de maintenance | hors liste | moyenne |
+| EDT-F24 | La modale arrête le moteur et sert l'interface par une boucle imbriquée | Boucle de Slate à 60 passes par seconde (figé) sur le fil de jeu ; entrée des autres fenêtres jetée par Slate au lieu d'être désactivée par le système | Gel du monde pendant toute boîte ; ré-entrance (voir CL-10) ; fenêtres non modales qui répondent « zone cliente » plutôt que d'être grisées | D2 | haute |
+| EDT-F25 | La position des fenêtres n'est enregistrée que sur événement d'onglet ou de séparateur, après 5 s figées | Aucun enregistrement sur déplacement ou redimensionnement d'une fenêtre ; écran non mémorisé | Position perdue après un plantage ou un arrêt brutal ; une fenêtre déplacée sans toucher aux onglets n'est pas retenue ; mauvais écran si la configuration change | hors liste | moyenne |
+| EDT-F26 | Le type de fenêtre sous Linux est déduit d'une combinaison de drapeaux | Une longue chaîne de conditions sur la définition (menu, notification, dialogue, utilitaire, glisser) ; un drapeau modifié change le type X11 ou Wayland | Fragile : une fenêtre changeant un attribut change de rôle auprès du gestionnaire de fenêtres | hors liste | moyenne |
+| EDT-F27 | Les fenêtres flottantes supposent un placement absolu que Wayland refuse | Position des niveaux supérieurs forcée à (0, 0), notifications parentées pour pouvoir être placées | Disposition à plusieurs fenêtres inutilisable sur Wayland pur | hors liste | moyenne |
+| EDT-F28 | Nombreuses valeurs figées de comportement | 34 (en-tête), 5 (tolérance de coin), 0,8 (hauteur de menu), 5 s (enregistrement), 60 passes par seconde (modale), 15 sur 20 (avis), 16 sur 12 (bulle), 900 sur 640 (fenêtre principale), 64 sur 10 (boutons macOS), 800 (fantôme), 0,45 (opacité du fantôme) | Aucun réglage ; viole la règle n°4 | hors liste | basse |
+| EDT-F29 | Échelle de Linux arrondie au demi-pas ; échelle unique par fenêtre sous Windows | Arrondi à 0,5 ; échelle lue à un point | Échelles intermédiaires fausses (1,25 devient 1,5) ; fenêtre à cheval mal rendue sur un écran | hors liste | basse |
+| EDT-F30 | Libellés de l'alerte macOS non localisés | Textes de boutons écrits en dur en anglais | Alerte en anglais dans un éditeur localisé | hors liste | basse |
+| EDT-F31 | Pas de glisser vers l'extérieur ; glisser interne sans retour du système | Glisser simulé ; aucune source de glisser du système | Impossible de déposer un asset dans un autre programme ; pas d'animation ni de curseur du système | hors liste | basse |
+| EDT-F32 | Le défaut « fenêtre neuve » ne se règle pas | Aucun réglage ; seuls certains widgets (jeu, fenêtre virtuelle, navigateur) répondent autrement | Cas du plein écran ou de la réalité virtuelle dépend d'un widget ancêtre, non de l'utilisateur | hors liste | basse |
+
+**Ce qu'Unreal fait bien (barre à dépasser)**
+
+- Un seul chemin de création de fenêtre et une définition unique, interprétée par plateforme ; types explicites (normale, menu, bulle, notification, décor de curseur) et politique d'activation (jamais, toujours, première fois).
+- Un système de zones : n'importe quel widget peut déclarer « légende », « menu système » ou « bord », et le système l'apprend par la réponse au test de zone ; le double clic de macOS respecte la préférence de l'utilisateur ; le menu système de Windows est conservé.
+- Le glisser d'onglet avec fantôme, cibles d'ancrage, détachement en vraie fenêtre, retour par dépôt, et dispositions nommées.
+- Une pile de menus unique avec méthode (fenêtre ou couche) décidée par le contexte, qui évite d'ouvrir des fenêtres du système dans un jeu en plein écran.
+- Placement des surgissants dans la zone de travail de l'écran de l'ancre avec bascule de côté, bulles qui évitent le curseur, notifications empilées et remises devant.
+- Modale qui garde l'interface vivante et donne un retour visuel au clic sur une autre fenêtre ; boîtes de fichiers du système sur Windows et macOS.
+
+**Exigences pour le design** (à la suite de EX-14 ; chaque exigence s'ajoute à DEC-275 et ne le remplace pas)
+
+- EX-15 : chaque fenêtre de l'éditeur a un en-tête, des boutons de fenêtre et un comportement de déplacement, de redimensionnement, de double clic, de clic droit et de bords qui soient ceux du système et identiques d'une fenêtre à l'autre sur une même plateforme ; ce que le système sait faire n'est pas redessiné sans raison écrite.
+- EX-16 : le système apprend la zone sous le pointeur d'un en-tête dessiné par l'application de façon à conserver le déplacement, le redimensionnement, le double clic, le menu système, l'ancrage de bord et, là où il existe, l'ancrage au survol du bouton agrandir.
+- EX-17 : le menu de l'application est celui du système sur chaque plateforme (DEC-272) ; la spec constate qu'Unreal ne le fait que sous macOS.
+- EX-18 : tout ce qui s'ouvre par-dessus le contenu a une règle explicite et réglable pour choisir fenêtre du système ou couche, avec un cas défini pour un jeu en plein écran et pour la réalité virtuelle ; la règle ne dépend pas d'un widget ancêtre implicite.
+- EX-19 : une fenêtre ouverte par-dessus le contenu ne prend pas le focus du clavier sauf demande ; elle se ferme sur Échap, perte de focus, perte d'activation de l'application et ouverture d'une boîte du système ; elle est placée dans la zone de travail de l'écran de l'ancre, bascule de côté si besoin, et ne dépasse pas cet écran.
+- EX-20 : les alertes, boîtes d'ouverture et d'enregistrement et les notifications utilisent le système sur chaque plateforme où il les offre, avec un repli défini là où il manque (sur Linux, le portail de bureau ou une boîte à nous) ; une notification de l'éditeur ne dépend pas de la visibilité de la fenêtre demandeuse (DEC-275).
+- EX-21 : une modale n'arrête ni le moteur ni le rendu des autres fenêtres ; les fenêtres qu'elle bloque le montrent comme le fait le système.
+- EX-22 : la position, la taille, l'état maximisé et l'écran de chaque fenêtre sont enregistrés à chaque changement (avec une temporisation réglable) et restaurés sur un écran valide ; la restauration gère un écran débranché et une échelle différente.
+- EX-23 : l'échelle d'une fenêtre suit son écran à chaque changement, et la règle pour une fenêtre à cheval est écrite ; un surgissant tient compte de l'échelle de l'écran où il s'ouvre.
+- EX-24 : toutes les valeurs de cette section (hauteur d'en-tête, tolérance de bord, hauteur maximale de menu, délais, décalages, tailles minimales, temporisation d'enregistrement) sont des réglages avec défaut (règle n°4).
+- EX-25 : le comportement de fenêtre est pilotable par commande : ouvrir, fermer, placer, lister les fenêtres et leurs états, ouvrir un réglage (règle n°3).
+- EX-26 : l'éditeur fonctionne sous Wayland sans placement absolu de fenêtres de niveau supérieur, ou le dit.
+
+**Questions pour le design** (à la suite de Q-15)
+
+- Q-16 : comment obtenir sur Windows, macOS et Linux, avec un en-tête dessiné par nous, le déplacement, le double clic, le clic droit, l'ancrage de bord, le plein écran natif et l'accessibilité des boutons que le système offre ? Qu'est-ce qui n'est pas atteignable sur chaque système ?
+- Q-17 : comment fournir un menu natif sur Windows et Linux quand l'en-tête est dessiné ? Unreal ne le fait pas : que perd-on si l'on suit son exemple ?
+- Q-18 : quel coût de création d'une fenêtre du système (surface, chaîne d'échange, ressources de rendu) par ouverture de menu ou de bulle est acceptable, et que garde-t-on d'une ouverture à l'autre ?
+- Q-19 : quelle règle sépare la fenêtre du système et la couche dans un jeu en plein écran exclusif, sur un écran unique et en réalité virtuelle ? Qui la fixe (le jeu, l'éditeur, l'utilisateur) ?
+- Q-20 : comment rendre une modale sans arrêter le moteur, et quelles fenêtres reste-t-il utilisables pendant qu'elle est ouverte ?
+- Q-21 : comment placer et mémoriser des fenêtres flottantes sous Wayland ?
+- Q-22 : comment mémoriser un écran de façon stable (identité, pas coordonnées) pour que la disposition revienne sur le bon écran ?
+- Q-23 : comment fournir les notifications du système sur chaque plateforme, avec quel repli, et que reste-t-il de la pile d'avis dessinés par l'éditeur ?
+- Q-24 : veut-on le glisser vers l'extérieur (un asset vers le bureau) ? Quel retour le système doit-il donner pendant un glisser interne ?
+- Q-25 : quelle échelle pour une fenêtre à cheval sur deux écrans, et comment un surgissant s'y comporte-t-il ?
+
+**Limites propres à la section 17 (`[à vérifier]`)**
+
+- Menu d'ancrage de Windows 11 au survol du bouton agrandir, coins arrondis et thème sombre de l'en-tête sous Windows : aucun appel trouvé, à observer.
+- Double clic et clic droit sur l'en-tête sous Linux (X11 et Wayland) ; ordre des fenêtres filles sous macOS ; présence du bouton de barre des tâches des fenêtres filles sous Windows (code et commentaire se contredisent) ; rebond du Dock macOS.
+- Routage du clavier vers un menu sous macOS (les fenêtres sans bordure ne deviennent pas fenêtre clé).
+- Palettes de commandes et surfaces de recherche : plugins non lus ; glisser vers l'extérieur : plugins non lus.
+- Polices de repli par langue, réglages système de vitesse de molette, autres formats du presse-papiers.
+- Comportement visuel d'une fenêtre à cheval sur deux écrans d'échelles différentes : à observer.
+- Entrée de texte (IME) et accessibilité des fenêtres : modules présents, non lus.
+- Rien de cette section n'a été observé en lançant Unreal : tout est lecture du source.
+
+### 17.10 Actions et états pilotables liés aux fenêtres
+
+| Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
+|---|---|---|:---:|---|
+| Ouvrir les réglages du projet, les préférences, le gestionnaire de modules | action | menus, menu de l'application sous macOS, code (ouvrir l'onglet) | non | pas de commande ; l'ouverture d'onglet est une demande de code |
+| Sauvegarder, charger, nommer une disposition de fenêtres | action | menu « fenêtre » de l'éditeur, code | non | disposition dans un fichier de configuration d'utilisateur |
+| Détacher, ancrer, fermer un onglet ou une fenêtre | action | glisser à la souris, menus d'onglet | non | aucune commande par nom |
+| Placer, redimensionner, agrandir une fenêtre | action | souris, boutons de fenêtre, code | non | aucune commande ; lecture des fenêtres seulement par code |
+| Lister les fenêtres et leur état | lecture | code, débogueur d'interface | non | |
+| Désactiver les avis de l'éditeur | réglage | variable de console | oui | seul réglage lu sur les avis ; durées par avis dans le code d'appel |
+| Délai et fondu des bulles, cadence minimale pour animer les menus | réglage | variables de console | oui | défauts du code |
+| Échelle d'affichage de l'interface | réglage | préférences, configuration | partiel | mode sans surveillance : option de configuration pour la conscience DPI sous Windows |
+| Désigner où s'ouvre un menu (fenêtre ou couche) | réglage | code (méthode passée à l'ouverture) | non | aucun réglage utilisateur |
+
+Trous à ne pas reproduire : aucune commande pour agir sur une fenêtre, aucune lecture de la liste des fenêtres, aucune valeur de comportement d'en-tête, de menu ou d'avis en réglage.

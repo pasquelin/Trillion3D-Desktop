@@ -3,11 +3,13 @@
 //! early end, the chain of exclusive nodes on one worker, absent modules, the binding,
 //! children, milestones, a run armed after another, the same results at any number of
 //! participants, graphs installed again under load, nodes bound to a thread, zero worker
-//! threads, and a panic caught at the frontier of a batch.
+//! threads, a panic caught at the frontier of a batch, and the urgent band taken first by
+//! every participant, a thread with nodes bound to it included.
 
 mod image_period;
 mod l3_common;
 mod poll;
+mod released;
 
 use core::any::Any;
 use core::ops::Range;
@@ -21,6 +23,7 @@ use l3_common::{
     Back, Excl, FILL, FILLED, Harness, LIMIT, MODULE, Par, Track, back_track, config, counter_at,
     drain_fillers, excl, fill_queues, one_level, par, small_queues, step_end, track, within,
 };
+use released::Released;
 use t3dd_base::{HasErrorCode, NanoDuration};
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, BindError, BlockOutput, CoreOccupancy, Determinism,
@@ -3209,5 +3212,177 @@ fn a_signal_still_to_play_keeps_a_new_graph_out() {
         // Played — dropped, its run gone — the slot takes the new graph.
         harness.me.pump(NanoDuration(1_000_000));
         assert!(harness.scheduler.install_graph(slot, new_graph()).is_ok());
+    });
+}
+
+/// The names of the tasks of a test, in the order they ran.
+type RunOrder = Arc<std::sync::Mutex<Vec<&'static str>>>;
+
+/// `name` ran.
+fn note_run(order: &std::sync::Mutex<Vec<&'static str>>, name: &'static str) {
+    if let Ok(mut ran) = order.lock() {
+        ran.push(name);
+    }
+}
+
+/// The names noted in `order`, in their order.
+fn ran(order: &std::sync::Mutex<Vec<&'static str>>) -> Vec<&'static str> {
+    order.lock().map(|ran| ran.clone()).unwrap_or_default()
+}
+
+/// A node of one batch of `band`, bound to the attached thread `to`, that notes `name`.
+fn bound_node(
+    name: &'static str,
+    band: Band,
+    to: t3dd_tasks::AttachedId,
+    order: &RunOrder,
+) -> NodeSpec {
+    let order = Arc::clone(order);
+    let mut node = par(name, 1, move |_, _| note_run(&order, name));
+    node.band = band;
+    node.affinity = Some(to);
+    node
+}
+
+/// Plays "urgent first" on the attached thread `to`, which takes its work by `take`: a node
+/// of a frame bound to it waits in its inbox, then an urgent node bound to it comes; the first
+/// task it takes — one task, its budget spent at once — is the urgent one. The two runs end.
+fn urgent_first_on(
+    harness: &mut Harness,
+    to: t3dd_tasks::AttachedId,
+    take: &mut dyn FnMut(&mut Harness, NanoDuration) -> u32,
+    who: &str,
+) {
+    let order = RunOrder::default();
+    let frame = harness.install(GraphSpec::new(
+        "test",
+        vec![bound_node("frame", Band::Frame, to, &order)],
+    ));
+    let urgent = harness.install(GraphSpec::new(
+        "test",
+        vec![bound_node("urgent", Band::Urgent, to, &order)],
+    ));
+    let frame_run = launch(&mut harness.me, frame, Band::Frame);
+    // The node of a frame waits in the inbox, which nobody takes from yet.
+    assert!(until(|| harness.scheduler.status().inbox_waiting == 1));
+    let urgent_run = launch(&mut harness.me, urgent, Band::Urgent);
+    assert!(until(|| harness.scheduler.status().inbox_waiting == 2));
+    assert_eq!(take(harness, NanoDuration(0)), 1);
+    assert_eq!(
+        ran(&order),
+        ["urgent"],
+        "{who} took the node of a frame before the urgent one"
+    );
+    take(harness, NanoDuration(u64::MAX));
+    assert_eq!(ran(&order), ["urgent", "frame"]);
+    for ticket in [frame_run, urgent_run] {
+        assert!(matches!(
+            harness.me.wait(ticket),
+            Ok(RunWait::Finished(RunOutcome::Done))
+        ));
+    }
+}
+
+/// The order the tasks of the worker of frame of `urgent_first` ran in.
+static WORKER_ORDER: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+fn note_local(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    note_run(&WORKER_ORDER, "frame_local");
+}
+
+static NOTE_LOCAL: TaskKind = TaskKind {
+    name: "test.note_local",
+    run: note_local,
+};
+
+/// TSK-F3, TSK-F8, EX-1 (§3.6, §3.11): "urgent first" — a task of the band `Urgent` passes
+/// before a task of a frame already waiting, on a worker of frame — the task of a frame in its
+/// own queue or on the global shelf: the priority before the locality — and on an attached
+/// thread with a node bound to it, `Participant` or `Main`: one order of taking for all.
+#[test]
+fn urgent_first() {
+    within(|| {
+        let mut config = config(1);
+        // The worker of service takes no task of a frame: the one worker of frame takes them.
+        config.service_helps_frame = t3dd_tasks::Choice::Off;
+        let mut harness = Harness::new(&config, &one_level(4));
+        let order = &WORKER_ORDER;
+        let (started, release) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (running, held) = (Arc::clone(&started), Arc::clone(&release));
+        // A test that fails lets the holder go too.
+        let released = Released(Arc::clone(&release));
+        let holder = harness.scheduler.spawn_boxed(
+            Band::Frame,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(move |ctx| {
+                // A task of a frame posted from inside a task: in the worker's own queue.
+                if ctx
+                    .spawn_fixed(&NOTE_LOCAL, TaskPayload::default(), Band::Frame)
+                    .is_err()
+                {
+                    note_run(&WORKER_ORDER, "refused");
+                }
+                running.store(true, Ordering::Release);
+                let since = Instant::now();
+                while !held.load(Ordering::Acquire) && since.elapsed() < LIMIT {
+                    std::thread::yield_now();
+                }
+            }),
+        );
+        let Ok(holder) = holder else {
+            panic!("the holder was refused");
+        };
+        assert!(comes(&started));
+        let post = |band, name| match harness.scheduler.spawn_boxed(
+            band,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(move |_| note_run(order, name)),
+        ) {
+            Ok(handle) => handle,
+            Err(error) => panic!("{error}"),
+        };
+        // The worker of frame held, a task of a frame waits in its own queue and another on the
+        // global shelf, then an urgent one comes.
+        let posted = [post(Band::Frame, "frame"), post(Band::Urgent, "urgent")];
+        drop(released);
+        assert!(until(|| {
+            ran(order).len() == 3
+                && posted
+                    .iter()
+                    .chain([&holder])
+                    .all(|handle| harness.scheduler.is_finished(*handle))
+        }));
+        assert_eq!(
+            ran(order),
+            ["urgent", "frame_local", "frame"],
+            "the worker of frame took a task of a frame before the urgent one"
+        );
+        let Some(me) = harness.me.id() else {
+            panic!("the test thread runs tasks");
+        };
+        urgent_first_on(
+            &mut harness,
+            me,
+            &mut |harness, budget| harness.me.pump(budget).ran,
+            "an attached participant",
+        );
+        let main = harness
+            .scheduler
+            .attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping);
+        let Ok(mut main) = main else {
+            panic!("the main thread was not attached");
+        };
+        let Some(main_id) = main.id() else {
+            panic!("the main thread runs tasks");
+        };
+        urgent_first_on(
+            &mut harness,
+            main_id,
+            &mut |_, budget| main.pump(budget).ran,
+            "the main thread",
+        );
     });
 }
