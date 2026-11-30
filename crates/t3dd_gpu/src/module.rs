@@ -45,7 +45,7 @@ const HOST_CAPABILITY: &str = "gpu";
 const ADAPTER_CAPABILITY: &str = "gpu.adapter";
 
 /// The sets of settings of the module, in the order they are declared.
-const SETTING_SETS: [&SettingSetDecl; 10] = [
+const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuSettings::DECL,
     GpuAdapterSettings::DECL,
     GpuMetalSettings::DECL,
