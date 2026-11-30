@@ -6,9 +6,16 @@
 //! What a write pays: a comparison of its generation, of the bytes written with those kept,
 //! and their copy where they differ; then the mark of its range, in a constant time: one span
 //! per range, widened to its writes, kept in the place of the range's node. No allocation (the
-//! copy, the spans and the list of the ranges marked are reserved at its creation). What it
-//! costs to hold: its own size again in processor memory, the copy kept so that the comparison
-//! is exact.
+//! copy, the spans and the list of the ranges marked are reserved at its creation).
+//!
+//! What a send pays: per span handed, one indirect call and two comparisons (the bytes taken
+//! against the span); a span the image does not hold whole leaves in pieces, its start moved
+//! on and its place put last in the list, so that it never holds back the spans after it.
+//!
+//! What it costs to hold, in processor memory: its own size again, the copy kept so that the
+//! comparison is exact; and 40 bytes per range for its send, its two nodes each holding a span
+//! of 16 bytes and a place of 4 in the list of the ranges marked; plus the nodes of the
+//! sub-allocator. All of it reserved and written at its creation, off the frame.
 
 use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind};
@@ -45,24 +52,34 @@ impl RangeId {
     }
 }
 
-/// What `RangeBuffer::send` hands each span to: its offset in the buffer and its bytes; a
-/// refusal (`gpu.upload_full`) stops the send.
-pub type SendSpan<'a> = dyn FnMut(u64, &[u8]) -> Result<(), GpuError> + 'a;
+/// What `RangeBuffer::send` hands each span to: its offset in the buffer and its bytes. It
+/// gives back the bytes it took from the start of the span, from none to all of them (more
+/// count as all): fewer, and the rest waits for a later send. A refusal stops the send.
+pub type SendSpan<'a> = dyn FnMut(u64, &[u8]) -> Result<u64, GpuError> + 'a;
 
-/// A span of bytes changed, to send.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-struct Span {
+/// What waits to be sent of the range of one node, read in its two bounds: `start > end`, the
+/// node is not in the list of the ranges marked; `start == end`, it is listed with nothing to
+/// send (its range given back after its mark); `start < end`, these bytes wait. No default: a
+/// state of zeros would read as listed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Pending {
     start: u64,
     end: u64,
 }
 
-/// What waits to be sent of the range of one node.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-struct Pending {
-    /// The span of the range changed since the last send.
-    span: Option<Span>,
+/// Fixed (format): the state of a node never marked, or sent.
+const NOT_LISTED: Pending = Pending { start: 1, end: 0 };
+
+impl Pending {
     /// Whether the node is in the list of the ranges marked.
-    listed: bool,
+    fn listed(self) -> bool {
+        self.start <= self.end
+    }
+
+    /// The bytes that wait.
+    fn bytes(self) -> u64 {
+        self.end.saturating_sub(self.start)
+    }
 }
 
 /// A buffer of ranges: see the module.
@@ -111,7 +128,7 @@ impl GpuDevice {
             buffer,
             ranges: cut,
             kept: vec![0; bytes].into_boxed_slice(),
-            pending: vec![Pending::default(); widen(nodes)].into_boxed_slice(),
+            pending: vec![NOT_LISTED; widen(nodes)].into_boxed_slice(),
             marked: Vec::with_capacity(widen(nodes)),
         })
     }
@@ -134,7 +151,7 @@ impl RangeBuffer {
         }
         self.mark(
             range,
-            Span {
+            Pending {
                 start: range.offset,
                 end: range.offset + bytes,
             },
@@ -152,8 +169,11 @@ impl RangeBuffer {
         if !self.ranges.give(range.range) {
             return Err(GpuError::StaleHandle { object: RANGE });
         }
-        if let Some(pending) = self.pending.get_mut(widen(range.range.node())) {
-            pending.span = None;
+        if let Some(pending) = self.pending.get_mut(widen(range.range.node()))
+            && pending.listed()
+        {
+            // Listed still, with nothing to send: the node keeps its one place in the list.
+            pending.end = pending.start;
         }
         Ok(())
     }
@@ -195,7 +215,7 @@ impl RangeBuffer {
         let wide = |index: usize| u64::try_from(index).unwrap_or(u64::MAX);
         self.mark(
             range.range,
-            Span {
+            Pending {
                 start: start + wide(first),
                 end: start + wide(last) + 1,
             },
@@ -203,22 +223,24 @@ impl RangeBuffer {
         Ok(())
     }
 
-    /// Marks `span` of `range` to send: the span of the range widened to it, the range listed
-    /// once. A constant time; the spans of two ranges never merge, so that no byte is sent
-    /// twice and none that did not change in a range of its own.
-    fn mark(&mut self, range: Range, span: Span) {
+    /// Marks `span` of `range` to send: the span of the range widened to it, or put in the
+    /// place of a state with nothing to send, the range listed once. A constant time; the
+    /// spans of two ranges never merge, so that no byte is sent twice and none that did not
+    /// change in a range of its own.
+    fn mark(&mut self, range: Range, span: Pending) {
         let node = range.node();
         let Some(pending) = self.pending.get_mut(widen(node)) else {
             return;
         };
-        pending.span = Some(pending.span.map_or(span, |held| Span {
-            start: held.start.min(span.start),
-            end: held.end.max(span.end),
-        }));
-        if !pending.listed {
-            pending.listed = true;
+        if !pending.listed() {
             // One place per node, reserved at the creation: the push never grows the list.
             self.marked.push(node);
+            *pending = span;
+        } else if pending.start == pending.end {
+            *pending = span;
+        } else {
+            pending.start = pending.start.min(span.start);
+            pending.end = pending.end.max(span.end);
         }
     }
 
@@ -226,47 +248,66 @@ impl RangeBuffer {
     pub fn pending_bytes(&self) -> u64 {
         self.marked
             .iter()
-            .filter_map(|&node| {
-                self.pending
-                    .get(widen(node))
-                    .and_then(|pending| pending.span)
-            })
-            .map(|span| span.end - span.start)
+            .filter_map(|&node| self.pending.get(widen(node)))
+            .map(|pending| pending.bytes())
             .sum()
     }
 
-    /// Hands each span marked to `send`, its offset in the buffer and its bytes, and forgets
-    /// those it took: what goes through the upload ring.
+    /// Hands each span marked to `send`, in the order of the list, its offset in the buffer and
+    /// its bytes, and forgets what it took: what goes through the upload ring. A span taken in
+    /// part (the region of the image full) keeps its rest, its place is put last in the list,
+    /// and the send stops: the next one starts with the spans after it, so that none waits
+    /// behind a span the image does not hold. A `gpu.upload_full` from `send` counts as no byte
+    /// taken: a lack of room is never a refusal.
     ///
     /// # Errors
     ///
-    /// The first refusal of `send` (`gpu.upload_full` when the region of the image is full),
-    /// returned at once: the span refused and those after it stay marked, sent by the next
-    /// `send`.
+    /// Any other refusal of `send`, returned at once: the span refused stays whole in its
+    /// place, and those after it stay marked, for the next `send`.
     pub fn send(&mut self, send: &mut SendSpan<'_>) -> Result<(), GpuError> {
         let mut done = 0;
         let mut outcome = Ok(());
+        let mut in_part = false;
         for &node in &self.marked {
             let Some(pending) = self.pending.get_mut(widen(node)) else {
                 done += 1;
                 continue;
             };
-            if let Some(span) = pending.span {
-                let range = usize::try_from(span.start)
-                    .ok()
-                    .zip(usize::try_from(span.end).ok());
-                if let Some(bytes) = range.and_then(|(start, end)| self.kept.get(start..end))
-                    && let Err(refused) = send(span.start, bytes)
-                {
-                    outcome = Err(refused);
+            let range = usize::try_from(pending.start)
+                .ok()
+                .zip(usize::try_from(pending.end).ok());
+            if pending.start < pending.end
+                && let Some(bytes) = range.and_then(|(start, end)| self.kept.get(start..end))
+            {
+                let taken = match send(pending.start, bytes) {
+                    Ok(taken) => taken,
+                    Err(GpuError::UploadFull { .. }) => 0,
+                    Err(refused) => {
+                        outcome = Err(refused);
+                        break;
+                    }
+                };
+                if taken < pending.end - pending.start {
+                    pending.start += taken;
+                    in_part = true;
                     break;
                 }
             }
-            *pending = Pending::default();
+            *pending = NOT_LISTED;
             done += 1;
+        }
+        if in_part && let Some(rest) = self.marked.get_mut(done..) {
+            // Its place put last, those after it one ahead: within the list, nothing allocated.
+            rest.rotate_left(1);
         }
         self.marked.drain(..done);
         outcome
+    }
+
+    /// The bytes it reserved for its send, in processor memory: its states and its list.
+    #[cfg(test)]
+    pub(crate) fn send_reserve_bytes(&self) -> usize {
+        core::mem::size_of_val(&*self.pending) + self.marked.capacity() * size_of::<u32>()
     }
 
     /// Destroys its buffer on `device`; its ranges go with it.

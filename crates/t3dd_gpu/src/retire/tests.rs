@@ -402,9 +402,14 @@ fn send_all(ranges: &mut RangeBuffer, seen: &mut dyn FnMut(u64, &[u8])) {
     ranges
         .send(&mut |offset, bytes| {
             seen(offset, bytes);
-            Ok(())
+            Ok(length_of(bytes))
         })
         .unwrap_or_else(|error| panic!("sent: {error}"));
+}
+
+/// The length of `bytes`, as a send counts it.
+fn length_of(bytes: &[u8]) -> u64 {
+    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
 }
 
 /// A buffer of `bytes` of device memory, read and written by shaders.
@@ -1686,23 +1691,22 @@ fn a_refused_send_keeps_what_it_did_not_send() {
             .unwrap_or_else(|error| panic!("written: {error}"));
     }
     let whole = ranges.pending_bytes();
-    // The region fills in the middle of the send: what it took is sent, the rest refused.
+    // The buffer is refused in the middle of the send (another refusal than the room): what
+    // was taken is sent, the span refused and those after it kept whole.
     let mut left = whole / 2;
     let mut first = Vec::new();
+    let gone = GpuError::StaleHandle { object: "buffer" };
     let refused = ranges.send(&mut |offset, bytes| {
-        let asked = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let asked = length_of(bytes);
         if asked > left {
-            return Err(GpuError::UploadFull { asked, left });
+            return Err(gone);
         }
         left -= asked;
         first.push((offset, bytes.to_vec()));
-        Ok(())
+        Ok(asked)
     });
-    assert!(matches!(refused, Err(GpuError::UploadFull { .. })));
-    let sent: u64 = first
-        .iter()
-        .map(|(_, bytes)| u64::try_from(bytes.len()).unwrap_or(u64::MAX))
-        .sum();
+    assert_eq!(refused, Err(gone));
+    let sent: u64 = first.iter().map(|(_, bytes)| length_of(bytes)).sum();
     assert!(sent > 0 && sent < whole, "{sent} of {whole}");
     assert_eq!(ranges.pending_bytes(), whole - sent);
     // The next send takes the rest, byte for byte, none twice.
@@ -1722,6 +1726,154 @@ fn a_refused_send_keeps_what_it_did_not_send() {
         })
         .collect();
     assert_eq!(every, expected);
+}
+
+/// Fixed (test): the bytes a send of these tests takes at most, as a region of an image would.
+const REGION_BYTES: u64 = 256;
+/// Fixed (test): the bytes of a range larger than that region: three regions and one byte.
+const LARGE_RANGE_BYTES: u64 = 3 * REGION_BYTES + 1;
+/// Fixed (test): the bytes of the small range marked after the large one.
+const SMALL_RANGE_BYTES: u64 = 64;
+/// Fixed (test): the bytes of the buffer that holds both.
+const PIECES_BUFFER_BYTES: u64 = 4_096;
+/// Fixed (test): the sends a test of pieces makes at most, past the four it needs.
+const SENDS_AT_MOST: u32 = 8;
+
+/// A buffer of ranges with a large range, then a small one, both written: the bytes of each,
+/// distinct, so that a byte sent out of place shows.
+fn large_then_small(device: &GpuDevice) -> (RangeBuffer, [(RangeId, Vec<u8>); 2]) {
+    let mut ranges = device
+        .create_range_buffer(&buffer_desc(PIECES_BUFFER_BYTES), 2)
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    let written = [LARGE_RANGE_BYTES, SMALL_RANGE_BYTES].map(|bytes| {
+        let range = ranges
+            .take_range(bytes, 1)
+            .unwrap_or_else(|| panic!("a range"));
+        let pattern: Vec<u8> = (0..bytes)
+            .map(|at| u8::try_from(at % u64::from(u8::MAX)).unwrap_or(0) + 1)
+            .collect();
+        ranges
+            .write(range, 0, &pattern)
+            .unwrap_or_else(|error| panic!("written: {error}"));
+        (range, pattern)
+    });
+    (ranges, written)
+}
+
+/// One send that takes at most `budget` bytes in all, as a region of an image holds them,
+/// copied into `received` at their offset: the offsets of the spans it took bytes of.
+fn send_within(ranges: &mut RangeBuffer, budget: u64, received: &mut [u8]) -> Vec<u64> {
+    let mut left = budget;
+    let mut handed = Vec::new();
+    ranges
+        .send(&mut |offset, bytes| {
+            let taken = left.min(length_of(bytes));
+            let at = usize::try_from(offset).unwrap_or(usize::MAX);
+            let count = usize::try_from(taken).unwrap_or(usize::MAX);
+            received[at..at + count].copy_from_slice(&bytes[..count]);
+            left -= taken;
+            if taken > 0 {
+                handed.push(offset);
+            }
+            Ok(taken)
+        })
+        .unwrap_or_else(|error| panic!("a lack of room is no refusal: {error}"));
+    handed
+}
+
+/// The bytes of `range` in `received`.
+fn bytes_of(received: &[u8], range: RangeId) -> &[u8] {
+    let start = usize::try_from(range.offset()).unwrap_or(usize::MAX);
+    let length = usize::try_from(range.bytes()).unwrap_or(usize::MAX);
+    &received[start..start + length]
+}
+
+#[test]
+fn a_range_larger_than_the_region_arrives_in_pieces() {
+    let device = device(&DeviceOptions::default());
+    let (mut ranges, [(large, large_bytes), (small, small_bytes)]) = large_then_small(&device);
+    let mut received = vec![0; usize::try_from(PIECES_BUFFER_BYTES).unwrap_or(0)];
+    let mut sends = 0;
+    let mut small_at = None;
+    for send in 1..=SENDS_AT_MOST {
+        if ranges.pending_bytes() == 0 {
+            break;
+        }
+        let handed = send_within(&mut ranges, REGION_BYTES, &mut received);
+        sends = send;
+        if small_at.is_none() && handed.contains(&small.offset()) {
+            small_at = Some(send);
+        }
+    }
+    // The large range in four pieces, the small one with the second: none waits behind it.
+    assert_eq!(sends, 4, "the large range arrives whole, in pieces");
+    assert_eq!(
+        small_at,
+        Some(2),
+        "the small range leaves at the second send"
+    );
+    assert_eq!(bytes_of(&received, large), large_bytes.as_slice());
+    assert_eq!(bytes_of(&received, small), small_bytes.as_slice());
+    // A region full, said by gpu.upload_full: no byte taken, never a refusal; the large span
+    // goes last, and the small one still leaves at the next send.
+    let (mut ranges, [(_, _), (small, small_bytes)]) = large_then_small(&device);
+    let whole = ranges.pending_bytes();
+    let full = ranges.send(&mut |_, bytes| {
+        Err(GpuError::UploadFull {
+            asked: length_of(bytes),
+            left: 0,
+        })
+    });
+    assert_eq!(full, Ok(()));
+    assert_eq!(ranges.pending_bytes(), whole, "nothing sent, nothing lost");
+    received.fill(0);
+    let handed = send_within(&mut ranges, REGION_BYTES, &mut received);
+    assert_eq!(handed.first(), Some(&small.offset()));
+    assert_eq!(bytes_of(&received, small), small_bytes.as_slice());
+}
+
+/// Fixed (test): the bytes a range costs for its send, as the doc of the buffer of ranges says.
+const SEND_BYTES_PER_RANGE: usize = 40;
+/// Fixed (test): a range written in its middle, at this offset, then given back.
+const WRITTEN_AT: u64 = 40;
+/// Fixed (test): the bytes of the range taken in its place, short of where the first was
+/// written.
+const SHORT_RANGE_BYTES: u64 = 16;
+
+#[test]
+fn the_memory_of_a_range_is_what_its_doc_says() {
+    let device = device(&DeviceOptions::default());
+    let (ranges, _) = ranges_taken(&device);
+    // Two nodes per range, and the one of its block, each a state and a place in the list.
+    let per_node = SEND_BYTES_PER_RANGE / 2;
+    let nodes = usize::try_from(RANGES_MARKED).unwrap_or(0) * 2 + 1;
+    assert_eq!(ranges.send_reserve_bytes(), per_node * nodes);
+    // A range written in its middle and given back after its mark: the range taken in its
+    // place sends its own bytes only, nothing of the old mark.
+    let mut ranges = device
+        .create_range_buffer(&buffer_desc(RANGE_BYTES), 1)
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    let old = ranges
+        .take_range(RANGE_BYTES, 1)
+        .unwrap_or_else(|| panic!("a range"));
+    send_all(&mut ranges, &mut |_, _| {});
+    ranges
+        .write(old, WRITTEN_AT, &[1; 4])
+        .unwrap_or_else(|error| panic!("written: {error}"));
+    ranges
+        .give_range(old)
+        .unwrap_or_else(|error| panic!("given back: {error}"));
+    assert_eq!(ranges.pending_bytes(), 0);
+    let new = ranges
+        .take_range(SHORT_RANGE_BYTES, 1)
+        .unwrap_or_else(|| panic!("a range"));
+    assert_eq!(new.offset(), old.offset());
+    assert_eq!(ranges.pending_bytes(), SHORT_RANGE_BYTES);
+    let mut sent = Vec::new();
+    send_all(&mut ranges, &mut |offset, bytes| {
+        sent.push((offset, length_of(bytes)))
+    });
+    assert_eq!(sent, vec![(new.offset(), SHORT_RANGE_BYTES)]);
 }
 
 #[test]

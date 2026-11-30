@@ -204,7 +204,7 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
     ranges
         .send(&mut |_, bytes| {
             sent += bytes.len();
-            Ok(())
+            Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
         })
         .unwrap_or_else(|error| panic!("sent: {error}"));
     ranges
