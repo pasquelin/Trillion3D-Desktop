@@ -57,7 +57,7 @@ export CARGO_BUILD_WARNINGS=deny
 
 # The steps a run without argument takes, in this order. They are what a lot passes
 # before its merge: none of them depends on data that changes without a commit.
-default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph math-api hardcoded release"
+default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph math-api bridge-alloc hardcoded release"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target`,
 # `mobile-targets` and `build-settings` each in a job of its own in the CI, `bench` never
@@ -317,6 +317,12 @@ step() {
             description="parity of the commands of the tooling: the catalogue follows its schema; each command in it, its help and its gate; the tools of MCP follow the catalogue"
             shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface)"
             set -- command_parity ;;
+        bridge-alloc)
+            # The boundary crates that exist; each chooses its platform by `cfg`, and says
+            # "skipped" on a machine without a GPU at the floor (docs/design/gpu.md, amendment 2,
+            # line 23).
+            description="the boundary crates allocate nothing on the path of an image, without debug assertions"
+            set -- cargo test --profile bridge-alloc -p t3dd_metal_bridge -- --ignored ;;
         release)
             description="the release profile compiles"
             set -- cargo build --workspace --release ;;

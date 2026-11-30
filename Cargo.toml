@@ -182,7 +182,83 @@ ryu = "1.0.23"
 memchr = "2.8.3"
 # Platform and GPU (P2)
 winit = "0.30"
-objc2-metal = "0.3"
+# The bindings of Metal and of its presentation layer, for the boundary crate
+# `t3dd_metal_bridge` alone (docs/design/gpu.md §10): default features off, only the files
+# of the types the boundary uses, and `block2`, the block of the notifications of the
+# shared events (§3.11). Lot `metal-pont-L1`: the device, the queues of Metal 4 and Metal 3,
+# the shared events, buffers, textures, heaps, the residency set, command buffers, the
+# render pass that clears, the copy, the fences of the cuts of Metal 3, the drawable, and the
+# feedback of a commit of Metal 4 (`MTL4CommitFeedback`: the block a commit calls back once Metal
+# is done with it, §3.10; it pulls `objc2-foundation/NSError`, already in the tree). Each later
+# lot adds the files it uses.
+objc2-metal = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "MTLAllocation",
+    "MTLBlitCommandEncoder",
+    "MTLBuffer",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLDevice",
+    "MTLDrawable",
+    "MTLEvent",
+    "MTLFence",
+    "MTLHeap",
+    "MTLPixelFormat",
+    "MTLRenderCommandEncoder",
+    "MTLRenderPass",
+    "MTLResidencySet",
+    "MTLResource",
+    "MTLTexture",
+    "MTLTypes",
+    "MTL4CommandAllocator",
+    "MTL4CommandBuffer",
+    "MTL4CommandEncoder",
+    "MTL4CommandQueue",
+    "MTL4CommitFeedback",
+    "MTL4ComputeCommandEncoder",
+    "MTL4RenderCommandEncoder",
+    "MTL4RenderPass",
+] }
+# The blocks of Objective-C, for `t3dd_metal_bridge` alone (docs/design/gpu.md §10, amendment
+# 1, point 20): the block of the notifications of the shared events, made once per queue
+# (§3.11). The version `objc2-metal` 0.3.2 pulls in; default features off, `std` restated.
+block2 = { version = "0.6.2", default-features = false, features = ["std"] }
+# The slots of the table of native objects of `t3dd_metal_bridge` (docs/design/gpu.md §10,
+# invariant 5; amendment 1, line 25): a slot that holds a counted object, replaced without a
+# lock, read without touching the shared count in the common case. No feature.
+arc-swap = "1.9.5"
+# The presentation layer of Metal only (docs/design/gpu.md §10): the layer, its device and
+# its drawables (`objc2-metal`), its size in pixels (`objc2-core-foundation`) and its metadata of
+# extended range (`CAEDRMetadata`, F21 `set_hdr_metadata`); its display link and the range of
+# its rates (amendment 3, line 1); the clock of Core Animation (`CABase`, `CACurrentMediaTime`:
+# P158, and the wait of an acquisition; amendment 5, lines 7 and 8); the transaction without
+# actions in which the frame and the scale of the layer change (`CATransaction`; amendment 8,
+# line 11).
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CALayer",
+    "CAMetalLayer",
+    "CAEDRMetadata",
+    "CAMetalDisplayLink",
+    "CAFrameRateRange",
+    "CABase",
+    "CATransaction",
+    "objc2-metal",
+    "objc2-core-foundation",
+] }
+# The window handle a boundary crate borrows for the length of a call (docs/design/gpu.md
+# §3.20, P169; §10, amendment 1, point 20). No dependency; default features.
+raw-window-handle = "0.6.2"
+# The safe bindings of the boundary crate `t3dd_metal_bridge` alone (docs/design/gpu.md §10,
+# amendment 5, lines 9, 10 and 14): the views of AppKit and their color spaces, the color spaces
+# of Core Graphics, the queue of the main thread; the views of UIKit (§3.20, P170). Default
+# features off; each crate takes its features where it uses them.
+objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-ui-kit = { version = "0.3.2", default-features = false }
+objc2-core-graphics = { version = "0.3.2", default-features = false }
+dispatch2 = { version = "0.3.1", default-features = false }
 ash = "0.38"
 windows = "0.62"
 # Rendering (P3)
@@ -267,6 +343,14 @@ strip = false
 [profile.game-release]
 inherits = "release"
 panic = "unwind"
+
+# The tests of allocation of the boundary crates (docs/design/gpu.md, amendment 2, line 23),
+# run by the step `bridge-alloc` of tools/check.sh: without debug assertions, under which objc2
+# checks the signature of every message and allocates to do it. The ordinary tests keep that
+# check.
+[profile.bridge-alloc]
+inherits = "dev"
+debug-assertions = false
 
 # web-release: the web export (DEC-211, DEC-215, docs/design/workspace.md §15.18).
 # WebAssembly does not unwind by default: a panic stops the page or the game module, and

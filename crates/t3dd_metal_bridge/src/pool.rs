@@ -1,0 +1,878 @@
+//! The reservoirs of command pools (`docs/design/gpu.md` §3.10; F15 of the audit: P114, P115,
+//! P152).
+//!
+//! - A worker of a frame holds a [`FramePool`]. At the start of each image,
+//!   [`crate::BridgeDevice::reserve_frame_pools`] looks at every one, without touching it: a pool
+//!   still busy (a batch open, its parts out, or its last value not reached) is exchanged for a
+//!   free pool of the **spare reservoir** (`gpu.pools.spare`), else of the **background
+//!   reservoir** (`gpu.pools.background`) of the same family, and goes to the way back of the
+//!   device; a take that fails undoes the exchanges made, in reverse order, and refuses the image
+//!   (`gpu.pool_exhausted`), the array as it was. No allocation, no lock, no wait.
+//! - A batch of loading or of background work takes a [`BackgroundPool`], never a spare one.
+//! - Under Metal, the family of a pool is the rank of its native queue: each queue has its two
+//!   reservoirs.
+//! - Each reservoir is an `ArrayQueue` of `crossbeam-queue`, reserved at the opening of the device
+//!   at its bound of growth (its starting size times `gpu.pools.max_growth_factor`); the way back
+//!   holds the sum of the bounds. A pool taken from a reservoir and let go (a thread that dies
+//!   unwinds its stack) goes back by the way back; the service point puts every pool back once it
+//!   is free, and grows a reservoir by its refusals since the last service point, up to its
+//!   bound, off the image; a growth refused (a queue at `gpu.pools.max_per_queue`, under Metal 4)
+//!   forgets the refusals it did not serve, which the counts of `gpu.status` keep. A pool on the
+//!   way back comes back with its parts: those of a spent batch let go come home by its box, which
+//!   it takes from when it is looked at.
+
+use core::num::NonZeroUsize;
+use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use crossbeam_queue::ArrayQueue;
+
+use crate::BridgeError;
+use crate::device::BridgeDevice;
+use crate::encode::CommandPool;
+use crate::queue::NativeQueue;
+
+/// A reservoir of command pools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reservoir {
+    /// The spare pools of the workers of a frame (`gpu.pools.spare`).
+    Spare,
+    /// The pools of the batches of loading and of background work (`gpu.pools.background`).
+    Background,
+}
+
+/// Nothing free where a pool was needed (`gpu.pool_exhausted`): the image is skipped, or the
+/// background work waits for the next service point, which grows the reservoir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolExhausted {
+    /// The reservoir found empty last.
+    pub reservoir: Reservoir,
+    /// Its starting size, the value of its setting.
+    pub size: usize,
+}
+
+impl PoolExhausted {
+    /// The stable code of the refusal.
+    pub fn code(&self) -> &'static str {
+        "gpu.pool_exhausted"
+    }
+}
+
+/// What a take of a pool of a background reservoir refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundRefusal {
+    /// The background reservoir of the family is empty (`gpu.pool_exhausted`): counted, the
+    /// reservoir grown at the next service point.
+    Exhausted(PoolExhausted),
+    /// Never: a queue past the queues of the device (`gpu.unknown_queue`); nothing counted.
+    Refused(BridgeError),
+}
+
+impl BackgroundRefusal {
+    /// The stable code of the refusal.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Exhausted(exhausted) => exhausted.code(),
+            Self::Refused(refused) => refused.code(),
+        }
+    }
+}
+
+/// The counts of the reservoirs, for `gpu.status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PoolCounts {
+    /// Refusals of the spare reservoirs (images skipped).
+    pub spare_refused: u64,
+    /// Refusals of the background reservoirs (background work put off).
+    pub background_refused: u64,
+    /// Pools added by the growth of a reservoir (`gpu.pools.grown`).
+    pub grown: u64,
+}
+
+/// Where a pool goes back once let go or replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The worker's own pool: replaced, it becomes a spare one.
+    Own,
+    Spare,
+    Background,
+}
+
+/// One reservoir of a family, as its growth reads it.
+struct ReservoirOf<'f> {
+    /// Its pools.
+    pools: &'f ArrayQueue<CommandPool>,
+    /// The pools it made so far.
+    made: &'f AtomicUsize,
+    /// Its refusals since the last service point.
+    refused: &'f AtomicUsize,
+    /// The bound of its growth.
+    bound: usize,
+}
+
+/// The two reservoirs of one family, its counts, and its bounds.
+#[derive(Debug)]
+struct Family {
+    spare: ArrayQueue<CommandPool>,
+    background: ArrayQueue<CommandPool>,
+    /// The pools of each reservoir made so far, starting size and growth: at most its bound.
+    spare_made: AtomicUsize,
+    background_made: AtomicUsize,
+    /// The refusals since the last service point, which grows the reservoir by them.
+    spare_refused: AtomicUsize,
+    background_refused: AtomicUsize,
+}
+
+/// The reservoirs of a device, shared by the device and every pool taken from them.
+#[derive(Debug)]
+pub(crate) struct PoolHome {
+    families: Box<[Family]>,
+    /// The pools replaced or let go, until the service point puts them back, free.
+    returning: ArrayQueue<(CommandPool, Origin)>,
+    spare_start: usize,
+    background_start: usize,
+    spare_bound: usize,
+    background_bound: usize,
+    spare_refused: AtomicU64,
+    background_refused: AtomicU64,
+    grown: AtomicU64,
+}
+
+/// The sizes of the reservoirs, from the settings (`gpu.pools.spare`, `gpu.pools.background`,
+/// `gpu.pools.max_growth_factor`), and the bound of the pools of a queue alive
+/// (`gpu.pools.max_per_queue`), given at the opening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolSizes {
+    /// The starting size of the spare reservoir of each family.
+    pub spare: NonZeroUsize,
+    /// The starting size of the background reservoir of each family.
+    pub background: NonZeroUsize,
+    /// The bound of growth of a reservoir, times its starting size.
+    pub max_growth_factor: NonZeroUsize,
+    /// The command pools a native queue may have alive at once, and the places of the array of its
+    /// submission token (`gpu.pools.max_per_queue`; Metal 4): a creation past it is refused
+    /// (`gpu.table_full`), and so is an opening whose reservoirs start past it.
+    pub max_per_queue: NonZeroUsize,
+}
+
+impl PoolHome {
+    /// The empty reservoirs of `queues` families, each queue reserved at its bound. Off the image:
+    /// it allocates, once.
+    pub(crate) fn new(queues: usize, sizes: PoolSizes) -> Result<Arc<Self>, BridgeError> {
+        let factor = sizes.max_growth_factor;
+        let spare_bound = sizes
+            .spare
+            .checked_mul(factor)
+            .ok_or(BridgeError::InvalidDescription)?;
+        let background_bound = sizes
+            .background
+            .checked_mul(factor)
+            .ok_or(BridgeError::InvalidDescription)?;
+        let returning = spare_bound
+            .checked_add(background_bound.get())
+            .and_then(|bounds| bounds.checked_mul(NonZeroUsize::new(queues)?))
+            .ok_or(BridgeError::InvalidDescription)?;
+        Ok(Arc::new(Self {
+            families: (0..queues)
+                .map(|_| Family {
+                    spare: ArrayQueue::new(spare_bound.get()),
+                    background: ArrayQueue::new(background_bound.get()),
+                    spare_made: AtomicUsize::new(0),
+                    background_made: AtomicUsize::new(0),
+                    spare_refused: AtomicUsize::new(0),
+                    background_refused: AtomicUsize::new(0),
+                })
+                .collect(),
+            returning: ArrayQueue::new(returning.get()),
+            spare_start: sizes.spare.get(),
+            background_start: sizes.background.get(),
+            spare_bound: spare_bound.get(),
+            background_bound: background_bound.get(),
+            spare_refused: AtomicU64::new(0),
+            background_refused: AtomicU64::new(0),
+            grown: AtomicU64::new(0),
+        }))
+    }
+
+    /// Fills the reservoirs of every family to their starting sizes, each pool with its parts
+    /// made, so that its first batch allocates nothing. At the opening, off the image.
+    pub(crate) fn fill(&self, device: &BridgeDevice) -> Result<(), BridgeError> {
+        for (index, family) in self.families.iter().enumerate() {
+            let queue = NativeQueue::from_index(index);
+            for _ in 0..self.spare_start {
+                self.add(family, Reservoir::Spare, device, queue)?;
+            }
+            for _ in 0..self.background_start {
+                self.add(family, Reservoir::Background, device, queue)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// One more pool of `queue` for the reservoir `which` of `family`, counted; its parts made.
+    /// Refused past the pools its queue may have alive (`gpu.table_full`). Whether it was kept: a
+    /// reservoir full lets it go, not counted.
+    fn add(
+        &self,
+        family: &Family,
+        which: Reservoir,
+        device: &BridgeDevice,
+        queue: NativeQueue,
+    ) -> Result<bool, BridgeError> {
+        let reservoir = self.reservoir(family, which);
+        let pool = device.ready_pool(queue)?;
+        let kept = reservoir.pools.push(pool).is_ok();
+        if kept {
+            reservoir.made.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(kept)
+    }
+
+    /// The reservoir `which` of `family`: the one match on the sort of a reservoir.
+    fn reservoir<'f>(&self, family: &'f Family, which: Reservoir) -> ReservoirOf<'f> {
+        match which {
+            Reservoir::Spare => ReservoirOf {
+                pools: &family.spare,
+                made: &family.spare_made,
+                refused: &family.spare_refused,
+                bound: self.spare_bound,
+            },
+            Reservoir::Background => ReservoirOf {
+                pools: &family.background,
+                made: &family.background_made,
+                refused: &family.background_refused,
+                bound: self.background_bound,
+            },
+        }
+    }
+
+    fn family(&self, queue: NativeQueue) -> Option<&Family> {
+        self.families.get(queue.index())
+    }
+
+    /// A pool goes back to its reservoir: its own one, or the spare one for a worker's pool, which
+    /// then counts among the pools the spare reservoir made, so that its growth stops at its bound.
+    /// A reservoir full lets the pool go, its parts keeping what the GPU may still use (P38).
+    fn put_back(&self, pool: CommandPool, origin: Origin) {
+        if let Some(family) = self.family(pool.queue()) {
+            let reservoir = match origin {
+                Origin::Own | Origin::Spare => &family.spare,
+                Origin::Background => &family.background,
+            };
+            if reservoir.push(pool).is_ok() && origin == Origin::Own {
+                family.spare_made.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// A pool replaced or let go, to the way back. The way back holds every pool the reservoirs
+    /// may make, but not the own pools of the workers replaced: full, the pool is let go, its
+    /// parts keeping what the GPU may still use (P38).
+    fn send_back(&self, pool: CommandPool, origin: Origin) {
+        let _ = self.returning.push((pool, origin));
+    }
+
+    /// At a service point (§3.10): every pool on the way back that is free goes back to its
+    /// reservoir, the others wait for the next point; then each reservoir grows by its refusals
+    /// since the last point, up to its bound. The growths allocate (off the image); the rest does
+    /// not.
+    pub(crate) fn serve(&self, device: &BridgeDevice) {
+        for _ in 0..self.returning.len() {
+            let Some((mut pool, origin)) = self.returning.pop() else {
+                break;
+            };
+            if pool.is_free() {
+                self.put_back(pool, origin);
+            } else {
+                self.send_back(pool, origin);
+            }
+        }
+        for (index, family) in self.families.iter().enumerate() {
+            let queue = NativeQueue::from_index(index);
+            self.grow(family, Reservoir::Spare, device, queue);
+            self.grow(family, Reservoir::Background, device, queue);
+        }
+    }
+
+    /// Grows the reservoir `which` of `family` by its refusals since the last service point, up
+    /// to its bound. A creation refused (its queue at its bound of pools alive, or Metal refusing)
+    /// stops the growth; the refusals not served are forgotten, the growth no longer able to
+    /// succeed, and the counts of the refusals of `gpu.status` keep them.
+    fn grow(&self, family: &Family, which: Reservoir, device: &BridgeDevice, queue: NativeQueue) {
+        let reservoir = self.reservoir(family, which);
+        let asked = reservoir.refused.swap(0, Ordering::Relaxed);
+        let room = reservoir
+            .bound
+            .saturating_sub(reservoir.made.load(Ordering::Relaxed));
+        for _ in 0..asked.min(room) {
+            match self.add(family, which, device, queue) {
+                Ok(true) => {
+                    self.grown.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(false) => {}
+                Err(_) => return,
+            }
+        }
+    }
+
+    /// The counts of the reservoirs.
+    pub(crate) fn counts(&self) -> PoolCounts {
+        PoolCounts {
+            spare_refused: self.spare_refused.load(Ordering::Relaxed),
+            background_refused: self.background_refused.load(Ordering::Relaxed),
+            grown: self.grown.load(Ordering::Relaxed),
+        }
+    }
+
+    /// A refusal of a reservoir of `family`, counted for the report and for the growth.
+    fn refuse(&self, family: &Family, reservoir: Reservoir) -> PoolExhausted {
+        match reservoir {
+            Reservoir::Spare => {
+                family.spare_refused.fetch_add(1, Ordering::Relaxed);
+                self.spare_refused.fetch_add(1, Ordering::Relaxed);
+                PoolExhausted {
+                    reservoir,
+                    size: self.spare_start,
+                }
+            }
+            Reservoir::Background => {
+                family.background_refused.fetch_add(1, Ordering::Relaxed);
+                self.background_refused.fetch_add(1, Ordering::Relaxed);
+                PoolExhausted {
+                    reservoir,
+                    size: self.background_start,
+                }
+            }
+        }
+    }
+}
+
+/// The pool of a worker of a frame (F15): a command pool, which [`crate::BridgeDevice::reserve_frame_pools`]
+/// may exchange, at the start of an image, for a free one. Let go, a pool taken from a
+/// reservoir goes back to it, once free.
+#[derive(Debug)]
+pub struct FramePool {
+    pool: CommandPool,
+    origin: Origin,
+    /// The pool it replaced during a reservation, until the reservation is done.
+    displaced: Option<(CommandPool, Origin)>,
+    home: Arc<PoolHome>,
+}
+
+/// The pool of a batch of loading or of background work (F15, P114): taken from the background
+/// reservoir of its family, back to it once let go and free.
+#[derive(Debug)]
+pub struct BackgroundPool {
+    pool: CommandPool,
+    home: Arc<PoolHome>,
+}
+
+impl Deref for FramePool {
+    type Target = CommandPool;
+
+    fn deref(&self) -> &CommandPool {
+        &self.pool
+    }
+}
+
+impl DerefMut for FramePool {
+    fn deref_mut(&mut self) -> &mut CommandPool {
+        &mut self.pool
+    }
+}
+
+impl Deref for BackgroundPool {
+    type Target = CommandPool;
+
+    fn deref(&self) -> &CommandPool {
+        &self.pool
+    }
+}
+
+impl DerefMut for BackgroundPool {
+    fn deref_mut(&mut self) -> &mut CommandPool {
+        &mut self.pool
+    }
+}
+
+impl Drop for FramePool {
+    /// A pool of a reservoir goes back by the way back (a thread that dies unwinds here); the
+    /// worker's own pool is let go, its parts keeping what the GPU may still use (P38).
+    fn drop(&mut self) {
+        if let Some((displaced, origin)) = self.displaced.take() {
+            self.home.send_back(displaced, origin);
+        }
+        if self.origin != Origin::Own {
+            self.home.send_back(self.pool.split_off(), self.origin);
+        }
+    }
+}
+
+impl Drop for BackgroundPool {
+    /// Back to its reservoir by the way back, once free.
+    fn drop(&mut self) {
+        self.home
+            .send_back(self.pool.split_off(), Origin::Background);
+    }
+}
+
+impl FramePool {
+    /// Whether it keeps its pool for this image: free, and not borrowed from the background
+    /// reservoir (a borrowed pool goes back to it as soon as a spare one replaces it).
+    fn keeps(&mut self) -> bool {
+        self.origin != Origin::Background && self.pool.is_free()
+    }
+
+    /// Undoes an exchange: the pool taken goes back to its reservoir, the one held comes back.
+    fn undo(&mut self) {
+        if let Some((held, origin)) = self.displaced.take() {
+            let taken = core::mem::replace(&mut self.pool, held);
+            let taken_origin = core::mem::replace(&mut self.origin, origin);
+            self.home.put_back(taken, taken_origin);
+        }
+    }
+
+    /// The pool replaced, to the way back, once the reservation holds.
+    fn settle(&mut self) {
+        if let Some((held, origin)) = self.displaced.take() {
+            self.home.send_back(held, origin);
+        }
+    }
+}
+
+impl BridgeDevice {
+    /// The own pool of a worker of a frame, for batches of `queue`, its parts made (F15). Off the
+    /// image.
+    pub fn create_frame_pool(&self, queue: NativeQueue) -> Result<FramePool, BridgeError> {
+        Ok(FramePool {
+            pool: self.ready_pool(queue)?,
+            origin: Origin::Own,
+            displaced: None,
+            home: Arc::clone(self.pool_home()),
+        })
+    }
+
+    /// Takes the pools of an image, at its start, before any recording (F15, P115; §3.10): each
+    /// pool of `pools` still busy is exchanged for a free pool of its family, of the spare
+    /// reservoir, else of the background one, and goes to the way back of the device; a pool
+    /// borrowed from the background reservoir goes back as soon as a spare one replaces it. A
+    /// take that fails undoes the exchanges already made, in reverse order, and refuses the image
+    /// (`gpu.pool_exhausted`, counted, the reservoir grown at the next service point): `pools` is
+    /// as it was.
+    ///
+    /// Cost per pool: one atomic read; for a pool whose parts came home by its box (a spent batch
+    /// let go, not given back by `recycle`), the take from the box, two atomic reads, a
+    /// compare-and-swap and a store; for a pool whose parts are home, one message to its event;
+    /// per exchange, a take and a push on queues without a lock, and no count of the reservoirs
+    /// taken. No allocation, no wait.
+    pub fn reserve_frame_pools(&self, pools: &mut [FramePool]) -> Result<(), PoolExhausted> {
+        for index in 0..pools.len() {
+            if let Err(refused) = Self::reserve_one(&mut pools[index]) {
+                for done in pools[..index].iter_mut().rev() {
+                    done.undo();
+                }
+                return Err(refused);
+            }
+        }
+        for pool in pools.iter_mut() {
+            pool.settle();
+        }
+        Ok(())
+    }
+
+    /// The reservation of one pool: kept, or exchanged for a pool of its family, the one it held
+    /// waiting for the end of the reservation. The fields borrowed apart: the reservoirs are read
+    /// through the pool's own count of them, never counted again.
+    fn reserve_one(slot: &mut FramePool) -> Result<(), PoolExhausted> {
+        if slot.keeps() {
+            return Ok(());
+        }
+        let FramePool {
+            pool,
+            origin,
+            displaced,
+            home,
+        } = slot;
+        let Some(family) = home.family(pool.queue()) else {
+            return Ok(());
+        };
+        let (taken, taken_origin) = match family.spare.pop() {
+            Some(spare) => (spare, Origin::Spare),
+            // No spare: a borrowed pool that is free stays for this image.
+            None if *origin == Origin::Background && pool.is_free() => return Ok(()),
+            None => match family.background.pop() {
+                Some(borrowed) => (borrowed, Origin::Background),
+                None => return Err(home.refuse(family, Reservoir::Spare)),
+            },
+        };
+        let held = core::mem::replace(pool, taken);
+        let held_origin = core::mem::replace(origin, taken_origin);
+        *displaced = Some((held, held_origin));
+        Ok(())
+    }
+
+    /// A pool of the background reservoir of the family of `queue` (F15, P114): refused, counted,
+    /// when it is empty (`gpu.pool_exhausted`), the reservoir grown at the next service point;
+    /// refused, nothing counted, for a queue past the queues of the device (`gpu.unknown_queue`).
+    /// One take on a queue without a lock; no allocation, no wait.
+    pub fn take_background_pool(
+        &self,
+        queue: NativeQueue,
+    ) -> Result<BackgroundPool, BackgroundRefusal> {
+        let home = self.pool_home();
+        let family = home
+            .family(queue)
+            .ok_or(BackgroundRefusal::Refused(BridgeError::UnknownQueue))?;
+        match family.background.pop() {
+            Some(pool) => Ok(BackgroundPool {
+                pool,
+                home: Arc::clone(home),
+            }),
+            None => Err(BackgroundRefusal::Exhausted(
+                home.refuse(family, Reservoir::Background),
+            )),
+        }
+    }
+
+    /// The counts of the reservoirs (`gpu.status`, `gpu.pools.grown`).
+    pub fn pool_counts(&self) -> PoolCounts {
+        self.pool_home().counts()
+    }
+}
+
+#[cfg(test)]
+impl PoolHome {
+    /// The pools in a reservoir of the family of `queue` now, for the tests.
+    pub(crate) fn len(&self, queue: NativeQueue, reservoir: Reservoir) -> usize {
+        self.family(queue).map_or(0, |family| match reservoir {
+            Reservoir::Spare => family.spare.len(),
+            Reservoir::Background => family.background.len(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::{FAULT_DELAY, allocations, options, paths};
+    use crate::device::{OpenOptions, open};
+    use crate::epoch::BatchKind;
+    use crate::queue::ApiPath;
+    use crate::test_support::{Must, metal4_adapter};
+
+    /// `pools_are_reserved_without_allocation` (F15, P115): two workers whose
+    /// pools are busy take, at the start of an image, a spare pool, then a pool of the background
+    /// reservoir of the family, without an allocation, and open their batches; the busy pools come
+    /// back as spares once free. A reservation that fails half way undoes what it took, the array
+    /// as it was, and is counted; the busy pools came back as spares and count among its pools, so
+    /// the next service point, the reservoir at its bound, grows nothing, and the reservation
+    /// passes. On each path.
+    #[test]
+    fn pools_are_reserved_without_allocation() {
+        for (adapter, api) in paths() {
+            let mut opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut frames = [
+                device.create_frame_pool(queue).must(),
+                device.create_frame_pool(queue).must(),
+            ];
+            let first = device.open_batch(&mut frames[0], BatchKind::Frame).must();
+            let second = device.open_batch(&mut frames[1], BatchKind::Frame).must();
+            crate::prime_this_thread();
+            let (counted, reserved) = allocations(|| device.reserve_frame_pools(&mut frames));
+            assert_eq!(reserved, Ok(()), "{api:?}");
+            assert_eq!(counted, 0, "{api:?}: the reservation allocated");
+            let home = device.pool_home();
+            assert_eq!(home.len(queue, Reservoir::Spare), 0, "{api:?}");
+            assert_eq!(home.len(queue, Reservoir::Background), 0, "{api:?}");
+            let third = device.open_batch(&mut frames[0], BatchKind::Frame).must();
+            let fourth = device.open_batch(&mut frames[1], BatchKind::Frame).must();
+            drop((first, second));
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let home = device.pool_home();
+            assert_eq!(
+                home.len(queue, Reservoir::Spare),
+                2,
+                "{api:?}: the pools replaced, free, are spares"
+            );
+            // Another worker takes one spare: the next reservation fails half way.
+            let mut other = [device.create_frame_pool(queue).must()];
+            let fifth = device.open_batch(&mut other[0], BatchKind::Frame).must();
+            device.reserve_frame_pools(&mut other).must();
+            let refused = device.pool_counts().spare_refused;
+            assert_eq!(
+                device.reserve_frame_pools(&mut frames),
+                Err(PoolExhausted {
+                    reservoir: Reservoir::Spare,
+                    size: 1,
+                }),
+                "{api:?}"
+            );
+            assert_eq!(device.pool_counts().spare_refused, refused + 1, "{api:?}");
+            assert_eq!(
+                home.len(queue, Reservoir::Spare),
+                1,
+                "{api:?}: the exchange undone, the spare back"
+            );
+            assert!(
+                frames.iter_mut().all(|frame| !frame.is_free()),
+                "{api:?}: the pools as they were"
+            );
+            drop((third, fourth, fifth));
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            assert_eq!(
+                device.pool_counts().grown,
+                0,
+                "{api:?}: the own pools replaced filled the spare reservoir to its bound: nothing grown"
+            );
+            assert_eq!(device.reserve_frame_pools(&mut frames), Ok(()), "{api:?}");
+        }
+    }
+
+    /// A pool whose parts are out, in a batch submitted and not given back yet, is busy even once
+    /// the GPU reached its value: it opens no batch, which would make other parts on the path of an
+    /// image, and the reservation exchanges it, without an allocation. The spent batch, on another
+    /// thread, is let go, or given to the pool that replaced it and refused: its parts come home by
+    /// the box of their pool, which the service point puts back with the spares, holding the same
+    /// set of parts, its only one, which its next opening takes again. On each path.
+    #[test]
+    fn pool_with_parts_out_is_swapped_without_allocating() {
+        for (adapter, api) in paths() {
+            for refused in [false, true] {
+                let mut opened = open(adapter, &options(api)).must();
+                let device = &opened.device;
+                let queue = device.queue(0).must();
+                let mut frames = [device.create_frame_pool(queue).must()];
+                let mut batches = vec![device.open_batch(&mut frames[0], BatchKind::Frame).must()];
+                let mut spent = Vec::with_capacity(batches.len());
+                let value = device.submit(&mut batches, &[], &mut spent).must();
+                let spent = spent.pop().must();
+                let parts = spent.parts_address();
+                let began = std::time::Instant::now();
+                while device.completed(queue) < value {
+                    assert!(began.elapsed() < FAULT_DELAY, "{api:?}: never reached");
+                    std::thread::yield_now();
+                }
+                assert!(!frames[0].is_free(), "{api:?}: its parts are out");
+                assert_eq!(
+                    device
+                        .open_batch(&mut frames[0], BatchKind::Frame)
+                        .map(|_| ())
+                        .err(),
+                    Some(BridgeError::PoolBusy),
+                    "{api:?}"
+                );
+                crate::prime_this_thread();
+                let (counted, reserved) = allocations(|| device.reserve_frame_pools(&mut frames));
+                assert_eq!(reserved, Ok(()), "{api:?}");
+                assert_eq!(counted, 0, "{api:?}: the reservation allocated");
+                assert!(frames[0].is_free(), "{api:?}: exchanged for a free pool");
+                let spares = device.pool_home().len(queue, Reservoir::Spare);
+                let replacing = &mut frames[0];
+                std::thread::scope(|scope| {
+                    scope.spawn(move || {
+                        if refused {
+                            assert_eq!(
+                                replacing.recycle(spent).err(),
+                                Some(BridgeError::PoolMismatch),
+                                "{api:?}"
+                            );
+                        } else {
+                            drop(spent);
+                        }
+                    });
+                });
+                opened.service.service(&opened.device).must();
+                let device = &opened.device;
+                assert_eq!(
+                    device.pool_home().len(queue, Reservoir::Spare),
+                    spares + 1,
+                    "{api:?}: back with the spares"
+                );
+                // A worker whose own pool is busy takes the spare: the pool that came home.
+                let mut others = [device.create_frame_pool(queue).must()];
+                let busy = device.open_batch(&mut others[0], BatchKind::Frame).must();
+                device.reserve_frame_pools(&mut others).must();
+                assert_eq!(
+                    others[0].parts_address(),
+                    Some(parts),
+                    "{api:?}: home with its parts"
+                );
+                let again = device.open_batch(&mut others[0], BatchKind::Frame).must();
+                assert_eq!(
+                    others[0].sets_made(),
+                    1,
+                    "{api:?}: its only set, taken again"
+                );
+                others[0].discard(again).must();
+                drop(busy);
+            }
+        }
+    }
+
+    /// `pool_creation_never_takes_the_submission_token` (§3.11): under Metal 4, the token of a
+    /// queue held, as by a submission running, pools are made on another thread (`create_pool`,
+    /// then `create_frame_pool`): they are made, the token still held; then a submission of a
+    /// batch of each passes, neither `gpu.queue_busy` nor `gpu.invalid_description`.
+    #[test]
+    fn pool_creation_never_takes_the_submission_token() {
+        let Some(adapter) = metal4_adapter() else {
+            return;
+        };
+        let opened = open(adapter, &options(ApiPath::Metal4)).must();
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let held = device.timelines().take_token(queue).must();
+        let (pool, frame) = std::thread::scope(|scope| {
+            scope
+                .spawn(|| (device.create_pool(queue), device.create_frame_pool(queue)))
+                .join()
+                .must()
+        });
+        let (mut pool, mut frame) = (pool.must(), frame.must());
+        assert_eq!(
+            device.timelines().take_token(queue).map(|_| ()).err(),
+            Some(BridgeError::QueueBusy),
+            "the token stays held"
+        );
+        drop(held);
+        let mut batches = vec![
+            device.open_batch(&mut pool, BatchKind::Frame).must(),
+            device.open_batch(&mut frame, BatchKind::Frame).must(),
+        ];
+        let mut spent = Vec::with_capacity(batches.len());
+        assert!(device.submit(&mut batches, &[], &mut spent).is_ok());
+    }
+
+    /// `pools_past_their_bound_are_refused` (§3.11): under Metal 4, with a bound of the test, the
+    /// pool of too many is refused (`gpu.table_full`), a pool let go gives its place back, once,
+    /// and a pool that goes back to its reservoir keeps it; another queue counts its own. A growth
+    /// of a reservoir refused at the bound forgets the refusals it did not serve, and does not
+    /// grow once a place is free; the count of the refusals of `gpu.status` keeps them. An opening
+    /// whose reservoirs start past the bound is refused (`gpu.table_full`).
+    #[test]
+    fn pools_past_their_bound_are_refused() {
+        let Some(adapter) = metal4_adapter() else {
+            return;
+        };
+        let bounded = |bound| OpenOptions {
+            pools: PoolSizes {
+                max_per_queue: NonZeroUsize::new(bound).must(),
+                ..options(ApiPath::Metal4).pools
+            },
+            ..options(ApiPath::Metal4)
+        };
+        // The two pools the reservoirs start with, and one more.
+        let mut opened = open(adapter, &bounded(3)).must();
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let extra = device.create_pool(queue).must();
+        assert_eq!(
+            device.create_pool(queue).err(),
+            Some(BridgeError::TableFull)
+        );
+        assert_eq!(
+            device.create_frame_pool(queue).map(|_| ()).err(),
+            Some(BridgeError::TableFull)
+        );
+        assert!(device.create_pool(device.queue(1).must()).is_ok());
+        let background = device.take_background_pool(queue).must();
+        let exhausted = device.take_background_pool(queue).map(|_| ()).err();
+        assert!(
+            matches!(exhausted, Some(BackgroundRefusal::Exhausted(_))),
+            "refused once"
+        );
+        assert_eq!(
+            exhausted.map(|refused| refused.code()),
+            Some("gpu.pool_exhausted")
+        );
+        assert_eq!(device.pool_counts().background_refused, 1);
+        drop(background);
+        assert_eq!(
+            device.create_pool(queue).err(),
+            Some(BridgeError::TableFull),
+            "the pool gone back to its reservoir keeps its place"
+        );
+        opened.service.service(&opened.device).must();
+        assert_eq!(opened.device.pool_counts().grown, 0, "refused at the bound");
+        drop(extra);
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
+        assert_eq!(
+            device.pool_counts(),
+            PoolCounts {
+                spare_refused: 0,
+                background_refused: 1,
+                grown: 0,
+            },
+            "the refusal counted, not served again"
+        );
+        assert_eq!(device.pool_home().len(queue, Reservoir::Background), 1);
+        assert_eq!(
+            open(adapter, &bounded(1)).map(|_| ()).err(),
+            Some(BridgeError::TableFull)
+        );
+    }
+
+    /// `pool_of_a_dead_thread_returns_to_its_reservoir` (§3.10): a thread that dies
+    /// holding a background pool, and a frame pool that took a spare one, lets them go as it
+    /// unwinds; the service point after puts them back in their reservoirs, and the worker's own
+    /// pool, replaced, with the spares. On each path.
+    #[test]
+    fn pool_of_a_dead_thread_returns_to_its_reservoir() {
+        for (adapter, api) in paths() {
+            let mut opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let died = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        let _background = device.take_background_pool(queue).must();
+                        let mut frames = [device.create_frame_pool(queue).must()];
+                        let _open = device.open_batch(&mut frames[0], BatchKind::Frame).must();
+                        device.reserve_frame_pools(&mut frames).must();
+                        panic!("the thread dies with its pools in hand");
+                    })
+                    .join()
+                    .is_err()
+            });
+            assert!(died, "{api:?}");
+            let home = device.pool_home();
+            assert_eq!(home.len(queue, Reservoir::Spare), 0, "{api:?}");
+            assert_eq!(home.len(queue, Reservoir::Background), 0, "{api:?}");
+            opened.service.service(&opened.device).must();
+            let home = opened.device.pool_home();
+            assert_eq!(home.len(queue, Reservoir::Background), 1, "{api:?}");
+            assert_eq!(home.len(queue, Reservoir::Spare), 2, "{api:?}");
+        }
+    }
+
+    /// `unknown_queue_is_refused_by_name_and_not_counted` (F15): a queue past the queues of the
+    /// device, as a queue of a device of more queues would be, is refused by `gpu.unknown_queue`,
+    /// and nothing is counted: it is not a want of pools. On each path.
+    #[test]
+    fn unknown_queue_is_refused_by_name_and_not_counted() {
+        for (adapter, api) in paths() {
+            let opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let past = NativeQueue::from_index(options(api).queues.get());
+            let counts = device.pool_counts();
+            let refused = device.take_background_pool(past).map(|_| ()).err();
+            assert_eq!(
+                refused,
+                Some(BackgroundRefusal::Refused(BridgeError::UnknownQueue)),
+                "{api:?}"
+            );
+            assert_eq!(
+                refused.map(|refused| refused.code()),
+                Some("gpu.unknown_queue"),
+                "{api:?}"
+            );
+            assert_eq!(device.pool_counts(), counts, "{api:?}: nothing counted");
+        }
+    }
+}

@@ -1,0 +1,108 @@
+[package]
+name = "t3dd_metal_bridge"
+description = "Boundary crate to Metal and its presentation layer: safe calls over the native API, sole owner of the native objects."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+# The test binaries are those `[[test]]` names: `tests/common.rs` is the helpers they share,
+# included by `#[path]`, not a binary of its own.
+autotests = false
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P2"
+couche = 2
+design = "docs/design/gpu.md"
+
+# A boundary crate (docs/design/gpu.md §10, "Frontières non Rust"; DEC-083, DEC-086): it wraps
+# Metal and the presentation layer of the system, and nothing of the engine. It uses no crate
+# of the engine. Its code exists only on the Apple systems that have Metal (macOS, iOS and
+# iPadOS, tvOS, visionOS; not watchOS): the crate is behind the same condition, at the root of
+# `src/lib.rs`, and empty on every other system. No Cargo feature is tied to a
+# platform (DEC-117): the target alone chooses.
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+objc2 = { workspace = true }
+block2 = { workspace = true }
+arc-swap = { workspace = true }
+# The bounded queues without a lock of the boundary (docs/design/gpu.md §10):
+# the reservoirs of command pools and the way back of a service point let go (P183). Its default
+# features are `std` alone, the one it needs.
+crossbeam-queue = { workspace = true }
+# The queue of the main thread, in safe Rust (docs/design/gpu.md §10): the end
+# of a surface let go off the main thread, asked of the main queue without waiting. `alloc` alone
+# (`exec_async` boxes its closure; `main` and `exec_async` are under no other feature).
+dispatch2 = { workspace = true, features = ["alloc"] }
+# The files of Foundation the surface names: the geometry of a view, the main run loop and its
+# modes (docs/design/gpu.md §3.20).
+objc2-foundation = { workspace = true, features = ["NSGeometry", "NSRunLoop", "NSString", "objc2-core-foundation"] }
+# The times of a presentation (`CFTimeInterval`, F21 `present`, P158).
+objc2-metal = { workspace = true, features = ["objc2-core-foundation"] }
+# The color space of the layer (`setColorspace`).
+objc2-quartz-core = { workspace = true, features = ["objc2-core-graphics"] }
+# The color spaces made from their names, and the names read (P191).
+objc2-core-graphics = { workspace = true, features = ["CGColorSpace"] }
+raw-window-handle = { workspace = true }
+
+# The views of AppKit, in safe Rust (docs/design/gpu.md §10): the child view
+# that hosts the layer, the weak reference to the view received, the constants of the resizing and
+# of the order of the subviews; and the color spaces of the layer (P191).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { workspace = true, features = [
+    "std",
+    "NSResponder",
+    "NSView",
+    "NSGraphics",
+    "NSColorSpace",
+    "objc2-core-graphics",
+    "objc2-quartz-core",
+] }
+
+# The views of UIKit, in safe Rust (docs/design/gpu.md §10, P170): the view received, checked by its
+# class, and its layer, which hosts the layer of Metal. The features named alone, no default.
+[target.'cfg(any(target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+objc2-ui-kit = { workspace = true, features = ["UIResponder", "UIView", "objc2-quartz-core"] }
+
+# For the tests only: the allocations counted on the path of an image
+# (docs/regles/07-conventions-rust.md, "Tout système chaud a un test d'allocation").
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
+allocation-counter = { workspace = true }
+# The dates the test binary of the surface runs the main run loop until.
+objc2-foundation = { workspace = true, features = ["NSDate"] }
+
+# The screens the tests of the display link look for: without one, they say "skipped"
+# (docs/design/gpu.md §12).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { workspace = true, features = ["NSScreen"] }
+
+# The tests of the surface, without the harness: the calls of the presentation layer need the
+# main thread, and the harness runs each test on a thread of its own (docs/design/gpu.md §12).
+# Its `main` runs on the main thread of the process.
+[[test]]
+name = "surface"
+path = "tests/surface.rs"
+harness = false
+
+# The lints of the workspace, every one, with the one exception a boundary crate is allowed
+# (docs/regles/07-conventions-rust.md, "Les crates-frontière"): `unsafe_code` is not
+# forbidden here. Every `unsafe` block still carries its `// SAFETY:` and holds a single
+# operation (`undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block`).
+[lints.rust]
+missing_docs = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+[lints.cargo]
+unused_workspace_dependencies = "allow"
