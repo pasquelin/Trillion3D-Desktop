@@ -7,7 +7,9 @@
 //! at any time. A token a full shelf refuses waits in the list of resumes of that shelf, taken
 //! back by the next take there. Only the jobs of priority `Background` give way to energy.
 
+use core::any::Any;
 use core::num::NonZeroUsize;
+use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -60,7 +62,9 @@ pub struct JobConfig {
 
 /// A job in steps of the engine (§3.13): each call does a piece and answers `Continue` or
 /// `Done`; it resumes from a cursor in its own data, owns what it reads and writes, never
-/// waits, reads `TaskContext::should_yield` often and `is_cancelled` between two steps.
+/// waits, reads `TaskContext::should_yield` often and `is_cancelled` between two steps. A step
+/// that panics ends its job: the panic is written to the journal, the job is dropped, and the
+/// thread that played the step goes on.
 pub trait SteppedJob: Send + 'static {
     /// One step.
     fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep;
@@ -1090,16 +1094,33 @@ pub(crate) fn run_step(
             };
             let name = task.command();
             let started = shared.clock.now();
-            let poll = owner.step_job(task);
-            drop(owner);
-            count_step(shared, name, shared.clock.now().saturating_since(started));
-            match poll {
-                JobPoll::Continue(task) => {
-                    put_work(held, Work::Command { task, registry });
-                    requeue(shared, held, place, generation, tell);
+            // The step under the catch of a panic, as a node's batch is (§3.24). A job that goes
+            // on is put back in its place within the catch — the place, emptied for the step,
+            // has room —, so that the job the step answers is never copied out of the catch:
+            // the step costs what it cost without it.
+            let caught = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                match owner.step_job(task) {
+                    JobPoll::Continue(task) => {
+                        put_work(held, Work::Command { task, registry });
+                        true
+                    }
+                    // Parked, the registry keeps it and gives it back to `spawn` at its wake.
+                    JobPoll::Done | JobPoll::Parked => false,
                 }
-                // Parked, the registry keeps it and gives it back to `spawn` at its wake.
-                JobPoll::Done | JobPoll::Parked => end(shared, place, false),
+            }));
+            drop(owner);
+            let continues = match caught {
+                Ok(continues) => continues,
+                Err(payload) => {
+                    command_step_panicked(shared, place, name, payload);
+                    return;
+                }
+            };
+            count_step(shared, name, shared.clock.now().saturating_since(started));
+            if continues {
+                requeue(shared, held, place, generation, tell);
+            } else {
+                end(shared, place, false);
             }
         }
         Work::Stepped(mut job) => {
@@ -1125,7 +1146,14 @@ pub(crate) fn run_step(
                 node: None,
                 job: Some(place),
             };
-            let step = job.step(&ctx);
+            // The step under the catch of a panic, as a node's batch is (§3.24).
+            let step = match std::panic::catch_unwind(AssertUnwindSafe(|| job.step(&ctx))) {
+                Ok(step) => step,
+                Err(payload) => {
+                    stepped_step_panicked(shared, place, job, payload);
+                    return;
+                }
+            };
             let name = job.name();
             let overran = count_step(shared, name, shared.clock.now().saturating_since(started));
             demote_on_overruns(shared, held, name, overran);
@@ -1145,6 +1173,66 @@ pub(crate) fn run_step(
             }
         }
     }
+}
+
+/// The step of the job of the command `name`, in `place`, panicked with `payload` (§3.13): the
+/// job went with its step, dropped as the panic unwound through its registry. The panic is
+/// written to the journal, the place ends, and the participant goes back to its loop. Off every
+/// image: once per job, at its fault.
+#[cold]
+fn command_step_panicked(
+    shared: &Shared,
+    place: u32,
+    name: &'static str,
+    payload: Box<dyn Any + Send>,
+) {
+    t3dd_journal::journal!(
+        error,
+        "task",
+        "a step of the job of the command {} panicked; the job is dropped, and the thread that played it goes on: {}",
+        name,
+        step_panic_message(payload.as_ref())
+    );
+    end(shared, place, false);
+}
+
+/// The step of the job in steps `job`, in `place`, panicked with `payload` (§3.13): the panic is
+/// written to the journal, then the job is dropped — what it guards gives its outcome; past its
+/// fault, a panic of its drop is caught too —, then its place ends, so that its handle reads it
+/// finished, and the participant goes back to its loop. Off every image: once per job, at its
+/// fault.
+#[cold]
+fn stepped_step_panicked(
+    shared: &Shared,
+    place: u32,
+    job: Box<dyn SteppedJob>,
+    payload: Box<dyn Any + Send>,
+) {
+    let name = job.name();
+    t3dd_journal::journal!(
+        error,
+        "task",
+        "a step of the job in steps {} panicked; the job is dropped, and the thread that played it goes on: {}",
+        name,
+        step_panic_message(payload.as_ref())
+    );
+    if let Err(again) = std::panic::catch_unwind(AssertUnwindSafe(move || drop(job))) {
+        t3dd_journal::journal!(
+            error,
+            "task",
+            "the job in steps {} panicked again as it was dropped: {}",
+            name,
+            step_panic_message(again.as_ref())
+        );
+    }
+    end(shared, place, false);
+}
+
+/// The message of a panic of a step of a job. The stack the hook of panics kept for it is let
+/// go: only a node keeps one.
+fn step_panic_message(payload: &(dyn Any + Send)) -> &str {
+    drop(crate::diagnostics::take_panic_stack());
+    crate::graph::panic_message(payload)
 }
 
 /// Counts an overrun of a job in steps in a row; past `task.step_overruns_before_demotion`,

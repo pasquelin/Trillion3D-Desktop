@@ -103,6 +103,17 @@ pub mod demo {
         super::WATCH_STEPS.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
         Ok(JobStep::Continue)
     }
+
+    /// Fall, at the default priority: its first step panics.
+    #[command(name = "demo.fall.run", effect = observe, phase = background,
+              scope = global, example(args = "{}"))]
+    pub fn fall(
+        _args: &NoResult,
+        _result: &mut NoResult,
+        _ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        panic!("a step of a job of a command of the test falls")
+    }
 }
 
 /// The steps the job of `demo.watch.run` ran.
@@ -991,6 +1002,89 @@ fn a_job_is_demoted_after_its_count_of_overruns() {
             assert_eq!(scheduler.status().jobs.demotions, demoted, "{steps} steps");
         }
         Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A job in steps whose first step panics; its drop is noted, then panics too when `again`.
+struct Falls {
+    dropped: Arc<AtomicBool>,
+    again: bool,
+}
+
+impl SteppedJob for Falls {
+    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        panic!("a step of a job in steps of the test falls")
+    }
+}
+
+impl Drop for Falls {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::Release);
+        assert!(
+            !self.again,
+            "a job of the test falls again as it is dropped"
+        );
+    }
+}
+
+/// A step that panics, of a job in steps or of a job of a command, ends its job and keeps its
+/// worker (§3.13): the job is dropped — a panic of its drop caught too —, its place ends, and
+/// the one worker of the scheduler — of service, then of frame — takes the next job and is
+/// still there at the stop.
+#[test]
+fn a_panicking_job_step_keeps_its_worker() {
+    within(|| {
+        for (frame, service) in [(0, 1), (1, 0)] {
+            let scheduler = Scheduler::start(&workers(frame, service), &one_level(4))?;
+            let live = scheduler.status().live_workers;
+            assert_eq!(live, 1, "{frame} of frame, {service} of service");
+            let spawner = scheduler.job_spawner();
+            for again in [false, true] {
+                let dropped = Arc::new(AtomicBool::new(false));
+                let falls = Box::new(Falls {
+                    dropped: Arc::clone(&dropped),
+                    again,
+                });
+                let handle = spawner.spawn_job(falls, traits(JobPriority::Normal))?;
+                assert!(
+                    until(|| spawner.job_state(handle) == SteppedJobState::Finished),
+                    "the job whose step panicked never ended (its drop panics: {again})"
+                );
+                assert!(
+                    dropped.load(Ordering::Acquire),
+                    "the job whose step panicked was not dropped"
+                );
+                // The place goes back to its free list just after its end is written.
+                assert!(
+                    until(|| scheduler.status().jobs.in_use == 0),
+                    "the job whose step panicked kept its place"
+                );
+            }
+            // A job of a command never runs on a frame worker: the worker of service alone.
+            let registry = (service > 0).then(|| registry(&scheduler)).transpose()?;
+            if let Some(registry) = &registry {
+                let mut source = source();
+                assert!(start(registry, &mut source, "demo.fall.run"));
+                assert!(
+                    until(|| scheduler.status().jobs.in_use == 0),
+                    "the job of the command whose step panicked kept its place"
+                );
+            }
+            // The one worker took the panics: it takes the next job, and the stop finds it.
+            let (job, ran, _) = steps(5);
+            let handle = spawner.spawn_job(job, traits(JobPriority::Normal))?;
+            assert!(
+                until(|| spawner.job_state(handle) == SteppedJobState::Finished),
+                "the worker died with the step that panicked"
+            );
+            assert_eq!(ran.load(Ordering::Acquire), 5);
+            assert_eq!(scheduler.status().live_workers, live);
+            drop(registry);
+            drop(spawner);
+            scheduler.stop();
+        }
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }
