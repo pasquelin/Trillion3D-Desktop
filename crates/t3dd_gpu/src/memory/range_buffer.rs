@@ -82,10 +82,17 @@ impl Span {
         self.start < self.end
     }
 
-    /// The pieces of this fresh span around `gone`, which just left whole: the one before it,
-    /// as the span leaving, and the one after it, as the fresh span. A `min`, a `max` and a
-    /// test of each piece: a piece with no byte is put back to its empty state, never left
-    /// reversed (a reversed span leaving would read as not listed).
+    /// The pieces of this fresh span around `gone`, which just left whole: the one after it,
+    /// as the span leaving, and the one before it, as the fresh span. A `min`, a `max` and a
+    /// test of each piece: a piece with no byte takes the empty state of its new role, never
+    /// left reversed (a reversed span leaving would read as not listed).
+    ///
+    /// Nothing is lost: a byte of this span outside `gone` lies before it, in the piece
+    /// before, or after it, in the piece after; those of `gone` just left with the copy kept,
+    /// which no mark changes during a send. Nothing leaves twice in one send: the piece before
+    /// ends at or before the start of `gone`, and the piece after starts at or after its end.
+    /// The start of the span leaving only moves on: from the end of `gone` to the start of the
+    /// piece after, over bytes outside this span, so never over a byte marked that waits.
     fn around(self, gone: Span) -> (Span, Span) {
         let before = Span {
             start: self.start,
@@ -96,12 +103,12 @@ impl Span {
             end: self.end,
         };
         (
-            if before.waits() {
-                before
+            if after.waits() {
+                after
             } else {
                 NOTHING_LEAVING
             },
-            if after.waits() { after } else { FRESH_EMPTY },
+            if before.waits() { before } else { FRESH_EMPTY },
         )
     }
 }
@@ -170,10 +177,17 @@ impl Pending {
 
     /// Hands its spans to `send`: the one leaving; once it left whole, the fresh one is cut
     /// around what it sent (the copy kept is the same, so those bytes would leave twice for
-    /// nothing), its piece before as the span leaving and its piece after as the fresh one;
+    /// nothing), its piece after as the span leaving and its piece before as the fresh one;
     /// then the span leaving, then the fresh one in its place. Three calls at most: no mark
     /// falls during a send, which holds the buffer alone. Whether nothing waits any more; a
     /// span taken in part keeps its rest, its start moved on.
+    ///
+    /// Read the start of the span leaving as a cursor on the ring of the positions of the
+    /// range (the start of the fresh span while nothing leaves). It moves on by what is taken,
+    /// jumps forward at a cut over bytes not marked only, and comes back to the start of the
+    /// range only when nothing marked lies after it. So from the mark of a byte, it goes round
+    /// at most once: at most L − 1 bytes of the range leave before that byte, L the length of
+    /// the range. A lack of room at any of the three calls keeps a rest, and nothing is lost.
     fn hand_to(&mut self, kept: &[u8], send: &mut SendSpan<'_>) -> Result<bool, GpuError> {
         let gone = self.sending;
         if gone.waits() {
@@ -480,36 +494,37 @@ mod tests {
     #[test]
     fn the_fresh_span_is_cut_around_what_just_left() {
         let fresh = span(10, 20);
-        // What left, then the piece before it and the piece after it, each byte of the fresh
-        // span in one piece unless it left, none outside it.
+        // What left, then the piece after it, as the span leaving, and the piece before it, as
+        // the fresh span: each byte of the fresh span in one piece unless it left, none outside
+        // it, an empty piece in the empty state of its role.
         let table = [
             // Before the fresh span, apart and touching it.
-            (fresh, span(0, 5), NOTHING_LEAVING, fresh),
-            (fresh, span(5, 10), NOTHING_LEAVING, fresh),
+            (fresh, span(0, 5), fresh, FRESH_EMPTY),
+            (fresh, span(5, 10), fresh, FRESH_EMPTY),
             // After it, apart and touching it.
-            (fresh, span(25, 30), fresh, FRESH_EMPTY),
-            (fresh, span(20, 25), fresh, FRESH_EMPTY),
+            (fresh, span(25, 30), NOTHING_LEAVING, fresh),
+            (fresh, span(20, 25), NOTHING_LEAVING, fresh),
             // At its start, at its end, across each of its bounds.
-            (fresh, span(10, 15), NOTHING_LEAVING, span(15, 20)),
-            (fresh, span(15, 20), span(10, 15), FRESH_EMPTY),
-            (fresh, span(5, 15), NOTHING_LEAVING, span(15, 20)),
-            (fresh, span(15, 25), span(10, 15), FRESH_EMPTY),
+            (fresh, span(10, 15), span(15, 20), FRESH_EMPTY),
+            (fresh, span(15, 20), NOTHING_LEAVING, span(10, 15)),
+            (fresh, span(5, 15), span(15, 20), FRESH_EMPTY),
+            (fresh, span(15, 25), NOTHING_LEAVING, span(10, 15)),
             // In its middle, one byte in its middle, the whole of it, all around it.
-            (fresh, span(12, 15), span(10, 12), span(15, 20)),
-            (fresh, span(14, 15), span(10, 14), span(15, 20)),
+            (fresh, span(12, 15), span(15, 20), span(10, 12)),
+            (fresh, span(14, 15), span(15, 20), span(10, 14)),
             (fresh, fresh, NOTHING_LEAVING, FRESH_EMPTY),
             (fresh, span(5, 25), NOTHING_LEAVING, FRESH_EMPTY),
             // A fresh span of one byte: that byte, or a byte beside it.
             (span(10, 11), span(10, 11), NOTHING_LEAVING, FRESH_EMPTY),
-            (span(10, 11), span(9, 10), NOTHING_LEAVING, span(10, 11)),
-            (span(10, 11), span(11, 12), span(10, 11), FRESH_EMPTY),
+            (span(10, 11), span(9, 10), span(10, 11), FRESH_EMPTY),
+            (span(10, 11), span(11, 12), NOTHING_LEAVING, span(10, 11)),
             // The fresh span empty: nothing either side.
             (FRESH_EMPTY, span(0, 5), NOTHING_LEAVING, FRESH_EMPTY),
         ];
-        for (fresh, gone, before, after) in table {
+        for (fresh, gone, leaving, kept_fresh) in table {
             assert_eq!(
                 fresh.around(gone),
-                (before, after),
+                (leaving, kept_fresh),
                 "{fresh:?} around {gone:?}"
             );
         }

@@ -1979,6 +1979,46 @@ fn a_range_rewritten_every_image_arrives_whole() {
     assert_eq!(sent, [large.bytes(), small.bytes()]);
 }
 
+/// Fixed (test): a range many times the room of an image, and half a room more, so that its
+/// end leaves in a piece of its own.
+const LONG_RANGE_BYTES: u64 = 8 * REGION_BYTES + REGION_BYTES / 2;
+/// Fixed (test): the rounds of its bound the test of a long range plays, past the first.
+const BOUND_ROUNDS: u64 = 4;
+
+#[test]
+fn a_range_rewritten_every_image_keeps_every_byte_within_its_bound() {
+    let device = device(&DeviceOptions::default());
+    let mut ranges = device
+        .create_range_buffer(&buffer_desc(PIECES_BUFFER_BYTES), 1)
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    let range = ranges
+        .take_range(LONG_RANGE_BYTES, 1)
+        .unwrap_or_else(|| panic!("a range"));
+    // A range alone: each byte leaves within ⌈L ÷ R⌉ sends, its end too.
+    let bound = LONG_RANGE_BYTES.div_ceil(REGION_BYTES);
+    let last = BOUND_ROUNDS * bound;
+    // `image_of` reads the image modulo the period of the bytes: every image must be under it.
+    assert!(last < u64::from(u8::MAX), "{last} images");
+    let mut received = vec![0; usize::try_from(PIECES_BUFFER_BYTES).unwrap_or(0)];
+    for image in 1..=last {
+        ranges
+            .write(range, 0, &image_bytes(LONG_RANGE_BYTES, image))
+            .unwrap_or_else(|error| panic!("written: {error}"));
+        send_within(&mut ranges, REGION_BYTES, &mut received);
+        if image < bound {
+            continue;
+        }
+        for (at, &byte) in (0..).zip(bytes_of(&received, range)) {
+            let written = image_of(byte, at, LONG_RANGE_BYTES)
+                .unwrap_or_else(|| panic!("byte {at} never arrived, at image {image}"));
+            assert!(
+                image.checked_sub(written).is_some_and(|age| age <= bound),
+                "byte {at} of image {written} at image {image}"
+            );
+        }
+    }
+}
+
 /// Fixed (test): the bytes a range costs for its send, as the doc of the buffer of ranges says.
 const SEND_BYTES_PER_RANGE: usize = 72;
 /// Fixed (test): the bytes of a span, its start and its end, as that doc says.
@@ -2098,9 +2138,10 @@ const MIDDLE_AT: u64 = 16;
 /// Fixed (test): the bytes written there, more than a send in part takes.
 const MIDDLE_BYTES: u64 = 32;
 
-#[test]
-fn a_span_sent_inside_the_fresh_one_is_not_sent_again() {
-    let device = device(&DeviceOptions::default());
+/// A buffer of one range of `RANGE_BYTES`, written in its middle and sent in part, then written
+/// whole, the rest of the middle lying strictly inside the fresh span: the buffer, its range,
+/// the bytes written last, and what was received.
+fn rest_inside_the_fresh_span(device: &GpuDevice) -> (RangeBuffer, RangeId, Vec<u8>, Vec<u8>) {
     let mut ranges = device
         .create_range_buffer(&buffer_desc(RANGE_BYTES), 1)
         .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
@@ -2109,8 +2150,6 @@ fn a_span_sent_inside_the_fresh_one_is_not_sent_again() {
         .unwrap_or_else(|| panic!("a range"));
     let mut received = vec![0; usize::try_from(RANGE_BYTES).unwrap_or(0)];
     send_all(&mut ranges, &mut |_, _| {});
-    // Written in its middle, sent in part; then written whole, the rest of the middle lying
-    // strictly inside the fresh span.
     ranges
         .write(range, MIDDLE_AT, &image_bytes(MIDDLE_BYTES, 1))
         .unwrap_or_else(|error| panic!("written: {error}"));
@@ -2119,19 +2158,35 @@ fn a_span_sent_inside_the_fresh_one_is_not_sent_again() {
     ranges
         .write(range, 0, &rewritten)
         .unwrap_or_else(|error| panic!("written: {error}"));
-    // Room for every span whole: the rest of the middle, then the fresh span before it and
-    // after it, each byte once, L bytes in all.
+    (ranges, range, rewritten, received)
+}
+
+#[test]
+fn a_span_sent_inside_the_fresh_one_is_not_sent_again() {
+    let device = device(&DeviceOptions::default());
     let rest = MIDDLE_AT + SENT_IN_PART;
     let end = MIDDLE_AT + MIDDLE_BYTES;
+    let after = RANGE_BYTES - end;
+    // Room for every span whole: the rest of the middle, then the piece of the fresh span after
+    // it, so that the span leaving only moves on, then the piece before it; each byte once, L
+    // bytes in all.
+    let (mut ranges, range, rewritten, mut received) = rest_inside_the_fresh_span(&device);
     let handed = send_within(&mut ranges, 2 * RANGE_BYTES, &mut received);
+    let at = |offset: u64| range.offset() + offset;
     assert_eq!(
         handed,
-        vec![
-            (range.offset() + rest, end - rest),
-            (range.offset(), rest),
-            (range.offset() + end, RANGE_BYTES - end)
-        ]
+        vec![(at(rest), end - rest), (at(end), after), (at(0), rest)]
     );
+    assert_eq!(bytes_of(&received, range), rewritten.as_slice());
+    assert_eq!(ranges.pending_bytes(), 0);
+    // Room short of the piece after: it keeps its rest, which leaves first at the next send,
+    // then the piece before; each byte once still.
+    let (mut ranges, range, rewritten, mut received) = rest_inside_the_fresh_span(&device);
+    let cut = after / 2;
+    let handed = send_within(&mut ranges, end - rest + cut, &mut received);
+    assert_eq!(handed, vec![(at(rest), end - rest), (at(end), cut)]);
+    let handed = send_within(&mut ranges, 2 * RANGE_BYTES, &mut received);
+    assert_eq!(handed, vec![(at(end + cut), after - cut), (at(0), rest)]);
     assert_eq!(bytes_of(&received, range), rewritten.as_slice());
     assert_eq!(ranges.pending_bytes(), 0);
 }
