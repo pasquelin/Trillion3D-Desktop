@@ -112,6 +112,23 @@ impl Canvas {
         self.pixels.copy_from_slice(&other.pixels);
     }
 
+    /// Lays the pixels of `other` with its top left at `x`, `y`, their part inside the clip. No
+    /// allocation.
+    pub(crate) fn paste(&mut self, other: &Self, (x, y): (i64, i64)) {
+        let width = other.width as usize;
+        if width == 0 {
+            return;
+        }
+        for (row, pixels) in (0..).zip(other.pixels.chunks_exact(width)) {
+            if let Some((left, line)) = self.span_mut(y + row, x, i64::from(other.width)) {
+                let first = usize::try_from(left - x).unwrap_or(0);
+                if let Some(source) = pixels.get(first..first + line.len()) {
+                    line.copy_from_slice(source);
+                }
+            }
+        }
+    }
+
     /// The place in the storage of the pixel at `x`, `y`, if inside the clip.
     #[inline]
     fn index(&self, x: i64, y: i64) -> Option<usize> {
@@ -266,6 +283,19 @@ mod tests {
             .map(|(index, _)| index)
             .collect();
         assert_eq!(red, vec![0, 1, 4, 5, 15]);
+    }
+
+    #[test]
+    fn a_paste_lands_at_its_place_within_the_image() {
+        let mut part = Canvas::with_capacity(4);
+        part.resize(2, 2);
+        part.fill(0, 0, 2, 2, RED);
+        let mut canvas = Canvas::with_capacity(16);
+        canvas.resize(4, 4);
+        canvas.paste(&part, (3, 1));
+        assert_eq!(red_places(&canvas), vec![7, 11]);
+        canvas.paste(&part, (-1, -1));
+        assert_eq!(red_places(&canvas), vec![0, 7, 11]);
     }
 
     /// The places of the red pixels of `canvas`.

@@ -39,6 +39,7 @@ use crate::panels::{
     LIST_GAME_VIEW as GAME_VIEW, LIST_GEN_FAMILY as GEN_FAMILY,
     LIST_GEN_OPERATION as GEN_OPERATION, LIST_SCENE_ORDER as SCENE_ORDER,
 };
+use crate::picker::PickerSeen;
 use crate::sample_data::PageId;
 use crate::session::{PanelId, WindowKind};
 use crate::shell::Row;
@@ -211,8 +212,12 @@ pub(crate) enum Gesture {
     Shortcut(Action, Option<(Key, Mods)>),
     /// Presses the button that replaces of the warning of a combination held.
     ReplaceShortcut,
-    /// Drags across the square of the picker of a colour open in its surface.
+    /// Drags across the square of the picker of a colour open in its window.
     DragPicker,
+    /// Presses this key in the window of the picker of a colour open.
+    PickerKey(Key),
+    /// The button of the system that closes the window of the picker of a colour.
+    ClosePickerBySystem,
     /// Drags the handle of this edge between the zones by this many pixels across and down.
     DragEdge(Edge, f64, f64),
 }
@@ -299,6 +304,10 @@ pub(crate) struct Seen {
     pub(crate) zone_sizes: [f64; 4],
     /// The page the window of settings shows, while it is open.
     pub(crate) page: Option<PageId>,
+    /// Whose picker of a colour is open in its window, if one is.
+    pub(crate) picker: Option<PickerSeen>,
+    /// The steps that can be undone.
+    pub(crate) undo_steps: usize,
 }
 
 /// What a step waits for once its order is given.
@@ -377,6 +386,11 @@ enum Expect {
     EdgeMoved(Edge),
     /// Images where the window of settings shows this page.
     Page(PageId),
+    /// Images where this picker of a colour is open in its window (none: no picker open).
+    Picker(Option<PickerSeen>),
+    /// Images where no picker of a colour is open, and the steps that can be undone are this many
+    /// more than before the order.
+    PickerClosed(usize),
     /// The preview asked to quit.
     Quit,
 }
@@ -567,15 +581,77 @@ impl SelfTest {
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::Colour("#E05A3C"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
-            // Its picker opens in a window of its own; the box follows the colour as it is
-            // dragged; Escape gives it up (the colour before); the focus lost keeps it, in one
-            // step of undo.
-            step(Gesture::Swatch, Expect::Surface(Some(Owner::Colour(0)))),
+            // Its picker opens in a window of the editor of its own, which a click elsewhere in
+            // the editor leaves open; the box follows the colour as it is dragged; validated, the
+            // colour is one step of undo, which Undo of the menu Edit takes back.
+            step(
+                Gesture::Swatch,
+                Expect::Picker(Some(PickerSeen::Details(0))),
+            ),
             step(Gesture::DragPicker, Expect::ViewChanged),
-            step(key(KeyCode::Escape), Expect::ViewBack),
-            step(Gesture::Swatch, Expect::Surface(Some(Owner::Colour(0)))),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Log, true)),
+                Expect::Panel(PanelId::Log, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Log, false)),
+                Expect::Panel(PanelId::Log, false),
+            ),
+            step(
+                Gesture::Point(Target::Away),
+                Expect::Picker(Some(PickerSeen::Details(0))),
+            ),
+            step(Gesture::PickerKey(Key::Enter), Expect::PickerClosed(1)),
+            step(
+                Gesture::SystemMenu(Row::Act(Action::Undo)),
+                Expect::ViewBack,
+            ),
+            // Opened again, Escape gives it up: the colour before, no step.
+            step(
+                Gesture::Swatch,
+                Expect::Picker(Some(PickerSeen::Details(0))),
+            ),
             step(Gesture::DragPicker, Expect::ViewChanged),
-            step(Gesture::Leave, Expect::Surface(None)),
+            step(Gesture::PickerKey(Key::Escape), Expect::PickerClosed(0)),
+            step(Gesture::Point(Target::Away), Expect::ViewBack),
+            // The button of the system of its window keeps the colour, as validating does.
+            step(
+                Gesture::Swatch,
+                Expect::Picker(Some(PickerSeen::Details(0))),
+            ),
+            step(Gesture::DragPicker, Expect::ViewChanged),
+            step(Gesture::ClosePickerBySystem, Expect::PickerClosed(1)),
+            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            // What it sets goes away (nothing chosen): it closes, the colour kept in one step.
+            step(
+                Gesture::Swatch,
+                Expect::Picker(Some(PickerSeen::Details(0))),
+            ),
+            step(Gesture::DragPicker, Expect::ViewChanged),
+            step(
+                Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
+                Expect::PickerClosed(1),
+            ),
+            step(Gesture::ChooseNearest, Expect::Chosen),
+            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            // One picker at a time: the one of the accent of the settings opened closes the one
+            // of the box, its colour kept; given up, the settings close with nothing waiting.
+            step(
+                Gesture::Swatch,
+                Expect::Picker(Some(PickerSeen::Details(0))),
+            ),
+            step(Gesture::DragPicker, Expect::ViewChanged),
+            step(command(KeyCode::Comma), Expect::Settings(true)),
+            step(
+                Gesture::OpenList("appearance.accent"),
+                Expect::Picker(Some(PickerSeen::Settings)),
+            ),
+            step(
+                Gesture::DragPicker,
+                Expect::Picker(Some(PickerSeen::Settings)),
+            ),
+            step(Gesture::PickerKey(Key::Escape), Expect::PickerClosed(0)),
+            step(key(KeyCode::Escape), Expect::Settings(false)),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
             step(
                 Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
@@ -1247,6 +1323,14 @@ impl SelfTest {
             Expect::Document(shown, count) => seen.document == (shown, count),
             Expect::Capture(_, shows) => seen.capture == Some(shows),
             Expect::Page(page) => seen.settings && seen.page == Some(page),
+            Expect::Picker(picker) => seen.picker == picker,
+            Expect::PickerClosed(steps) => {
+                seen.picker.is_none()
+                    && self
+                        .before
+                        .as_ref()
+                        .is_some_and(|before| seen.undo_steps == before.undo_steps + steps)
+            }
             Expect::EdgeMoved(edge) => self.before.as_ref().is_some_and(|before| {
                 before.zone_sizes[edge.rank()] != seen.zone_sizes[edge.rank()]
             }),
@@ -1377,6 +1461,8 @@ mod tests {
             capture: None,
             zone_sizes: [0.0; 4],
             page: None,
+            picker: None,
+            undo_steps: 0,
         }
     }
 

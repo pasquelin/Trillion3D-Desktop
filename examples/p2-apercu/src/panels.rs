@@ -493,6 +493,11 @@ pub(crate) const LIST_GAME_VIEW: u8 = 13;
 const LIST_SCENE_VIEW: u8 = 14;
 const LIST_SCENE_INTERFACE: u8 = 15;
 
+/// The names of the fields of a colour of the details, by their places in
+/// [`crate::ui::Inputs::colours`]: the colour of the actor chosen, the colour of the background of
+/// the scene. The title of the window of the picker of each too.
+pub(crate) const COLOUR_LABELS: [Label; 2] = [Label::FieldColour, Label::FieldBackgroundColour];
+
 /// The count of the lists of the panels: the background, the preset and the eight groups of the
 /// quality, then the lists the engine does not hold yet.
 pub(crate) const LISTS: usize = 16;
@@ -1560,7 +1565,7 @@ pub(crate) fn details(
                         .map_or("", |label| paint.word(*label));
                     lines.list(paint, Label::FieldBackground, LIST_BACKGROUND, background);
                     lines.asset(paint, Label::FieldSky, ASSET_SKY);
-                    lines.colour(paint, Label::FieldBackgroundColour, theme::VIEWPORT, 1);
+                    lines.colour(paint, theme::VIEWPORT, 1);
                 }
                 _ => {}
             }
@@ -1621,7 +1626,7 @@ pub(crate) fn details(
             }
             2 => {
                 if kind.has_shape() {
-                    lines.colour(paint, Label::FieldColour, tint.pixel(), 0);
+                    lines.colour(paint, tint.pixel(), 0);
                 } else {
                     lines.text(paint, Label::FieldColour, hex, true);
                 }
@@ -1850,8 +1855,12 @@ impl Lines<'_> {
         }
     }
 
-    /// A line whose value is a colour: the field of the colour `place` of the controls.
-    fn colour(&mut self, paint: &mut Paint<'_>, name: Label, colour: Pixel, place: u8) {
+    /// A line whose value is a colour: the field of the colour `place` of the controls, named by
+    /// [`COLOUR_LABELS`].
+    fn colour(&mut self, paint: &mut Paint<'_>, colour: Pixel, place: u8) {
+        let Some(name) = COLOUR_LABELS.get(usize::from(place)).copied() else {
+            return;
+        };
         let line = Rect::new(
             self.area.x + self.inset,
             self.y,

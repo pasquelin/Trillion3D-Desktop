@@ -329,6 +329,12 @@ pub(crate) struct Config {
     tip: Option<(u64, Rect)>,
     /// A combination captured that another command holds, while its warning shows.
     conflict: Option<Conflict>,
+    /// The swatch of a colour was clicked since the host last looked: its picker opens, or its
+    /// window comes to the front.
+    colour_clicked: bool,
+    /// The line whose colour its picker changes, and what that line waited for Apply before:
+    /// what giving the picker up puts back.
+    colour_before: Option<(usize, Option<Value>)>,
 }
 
 /// The identity of the tooltip of a choice of where the values are written; of a line, from it.
@@ -495,6 +501,8 @@ impl Config {
             fixed: Label::SetFixedByProject.text(language),
             tip: None,
             conflict: None,
+            colour_clicked: false,
+            colour_before: None,
         };
         config.add_samples(&session.samples);
         config.add_specials();
@@ -1150,11 +1158,11 @@ impl Config {
             .map(|(_, rect)| SettingLine::at(text, look, *rect).control)
     }
 
-    /// The row whose list or picker is open, if one is.
+    /// The row whose list is open, or whose capture waits, if one is (the picker of a colour is a
+    /// window of its own, which leaves this one free).
     fn open_popup(&self) -> Option<usize> {
         self.rows.iter().position(|row| match &row.control {
             Control::Choice(select, ..) => select.is_open(),
-            Control::Color(field) => field.is_open(),
             Control::Capture(shortcut) => shortcut.capture.is_waiting(),
             _ => false,
         })
@@ -1300,8 +1308,9 @@ impl Config {
         self.sync(session);
     }
 
-    /// Takes `event` of its window; what the editor is to do. An open list or picker is in a
-    /// surface of its own: this window gives it its keys, and a press here closes it.
+    /// Takes `event` of its window; what the editor is to do. An open list is in a surface of its
+    /// own: this window gives it its keys, and a press here closes it. The picker of a colour is a
+    /// window of its own, which stays open while this one is used.
     pub(crate) fn event(
         &mut self,
         event: Event<'_>,
@@ -1312,7 +1321,7 @@ impl Config {
         if self.asking {
             return ConfigIntent::None;
         }
-        // An open list, picker or capture takes everything next.
+        // An open list or a capture takes everything next.
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
         // The warning of a combination held closes, keeping nothing; a press away still acts
@@ -1662,6 +1671,10 @@ impl Config {
             },
             Control::Color(field) => match field.event_field(event, rect, look, text) {
                 ColorIntent::Committed(color) => Some(Value::Color(color)),
+                ColorIntent::Opened => {
+                    self.colour_clicked = true;
+                    None
+                }
                 _ => None,
             },
             Control::Action(state, _) => {
@@ -1675,7 +1688,7 @@ impl Config {
         }
     }
 
-    /// Draws the window, its open list or picker left to its surface.
+    /// Draws the window, its open list left to its surface, the picker of a colour to its window.
     pub(crate) fn draw(&mut self, canvas: &mut Canvas, (text, look): (&Text, &Look)) {
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
@@ -1821,64 +1834,44 @@ impl Config {
         }
     }
 
-    /// The line whose list or picker is open over the content, if one is.
+    /// The line whose list is open over the content, if one is.
     fn open_surface(&self) -> Option<usize> {
         self.rows.iter().position(|row| match &row.control {
             Control::Choice(select, ..) => select.is_open(),
-            Control::Color(field) => field.is_open(),
             _ => false,
         })
     }
 
-    /// What the open list or picker of a line opens over the content, in the pixels of the
-    /// window, if one is open: the host opens it in a surface of its own.
+    /// What the open list of a line opens over the content, in the pixels of the window, if one
+    /// is open: the host opens it in a surface of its own.
     pub(crate) fn surface(&self, (text, look): (&Text, &Look)) -> Option<widgets::Surface> {
         let index = self.open_surface()?;
         match &self.rows.get(index)?.control {
             Control::Choice(select, options, chosen) => {
                 select.surface((text, look), (options, *chosen))
             }
-            Control::Color(field) => field.surface(look, self.control_of(index, text, look)?),
             _ => None,
         }
     }
 
-    /// Takes `event` in the pixels of the surface of the open list or picker (`size` large): a
-    /// value chosen waits for Apply.
-    pub(crate) fn event_surface(
-        &mut self,
-        event: Event<'_>,
-        (text, look): (&Text, &Look),
-        size: (i64, i64),
-    ) {
+    /// Takes `event` in the pixels of the surface of the open list (`size` large): a value chosen
+    /// waits for Apply.
+    pub(crate) fn event_surface(&mut self, event: Event<'_>, look: &Look, size: (i64, i64)) {
         let Some(index) = self.open_surface() else {
             return;
         };
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
-        let staged = match &mut row.control {
-            Control::Choice(select, options, chosen) => {
-                match select.event_surface(event, look, (options, *chosen), size) {
-                    Intent::Chosen(now) => {
-                        *chosen = now;
-                        u16::try_from(now).ok().map(Value::Choice)
-                    }
-                    _ => None,
-                }
-            }
-            Control::Color(field) => match field.event_surface(event, (text, look), size) {
-                ColorIntent::Committed(color) => Some(Value::Color(color)),
-                _ => None,
-            },
-            _ => None,
-        };
-        if staged.is_some() {
-            row.staged = staged;
+        if let Control::Choice(select, options, chosen) = &mut row.control
+            && let Intent::Chosen(now) = select.event_surface(event, look, (options, *chosen), size)
+        {
+            *chosen = now;
+            row.staged = u16::try_from(now).ok().map(Value::Choice);
         }
     }
 
-    /// Draws the open list or picker at (0, 0) of the canvas of its surface, `size` large.
+    /// Draws the open list at (0, 0) of the canvas of its surface, `size` large.
     pub(crate) fn draw_surface(
         &mut self,
         canvas: &mut Canvas,
@@ -1888,15 +1881,74 @@ impl Config {
         let Some(index) = self.open_surface() else {
             return;
         };
+        if let Some(Control::Choice(select, options, chosen)) =
+            self.rows.get(index).map(|row| &row.control)
+        {
+            select.draw_surface(canvas, (text, look), (options, *chosen), size);
+        }
+    }
+
+    /// The lines whose picker of a colour is open.
+    pub(crate) fn colours_open(&self) -> impl Iterator<Item = usize> + '_ {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(&row.control, Control::Color(field) if field.is_open()))
+            .map(|(index, _)| index)
+    }
+
+    /// Whether the swatch of a colour was clicked since the last call: its picker opened, or is
+    /// asked to the front.
+    pub(crate) fn take_colour_clicked(&mut self) -> bool {
+        std::mem::take(&mut self.colour_clicked)
+    }
+
+    /// The field of the colour of the line `index`, and the title of the line: what its picker
+    /// sets and the title of its window.
+    pub(crate) fn colour_field(&mut self, index: usize) -> Option<(&mut ColorField, &str)> {
+        let row = self.rows.get_mut(index)?;
+        match &mut row.control {
+            Control::Color(field) => Some((&mut **field, &*row.title)),
+            _ => None,
+        }
+    }
+
+    /// Where the control of the line `index` lies in the window, if the view shows the line whole
+    /// (after the last layout): what the window of its picker opens beside.
+    pub(crate) fn control_rect(&self, index: usize, (text, look): (&Text, &Look)) -> Option<Rect> {
+        self.control_of(index, text, look)
+    }
+
+    /// What the picker of the colour of the line `index` meant: the colour waits for Apply as it
+    /// changes, and when it is kept; given up, the line waits again for what it waited for before.
+    pub(crate) fn picked(&mut self, index: usize, intent: ColorIntent) {
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
-        match &mut row.control {
-            Control::Choice(select, options, chosen) => {
-                select.draw_surface(canvas, (text, look), (options, *chosen), size);
+        match intent {
+            ColorIntent::Changed(color) => {
+                if self
+                    .colour_before
+                    .as_ref()
+                    .is_none_or(|(line, _)| *line != index)
+                {
+                    self.colour_before = Some((index, row.staged.clone()));
+                }
+                row.staged = Some(Value::Color(color));
             }
-            Control::Color(field) => field.draw_surface(canvas, (text, look), size),
-            _ => {}
+            ColorIntent::Committed(color) => {
+                self.colour_before = None;
+                row.staged = Some(Value::Color(color));
+            }
+            ColorIntent::Cancelled(_) => {
+                if let Some((line, before)) = self.colour_before.take()
+                    && line == index
+                {
+                    row.staged = before;
+                }
+            }
+            ColorIntent::Closed => self.colour_before = None,
+            ColorIntent::None | ColorIntent::Opened => {}
         }
     }
 

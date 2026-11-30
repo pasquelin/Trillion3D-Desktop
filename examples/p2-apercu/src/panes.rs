@@ -1,5 +1,6 @@
 //! The windows of the system the editor opens over its main window (DEC-275): the window of
-//! settings, and the surfaces without a frame that a control opens (to come: a list, a picker).
+//! settings, the other windows of the editor (the picker of a colour among them), and the surfaces
+//! without a frame that a control opens (a list, a menu).
 //! Each is a window of the system with its own surface, presented through the one device of
 //! [`Gpu`]: the system draws its frame and its buttons, moves it and ranks it; a window of the editor has the
 //! editor's head (`WindowHead`), not the system's bar of title; what it holds is drawn by the
@@ -13,7 +14,7 @@ use t3dd_metal_bridge::{LayerExtent, MainThreadMarker};
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event_loop::ActiveEventLoop;
 use winit::platform::macos::WindowAttributesExtMacOS;
-use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
+use winit::window::{Window, WindowAttributes, WindowButtons, WindowId, WindowLevel};
 
 use crate::canvas::{Canvas, pixel_count};
 use crate::presenter::{Gpu, Presenter, Shown};
@@ -23,13 +24,14 @@ use crate::widgets;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum PaneKind {
     /// A window with the frame of the system, its title, resizable down to its least size in
-    /// points (the window of settings, a window of the editor).
+    /// points (the window of settings, a window of the editor); with none, of a size of its own
+    /// that only closes (the picker of a colour): not resized, neither put away nor zoomed.
     Window {
         title: &'static str,
-        least: (f64, f64),
+        least: Option<(f64, f64)>,
     },
-    /// A surface without a frame put at its place on the screen (a list, a menu, a picker, a
-    /// tooltip), over the windows; it takes the keys when `takes_keys`, else the window that opened
+    /// A surface without a frame put at its place on the screen (a list, a menu, a tooltip), over
+    /// the windows; it takes the keys when `takes_keys`, else the window that opened
     /// it keeps them and gives them on; it takes the pointer when `takes_pointer`, else the pointer
     /// goes through it (a tooltip).
     Surface {
@@ -114,10 +116,17 @@ impl Pane {
             .with_inner_size(physical)
             .with_position(at);
         let attributes = match kind {
-            PaneKind::Window { title, least } => head_of_ours(attributes)
+            PaneKind::Window {
+                title,
+                least: Some(least),
+            } => head_of_ours(attributes)
                 .with_title(title)
                 .with_resizable(true)
                 .with_min_inner_size(LogicalSize::new(least.0, least.1)),
+            PaneKind::Window { title, least: None } => head_of_ours(attributes)
+                .with_title(title)
+                .with_resizable(false)
+                .with_enabled_buttons(WindowButtons::CLOSE),
             PaneKind::Surface { takes_keys, .. } => attributes
                 .with_decorations(false)
                 .with_resizable(false)
