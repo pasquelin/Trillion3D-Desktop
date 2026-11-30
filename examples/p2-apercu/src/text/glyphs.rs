@@ -2,8 +2,8 @@
 //! of a pixel across, rasterized once by coverage (8 bits a pixel) and kept.
 //!
 //! The outline comes from Skrifa, hinted for smooth rendering with a light touch: the vertical
-//! extents of stems and the heights of letters land on the grid of pixels (the text of the
-//! interface, DEC-191), while the spacing laid out stays as it was. The storage is reserved once,
+//! extents of stems and the heights of letters land on the grid of pixels, while the spacing laid
+//! out stays as it was. The storage is reserved once,
 //! at its bounds; when a new glyph does not fit, the cache empties whole and fills again (its
 //! storage kept). A glyph already seen is found with no allocation.
 
@@ -132,13 +132,14 @@ impl Glyphs {
     /// An empty cache of up to `limit` glyphs, `coverage_bytes` bytes of coverage and
     /// `hinters` hinting instances. Off the images: it allocates its bounds.
     pub(super) fn new(limit: usize, coverage_bytes: usize, hinters: usize) -> Self {
+        let (limit, hinters) = (limit.max(1), hinters.max(1));
         Self {
-            limit: limit.max(1),
-            index: HashMap::with_capacity(limit.max(1)),
+            limit,
+            index: HashMap::with_capacity(limit),
             coverage: Vec::with_capacity(coverage_bytes),
             hinters: Hinters {
-                kept: Vec::with_capacity(hinters.max(1)),
-                limit: hinters.max(1),
+                kept: Vec::with_capacity(hinters),
+                limit: hinters,
                 next: 0,
             },
             raster: Rasterizer::new(0, 0),
@@ -268,10 +269,13 @@ impl Glyphs {
 
 /// A digest of the bits of coordinates of variation, for the key of a glyph: FNV-1a.
 pub(super) fn digest_coords(coords: impl Iterator<Item = i16>) -> u64 {
-    coords.fold(super::FNV_OFFSET, |hash, bits| {
-        bits.to_le_bytes().iter().fold(hash, |hash, byte| {
-            (hash ^ u64::from(*byte)).wrapping_mul(super::FNV_PRIME)
-        })
+    fnv(super::FNV_OFFSET, coords.flat_map(i16::to_le_bytes))
+}
+
+/// The digest FNV-1a `hash` carried on over `bytes`.
+pub(super) fn fnv(hash: u64, bytes: impl IntoIterator<Item = u8>) -> u64 {
+    bytes.into_iter().fold(hash, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(super::FNV_PRIME)
     })
 }
 

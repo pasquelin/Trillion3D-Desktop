@@ -108,6 +108,16 @@ fn a_context_menu_chooses_by_a_click_and_a_line_that_cannot_play_does_nothing() 
         Some([0, 0, 0, 0]),
         "drawn up and to the left"
     );
+    let Some(placed) = menu.rect(&text, &look, &ENTRIES, bounds) else {
+        panic!("the menu is open");
+    };
+    assert!(
+        placed.x >= bounds.x
+            && placed.y >= bounds.y
+            && placed.right() <= bounds.right()
+            && placed.bottom() <= bounds.bottom(),
+        "inside the window: {placed:?}"
+    );
 }
 
 #[test]
@@ -144,12 +154,7 @@ fn a_vector_changes_one_value_and_with_its_padlock_keeps_the_proportions() {
     let rect = Rect::new(0, 0, 330, look.control);
     let mut vector = VectorField::new([1.0, 2.0, 4.0], true);
     // The first field, dragged 50 points right: 0.5 more.
-    let drag = [
-        Event::Down((30.0, 10.0), NONE),
-        Event::Move((80.0, 10.0), NONE),
-        Event::Up((80.0, 10.0), NONE),
-    ];
-    let intents: Vec<VectorIntent> = drag
+    let intents: Vec<VectorIntent> = drag((30.0, 10.0), (80.0, 10.0), NONE)
         .iter()
         .map(|event| vector.event(*event, rect, &spec, &look, &text))
         .filter(|intent| *intent != VectorIntent::None)
@@ -175,11 +180,7 @@ fn a_vector_changes_one_value_and_with_its_padlock_keeps_the_proportions() {
         }
     }
     assert_eq!(locked, VectorIntent::Locked(true));
-    for event in [
-        Event::Down((30.0, 10.0), NONE),
-        Event::Move((180.0, 10.0), NONE),
-        Event::Up((180.0, 10.0), NONE),
-    ] {
+    for event in drag((30.0, 10.0), (180.0, 10.0), NONE) {
         vector.event(event, rect, &spec, &look, &text);
     }
     assert_eq!(vector.values(), [3.0, 4.0, 8.0]);
@@ -203,16 +204,12 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     };
     // The value in hexadecimal, clicked, typed and validated.
     let hex_point = ((10 + look.swatch.0 + look.gap + 10) as f32, 20.0);
-    let command = Mods {
-        command: true,
-        ..NONE
-    };
     let intents = play(
         &mut field,
         &[
             Event::Down(hex_point, NONE),
             Event::Up(hex_point, NONE),
-            Event::Key(Key::Letter('a'), command),
+            Event::Key(Key::Letter('a'), COMMAND),
             Event::Text("#ff8000"),
             Event::Key(Key::Enter, NONE),
         ],
@@ -235,26 +232,24 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
         vec![ColorIntent::Committed(default)]
     );
     assert_eq!(play(&mut field, &click(reset)), vec![]);
-    // The swatch opens the picker; a drag at the top right of its square gives a full color of
+    // The swatch opens the picker; a drag to the top right of its square gives a full color of
     // its hue, one step of undo at the release; Escape closes it.
     let swatch = (20.0, 20.0);
     assert_eq!(play(&mut field, &click(swatch)), vec![ColorIntent::Opened]);
     assert!(field.is_open());
     let picker_top = 10 + look.control + look.menu_gap + look.gap;
+    let middle = ((10 + look.gap + 100) as f32, (picker_top + 70) as f32);
     let corner = ((10 + look.gap + 200) as f32, (picker_top + 1) as f32);
-    let intents = play(
-        &mut field,
-        &[Event::Down(corner, NONE), Event::Up(corner, NONE)],
-    );
-    assert_eq!(intents.len(), 2);
-    assert!(matches!(intents[1], ColorIntent::Committed(_)));
-    let ColorIntent::Committed(picked) = intents[1] else {
+    let intents = play(&mut field, &drag(middle, corner, NONE));
+    assert_eq!(intents.len(), 3, "{intents:?}");
+    assert!(matches!(intents[1], ColorIntent::Changed(_)), "{intents:?}");
+    let ColorIntent::Committed(picked) = intents[2] else {
         panic!("{intents:?}");
     };
-    assert!(
-        picked[0] != picked[2] || picked[1] != picked[2],
-        "a saturated color: {picked:?}"
-    );
+    // Near the top right of the square: about the most value and the most saturation.
+    let most = picked[0].max(picked[1]).max(picked[2]);
+    let least = picked[0].min(picked[1]).min(picked[2]);
+    assert!(most >= 240 && least <= 32, "a full color: {picked:?}");
     assert_eq!(
         play(&mut field, &[Event::Key(Key::Escape, NONE)]),
         vec![ColorIntent::Closed]
@@ -286,13 +281,7 @@ fn a_channel_typed_in_the_picker_changes_the_color() {
     for event in [
         Event::Down(red, NONE),
         Event::Up(red, NONE),
-        Event::Key(
-            Key::Letter('a'),
-            Mods {
-                command: true,
-                ..NONE
-            },
-        ),
+        Event::Key(Key::Letter('a'), COMMAND),
         Event::Text("200"),
         Event::Key(Key::Enter, NONE),
     ] {
@@ -458,13 +447,17 @@ fn a_tab_is_chosen_closed_on_its_button_and_asks_its_menu() {
         play(&mut strip, Event::Secondary(second, NONE)),
         TabIntent::Menu(1, (second.0 as i64, 20))
     );
-    // The third tab cannot be closed: a press anywhere on it chooses it.
+    // The third tab cannot be closed: a press on it chooses it, and no release anywhere closes it.
     let mut chosen_third = false;
     for x in 0..600 {
         if play(&mut strip, Event::Down((x as f32, 20.0), NONE)) == TabIntent::Choose(2) {
             chosen_third = true;
         }
-        play(&mut strip, Event::Up((x as f32, 20.0), NONE));
+        assert_ne!(
+            play(&mut strip, Event::Up((x as f32, 20.0), NONE)),
+            TabIntent::Close(2),
+            "at {x}"
+        );
     }
     assert!(chosen_third);
 }
@@ -516,19 +509,6 @@ fn a_line_of_setting_holds_its_name_its_control_and_its_reset_in_order() {
     assert!(line.control.right() <= line.reset.x);
     assert_eq!(line.reset.right(), row.right());
     assert!(line.help.y >= line.label.bottom());
-    // Its reset is the one of a line of property: played only while the value differs.
-    let mut reset = ResetButton::default();
-    let point = center(line.reset);
-    reset.event(Event::Down(point, NONE), line.reset, false);
-    assert_eq!(
-        reset.event(Event::Up(point, NONE), line.reset, false),
-        Intent::None
-    );
-    reset.event(Event::Down(point, NONE), line.reset, true);
-    assert_eq!(
-        reset.event(Event::Up(point, NONE), line.reset, true),
-        Intent::Pressed
-    );
 }
 
 /// The cells of a table of files.
@@ -873,9 +853,17 @@ fn an_empty_panel_wraps_its_sentence_within_its_width() {
         super::empty::lines_of(&text, crate::text::Style::Row, sentence, look.empty_width)
             .collect();
     assert!(lines.len() > 1);
+    // Each line holds within the width, and the lines together give back every word, in order.
+    let mut from = 0;
     for (start, end) in &lines {
         assert!(text.width(crate::text::Style::Row, &sentence[*start..*end]) <= look.empty_width);
+        assert!(
+            sentence[from..*start].trim().is_empty(),
+            "nothing lost before {start}"
+        );
+        from = *end;
     }
+    assert_eq!(from, sentence.len());
     let mut canvas = canvas(400, 400);
     let room = Rect::new(0, 0, 400, 400);
     let under = EmptyState::draw(
@@ -1001,7 +989,7 @@ fn the_sheet_of_the_components_of_the_windows() {
     canvas.fill(0, 0, 2100, 860, crate::theme::CHASSIS);
     let (look, text) = (Look::chart(2.0), text(2.0));
     let mut state = PanelState::new();
-    // The tab under the pointer shows its button; the line of the tree is hovered.
+    // The tab under the pointer shows its button.
     let first = (look.gutter as f32 + 40.0, 20.0);
     state.tabs.event(
         Event::Move(first, NONE),
@@ -1089,6 +1077,7 @@ fn a_trail_opens_a_folder_before_the_last_and_gives_way_at_its_start() {
         .rev()
         .find(|x| canvas.pixel(*x, 10) != canvas.pixel(599, 39))
         .unwrap_or(0);
+    assert!(last_x > 0, "the trail is drawn on the row read");
     let last = ((last_x - 2) as f32, 10.0);
     play(&mut crumbs, wide, Event::Down(last, NONE));
     assert_eq!(play(&mut crumbs, wide, Event::Up(last, NONE)), Intent::None);
@@ -1098,45 +1087,6 @@ fn a_trail_opens_a_folder_before_the_last_and_gives_way_at_its_start() {
     assert_eq!(
         play(&mut crumbs, narrow, Event::Up(first, NONE)),
         Intent::None
-    );
-}
-
-#[test]
-fn a_notification_closes_by_its_button_and_expires_unless_the_pointer_rests_on_it() {
-    let look = Look::chart(1.0);
-    let bounds = Rect::new(0, 0, 1200, 800);
-    let rect = Toast::place(&look, bounds, 0);
-    assert!(rect.right() < bounds.right() && rect.bottom() < bounds.bottom());
-    assert!(
-        Toast::place(&look, bounds, 1).bottom() < rect.y,
-        "older above"
-    );
-    let mut toast = Toast::default();
-    toast.event(Event::Move(center(rect), NONE), &look, rect);
-    assert_eq!(
-        toast.event(Event::Tick(look.toast.1), &look, rect),
-        ToastIntent::None,
-        "held"
-    );
-    toast.event(Event::Move((0.0, 0.0), NONE), &look, rect);
-    assert_eq!(
-        toast.event(Event::Tick(look.toast.1 - 1), &look, rect),
-        ToastIntent::None
-    );
-    assert_eq!(
-        toast.event(Event::Tick(1), &look, rect),
-        ToastIntent::Expired
-    );
-    let (side, _) = ToolButton::sizes(&look, ToolHost::Header);
-    let close = (
-        (rect.right() - look.menu_padding - side / 2) as f32,
-        (rect.y + rect.h / 2) as f32,
-    );
-    let mut toast = Toast::default();
-    toast.event(Event::Down(close, NONE), &look, rect);
-    assert_eq!(
-        toast.event(Event::Up(close, NONE), &look, rect),
-        ToastIntent::Closed
     );
 }
 
@@ -1256,22 +1206,6 @@ fn draw_small(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut SmallSt
     state
         .toolbar
         .draw(canvas, look, (unit / 2, y), &TOOLS, None);
-    let toast = Rect::new(
-        unit / 2,
-        y + 2 * unit,
-        look.toast.0,
-        unit + 2 * look.menu_padding,
-    );
-    state.toast.draw(
-        canvas,
-        (text, look),
-        toast,
-        (
-            Icon::Alert,
-            look.warning,
-            "Le fichier ciel.hdr est introuvable.",
-        ),
-    );
 }
 
 /// The state of the small components drawn.
@@ -1281,7 +1215,6 @@ struct SmallState {
     radio: RadioList,
     crumbs: Crumbs,
     toolbar: Toolbar,
-    toast: Toast,
 }
 
 impl SmallState {
@@ -1292,7 +1225,6 @@ impl SmallState {
             radio: RadioList::default(),
             crumbs: Crumbs::default(),
             toolbar: Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Row),
-            toast: Toast::default(),
         }
     }
 }
@@ -1422,6 +1354,7 @@ fn a_field_that_proposes_filters_chooses_by_keys_and_keeps_what_is_typed() {
         play(&mut combo, Event::Key(Key::Escape, NONE)),
         ComboIntent::Reverted
     );
+    assert_eq!(combo.text(), "Bois sombre 2");
     // A line found holds the words anywhere in it, and is given by its place among all.
     let mut combo = Combo::new(FieldKind::Text, "", 64);
     play(&mut combo, down);

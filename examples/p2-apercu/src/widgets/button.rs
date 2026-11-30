@@ -41,6 +41,12 @@ pub(crate) struct ButtonState {
 }
 
 impl ButtonState {
+    /// A button at rest, playable.
+    pub(crate) const AT_REST: Self = Self {
+        pointer: Pointer::AT_REST,
+        disabled: false,
+    };
+
     /// Takes `event` for the button at `rect`; gives [`Intent::Pressed`] when it is pressed.
     pub(crate) fn event(&mut self, event: Event<'_>, rect: Rect) -> Intent {
         let pressed = match event {

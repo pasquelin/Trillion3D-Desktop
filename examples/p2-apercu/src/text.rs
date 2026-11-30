@@ -4,12 +4,12 @@
 //! for the values. A font that cannot be read leaves the small font of dots (`font.rs`) in its
 //! place, said once on the error output.
 //!
-//! The pile of text the maintainer chose (DEC-192): Fontique finds the fonts of the system and
+//! The pile of text: Fontique finds the fonts of the system and
 //! falls back, script by script, to those that carry the letters the two fonts read lack
 //! (Japanese, Korean, Chinese, Arabic, Devanagari…); Parley lays a line out, HarfRust shapes it
 //! (kerning, ligatures, joined Arabic, the signs of Devanagari) and the line runs in its direction;
-//! Skrifa gives the outlines, hinted so that the text of the interface sits on the grid of pixels
-//! (DEC-191), rasterized here by coverage.
+//! Skrifa gives the outlines, hinted so that the text of the interface sits on the grid of pixels,
+//! rasterized here by coverage.
 //!
 //! - Each weight is asked of the font by its number (400, 500, 600) on its axis of weight, and its
 //!   optical size follows the size of the text.
@@ -522,6 +522,7 @@ impl Text {
 
     /// Whether each weight of the sans-serif is drawn in its own design (false for a static font,
     /// which draws them all in its one weight).
+    #[cfg(test)]
     pub(crate) fn exact_weights(&self) -> bool {
         self.smooth
             .as_ref()
@@ -681,15 +682,7 @@ impl Text {
         color: Pixel,
         fitted: Fitted<'_>,
     ) -> i64 {
-        let baseline = y + self.ascent(style);
-        x + self
-            .lay(
-                style,
-                fitted.pieces,
-                x as f32,
-                Some((canvas, baseline, color)),
-            )
-            .ceil() as i64
+        self.draw_pieces(canvas, (x, y), style, color, fitted.pieces)
     }
 
     /// Draws `text` in `style` and `color` from `x`, its line's top at `y`, cut at `cut` with an
@@ -722,9 +715,22 @@ impl Text {
         color: Pixel,
         text: &str,
     ) -> i64 {
+        self.draw_pieces(canvas, (x, y), style, color, [text, ""])
+    }
+
+    /// Draws the `pieces` one after the other in `style` and `color` from `x`, their line's top at
+    /// `y`; where they end.
+    fn draw_pieces(
+        &self,
+        canvas: &mut Canvas,
+        (x, y): (i64, i64),
+        style: Style,
+        color: Pixel,
+        pieces: [&str; 2],
+    ) -> i64 {
         let baseline = y + self.ascent(style);
         x + self
-            .lay(style, [text, ""], x as f32, Some((canvas, baseline, color)))
+            .lay(style, pieces, x as f32, Some((canvas, baseline, color)))
             .ceil() as i64
     }
 
@@ -935,33 +941,14 @@ impl Smooth {
             if let Some((canvas, baseline, color)) = target.as_mut()
                 && let Some((data, index)) = &held.font
             {
-                let left = pen.floor();
-                let step =
-                    (((pen - left) * SUBPIXEL_STEPS as f32) as usize).min(SUBPIXEL_STEPS - 1);
-                let key = GlyphKey {
-                    font: data.id(),
-                    index: *index,
-                    glyph: held.glyph,
-                    size: held.size,
-                    coords: held.digest,
-                    step: step as u8,
-                };
-                let bits = held.coords[..held.count].iter().copied();
-                if let Some((bitmap, coverage)) = glyphs.get(key, (data, *index), bits)
-                    && bitmap.width > 0
-                {
-                    blend(
-                        canvas,
-                        (
-                            left as i64 + i64::from(bitmap.left),
-                            *baseline + i64::from(bitmap.top),
-                        ),
-                        bitmap.width as usize,
-                        coverage,
-                        *color,
-                        light,
-                    );
-                }
+                paint_glyph(
+                    canvas,
+                    (glyphs, light),
+                    ((data, *index), held.glyph, held.size, held.digest),
+                    held.coords[..held.count].iter().copied(),
+                    (pen, *baseline),
+                    *color,
+                );
             }
             pen += held.advance;
         }
@@ -1157,42 +1144,59 @@ fn paint(
             let coords = shaped.normalized_coords();
             let digest = digest_coords(coords.iter().map(|coord| coord.to_bits()));
             for glyph in run.positioned_glyphs() {
-                let origin = x + glyph.x;
-                let left = origin.floor();
-                // The quarter of a pixel the glyph starts at; its line on the grid of pixels.
-                let step =
-                    (((origin - left) * SUBPIXEL_STEPS as f32) as usize).min(SUBPIXEL_STEPS - 1);
-                let key = GlyphKey {
-                    font: font.data.id(),
-                    index: font.index,
-                    glyph: glyph.id,
-                    size,
-                    coords: digest,
-                    step: step as u8,
-                };
-                let bits = coords.iter().map(|coord| coord.to_bits());
-                let Some((bitmap, coverage)) = glyphs.get(key, (&font.data, font.index), bits)
-                else {
-                    continue;
-                };
-                if bitmap.width == 0 {
-                    continue;
-                }
-                let line_y = baseline + (glyph.y - first).round() as i64;
-                blend(
+                paint_glyph(
                     canvas,
-                    (
-                        left as i64 + i64::from(bitmap.left),
-                        line_y + i64::from(bitmap.top),
-                    ),
-                    bitmap.width as usize,
-                    coverage,
+                    (glyphs, light),
+                    ((&font.data, font.index), glyph.id, size, digest),
+                    coords.iter().map(|coord| coord.to_bits()),
+                    (x + glyph.x, baseline + (glyph.y - first).round() as i64),
                     color,
-                    light,
                 );
             }
         }
     }
+}
+
+/// Paints the glyph `glyph` of `font` (its data and its index), at the size whose bits are `size`
+/// and the coordinates of variation `coords` (their bits, `digest` their digest), its origin at
+/// `origin` across on the line `line`, in `color`: rasterized through `glyphs` on first use and
+/// mixed by `light`.
+fn paint_glyph(
+    canvas: &mut Canvas,
+    (glyphs, light): (&mut Glyphs, &[u8; COVERAGE_LEVELS]),
+    (font, glyph, size, digest): ((&Blob<u8>, u32), u32, u32, u64),
+    coords: impl Iterator<Item = i16>,
+    (origin, line): (f32, i64),
+    color: Pixel,
+) {
+    let left = origin.floor();
+    // The quarter of a pixel the glyph starts at; its line on the grid of pixels.
+    let step = (((origin - left) * SUBPIXEL_STEPS as f32) as usize).min(SUBPIXEL_STEPS - 1);
+    let key = GlyphKey {
+        font: font.0.id(),
+        index: font.1,
+        glyph,
+        size,
+        coords: digest,
+        step: step as u8,
+    };
+    let Some((bitmap, coverage)) = glyphs.get(key, font, coords) else {
+        return;
+    };
+    if bitmap.width == 0 {
+        return;
+    }
+    blend(
+        canvas,
+        (
+            left as i64 + i64::from(bitmap.left),
+            line + i64::from(bitmap.top),
+        ),
+        bitmap.width as usize,
+        coverage,
+        color,
+        light,
+    );
 }
 
 /// How much of the text of `layout`, from the side `cut` keeps, fits `room` pixels, cluster by
@@ -1250,13 +1254,22 @@ fn source_index(text: &str, shown: usize, case: Case) -> usize {
     text.len()
 }
 
-/// The place of `style` in [`STYLES`].
-fn place(style: Style) -> usize {
-    STYLES
-        .iter()
-        .position(|look| look.style == style)
-        .unwrap_or_default()
+/// The place of `style` in [`STYLES`], which holds the styles in the order they are declared.
+const fn place(style: Style) -> usize {
+    style as usize
 }
+
+// Each look of [`STYLES`] is at the place of its style, checked when the program is built.
+const _: () = {
+    let mut at = 0;
+    while at < STYLES.len() {
+        assert!(
+            STYLES[at].style as usize == at,
+            "STYLES lists the styles in the order they are declared"
+        );
+        at += 1;
+    }
+};
 
 /// The coverage raised by `gamma` (below 1 or not a number: left as it is), by coverage.
 fn coverage_curve(gamma: f32) -> [u8; COVERAGE_LEVELS] {
@@ -1272,11 +1285,18 @@ fn coverage_curve(gamma: f32) -> [u8; COVERAGE_LEVELS] {
     })
 }
 
+/// Fixed (format): the weights of blue, green and red to the eye, in 256ths (their sum).
+const LIGHTNESS_WEIGHTS: [u32; 3] = [19, 183, 54];
+
+/// Fixed (format): the shift that divides by the sum of [`LIGHTNESS_WEIGHTS`], 256.
+const LIGHTNESS_SHIFT: u32 = 8;
+
 /// The lightness of `pixel`, 0 to 255, by the weights of the channels to the eye.
 #[inline]
 fn lightness(pixel: Pixel) -> u32 {
-    // Blue, green and red in 256ths: 19, 183 and 54.
-    (u32::from(pixel[0]) * 19 + u32::from(pixel[1]) * 183 + u32::from(pixel[2]) * 54) >> 8
+    let [blue, green, red] = LIGHTNESS_WEIGHTS;
+    (u32::from(pixel[0]) * blue + u32::from(pixel[1]) * green + u32::from(pixel[2]) * red)
+        >> LIGHTNESS_SHIFT
 }
 
 /// Mixes `color` into `canvas` by the `coverage` of a glyph `width` pixels wide whose top left is

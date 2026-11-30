@@ -3,7 +3,7 @@
 //! of the button that closes a tab while the pointer is away.
 
 use super::{Look, paint};
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Pixel};
 use crate::text::{Cut, Style, Text};
 
 /// Draws the mark of a document not saved centered at `center`.
@@ -23,7 +23,7 @@ pub(crate) fn draw_document_name(
     canvas: &mut Canvas,
     (text, look): (&Text, &Look),
     (at, room): ((i64, i64), i64),
-    (name, unsaved, ink): (&str, bool, crate::canvas::Pixel),
+    (name, unsaved, ink): (&str, bool, Pixel),
 ) -> i64 {
     let style = Style::Row;
     let mark = if unsaved {

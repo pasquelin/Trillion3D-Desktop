@@ -1,9 +1,10 @@
 //! The direct line: the readouts that change at every image (the images a second, the place of
 //! the camera, a value being dragged) are drawn glyph by glyph, each character's glyph and advance
-//! taken from a table filled once from Parley, with no new layout and no allocation. Their
-//! characters need no shaping: digits (at one width, by the feature `tnum` applied when the table
-//! is filled), signs, separators, spaces, the letters of units. A text with any other character
-//! goes through the layout of Parley.
+//! taken from a table filled once from Parley, with no new layout and no allocation. Each
+//! character is drawn alone, by its own advance: digits (at one width, by the feature `tnum`
+//! applied when the table is filled), signs, separators, spaces and the ASCII letters (of units,
+//! axes, hexadecimal colors), with no kerning and no ligature between neighbours. A text with any
+//! other character goes through the layout of Parley.
 
 use std::collections::HashMap;
 
@@ -11,7 +12,8 @@ use parley::fontique::Blob;
 
 use super::glyphs::MAX_COORDS;
 
-/// Whether `character` is drawn on the direct line: no shaping changes it.
+/// Whether `character` is drawn on the direct line: one glyph of its own, with no kerning and no
+/// ligature.
 pub(super) fn is_direct(character: char) -> bool {
     character == ' '
         || character.is_ascii_graphic()
@@ -51,9 +53,10 @@ pub(super) struct Chars {
 impl Chars {
     /// An empty table of up to `limit` characters. Off the images: it allocates its bounds.
     pub(super) fn new(limit: usize) -> Self {
+        let limit = limit.max(1);
         Self {
-            limit: limit.max(1),
-            index: HashMap::with_capacity(limit.max(1)),
+            limit,
+            index: HashMap::with_capacity(limit),
         }
     }
 

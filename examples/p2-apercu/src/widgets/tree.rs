@@ -272,8 +272,9 @@ pub(crate) enum TreeIntent {
     None,
     /// What the row at the index means.
     Row(usize, RowIntent),
-    /// The menu of the row at the index is asked, or of the tree under its rows.
-    Menu(Option<usize>),
+    /// The menu of the row at the index is asked, or of the tree under its rows, at the point
+    /// pressed (in the pixels of the window): the caller asks the system for it there.
+    Menu(Option<usize>, (i64, i64)),
     /// The rows chosen are to be removed.
     Remove,
     /// Every row is to be chosen.
@@ -345,23 +346,26 @@ impl ScrolledTree {
         rect: Rect,
         branches: &B,
     ) -> TreeIntent {
-        let content = self.rows(look, rect, branches).content();
-        if self.scroll.event(event, look, rect, content) {
+        let rows = self.rows(look, rect, branches);
+        if self.scroll.event(event, look, rect, rows.content()) {
             return TreeIntent::None;
         }
-        let rows = self.rows(look, rect, branches);
+        // The bar bounded the place within the same content and height: no need to bound it again.
+        let rows = Rows {
+            offset: self.scroll.offset,
+            ..rows
+        };
         if event.is_pointer() {
             return self.point(event, look, rows, branches);
         }
         self.lead = self.lead.filter(|at| *at < rows.count);
-        let mods = match event {
-            Event::Key(_, mods) => mods,
-            _ => return TreeIntent::None,
+        let Event::Key(key, mods) = event else {
+            return TreeIntent::None;
         };
-        match event {
-            Event::Key(Key::Delete | Key::Backspace, _) => return TreeIntent::Remove,
-            Event::Key(Key::Letter('a'), _) if mods.command => return TreeIntent::ChooseAll,
-            Event::Key(Key::Letter('d'), _) if mods.command => return TreeIntent::Duplicate,
+        match key {
+            Key::Delete | Key::Backspace => return TreeIntent::Remove,
+            Key::Letter('a') if mods.command => return TreeIntent::ChooseAll,
+            Key::Letter('d') if mods.command => return TreeIntent::Duplicate,
             _ => {}
         }
         if let Some(lead) = self.lead {
@@ -372,9 +376,6 @@ impl ScrolledTree {
                 return TreeIntent::Row(lead, intent);
             }
         }
-        let Event::Key(key, _) = event else {
-            return TreeIntent::None;
-        };
         let Some(to) = Self::walk(branches, self.lead, key) else {
             return TreeIntent::None;
         };
@@ -410,7 +411,7 @@ impl ScrolledTree {
         match event {
             Event::Secondary(..) => {
                 return if rows.view.contains(point) {
-                    TreeIntent::Menu(at)
+                    TreeIntent::Menu(at, (point.0 as i64, point.1 as i64))
                 } else {
                     TreeIntent::None
                 };
@@ -444,10 +445,9 @@ impl ScrolledTree {
         (text, look): (&Text, &Look),
         rect: Rect,
         branches: &B,
-        renamed: Option<(usize, &mut TextField)>,
+        mut renamed: Option<(usize, &mut TextField)>,
     ) {
         let rows = self.rows(look, rect, branches);
-        let mut renamed = renamed;
         let rest = TreeRow::default();
         let before = paint::clip(canvas, rect);
         for index in rows.seen() {

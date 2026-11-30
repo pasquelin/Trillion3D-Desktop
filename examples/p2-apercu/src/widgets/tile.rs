@@ -269,9 +269,8 @@ impl Tiles {
         (text, look): (&Text, &Look),
         (rect, offset): (Rect, i64),
         (lay, specs): (TileLay, &[TileSpec<'_>]),
-        renamed: Option<(usize, &mut TextField)>,
+        mut renamed: Option<(usize, &mut TextField)>,
     ) {
-        let mut renamed = renamed;
         let columns = Self::columns(look, lay, rect);
         let seen = Self::lines(text, look, (rect, offset), (lay, specs.len())).seen();
         let first = seen.start.saturating_mul(columns).min(specs.len());

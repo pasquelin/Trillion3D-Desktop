@@ -291,9 +291,6 @@ impl Shelves {
             _ if event.is_pointer() => {}
             _ => return ShelfIntent::None,
         }
-        if !event.is_pointer() {
-            return ShelfIntent::None;
-        }
         let (Event::Down(point, _) | Event::Move(point, _) | Event::Up(point, _)) = event else {
             return ShelfIntent::None;
         };

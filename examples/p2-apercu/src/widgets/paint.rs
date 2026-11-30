@@ -2,7 +2,7 @@
 //! disc, the soft shadow of what floats. Each pixel is covered by the signed distance from its
 //! center to the shape; the inside of a box away from its corners is filled row by row.
 
-use super::Rect;
+use super::{Look, Rect};
 use crate::canvas::{Canvas, Pixel};
 
 /// Fixed (geometry): half a pixel, the reach of the smoothing on each side of an edge.
@@ -100,7 +100,7 @@ pub(crate) fn rounded(
 /// edges), small corners; faded when it cannot be played. One drawing for every field.
 pub(crate) fn field_frame(
     canvas: &mut Canvas,
-    look: &super::Look,
+    look: &Look,
     rect: Rect,
     disabled: bool,
     edge: Option<Pixel>,
@@ -116,13 +116,26 @@ pub(crate) fn field_frame(
 
 /// The frame of what floats (a menu, a list, a picker, a tooltip) at `rect` with corners of
 /// `radius`: its shadow, the surface, its edge. One drawing for every floating surface.
-pub(crate) fn floating(canvas: &mut Canvas, look: &super::Look, rect: Rect, radius: i64) {
+pub(crate) fn floating(canvas: &mut Canvas, look: &Look, rect: Rect, radius: i64) {
     let (blur, drop) = look.float_shadow;
     shadow(canvas, rect, radius, blur, drop, look.shadow);
     rounded(
         canvas,
         rect,
         radius,
+        Some(look.surface),
+        Some((look.border, look.edge)),
+    );
+}
+
+/// The frame of a surface of its own (a list, a picker, a tooltip in a window of the system
+/// without a frame) at `rect`, its whole canvas: the surface and its edge; its shadow is the
+/// system's. One drawing for every surface.
+pub(crate) fn surface_frame(canvas: &mut Canvas, look: &Look, rect: Rect) {
+    rounded(
+        canvas,
+        rect,
+        0,
         Some(look.surface),
         Some((look.border, look.edge)),
     );
@@ -145,7 +158,7 @@ pub(crate) fn veil(canvas: &mut Canvas, rect: Rect, color: Pixel, coverage: u8) 
 }
 
 /// Greys what is drawn in `rect` over `ground`, as a control that cannot be played is faded.
-pub(crate) fn grey(canvas: &mut Canvas, look: &super::Look, rect: Rect, ground: Pixel) {
+pub(crate) fn grey(canvas: &mut Canvas, look: &Look, rect: Rect, ground: Pixel) {
     veil(canvas, rect, ground, u8::MAX - look.disabled_opacity);
 }
 

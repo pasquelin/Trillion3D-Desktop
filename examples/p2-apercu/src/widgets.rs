@@ -1,5 +1,5 @@
 //! The controls of the window, each written once: every field, list, switch, button, menu, tab
-//! or line of the interface is one of these, and nothing draws a control by hand (DEC-265).
+//! or line of the interface is one of these, and nothing draws a control by hand.
 //!
 //! # How to place a control
 //!
@@ -8,8 +8,13 @@
 //!    from an undo).
 //! 2. Give it every event of the window (`Event`), with its rectangle: `event(...)` gives what the
 //!    user meant (`Intent`, or the control's own intent), which the panel turns into a command.
-//! 3. Draw it at the same rectangle with `draw(...)`; what floats (a list, a menu, a picker, a
-//!    tooltip) is drawn last by its `draw_menu`, `draw`, `draw_picker`.
+//! 3. Draw it at the same rectangle with `draw(...)`. What opens over the content (a list, a menu,
+//!    a picker, a tooltip) is never drawn in its window: `surface()` describes it, the host opens
+//!    a window of the system without a frame placed by `Surface::place`, gives it its events in its
+//!    own pixels (`event_surface`) and has it drawn from (0, 0) (`draw_surface`); the window that
+//!    opened it gives its own events to `event_field` (`event_button`, `event_bar`). The forms that
+//!    draw what floats in the window (`event` with `bounds`, `draw_menu`, `draw_picker`,
+//!    `draw_list`, `Tooltip::draw`) are to retire once nothing calls them.
 //! 4. Take the look from `Look::chart(scale)` (the colors and measures of the chart at a density).
 //! 5. Keys and text go to the control that has the focus; the pointer goes to all.
 //!
@@ -30,18 +35,18 @@
 //! | `TextField` | a line of text, a search | `event` → `Edited`, `Submitted`, `Reverted`; `draw` |
 //! | `NumberField`, `VectorField` | a number dragged or typed; X Y Z | `event` → `Changed`, `Committed` |
 //! | `Slider` | a value on a rail; a span, two thumbs on it | `event` → `Changed`, `Committed`; `event_span` → `SpanIntent` |
-//! | `Select` | a list to choose from | `event` → `Chosen`; `draw`, then `draw_menu` last |
-//! | `Menu` | a context menu, a submenu | `open(point)`; `event` → `Chosen`, `ChosenIn`; `draw` last |
-//! | `ColorField` | a swatch, its value, its picker | `event` → `ColorIntent`; `draw`, then `draw_picker` |
+//! | `Select` | a list to choose from | `event_field` → `Opened`, `Chosen`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
+//! | `Menu` | the list of a menu, a submenu (`Level`) | `open(point)`; `event_opener`; `surface`, `sub_surface`, `event_surface` → `Chosen`, `ChosenIn` |
+//! | `ColorField` | a swatch, its value, its picker | `event_field` → `ColorIntent`; `draw`; its picker: `surface`, `event_surface`, `draw_surface` |
 //! | `AssetField` | a file of the project | `event` → `AssetIntent`; `draw`, then `draw_list` |
 //! | `Button`, `ToolButton`, `ButtonState` | a button with words, with a glyph | `ButtonState::event` → `Pressed` |
 //! | `Toggle`, `Checkbox` | on or off | `event` → `Toggled` |
 //! | `Segmented`, `RadioList`, `Palette` | one answer out of several: buttons, rounds, swatches | `event` → `Chosen` |
-//! | `BrowserBar` | the bar of a collection: search, order, icons or list, tile size, « ⋯ » | `event` → `BarIntent`; `draw_menu` last |
-//! | `Combo` | a field that proposes: free entry, search with suggestions | `event` → `ComboIntent`; `draw_list` last |
+//! | `BrowserBar` | the bar of a collection: search, order, icons or list, tile size, « ⋯ » | `event_bar` → `BarIntent`; its menus: `surface`, `event_surface`, `draw_surface` |
+//! | `Combo` | a field that proposes: free entry, search with suggestions | `event_field` → `ComboIntent`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `ModelChoice` (with `Models`) | the model in use, and the list that floats to change it | `event` → `ModelIntent`; `draw_list` last |
-//! | `MenuButton` | a button that opens a menu | `event` → `Opened`, `Chosen`; `draw_menu` last |
-//! | `Dialog` | confirm, alert, prompt over a veil | `event` → `DialogIntent`; Enter, Escape |
+//! | `MenuButton` | a button that opens a menu | `event_button` → `Opened`, `Chosen`; its menu: `surface`, `event_surface`, `draw_surface` |
+//! | `Dialog` | confirm, alert, prompt: the content of a window of its own | `size`, `in_window`; `event_window` → `DialogIntent`; `draw_window` |
 //! | `Shelves` (with `Catalog`) | things to add by category: a search, sections, lines | `event` → `ShelfIntent` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
 //! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed | `event` → `CaptureIntent`; `draw_combination` |
@@ -58,9 +63,9 @@
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` |
 //! | `Toolbar` | a bar of tools and its rules | `event` → the index pressed |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
-//! | `Tooltip` | the bubble of help | `hover`, `Tick`; `draw` last |
-//! | `Toast` | a notification | `Toast::place`; `event` → `ToastIntent` |
-//! | `FloatingWindow` | a window over the editor | `event` → `WindowIntent`; `content` is its room; `tools_rect` holds controls in its bar |
+//! | `Tooltip` | the bubble of help | `hover`, `Tick`, `due`; `surface`, `draw_surface` |
+//! | `WindowHead` | the head of every window of the editor | `draw`; `part_at` (content, pulled, button, edge); `tools_rect`; `event` → a button |
+//! | `FloatingWindow` | a window drawn over the editor: to retire | `event` → `WindowIntent` |
 //! | `DropZone` | where a thing dragged is dropped: its outline, a row's landing | `event` → `DropIntent`; `landing` |
 //! | `Waiting` | a group greyed while it waits on something else, saying why | `pass` filters its events; `draw` after its controls |
 //! | `Monitor` | the frame of a monitor: its surface, its bar, which it is | `event` → the tool pressed; `draw` gives the surface |
@@ -113,11 +118,11 @@ mod section;
 mod select;
 mod setting;
 mod slider;
+mod surface;
 mod table;
 mod tabs;
 mod tick;
 mod tile;
-mod toast;
 mod toolbar;
 mod tooltip;
 mod tree;
@@ -140,7 +145,7 @@ pub(crate) use drop::{DropIntent, DropTone, DropZone, Landing};
 pub(crate) use empty::EmptyState;
 pub(crate) use field::{FieldKind, TextField};
 pub(crate) use form::{Form, FormField, FormIntent, FormKind, FormValue};
-pub(crate) use menu::{Choices, Menu, MenuEntry, MenuItem};
+pub(crate) use menu::{Choices, Level, Menu, MenuEntry, MenuItem};
 pub(crate) use menu_button::MenuButton;
 pub(crate) use model::{ModelChoice, ModelIntent, Models};
 pub(crate) use monitor::{Monitor, MonitorParts};
@@ -158,17 +163,19 @@ pub(crate) use section::{SectionHead, SectionSpec};
 pub(crate) use select::Select;
 pub(crate) use setting::SettingLine;
 pub(crate) use slider::{Slider, SliderSpec, Span, SpanIntent};
+pub(crate) use surface::{Closes, Side, Surface, SurfaceKeys};
 pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::{Checkbox, Tick, Toggle};
 pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
-pub(crate) use toast::{Toast, ToastIntent};
 pub(crate) use toolbar::{Lay, ToolItem, Toolbar};
 pub(crate) use tooltip::{Placement, Tip, Tooltip};
 pub(crate) use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
 pub(crate) use vector::{VectorField, VectorIntent};
 pub(crate) use waiting::Waiting;
-pub(crate) use window::{FloatingWindow, WindowIntent};
+pub(crate) use window::{
+    FloatingWindow, Grip, SYSTEM_BUTTONS, WindowButton, WindowHead, WindowIntent, WindowPart,
+};
 
 use crate::canvas::{Pixel, rgb};
 use crate::text::Style;
@@ -209,6 +216,19 @@ impl Rect {
     /// Its bottom edge.
     pub(crate) const fn bottom(&self) -> i64 {
         self.y + self.h
+    }
+
+    /// Moved the least to lie inside `bounds`: its start kept when it is larger than them.
+    pub(crate) fn kept_within(self, bounds: Self) -> Self {
+        Self {
+            x: self
+                .x
+                .clamp(bounds.x, (bounds.right() - self.w).max(bounds.x)),
+            y: self
+                .y
+                .clamp(bounds.y, (bounds.bottom() - self.h).max(bounds.y)),
+            ..self
+        }
     }
 }
 
@@ -505,6 +525,9 @@ pub(crate) struct Look {
     pub(crate) spinner_period: u64,
     /// The height of the bar of the title of a window, of a header of a panel.
     pub(crate) title_bar: i64,
+    /// The room the system keeps for its buttons of a window at the start of a head (where it
+    /// puts them there), and the space before a title where it does not.
+    pub(crate) window_start: (i64, i64),
     /// The width of the list of categories of a window, and the space inside it.
     pub(crate) nav: (i64, i64),
     /// The space above and under a line of a setting.
@@ -521,8 +544,6 @@ pub(crate) struct Look {
     pub(crate) chip_padding: i64,
     /// The space across and down inside a tag, and inside a key of a shortcut.
     pub(crate) tag_padding: (i64, i64),
-    /// The width of a notification, and the milliseconds it stays.
-    pub(crate) toast: (i64, u64),
     /// The danger under the pointer.
     pub(crate) danger_hover: Pixel,
     /// The veil over the editor under a dialog.
@@ -586,9 +607,9 @@ impl Look {
             shadow: FLOAT_SHADOW,
             disabled_opacity: DISABLED_OPACITY,
             control: px(theme::CONTROL),
-            control_inline: px(20.0),
+            control_inline: px(theme::CONTROL_INLINE),
             tick: px(16.0),
-            toggle: (px(26.0), px(16.0)),
+            toggle: (px(theme::TOGGLE_WIDTH), px(16.0)),
             radius_small: px(theme::RADIUS_SMALL),
             radius_middle: px(theme::RADIUS_MIDDLE),
             radius_large: px(theme::RADIUS_LARGE),
@@ -596,13 +617,13 @@ impl Look {
             field_padding: px(8.0),
             button_padding: px(theme::BUTTON_PADDING),
             gap: px(theme::GAP),
-            menu_padding: px(4.0),
+            menu_padding: px(theme::MENU_PADDING),
             menu_gap: px(2.0),
-            menu_min_width: px(176.0),
+            menu_min_width: px(theme::MENU_LEAST),
             flyout_height: px(320.0),
-            glyph_bar: px(16.0),
-            glyph_row: px(14.0),
-            glyph_small: px(12.0),
+            glyph_bar: px(theme::ICON_BAR),
+            glyph_row: px(theme::ICON_SMALL),
+            glyph_small: px(theme::ICON_TINY),
             axis_band: px(theme::AXIS_BAND),
             slider_rail: px(4.0),
             slider_thumb: px(14.0),
@@ -636,17 +657,18 @@ impl Look {
             tab_margin: (px(6.0), px(2.0)),
             tab_padding: px(4.0),
             tab_close: px(18.0),
-            indent: px(12.0),
+            indent: px(theme::INDENT),
             label_share: ((theme::LABEL_SHARE * 1000.0) as i64, px(theme::LABEL_MAX)),
             line_actions: 2,
             readout_width: px(56.0),
             swatch: (px(32.0), px(2.0)),
             progress: (px(4.0), px(160.0)),
-            empty_glyph: (px(32.0), 102),
+            empty_glyph: (px(theme::ICON_EMPTY), 102),
             empty_width: px(224.0),
             sash_step: px(8.0),
             spinner_period: 900,
             title_bar: px(theme::TITLE_BAR),
+            window_start: (px(theme::WINDOW_BUTTONS), px(theme::INSET)),
             nav: (px(224.0), px(8.0)),
             setting_padding: px(12.0),
             setting_share: 400,
@@ -655,7 +677,6 @@ impl Look {
             window_min: (px(320.0), px(200.0)),
             chip_padding: px(8.0),
             tag_padding: (px(8.0), px(4.0)),
-            toast: (px(360.0), 6000),
             danger_hover: DANGER_HOVER,
             veil: VEIL,
             legend_width: px(512.0),
@@ -664,7 +685,7 @@ impl Look {
             palette_swatch: px(20.0),
             tile_row: px(44.0),
             tile: (px(96.0), px(64.0), px(208.0)),
-            tile_tint: 40,
+            tile_tint: theme::TILE_SHARE,
             tile_step: px(24.0),
             header_search: (px(280.0), px(140.0)),
             drop_edge: (theme::EDGE_PIXELS.max(px(1.0)), px(2.0)),
@@ -734,6 +755,8 @@ impl std::fmt::Debug for Small {
 mod chart_tests;
 #[cfg(test)]
 mod composed_tests;
+#[cfg(test)]
+mod surface_tests;
 #[cfg(test)]
 mod test_kit;
 #[cfg(test)]

@@ -2,7 +2,7 @@
 //! It refuses what would outgrow its storage, so that editing never allocates.
 
 use super::{Intent, Key, Mods, Rect};
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Pixel};
 use crate::text::{Style, Text};
 
 /// A line of text being edited.
@@ -53,19 +53,13 @@ impl Edit {
         &self.text
     }
 
-    /// The text selected.
-    pub(crate) fn selected(&self) -> &str {
-        let (start, end) = self.range();
-        &self.text[start..end]
-    }
-
     /// The text last copied or cut.
     pub(crate) fn clip(&self) -> &str {
         &self.clip
     }
 
     /// The selection, from its start to its end, in bytes.
-    pub(crate) fn range(&self) -> (usize, usize) {
+    fn range(&self) -> (usize, usize) {
         (self.caret.min(self.anchor), self.caret.max(self.anchor))
     }
 
@@ -237,18 +231,13 @@ impl Edit {
     /// Draws the line in `inner` (its text, and its selection and its caret of `caret` pixels
     /// when focused), the text in `color`, the selection in `selection`; the text scrolls to keep
     /// the caret inside.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the canvas, the text, where, how and in which colors: values apart"
-    )]
     pub(crate) fn draw(
         &mut self,
         canvas: &mut Canvas,
         text: &Text,
         style: Style,
         inner: Rect,
-        color: crate::canvas::Pixel,
-        selection: crate::canvas::Pixel,
+        (color, selection): (Pixel, Pixel),
         caret: Option<i64>,
     ) {
         // Scroll so that the caret is inside, and no further than needed.
@@ -340,6 +329,12 @@ mod tests {
         alt: false,
     };
 
+    /// The text selected.
+    fn selected(edit: &Edit) -> &str {
+        let (start, end) = edit.range();
+        &edit.text()[start..end]
+    }
+
     #[test]
     fn typing_moving_and_removing_keep_the_boundaries_of_characters() {
         let mut edit = Edit::with_capacity(16);
@@ -357,7 +352,7 @@ mod tests {
                 ..NONE
             },
         );
-        assert_eq!(edit.selected(), "S");
+        assert_eq!(selected(&edit), "S");
         edit.insert("Z");
         assert_eq!(edit.text(), "Zcne");
         edit.key(Key::End, NONE);
@@ -373,7 +368,7 @@ mod tests {
             ),
             Edited::Nothing
         );
-        assert_eq!(edit.selected(), "Zcne");
+        assert_eq!(selected(&edit), "Zcne");
         assert_eq!(
             edit.key(
                 Key::Letter('x'),

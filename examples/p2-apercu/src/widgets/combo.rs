@@ -4,7 +4,8 @@
 //! actors to place, the nodes of a palette: Enter takes the line lit). The arrows move in the
 //! list, Escape closes it, then puts the text back.
 
-use super::menu::{Lines, Menu, MenuEntry, MenuItem};
+use super::menu::{Level, Lines, Menu, MenuEntry, MenuItem};
+use super::surface::Surface;
 use super::{Event, FieldKind, Intent, Key, Look, Rect, TextField};
 use crate::canvas::Canvas;
 use crate::text::Text;
@@ -28,7 +29,7 @@ pub(super) fn searches(query: &str) -> bool {
 /// held by every name.
 pub(super) fn holds(name: &str, query: &str) -> bool {
     let query = query.trim();
-    !searches(query)
+    query.is_empty()
         || name
             .char_indices()
             .any(|(at, _)| starts_alike(&name[at..], query))
@@ -143,23 +144,131 @@ impl Combo {
         });
         if to_list {
             let intent = self.list.event(event, text, look, &found, bounds);
-            if let Intent::Chosen(index) = intent
-                && let Some(source) = found.source(index)
-            {
-                self.field.replace(all[source]);
-                self.field.event(Event::FocusLost, rect, look, text);
-                return ComboIntent::Chosen(source);
+            if let Some(chosen) = self.take(intent, (text, look), rect, all) {
+                return chosen;
             }
             // Enter with no line lit validates what is typed; Escape closes the list first.
             if !matches!(event, Event::Key(Key::Enter, _)) {
                 return ComboIntent::None;
             }
         }
+        self.field_event(event, (text, look), rect)
+    }
+
+    /// The line of the list `intent` chose, taken into the field at `rect`, if it chose one.
+    fn take(
+        &mut self,
+        intent: Intent,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        all: &[&str],
+    ) -> Option<ComboIntent> {
+        let Intent::Chosen(index) = intent else {
+            return None;
+        };
+        let found = Found {
+            all,
+            query: self.field.text(),
+        };
+        let source = found.source(index)?;
+        self.field.replace(all[source]);
+        self.field.event(Event::FocusLost, rect, look, text);
+        Some(ComboIntent::Chosen(source))
+    }
+
+    /// Takes `event` of the window the field at `rect` is in, its list of `all` in a surface of
+    /// its own: the text typed stays in the field, which filters the list; while the list is
+    /// open, the arrows and Escape go to it, Enter takes its line lit (or validates the text),
+    /// and the wheel closes it.
+    pub(crate) fn event_field(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        all: &[&str],
+    ) -> ComboIntent {
+        if self.list.is_open() {
+            let found = Found {
+                all,
+                query: self.field.text(),
+            };
+            match event {
+                Event::Key(Key::Up | Key::Down | Key::Escape, _) => {
+                    self.list.event_opener(event, &found);
+                    return ComboIntent::None;
+                }
+                Event::Key(Key::Enter, _) => {
+                    let intent = self.list.event_opener(event, &found);
+                    if let Some(chosen) = self.take(intent, (text, look), rect, all) {
+                        return chosen;
+                    }
+                }
+                Event::Wheel(..) => {
+                    self.list.close();
+                    return ComboIntent::None;
+                }
+                _ => {}
+            }
+        }
+        self.field_event(event, (text, look), rect)
+    }
+
+    /// What its open list of `all` opens over the content, hanging from the field, if open.
+    pub(crate) fn surface(&self, (text, look): (&Text, &Look), all: &[&str]) -> Option<Surface> {
+        let found = Found {
+            all,
+            query: self.field.text(),
+        };
+        self.list.surface((text, look), &found)
+    }
+
+    /// Takes `event`, in the pixels of the surface of its list (`size` large), the field at
+    /// `rect` in its window.
+    pub(crate) fn event_surface(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (rect, all): (Rect, &[&str]),
+        size: (i64, i64),
+    ) -> ComboIntent {
+        let found = Found {
+            all,
+            query: self.field.text(),
+        };
+        let intent = self
+            .list
+            .event_surface((Level::List, event), look, &found, size);
+        self.take(intent, (text, look), rect, all)
+            .unwrap_or(ComboIntent::None)
+    }
+
+    /// Draws its list of `all` at (0, 0) of the canvas of its surface, `size` large.
+    pub(crate) fn draw_surface(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        all: &[&str],
+        size: (i64, i64),
+    ) {
+        let found = Found {
+            all,
+            query: self.field.text(),
+        };
+        self.list
+            .draw_surface((Level::List, canvas), (text, look), &found, size);
+    }
+
+    /// Takes `event` for the field at `rect`: its list opens as its text changes.
+    fn field_event(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+    ) -> ComboIntent {
         match self.field.event(event, rect, look, text) {
             Intent::Edited => {
-                if !self.list.is_open() {
-                    self.list.open_under(rect, None);
-                }
+                // Other words, other lines: none lit, from the top.
+                self.list.open_under(rect, None);
                 ComboIntent::Edited
             }
             Intent::Submitted => {

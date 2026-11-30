@@ -74,8 +74,8 @@ pub(crate) enum FormIntent {
 enum Control {
     /// A switch, and whether on.
     Switch(Toggle, bool),
-    /// A number, and its slider if it has one.
-    Number(NumberField, Option<Slider>),
+    /// A number, and its slider and what it moves over if it has one.
+    Number(NumberField, Option<(Slider, SliderSpec)>),
     /// A line of text.
     Text(TextField),
     /// A list, and the choice.
@@ -129,10 +129,13 @@ impl Form {
                     FormKind::Switch => {
                         Control::Switch(Toggle::new(), matches!(value, FormValue::On(true)))
                     }
-                    FormKind::Number(spec) => Control::Number(
-                        NumberField::new(number(value)),
-                        slider_of(&spec, most).map(|_| Slider::default()),
-                    ),
+                    FormKind::Number(spec) => {
+                        let rail = slider_of(&spec, most);
+                        Control::Number(
+                            NumberField::new(number(value)),
+                            rail.map(|rail| (Slider::default(), rail)),
+                        )
+                    }
                     FormKind::Text(capacity) => {
                         let typed = match value {
                             FormValue::Text(typed) => typed,
@@ -187,12 +190,12 @@ impl Form {
         }
     }
 
-    /// The lines of `count` fields in `rect` scrolled by `offset`.
-    fn rows(look: &Look, (rect, offset): (Rect, i64), count: usize) -> Rows {
+    /// The lines of `fields` (those that have a control) in `rect` scrolled by `offset`.
+    fn rows(&self, look: &Look, (rect, offset): (Rect, i64), fields: &[FormField<'_>]) -> Rows {
         Rows {
             view: rect,
             pitch: look.control + look.gap,
-            count,
+            count: fields.len().min(self.controls.len()),
             offset,
         }
     }
@@ -227,7 +230,7 @@ impl Form {
         fields: &[FormField<'_>],
         bounds: Rect,
     ) -> FormIntent {
-        let rows = Self::rows(look, (rect, offset), fields.len().min(self.controls.len()));
+        let rows = self.rows(look, (rect, offset), fields);
         if let Event::Down(point, _) = event
             && let Some(index) = rows.at(point)
         {
@@ -317,10 +320,10 @@ impl Form {
                     None => (Rect::default(), rect),
                 };
                 let mut intent = number.event(event, typed, &spec, look, text);
-                if let (Some(slider), Some(rail_spec)) = (slider, slider_of(&spec, f64::INFINITY))
+                if let Some((slider, rail_spec)) = slider
                     && intent == Intent::None
                 {
-                    intent = slider.event(event, rail, look, &rail_spec, number.value());
+                    intent = slider.event(event, rail, look, rail_spec, number.value());
                     if let Intent::Changed(value) | Intent::Committed(value) = intent {
                         number.set(value);
                     }
@@ -363,7 +366,7 @@ impl Form {
         (rect, offset): (Rect, i64),
         fields: &[FormField<'_>],
     ) {
-        let rows = Self::rows(look, (rect, offset), fields.len().min(self.controls.len()));
+        let rows = self.rows(look, (rect, offset), fields);
         let before = paint::clip(canvas, rect);
         for index in rows.seen() {
             let field = fields[index];
@@ -387,11 +390,9 @@ impl Form {
                     toggle.draw(canvas, look, Toggle::at_end(look, rect, 0), *on);
                 }
                 (Control::Number(number, slider), FormKind::Number(spec)) => match slider {
-                    Some(slider) => {
+                    Some((slider, rail_spec)) => {
                         let (rail, typed) = Self::split(look, rect);
-                        if let Some(rail_spec) = slider_of(&spec, f64::INFINITY) {
-                            slider.draw(canvas, look, rail, &rail_spec, number.value());
-                        }
+                        slider.draw(canvas, look, rail, rail_spec, number.value());
                         number.draw(canvas, text, look, &spec, typed);
                     }
                     None => number.draw(canvas, text, look, &spec, rect),
@@ -421,7 +422,7 @@ impl Form {
         let Some(index) = self.focus else {
             return;
         };
-        let rows = Self::rows(look, (rect, offset), fields.len().min(self.controls.len()));
+        let rows = self.rows(look, (rect, offset), fields);
         let line = Self::line(look, &rows, index);
         match (
             self.controls.get_mut(index),

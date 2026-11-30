@@ -35,10 +35,11 @@ pub(super) struct Layouts {
 impl Layouts {
     /// An empty cache of up to `limit` lines. Off the images: it allocates its index.
     pub(super) fn new(limit: usize) -> Self {
+        let limit = limit.max(1);
         Self {
-            limit: limit.max(1),
-            index: HashMap::with_capacity(limit.max(1)),
-            slots: Vec::with_capacity(limit.max(1)),
+            limit,
+            index: HashMap::with_capacity(limit),
+            slots: Vec::with_capacity(limit),
             clock: 0,
         }
     }
@@ -115,9 +116,7 @@ impl Layouts {
 /// The digest of `text` in the style at `style`: FNV-1a over the place and the bytes.
 fn digest(style: usize, text: &str) -> u64 {
     let start = (super::FNV_OFFSET ^ style as u64).wrapping_mul(super::FNV_PRIME);
-    text.bytes().fold(start, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(super::FNV_PRIME)
-    })
+    super::glyphs::fnv(start, text.bytes())
 }
 
 #[cfg(test)]

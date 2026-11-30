@@ -84,8 +84,6 @@ pub(crate) enum SpanIntent {
 pub(crate) struct Slider {
     /// Whether the thumb is dragged.
     dragging: bool,
-    /// Whether the pointer is over it.
-    hover: bool,
     /// The thumb pressed last (0 for a single thumb, or the start of a span; 1 for its end).
     thumb: usize,
     /// Whether it cannot be played.
@@ -151,10 +149,9 @@ impl Slider {
                 self.dragging = true;
                 Some((value, false))
             }
-            Event::Move(point, _) => {
-                self.hover = rect.contains(point);
+            Event::Move(point, _) if self.dragging => {
                 let moved = Self::value_at(look, rect, spec, point.0);
-                (self.dragging && moved != now).then_some((moved, false))
+                (moved != now).then_some((moved, false))
             }
             Event::Up(point, _) | Event::Down(point, _) if self.dragging => {
                 self.dragging = false;

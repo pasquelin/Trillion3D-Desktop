@@ -1,15 +1,14 @@
-//! The empty state of a panel, and the bar of progress.
+//! The empty state of a panel, and the one wrapping of a text on several lines.
 //!
 //! An empty panel shows, in its middle, a glyph of 32 points muted at 40 %, a sentence muted in
 //! 12 points no wider than 14 em (wrapped), then, if the wait can be measured, a bar of progress
 //! 160 points wide and 4 high with its percentage under it, digits of one width (nothing moves
 //! sideways as it grows); never a free sentence at the top left. A button, if any, goes under it,
 //! where [`EmptyState::draw`] says.
-//!
 
 use super::progress::{draw_progress, percent};
 use super::{Look, Rect, Small};
-use crate::canvas::{Canvas, Pixel};
+use crate::canvas::{Canvas, Pixel, mix};
 use crate::icons::{self, Icon};
 use crate::text::{Style, Text};
 
@@ -34,7 +33,7 @@ impl EmptyState {
         });
         let height = side + look.gap + lines + progress;
         let mut y = rect.y + (rect.h - height) / 2;
-        let glyph = crate::canvas::mix(look.panel, look.muted, opacity);
+        let glyph = mix(look.panel, look.muted, opacity);
         icons::draw(canvas, icon, rect.x + (rect.w - side) / 2, y, side, glyph);
         y += side + look.gap;
         let room = (

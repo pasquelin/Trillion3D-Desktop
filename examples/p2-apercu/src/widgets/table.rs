@@ -78,47 +78,41 @@ pub(crate) struct Table {
 }
 
 impl ColumnHead {
-    /// The columns of `columns` shown in a table `width` wide: those let go when narrow are off.
-    fn shown(columns: &[Column<'_>], width: i64) -> [bool; MAX_COLUMNS] {
+    /// The columns of `columns` shown in a table `width` wide (those let go when narrow are off),
+    /// and the width of those shown after the first.
+    fn shown(columns: &[Column<'_>], width: i64) -> ([bool; MAX_COLUMNS], i64) {
+        let columns = &columns[..columns.len().min(MAX_COLUMNS)];
         let mut shown = [false; MAX_COLUMNS];
-        for (index, _) in columns.iter().enumerate().take(MAX_COLUMNS) {
-            shown[index] = true;
-        }
-        let total = |shown: &[bool; MAX_COLUMNS]| -> i64 {
+        shown[..columns.len()].fill(true);
+        let others = |shown: &[bool; MAX_COLUMNS]| -> i64 {
             columns
                 .iter()
                 .enumerate()
                 .skip(1)
-                .filter(|(index, _)| shown.get(*index).copied().unwrap_or(false))
+                .filter(|(index, _)| shown[*index])
                 .map(|(_, column)| column.width)
                 .sum()
         };
         let first_least = columns.first().map_or(0, |first| first.width);
-        for rank in 1..=u8::MAX {
-            if total(&shown) + first_least <= width {
+        let last_rank = columns.iter().map(|column| column.drops).max().unwrap_or(0);
+        for rank in 1..=last_rank {
+            if others(&shown) + first_least <= width {
                 break;
             }
-            for (index, column) in columns.iter().enumerate().take(MAX_COLUMNS) {
+            for (index, column) in columns.iter().enumerate() {
                 if column.drops == rank {
                     shown[index] = false;
                 }
             }
         }
-        shown
+        (shown, others(&shown))
     }
 
     /// The left and the width of each column shown across `rect`: the head and the rows it
     /// stands over share them.
     pub(crate) fn spans(columns: &[Column<'_>], rect: Rect) -> [Option<(i64, i64)>; MAX_COLUMNS] {
-        let shown = Self::shown(columns, rect.w);
+        let (shown, others) = Self::shown(columns, rect.w);
         let mut spans = [None; MAX_COLUMNS];
-        let others: i64 = columns
-            .iter()
-            .enumerate()
-            .skip(1)
-            .filter(|(index, _)| shown[*index])
-            .map(|(_, column)| column.width)
-            .sum();
         let mut x = rect.x;
         for (index, column) in columns.iter().enumerate().take(MAX_COLUMNS) {
             if !shown[index] {
@@ -150,18 +144,20 @@ impl ColumnHead {
         rect: Rect,
         columns: &[Column<'_>],
     ) -> Option<Option<(usize, Order)>> {
-        let spans = Self::spans(columns, rect);
+        // The columns are laid out only for a press or a release, not for every move.
+        let under = |point: (f32, f32)| {
+            rect.contains(point)
+                .then(|| Self::column_at(&Self::spans(columns, rect), point.0))
+                .flatten()
+        };
         match event {
             Event::Down(point, _) => {
-                self.down = rect
-                    .contains(point)
-                    .then(|| Self::column_at(&spans, point.0))
-                    .flatten();
+                self.down = under(point);
                 None
             }
             Event::Up(point, _) => {
                 let down = self.down.take()?;
-                if !rect.contains(point) || Self::column_at(&spans, point.0) != Some(down) {
+                if under(point) != Some(down) {
                     return None;
                 }
                 self.sort = match self.sort {
@@ -190,13 +186,12 @@ impl ColumnHead {
         columns: &[Column<'_>],
     ) {
         let spans = Self::spans(columns, rect);
-        let head = rect;
         let style = look.menu_style;
+        let top = text.centred(style, rect.y, rect.h);
         for (index, column) in columns.iter().enumerate().take(MAX_COLUMNS) {
             let Some((left, width)) = spans[index] else {
                 continue;
             };
-            let top = text.centred(style, head.y, head.h);
             let room = (width - 2 * look.field_padding - look.glyph_small).max(0);
             let end = text.draw_within(
                 canvas,
@@ -219,7 +214,7 @@ impl ColumnHead {
                     canvas,
                     icon,
                     end + look.gap / 2,
-                    head.y + (head.h - side) / 2,
+                    rect.y + (rect.h - side) / 2,
                     side,
                     look.muted,
                 );
@@ -229,28 +224,34 @@ impl ColumnHead {
 }
 
 impl Table {
+    /// The head of the table at `rect`, its first line, and the rows of `count` under it
+    /// scrolled down by `offset` pixels.
+    fn parts(look: &Look, (rect, offset): (Rect, i64), count: usize) -> (Rect, Rows) {
+        let head = Rect::new(rect.x, rect.y, rect.w, look.control);
+        let rows = Rows {
+            view: Rect::new(rect.x, head.bottom(), rect.w, rect.h - head.h),
+            pitch: look.control,
+            count,
+            offset,
+        };
+        (head, rows)
+    }
+
     /// Takes `event` for the table at `rect` (its head the first line) of `columns` and `cells`,
     /// scrolled down by `offset` pixels.
     pub(crate) fn event<C: Cells + ?Sized>(
         &mut self,
         event: Event<'_>,
         look: &Look,
-        (rect, offset): (Rect, i64),
+        place: (Rect, i64),
         (columns, cells): (&[Column<'_>], &C),
     ) -> TableIntent {
-        let head = Rect::new(rect.x, rect.y, rect.w, look.control);
-        let body = Rect::new(rect.x, head.bottom(), rect.w, rect.h - head.h);
+        let (head, rows) = Self::parts(look, place, cells.rows());
         if let Some(sort) = self.head.event(event, head, columns) {
             return TableIntent::Sort(sort);
         }
-        let rows = Rows {
-            view: body,
-            pitch: look.control,
-            count: cells.rows(),
-            offset,
-        };
         match event {
-            Event::Down(point, _) if body.contains(point) => match rows.at(point) {
+            Event::Down(point, _) => match rows.at(point) {
                 Some(row) if self.chosen == Some(row) => TableIntent::Open(row),
                 Some(row) => {
                     self.chosen = Some(row);
@@ -258,12 +259,12 @@ impl Table {
                 }
                 None => TableIntent::None,
             },
-            Event::Key(Key::Down, _) if cells.rows() > 0 => {
-                let row = self.chosen.map_or(0, |row| (row + 1).min(cells.rows() - 1));
+            Event::Key(Key::Down, _) if rows.count > 0 => {
+                let row = self.chosen.map_or(0, |row| (row + 1).min(rows.count - 1));
                 self.chosen = Some(row);
                 TableIntent::Choose(row)
             }
-            Event::Key(Key::Up, _) if cells.rows() > 0 => {
+            Event::Key(Key::Up, _) if rows.count > 0 => {
                 let row = self.chosen.map_or(0, |row| row.saturating_sub(1));
                 self.chosen = Some(row);
                 TableIntent::Choose(row)
@@ -284,16 +285,9 @@ impl Table {
         (columns, cells): (&[Column<'_>], &C),
     ) {
         let spans = ColumnHead::spans(columns, rect);
-        let head = Rect::new(rect.x, rect.y, rect.w, look.control);
+        let (head, rows) = Self::parts(look, (rect, offset), cells.rows());
         self.head.draw(canvas, text, look, head, columns);
-        let body = Rect::new(rect.x, head.bottom(), rect.w, rect.h - head.h);
-        let rows = Rows {
-            view: body,
-            pitch: look.control,
-            count: cells.rows(),
-            offset,
-        };
-        let before = paint::clip(canvas, body);
+        let before = paint::clip(canvas, rows.view);
         for row in rows.seen() {
             let line = rows.place(row);
             if self.chosen == Some(row) {

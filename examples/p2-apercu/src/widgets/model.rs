@@ -88,17 +88,12 @@ impl ModelChoice {
             .count()
     }
 
-    /// The list under the control at `rect` within `bounds`, its search, and the view of its
-    /// lines: as tall as its lines up to the height of the look, over the control when the room
-    /// below is short.
-    fn list<M: Models + ?Sized>(
-        &self,
-        look: &Look,
-        (rect, bounds): (Rect, Rect),
-        models: &M,
-    ) -> (Rect, Rect, Rect) {
+    /// The list of `found` lines under the control at `rect` within `bounds`, its search, and the
+    /// view of its lines: as tall as its lines up to the height of the look, over the control when
+    /// the room below is short.
+    fn list(look: &Look, (rect, bounds): (Rect, Rect), found: usize) -> (Rect, Rect, Rect) {
         let pad = look.menu_padding;
-        let found = i64::try_from(self.found_count(models)).unwrap_or(i64::MAX);
+        let found = i64::try_from(found).unwrap_or(i64::MAX);
         let lines = found.saturating_mul(look.tile_row).max(look.tile_row);
         let height = (look.control + look.gap + lines + 2 * pad).min(look.flyout_height);
         let width = rect.w.max(look.menu_min_width);
@@ -125,12 +120,12 @@ impl ModelChoice {
         (frame, search, view)
     }
 
-    /// The lines of the found models in `view`.
-    fn rows<M: Models + ?Sized>(&self, look: &Look, view: Rect, models: &M) -> Rows {
+    /// The `found` lines in `view`.
+    fn rows(&self, look: &Look, view: Rect, found: usize) -> Rows {
         let rows = Rows {
             view: Rect::new(view.x, view.y, (view.w - look.scroll_room).max(0), view.h),
             pitch: look.tile_row,
-            count: self.found_count(models),
+            count: found,
             offset: self.scroll.offset,
         };
         Rows {
@@ -196,12 +191,13 @@ impl ModelChoice {
             }
             return ModelIntent::None;
         }
-        let (frame, search, view) = self.list(look, (rect, bounds), models);
-        let content = self.rows(look, view, models).content();
-        if self.scroll.event(event, look, view, content) {
+        let found = self.found_count(models);
+        let (frame, search, view) = Self::list(look, (rect, bounds), found);
+        // Already within the content: the bar below brings its place within it the same way.
+        let rows = self.rows(look, view, found);
+        if self.scroll.event(event, look, view, rows.content()) {
             return ModelIntent::None;
         }
-        let rows = self.rows(look, view, models);
         match event {
             Event::Key(Key::Escape, _) => {
                 self.close();
@@ -311,10 +307,11 @@ impl ModelChoice {
         if !self.open {
             return;
         }
-        let (frame, search, view) = self.list(look, (rect, bounds), models);
+        let found = self.found_count(models);
+        let (frame, search, view) = Self::list(look, (rect, bounds), found);
         paint::floating(canvas, look, frame, look.radius_large);
         self.search.draw(canvas, text, look, search, placeholder);
-        let rows = self.rows(look, view, models);
+        let rows = self.rows(look, view, found);
         let seen = rows.seen();
         let found = (0..models.count()).filter(|index| self.found(models, *index));
         let before = paint::clip(canvas, view);

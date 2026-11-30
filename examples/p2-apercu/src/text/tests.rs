@@ -33,6 +33,16 @@ fn canvas(width: u32, height: u32, color: Pixel) -> Canvas {
     canvas
 }
 
+/// Writes `canvas` where the variable of the environment `name` says, if it is set: a sheet to be
+/// looked at.
+fn keep_sheet(canvas: &Canvas, name: &str) {
+    if let Some(path) = std::env::var_os(name)
+        && let Err(error) = crate::snapshot::write(canvas, Path::new(&path))
+    {
+        panic!("{error}");
+    }
+}
+
 /// The leftmost and rightmost columns of `canvas` that hold a pixel other than `background`.
 fn inked_columns(canvas: &Canvas, background: Pixel) -> Option<(i64, i64)> {
     let mut columns = None::<(i64, i64)>;
@@ -429,11 +439,7 @@ fn the_sheet_draws_and_a_text_seen_does_not_grow_the_cache() {
     sheet(&double, &mut second, 330, 10, 2.0);
     assert_eq!((state(&single), state(&double)), before);
     assert_eq!(first.bytes(), second.bytes(), "the same image twice");
-    if let Some(path) = std::env::var_os("P2_APERCU_TEXT_SHEET")
-        && let Err(error) = crate::snapshot::write(&second, Path::new(&path))
-    {
-        panic!("{error}");
-    }
+    keep_sheet(&second, "P2_APERCU_TEXT_SHEET");
 }
 
 /// The glyphs of the line of `text` in `style`, in the order drawn, and whether a run of it goes
@@ -551,11 +557,7 @@ fn the_sheet_of_the_fifteen_languages() {
             y += 20 * scale;
         }
     }
-    if let Some(path) = std::env::var_os("P2_APERCU_LANGUAGES_SHEET")
-        && let Err(error) = crate::snapshot::write(&canvas, Path::new(&path))
-    {
-        panic!("{error}");
-    }
+    keep_sheet(&canvas, "P2_APERCU_LANGUAGES_SHEET");
 }
 
 #[test]

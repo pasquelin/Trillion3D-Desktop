@@ -33,13 +33,7 @@ fn typing_a_number_then_enter_gives_it() {
         &[
             Event::Down(inside, NONE),
             Event::Up(inside, NONE),
-            Event::Key(
-                Key::Letter('a'),
-                Mods {
-                    command: true,
-                    ..NONE
-                },
-            ),
+            Event::Key(Key::Letter('a'), COMMAND),
             Event::Text("1"),
             Event::Text("2"),
             Event::Text(","),
@@ -81,13 +75,14 @@ fn a_drag_moves_the_value_by_its_step_per_point_and_shift_by_ten() {
     assert!(!field.is_editing(), "a drag does not edit");
     // At two pixels to the point, forty pixels are twenty points.
     let look = Look::chart(2.0);
+    let scaled = super::test_kit::text(2.0);
     let mut field = NumberField::new(1.0);
     let intents = play_number(
         &mut field,
         &drag((40.0, 20.0), (80.0, 20.0), NONE),
         &spec,
         &look,
-        &text,
+        &scaled,
     );
     assert_eq!(intents.last(), Some(&Intent::Committed(3.0)));
     // With Shift, ten steps a point; changing Shift starts again from the value reached.
@@ -174,13 +169,7 @@ fn a_press_outside_validates_and_a_value_out_of_bounds_is_brought_back() {
         &[
             Event::Down(inside, NONE),
             Event::Up(inside, NONE),
-            Event::Key(
-                Key::Letter('a'),
-                Mods {
-                    command: true,
-                    ..NONE
-                },
-            ),
+            Event::Key(Key::Letter('a'), COMMAND),
             Event::Text("250"),
             Event::Down((500.0, 500.0), NONE),
         ],
@@ -202,11 +191,13 @@ fn a_press_outside_validates_and_a_value_out_of_bounds_is_brought_back() {
         &text,
     );
     assert_eq!(intents.last(), Some(&Intent::Committed(0.0)));
+    let mut field = NumberField::new(50.0);
     let intents = play_number(
         &mut field,
         &[
             Event::Down(inside, NONE),
             Event::Up(inside, NONE),
+            Event::Key(Key::Letter('a'), COMMAND),
             Event::Text("-"),
             Event::FocusLost,
         ],
@@ -214,11 +205,14 @@ fn a_press_outside_validates_and_a_value_out_of_bounds_is_brought_back() {
         &look,
         &text,
     );
-    assert_eq!(
-        intents,
-        vec![Intent::Committed(0.0)],
-        "a lone sign does not read"
+    assert!(
+        matches!(
+            intents.as_slice(),
+            [Intent::Committed(value) | Intent::Cancelled(value)] if *value == 50.0
+        ),
+        "a lone sign does not read: {intents:?}"
     );
+    assert_eq!(field.value(), 50.0);
 }
 
 #[test]
@@ -269,10 +263,6 @@ fn a_field_of_text_is_edited_copied_and_validated_or_put_back() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let mut field = TextField::new(FieldKind::Text, "Main", 64);
     let end = (200.0, 20.0);
-    let command = Mods {
-        command: true,
-        ..NONE
-    };
     let intents = play_text(
         &mut field,
         &[
@@ -280,8 +270,8 @@ fn a_field_of_text_is_edited_copied_and_validated_or_put_back() {
             Event::Up(end, NONE),
             Event::Text(" scène"),
             Event::Key(Key::Backspace, NONE),
-            Event::Key(Key::Letter('a'), command),
-            Event::Key(Key::Letter('c'), command),
+            Event::Key(Key::Letter('a'), COMMAND),
+            Event::Key(Key::Letter('c'), COMMAND),
             Event::Key(Key::Enter, NONE),
         ],
         &look,
@@ -303,20 +293,20 @@ fn a_field_of_text_is_edited_copied_and_validated_or_put_back() {
         &[
             Event::Down(end, NONE),
             Event::Up(end, NONE),
-            Event::Key(Key::Letter('x'), command),
+            Event::Text(" 2"),
             Event::Key(Key::Escape, NONE),
         ],
         &look,
         &text,
     );
-    assert_eq!(intents, vec![Intent::Reverted]);
+    assert_eq!(intents, vec![Intent::Edited, Intent::Reverted]);
     assert_eq!(field.text(), "Main scèn");
     let intents = play_text(
         &mut field,
         &[
             Event::Down(end, NONE),
-            Event::Key(Key::Letter('a'), command),
-            Event::Key(Key::Letter('x'), command),
+            Event::Key(Key::Letter('a'), COMMAND),
+            Event::Key(Key::Letter('x'), COMMAND),
             Event::Text("Sol"),
             Event::Down((600.0, 20.0), NONE),
         ],
@@ -383,18 +373,14 @@ fn a_section_folds_by_its_row_and_turns_by_its_switch() {
     };
     let middle = (100.0, 14.0);
     let mut intents = Vec::new();
-    for event in [Event::Down(middle, NONE), Event::Up(middle, NONE)] {
+    for event in click(middle) {
         intents.push(head.event(event, row, &look, &spec));
     }
     assert_eq!(intents, vec![Intent::None, Intent::Closed]);
     assert!(!head.open);
     let switch = Toggle::at_end(&look, row, look.field_padding);
-    let on_switch = (
-        (switch.x + switch.w / 2) as f32,
-        (switch.y + switch.h / 2) as f32,
-    );
     let mut intents = Vec::new();
-    for event in [Event::Down(on_switch, NONE), Event::Up(on_switch, NONE)] {
+    for event in click(center(switch)) {
         intents.push(head.event(event, row, &look, &spec));
     }
     assert_eq!(intents, vec![Intent::None, Intent::Toggled(false)]);
@@ -480,6 +466,10 @@ fn a_list_opens_chooses_by_click_and_by_keys_and_closes_outside() {
         play(&mut list, Event::Down((700.0, 500.0), NONE)),
         Intent::Closed
     );
+    // A press on the field of the open list closes it without choosing.
+    play(&mut list, Event::Key(Key::Enter, NONE));
+    assert_eq!(play(&mut list, Event::Down(field, NONE)), Intent::Closed);
+    assert!(!list.is_open());
     // Near the bottom of the window it opens above its field.
     let low = Rect::new(10, 580, 200, look.control);
     let mut low_list = Select::default();
@@ -597,15 +587,16 @@ fn a_bar_scrolls_by_the_wheel_and_by_its_thumb_within_the_content() {
 #[test]
 fn a_tooltip_waits_its_delay_and_closes_at_once() {
     let look = Look::chart(1.0);
+    let delay = look.tooltip_delay;
     let mut tip = Tooltip::default();
     tip.hover(Some(7), 1000);
-    tip.event(Event::Tick(1999), &look);
+    tip.event(Event::Tick(1000 + delay - 1), &look);
     assert_eq!(tip.shown(), None);
-    tip.event(Event::Tick(2000), &look);
+    tip.event(Event::Tick(1000 + delay), &look);
     assert_eq!(tip.shown(), Some(7));
-    tip.hover(Some(8), 2100);
+    tip.hover(Some(8), 2100 + delay);
     assert_eq!(tip.shown(), None, "another control closes it");
-    tip.event(Event::Tick(3100), &look);
+    tip.event(Event::Tick(2100 + 2 * delay), &look);
     assert_eq!(tip.shown(), Some(8));
     tip.event(Event::Key(Key::Escape, NONE), &look);
     assert_eq!(tip.shown(), None);
@@ -971,8 +962,7 @@ impl SheetState {
 
 #[test]
 fn the_sheet_of_the_controls() {
-    let mut canvas = Canvas::with_capacity(1000 * 1310);
-    canvas.resize(1000, 1310);
+    let mut canvas = canvas(1000, 1310);
     canvas.fill(0, 0, 1000, 1310, crate::theme::CHASSIS);
     for (scale, x) in [(1.0, 10), (2.0, 330)] {
         let look = Look::chart(scale);
@@ -988,8 +978,7 @@ fn text_icons_and_controls_already_drawn_draw_again_without_allocating() {
     let look = Look::chart(2.0);
     let text = text(2.0);
     let mut state = SheetState::new(&look, &text);
-    let mut canvas = Canvas::with_capacity(700 * 1300);
-    canvas.resize(700, 1300);
+    let mut canvas = canvas(700, 1300);
     let draw_all = |canvas: &mut Canvas, state: &mut SheetState| {
         sheet(canvas, &text, &look, (10, 10), state);
         text.draw(canvas, (20, 20), Style::Body, look.text, "Détails · 7,17");
@@ -1031,8 +1020,7 @@ fn a_number_dragged_over_a_thousand_values_draws_without_allocating() {
     let text = text(2.0);
     let spec = NumberSpec::new(0.01, 2);
     let rect = Rect::new(10, 10, 240, look.control);
-    let mut canvas = Canvas::with_capacity(300 * 80);
-    canvas.resize(300, 80);
+    let mut canvas = canvas(300, 80);
     let mut field = NumberField::new(0.0);
     field.draw(&mut canvas, &text, &look, &spec, rect);
     field.event(Event::Down((40.0, 20.0), NONE), rect, &spec, &look, &text);

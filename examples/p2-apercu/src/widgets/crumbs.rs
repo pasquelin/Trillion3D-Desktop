@@ -2,6 +2,8 @@
 //! the last (where one is) in the color of the text, a small chevron between them; when the trail
 //! is wider than its room, its start gives way to an ellipsis.
 
+use std::cell::OnceCell;
+
 use super::choice::Choice;
 use super::{Event, Intent, Key, Look, Rect};
 use crate::canvas::Canvas;
@@ -47,9 +49,15 @@ impl Crumbs {
         0
     }
 
-    /// The place of the item `index` of `items` in `rect`; empty when it gives way.
-    fn place(text: &Text, look: &Look, rect: Rect, items: &[&str], index: usize) -> Rect {
-        let first = Self::first(text, look, rect, items);
+    /// The place of the item `index` of `items` in `rect` whose first item shown is `first`; empty
+    /// when it gives way.
+    fn place(
+        text: &Text,
+        look: &Look,
+        (rect, first): (Rect, usize),
+        items: &[&str],
+        index: usize,
+    ) -> Rect {
         if index < first {
             return Rect::new(rect.x, rect.y, 0, 0);
         }
@@ -73,7 +81,12 @@ impl Crumbs {
         items: &[&str],
     ) -> Intent {
         let count = items.len().saturating_sub(1);
-        let place = |index| Self::place(text, look, rect, items, index);
+        // Measured once, and only for an event that asks where the items lie.
+        let first = OnceCell::new();
+        let place = |index| {
+            let first = *first.get_or_init(|| Self::first(text, look, rect, items));
+            Self::place(text, look, (rect, first), items, index)
+        };
         // None is chosen: the count stands for none.
         self.choice
             .event(event, (count, place), count, (Key::Right, Key::Left))
@@ -102,12 +115,16 @@ impl Crumbs {
                 look.muted,
             );
         };
+        // Where the next item starts, the places laid one after the other as `place` lays them.
+        let mut x = rect.x;
         if first > 0 {
             let end = text.draw(canvas, (rect.x, top), style, look.muted, ELLIPSIS);
             chevron(canvas, end);
+            x += text.width(style, ELLIPSIS) + Self::joint(look);
         }
         for (index, item) in items.iter().enumerate().skip(first) {
-            let place = Self::place(text, look, rect, items, index);
+            let place = Rect::new(x, rect.y, text.width(style, item), rect.h);
+            x = place.right() + Self::joint(look);
             let last = index + 1 == items.len();
             let lit = self.choice.hover() == Some(index) && !last;
             let ink = if last || lit { look.text } else { look.muted };

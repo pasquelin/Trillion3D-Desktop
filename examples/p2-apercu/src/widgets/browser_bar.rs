@@ -5,7 +5,8 @@
 //! band it keeps one width, shrinking to a least one. When the room is short, the order and the
 //! sizes fold first into the menu « ⋯ », then the switch.
 
-use super::menu::{Choices, Lines};
+use super::menu::{Choices, Level, Lines};
+use super::surface::Surface;
 use super::{
     Answer, ButtonState, Event, FieldKind, Intent, Look, MenuButton, MenuEntry, MenuItem, Rect,
     Segmented, TextField, ToolButton, ToolHost,
@@ -110,7 +111,32 @@ enum Fold {
     View(bool),
 }
 
-impl Folded<'_> {
+impl<'a> BarView<'a> {
+    /// The name of the order in force.
+    fn order_label(&self) -> &'a str {
+        self.orders.get(self.order).copied().unwrap_or("")
+    }
+
+    /// The orders as the menu of the order lists them.
+    fn choices(&self) -> Choices<'a> {
+        Choices {
+            options: self.orders,
+            chosen: self.order,
+        }
+    }
+}
+
+impl<'a> Folded<'a> {
+    /// The lines of the menu « ⋯ » when `folds` folded, for `view` with `words`.
+    fn new(view: &'a BarView<'a>, words: &'a BarWords<'a>, folds: Folds, look: &Look) -> Self {
+        Self {
+            view,
+            words,
+            folds,
+            bounds: (look.tile.1, look.tile.2),
+        }
+    }
+
     /// The count of orders, sizes and views folded.
     fn counts(&self) -> (usize, usize, usize) {
         let orders = if self.folds.first {
@@ -243,8 +269,7 @@ impl BrowserBar {
         let (wide, least) = look.header_search;
         let side = look.control;
         let gap = look.gap / 2;
-        let label = view.orders.get(view.order).copied().unwrap_or("");
-        let order = MenuButton::width(text, look, label);
+        let order = MenuButton::width(text, look, view.order_label());
         let switch = Segmented::total(text, look, &VIEWS);
         let sizes = if view.grid { 2 * side } else { 0 };
         let room = |folds: Folds| {
@@ -316,15 +341,62 @@ impl BrowserBar {
         (view, words): (&BarView<'_>, &BarWords<'_>),
         bounds: Rect,
     ) -> BarIntent {
+        self.play(
+            event,
+            (text, look),
+            (rect, lay),
+            (view, words),
+            Some(bounds),
+        )
+    }
+
+    /// Takes `event` of the window the bar at `rect` (laid as `lay`, showing `view` with
+    /// `words`) is in, its menus in surfaces of their own.
+    pub(crate) fn event_bar(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (rect, lay): (Rect, BarLay),
+        (view, words): (&BarView<'_>, &BarWords<'_>),
+    ) -> BarIntent {
+        self.play(event, (text, look), (rect, lay), (view, words), None)
+    }
+
+    /// What the line `index` of the menu « ⋯ » folded as `folded` means.
+    fn folded_intent(
+        look: &Look,
+        view: &BarView<'_>,
+        folded: &Folded<'_>,
+        index: usize,
+    ) -> BarIntent {
+        match folded.at(index) {
+            Fold::Order(order) => BarIntent::Order(order),
+            Fold::Size(larger) => BarIntent::Tile(Self::resized(look, view.tile, larger)),
+            Fold::View(grid) => BarIntent::View(grid),
+            Fold::Rule => BarIntent::None,
+        }
+    }
+
+    /// Takes `event` for the bar, its menus drawn in its window within `bounds`, or in surfaces of
+    /// their own when `None`.
+    fn play(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (rect, lay): (Rect, BarLay),
+        (view, words): (&BarView<'_>, &BarWords<'_>),
+        bounds: Option<Rect>,
+    ) -> BarIntent {
         let parts = Self::parts(text, look, (rect, lay), view);
-        let choices = Choices {
-            options: view.orders,
-            chosen: view.order,
-        };
+        let choices = view.choices();
         if let Some(at) = parts.order
             && (self.order.is_open() || event.is_pointer())
         {
-            match self.order.event(event, (text, look), at, &choices, bounds) {
+            let intent = match bounds {
+                Some(bounds) => self.order.event(event, (text, look), at, &choices, bounds),
+                None => self.order.event_button(event, at, &choices),
+            };
+            match intent {
                 Intent::Chosen(order) => return BarIntent::Order(order),
                 Intent::None => {}
                 _ => return BarIntent::None,
@@ -336,22 +408,14 @@ impl BrowserBar {
         if let Some(at) = parts.more
             && (self.more.is_open() || event.is_pointer())
         {
-            let folded = Folded {
-                view,
-                words,
-                folds: parts.folds,
-                bounds: (look.tile.1, look.tile.2),
+            let folded = Folded::new(view, words, parts.folds, look);
+            let intent = match bounds {
+                Some(bounds) => self.more.event(event, (text, look), at, &folded, bounds),
+                None => self.more.event_button(event, at, &folded),
             };
-            match self.more.event(event, (text, look), at, &folded, bounds) {
+            match intent {
                 Intent::Chosen(index) => {
-                    return match folded.at(index) {
-                        Fold::Order(order) => BarIntent::Order(order),
-                        Fold::Size(larger) => {
-                            BarIntent::Tile(Self::resized(look, view.tile, larger))
-                        }
-                        Fold::View(grid) => BarIntent::View(grid),
-                        Fold::Rule => BarIntent::None,
-                    };
+                    return Self::folded_intent(look, view, &folded, index);
                 }
                 Intent::None => {}
                 _ => return BarIntent::None,
@@ -402,8 +466,7 @@ impl BrowserBar {
         self.search
             .draw(canvas, text, look, parts.search, words.search);
         if let Some(at) = parts.order {
-            let label = view.orders.get(view.order).copied().unwrap_or("");
-            self.order.draw(canvas, text, look, at, label);
+            self.order.draw(canvas, text, look, at, view.order_label());
         }
         if let Some(at) = parts.view {
             let chosen = usize::from(!view.grid);
@@ -438,17 +501,69 @@ impl BrowserBar {
         bounds: Rect,
     ) {
         let parts = Self::parts(text, look, (rect, lay), view);
-        let choices = Choices {
-            options: view.orders,
-            chosen: view.order,
-        };
+        let choices = view.choices();
         self.order.draw_menu(canvas, text, look, &choices, bounds);
-        let folded = Folded {
-            view,
-            words,
-            folds: parts.folds,
-            bounds: (look.tile.1, look.tile.2),
-        };
+        let folded = Folded::new(view, words, parts.folds, look);
         self.more.draw_menu(canvas, text, look, &folded, bounds);
+    }
+
+    /// What its open menu (the order, or « ⋯ ») opens over the content, if one is open.
+    pub(crate) fn surface(
+        &self,
+        (text, look): (&Text, &Look),
+        (rect, lay): (Rect, BarLay),
+        (view, words): (&BarView<'_>, &BarWords<'_>),
+    ) -> Option<Surface> {
+        let list = (Level::List, Rect::default());
+        if self.order.is_open() {
+            return self.order.surface(list, (text, look), &view.choices());
+        }
+        let parts = Self::parts(text, look, (rect, lay), view);
+        let folded = Folded::new(view, words, parts.folds, look);
+        self.more.surface(list, (text, look), &folded)
+    }
+
+    /// Takes `event`, in the pixels of the surface of its open menu (`size` large).
+    pub(crate) fn event_surface(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (rect, lay): (Rect, BarLay),
+        (view, words): (&BarView<'_>, &BarWords<'_>),
+        size: (i64, i64),
+    ) -> BarIntent {
+        let at = (Level::List, event);
+        if self.order.is_open() {
+            return match self.order.event_surface(at, look, &view.choices(), size) {
+                Intent::Chosen(order) => BarIntent::Order(order),
+                _ => BarIntent::None,
+            };
+        }
+        let parts = Self::parts(text, look, (rect, lay), view);
+        let folded = Folded::new(view, words, parts.folds, look);
+        match self.more.event_surface(at, look, &folded, size) {
+            Intent::Chosen(index) => Self::folded_intent(look, view, &folded, index),
+            _ => BarIntent::None,
+        }
+    }
+
+    /// Draws its open menu at (0, 0) of the canvas of its surface, `size` large.
+    pub(crate) fn draw_surface(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (rect, lay): (Rect, BarLay),
+        (view, words): (&BarView<'_>, &BarWords<'_>),
+        size: (i64, i64),
+    ) {
+        let at = (Level::List, canvas);
+        if self.order.is_open() {
+            self.order
+                .draw_surface(at, (text, look), &view.choices(), size);
+            return;
+        }
+        let parts = Self::parts(text, look, (rect, lay), view);
+        let folded = Folded::new(view, words, parts.folds, look);
+        self.more.draw_surface(at, (text, look), &folded, size);
     }
 }

@@ -33,8 +33,8 @@ pub(crate) struct TextField {
     editing: bool,
     /// Whether a press selects.
     selecting: bool,
-    /// Whether the pointer is over it, and over the button that clears.
-    hover: (bool, bool),
+    /// Whether the pointer is over the button that clears.
+    over_clear: bool,
     /// Its style of text, if not the style of a field.
     style: Option<Style>,
     /// Whether it cannot be played.
@@ -70,7 +70,7 @@ impl TextField {
             edit,
             editing: false,
             selecting: false,
-            hover: (false, false),
+            over_clear: false,
             style: None,
             disabled: false,
         }
@@ -100,7 +100,7 @@ impl TextField {
 
     /// What the pointer looks like over it.
     pub(crate) fn cursor(&self) -> Cursor {
-        match (self.disabled, self.hover.1) {
+        match (self.disabled, self.over_clear) {
             (true, _) => Cursor::NotAllowed,
             (false, true) => Cursor::Pointer,
             (false, false) => Cursor::Text,
@@ -159,10 +159,7 @@ impl TextField {
                 Intent::None
             }
             Event::Move(point, _) => {
-                self.hover = (
-                    rect.contains(point),
-                    clear.is_some_and(|button| button.contains(point)),
-                );
+                self.over_clear = clear.is_some_and(|button| button.contains(point));
                 if self.selecting {
                     let at = self.edit.hit(text, self.style(look), inner.x, point.0);
                     self.edit.place(at, true);
@@ -280,7 +277,11 @@ impl TextField {
         self.draw_text(canvas, text, look, inner, placeholder);
         if let Some(button) = self.clear_button(rect, look) {
             let side = look.glyph_small;
-            let color = if self.hover.1 { look.text } else { look.muted };
+            let color = if self.over_clear {
+                look.text
+            } else {
+                look.muted
+            };
             icons::draw(
                 canvas,
                 Icon::Close,
@@ -322,8 +323,7 @@ impl TextField {
                 text,
                 style,
                 inner,
-                look.text,
-                look.accent_soft,
+                (look.text, look.accent_soft),
                 Some(look.edge),
             );
         } else if !self.edit.text().is_empty() {
