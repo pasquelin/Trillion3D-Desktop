@@ -128,6 +128,8 @@ pub(crate) fn attach(
     role: AttachedRole,
     occupancy: CoreOccupancy,
 ) -> Result<AttachedThread, TaskError> {
+    // A task, or a worker, is never attached: refused before anything is taken.
+    super::caller::refuse_wait(None)?;
     let name = match role {
         AttachedRole::Conductor => "conductor",
         AttachedRole::Main => "main",
@@ -243,6 +245,8 @@ pub(crate) fn attach(
     // Its panics are captured by the switch of this scheduler (amendment 25 point 13).
     crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
     attached.place = Some(place);
+    // A task it runs is told to a wait of another attachment of this thread.
+    super::caller::note_attached(attached.spins_name, shared, place);
     // Its arena follows the policy of the scheduler, as a worker's does (amendment 26 point
     // 19 (a)).
     let (policy, sequence) = shared.arena_words.read_whole();
@@ -429,7 +433,8 @@ impl AttachedThread {
     /// # Errors
     ///
     /// `task.wait_taken` when another thread already waits for this task: one waiter per
-    /// task.
+    /// task. `task.wait_inside_task` from inside a task this thread runs for another of its
+    /// attachments: at once, never a wait.
     pub fn wait_task(&mut self, handle: TaskHandle) -> Result<WaitReport, TaskError> {
         self.wait_for(Awaited::Task(handle.posted))
     }
@@ -441,7 +446,8 @@ impl AttachedThread {
     ///
     /// # Errors
     ///
-    /// `task.wait_taken` when another thread already waits for this run.
+    /// `task.wait_taken` when another thread already waits for this run;
+    /// `task.wait_inside_task` from inside a task, at once.
     pub fn wait(&mut self, ticket: RunTicket) -> Result<RunWait, TaskError> {
         Ok(match self.wait_for(Awaited::Run(ticket))? {
             WaitReport::Done => RunWait::Finished(
@@ -622,6 +628,8 @@ impl AttachedThread {
 
     /// The one cooperative wait, for a task of the reserve or for a run of a graph.
     fn wait_for(&mut self, awaited: Awaited) -> Result<WaitReport, TaskError> {
+        // From inside a task, never a wait: refused at once.
+        super::caller::refuse_wait(Some(self.spins_name))?;
         self.refresh_class();
         self.refresh_spins();
         self.refresh_arena();
@@ -765,6 +773,7 @@ impl Drop for AttachedThread {
         // No longer attached: the thread gets back the turns it had, and another attachment
         // that stays on it keeps its own (amendment 26 point 22).
         crate::atomics::give_back_spins(self.spins_name);
+        super::caller::forget_attached(self.spins_name);
         let shared = &self.shared;
         if let Some(place) = self.place {
             // The thread lives on, no longer for this scheduler: its panics are left alone.
