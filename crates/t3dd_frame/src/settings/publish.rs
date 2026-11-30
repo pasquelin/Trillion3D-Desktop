@@ -6,7 +6,7 @@
 //! publication, at its next step.
 
 use t3dd_reflect::Reflect;
-use t3dd_settings::{FactView, SettingValue, Settings};
+use t3dd_settings::{CpuLevel, FactView, SettingValue, Settings};
 
 use crate::cadence::CadenceLock;
 use crate::interp::InterpolationMode;
@@ -181,7 +181,7 @@ fn publish_threads_rule(view: &FactView<'_>) -> SettingValue {
     let fastest = view
         .levels(LEVELS)
         .iter()
-        .map(|level| level.available.min(level.max))
+        .map(CpuLevel::units_in_use)
         .find(|&units| units > 0);
     SettingValue::Unsigned(u64::from(publish_threads(workers, saturation, fastest)))
 }
