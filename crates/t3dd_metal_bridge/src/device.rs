@@ -4018,7 +4018,8 @@ mod tests {
     /// `close_wait_beyond_the_clock_never_panics` (F3): a device whose `close_wait` is past what
     /// the clock counts, with a batch it ran, is destroyed without a panic: its deadline is taken
     /// by `checked_add`, and with none, its waits end as soon as their facts hold; nothing is kept.
-    /// On each path.
+    /// The destruction runs on a thread of its own, which the test waits for by the delay of a
+    /// fault: a wait that would never end fails the test, never blocks it. On each path.
     #[test]
     fn close_wait_beyond_the_clock_never_panics() {
         for (adapter, api) in paths() {
@@ -4038,7 +4039,10 @@ mod tests {
             let OpenedDevice {
                 device, watcher, ..
             } = opened;
-            assert_eq!(kept_by(|| drop(device)), 0, "{api:?}");
+            // The objects kept are counted on the thread that destroys the device.
+            let destroying = std::thread::spawn(move || kept_by(|| drop(device)));
+            wait_until("the destruction never ended", || destroying.is_finished());
+            assert_eq!(destroying.join().must(), 0, "{api:?}");
             drop(watcher);
         }
     }
