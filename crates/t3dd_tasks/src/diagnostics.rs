@@ -33,7 +33,7 @@ use crate::participant::{
 };
 use crate::queue::{Band, Within};
 use crate::threads::{
-    CoreOccupancy, DedicatedRole, PinState, ThreadKind, ThreadRecord, ThreadState,
+    CoreOccupancy, DedicatedRole, Opened, PinState, ThreadKind, ThreadRecord, ThreadState,
 };
 use crate::timer::TimerReading;
 
@@ -1203,12 +1203,26 @@ pub struct ThreadEntry {
     /// The class taken instead of a real-time class of sound refused; empty for none.
     #[reflect(trusted)]
     pub fallback: String,
+    /// The module that opened it; empty for a thread of no module.
+    #[reflect(trusted)]
+    pub module: String,
+    /// The life of that module that opened it: the number of its switch-on.
+    pub life: Option<u64>,
+    /// Its index among the threads of its name (a window, an output, a device), when it was
+    /// opened as one of several.
+    pub index: Option<u64>,
 }
 
 impl ThreadEntry {
-    /// The entry of `record`, at `place` in the list of the threads.
-    fn of(place: usize, record: &ThreadRecord) -> Self {
+    /// The entry of `record`, at `place` in the list of the threads, opened as `opened` says.
+    fn of(place: usize, record: &ThreadRecord, opened: Opened) -> Self {
         Self {
+            module: opened
+                .owner
+                .map(|owner| String::from(owner.module.0))
+                .unwrap_or_default(),
+            life: opened.owner.map(|owner| u64::from(owner.instance)),
+            index: opened.index.map(u64::from),
             place: u64::try_from(place).unwrap_or(u64::MAX),
             name: record.name.clone(),
             role: kind_name(record.kind),
@@ -1255,7 +1269,7 @@ pub(crate) fn threads_of(scheduler: &Scheduler) -> ThreadList {
             .threads
             .list_with_places()
             .iter()
-            .map(|(place, record)| ThreadEntry::of(*place, record))
+            .map(|(place, record, opened)| ThreadEntry::of(*place, record, *opened))
             .collect(),
     }
 }
@@ -1744,6 +1758,66 @@ mod tests {
             Ok(topology) => topology,
             Err(error) => panic!("{error}"),
         }
+    }
+
+    /// The list of the threads says, for a thread a module opened, the module, its life and
+    /// its index; nothing for a thread of no module.
+    #[test]
+    fn listed_threads_say_their_module_life_and_index() {
+        let config = SchedulerConfig {
+            frame_workers: crate::participant::Count::Set(1),
+            service_workers: crate::participant::Count::Set(1),
+            ..SchedulerConfig::default()
+        };
+        let scheduler = match Scheduler::start(&config, &machine(&["Performance"])) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("{error}"),
+        };
+        let spec = crate::threads::DedicatedSpec {
+            name: "test-window",
+            role: DedicatedRole::Service,
+            class: None,
+            stack_bytes: None,
+            occupancy: CoreOccupancy::Sleeping,
+        };
+        let owner = crate::threads::TaskOwner {
+            module: ModuleName("window"),
+            instance: 4,
+        };
+        let opened = scheduler.task_opener().spawn_dedicated_indexed_for(
+            owner,
+            spec,
+            2,
+            Box::new(|context| {
+                while !context.should_stop() {
+                    std::thread::yield_now();
+                }
+            }),
+        );
+        let thread = match opened {
+            Ok(thread) => thread,
+            Err(error) => panic!("{error}"),
+        };
+        let list = threads_of(&scheduler);
+        let said = |entry: &ThreadEntry| (entry.module.clone(), entry.life, entry.index);
+        let window = list
+            .threads
+            .iter()
+            .find(|entry| entry.name == "test-window-2")
+            .map(said);
+        assert_eq!(window, Some((String::from("window"), Some(4), Some(2))));
+        assert!(
+            list.threads
+                .iter()
+                .filter(|entry| entry.name != "test-window-2")
+                .all(|entry| said(entry) == (String::new(), None, None)),
+            "a thread of no module names none"
+        );
+        thread.request_stop();
+        while !thread.is_finished() {
+            std::thread::yield_now();
+        }
+        let _ = scheduler.stop();
     }
 
     /// Whether the machine read differs from `current` is judged by `same_machine`, which
