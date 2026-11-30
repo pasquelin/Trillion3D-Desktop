@@ -266,6 +266,9 @@ pub struct ConductorStatus {
     pub step_graphs_refused: u64,
     /// The cycles that found images asked by the system, and called the stages asked.
     pub system_image_requests: u64,
+    /// The requests of an image by the system that woke the conductor at rest; in play, a
+    /// request wakes nothing.
+    pub system_image_wakes: u64,
 }
 
 /// What a track at home may play at a cycle: the one rule of the
@@ -841,7 +844,10 @@ impl FrameConductor {
 
     /// The counts of the conductor.
     pub fn status(&self) -> ConductorStatus {
-        self.status
+        ConductorStatus {
+            system_image_wakes: self.image_requests.wakes(),
+            ..self.status
+        }
     }
 
     /// The precision of its waits.
@@ -1509,8 +1515,9 @@ impl FrameConductor {
             self.stop.store(false, Ordering::Release);
         }
         // However the loop ended, it no longer rests.
+        self.leave_rest();
         self.rest.quit();
-        ended.map(|()| self.status)
+        ended.map(|()| self.status())
     }
 
     /// The cycles of `run`, each followed by its sleep, until the stop is asked or a cycle
@@ -1630,7 +1637,7 @@ impl FrameConductor {
                 first = first.and(once_free(|| scheduler.release_graph_slot(slot)));
             }
         }
-        first.map(|()| self.status)
+        first.map(|()| self.status())
     }
 
     /// Sleeps until `deadline`: before, it asks every lot that comes back to wake it if one
@@ -1659,10 +1666,24 @@ impl FrameConductor {
                 until = earlier(until, retry);
             }
         }
+        if self.rest.armed() && self.image_requests.rest() {
+            // At rest, the system asked for an image since the cycle read the summary: served at
+            // once, by the next cycle.
+            return;
+        }
         self.status.waits += 1;
         match self.waiter.wait_until(until) {
             WakeCause::Deadline => self.status.wakes_at_deadline += 1,
             WakeCause::Woken => self.status.wakes_woken += 1,
+        }
+    }
+
+    /// The conductor leaves the rest, if it rested: the wake of the log disarmed, and the bit of
+    /// rest of the image requests lowered. Nothing in play.
+    #[inline]
+    fn leave_rest(&mut self) {
+        if self.rest.leave() {
+            self.image_requests.leave_rest();
         }
     }
 
@@ -1802,8 +1823,9 @@ impl FrameConductor {
         let _zone = t3dd_profiling::cpu_zone!("frame conductor cycle");
         self.status.cycles += 1;
         self.last_now = now;
-        // Before any lot leaves: a conductor that rested disarms the wake of the log.
-        self.rest.leave();
+        // Before any lot leaves: a conductor that rested disarms the wake of the log, and no
+        // request of an image wakes it any more.
+        self.leave_rest();
         if self.stages.is_empty()
             && self
                 .tracks

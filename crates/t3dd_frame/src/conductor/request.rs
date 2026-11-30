@@ -10,26 +10,38 @@
 //! so that a handle shared with other threads reaches every flag without a lock while the table
 //! grows. The table holds the conductor's `WakeHandle`.
 //!
-//! **What each path pays.** Nobody asks: the conductor reads the summary word once per cycle, one
-//! relaxed load, and nothing else. A request for one stage: an acquire load of the count of
-//! stages and of its segment, a relaxed store of its flag, one read-modify-write of the summary
-//! word; and a wake of the conductor only when no request was raised in the summary, once for
-//! every request until the conductor lowers it. A request for every stage: the read-modify-write and the same
-//! wake, whatever the count of stages. The cycle that finds the summary raised: one exchange of
-//! the summary, then per stage a relaxed load of its flag, and an exchange of each flag raised;
-//! one call on each stage asked. Nothing allocates, nothing locks, nothing waits.
+//! **When a request wakes the conductor.** Only when it rests: no lot out, no track awake, the
+//! rest where it arms the wake of the log. Going to rest, the conductor raises a bit of rest in
+//! the summary word by one read-modify-write, and does not sleep if a request was raised in it
+//! already; it lowers the bit as it leaves the rest. A request reads the bit in the result of its
+//! own write of the summary: the conductor rests and no request was raised before, it wakes it,
+//! once for every request until the conductor lowers the summary. In play, or with a lot out, a
+//! request wakes nothing: the next cycle, which the deadline of a step, the return of a lot or
+//! the deadline of a stage brings, serves it. The bit of rest is never taken for a request.
+//!
+//! **What each path pays.** Nobody asks, in play: the conductor reads the summary word once per
+//! cycle, one relaxed load, and nothing else. Going to rest: one read-modify-write; leaving it:
+//! one. A request for one stage: an acquire load of the count of stages and of its segment, a
+//! relaxed store of its flag, one read-modify-write of the summary word; at rest, the first one
+//! also wakes the conductor and counts the wake (a relaxed add). A request for every stage: the
+//! read-modify-write, and the same wake at rest, whatever the count of stages. The cycle that
+//! finds a request raised: one read-modify-write of the summary, then per stage a relaxed load of
+//! its flag, and an exchange of each flag raised; one call on each stage asked. Nothing
+//! allocates, nothing locks, nothing waits.
 //!
 //! **Why no request is lost, and none is served twice.** A request raises its flag, then the
-//! summary with a release; the conductor lowers the summary with an acquire, then reads the
-//! flags. A request whose summary write comes before the conductor's exchange is seen by it, its
-//! flag with it (the release and the acquire order them). One that comes after found the summary
-//! down: it wakes the conductor, whose next wait returns at once (a wake that comes while it is
-//! awake is kept), and it is served at the next cycle; its flag, if the cycle before took it
-//! early, was served then, and the next cycle finds only the summary raised and calls nothing. A
-//! stage is called at most once per cycle, however many requests and sources: its own image
-//! then answers them all.
+//! summary with a release; the conductor lowers the requests of the summary with an acquire,
+//! then reads the flags. A request whose summary write comes before the conductor's is seen by
+//! it, its flag with it (the release and the acquire order them). One that comes after is served
+//! at the next cycle: in play, that cycle comes by itself; at rest, the request and the
+//! conductor's raise of its bit of rest are two writes of one word, in one order: the request
+//! that comes first is found by the raise, and the conductor does not sleep; the one that comes
+//! after finds the bit and wakes it (a wake that comes while it is awake makes its next wait
+//! return at once). A flag the cycle before took early was served then, and the next cycle finds
+//! only the summary raised and calls nothing. A stage is called at most once per cycle, however
+//! many requests and sources: its own image then answers them all.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::CacheAligned;
@@ -45,8 +57,11 @@ const EVERY_STAGE: u32 = SOME_STAGE << 1;
 /// Fixed (format): the bit of the summary word that says the conductor asks a stage again, its
 /// image refused by the scheduler, the next.
 const ASKED_AGAIN: u32 = EVERY_STAGE << 1;
-/// The bits a request of the system raises: a request that finds none of them raised wakes the
-/// conductor.
+/// Fixed (format): the bit of the summary word that says the conductor rests, the next: never a
+/// request.
+const RESTING: u32 = ASKED_AGAIN << 1;
+/// The bits a request of the system raises: a request that finds none of them raised, the
+/// conductor resting, wakes it.
 const ASKED: u32 = SOME_STAGE | EVERY_STAGE;
 
 /// Fixed (structure): the segments of flags, enough for every identifier of a stage. A stage's
@@ -70,9 +85,11 @@ fn segment_of(place: usize) -> (usize, usize) {
 /// conductor once per cycle.
 #[derive(Debug)]
 pub(crate) struct ImageRequests {
-    /// `SOME_STAGE` and `EVERY_STAGE`, raised by the requests, `ASKED_AGAIN` by the conductor;
-    /// lowered by the conductor.
+    /// `SOME_STAGE` and `EVERY_STAGE`, raised by the requests, `ASKED_AGAIN` and `RESTING` by
+    /// the conductor; lowered by the conductor.
     summary: CacheAligned<AtomicU32>,
+    /// The requests that woke the conductor at rest.
+    wakes: AtomicU64,
     /// The stages whose flag is reserved: a request names one of them, or nothing.
     stages: AtomicUsize,
     /// The flags, by segment; a segment is made when its first stage is added.
@@ -87,6 +104,7 @@ impl ImageRequests {
         Self {
             summary: CacheAligned(AtomicU32::new(0)),
             stages: AtomicUsize::new(0),
+            wakes: AtomicU64::new(0),
             flags: core::array::from_fn(|_| OnceLock::new()),
             wake,
         }
@@ -133,7 +151,7 @@ impl ImageRequests {
     /// Raises again the flag of the stage of place `place`, whose image the scheduler refused:
     /// the conductor, which alone calls it, serves it at its next cycle. No wake: the retry of
     /// the image wakes the conductor. A request of the system that comes meanwhile still wakes
-    /// it: this bit is not one of theirs. Relaxed: the conductor reads it on its own thread.
+    /// it at rest: this bit is not one of theirs. Relaxed: the conductor reads it on its own thread.
     pub(crate) fn ask_again(&self, place: usize) {
         if let Some(flag) = self.flag(place) {
             flag.store(true, Ordering::Relaxed);
@@ -141,28 +159,54 @@ impl ImageRequests {
         }
     }
 
-    /// Raises `bit` in the summary, and wakes the conductor if no request was raised in it.
+    /// Raises `bit` in the summary, and wakes the conductor if it rests and no request was
+    /// raised in it before.
     #[inline]
     fn raise(&self, bit: u32) {
         // Release: the flag stored before is seen by the conductor that takes the summary with
         // an acquire.
-        if self.summary.fetch_or(bit, Ordering::Release) & ASKED == 0 {
+        let before = self.summary.fetch_or(bit, Ordering::Release);
+        if before & RESTING != 0 && before & ASKED == 0 {
+            self.wakes.fetch_add(1, Ordering::Relaxed);
             self.wake.wake();
         }
     }
 
-    /// Whether a request waits: the conductor's one read per cycle. Relaxed: a request it misses
-    /// here woke it, and the wake orders the read of the next cycle after the request.
+    /// The conductor goes to rest: its bit raised, and whether a request waits already, in which
+    /// case it does not sleep. One write of the word: a request either comes before it, and is
+    /// found here, or after it, and wakes the conductor. Relaxed: the cycle that serves the
+    /// request takes the summary with an acquire.
     #[inline]
-    pub(crate) fn raised(&self) -> bool {
-        self.summary.load(Ordering::Relaxed) != 0
+    pub(crate) fn rest(&self) -> bool {
+        self.summary.fetch_or(RESTING, Ordering::Relaxed) & ASKED != 0
     }
 
-    /// Lowers the summary and says whether every stage was asked. Acquire: the flags raised
-    /// before the requests it takes are seen by the reads that follow.
+    /// The conductor leaves the rest: its bit lowered, and no request wakes it any more.
+    #[inline]
+    pub(crate) fn leave_rest(&self) {
+        self.summary.fetch_and(!RESTING, Ordering::Relaxed);
+    }
+
+    /// The requests that woke the conductor at rest.
+    #[inline]
+    pub(crate) fn wakes(&self) -> u64 {
+        self.wakes.load(Ordering::Relaxed)
+    }
+
+    /// Whether a request waits: the conductor's one read per cycle; the bit of rest is no
+    /// request. Relaxed: a request it misses here woke it, or is read at the next cycle, which
+    /// the play brings, or which the rest refuses to sleep before.
+    #[inline]
+    pub(crate) fn raised(&self) -> bool {
+        self.summary.load(Ordering::Relaxed) & !RESTING != 0
+    }
+
+    /// Lowers the requests of the summary, keeping the bit of rest, and says whether every stage
+    /// was asked. Acquire: the flags raised before the requests it takes are seen by the reads
+    /// that follow.
     #[inline]
     pub(crate) fn take(&self) -> bool {
-        self.summary.swap(0, Ordering::Acquire) & EVERY_STAGE != 0
+        self.summary.fetch_and(RESTING, Ordering::Acquire) & EVERY_STAGE != 0
     }
 
     /// Lowers the flag of the stage of place `place` and says whether it was raised. Relaxed:
@@ -267,15 +311,39 @@ mod tests {
         let handle = ImageRequestHandle::new(Arc::new(requests));
         // Each wake sets the flag before it returns: one swap says whether one came.
         let woke = || woken.swap(false, Ordering::SeqCst);
+        // What a cycle does: the summary lowered, every flag taken.
+        let serve = |requests: &ImageRequests| {
+            let _ = requests.take();
+            let _ = (requests.take_stage(0), requests.take_stage(1));
+        };
+        // The conductor does not rest: no request wakes it.
+        handle.request(OutputId(0));
+        handle.request_all();
+        assert!(!woke(), "a request in play wakes nothing");
+        assert!(handle.requests.raised());
+        serve(&handle.requests);
+        // At rest, the first request wakes it.
+        assert!(!handle.requests.rest(), "nothing waits");
+        assert!(!handle.requests.raised(), "the rest is no request");
         handle.request(OutputId(0));
         assert!(woke(), "the first request wakes the conductor");
         handle.request(OutputId(1));
         handle.request(OutputId(0));
         handle.request_all();
         assert!(!woke(), "the summary raised, no request wakes it again");
-        let _ = handle.requests.take();
+        serve(&handle.requests);
         handle.request_all();
         assert!(woke(), "the summary lowered, the next request wakes it");
+        assert_eq!(handle.requests.wakes(), 2);
+        // A request raised before the conductor rests: it does not sleep, and nothing wakes it.
+        serve(&handle.requests);
+        handle.requests.leave_rest();
+        handle.request(OutputId(1));
+        assert!(handle.requests.rest(), "a request waits: no sleep");
+        assert!(!woke());
+        assert!(!handle.requests.take());
+        assert!(handle.requests.take_stage(1));
+        assert!(!handle.requests.take_stage(0));
         // A refused image asked again wakes nothing: its retry does; a request of the system
         // that comes meanwhile still wakes the conductor, once.
         let _ = handle.requests.take();

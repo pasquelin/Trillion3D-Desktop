@@ -454,6 +454,52 @@ fn an_image_request_at_rest_wakes_the_conductor_once() {
         assert_eq!(timed, 0, "a wait at rest had a deadline");
         // The request's wake, and the image's when its return came after the loop slept.
         assert!((1..=2).contains(&woken), "{woken} wakes");
+        // The first request woke it, and none of the burst did.
+        assert_eq!(rig.conductor.status().system_image_wakes, 1);
+    });
+}
+
+#[test]
+fn an_image_request_in_play_wakes_nothing() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("p2.player", Rate::whole(120), false, &probe, service);
+        let (window, shown, calls) = on_demand(&mut rig, "window");
+        let requests = rig.conductor.image_requests();
+        // The conductor's own loop, a track playing: the request comes between two steps.
+        let (playing, watched, asked) = (
+            Arc::clone(&probe),
+            Arc::clone(&shown),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let played_before = Arc::new(AtomicU64::new(0));
+        let before = Arc::clone(&played_before);
+        rig.run_until(INNER_LIMIT, move || {
+            if !asked.load(Ordering::Acquire) && playing.count_of(track) >= 2 {
+                before.store(
+                    u64::try_from(playing.count_of(track)).unwrap_or(u64::MAX),
+                    Ordering::Release,
+                );
+                requests.request(window);
+                asked.store(true, Ordering::Release);
+            }
+            asked.load(Ordering::Acquire) && watched.done.load(Ordering::Acquire) >= 1
+        });
+        // Served by a cycle the play brought, without a wake of its own.
+        assert_eq!(shown.count(), 1, "the image was drawn");
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        assert_eq!(
+            rig.conductor.status().system_image_wakes,
+            0,
+            "a request in play woke the conductor"
+        );
+        let played = u64::try_from(probe.count_of(track)).unwrap_or(u64::MAX);
+        assert!(
+            played >= played_before.load(Ordering::Acquire),
+            "the track played on"
+        );
     });
 }
 
