@@ -102,7 +102,7 @@ fn draw_line(
     if chosen {
         paint::chosen(canvas, look, line, look.radius_middle);
     }
-    let inset = look.tab_padding;
+    let inset = look.row_padding;
     let side = line.h - 2 * inset;
     draw_tile(
         canvas,

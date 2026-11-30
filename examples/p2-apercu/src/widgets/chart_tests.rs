@@ -1040,7 +1040,7 @@ fn a_tree_row_with_a_button_at_its_end_presses_it_without_choosing_the_row() {
     let plus = Some(Icon::Plus);
     let side = look.control_inline;
     let button = Rect::new(
-        rect.right() - look.tab_padding - side,
+        rect.right() - look.row_padding - side,
         (rect.h - side) / 2,
         side,
         side,
@@ -1086,12 +1086,27 @@ fn a_tree_row_with_a_button_at_its_end_presses_it_without_choosing_the_row() {
 }
 
 #[test]
+fn a_row_of_a_tree_keeps_the_space_of_a_line_of_a_list_not_of_a_tab() {
+    let look = Look {
+        tab_padding: 0,
+        ..Look::chart(1.0)
+    };
+    let rect = Rect::new(0, 0, 300, look.control);
+    let parts = TreeRow::parts(&look, rect, (&ROW, None));
+    assert_eq!(parts.chevron.x, look.row_padding + look.indent);
+    assert_eq!(
+        parts.eye.map(|eye| eye.right()),
+        Some(rect.right() - look.row_padding)
+    );
+}
+
+#[test]
 fn a_tree_row_folds_shows_chooses_and_asks_to_be_renamed() {
     let look = Look::chart(1.0);
     let rect = Rect::new(0, 0, 300, look.control);
     let mut row = TreeRow::default();
     let chevron = (
-        (look.tab_padding + look.indent + look.glyph_small / 2) as f32,
+        (look.row_padding + look.indent + look.glyph_small / 2) as f32,
         (look.control / 2) as f32,
     );
     row.event(Event::Down(chevron, NONE), &look, rect, &ROW);
@@ -1100,7 +1115,7 @@ fn a_tree_row_folds_shows_chooses_and_asks_to_be_renamed() {
         RowIntent::Fold(true)
     );
     let eye = (
-        (rect.right() - look.tab_padding - look.control_inline / 2) as f32,
+        (rect.right() - look.row_padding - look.control_inline / 2) as f32,
         (look.control / 2) as f32,
     );
     row.event(Event::Down(eye, NONE), &look, rect, &ROW);

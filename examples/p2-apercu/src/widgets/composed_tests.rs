@@ -266,7 +266,7 @@ fn a_row_pressed_keeps_the_pointer_until_released_and_a_loss_of_the_focus_lets_i
     let mut tree = ScrolledTree::default();
     // The eye of the second row (shown: it is not a fifth).
     let eye = |row: i64| {
-        let end = rect.w - look.scroll_room - look.tab_padding - look.control_inline / 2;
+        let end = rect.w - look.scroll_room - look.row_padding - look.control_inline / 2;
         (end as f32, on_row(&look, rect, row).1)
     };
     let mut play = |event| tree.event(event, &look, rect, &forest);
@@ -287,7 +287,7 @@ fn a_row_pressed_keeps_the_pointer_until_released_and_a_loss_of_the_focus_lets_i
     );
     // The chevron of the first row (a branch open), pressed, out to the next row and back.
     let chevron = (
-        (rect.x + look.tab_padding + look.glyph_small / 2) as f32,
+        (rect.x + look.row_padding + look.glyph_small / 2) as f32,
         on_row(&look, rect, 0).1,
     );
     play(Event::Down(chevron, NONE));
@@ -313,7 +313,7 @@ fn the_empty_room_of_the_chevron_of_a_leaf_chooses_its_row() {
     let forest = Forest::new(30);
     let mut tree = ScrolledTree::default();
     // The third row is a leaf two deep.
-    let start = rect.x + look.tab_padding + 2 * look.indent;
+    let start = rect.x + look.row_padding + 2 * look.indent;
     let chevron_room = (
         (start + look.glyph_small / 2) as f32,
         on_row(&look, rect, 2).1,
@@ -402,7 +402,7 @@ fn a_tree_folds_by_a_chevron_scrolls_by_the_wheel_and_asks_its_menu() {
     let mut tree = ScrolledTree::default();
     let play = |tree: &mut ScrolledTree, event| tree.event(event, &look, rect, &forest);
     let chevron = (
-        (look.tab_padding + look.glyph_small / 2) as f32,
+        (look.row_padding + look.glyph_small / 2) as f32,
         on_row(&look, rect, 0).1,
     );
     let [down, up] = click(chevron);
@@ -509,7 +509,7 @@ fn a_row_hidden_is_struck_through_and_a_name_cut_is_for_a_tooltip() {
     let mut canvas = canvas(300, 400);
     tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
     let name_x =
-        rect.x + look.tab_padding + look.glyph_small + look.gap / 2 + look.glyph_row + look.gap / 2;
+        rect.x + look.row_padding + look.glyph_small + look.gap / 2 + look.glyph_row + look.gap / 2;
     let middle = text.centred(Style::Row, rect.y, look.control) + text.line_height(Style::Row) / 2;
     let struck = (name_x..rect.right())
         .filter(|x| canvas.pixel(*x, middle) == Some(look.muted))
@@ -565,7 +565,7 @@ fn a_tree_scrolled_under_a_pointer_that_stays_lights_the_eye_now_under_it() {
     let forest = Forest::new(30);
     let mut tree = ScrolledTree::default();
     let side = look.control_inline;
-    let end = rect.w - look.scroll_room - look.tab_padding;
+    let end = rect.w - look.scroll_room - look.row_padding;
     let eye = ((end - side / 2) as f32, on_row(&look, rect, 1).1);
     // The ground of the eye of the row seen at `row`, beside its glyph.
     let ground = |canvas: &Canvas, row: i64| {

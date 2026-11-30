@@ -101,7 +101,7 @@ impl TreeRow {
     ) -> RowParts {
         let action = action.is_some();
         let depth = i64::try_from(spec.depth).unwrap_or(0);
-        let start = rect.x + look.tab_padding + depth * look.indent;
+        let start = rect.x + look.row_padding + depth * look.indent;
         let chevron = Rect::new(start, rect.y, look.glyph_small, rect.h);
         let glyph = Rect::new(
             chevron.right() + look.gap / 2,
@@ -110,7 +110,7 @@ impl TreeRow {
             look.glyph_row,
         );
         let side = look.control_inline;
-        let mut end = rect.right() - look.tab_padding;
+        let mut end = rect.right() - look.row_padding;
         let mut button = |shown: bool| {
             shown.then(|| {
                 let place = Rect::new(end - side, rect.y + (rect.h - side) / 2, side, side);

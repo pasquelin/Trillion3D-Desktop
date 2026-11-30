@@ -560,6 +560,8 @@ pub(crate) struct Look {
     pub(crate) tab_close: i64,
     /// One step of indent of a tree.
     pub(crate) indent: i64,
+    /// The space inside a line of a list across, and around the tile of a line.
+    pub(crate) row_padding: i64,
     /// The share of a line of property its name takes, in thousandths, and the most it takes.
     pub(crate) label_share: (i64, i64),
     /// The buttons the end of a line of property keeps room for.
@@ -729,6 +731,7 @@ impl Look {
             tab_padding: px(4.0),
             tab_close: px(18.0),
             indent: px(theme::INDENT),
+            row_padding: px(4.0),
             label_share: ((theme::LABEL_SHARE * 1000.0) as i64, px(theme::LABEL_MAX)),
             line_actions: 2,
             readout_width: px(56.0),
