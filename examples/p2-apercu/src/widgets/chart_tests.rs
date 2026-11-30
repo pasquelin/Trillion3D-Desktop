@@ -856,6 +856,36 @@ fn a_tab_is_chosen_closed_on_its_button_and_asks_its_menu() {
 }
 
 #[test]
+fn a_list_of_a_window_shows_its_choice_soft_and_the_glyph_of_each_kind_in_its_color() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, look.nav.0, 200);
+    let items: [(Option<Icon>, &str); 2] =
+        [(Some(Icon::Cube), "Scène"), (Some(Icon::Cube), "Matière")];
+    let tint = rgb(0xcb, 0x8f, 0xde);
+    let mut canvas = canvas(look.nav.0 as u32, 200);
+    canvas.fill(0, 0, look.nav.0, 200, look.panel);
+    NavList::default().draw_tinted(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        (&items, 0),
+        &[tint, tint],
+    );
+    let (x, y) = (look.nav.1, look.nav.1);
+    // The line chosen on the soft accent, at the small radius.
+    assert_eq!(canvas.pixel(x + 2, y + 1), Some(look.accent_soft));
+    assert_eq!(
+        canvas.pixel(x + look.nav.0 / 2, y + look.control / 2),
+        Some(look.accent_soft)
+    );
+    // The glyph of the second line in the color of its kind.
+    let second = y + look.control + look.menu_gap;
+    let tinted = (x..x + look.nav.0 / 3)
+        .any(|px| (second..second + look.control).any(|py| canvas.pixel(px, py) == Some(tint)));
+    assert!(tinted, "the glyph in the color of its kind");
+}
+
+#[test]
 fn a_category_is_chosen_by_click_and_by_arrows() {
     let look = Look::chart(1.0);
     let rect = Rect::new(0, 0, look.nav.0, 400);

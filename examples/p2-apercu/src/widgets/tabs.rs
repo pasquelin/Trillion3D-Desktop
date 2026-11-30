@@ -21,7 +21,7 @@ use super::name::draw_document_name;
 use super::scroll::{Rows, Scroller};
 use super::surface::Surface;
 use super::{Event, Intent, Key, Look, Rect, ToolButton, ToolHost, paint};
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
@@ -666,7 +666,20 @@ impl NavList {
         rect: Rect,
         (items, chosen): (&[Answer<'_>], usize),
     ) {
-        self.paint(canvas, (text, look), rect, (items, chosen));
+        self.paint(canvas, (text, look), rect, (items, chosen), &[]);
+    }
+
+    /// Draws the list at `rect` of `items`, `chosen` chosen, the glyph of each in its color of
+    /// `tints` (the color of its kind of document; the color of text past their end).
+    pub(crate) fn draw_tinted(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (items, chosen): (&[Answer<'_>], usize),
+        tints: &[Pixel],
+    ) {
+        self.paint(canvas, (text, look), rect, (items, chosen), tints);
     }
 
     /// Draws the list at `rect` of `pages`, `chosen` chosen.
@@ -678,16 +691,19 @@ impl NavList {
         rect: Rect,
         (pages, chosen): (&[NavPage<'_>], usize),
     ) {
-        self.paint(canvas, (text, look), rect, (pages, chosen));
+        self.paint(canvas, (text, look), rect, (pages, chosen), &[]);
     }
 
-    /// Draws the list at `rect` of `pages`, `chosen` chosen.
+    /// Draws the list at `rect` of `pages`, `chosen` chosen, the glyphs in `tints` (the color of
+    /// text past their end). The line chosen is on the soft accent, small corners: it says what
+    /// is shown, not what is pressed.
     fn paint<P: Pages + ?Sized>(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
         (pages, chosen): (&P, usize),
+        tints: &[Pixel],
     ) {
         canvas.fill(
             rect.right() - look.edge,
@@ -701,14 +717,14 @@ impl NavList {
         for index in rows.seen() {
             let line = Self::line(&rows, look, index);
             let page = pages.page(index);
-            let (ground, ink) = if index == chosen {
-                (Some(look.accent), look.accent_content)
+            let ink = look.text;
+            let ground = if index == chosen {
+                Some(look.accent_soft)
             } else {
-                let lit = self.choice.hover() == Some(index);
-                (lit.then_some(look.surface), look.text)
+                (self.choice.hover() == Some(index)).then_some(look.surface)
             };
             if let Some(ground) = ground {
-                paint::rounded(canvas, line, look.radius_middle, Some(ground), None);
+                paint::rounded(canvas, line, look.radius_small, Some(ground), None);
             }
             let chevron = Self::chevron(look, line, &page);
             let mut x = chevron.x;
@@ -725,7 +741,8 @@ impl NavList {
             let (icon, label) = page.answer;
             if let Some(icon) = icon {
                 let side = look.glyph_row;
-                text.icon(canvas, icon, x, line.y + (line.h - side) / 2, side, ink);
+                let tint = tints.get(index).copied().unwrap_or(ink);
+                text.icon(canvas, icon, x, line.y + (line.h - side) / 2, side, tint);
                 x += side + look.gap;
             }
             let top = text.centred(Style::Row, line.y, line.h);
