@@ -58,6 +58,7 @@
 //! | `Tooltip` | the bubble of help | `hover`, `Tick`; `draw` last |
 //! | `Toast` | a notification | `Toast::place`; `event` → `ToastIntent` |
 //! | `FloatingWindow` | a window over the editor | `event` → `WindowIntent`; `content` is its room |
+//! | `DropZone` | where a thing dragged is dropped: its outline, a row's landing | `event` → `DropIntent`; `landing` |
 //! | `Waiting` | a group greyed while it waits on something else, saying why | `pass` filters its events; `draw` after its controls |
 //! | `EmptyState`, `draw_progress`, `draw_task`, `draw_spinner` | waiting and empty | drawn only |
 //! | `draw_readout`, `draw_help`, `draw_alert`, `draw_block` | words of a line | drawn only |
@@ -83,6 +84,7 @@ mod color;
 mod combo;
 mod crumbs;
 mod dialog;
+mod drop;
 mod edit;
 mod empty;
 mod field;
@@ -122,6 +124,7 @@ pub(crate) use color::{ColorField, ColorIntent};
 pub(crate) use combo::{Combo, ComboIntent};
 pub(crate) use crumbs::Crumbs;
 pub(crate) use dialog::{Dialog, DialogIntent, DialogKind, DialogWords};
+pub(crate) use drop::{DropIntent, DropTone, DropZone, Landing};
 pub(crate) use empty::EmptyState;
 pub(crate) use field::{FieldKind, TextField};
 pub(crate) use menu::{Choices, Menu, MenuEntry, MenuItem};
@@ -519,6 +522,10 @@ pub(crate) struct Look {
     pub(crate) tile_step: i64,
     /// The width of the search in the title of a panel, and the least it shrinks to.
     pub(crate) header_search: (i64, i64),
+    /// The outline of a place a drag is over, and of a zone of a list (also the rule of insertion).
+    pub(crate) drop_edge: (i64, i64),
+    /// The milliseconds a drag rests on a folded folder before it opens.
+    pub(crate) drop_open_delay: u64,
 }
 
 /// Default (setting): the shadow of what floats, black at 55 % (the chart's `0 8px 24px`).
@@ -634,6 +641,8 @@ impl Look {
             tile_tint: 40,
             tile_step: px(24.0),
             header_search: (px(280.0), px(140.0)),
+            drop_edge: (theme::EDGE_PIXELS.max(px(1.0)), px(2.0)),
+            drop_open_delay: 600,
         }
     }
 

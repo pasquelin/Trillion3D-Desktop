@@ -926,6 +926,96 @@ fn a_group_that_waits_is_deaf_greyed_says_why_and_ends_a_gesture_held() {
     );
 }
 
+#[test]
+fn a_place_takes_a_drop_released_on_it_opens_after_a_rest_and_refuses_in_danger() {
+    let look = Look::chart(1.0);
+    let rect = Rect::new(10, 10, 100, look.control);
+    let inside = center(rect);
+    let away = (300.0, 300.0);
+    let takes = Some(DropTone::Takes);
+    let mut zone = DropZone::default();
+    zone.event(Event::Move(inside, NONE), &look, rect, takes);
+    assert!(zone.is_over());
+    assert_eq!(
+        zone.event(Event::Tick(1_000), &look, rect, takes),
+        DropIntent::None
+    );
+    let rested = 1_000 + look.drop_open_delay;
+    assert_eq!(
+        zone.event(Event::Tick(rested - 1), &look, rect, takes),
+        DropIntent::None
+    );
+    assert_eq!(
+        zone.event(Event::Tick(rested), &look, rect, takes),
+        DropIntent::Open
+    );
+    assert_eq!(
+        zone.event(Event::Tick(rested + 900), &look, rect, takes),
+        DropIntent::None,
+        "once"
+    );
+    assert_eq!(
+        zone.event(Event::Up(inside, NONE), &look, rect, takes),
+        DropIntent::Dropped
+    );
+    assert!(!zone.is_over());
+    // Released away, or with no drag, or where it is refused: nothing.
+    zone.event(Event::Move(inside, NONE), &look, rect, takes);
+    zone.event(Event::Move(away, NONE), &look, rect, takes);
+    assert_eq!(
+        zone.event(Event::Up(away, NONE), &look, rect, takes),
+        DropIntent::None
+    );
+    zone.event(Event::Move(inside, NONE), &look, rect, None);
+    assert!(!zone.is_over(), "no drag");
+    assert_eq!(
+        zone.event(Event::Up(inside, NONE), &look, rect, None),
+        DropIntent::None
+    );
+    let refuses = Some(DropTone::Refuses);
+    zone.event(Event::Move(inside, NONE), &look, rect, refuses);
+    let mut canvas = canvas(200, 60);
+    zone.draw(&mut canvas, &look, rect, (refuses, false));
+    let edge = canvas
+        .pixel(rect.x + rect.w / 2, rect.y)
+        .unwrap_or_default();
+    assert_eq!(edge, look.danger, "the outline in danger");
+    assert_eq!(
+        zone.event(Event::Tick(5_000), &look, rect, refuses),
+        DropIntent::None
+    );
+    assert_eq!(
+        zone.event(Event::Up(inside, NONE), &look, rect, refuses),
+        DropIntent::None
+    );
+}
+
+#[test]
+fn a_drop_over_a_row_lands_before_into_or_after_it() {
+    let look = Look::chart(1.0);
+    let row = Rect::new(0, 100, 200, 40);
+    let at = |down: f32| (50.0, 100.0 + down);
+    assert_eq!(DropZone::landing(row, at(5.0), true), Landing::Before);
+    assert_eq!(DropZone::landing(row, at(20.0), true), Landing::Into);
+    assert_eq!(DropZone::landing(row, at(35.0), true), Landing::After);
+    assert_eq!(DropZone::landing(row, at(15.0), false), Landing::Before);
+    assert_eq!(DropZone::landing(row, at(25.0), false), Landing::After);
+    assert_eq!(
+        DropZone::landing(Rect::new(0, 0, 10, 0), (1.0, 1.0), true),
+        Landing::Before
+    );
+    // The rule of insertion starts at the level aimed at.
+    let mut canvas = canvas(200, 200);
+    DropZone::draw_landing(&mut canvas, &look, (row, 60), Landing::After);
+    let y = row.bottom() - 1;
+    assert_eq!(canvas.pixel(100, y), Some(look.accent));
+    assert_ne!(
+        canvas.pixel(30, y),
+        Some(look.accent),
+        "not before its level"
+    );
+}
+
 /// The size of the sheet.
 const SHEET: (u32, u32) = (1400, 1400);
 
@@ -984,6 +1074,17 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
     let rail = Rect::new(button.right() + unit, y, 6 * unit, unit);
     state.slider.draw(canvas, look, rail, &PERCENT, 60.0);
     Waiting::draw(canvas, look, group, true);
+    // Places a drag is over: a field that takes, a list that refuses, a row landed after.
+    let y = y + unit + look.gap;
+    for (index, tone, list) in [(0, DropTone::Takes, false), (1, DropTone::Refuses, true)] {
+        let place = Rect::new(unit / 2 + index * 7 * unit, y, 6 * unit, unit);
+        let mut zone = DropZone::default();
+        zone.event(Event::Move(center(place), NONE), look, place, Some(tone));
+        paint::field_frame(canvas, look, place, false, None);
+        zone.draw(canvas, look, place, (Some(tone), list));
+    }
+    let row = Rect::new(15 * unit, y, 6 * unit, unit);
+    DropZone::draw_landing(canvas, look, (row, row.x + look.indent), Landing::After);
 }
 
 /// The state of the components drawn.
