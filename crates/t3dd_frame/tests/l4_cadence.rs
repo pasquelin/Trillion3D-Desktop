@@ -413,11 +413,13 @@ fn interpolation_blend_never_plays_backwards() {
             ended = Some(at);
         }
     }
-    assert!(
-        ended.is_some(),
-        "the blend ends once the rule has caught up"
-    );
-    assert_eq!(cadence.mode(), InterpolationMode::Interpolate);
+    assert!(ended.is_some(), "the instant is held no longer");
+    // The blend has ended once the rule has caught up: the image after shows the start less
+    // D, taken whole at the return to the measure, nothing of the former rule left.
+    let target = cadence.meter().target().unwrap_or(0);
+    let after = Nanos(start.0 + 13 * image);
+    let tau = cadence.instant(after, anchor(), step_clock(99), false).tau;
+    assert_eq!(tau, SimInstant(after.0 - target));
 }
 
 #[test]
