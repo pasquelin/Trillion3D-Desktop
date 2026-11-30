@@ -851,6 +851,11 @@ mod tests {
             "a place kept apart entered the list of the free places"
         );
         assert_eq!(
+            queue.word_of(kept_apart),
+            Some(PlaceWord::new(1, PlaceState::Free)),
+            "its word is written free, at the next count"
+        );
+        assert_eq!(
             queue.read_by_invocation(kept_apart.rank, 0, &mut [0]),
             PlaceRead::Elsewhere,
             "its word is free"
