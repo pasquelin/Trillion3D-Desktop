@@ -323,13 +323,8 @@ fn next_boundary(text: &str, at: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_kit::{COMMAND, NONE, SHIFT};
     use super::*;
-
-    const NONE: Mods = Mods {
-        shift: false,
-        command: false,
-        alt: false,
-    };
 
     /// The text selected.
     fn selected(edit: &Edit) -> &str {
@@ -347,40 +342,16 @@ mod tests {
         edit.key(Key::Backspace, NONE);
         assert_eq!(edit.text(), "Scne");
         edit.key(Key::Home, NONE);
-        edit.key(
-            Key::Right,
-            Mods {
-                shift: true,
-                ..NONE
-            },
-        );
+        edit.key(Key::Right, SHIFT);
         assert_eq!(selected(&edit), "S");
         edit.insert("Z");
         assert_eq!(edit.text(), "Zcne");
         edit.key(Key::End, NONE);
         edit.key(Key::Delete, NONE);
         assert_eq!(edit.text(), "Zcne");
-        assert_eq!(
-            edit.key(
-                Key::Letter('a'),
-                Mods {
-                    command: true,
-                    ..NONE
-                }
-            ),
-            Edited::Nothing
-        );
+        assert_eq!(edit.key(Key::Letter('a'), COMMAND), Edited::Nothing);
         assert_eq!(selected(&edit), "Zcne");
-        assert_eq!(
-            edit.key(
-                Key::Letter('x'),
-                Mods {
-                    command: true,
-                    ..NONE
-                }
-            ),
-            Edited::Cut
-        );
+        assert_eq!(edit.key(Key::Letter('x'), COMMAND), Edited::Cut);
         assert_eq!((edit.text(), edit.clip()), ("", "Zcne"));
     }
 

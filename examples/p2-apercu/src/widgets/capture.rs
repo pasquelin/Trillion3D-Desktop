@@ -135,10 +135,7 @@ fn single_key(typed: &str) -> Option<(Key, Mods)> {
         (Some(letter), None) => letter,
         _ => character,
     };
-    let mods = Mods {
-        shift: letter != character,
-        ..Mods::default()
-    };
+    let mods = Mods::NONE.with_shift(letter != character);
     Some((Key::Letter(letter), mods))
 }
 

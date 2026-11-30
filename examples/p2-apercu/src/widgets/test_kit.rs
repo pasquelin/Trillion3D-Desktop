@@ -11,25 +11,13 @@ use crate::text::Text;
 const SYSTEM_FONT: &str = "/System/Library/Fonts/SFNS.ttf";
 
 /// No key held.
-pub(super) const NONE: Mods = Mods {
-    shift: false,
-    command: false,
-    alt: false,
-};
+pub(super) const NONE: Mods = Mods::NONE;
 
 /// Shift held.
-pub(super) const SHIFT: Mods = Mods {
-    shift: true,
-    command: false,
-    alt: false,
-};
+pub(super) const SHIFT: Mods = Mods::NONE.with_shift(true);
 
 /// Command held.
-pub(super) const COMMAND: Mods = Mods {
-    shift: false,
-    command: true,
-    alt: false,
-};
+pub(super) const COMMAND: Mods = Mods::NONE.with_command(true);
 
 /// The text at `scale`: the fonts of the system, or the font of dots where they are missing (the
 /// controls work the same).

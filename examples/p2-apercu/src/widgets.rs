@@ -246,6 +246,37 @@ pub(crate) struct Mods {
     pub(crate) alt: bool,
 }
 
+impl Mods {
+    /// No key held. The keys are added one by one (`Mods::NONE.with_shift(…)`), so that a key
+    /// told apart later (Control from Command on a Mac) changes no caller.
+    pub(crate) const NONE: Self = Self {
+        shift: false,
+        command: false,
+        alt: false,
+    };
+
+    /// The same, Shift held when `held`.
+    pub(crate) const fn with_shift(self, held: bool) -> Self {
+        Self {
+            shift: held,
+            ..self
+        }
+    }
+
+    /// The same, Command (Control where there is no Command key) held when `held`.
+    pub(crate) const fn with_command(self, held: bool) -> Self {
+        Self {
+            command: held,
+            ..self
+        }
+    }
+
+    /// The same, Option (Alt where there is no Option key) held when `held`.
+    pub(crate) const fn with_alt(self, held: bool) -> Self {
+        Self { alt: held, ..self }
+    }
+}
+
 /// A key pressed, as a control reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Key {

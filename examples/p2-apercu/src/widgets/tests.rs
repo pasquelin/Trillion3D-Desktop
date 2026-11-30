@@ -6,6 +6,18 @@ use super::*;
 use crate::canvas::Canvas;
 use crate::text::{Style, Text};
 
+#[test]
+fn the_keys_held_are_added_one_by_one_and_taken_away_the_same() {
+    let all = Mods::NONE
+        .with_shift(true)
+        .with_command(true)
+        .with_alt(true);
+    assert!(all.shift && all.command && all.alt);
+    let none = all.with_shift(false).with_command(false).with_alt(false);
+    assert_eq!(none, Mods::NONE);
+    assert_eq!(Mods::NONE, Mods::default());
+}
+
 /// Plays `events` on the field of a number; gives the intents that are not `None`.
 fn play_number(
     field: &mut NumberField,

@@ -2047,16 +2047,7 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
     // A key of one letter (as the move, turn and scale tools have) comes as the text it types.
     for (typed, wanted) in [
         ("g", (Key::Letter('g'), NONE)),
-        (
-            "G",
-            (
-                Key::Letter('g'),
-                Mods {
-                    shift: true,
-                    ..NONE
-                },
-            ),
-        ),
+        ("G", (Key::Letter('g'), SHIFT)),
         ("5", (Key::Letter('5'), NONE)),
     ] {
         capture.event(down, rect);
@@ -2107,10 +2098,7 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
     let mut other = canvas(400, 60);
     let mut canvas = canvas(400, 60);
     let row = Rect::new(0, 0, 400, 40);
-    let shift_k = Mods {
-        shift: true,
-        ..COMMAND
-    };
+    let shift_k = COMMAND.with_shift(true);
     let end = draw_combination(
         &mut canvas,
         (&text, &look),
