@@ -23,7 +23,7 @@ use t3dd_settings::{DeclaredKey, FactSet, FactValue, SettingSetDecl, SettingSetV
 
 use crate::backend::{BackendOptions, DeviceOptions, Realization};
 use crate::commands;
-use crate::commands::status::{GpuState, OpenedBy, STATE_RESOURCE};
+use crate::commands::status::{GPU_RESOURCES, GpuState, OpenedBy, STATE_RESOURCE};
 use crate::device::GpuDevice;
 use crate::facts;
 use crate::model::error::{GpuError, codes};
@@ -422,6 +422,7 @@ impl ModuleDefinition for GpuModule {
         declared.capability(HOST_CAPABILITY);
         declared.fact(facts::GPU_FACTS);
         declared.commands(&commands::SET);
+        declared.resources(&GPU_RESOURCES);
         Ok(declared)
     }
 

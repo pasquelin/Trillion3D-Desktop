@@ -261,9 +261,8 @@ pub(crate) struct GpuState {
 }
 
 /// The resources of the module `gpu`, for the registry of the types of its world: its state.
-/// Public while the contract of the modules lets no module declare its resources: whoever
-/// builds the registry of the types of the world declares them.
-pub static GPU_RESOURCES: ResourceSet = ResourceSet {
+/// The module declares them; the facade passes them to that registry before it freezes it.
+pub(crate) static GPU_RESOURCES: ResourceSet = ResourceSet {
     module: MODULE_NAME,
     resources: &[GpuState::DECL],
     events: &[],

@@ -33,7 +33,7 @@ use super::*;
 use crate::backend::{DeviceBackend, GpuBackend};
 use crate::commands::RereadResult;
 use crate::commands::status::{
-    AdapterList, CapabilityEntry, CapabilityList, ChoiceFallback, GPU_RESOURCES, GpuStatus,
+    AdapterList, CapabilityEntry, CapabilityList, ChoiceFallback, GpuStatus,
 };
 use crate::model::capability::GpuCapabilities;
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo, GpuApiLevel};
@@ -45,6 +45,9 @@ use crate::settings::base::{HeadlessChoice, MetalApi};
 
 /// What a test gives back: a failure is said by its message.
 type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// Fixed (structure): the facts of the table of the facts `gpu.*`, each named once.
+const GPU_FACT_COUNT: usize = 12;
 
 /// Fixed (structure): the bound of a wait for something that must come. Only a hang reaches
 /// it: a slow machine does not change the result.
@@ -154,10 +157,15 @@ fn scheduler() -> Outcome<Scheduler> {
     )?)
 }
 
-/// A world whose types hold the state of the module.
-fn new_world() -> Outcome<World> {
+/// A world whose types hold the resources the modules of `host` declare, as the facade
+/// declares them before it freezes the types.
+fn new_world(host: &ModuleHost) -> Outcome<World> {
     let mut types = TypeRegistry::new();
-    types.declare_resources(&GPU_RESOURCES);
+    for (_, declared) in host.declarations() {
+        for set in declared.resource_sets() {
+            types.declare_resources(set);
+        }
+    }
     world_of(types)
 }
 
@@ -368,7 +376,7 @@ fn a_choice_that_names_nothing_falls_back_to_auto_and_says_it() -> Outcome {
     ] {
         let start = Start::on(vec![choosing(choice)]);
         let mut host = host_of(&P_OPENS, &start, &scheduler, &commands)?;
-        let mut world = new_world()?;
+        let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
         assert_eq!(host.state_of("gpu"), Some(ModuleState::On), "{choice}");
         let said = status(ctx.world)?;
@@ -387,11 +395,19 @@ fn a_choice_that_names_nothing_falls_back_to_auto_and_says_it() -> Outcome {
             world.resource::<GpuState>().is_err(),
             "{choice}: nothing stays"
         );
+        // Stopped, every fact `gpu.*` it published goes absent.
+        let published = facts_of(&host);
+        let left: Vec<(&str, &FactValue)> = published.members(facts::GPU_FACTS).collect();
+        assert_eq!(left.len(), GPU_FACT_COUNT, "{choice}");
+        assert!(
+            left.iter().all(|(_, value)| **value == FactValue::Absent),
+            "{choice}: {left:?}"
+        );
     }
     // A choice that names an adapter at the floor opens it, without a fallback.
     let start = Start::on(vec![choosing("rank:0")]);
     let mut host = host_of(&P_OPENS, &start, &scheduler, &commands)?;
-    let mut world = new_world()?;
+    let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     assert_eq!(status(ctx.world)?.choice_fallback, None);
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
@@ -411,7 +427,7 @@ fn driver_identity_takes_the_os_version_fact() -> Outcome {
             on: true,
         };
         let mut host = host_of(&P_OPENS, &start, &scheduler, &commands)?;
-        let mut world = new_world()?;
+        let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
         let packed = OsVersion::parse(version).map(OsVersion::packed);
         let listed: Vec<u64> = ctx
@@ -432,7 +448,7 @@ fn driver_identity_takes_the_os_version_fact() -> Outcome {
     assert_ne!(seen[0], seen[1]);
     // Absent, the identity holds no version, and the status says so.
     let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
-    let mut world = new_world()?;
+    let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     assert_eq!(status(ctx.world)?.os_version, "absent");
     assert!(
@@ -520,7 +536,7 @@ fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
     // No adapter it may open: the start goes on, the module waits, blocked, by its name, and
     // places nothing; served, it stays so.
     let mut host = host_of(&P_WAITS, &Start::on(Vec::new()), &scheduler, &commands)?;
-    let mut world = new_world()?;
+    let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     let blocked = Some(ModuleState::Blocked {
         capability: "gpu.adapter",
@@ -536,7 +552,7 @@ fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
     // An adapter comes: asked its service, the module reads the adapters of the system it kept
     // again, never makes another, and runs, without being switched on again.
     let mut host = host_of(&P_COMES, &Start::on(Vec::new()), &scheduler, &commands)?;
-    let mut world = new_world()?;
+    let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     assert!(serve_until(&mut host, &mut ctx, |host| {
         host.state_of("gpu") == Some(ModuleState::On)
@@ -686,8 +702,9 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
 fn a_world_that_does_not_declare_the_state_refuses_the_module() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
-    // Until the module declares its resources itself, the world must hold the type of its
-    // state: without it, the installation is refused, the module stays off and places nothing.
+    // The module declares the type of its state; a world whose types were frozen without it,
+    // by a facade that did not pass the declared resources, refuses the installation: the
+    // module stays off and places nothing.
     let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
     let mut world = world_of(TypeRegistry::new())?;
     let installation = installed(&mut host, &mut world);
@@ -748,7 +765,7 @@ fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
     // The one it holds opens, on its one adapter, which runs on the processor.
     let start = Start::on(vec![asking(BackendChoice::Reference), choosing("auto")]);
     let mut host = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands)?;
-    let mut world = new_world()?;
+    let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     let said = status(ctx.world)?;
     assert_eq!(said.realization, "reference");
@@ -770,7 +787,7 @@ fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
         }),
     ]);
     let mut host = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands)?;
-    let mut world = new_world()?;
+    let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     assert_eq!(
         host.state_of("gpu"),
@@ -810,7 +827,7 @@ fn gpu_off_costs_nothing() -> Outcome {
         ..Start::on(Vec::new())
     };
     let mut host = host_of(&P_STAYS_OFF, &start, &scheduler, &commands)?;
-    let mut world = new_world()?;
+    let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     let counted = allocation_counter::measure(|| {
         for _ in 0..OFF_SERVICE_POINTS {
@@ -838,7 +855,7 @@ fn a_host_without_a_window_under_none_withholds_the_gpu() -> Outcome {
     let commands = commands()?;
     let start = Start::headless_none();
     let mut host = host_of(&P_HEADLESS, &start, &scheduler, &commands)?;
-    let mut world = new_world()?;
+    let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     // Installed, not blocked; no backend made, no device; the capability withheld.
     assert_eq!(host.state_of("gpu"), Some(ModuleState::On));
@@ -887,7 +904,7 @@ fn the_facts_of_the_device_are_published_once_it_is_open() -> Outcome {
             .map(|(name, _)| name)
             .collect();
         // Every fact of the table, named once.
-        assert_eq!(names.len(), 12, "{names:?}");
+        assert_eq!(names.len(), GPU_FACT_COUNT, "{names:?}");
         let fact = |name| published.get(name).clone();
         // The adapters `auto` may take: at the floor, on the processor only where allowed.
         assert_eq!(
@@ -946,7 +963,7 @@ fn the_generation_spoken_is_not_the_one_the_adapter_carries() -> Outcome {
         api: MetalApi::Metal3,
     })]);
     let mut host = host_of(&P_SPEAKS, &start, &scheduler, &commands)?;
-    let mut world = new_world()?;
+    let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     // Asked to speak Metal 3, the device speaks it: the fact and the status say it, and the
     // list of the adapters still says what the card carries.
@@ -1193,7 +1210,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         &scheduler,
         Capabilities::GPU,
     )?;
-    let mut world = new_world()?;
+    let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     let mut gate = Gate::new(&registry)?;
     let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
@@ -1288,7 +1305,7 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
         &scheduler,
         Capabilities::GPU,
     )?;
-    let mut world = new_world()?;
+    let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     let published = facts_of(&host);
     assert_eq!(published.get("gpu.adapter_count"), &FactValue::Unsigned(1));
@@ -1347,7 +1364,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
         &scheduler,
         Capabilities::GPU,
     )?;
-    let mut world = new_world()?;
+    let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     let mut gate = Gate::new(&registry)?;
     let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
@@ -1365,7 +1382,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     let start = Start::headless_none();
     let (mut host, registry) =
         host_with_commands(&P_OPENS, &start, &scheduler, Capabilities::NONE)?;
-    let mut world = new_world()?;
+    let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     let mut gate = Gate::new(&registry)?;
     for name in [

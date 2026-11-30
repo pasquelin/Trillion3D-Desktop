@@ -47,7 +47,6 @@ mod system;
 pub use backend::{
     BackendOptions, DeviceBackend, DeviceOptions, GpuBackend, Realization, RuntimeConstraints,
 };
-pub use commands::status::GPU_RESOURCES;
 pub use device::GpuDevice;
 pub use model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 pub use model::error::{GpuError, codes};
