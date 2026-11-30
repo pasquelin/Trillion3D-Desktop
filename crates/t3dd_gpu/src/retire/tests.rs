@@ -2019,6 +2019,57 @@ fn a_range_rewritten_every_image_keeps_every_byte_within_its_bound() {
     }
 }
 
+/// Fixed (test): a range two rooms of an image and a half long, listed between two ranges of a
+/// room each.
+const BETWEEN_RANGE_BYTES: u64 = 2 * REGION_BYTES + REGION_BYTES / 2;
+/// Fixed (test): the ranges listed in the test of a range reached without room.
+const LISTED_RANGES: u64 = 3;
+
+#[test]
+fn a_range_reached_without_room_keeps_its_place() {
+    let device = device(&DeviceOptions::default());
+    let mut ranges = device
+        .create_range_buffer(
+            &buffer_desc(PIECES_BUFFER_BYTES),
+            u32::try_from(LISTED_RANGES).unwrap_or(u32::MAX),
+        )
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    // Listed in this order: a range of a room, the long one, another of a room, all three
+    // rewritten whole at every image, a room of an image for each send.
+    let [first, long, last_range] =
+        [REGION_BYTES, BETWEEN_RANGE_BYTES, REGION_BYTES].map(|bytes| {
+            ranges
+                .take_range(bytes, 1)
+                .unwrap_or_else(|| panic!("a range"))
+        });
+    // The bound, in sends: (k + 1) × ⌈L ÷ R⌉, k the two other ranges.
+    let bound = LISTED_RANGES * BETWEEN_RANGE_BYTES.div_ceil(REGION_BYTES);
+    let last = 2 * bound;
+    // `image_of` reads the image modulo the period of the bytes: every image must be under it.
+    assert!(last < u64::from(u8::MAX), "{last} images");
+    let mut received = vec![0; usize::try_from(PIECES_BUFFER_BYTES).unwrap_or(0)];
+    for image in 1..=last {
+        for range in [first, long, last_range] {
+            ranges
+                .write(range, 0, &image_bytes(range.bytes(), image))
+                .unwrap_or_else(|error| panic!("written: {error}"));
+        }
+        send_within(&mut ranges, REGION_BYTES, &mut received);
+        if image < bound {
+            continue;
+        }
+        // Every byte of the long range arrived, written at most the bound ago.
+        for (at, &byte) in (0..).zip(bytes_of(&received, long)) {
+            let written = image_of(byte, at, BETWEEN_RANGE_BYTES)
+                .unwrap_or_else(|| panic!("byte {at} never arrived, at image {image}"));
+            assert!(
+                image.checked_sub(written).is_some_and(|age| age <= bound),
+                "byte {at} of image {written} at image {image}"
+            );
+        }
+    }
+}
+
 /// Fixed (test): the bytes a range costs for its send, as the doc of the buffer of ranges says.
 const SEND_BYTES_PER_RANGE: usize = 72;
 /// Fixed (test): the bytes of a span, its start and its end, as that doc says.

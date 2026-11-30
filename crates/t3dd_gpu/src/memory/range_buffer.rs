@@ -407,10 +407,10 @@ impl RangeBuffer {
     /// Hands each span marked to `send`, in the order of the list, its offset in the buffer and
     /// its bytes, and forgets what it took: what goes through the upload ring. Per range, the
     /// span leaving first, then the span of the marks since, in the same send. A span taken in
-    /// part (the region of the image full) keeps its rest, its place is put last in the list,
-    /// and the send stops: the next one starts with the spans after it, so that none waits
-    /// behind a span the image does not hold. A `gpu.upload_full` from `send` counts as no byte
-    /// taken: a lack of room is never a refusal.
+    /// part (the region of the image full) keeps its rest, and the send stops; at the head of
+    /// the send, its place is put last in the list, so that none waits behind a span the image
+    /// does not hold; reached further on, it keeps its place, the head of the next send. A
+    /// `gpu.upload_full` from `send` counts as no byte taken: a lack of room is never a refusal.
     ///
     /// # Errors
     ///
@@ -440,7 +440,13 @@ impl RangeBuffer {
                 }
             }
         }
-        if in_part && let Some(rest) = self.marked.get_mut(done..) {
+        // Only the head of the send goes last when taken in part: a range reached further on,
+        // the room of the image spent before it, keeps its place, which is then the head, so
+        // that every send that does not serve a range moves one node at least from before it.
+        if in_part
+            && done == 0
+            && let Some(rest) = self.marked.get_mut(done..)
+        {
             // Its place put last, those after it one ahead: within the list, nothing allocated.
             rest.rotate_left(1);
         }
