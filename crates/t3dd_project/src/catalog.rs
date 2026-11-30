@@ -132,8 +132,8 @@ pub struct CatalogModule {
 }
 
 /// Whether a module is switched on at the launch, in development and in a shipped game: the
-/// key `initial-state` of its manifest, which every module gives.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// key `initial-state` of its manifest, which every module gives: it has no default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CatalogInitialState {
     /// On in development (and in a host without a window).
     pub development: bool,
