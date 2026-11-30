@@ -366,7 +366,7 @@ pub(crate) struct GraphRuntime {
     /// is freed — so that a body retired always finds its place, and the task of retirement,
     /// which takes one out and may put it back, always finds room.
     retired_taken: AtomicU32,
-    /// A task of retirement is posted and has not lowered this yet, at the start of a turn
+    /// A task of retirement is posted and has not lowered this yet, at its start
     /// (`raise_posted`, `lower_posted`).
     retire_posted: AtomicBool,
     /// Per place of participant and band: the places of its inbox kept for bound nodes.
@@ -893,8 +893,11 @@ impl GraphRuntime {
     /// a body that came to the list while it ran — from an installation, or put back by
     /// another task of retirement.
     fn retire_now(&self, shared: &Shared) {
+        // Once per task, before the announcements are first read: a turn that comes again
+        // acquires nothing, its fence and second look see the announcements, and a flag raised
+        // since posted another task, whose own lowering acquires what was written.
+        lower_posted::<Hardware>(&self.retire_posted);
         loop {
-            lower_posted::<Hardware>(&self.retire_posted);
             let clean = shared
                 .slots
                 .iter()
