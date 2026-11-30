@@ -23,6 +23,8 @@ mod font;
 #[cfg(target_os = "macos")]
 mod history;
 #[cfg(target_os = "macos")]
+mod icons;
+#[cfg(target_os = "macos")]
 mod input;
 #[cfg(target_os = "macos")]
 mod panel;
