@@ -15,7 +15,7 @@ use std::sync::{Arc, Weak};
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::{CacheAligned, TaskScratch};
-use t3dd_base::{HasErrorCode, NanoDuration};
+use t3dd_base::{ErrorCode, HasErrorCode, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::{
     BackgroundRunner, CommandError, JobId, JobPoll, JobPriority, JobStep, JobTask, Registry,
@@ -63,8 +63,9 @@ pub struct JobConfig {
 /// A job in steps of the engine (§3.13): each call does a piece and answers `Continue` or
 /// `Done`; it resumes from a cursor in its own data, owns what it reads and writes, never
 /// waits, reads `TaskContext::should_yield` often and `is_cancelled` between two steps. A step
-/// that panics ends its job: the panic is written to the journal, the job is dropped, and the
-/// thread that played the step goes on.
+/// that panics ends its job in fault: the panic is written to the journal, the job is dropped,
+/// its handle reads `SteppedJobState::Failed` — cancelled or not —, and the thread that played
+/// the step goes on.
 pub trait SteppedJob: Send + 'static {
     /// One step.
     fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep;
@@ -106,6 +107,58 @@ pub enum SteppedJobState {
     Finished,
     /// It was cancelled before it ended.
     Cancelled,
+    /// A step panicked: the job ended in fault, even when it was cancelled.
+    Failed {
+        /// Why: `task.job_panicked`.
+        code: ErrorCode,
+    },
+}
+
+/// How a job ended, as the word of the end of its place keeps it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ending {
+    /// It ended by itself, or its place was found empty.
+    Finished,
+    /// It was cancelled.
+    Cancelled,
+    /// A step panicked: this wins over a cancel.
+    Failed,
+}
+
+/// Fixed (structure): the bits of the outcome, under the generation in the word of the end of
+/// a place.
+const ENDING_BITS: u32 = 2;
+/// Fixed (structure): the mask of the outcome in the word of the end.
+const ENDING_MASK: u64 = (1 << ENDING_BITS) - 1;
+/// Fixed (structure): the outcome `Finished`.
+const ENDED_FINISHED: u64 = 0;
+/// Fixed (structure): the outcome `Cancelled`.
+const ENDED_CANCELLED: u64 = 1;
+/// Fixed (structure): the outcome `Failed`.
+const ENDED_FAILED: u64 = 2;
+
+// A generation holds in the bits a word leaves above its phase: shifted above the outcome
+// instead, it still holds in the word of the end.
+const _: () = assert!(ENDING_BITS <= crate::atomics::PHASE_BITS);
+
+impl Ending {
+    /// Its bits in the word of the end: a `match` without a joker.
+    const fn bits(self) -> u64 {
+        match self {
+            Self::Finished => ENDED_FINISHED,
+            Self::Cancelled => ENDED_CANCELLED,
+            Self::Failed => ENDED_FAILED,
+        }
+    }
+
+    /// The outcome of a cancel read at the end.
+    const fn of_cancel(cancelled: bool) -> Self {
+        if cancelled {
+            Self::Cancelled
+        } else {
+            Self::Finished
+        }
+    }
 }
 
 /// What the jobs did, for `task.status`.
@@ -266,7 +319,7 @@ struct JobPlace {
     priority: AtomicU8,
     /// It blocks in the system (read at its spawn).
     blocking: AtomicBool,
-    /// The last job that ended here: its generation, shifted, and whether it was cancelled.
+    /// The last job that ended here: its generation, shifted, and how it ended (`Ending`).
     ended: AtomicU64,
 }
 
@@ -990,15 +1043,18 @@ fn start(shared: &Shared, held: &JobPlace, place: u32, generation: u64, work: Wo
     requeue(shared, held, place, generation, true);
 }
 
-/// Ends the job of `place`: its place is free again, its end kept for its handle.
-fn end(shared: &Shared, place: u32, cancelled: bool) {
+/// Ends the job of `place` as `ending`: its place is free again, its end kept for its handle
+/// in one write.
+fn end(shared: &Shared, place: u32, ending: Ending) {
     let table = &shared.jobs;
     let Some(held) = table.place(place) else {
         return;
     };
     let generation = generation_of(held.word.load(Ordering::Acquire));
-    held.ended
-        .store((generation << 1) | u64::from(cancelled), Ordering::Release);
+    held.ended.store(
+        (generation << ENDING_BITS) | ending.bits(),
+        Ordering::Release,
+    );
     held.word
         .store(word(generation + 1, FREE), Ordering::Release);
     let free = if place < table.command_places {
@@ -1077,7 +1133,7 @@ pub(crate) fn run_step(
     held.word
         .store(word(generation, RUNNING), Ordering::Release);
     let Some(work) = held.work.pop() else {
-        end(shared, place, false);
+        end(shared, place, Ending::Finished);
         return;
     };
     // A worker of service takes every background shelf at any time: the token it posts again
@@ -1089,15 +1145,16 @@ pub(crate) fn run_step(
                 // The registry is gone: the job goes with it.
                 table.registry_gone.fetch_add(1, Ordering::Relaxed);
                 drop(task);
-                end(shared, place, false);
+                end(shared, place, Ending::Finished);
                 return;
             };
             let name = task.command();
             let started = shared.clock.now();
-            // The step under the catch of a panic, as a node's batch is (§3.24). A job that goes
-            // on is put back in its place within the catch — the place, emptied for the step,
-            // has room —, so that the job the step answers is never copied out of the catch:
-            // the step costs what it cost without it.
+            // The step under the catch of a panic, as a node's batch is (§3.24): the registry
+            // catches its handler itself and answers its call, so that this one sees a panic of
+            // the registry's own code only. A job that goes on is put back in its place within
+            // the catch — the place, emptied for the step, has room —, so that the job the step
+            // answers is never copied out of the catch: the step costs what it cost without it.
             let caught = std::panic::catch_unwind(AssertUnwindSafe(|| {
                 match owner.step_job(task) {
                     JobPoll::Continue(task) => {
@@ -1120,7 +1177,7 @@ pub(crate) fn run_step(
             if continues {
                 requeue(shared, held, place, generation, tell);
             } else {
-                end(shared, place, false);
+                end(shared, place, Ending::Finished);
             }
         }
         Work::Stepped(mut job) => {
@@ -1129,7 +1186,7 @@ pub(crate) fn run_step(
             {
                 // Never begun: taken out without running.
                 drop(job);
-                end(shared, place, true);
+                end(shared, place, Ending::Cancelled);
                 return;
             }
             held.started.store(true, Ordering::Relaxed);
@@ -1167,7 +1224,7 @@ pub(crate) fn run_step(
                     end(
                         shared,
                         place,
-                        cancelled::<Hardware>(&held.cancel, generation),
+                        Ending::of_cancel(cancelled::<Hardware>(&held.cancel, generation)),
                     );
                 }
             }
@@ -1175,10 +1232,13 @@ pub(crate) fn run_step(
     }
 }
 
-/// The step of the job of the command `name`, in `place`, panicked with `payload` (§3.13): the
-/// job went with its step, dropped as the panic unwound through its registry. The panic is
-/// written to the journal, the place ends, and the participant goes back to its loop. Off every
-/// image: once per job, at its fault.
+/// The step of the job of the command `name`, in `place`, panicked with `payload` (§3.13). The
+/// registry catches a panic of the handler and answers the call itself: a panic that comes
+/// here is one of the registry's own code, out of the handler — a defect of the engine. The job
+/// went with it, dropped as the panic unwound through the registry, and nothing out of the job
+/// can answer its call. The panic is written to the journal, the place of the scheduler ends in
+/// fault, and the participant goes back to its loop. Off every image: once per job, at its
+/// fault.
 #[cold]
 fn command_step_panicked(
     shared: &Shared,
@@ -1189,18 +1249,18 @@ fn command_step_panicked(
     t3dd_journal::journal!(
         error,
         "task",
-        "a step of the job of the command {} panicked; the job is dropped, and the thread that played it goes on: {}",
+        "the registry panicked out of the handler of the command {} as it moved its job forward: a defect of the engine; the call stays without an answer, the job is lost, and the thread that played it goes on: {}",
         name,
         step_panic_message(payload.as_ref())
     );
-    end(shared, place, false);
+    end(shared, place, Ending::Failed);
 }
 
 /// The step of the job in steps `job`, in `place`, panicked with `payload` (§3.13): the panic is
 /// written to the journal, then the job is dropped — what it guards gives its outcome; past its
-/// fault, a panic of its drop is caught too —, then its place ends, so that its handle reads it
-/// finished, and the participant goes back to its loop. Off every image: once per job, at its
-/// fault.
+/// fault, a panic of its drop is caught too —, then its place ends in fault, so that its handle
+/// reads `Failed { code: task.job_panicked }` even when it was cancelled, and the participant
+/// goes back to its loop. Off every image: once per job, at its fault.
 #[cold]
 fn stepped_step_panicked(
     shared: &Shared,
@@ -1225,7 +1285,7 @@ fn stepped_step_panicked(
             step_panic_message(again.as_ref())
         );
     }
-    end(shared, place, false);
+    end(shared, place, Ending::Failed);
 }
 
 /// The message of a panic of a step of a job. The stack the hook of panics kept for it is let
@@ -1429,7 +1489,9 @@ impl JobSpawner {
         }
     }
 
-    /// What the job of `handle` is now.
+    /// What the job of `handle` is now. Its end — `Finished`, `Cancelled`, or `Failed` when a
+    /// step panicked, which wins over a cancel — reads as long as its place has not ended
+    /// another job since; past that, the handle reads `Finished`.
     pub fn job_state(&self, handle: JobHandle) -> SteppedJobState {
         let Some(held) = self.shared.jobs.place(handle.place) else {
             return SteppedJobState::Finished;
@@ -1446,10 +1508,15 @@ impl JobSpawner {
             }
         }
         let ended = held.ended.load(Ordering::Acquire);
-        if ended >> 1 == handle.generation && ended & 1 == 1 {
-            SteppedJobState::Cancelled
-        } else {
-            SteppedJobState::Finished
+        if ended >> ENDING_BITS != handle.generation {
+            return SteppedJobState::Finished;
+        }
+        match ended & ENDING_MASK {
+            ENDED_CANCELLED => SteppedJobState::Cancelled,
+            ENDED_FAILED => SteppedJobState::Failed {
+                code: crate::participant::codes::JOB_PANICKED,
+            },
+            _ => SteppedJobState::Finished,
         }
     }
 }
