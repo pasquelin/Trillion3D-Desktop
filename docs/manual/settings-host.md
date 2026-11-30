@@ -87,7 +87,10 @@ folder of the program. A path outside these folders is refused.
 A file that cannot be read, or a value out of its bounds, is said on the standard error and in
 the journal, and left out; with `--set setting.strict_files=true`, the start stops instead,
 says the file, the line, the column and the admitted range, and the program returns a failure.
-A start refused writes nothing on the standard output. A player's file that is no file of
+A start refused writes nothing on the standard output. One host runs at a time in a program: a
+second start while one runs is refused first, before anything is read or touched
+(`engine.host_already_running`, naming the kind and profile of the host that runs); once that
+host has stopped, another starts, and the journal wakes the loop of the new one. A player's file that is no file of
 settings at all (past `setting.file_max_bytes` as the project, the session and the command
 line set it, or not UTF-8) is also set aside when the host starts, unless
 `setting.strict_files` stops the start first: renamed next to itself, its name followed by
@@ -153,8 +156,11 @@ a person, never from the engine itself.
 
 `engine.host.status` answers what the host's loop and its server did: the lots run, those that
 changed a set, the times the loop slept (each counted once it woke to work) and the times the
-registry called its wake, whether it serves, and the counters of the server's gate (envelopes
-no call waited for, rounds and sleeps of its router, calls waiting for a place).
+registry called its wake, the lots run without a sleep because records of the journal waited
+with no drain on its way (`journal_lots`) and the drains of the journal the loop posted
+(`drains_posted`), whether it serves, and the counters of the server's gate (envelopes no call
+waited for, rounds and sleeps of its router, calls waiting for a place). At rest, each lot
+follows a sleep, or is one of `journal_lots`, each of which posted a drain.
 
 ## What it costs
 
