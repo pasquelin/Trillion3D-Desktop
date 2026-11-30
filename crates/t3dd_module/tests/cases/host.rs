@@ -722,18 +722,20 @@ static P_REFUSED_JOB: PresentModule = present("refused_job", &[], &REFUSED_JOB);
 /// A preparation the scheduler refuses gives « interrupted » as its job drops: that outcome is
 /// not the one of a preparation under way, and it drops without a word. The history holds one
 /// stop per refusal, and a switch-on asked again fails with the code of its own refusal: that
-/// of the scheduler.
+/// of the scheduler, which `module.start_failed`, after the invocation, and `module.stopped`
+/// say, never a code that wraps it in a message.
 #[test]
 fn a_refused_preparation_job_leaves_no_stray_outcome() -> Outcome {
     let scheduler = scheduler_refusing_preparations()?;
     let (mut host, commands) = said_host(&[&P_REFUSED_JOB], false, &scheduler)?;
-    let mut heard = Heard::of(&commands, &["module.start_failed"])?;
+    let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
     };
     let refused = head_of(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER.as_str());
+    let mut asked_by = Vec::new();
     for (asked, invocation) in [(1, 41), (2, 42)] {
         ask(&host, "refused_job", true, invocation)?;
         // The refusal, then a pass that finds what its job left, and takes it.
@@ -743,12 +745,21 @@ fn a_refused_preparation_job_leaves_no_stray_outcome() -> Outcome {
             !host.board().pending(),
             "switch-on {asked}: an outcome is left"
         );
-        let codes_said: Vec<u64> = heard
-            .said(&commands)
+        asked_by.push([invocation, refused]);
+        let said = heard.said(&commands);
+        // `module.start_failed`: the invocation, then the code; `module.stopped`: the code last.
+        let failed: Vec<[u64; 2]> = said
             .iter()
-            .map(|(_, words)| words[3])
+            .filter(|(topic, _)| *topic == 0)
+            .map(|(_, words)| [words[2], words[3]])
             .collect();
-        assert_eq!(codes_said, vec![refused; asked], "switch-on {asked}");
+        let stopped: Vec<u64> = said
+            .iter()
+            .filter(|(topic, _)| *topic == 1)
+            .map(|(_, words)| words[5])
+            .collect();
+        assert_eq!(failed, asked_by, "switch-on {asked}");
+        assert_eq!(stopped, vec![refused; asked], "switch-on {asked}");
         let stops = history(&host);
         assert_eq!(stops.len(), asked, "{stops:?}");
         assert!(
