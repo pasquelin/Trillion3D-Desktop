@@ -25,7 +25,7 @@ use super::history::{ChangeCause, ModuleChange, RecordedState};
 use super::prepare_job::{Outcome, PrepareJob};
 use super::recipe::GraphRecipe;
 use super::waiting::{Waiting, millis, sweep};
-use super::{ModuleHost, Phase, step_failed};
+use super::{ModuleHost, Phase, SetOwner, step_failed};
 use crate::codes;
 use crate::commands::ChangeSaid;
 use crate::contract::ServiceContext;
@@ -191,8 +191,9 @@ impl ModuleHost {
     /// (the main world, its frozen types, its mode of authority at the start, the counts of
     /// passes read in the registry): built by the same function as node S3, in the first of
     /// the two recipes the host makes now; the target is kept for every later recipe. The
-    /// room of the ranks of the sets a pass changes is reserved here for the `set_count` sets
-    /// of the registry of the settings, so that no service lot allocates it. Called by the
+    /// room of the ranks of the sets a pass changes, and the table of the module that declares
+    /// each, are reserved here for the `set_count` sets of the registry of the settings, so
+    /// that no service lot allocates them. Called by the
     /// facade after `prepare_all` and the freeze of the settings, before any lot, the host
     /// not lent; the recipe comes back by `ModuleBoard::give_recipe_back`.
     ///
@@ -213,9 +214,12 @@ impl ModuleHost {
                 ),
             ));
         }
-        // Every rank a pass may give has its room: a set changed allocates nothing.
+        // Every rank a pass may give has its room, and its owner a place: a set changed
+        // allocates nothing.
         self.ranks
             .reserve(set_count.saturating_sub(self.ranks.len()));
+        self.set_owner.clear();
+        self.set_owner.resize(set_count, SetOwner::Unread);
         // Room for one count per system declared in passes: filling never allocates.
         let passes = self
             .parts
@@ -735,7 +739,8 @@ impl ModuleHost {
         } else {
             for &rank in &ranks {
                 if let Some((set, changed, values)) = registry.changed_set(rank) {
-                    self.tell_set(ctx, registry, (set, changed, values), report);
+                    let owner = self.owner_of(rank, set);
+                    self.tell_set(ctx, registry, (set, changed, values), owner, report);
                 }
             }
             self.check_passes(registry);
@@ -760,13 +765,39 @@ impl ModuleHost {
                     continue;
                 };
                 let every = FieldBits::all(set.settings.len());
-                self.tell_set(ctx, registry, (set, &every, values), report);
+                self.tell_set(ctx, registry, (set, &every, values), Some(place), report);
             }
         }
     }
 
-    /// Tells the module that declares `set` of its change, when it runs; reads again the
-    /// margin of the threads, and the time of its threads it names.
+    /// The place of the module that declares `set`, the set of `rank` in the registry: read in
+    /// the table of the ranks, or looked for among the declarations at the first change of that
+    /// rank and kept there — a walk of the sets declared, at a change only, nothing allocated.
+    fn owner_of(
+        &mut self,
+        rank: usize,
+        set: &'static t3dd_settings::SettingSetDecl,
+    ) -> Option<usize> {
+        match self.set_owner.get(rank) {
+            Some(SetOwner::Module(place)) => return Some(*place),
+            Some(SetOwner::Nobody) => return None,
+            Some(SetOwner::Unread) | None => {}
+        }
+        let found = self.modules.iter().position(|module| {
+            module
+                .declarations
+                .setting_sets()
+                .iter()
+                .any(|&declared| core::ptr::eq(declared, set))
+        });
+        if let Some(owner) = self.set_owner.get_mut(rank) {
+            *owner = found.map_or(SetOwner::Nobody, SetOwner::Module);
+        }
+        found
+    }
+
+    /// Tells the module at `owner`, which declares `set`, of its change, when it runs; reads
+    /// again the margin of the threads, and the time of its threads it names.
     fn tell_set(
         &mut self,
         ctx: &mut ServiceContext<'_>,
@@ -776,13 +807,14 @@ impl ModuleHost {
             &FieldBits,
             &dyn t3dd_settings::SettingSetValue,
         ),
+        owner: Option<usize>,
         report: &mut ServeReport,
     ) {
         let (set, fields, values) = changed;
         if core::ptr::eq(set, ModuleStateSettings::DECL) {
             self.take_grace(values);
         }
-        let Some(&place) = self.set_owner.get(&core::ptr::from_ref(set).addr()) else {
+        let Some(place) = owner else {
             return;
         };
         let Phase::On(running) = &mut self.modules[place].phase else {

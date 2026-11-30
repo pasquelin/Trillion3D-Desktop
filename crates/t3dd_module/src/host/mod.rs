@@ -125,6 +125,17 @@ struct Hosted {
     suppliers: Vec<usize>,
 }
 
+/// Which module declares the set of one rank of the registry of the settings.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SetOwner {
+    /// Not looked for yet: no pass changed that rank.
+    Unread,
+    /// No module present declares it: a set of the engine.
+    Nobody,
+    /// The module at that place.
+    Module(usize),
+}
+
 /// The host of the modules of a program.
 pub struct ModuleHost {
     modules: Vec<Hosted>,
@@ -162,8 +173,9 @@ pub struct ModuleHost {
     /// The ranks of the sets a pass changed, copied before the registry is read: reserved for
     /// every set of the registry at the recipe of the launch.
     ranks: Vec<usize>,
-    /// The module that declares each set of settings, by the address of its declaration.
-    set_owner: FastMap<usize, usize>,
+    /// The module that declares the set of each rank of the registry of the settings, found
+    /// at the first change of that rank: reserved for every set at the recipe of the launch.
+    set_owner: Vec<SetOwner>,
     /// The facts the modules read, and what the host last saw of them.
     reads: FactReads,
     /// The threads of the modules stopped that still run, watched until they end or outlive
@@ -274,12 +286,6 @@ impl ModuleHost {
                 families: module.declarations.families().to_vec(),
             })
             .collect();
-        let mut set_owner = FastMap::default();
-        for (at, module) in modules.iter().enumerate() {
-            for &set in module.declarations.setting_sets() {
-                set_owner.insert(core::ptr::from_ref(set).addr(), at);
-            }
-        }
         let reads = FactReads::of(
             modules
                 .iter()
@@ -338,7 +344,7 @@ impl ModuleHost {
             failed_said: 0,
             sink: None,
             ranks: Vec::new(),
-            set_owner,
+            set_owner: Vec::new(),
             reads,
             waiting: Vec::with_capacity(values.max_dedicated_threads),
             still_running: Vec::with_capacity(values.max_dedicated_threads),
