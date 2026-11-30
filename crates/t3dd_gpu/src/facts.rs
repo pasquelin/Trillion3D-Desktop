@@ -18,7 +18,7 @@ use crate::model::identity::{AdapterKind, FloorVerdict};
 use crate::model::path::Technique;
 use crate::system::GpuSystem;
 
-/// The family of the facts the module gives, as it declares them.
+/// Fixed (format): the family of the facts the module gives, as it declares them.
 pub(crate) const GPU_FACTS: &str = "gpu.*";
 
 /// The adapters `auto` may take on `system`: at the floor, and on the processor only where
