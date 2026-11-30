@@ -4,8 +4,10 @@
 //! point, every request waiting is found by a scan of those waiting, in the order they came,
 //! and the end of each module is kept by the reference itself: the fall it keeps while it
 //! prepares, and the end imposed on it until its act is told back. No function and no
-//! predicate of the decider is called here, so that a fault cannot be in both. The decider's
-//! demands are compared to its own (I4), and the decider's answers to its own (I5).
+//! predicate of the decider is called here, so that a fault cannot be in both. The reference
+//! decides its own acts and its stops and starts due (I12), computes the state it publishes
+//! (I2′) and the ends it records (I11); the decider's demands (I4) and answers (I5) are
+//! compared to its own.
 //!
 //! And the host of the test: it keeps the phase each module is really in, the queue, the
 //! preparations in flight, and plays the passes of the host on the decider, one act a pass,
@@ -653,8 +655,8 @@ impl Reference {
             }
             HostEvent::Panicked(module) => self.panicked(module, phases),
             HostEvent::HostStops(cause) => self.host_stops(cause, phases),
-            // The outcome of a module asked on again since its fall: the switch-on is taken up
-            // again with this preparation, and the fall forgotten.
+            // Blocked or prepared, the outcome of a module asked on — again, since its fall:
+            // the switch-on is taken up again with this preparation, and the fall forgotten.
             HostEvent::Blocked { module, by } => {
                 self.blocked[module] = by.capability;
                 self.fall[module] = None;
@@ -1221,17 +1223,16 @@ impl TestHost {
                 "the demands are those of the reference, at a step: {module}, after {:?}",
                 self.played
             );
+            let published = self.rules.published(module);
             // (2) I2 at each step: the table the changes said keep is the state published.
             assert_eq!(
-                self.table[module],
-                self.rules.published(module),
+                self.table[module], published,
                 "the state published is the state, at a step: {module}, after {:?}",
                 self.played
             );
             // (1) I2′: the state published is the one the reference computes from its own
             // state, for every module at every step. And, in a simple form, a module the
             // reference does not ask on is never shown starting nor on.
-            let published = self.rules.published(module);
             assert_eq!(
                 published,
                 self.reference.published(module, self.held[module].phase),
