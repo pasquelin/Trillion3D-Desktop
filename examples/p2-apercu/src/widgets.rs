@@ -457,8 +457,9 @@ pub(crate) struct Look {
     pub(crate) drag_threshold: f32,
     /// How much Shift multiplies a step.
     pub(crate) shift_factor: f64,
-    /// The decimal sign of the language (a comma in French), shown and read by a field of a number;
-    /// set by the host from the language after [`Look::chart`].
+    /// The decimal sign of the regional format of the computer (a comma in France), shown and read
+    /// by a field of a number; given by the host after [`Look::chart`], never taken from the
+    /// language of the interface.
     pub(crate) decimal: char,
     /// The delay before a tooltip opens, in milliseconds.
     pub(crate) tooltip_delay: u64,
@@ -778,7 +779,7 @@ pub(crate) fn write_number(
 
 /// Reads `text` typed in a field of a number, its decimal sign `sign`: the one reading of a number
 /// typed, whatever field holds it. A point is always a decimal sign, the decimal sign of the
-/// language too; a comma that is not it makes no number (it never parts thousands). A simple
+/// regional format too; a comma that is not it makes no number (it never parts thousands). A simple
 /// expression is worked out (`2*3`, `10/4`, `1+2-3`, brackets, a sign before a term), and
 /// `+=`, `-=`, `*=`, `/=` before one act on `current`. `None` for what is no number, a division by
 /// zero, or a value out of range. No allocation.

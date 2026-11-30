@@ -10,8 +10,10 @@
 //!   outside the field validate it; Escape puts back the value of before.
 //! - The arrows up and down step it while it is edited.
 //! - Bounds apply to what is dragged, stepped and typed; what is typed lands on the step too (but
-//!   where the spec asks to keep it exactly). The decimal sign of the look (that of the language)
-//!   is shown; it and a point are read as the decimal sign, a comma that is not it is no number. A
+//!   where the spec asks to keep it exactly). The decimal sign of the look (that of the regional
+//!   format, given by the host) is shown; it and a point are read as the decimal sign, a comma
+//!   that is not it is no number. What cannot be in a number nor an expression (a letter, a space)
+//!   is refused as it is typed: it changes nothing and does not move the caret. A
 //!   simple expression is worked out (`2*3`, `+=5` from the value of before).
 
 use super::{
@@ -107,6 +109,17 @@ impl NumberSpec {
         };
         self.constrain(stepped)
     }
+}
+
+/// Fixed (format): what may be typed in a field of a number besides the digits and the decimal
+/// signs: the operators of an expression, its brackets, the sign of an operation on the value of
+/// before (`+=`), and the letter of an exponent.
+const IN_A_NUMBER: &str = "+-*/()=eE";
+
+/// Whether `typed` may be typed in a field of a number whose decimal sign is `sign`: a digit, a
+/// point, `sign`, or what an expression holds.
+fn in_a_number(typed: char, sign: char) -> bool {
+    typed.is_ascii_digit() || typed == '.' || typed == sign || IN_A_NUMBER.contains(typed)
 }
 
 /// `value` rounded to `decimals`.
@@ -225,6 +238,12 @@ impl NumberField {
         }
         self.field.disabled = false;
         if self.is_editing() {
+            if let Event::Text(typed) = event
+                && !typed.chars().all(|typed| in_a_number(typed, look.decimal))
+            {
+                // Refused as typed: nothing changes, the caret stays.
+                return Intent::None;
+            }
             return self.edit_event(event, rect, spec, look, text);
         }
         match event {

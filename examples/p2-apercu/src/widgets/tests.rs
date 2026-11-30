@@ -748,6 +748,41 @@ fn copy_with_nothing_selected_keeps_the_clipboard() {
 }
 
 #[test]
+fn a_field_of_a_number_refuses_as_typed_what_no_number_holds() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.1, 2);
+    let mut field = NumberField::new(3.0);
+    let point = (40.0, 20.0);
+    play_number(
+        &mut field,
+        &[Event::Down(point, NONE), Event::Up(point, NONE)],
+        &spec,
+        &look,
+        &text,
+    );
+    assert!(field.is_editing());
+    let refused = play_number(
+        &mut field,
+        &[
+            Event::Key(Key::Letter('a'), COMMAND),
+            Event::Text("1"),
+            Event::Text("a"),
+            Event::Text(" "),
+            Event::Text("x2"),
+            Event::Text("2"),
+            Event::Text(&look.decimal.to_string()),
+            Event::Text("5"),
+            Event::Key(Key::Enter, NONE),
+        ],
+        &spec,
+        &look,
+        &text,
+    );
+    assert!(refused.contains(&Intent::Committed(12.5)), "{refused:?}");
+    assert_eq!(field.value(), 12.5);
+}
+
+#[test]
 fn a_field_greyed_while_it_is_edited_undoes_its_edit() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let mut field = TextField::new(FieldKind::Text, "ff8800", 64);
