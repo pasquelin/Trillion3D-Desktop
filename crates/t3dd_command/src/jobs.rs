@@ -3158,8 +3158,9 @@ impl Registry {
             nearest.set(&source.waits);
         }
         // An answer born of a wait carries the key of request its call holds in flight, whatever
-        // the route that hands it back: it is kept under it. Nothing for a source that holds none.
-        if source.holds_keys_in_flight() {
+        // the route that hands it back: it is kept under it. Nothing when no wait answered, nor for
+        // a source that holds none.
+        if answered.len() > born && source.holds_keys_in_flight() {
             for envelope in &mut answered[born..] {
                 envelope.request_key = source.key_in_flight(envelope.invocation).map(str::to_owned);
             }
