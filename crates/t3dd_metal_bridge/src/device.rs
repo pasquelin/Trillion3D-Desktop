@@ -4456,6 +4456,44 @@ mod tests {
         );
     }
 
+    /// `feedback_block_is_called_once_per_commit` (§3.10, P209): under Metal 4, a thousand commits
+    /// of the same parts, each awaited: after the k-th, the block was set k times and called k
+    /// times, never k + 1, since Metal empties the blocks of an options object when it commits it.
+    /// Every hundredth round, a submission refused (the token held) sets no block.
+    #[test]
+    fn feedback_block_is_called_once_per_commit() {
+        /// The commits of the test, and how often one is refused.
+        const COMMITS: u64 = 1000;
+        const REFUSED_EVERY: u64 = 100;
+        let Some(opened) = metal4() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.create_pool(queue).must();
+        let mut batches = Vec::with_capacity(1);
+        let mut spent = Vec::with_capacity(1);
+        for commit in 1..=COMMITS {
+            batches.push(device.open_batch(&mut pool, BatchKind::Frame).must());
+            if commit % REFUSED_EVERY == 0 {
+                let held = device.timelines().take_token(queue).must();
+                assert_eq!(
+                    device.submit(&mut batches, &[], &mut spent),
+                    Err(BridgeError::QueueBusy)
+                );
+                drop(held);
+            }
+            device.submit(&mut batches, &[], &mut spent).must();
+            pool.recycle(spent.pop().must()).must();
+            spin_until("the feedback never came", || pool.is_free());
+            assert_eq!(
+                device.timelines().feedback_counts(queue),
+                (commit, commit),
+                "settings and calls of the block after commit {commit}"
+            );
+        }
+    }
+
     /// `single_commit_per_submission` (F18, §3.11): under Metal 4, the batches of a submission
     /// that presents nothing go to the queue by one commit, more batches than one worker holds;
     /// the value the submission signals is reached.
