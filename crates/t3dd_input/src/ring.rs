@@ -2253,6 +2253,7 @@ mod tests {
         let mut seen = 0_u32;
         let mut written = Vec::with_capacity(32);
         let mut released = Vec::with_capacity(4);
+        let mut lost_ends = Vec::with_capacity(4);
         let mut resynchronised = 0;
         for round in 0..4_u64 {
             let now = 10 * (round + 1);
@@ -2267,9 +2268,14 @@ mod tests {
                     at(now),
                 ) {
                     pads.axis(pad, NO_WINDOW, 1, 0.5, at(now));
+                    let start = TouchPhase::Start;
+                    pads.touch(pad, NO_WINDOW, 1, start, [0.0; 2], None, at(now));
                     for code in 0..80 {
                         pads.front(pad, NO_WINDOW, InputKind::Button, code, true, at(now));
                     }
+                    // The end of the finger does not fit: the boundary gives it back.
+                    let end = TouchPhase::End;
+                    lost_ends.push(pads.touch(pad, NO_WINDOW, 1, end, [0.0; 2], None, at(now)));
                     let report = rings.drain(Nanos(now), &mut |_| seen += 1);
                     resynchronised += report.resynchronised;
                     pads.detach(pad, InputKind::Button, at(now));
@@ -2302,6 +2308,7 @@ mod tests {
         assert!(released.iter().all(|released| released.released == 2));
         assert!(seen > 0);
         assert!(resynchronised > 0);
+        assert_eq!(lost_ends, [Written::Overflowed; 4]);
         // Every pad left and was freed: only the keyboard and the injected device are left.
         assert_eq!(rings.shared().devices().present(), 2);
         Ok(())
