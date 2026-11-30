@@ -58,14 +58,15 @@ impl Lanes {
         }
     }
 
-    /// The cold path of `exchange`: one more lane than ever before, made with room for the
-    /// records `case` holds, which it gets in the exchange: one allocation, the room of the
-    /// round under way, never the peak the case once grew to.
+    /// The cold path of `exchange`: one more lane than ever before, made with the capacity of
+    /// `case`, which it gets in the exchange: one allocation, and the case keeps its room, so
+    /// that the walk that fills it next never grows it again. The room past what is kept goes
+    /// back off the frame (`FrameSlot::release_capacity`).
     #[cold]
     #[inline(never)]
     fn grow(&mut self, case: &FrameBuffer<TransformRecord>) {
         self.lanes
-            .push(FrameBuffer::new(case.account(), case.len()));
+            .push(FrameBuffer::new(case.account(), case.capacity()));
         self.grown += 1;
     }
 
