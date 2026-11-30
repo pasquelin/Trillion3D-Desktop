@@ -746,6 +746,7 @@ impl Scheduler {
             timers: crate::timer::TimerTable::new(&config.timers),
             jobs: crate::job::JobTable::new(&config.jobs, places, reserved, lane_cases),
             signals: crate::diagnostics::TaskSignals::new(config),
+            priming: crate::priming::PrimingTable::new(config.priming_max_entries),
         });
         tune(&shared.tunables, config, &resolved);
         refresh_budgets(&shared);
@@ -1467,6 +1468,8 @@ impl Scheduler {
                 begin_waiting(shared);
             }
             write_stop::<Hardware>(&shared.stopping);
+            // After the stop and its barrier: the priming tasks leave the table.
+            crate::priming::clear(shared);
             shared.gate_open.store(true, Ordering::Release);
             // The first look, before the wakes below: a worker of service woken first would
             // take its mark off, and be waited for until it leaves.
