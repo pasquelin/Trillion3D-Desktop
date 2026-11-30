@@ -525,7 +525,7 @@ impl ModuleHost {
                         place,
                         RecordedState::Off,
                         stopped,
-                        Some(codes::START_CANCELLED),
+                        started.map(|_| codes::START_CANCELLED),
                     );
                 }
                 Phase::On(_) if asked_on && entry.stop_pending() => {

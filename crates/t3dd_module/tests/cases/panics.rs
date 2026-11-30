@@ -24,14 +24,18 @@ use t3dd_module::{
 use t3dd_settings::{FactSet, FactValue, fact_names};
 use t3dd_tasks::{Band, DedicatedThread, LaneSpec, TaskError};
 
-/// The fifth word of an event of a change for the cause of a failure, the state changed.
+/// The fifth word of an event of a change for the cause of a failure, the state changed; that
+/// of a command, and the bit that says the state did not change.
 const CAUSE_FAILURE: u64 = 2;
+const CAUSE_COMMAND: u64 = 1;
+const UNCHANGED: u64 = 1 << 8;
 
 /// Where a fragile module panics.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PanicsIn {
     Install,
     Serve,
+    Trim,
 }
 
 /// What one fragile module of the tests holds and counts.
@@ -140,7 +144,12 @@ impl PreparedModule for Shaky {
 }
 
 impl RunningModule for Shaky {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
+        assert!(
+            self.panics_in != PanicsIn::Trim,
+            "the trim panics on purpose"
+        );
+    }
 
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
         assert!(
@@ -468,6 +477,89 @@ fn a_panicking_module_makes_its_facts_absent() -> Outcome {
     for name in given {
         assert_eq!(absent.get(name), &FactValue::Absent, "{name}");
     }
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+static TRIM_HELD: Held = Held::new();
+fn remove_trim(_world: &mut World) -> bool {
+    TRIM_HELD.removed.fetch_add(1, Ordering::Relaxed);
+    true
+}
+static TRIM_CHILD_HELD: Held = Held::new();
+fn remove_trim_child(_world: &mut World) -> bool {
+    TRIM_CHILD_HELD.removed.fetch_add(1, Ordering::Relaxed);
+    true
+}
+static TRIM_FRAGILE: Fragile = Fragile {
+    gives: None,
+    held: &TRIM_HELD,
+    remove: remove_trim,
+    panics_in: PanicsIn::Trim,
+    set: None,
+};
+static TRIM_CHILD: Fragile = Fragile {
+    gives: None,
+    held: &TRIM_CHILD_HELD,
+    remove: remove_trim_child,
+    panics_in: PanicsIn::Trim,
+    set: None,
+};
+static P_TRIM_FRAGILE: PresentModule = present("fragile", &[], &TRIM_FRAGILE);
+static P_TRIM_CHILD: PresentModule = present("child", &["fragile"], &TRIM_CHILD);
+
+/// The invocation that asks the child off before the trims panic.
+const TRIM_CHILD_OFF: u64 = 23;
+
+/// A module whose trim panics is absent at once, before node S3 tears it down; a module that
+/// requires it and panics in the same trim, asked off just before, is stopped once with it:
+/// one change recorded each, no switch-on said failed; the switch-off asked is said done, the
+/// state unchanged, without a code.
+#[test]
+fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_TRIM_FRAGILE, &P_TRIM_CHILD], true, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    install_launch(&mut host, &mut ctx)?;
+    let before = history(&host).len();
+    ask(&host, "child", false, TRIM_CHILD_OFF)?;
+    let mut trimmed = TrimReport::new();
+    host.trim(TrimScope::All, &mut trimmed, None);
+    for name in ["fragile", "child"] {
+        assert!(!present_now(&host, name), "{name} absent before node S3");
+    }
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        !host.board().pending()
+    }));
+    for name in ["fragile", "child"] {
+        assert_eq!(
+            host.board().state_of(name),
+            Some(ModuleState::Off),
+            "{name}"
+        );
+    }
+    assert_eq!(history(&host).len(), before + 2, "{:?}", history(&host));
+    let said = heard.said(&commands);
+    assert!(said.iter().all(|(topic, _)| *topic == 1), "{said:?}");
+    let child = u64::try_from(host.board().place_of("child").ok_or("the child")?)?;
+    let asked: Vec<[u64; 3]> = said
+        .iter()
+        .filter(|(_, words)| words[0] == child && words[2] == TRIM_CHILD_OFF)
+        .map(|(_, words)| [words[2], words[4], words[5]])
+        .collect();
+    assert_eq!(
+        asked,
+        [[TRIM_CHILD_OFF, CAUSE_COMMAND | UNCHANGED, 0]],
+        "{said:?}"
+    );
+    assert_eq!(said.len(), 3, "{said:?}");
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
