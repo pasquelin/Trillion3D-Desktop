@@ -1814,6 +1814,7 @@ dependencies = [
  "nix",
  "serde_json",
  "socket2",
+ "sysctl",
  "t3dd_base",
  "t3dd_command",
  "t3dd_journal",

@@ -34,7 +34,8 @@ switch-scope = "admin"
 
 # The form B of the entry point (docs/design/commandes.md §3.1.1, §10): one thread and its
 # loop of `mio`, the peer and the buffers of a socket through `nix` on the systems of Unix,
-# the buffers through `socket2` on Windows, the token drawn by `getrandom`; the wire `t3dd.link.v1` read and written with `serde_json`. The settings
+# the buffers through `socket2` on Windows, their ceiling read through `sysctl` on the
+# systems of Apple, the token drawn by `getrandom`; the wire `t3dd.link.v1` read and written with `serde_json`. The settings
 # `link.*` are declared here, by the derivation of `t3dd_settings`, without the files of the
 # author, which the host that inscribes the set chooses.
 [dependencies]
@@ -49,6 +50,9 @@ serde_json = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+sysctl = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 socket2 = { workspace = true }

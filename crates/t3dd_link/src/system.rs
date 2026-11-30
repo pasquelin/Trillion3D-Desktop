@@ -66,6 +66,19 @@ pub(crate) struct BufferCeilings {
     pub(crate) receive: Option<u64>,
 }
 
+/// A whole number the system writes as text, as `/proc` and the kernel keys give it.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+fn whole_number(text: &str) -> Option<u64> {
+    text.trim().parse().ok()
+}
+
 /// Fixed (standard): where Linux says the most a socket may ask for sending, and for receiving
 /// (`socket(7)`).
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -77,7 +90,7 @@ pub(crate) fn buffer_ceilings() -> BufferCeilings {
     let read = |path: &str| {
         std::fs::read_to_string(path)
             .ok()
-            .and_then(|text| text.trim().parse::<u64>().ok())
+            .and_then(|text| whole_number(&text))
     };
     BufferCeilings {
         send: read(LINUX_CEILINGS.0),
@@ -85,10 +98,46 @@ pub(crate) fn buffer_ceilings() -> BufferCeilings {
     }
 }
 
-/// The ceilings of the buffers: not read on this system yet (the key of the kernel of the
-/// systems of Apple asks a dependency this crate does not take); a size the system refuses is
-/// said in the journal and the connection keeps the buffers of the system.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+/// Fixed (standard): the key of the kernel of the systems of Apple that says the most a socket
+/// may ask, for sending and for receiving alike.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+const APPLE_CEILING_KEY: &str = "kern.ipc.maxsockbuf";
+
+/// The ceilings of the buffers, read from the key of the kernel `kern.ipc.maxsockbuf`.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub(crate) fn buffer_ceilings() -> BufferCeilings {
+    use sysctl::Sysctl as _;
+
+    let most = sysctl::Ctl::new(APPLE_CEILING_KEY)
+        .and_then(|key| key.value_string())
+        .ok()
+        .and_then(|text| whole_number(&text));
+    BufferCeilings {
+        send: most,
+        receive: most,
+    }
+}
+
+/// The ceilings of the buffers: none published on this system; a size asked is asked as set,
+/// and a size the system refuses is said in the journal while the connection keeps its own.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+)))]
 pub(crate) fn buffer_ceilings() -> BufferCeilings {
     BufferCeilings::default()
 }
@@ -186,15 +235,11 @@ mod tests {
 
     #[test]
     fn socket_buffers_follow_setting() -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{Read as _, Write as _};
+
         let (ours, theirs) = UnixStream::pair()?;
         let before = send_size(&ours)?;
-        // 0 keeps those of the system.
-        assert_eq!(
-            set_buffers(&ours, 0, BufferCeilings::default()),
-            BuffersSet::Kept
-        );
-        assert_eq!(send_size(&ours)?, before);
-        // A size asked is set (Linux doubles it), bounded by a ceiling read.
+        // A size asked is set (Linux doubles it), bounded by a ceiling.
         let wanted = before * 4;
         let ceilings = BufferCeilings {
             send: Some(before * 2),
@@ -209,19 +254,47 @@ mod tests {
         );
         let set = send_size(&ours)?;
         assert!(set >= before * 2, "{set} after asking {}", before * 2);
-        // A refusal of the system is said, never a failure: what is not a socket refuses any
-        // size, and a socket asked a size keeps working.
-        let scratch = crate::private::Scratch::new("buf")?;
+        // The ceiling is read from the system where it publishes one, and bounds what is asked.
+        let read = buffer_ceilings();
+        if cfg!(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos"
+        )) {
+            let (Some(send), Some(receive)) = (read.send, read.receive) else {
+                return Err(format!("no ceiling read: {read:?}").into());
+            };
+            let past = send.max(receive).saturating_add(1);
+            assert_eq!(
+                set_buffers(&ours, past, read),
+                BuffersSet::Asked { send, receive }
+            );
+        }
+        // A socket asked a size keeps working.
+        (&ours).write_all(b"still")?;
+        let mut got = [0_u8; 5];
+        (&theirs).read_exact(&mut got)?;
+        assert_eq!(&got, b"still");
+        Ok(())
+    }
+
+    #[test]
+    fn a_buffer_never_asked_is_never_said_refused() -> Result<(), Box<dyn std::error::Error>> {
+        // What is not a socket refuses any size asked of it: a refusal says the system was
+        // asked, and 0 asks nothing.
+        let scratch = crate::private::Scratch::new("never")?;
         let file = std::fs::File::create(scratch.0.join("not-a-socket"))?;
         assert_eq!(
-            set_buffers(&file, wanted, BufferCeilings::default()),
+            set_buffers(&file, 0, BufferCeilings::default()),
+            BuffersSet::Kept
+        );
+        assert_eq!(
+            set_buffers(&file, crate::SOCKET_BUFFER_LEAST, BufferCeilings::default()),
             BuffersSet::Refused
         );
-        use std::io::{Read as _, Write as _};
-        (&ours).write_all(b"still")?;
-        let mut read = [0_u8; 5];
-        (&theirs).read_exact(&mut read)?;
-        assert_eq!(&read, b"still");
         Ok(())
     }
 
