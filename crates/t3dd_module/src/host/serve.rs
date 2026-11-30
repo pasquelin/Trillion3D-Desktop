@@ -1277,14 +1277,20 @@ impl ModuleHost {
     /// its facts go absent —, it goes back off with `cause`, never left starting; its
     /// switch-on is said failed (`module.start_failed`) unless already said; and the modules
     /// that require it and wait go off with it (`module.requirement_failed`).
-    fn fail_start(
+    pub(super) fn fail_start(
         &mut self,
         place: usize,
         cause: ChangeCause,
         code: ErrorCode,
         facts: Option<&FactSet>,
     ) {
-        let mut stack = vec![(place, code)];
+        // The modules still to fail, in the room the declaration reserved: nothing allocated, at
+        // a panic too. Each is there once at most: the dependents of a module come after it in
+        // the order of the start and are pushed in that order, so the last pushed, taken first,
+        // is never a requirement of one still waiting below it.
+        let mut stack = core::mem::take(&mut self.failing);
+        stack.clear();
+        stack.push((place, code));
         while let Some((at, code)) = stack.pop() {
             let Some(module) = self.modules.get_mut(at) else {
                 continue;
@@ -1347,6 +1353,7 @@ impl ModuleHost {
                 }
             }
         }
+        self.failing = stack;
     }
 
     /// The code of a module running at `place` panicked in `step`: the modules running that

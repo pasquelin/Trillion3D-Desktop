@@ -190,6 +190,9 @@ pub struct ModuleHost {
     /// reserved at the declaration.
     dependents: Vec<bool>,
     to_visit: Vec<usize>,
+    /// The switch-ons still to fail after one failed, each with its code: one place per module,
+    /// reserved at the declaration.
+    failing: Vec<(usize, t3dd_base::ErrorCode)>,
     /// `module.thread_stop_grace_ms` in force.
     grace: NanoDuration,
     /// Where the trim of the modules goes on: the place of the next module to trim.
@@ -362,6 +365,7 @@ impl ModuleHost {
             still_running: Vec::with_capacity(values.max_dedicated_threads),
             dependents: vec![false; count],
             to_visit: Vec::with_capacity(count.saturating_add(1)),
+            failing: Vec::with_capacity(count),
             grace: waiting::millis(u64::from(grace)),
             trim_cursor: 0,
             lent_once: false,

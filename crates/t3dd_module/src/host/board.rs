@@ -1124,6 +1124,52 @@ mod tests {
         Ok(())
     }
 
+    /// A switch-on that fails fails, once each, every module that requires it and waits — both
+    /// sides of a diamond and its bottom, never a module aside — in room the declaration
+    /// reserved: nothing allocated, as at a panic.
+    #[test]
+    fn a_failed_start_fails_its_dependents_without_allocation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut host = crate::host::ModuleHost::declare(
+            &[
+                &DIAMOND_TOP,
+                &DIAMOND_LEFT,
+                &DIAMOND_RIGHT,
+                &DIAMOND_BOTTOM,
+                &DIAMOND_ASIDE,
+            ],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
+        for entry in &host.board.entries {
+            entry.ask(true);
+        }
+        let top = host
+            .board
+            .place_of("diamond_top")
+            .ok_or("the top is present")?;
+        let counted = allocation_counter::measure(|| {
+            host.fail_start(
+                top,
+                crate::host::ChangeCause::Failure,
+                crate::codes::REQUIREMENT_FAILED,
+                None,
+            );
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        let mut still_asked: Vec<&str> = host
+            .board
+            .entries
+            .iter()
+            .filter(|entry| entry.asked_on())
+            .map(|entry| entry.name.0)
+            .collect();
+        still_asked.sort_unstable();
+        assert_eq!(still_asked, ["diamond_aside"]);
+        Ok(())
+    }
+
     /// The facts of the host of the tests.
     fn host_facts() -> HostFacts {
         HostFacts {
