@@ -5,6 +5,7 @@
 
 mod l5_calls;
 mod l5_common;
+mod l5_events;
 mod l5_graphs;
 mod l5_topics;
 mod poll;
@@ -16,10 +17,7 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use t3dd_base::{HostKind, ModuleName, NanoDuration, Nanos};
-use t3dd_collections::ContentHash;
-use t3dd_command::{
-    CallRequest, Plan, Registry, SourceId, Status, TopicId, codes as command_codes,
-};
+use t3dd_command::{CallRequest, Plan, Registry, SourceId, Status, codes as command_codes};
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
     ExclusiveOutcome, ExclusiveTask, GraphList, GraphReport, GraphSlot, GraphSpec, LaneList,
@@ -37,6 +35,7 @@ use t3dd_topology::{
 use l5_calls::{call, call_from, result, source};
 use l5_common::bound::{LIMIT, within};
 use l5_common::{given, one_level, quiet, registry, start};
+use l5_events::{name_head, payloads};
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
 use l5_topics::topics;
 
@@ -826,29 +825,6 @@ fn topology_reread_asks_the_facade() {
         assert!(scheduler.take_reread_request());
         assert!(!scheduler.take_reread_request());
     });
-}
-
-/// The words of every event of `topic` told so far, oldest first.
-fn payloads(
-    registry: &Registry,
-    sorter: &mut t3dd_command::EventSorter,
-    topic: TopicId,
-) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
-    registry.sort_events(sorter);
-    registry
-        .read_events(&[topic], 0, usize::MAX)
-        .events
-        .iter()
-        .map(|record| record.payload)
-        .collect()
-}
-
-/// The first eight bytes of the hash of `text`: how an event names a node.
-fn name_head(text: &str) -> u64 {
-    let hash = ContentHash::of(text.as_bytes());
-    let mut head = [0_u8; size_of::<u64>()];
-    head.copy_from_slice(&hash.0[..size_of::<u64>()]);
-    u64::from_le_bytes(head)
 }
 
 #[test]
