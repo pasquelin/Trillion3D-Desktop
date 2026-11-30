@@ -48,26 +48,14 @@ fn an_answer_past_the_bound_leaves_a_small_buffer() -> Outcome {
     let mut stepped = Stepped::open(small())?;
     let mut raw = stepped.raw()?;
     let mut messages = hello(&stepped.token);
-    let header = CallHeader {
-        id: 1,
-        name: "command.get_catalog".to_owned(),
-        track: None,
-        dry_run: false,
-        wait_ms: 0,
-        request_key: None,
-    };
-    assert!(wire::write_call(
-        &mut messages,
-        &header,
-        r#"{"format":"full"}"#,
-        u64::MAX
-    ));
+    let id = 1;
+    push_call(&mut messages, id, "command.get_catalog", r#"{"format":"full"}"#);
     send_raw(&mut raw, &messages)?;
     let start = Instant::now();
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     // The room of the answer taken back: no more than the bound and the head of an answer.
     let mut scratch = Vec::new();
-    let mut answer = wire::start_answer(&mut scratch, header.id);
+    let mut answer = wire::start_answer(&mut scratch, id);
     answer.body();
     let room = usize::try_from(SMALL_BOUND)? + answer.head_bytes();
     let held = stepped.endpoint.largest_outbox();
@@ -99,7 +87,7 @@ fn the_client_refuses_a_message_past_the_announced_bound() -> Outcome {
         max_message_bytes: SMALL_BOUND,
     };
     // A host that welcomes, then announces a message past the bound, and reads what follows.
-    let host = std::thread::spawn(move || -> std::io::Result<usize> {
+    let host = std::thread::spawn(move || -> std::io::Result<bool> {
         let (mut stream, _) = listener.accept()?;
         stream.set_read_timeout(Some(READ_GUARD))?;
         read_raw(&mut stream)?;
@@ -110,8 +98,7 @@ fn the_client_refuses_a_message_past_the_announced_bound() -> Outcome {
             u32::try_from(SMALL_BOUND + 1).map_err(std::io::Error::other)?,
         );
         send_raw(&mut stream, &out)?;
-        let mut rest = Vec::new();
-        stream.read_to_end(&mut rest)
+        ended(&mut stream)
     });
     let mut client = LinkClient::attach(&announcement, &token)?;
     client.set_read_timeout(Some(READ_GUARD))?;
@@ -121,8 +108,7 @@ fn the_client_refuses_a_message_past_the_announced_bound() -> Outcome {
             if bytes == SMALL_BOUND + 1 && most == SMALL_BOUND
     ));
     // The client closed the connection while it still lives: the host reads the end.
-    let read = host.join().map_err(|_| "the host of the test panicked")??;
-    assert_eq!(read, 0);
+    assert!(host.join().map_err(|_| "the host of the test panicked")??);
     drop(client);
     Ok(())
 }

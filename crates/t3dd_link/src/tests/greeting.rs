@@ -28,9 +28,7 @@ fn a_silent_connection_is_cut_when_its_greeting_is_late() -> Outcome {
     assert_eq!(stepped.endpoint.handle().status().greetings_late, 0);
     // The deadline reached by the clock of the test: closed without an answer.
     stepped.turn_now(start + due)?;
-    let mut got = Vec::new();
-    silent.read_to_end(&mut got)?;
-    assert!(got.is_empty());
+    assert!(ended(&mut silent)?);
     let status = stepped.endpoint.handle().status();
     assert_eq!((status.greetings_late, status.open), (1, 0));
     Ok(())
@@ -54,9 +52,7 @@ fn a_greeting_longer_than_its_bound_is_refused() -> Outcome {
         ToClient::Refused { code, message, .. }
             if code == "command.limit_exceeded" && message.contains("link.greeting_max_bytes")
     ));
-    let mut rest = Vec::new();
-    raw.read_to_end(&mut rest)?;
-    assert!(rest.is_empty());
+    assert!(ended(&mut raw)?);
     // A greeting under the bound is taken.
     served
         .client()?
@@ -82,9 +78,7 @@ fn a_silent_connection_gives_its_place_to_a_new_one() -> Outcome {
         ToClient::Welcome { .. }
     ));
     // The oldest silent connection gave its place: it reads the end.
-    let mut got = Vec::new();
-    oldest.read_to_end(&mut got)?;
-    assert!(got.is_empty());
+    assert!(ended(&mut oldest)?);
     let status = stepped.endpoint.handle().status();
     assert_eq!(
         (status.greetings_displaced, status.busy_refused, status.open),
@@ -111,9 +105,7 @@ fn a_greeted_connection_is_never_displaced() -> Outcome {
     stepped.turn_until(start, |endpoint| {
         endpoint.handle().status().greetings_displaced == 1
     })?;
-    let mut got = Vec::new();
-    silent.read_to_end(&mut got)?;
-    assert!(got.is_empty());
+    assert!(ended(&mut silent)?);
     assert_eq!(stepped.endpoint.greeted(), 1);
     assert_eq!(stepped.endpoint.handle().status().open, 2);
     Ok(())

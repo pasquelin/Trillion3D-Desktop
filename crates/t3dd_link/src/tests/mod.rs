@@ -3,7 +3,6 @@
 //! nothing behind (the endpoint removes its files, the folder goes with the test).
 
 use std::error::Error;
-use std::io::Read as _;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -262,6 +261,26 @@ fn hello(token: &SessionToken) -> Vec<u8> {
     out
 }
 
+/// Writes after `out` the call `id` of `name` with `args`: on the main track, without a key.
+fn push_call(out: &mut Vec<u8>, id: u64, name: &str, args: &str) {
+    let header = CallHeader {
+        id,
+        name: name.to_owned(),
+        track: None,
+        dry_run: false,
+        wait_ms: 0,
+        request_key: None,
+    };
+    assert!(wire::write_call(out, &header, args, u64::MAX));
+}
+
+/// Reads a stream to its end: whether nothing more came.
+fn ended(stream: &mut impl std::io::Read) -> std::io::Result<bool> {
+    let mut rest = Vec::new();
+    stream.read_to_end(&mut rest)?;
+    Ok(rest.is_empty())
+}
+
 #[test]
 fn a_greeted_client_calls_and_its_files_are_private_then_removed() -> Outcome {
     use std::os::unix::fs::PermissionsExt as _;
@@ -349,9 +368,7 @@ fn link_rejects_foreign_peer() -> Outcome {
     })?;
     // Closed before any exchange: not a byte comes back, not even a refusal.
     let mut raw = served.raw()?;
-    let mut got = Vec::new();
-    raw.read_to_end(&mut got)?;
-    assert!(got.is_empty());
+    assert!(ended(&mut raw)?);
     assert!(matches!(served.client(), Err(LinkError::Interrupted)));
     assert_eq!(served.handle.status().peers_refused, 2);
     assert_eq!(served.handle.status().accepted, 0);
@@ -467,20 +484,7 @@ fn a_client_that_reads_nothing_is_cut() -> Outcome {
     // A greeting, then calls whose answers are far larger than the buffers, never read.
     let mut messages = hello(&stepped.token);
     for id in 0..8 {
-        let header = CallHeader {
-            id,
-            name: "command.get_catalog".to_owned(),
-            track: None,
-            dry_run: false,
-            wait_ms: 0,
-            request_key: None,
-        };
-        assert!(wire::write_call(
-            &mut messages,
-            &header,
-            r#"{"format":"full"}"#,
-            u64::MAX
-        ));
+        push_call(&mut messages, id, "command.get_catalog", r#"{"format":"full"}"#);
     }
     send_raw(&mut raw, &messages)?;
     // The fact: an answer waits unread, its deadline the bound of the setting.
@@ -494,9 +498,7 @@ fn a_client_that_reads_nothing_is_cut() -> Outcome {
     let status = stepped.endpoint.handle().status();
     assert_eq!((status.cut_slow, status.open), (1, 0));
     // The client reads what was written, then the end.
-    let mut rest = Vec::new();
-    raw.read_to_end(&mut rest)?;
-    assert!(!rest.is_empty());
+    assert!(!ended(&mut raw)?);
     Ok(())
 }
 
@@ -506,24 +508,14 @@ fn malformed_messages_are_refused_and_the_host_goes_on() -> Outcome {
     let mut raw = served.raw()?;
     // A call before any greeting: refused, and the connection ends.
     let mut call = Vec::new();
-    let header = CallHeader {
-        id: 3,
-        name: "command.status".to_owned(),
-        track: None,
-        dry_run: false,
-        wait_ms: 0,
-        request_key: None,
-    };
-    assert!(wire::write_call(&mut call, &header, "{}", u64::MAX));
+    push_call(&mut call, 3, "command.status", "{}");
     send_raw(&mut raw, &call)?;
     let answer = read_raw(&mut raw)?;
     assert!(matches!(
         wire::read_to_client(&answer)?,
         ToClient::Refused { id: Some(3), code, .. } if code == "command.invalid_arguments"
     ));
-    let mut rest = Vec::new();
-    raw.read_to_end(&mut rest)?;
-    assert!(rest.is_empty());
+    assert!(ended(&mut raw)?);
     // Greeted, each malformed message is refused by its code, and the connection goes on.
     let mut raw = served.raw()?;
     send_raw(&mut raw, &hello(&served.token))?;
@@ -565,9 +557,7 @@ fn malformed_messages_are_refused_and_the_host_goes_on() -> Outcome {
         wire::read_to_client(&read_raw(&mut raw)?)?,
         ToClient::Refused { code, .. } if code == "command.limit_exceeded"
     ));
-    let mut rest = Vec::new();
-    raw.read_to_end(&mut rest)?;
-    assert!(rest.is_empty());
+    assert!(ended(&mut raw)?);
     // Six messages that could not be read; the call before the greeting was read, and refused.
     assert_eq!(served.handle.status().malformed, 6);
     // The host still serves.
@@ -619,15 +609,7 @@ fn a_client_that_ends_its_input_still_gets_its_answers() -> Outcome {
     let served = serve(LinkSettings::default())?;
     let mut raw = served.raw()?;
     let mut messages = hello(&served.token);
-    let header = CallHeader {
-        id: 5,
-        name: "command.status".to_owned(),
-        track: None,
-        dry_run: false,
-        wait_ms: 0,
-        request_key: None,
-    };
-    assert!(wire::write_call(&mut messages, &header, "{}", u64::MAX));
+    push_call(&mut messages, 5, "command.status", "{}");
     send_raw(&mut raw, &messages)?;
     raw.shutdown(std::net::Shutdown::Write)?;
     assert!(matches!(
@@ -639,8 +621,6 @@ fn a_client_that_ends_its_input_still_gets_its_answers() -> Outcome {
         ToClient::Answer { id: 5, .. }
     ));
     // Answered, the connection ends.
-    let mut rest = Vec::new();
-    raw.read_to_end(&mut rest)?;
-    assert!(rest.is_empty());
+    assert!(ended(&mut raw)?);
     Ok(())
 }

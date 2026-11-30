@@ -74,8 +74,8 @@ fn malformed_wire_never_panics() {
         read_all(&real[cut..]);
     }
     for at in 0..real.len() {
-        let mut flipped = real.clone();
-        flipped[at] = !flipped[at];
-        read_all(&flipped);
+        real[at] = !real[at];
+        read_all(&real);
+        real[at] = !real[at];
     }
 }
