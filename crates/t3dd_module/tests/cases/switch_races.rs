@@ -1515,6 +1515,89 @@ fn a_pass_that_tears_down_a_panic_allocates_nothing() -> Outcome {
     Ok(())
 }
 
+static ASKED_OFF_BASE: Held = Held {
+    hold: None,
+    trim_panics: true,
+};
+static ASKED_OFF_TOP_LATCH: Latch = Latch::new();
+static ASKED_OFF_TOP: Latched = Latched {
+    latch: &ASKED_OFF_TOP_LATCH,
+    shapes_graphs: false,
+};
+static P_ASKED_OFF_BASE: PresentModule = present("asked_off_base", &[], &ASKED_OFF_BASE);
+static P_ASKED_OFF_TOP: PresentModule =
+    present("asked_off_top", &["asked_off_base"], &ASKED_OFF_TOP);
+
+/// A failure never rewrites the end of a module asked off, on the real host: the base runs;
+/// its dependent asked on (251) prepares, held; the cascade on the base (252) withdraws both;
+/// the trim of the base panics before its stop. The dependent is still listed stopping after
+/// the pass, and once its preparation comes it is off, its end recorded once, for the command
+/// 252, with `module.start_cancelled` — never `failure`.
+#[test]
+fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
+    let scheduler = scheduler()?;
+    let latch = ASKED_OFF_TOP_LATCH.held();
+    let present = [&P_ASKED_OFF_BASE, &P_ASKED_OFF_TOP];
+    let (mut host, commands) = said_host(&present, false, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "asked_off_base", true, 250)?;
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "asked_off_base",
+        ModuleState::On
+    ));
+    let mut heard = Heard::of(&commands, &TOPICS)?;
+    let top = place(&host, "asked_off_top")?;
+    ask(&host, "asked_off_top", true, 251)?;
+    serve(&mut host, &mut ctx);
+    assert!(until(|| ASKED_OFF_TOP_LATCH.prepared() == 1));
+    let before = history(&host).len();
+    drop(
+        host.board()
+            .request("asked_off_base", switch_of(false, true, 252))?,
+    );
+    let mut trimmed = TrimReport::new();
+    host.trim(TrimScope::All, &mut trimmed, None);
+    serve(&mut host, &mut ctx);
+    assert_eq!(
+        host.board().state_of("asked_off_top"),
+        Some(ModuleState::Stopping)
+    );
+    latch.open();
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "asked_off_top",
+        ModuleState::Off
+    ));
+    assert!(rest(&mut host, &mut ctx));
+    let recorded: Vec<ChangeCause> = history(&host)
+        .iter()
+        .skip(before)
+        .filter(|(at, _)| u64::from(*at) == top)
+        .map(|(_, cause)| *cause)
+        .collect();
+    assert_eq!(recorded, [ChangeCause::Command { invocation: 252 }]);
+    let ends: Vec<(usize, u64, u64)> = heard
+        .switches(&commands)
+        .iter()
+        .filter(|said| said.place == top && said.topic != STOPPED)
+        .map(|said| (said.topic, said.invocation, said.code))
+        .collect();
+    let cancelled = head_of(codes::START_CANCELLED.as_str());
+    assert_eq!(ends, [(START_FAILED, 251, cancelled)]);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
 static OTHER_BASE_LATCH: Latch = Latch::new();
 static OTHER_BASE: Latched = Latched {
     latch: &OTHER_BASE_LATCH,

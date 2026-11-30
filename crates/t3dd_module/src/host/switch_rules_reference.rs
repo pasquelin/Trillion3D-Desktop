@@ -351,34 +351,42 @@ impl Reference {
             .collect()
     }
 
-    /// Rule 9: `module`, not running, fails with `code`: its demand withdrawn; preparing, it
-    /// keeps the fall and its switch-ons are failed now; else it ends unstarted.
+    /// Rule 9: `module`, not running, fails with `code` — only while it is asked on: one whose
+    /// demand is withdrawn already keeps the end of that withdrawal. Its demand withdrawn;
+    /// preparing, it keeps the first fall, never replaced, and its switch-ons are failed now
+    /// with `code`; else it ends unstarted.
     fn fail_one(&mut self, module: usize, code: u64, phases: &[RulePhase]) {
+        if !self.demand[module] {
+            return;
+        }
         self.demand[module] = false;
-        self.kept[module] = Some(code);
         if phases[module] == RulePhase::Preparing {
+            self.kept[module].get_or_insert(code);
             self.answer_waiting(module, Direction::On, (SwitchDecision::Failed, code, false));
         } else {
+            self.kept[module] = Some(code);
             self.ended(module, true);
         }
     }
 
-    /// Rule 10: a switch-on of `module` failed with `code`, and its dependents with it.
+    /// Rule 10: a switch-on of `module` failed with `code`, and its dependents with it, in the
+    /// reverse order, then the module: a dependent asked on fails; one withdrawn keeps its end.
     fn start_failed(&mut self, module: usize, code: u64, phases: &[RulePhase]) {
         let dependents = self.failed_dependents(module, phases);
-        self.fail_one(module, code, phases);
-        for at in dependents {
-            if matches!(phases[at], RulePhase::Prepared | RulePhase::Blocked) {
+        for at in dependents.into_iter().rev() {
+            if !matches!(phases[at], RulePhase::Prepared | RulePhase::Blocked) {
+                self.fail_one(at, CODES.requirement_failed, phases);
+            } else if self.demand[at] {
                 self.demand[at] = false;
                 self.kept[at] = Some(CODES.requirement_failed);
-            } else {
-                self.fail_one(at, CODES.requirement_failed, phases);
             }
         }
+        self.fail_one(module, code, phases);
     }
 
     /// Rule 11: the code of `module` panicked: every dependent loses its demand; those off or
-    /// preparing fail now, the others end by their act; the module is torn down.
+    /// preparing fail now, the others end by their act; one withdrawn already keeps its end;
+    /// the module is torn down.
     fn panicked(&mut self, module: usize, phases: &[RulePhase]) {
         if phases[module] != RulePhase::On {
             return;
@@ -388,10 +396,11 @@ impl Reference {
                 RulePhase::Off | RulePhase::Preparing => {
                     self.fail_one(at, CODES.requirement_failed, phases);
                 }
-                _ => {
+                _ if self.demand[at] => {
                     self.demand[at] = false;
                     self.kept[at] = Some(CODES.requirement_failed);
                 }
+                _ => {}
             }
         }
         self.demand[module] = false;
@@ -691,6 +700,7 @@ impl TestHost {
     /// Carries out what the decider gave: the answers (I1 at each), the published state, the
     /// acts in order, each told back. Then D and I6.
     fn carry_out(&mut self) {
+        self.check_order();
         let answers = core::mem::take(&mut self.out.answers);
         for answered in &answers {
             self.answered(answered.place, answered.invocation, answered.head);
@@ -781,6 +791,26 @@ impl TestHost {
         );
         self.asked.remove(&invocation);
         self.free.push(place);
+    }
+
+    /// At each entry: its acts, and the switch-ons it ends that the host says, go by
+    /// decreasing rank: a dependent ends before what it requires.
+    fn check_order(&self) {
+        let module_of = |act: &Act| match *act {
+            Act::Stop(module)
+            | Act::EndUnstarted(module)
+            | Act::LeavePreparation(module)
+            | Act::TearDown(module) => module,
+        };
+        let acts: Vec<usize> = self.out.acts.iter().map(module_of).collect();
+        let failed: Vec<usize> = self.out.failed_starts.iter().map(|it| it.module).collect();
+        for ranks in [&acts, &failed] {
+            assert!(
+                ranks.windows(2).all(|pair| pair[0] > pair[1]),
+                "ends go in the reverse order: {ranks:?}, after {:?}",
+                self.played
+            );
+        }
     }
 
     /// At each step: D — seen here when the decider's own assertion is not compiled —, then

@@ -314,10 +314,14 @@ pub(crate) enum RuleFault {
     CascadeWithoutAdmin,
     /// RF16: the bound counts the requests of both senses.
     BoundBothSenses,
+    /// RF20: a failure poses its fall, and its end, on a module whose demand was withdrawn.
+    FallOnWithdrawn,
     /// RF21: the drop of the host says a module that ran unchanged.
     DropSaysRunningUnchanged,
     /// RF23: a switch-off of a module that never ran, answered at its end, is said done.
     OffOfUnstartedSaidDone,
+    /// RF24: the dependents of a failed start end in the order of the sort.
+    EndsInSortOrder,
 }
 
 /// The decider.
@@ -1043,31 +1047,55 @@ impl SwitchRules {
         self.empty_list(module);
     }
 
-    /// The switch-on of the module at `module`, not running, failed with `code`: it and its
-    /// dependents at any depth asked lose their demand; switch-ons waiting are said failed —
-    /// with `code` on it, `module.requirement_failed` on its dependents; a module preparing
-    /// keeps the fall for its outcome; a dependent prepared or blocked is ended by an act.
+    /// The switch-on of the module at `module`, asked on and not running, failed with `code`:
+    /// its dependents at any depth, in the reverse order, then the module itself. A dependent
+    /// asked on fails with `module.requirement_failed` — preparing, it keeps the fall for its
+    /// outcome; prepared or blocked, it is ended by an act —; one whose demand is withdrawn
+    /// already keeps the end of that withdrawal, and is ended by an act when prepared or
+    /// blocked. The module loses its demand, its switch-ons said failed with `code`.
     fn start_failed(&mut self, module: usize, code: u64, out: &mut Effects) {
-        let failure = Ending {
-            cause: ChangeCause::Failure,
-            code,
-        };
-        self.fail_one(module, failure, out);
+        debug_assert!(
+            self.asked(module),
+            "the module whose start fails is asked on"
+        );
         self.walk_failed(module);
         let required = Ending {
             cause: ChangeCause::Failure,
             code: self.codes.requirement_failed,
         };
-        for dependent in 0..self.modules.len() {
+        let cancelled = self.codes.start_cancelled;
+        let count = self.modules.len();
+        for step in 0..count {
+            let dependent = fault!(self, EndsInSortOrder, step, count - 1 - step);
             if dependent == module || !self.reach[dependent] {
                 continue;
             }
             match self.phase(dependent) {
                 RulePhase::Prepared | RulePhase::Blocked => {
+                    let ending = self.withdrawn_end(dependent, required, cancelled);
                     self.note_failed_start(dependent, required.cause, required.code, out);
-                    self.impose(dependent, required, Act::EndUnstarted(dependent), out);
+                    self.impose(dependent, ending, Act::EndUnstarted(dependent), out);
                 }
                 _ => self.fail_one(dependent, required, out),
+            }
+        }
+        let failure = Ending {
+            cause: ChangeCause::Failure,
+            code,
+        };
+        self.fail_one(module, failure, out);
+    }
+
+    /// The end imposed on the dependent at `module` by the failure of a requirement: `failure`
+    /// while it is asked on; else the end of its withdrawal — the cause that withdrew it, read
+    /// before the act is posed, and `code`.
+    fn withdrawn_end(&self, module: usize, failure: Ending, code: u64) -> Ending {
+        if self.asked(module) || fault!(self, FallOnWithdrawn, true, false) {
+            failure
+        } else {
+            Ending {
+                cause: self.cause_of_change(module),
+                code,
             }
         }
     }
@@ -1082,16 +1110,25 @@ impl SwitchRules {
         out.acts.push(act);
     }
 
-    /// The module at `module`, not running, fails with `failure`: its demand withdrawn, its
-    /// switch-ons said failed; preparing, it keeps the fall; else it is off, its switch-offs
-    /// said done.
+    /// The module at `module`, asked on and not running, fails with `failure`: its demand
+    /// withdrawn, its switch-ons said failed; preparing, it keeps the first fall, never
+    /// replaced; else it is off, its switch-offs said. A module whose demand is withdrawn
+    /// already gets nothing, whatever its phase: it keeps the end of that withdrawal.
     fn fail_one(&mut self, module: usize, failure: Ending, out: &mut Effects) {
+        if !self.asked(module) && fault!(self, FallOnWithdrawn, false, true) {
+            return;
+        }
         self.note_failed_start(module, failure.cause, failure.code, out);
         self.withdraw(module, out);
         let preparing = self.phase(module) == RulePhase::Preparing;
         if preparing {
+            let replaced = fault!(self, FallOnWithdrawn, true, false);
             if let Some(it) = self.modules.get_mut(module) {
-                it.fall = Some(failure);
+                if replaced {
+                    it.fall = Some(failure);
+                } else {
+                    it.fall.get_or_insert(failure);
+                }
             }
             self.answer_list(module, None, failure.cause, failure.code, out);
             return;
@@ -1161,15 +1198,20 @@ impl SwitchRules {
             cause: ChangeCause::Failure,
             code: self.codes.requirement_failed,
         };
+        let cancelled = self.codes.start_cancelled;
         for dependent in (0..self.modules.len()).rev() {
             if dependent == module || !self.reach[dependent] {
                 continue;
             }
             match self.phase(dependent) {
-                RulePhase::On => self.impose(dependent, required, Act::Stop(dependent), out),
+                RulePhase::On => {
+                    let ending = self.withdrawn_end(dependent, required, 0);
+                    self.impose(dependent, ending, Act::Stop(dependent), out);
+                }
                 RulePhase::Prepared | RulePhase::Blocked => {
+                    let ending = self.withdrawn_end(dependent, required, cancelled);
                     self.note_failed_start(dependent, required.cause, required.code, out);
-                    self.impose(dependent, required, Act::EndUnstarted(dependent), out);
+                    self.impose(dependent, ending, Act::EndUnstarted(dependent), out);
                 }
                 RulePhase::Off | RulePhase::Preparing => {
                     self.fail_one(dependent, required, out);
@@ -1495,7 +1537,7 @@ mod tests {
     use std::time::Instant;
 
     use super::reference::{CODES, Letter, TestHost};
-    use super::{Effects, Ending, HostEvent, RuleFault, RulePhase, SwitchRules};
+    use super::{Act, Effects, Ending, HostEvent, RuleFault, RulePhase, SwitchRules};
     use crate::host::board::StateByte;
     use crate::host::history::ChangeCause;
     use crate::host::switch_outcomes::{Direction, SwitchDecision, SwitchKind, SwitchRequest};
@@ -1754,6 +1796,116 @@ mod tests {
         assert_eq!(after, [(4, SwitchDecision::Unchanged, true)]);
     }
 
+    /// A decider of `count` modules in a chain, each requiring the one before it, and its
+    /// buffers.
+    fn chain_of(count: usize) -> (SwitchRules, Effects) {
+        let links: Vec<(Vec<usize>, Vec<usize>)> = (0..count)
+            .map(|at| {
+                let requires = at.checked_sub(1).into_iter().collect();
+                let required_by = (at + 1 < count).then_some(at + 1).into_iter().collect();
+                (requires, required_by)
+            })
+            .collect();
+        let places = 8;
+        let rules = SwitchRules::new(&links, &vec![false; count], places, BOUND, CODES);
+        (rules, Effects::with_room(places, count))
+    }
+
+    /// The word of a request of `kind` for the module at `module`.
+    fn word_for(module: u32, kind: SwitchKind) -> u64 {
+        SwitchRequest {
+            module,
+            kind,
+            admin: true,
+        }
+        .word()
+    }
+
+    /// Runs the module at `module`, asked on, through its preparation and its installation.
+    fn run(rules: &mut SwitchRules, out: &mut Effects, module: usize) {
+        for event in [
+            HostEvent::PreparationPosted(module),
+            HostEvent::Prepared(module),
+            HostEvent::Installed(module),
+        ] {
+            rules.event(event, out);
+        }
+    }
+
+    /// A failure never rewrites the end of a module asked off: A runs, B requires it; B asked
+    /// on (10) prepares, the cascade on A (11) withdraws both; A panics before its stop: B is
+    /// still shown stopping, no switch-on of it is said failed, and the outcome of its
+    /// preparation ends it for the command 11. Then B asked on again (12) falls on its own:
+    /// the panic of A leaves that fall as it is.
+    #[test]
+    fn a_failure_never_rewrites_the_end_of_a_module_asked_off() {
+        let (mut rules, mut out) = chain_of(2);
+        rules.apply(0, 9, word_for(0, SwitchKind::Enable), &mut out);
+        run(&mut rules, &mut out, 0);
+        rules.apply(0, 10, word_for(1, SwitchKind::Enable), &mut out);
+        rules.event(HostEvent::PreparationPosted(1), &mut out);
+        rules.apply(1, 11, word_for(0, SwitchKind::DisableCascade), &mut out);
+        assert_eq!(rules.published(1), StateByte::Stopping);
+        rules.event(HostEvent::Panicked(0), &mut out);
+        assert!(out.failed_starts.is_empty(), "{:?}", out.failed_starts);
+        assert_eq!(rules.fall(1), None);
+        assert_eq!(rules.published(1), StateByte::Stopping);
+        assert_eq!(
+            rules.cause_of_change(1),
+            ChangeCause::Command { invocation: 11 }
+        );
+        rules.event(HostEvent::TornDown(0), &mut out);
+        rules.event(HostEvent::PreparationEnded(1), &mut out);
+        assert_eq!(rules.published(1), StateByte::Off);
+        // B falls on its own first: its fall stays through the panic of A.
+        rules.apply(0, 12, word_for(0, SwitchKind::Enable), &mut out);
+        run(&mut rules, &mut out, 0);
+        rules.apply(0, 13, word_for(1, SwitchKind::Enable), &mut out);
+        rules.event(HostEvent::PreparationPosted(1), &mut out);
+        rules.event(
+            HostEvent::StartFailed {
+                module: 1,
+                code: 42,
+            },
+            &mut out,
+        );
+        let own = Ending {
+            cause: ChangeCause::Failure,
+            code: 42,
+        };
+        assert_eq!(rules.fall(1), Some(own));
+        rules.event(HostEvent::Panicked(0), &mut out);
+        assert_eq!(
+            rules.fall(1),
+            Some(own),
+            "a second failure replaced the fall"
+        );
+    }
+
+    /// The dependents of a failed start end in the reverse order, then the module: C requires
+    /// B, which requires A; the three asked on, B and C prepared while A prepares; A falls: the
+    /// acts end C then B, and the switch-ons the host says failed name C, B, then A.
+    #[test]
+    fn the_dependents_of_a_failed_start_end_in_the_reverse_order() {
+        let (mut rules, mut out) = chain_of(3);
+        rules.apply(0, 1, word_for(2, SwitchKind::Enable), &mut out);
+        for module in 0..3 {
+            rules.event(HostEvent::PreparationPosted(module), &mut out);
+        }
+        rules.event(HostEvent::Prepared(1), &mut out);
+        rules.event(HostEvent::Prepared(2), &mut out);
+        rules.event(
+            HostEvent::Fell {
+                module: 0,
+                code: 42,
+            },
+            &mut out,
+        );
+        assert_eq!(out.acts, [Act::EndUnstarted(2), Act::EndUnstarted(1)]);
+        let failed: Vec<usize> = out.failed_starts.iter().map(|it| it.module).collect();
+        assert_eq!(failed, [2, 1, 0]);
+    }
+
     /// The drop of the host after a stop put off: a module running, a switch-off in its list,
     /// its stop not done yet; the drop says the switch-off done, without « unchanged »: the
     /// module ran.
@@ -1974,6 +2126,13 @@ mod tests {
     fn a_bound_counting_both_senses_is_found() {
         let host = two_modules(Some(RuleFault::BoundBothSenses));
         suite(host, &[on(0), Letter::Pass, off(0), off(0), on(0)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "ends go in the reverse order")]
+    fn ends_in_the_sort_order_are_found() {
+        let host = chain(Some(RuleFault::EndsInSortOrder));
+        suite(host, &[on(2), Letter::Pass, Letter::Fell]);
     }
 
     #[test]
