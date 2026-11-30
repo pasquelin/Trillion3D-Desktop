@@ -181,6 +181,27 @@ impl CloseClock for SystemClock {
     }
 }
 
+/// A step of the one wait of the destruction: whether `done` holds by `deadline`, on the time of
+/// `clock`. Reads `done`; false, sleeps the shorter of `step` and the time left, and reads again,
+/// never past the deadline: no core spins, and at most one step past the moment it holds.
+pub(crate) fn done_by(
+    deadline: Instant,
+    step: Duration,
+    clock: &mut impl CloseClock,
+    mut done: impl FnMut() -> bool,
+) -> bool {
+    loop {
+        if done() {
+            return true;
+        }
+        let left = deadline.saturating_duration_since(clock.now());
+        if left.is_zero() {
+            return false;
+        }
+        clock.sleep(step.min(left));
+    }
+}
+
 /// What the device holds of its watcher, for its destruction (F3, P81).
 #[derive(Debug)]
 pub(crate) struct WatchHold(Arc<WakeShared>);
@@ -204,16 +225,9 @@ impl WatchHold {
         step: Duration,
         clock: &mut impl CloseClock,
     ) -> bool {
-        loop {
-            if self.0.in_flight.load(Ordering::SeqCst) == 0 {
-                return true;
-            }
-            let left = deadline.saturating_duration_since(clock.now());
-            if left.is_zero() {
-                return false;
-            }
-            clock.sleep(step.min(left));
-        }
+        done_by(deadline, step, clock, || {
+            self.0.in_flight.load(Ordering::SeqCst) == 0
+        })
     }
 
     /// The listener and the blocks a watcher gave back, given back in turn once the wait is

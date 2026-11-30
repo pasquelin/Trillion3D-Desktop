@@ -37,7 +37,7 @@ use objc2_metal::{MTLCopyAllDevices, MTLDevice, MTLGPUFamily, MTLResidencySet};
 
 use crate::BridgeError;
 use crate::epoch::Epochs;
-use crate::event::{QueueEvents, SystemClock, WatchHold, Watcher};
+use crate::event::{QueueEvents, SystemClock, WatchHold, Watcher, done_by};
 use crate::memory::{
     self, BindTable, BufferDesc, BufferObject, BufferUsage, HeapCreator, HeapDesc, MemoryKind,
     MemoryLimits, NativeObject, NewHeap, ReturnedHeap, SharedBuffer, TextureDesc, ViewDesc,
@@ -291,10 +291,12 @@ pub struct OpenOptions {
     /// See `max_buffers`.
     pub max_heaps: usize,
     /// How long the destruction of the device waits, once, for the GPU to reach every value
-    /// submitted (`gpu.device.close_wait_ms`, F3).
+    /// submitted, then for the notifications in flight and, under Metal 4, the feedback of every
+    /// commit (`gpu.device.close_wait_ms`, F3).
     pub close_wait: Duration,
-    /// How long the destruction sleeps between two reads of the notifications in flight, once the
-    /// queues reached their values, within `close_wait` (`gpu.device.metal_close_step_us`, F3).
+    /// How long the destruction sleeps between two reads of the notifications in flight, or of the
+    /// feedback of the commits, once the queues reached their values, within `close_wait`
+    /// (`gpu.device.metal_close_step_us`, F3).
     /// Refused at zero (`gpu.invalid_description`): it would spin.
     pub close_step: Duration,
     /// The entries of the ring of snapshots of the epochs.
@@ -979,14 +981,17 @@ impl BridgeDevice {
 
 impl Drop for BridgeDevice {
     /// Destroys the device (F3, P4), in this order: (1) the watcher arms nothing more; (2) one
-    /// wait, at most `close_wait`, that every queue reaches the last value submitted on it, and
-    /// that every notification armed ran its block (the values armed pass none submitted), read
+    /// wait, at most `close_wait`, that every queue reaches the last value submitted on it, that
+    /// every notification armed ran its block (the values armed pass none submitted), and, under
+    /// Metal 4, that Metal gave the feedback of every commit (the value reached does not say Metal
+    /// is done giving the memory of a command buffer back to its allocator), the last two read
     /// again every `close_step`, sleeping between, never woken;
-    /// (3) reached: everything is given back, the listener and the blocks a dead watcher gave
-    /// back after the rest of what this body touches. Not reached (a GPU that does not finish):
-    /// what the GPU may still read or write, the listener and the blocks included, is kept until
-    /// the end of the process, and counted ([`kept_at_close`]). The loss of the device, after
-    /// which nothing would be awaited, is not read yet (F4, §14).
+    /// (3) reached: everything is given back, the parts of the batches of the pools it holds
+    /// included, the listener and the blocks a dead watcher gave back after the rest of what this
+    /// body touches. Not reached (a GPU, or Metal, that does not finish): what the GPU or Metal
+    /// may still read or write, the listener and the blocks included, is kept until the end of the
+    /// process, and counted ([`kept_at_close`]). The loss of the device, after which nothing would
+    /// be awaited, is not read yet (F4, §14).
     ///
     /// No surface is awaited (P194): a live surface holds what it uses of the core of the device
     /// (its layer holds the native device, the queues it set the residency set of its images on,
@@ -1000,7 +1005,14 @@ impl Drop for BridgeDevice {
         let done = self.wait_all_done(deadline)
             && self
                 .watch
-                .notifications_done_by(deadline, self.close_step, &mut SystemClock);
+                .notifications_done_by(deadline, self.close_step, &mut SystemClock)
+            && done_by(deadline, self.close_step, &mut SystemClock, || {
+                (0..self.timelines.count()).all(|index| {
+                    let queue = NativeQueue::from_index(index);
+                    let submitted = self.timelines.submitted(queue);
+                    self.timelines.feedback_up_to(queue, submitted)
+                })
+            });
         // What a service point let go held: given back, or kept and counted (P183).
         let mut kept = self.service_home.close(done);
         if done {
@@ -4527,6 +4539,62 @@ mod tests {
         );
         held.setSignaledValue(1);
         wait_done(&opened, queue, value);
+    }
+
+    /// `close_waits_for_the_commit_feedback` (F3, §3.10): under Metal 4, a device
+    /// destroyed just after a commit of a pool it holds (on its way back) waits, within its one
+    /// wait, for the feedback of that commit, not for the value alone: the parts are then given
+    /// back, nothing kept. The block of the feedback is delayed, before it writes its mark, until
+    /// the thread that lets it go sees the wait of the destruction read that mark awaited: no
+    /// delay decides.
+    #[test]
+    fn close_waits_for_the_commit_feedback() {
+        use core::sync::atomic::Ordering::SeqCst;
+        let Some(opened) = metal4() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.take_background_pool(queue).must();
+        let marks = device.timelines().marks(queue).must();
+        let place = pool.place_index().must();
+        marks[place].delay.armed.store(true, SeqCst);
+        let batch = device.open_batch(&mut pool, BatchKind::Background).must();
+        pool.recycle(send(device, batch, &[]).spent).must();
+        // To the way back of the device: the parts die with it.
+        drop(pool);
+        let OpenedDevice {
+            device,
+            watcher,
+            service,
+        } = opened;
+        let letting_go = std::thread::spawn(move || {
+            let delay = &marks[place].delay;
+            // Until the wait of the destruction read the mark awaited; the delay only bounds a
+            // failure.
+            let start = std::time::Instant::now();
+            while !delay.seen_awaited.load(SeqCst) && start.elapsed() < FAULT_DELAY {
+                std::thread::yield_now();
+            }
+            delay.let_go.store(true, SeqCst);
+            delay.seen_awaited.load(SeqCst)
+        });
+        let commands = crate::encode::commands_kept_on_this_thread();
+        let kept = kept_by(|| drop(device));
+        drop(watcher);
+        assert_eq!(
+            (
+                kept,
+                crate::encode::commands_kept_on_this_thread() - commands
+            ),
+            (0, 0),
+            "kept by a close the feedback came within"
+        );
+        assert!(
+            letting_go.join().must(),
+            "the close never awaited the feedback"
+        );
+        drop(service);
     }
 
     /// `pool_let_go_with_a_batch_open_keeps_its_place` (§3.10, P209): under Metal 4, a pool let go

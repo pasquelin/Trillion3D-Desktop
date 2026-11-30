@@ -210,6 +210,10 @@ pub(crate) struct FeedbackMark {
     /// What the tests hold the block with (`metal4_reopen_while_feedback_is_held`).
     #[cfg(test)]
     pub(crate) hold: FeedbackHold,
+    /// What the tests delay the block with, before it writes the mark
+    /// (`close_waits_for_the_commit_feedback`).
+    #[cfg(test)]
+    pub(crate) delay: FeedbackDelay,
     /// The settings of the block before a commit armed with this mark, for the tests.
     #[cfg(test)]
     sets: AtomicU64,
@@ -230,6 +234,8 @@ impl FeedbackMark {
             returned: AtomicU64::new(NOTHING_SUBMITTED),
             #[cfg(test)]
             hold: FeedbackHold::default(),
+            #[cfg(test)]
+            delay: FeedbackDelay::default(),
             #[cfg(test)]
             sets: AtomicU64::new(0),
             #[cfg(test)]
@@ -310,11 +316,42 @@ impl FeedbackHold {
     }
 }
 
+/// What a test delays the block of the commit feedback with, in the tests alone: armed, the block,
+/// before it writes its mark, waits, yielding the core, until the test lets it go, or past the
+/// bound of a fault. The mark so stays awaited once the GPU is done.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct FeedbackDelay {
+    /// Whether the block waits before it writes its mark.
+    pub(crate) armed: AtomicBool,
+    /// Raised by the test: the block writes its mark.
+    pub(crate) let_go: AtomicBool,
+    /// Raised by a reading of the feedback of the queue that finds this mark awaited (the wait of
+    /// the destruction of the device, in the test that delays it).
+    pub(crate) seen_awaited: AtomicBool,
+}
+
+#[cfg(test)]
+impl FeedbackDelay {
+    /// Delays the calling thread, if armed, until the test lets it go.
+    fn delay_here(&self) {
+        let start = std::time::Instant::now();
+        while self.armed.load(Ordering::Acquire)
+            && !self.let_go.load(Ordering::Acquire)
+            && start.elapsed() < crate::common::FAULT_DELAY
+        {
+            std::thread::yield_now();
+        }
+    }
+}
+
 /// The block of the commit feedback of the parts of place `index` of a queue: its mark returned,
-/// nothing else (in the tests, then held if its test holds it). It reads its mark by `get`: no
-/// panic on the thread of Metal.
+/// nothing else (in the tests, delayed before, or held after, if its test asks). It reads its mark
+/// by `get`: no panic on the thread of Metal.
 pub(crate) fn feedback_block_work(marks: &FeedbackMarks, index: usize) {
     if let Some(mark) = marks.get(index) {
+        #[cfg(test)]
+        mark.delay.delay_here();
         // Counted before the mark is returned: a test that saw the mark returned sees the call.
         #[cfg(test)]
         mark.calls.fetch_add(1, Ordering::SeqCst);
@@ -481,15 +518,30 @@ impl QueueTimelines {
         Err(BridgeError::TableFull)
     }
 
-    /// Whether Metal gave the feedback of every commit of `queue` up to `value`: every mark is
-    /// returned, or armed past `value` (a mark is armed again only once returned). For the tests,
-    /// which wait for it once the GPU reached `value`.
+    /// A count of the table of the marks of `queue`, for the tests that read a mark past the
+    /// device.
     #[cfg(test)]
+    pub(crate) fn marks(&self, queue: NativeQueue) -> Option<FeedbackMarks> {
+        self.queues
+            .get(queue.0)
+            .map(|timeline| Arc::clone(&timeline.marks))
+    }
+
+    /// Whether Metal gave the feedback of every commit of `queue` up to `value`: every mark is
+    /// returned, or armed past `value` (a mark is armed again only once returned); none under
+    /// Metal 3, which has no marks. Read by the one wait of the destruction, up to the last value
+    /// submitted, and by the tests, once the GPU reached `value`. Off the image: two atomic reads
+    /// per place, stopped at the first awaited.
     pub(crate) fn feedback_up_to(&self, queue: NativeQueue, value: u64) -> bool {
         self.queues.get(queue.0).is_none_or(|timeline| {
             timeline.marks.iter().all(|mark| {
                 let armed = mark.armed.load(Ordering::Acquire);
-                armed > value || mark.returned(armed)
+                let came = armed > value || mark.returned(armed);
+                #[cfg(test)]
+                if !came {
+                    mark.delay.seen_awaited.store(true, Ordering::SeqCst);
+                }
+                came
             })
         })
     }
