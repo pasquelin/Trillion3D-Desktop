@@ -99,7 +99,7 @@ impl TaskOpener {
         spec: DedicatedSpec,
         body: Box<dyn FnOnce(&DedicatedContext) + Send>,
     ) -> Result<DedicatedThread, TaskError> {
-        crate::threads::spawn_dedicated_for(&self.shared()?, (Some(owner), None), spec, body)
+        crate::threads::spawn_dedicated_for(&self.shared()?, Some(owner), None, spec, body)
     }
 
     /// Starts one of several dedicated threads of the same spec — one per window, per output
@@ -116,7 +116,7 @@ impl TaskOpener {
         index: u32,
         body: Box<dyn FnOnce(&DedicatedContext) + Send>,
     ) -> Result<DedicatedThread, TaskError> {
-        crate::threads::spawn_dedicated_for(&self.shared()?, (Some(owner), Some(index)), spec, body)
+        crate::threads::spawn_dedicated_for(&self.shared()?, Some(owner), Some(index), spec, body)
     }
 
     /// The threads of the module `module` still running that a life before `before_instance`

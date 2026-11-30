@@ -633,16 +633,17 @@ pub(crate) fn spawn_dedicated(
     spec: DedicatedSpec,
     body: Box<dyn FnOnce(&DedicatedContext) + Send>,
 ) -> Result<DedicatedThread, TaskError> {
-    spawn_dedicated_for(shared, (None, None), spec, body)
+    spawn_dedicated_for(shared, None, None, spec, body)
 }
 
-/// Starts a dedicated thread through the provider, listed as opened by the life of a module
-/// and with an index when `owned` gives them (`TaskOpener::spawn_dedicated_for`,
+/// Starts a dedicated thread through the provider, listed as opened by the life `owner` of a
+/// module and with an index when they are given (`TaskOpener::spawn_dedicated_for`,
 /// `TaskOpener::spawn_dedicated_indexed_for`). An index shows in the list as `<name>-<index>`;
 /// the system is given the name of the spec, which bounds its length.
 pub(crate) fn spawn_dedicated_for(
     shared: &Arc<Shared>,
-    owned: (Option<TaskOwner>, Option<u32>),
+    owner: Option<TaskOwner>,
+    index: Option<u32>,
     spec: DedicatedSpec,
     body: Box<dyn FnOnce(&DedicatedContext) + Send>,
 ) -> Result<DedicatedThread, TaskError> {
@@ -651,7 +652,6 @@ pub(crate) fn spawn_dedicated_for(
     if shared.stopping.load(Ordering::Acquire) {
         return Err(TaskError::Stopping);
     }
-    let (owner, index) = owned;
     let rules = *lock(&shared.creation);
     // The setting of its own role, never that of another (amendment 26 point 10).
     let role = spec.role.index();
