@@ -280,13 +280,30 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
     // editor of the style its start holds the menus alone, which are the system's here (its bar
     // of menus); the buttons of the window are the system's, at its start.
     WindowHead::WINDOW.draw(paint.canvas, (paint.text, &look), row.width, "");
-    // From the end, in a cell as wide as the rail: the settings; then the scene, the project,
-    // the readout. The full screen is the window's own (its green button on macOS, its frame
-    // elsewhere): not drawn again here, it stays a command of the menu Fenêtre.
+    // At the end, in a cell as wide as the rail, the button of the full screen, a button of the
+    // rail in size and place, over the right rail; before it, a gutter in: the settings (8 after
+    // the scene), the scene (12 after the project), the project, the readout (12 before it), as
+    // the editor of the style lays them.
     let button = paint.p(theme::CONTROL);
-    let gap = paint.p(theme::GAP);
+    let rail_button = paint.p(theme::RAIL_BUTTON);
+    let full = Rect::new(
+        rect.right() - rail + (rail - rail_button) / 2,
+        row.y + (row.height - rail_button) / 2,
+        rail_button,
+        rail_button,
+    );
+    // The button of a bar, the size of a control, while the components have no button of the
+    // size of a rail: the place is the rail's.
+    let fullscreen = state.editor.fullscreen;
+    paint.tool(
+        full,
+        Hit::Act(Action::Fullscreen(!fullscreen)),
+        Icon::Fullscreen,
+        ToolHost::Bar,
+        Tool::default(),
+    );
     let settings = Rect::new(
-        rect.right() - rail + (rail - button) / 2,
+        rect.right() - rail - paint.p(theme::GUTTER) - button,
         row.y + (row.height - button) / 2,
         button,
         button,
@@ -298,7 +315,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         ToolHost::Bar,
         Tool::default(),
     );
-    let mut right = settings.x - gap;
+    let mut right = settings.x - paint.p(theme::GAP);
     // The scene not saved since its last edit: the mark of a document not saved after its name.
     if state.editor.history.depths().0 > 0 {
         let look = paint.inputs.look;
@@ -307,12 +324,18 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         crate::widgets::draw_unsaved_mark(paint.canvas, &look, center);
         right -= mark + paint.p(4.0);
     }
-    right = labelled(paint, (right, row), Icon::Scene, state.scene, theme::TEXT);
-    right -= gap * 2;
-    // The chooser of the project, a flat button of the title bar whose menu opens in a window of
-    // the system; the glyph of a folder before it.
+    // The scene wears the glyph and the colour of its kind; its name muted, as the project's.
+    right = labelled(
+        paint,
+        (right, row),
+        state.scene,
+        (Icon::Scene, theme::TINT_SCENE),
+    );
+    right -= paint.p(12.0);
+    // The chooser of the project, a flat button of the title bar with the glyph of a folder,
+    // whose menu opens in a window of the system.
     let look = paint.inputs.look;
-    let width = crate::widgets::MenuButton::width(paint.text, &look, state.project);
+    let width = crate::widgets::MenuButton::flat_width(paint.text, &look, (true, state.project));
     let chooser = Rect::new(
         right - width,
         row.y + (row.height - button) / 2,
@@ -320,21 +343,13 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         button,
     );
     paint.note(chooser, Hit::Project);
-    paint.inputs.project_menu.draw_flat(
+    paint.inputs.project_menu.draw_flat_with(
         paint.canvas,
         (paint.text, &look),
         chooser.control(),
-        state.project,
+        (Some(Icon::Folder), state.project),
     );
-    let small = paint.p(theme::ICON_SMALL);
-    right = chooser.x - small;
-    paint.icon(
-        Icon::Folder,
-        (right, row.y + (row.height - small) / 2),
-        theme::ICON_SMALL,
-        theme::MUTED,
-    );
-    right -= gap * 2;
+    right = chooser.x - paint.p(12.0);
     paint.write_right(
         (right, row.y, row.height),
         Style::Figures,
@@ -343,24 +358,28 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
     );
 }
 
-/// Writes `words` with `icon` before it, ending at `right` in the middle of `row`; where it
-/// starts.
+/// Writes `words` muted with `icon` in `tint` before it (12 points, 4 apart), ending at `right`
+/// in the middle of `row`; where it starts.
 fn labelled(
     paint: &mut Paint<'_>,
     (right, row): (i64, Rect),
-    icon: Icon,
     words: &str,
-    ink: Pixel,
+    (icon, tint): (Icon, Pixel),
 ) -> i64 {
-    let small = paint.p(theme::ICON_SMALL);
+    let small = paint.p(theme::ICON_TINY);
     let gap = paint.p(4.0);
-    let start = paint.write_right((right, row.y, row.height), Style::Label, ink, words);
+    let start = paint.write_right(
+        (right, row.y, row.height),
+        Style::Label,
+        theme::MUTED,
+        words,
+    );
     let icon_x = start - gap - small;
     paint.icon(
         icon,
         (icon_x, row.y + (row.height - small) / 2),
-        theme::ICON_SMALL,
-        ink,
+        theme::ICON_TINY,
+        tint,
     );
     icon_x
 }

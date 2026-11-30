@@ -105,10 +105,10 @@ pub(crate) const HEADER_ROW: f64 = 46.0;
 /// The room the three buttons of the window take at the start of the header, when the header is
 /// the bar of the title of the window (macOS).
 pub(crate) const WINDOW_BUTTONS: f64 = 78.0;
-/// A rail of icons, its button, and the size of its icons.
-pub(crate) const RAIL: f64 = 44.0;
-pub(crate) const RAIL_BUTTON: f64 = 32.0;
-pub(crate) const RAIL_ICON: f64 = 20.0;
+/// A rail of icons, its button, and the size of its icons (the editor of the style, comfortable).
+pub(crate) const RAIL: f64 = 48.0;
+pub(crate) const RAIL_BUTTON: f64 = 36.0;
+pub(crate) const RAIL_ICON: f64 = 22.0;
 /// The columns: the left one, the right one; the height of the low zone.
 pub(crate) const LEFT_COLUMN: f64 = 295.0;
 pub(crate) const RIGHT_COLUMN: f64 = 422.0;
@@ -119,8 +119,8 @@ pub(crate) const COLUMN_LEAST: f64 = 140.0;
 pub(crate) const RIGHT_SPLIT: f64 = 0.5;
 /// The share of the low band its start (the files) takes when its end (the log) is open too.
 pub(crate) const LOW_SPLIT: f64 = 0.5;
-/// The band of the tabs of documents.
-pub(crate) const TAB: f64 = 36.0;
+/// The band of the tabs of documents: the tab and its air above and below.
+pub(crate) const TAB: f64 = 40.0;
 /// One step of the indent of a tree.
 pub(crate) const INDENT: f64 = 12.0;
 /// A button in a row of a list (the eye).
