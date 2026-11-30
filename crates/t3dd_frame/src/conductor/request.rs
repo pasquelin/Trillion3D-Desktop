@@ -25,9 +25,10 @@
 //! relaxed store of its flag, one read-modify-write of the summary word; at rest, the first one
 //! also wakes the conductor and counts the wake (a relaxed add). A request for every stage: the
 //! read-modify-write, and the same wake at rest, whatever the count of stages. The cycle that
-//! finds a request raised: one read-modify-write of the summary, then per stage a relaxed load of
-//! its flag, and an exchange of each flag raised; one call on each stage asked. Nothing
-//! allocates, nothing locks, nothing waits.
+//! finds a request raised: one read-modify-write of the summary, then the flags walked in their
+//! order, segment by segment: an acquire load per segment, a relaxed load per stage, and an
+//! exchange of each flag raised; one call on each stage asked. Nothing allocates, nothing locks,
+//! nothing waits.
 //!
 //! **Why no request is lost, and none is served twice.** A request raises its flag, then the
 //! summary with a release; the conductor lowers the requests of the summary with an acquire,
@@ -210,13 +211,19 @@ impl ImageRequests {
         self.summary.fetch_and(RESTING, Ordering::Acquire) & EVERY_STAGE != 0
     }
 
-    /// Lowers the flag of the stage of place `place` and says whether it was raised. Relaxed:
-    /// ordered by the exchange of the summary before it; a flag raised after that exchange is
-    /// taken now or at the next raise of the summary, never twice.
+    /// The flags of the stages, in the order of their places, each lowered as it is reached and
+    /// said raised or not: walked segment by segment, each segment read once. The caller stops
+    /// at its count of stages; a flag it does not reach is left as it is. Relaxed: ordered by the
+    /// exchange of the summary before it; a flag raised after that exchange is taken now or at
+    /// the next raise of the summary, never twice.
     #[inline]
-    pub(crate) fn take_stage(&self, place: usize) -> bool {
-        self.flag(place)
-            .is_some_and(|flag| flag.load(Ordering::Relaxed) && flag.swap(false, Ordering::Relaxed))
+    pub(crate) fn take_in_order(&self) -> impl Iterator<Item = bool> + '_ {
+        // The segments are made in the order of the places: the first one not made ends them.
+        self.flags
+            .iter()
+            .map_while(OnceLock::get)
+            .flat_map(|segment| segment.iter())
+            .map(|flag| flag.load(Ordering::Relaxed) && flag.swap(false, Ordering::Relaxed))
     }
 }
 
@@ -257,6 +264,11 @@ impl ImageRequestHandle {
 mod tests {
     use super::*;
 
+    /// The first `count` flags, taken as a cycle takes them.
+    fn taken(requests: &ImageRequests, count: usize) -> Vec<bool> {
+        requests.take_in_order().take(count).collect()
+    }
+
     /// Whether `T` crosses threads.
     fn shared<T: Send + Sync>() {}
 
@@ -294,12 +306,11 @@ mod tests {
         assert!(requests.raised());
         assert!(!requests.take());
         assert!(!requests.raised());
-        let taken: Vec<bool> = (0..5).map(|place| requests.take_stage(place)).collect();
-        assert_eq!(taken, [false, false, false, true, false]);
-        assert!(!requests.take_stage(3));
+        assert_eq!(taken(requests, 5), [false, false, false, true, false]);
+        assert_eq!(taken(requests, 5), [false; 5]);
         handle.request_all();
         assert!(requests.take());
-        assert!((0..5).all(|place| !requests.take_stage(place)));
+        assert_eq!(taken(requests, 5), [false; 5]);
     }
 
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -315,7 +326,7 @@ mod tests {
         // What a cycle does: the summary lowered, every flag taken.
         let serve = |requests: &ImageRequests| {
             let _ = requests.take();
-            let _ = (requests.take_stage(0), requests.take_stage(1));
+            let _ = taken(requests, 2);
         };
         // The conductor does not rest: no request wakes it.
         handle.request(OutputId(0));
@@ -343,8 +354,7 @@ mod tests {
         assert!(handle.requests.rest(), "a request waits: no sleep");
         assert!(!woke());
         assert!(!handle.requests.take());
-        assert!(handle.requests.take_stage(1));
-        assert!(!handle.requests.take_stage(0));
+        assert_eq!(taken(&handle.requests, 2), [false, true]);
         // A refused image asked again wakes nothing: its retry does; a request of the system
         // that comes meanwhile still wakes the conductor, once.
         let _ = handle.requests.take();
@@ -356,7 +366,6 @@ mod tests {
         assert!(woke(), "a request after a refusal wakes the conductor");
         assert!(!woke());
         assert!(!handle.requests.take());
-        assert!(handle.requests.take_stage(0));
-        assert!(handle.requests.take_stage(1));
+        assert_eq!(taken(&handle.requests, 2), [true, true]);
     }
 }

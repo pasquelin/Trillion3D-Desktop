@@ -1893,9 +1893,13 @@ impl FrameConductor {
     fn serve_image_requests(&mut self) {
         let every = self.image_requests.take();
         self.status.system_image_requests += 1;
-        for (place, stage) in self.stages.iter_mut().enumerate() {
-            // Its flag is taken in every case: a request for every stage answers its own.
-            let flagged = self.image_requests.take_stage(place);
+        // Each flag is taken in every case: a request for every stage answers its own. The walk
+        // stops with the stages.
+        for (stage, flagged) in self
+            .stages
+            .iter_mut()
+            .zip(self.image_requests.take_in_order())
+        {
             if flagged || every {
                 stage.stage.system_image_requested();
                 stage.system_asked = true;
