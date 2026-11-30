@@ -435,3 +435,125 @@ fn the_sheet_draws_and_a_text_seen_does_not_grow_the_cache() {
         panic!("{error}");
     }
 }
+
+/// The glyphs of the line of `text` in `style`, in the order drawn, and whether a run of it goes
+/// right to left.
+fn glyphs_of(text: &Text, style: Style, line: &str) -> (Vec<u32>, bool) {
+    let look = STYLES[place(style)];
+    let sizes = text.sizes(&look);
+    let Some(smooth) = text.smooth.as_ref() else {
+        return (Vec::new(), false);
+    };
+    let mut smooth = smooth.borrow_mut();
+    let at = smooth.place(&look, sizes, line);
+    let layout = smooth.layouts.get(at);
+    let mut glyphs = Vec::new();
+    let mut right_to_left = false;
+    for line in layout.lines() {
+        for item in line.items() {
+            if let PositionedLayoutItem::GlyphRun(run) = item {
+                right_to_left |= run.run().is_rtl();
+                glyphs.extend(run.positioned_glyphs().map(|glyph| glyph.id));
+            }
+        }
+    }
+    (glyphs, right_to_left)
+}
+
+#[test]
+fn every_script_of_the_fifteen_languages_finds_its_letters() {
+    let Some(text) = system_text(2.0) else {
+        return;
+    };
+    for (language, line) in [
+        ("ja", "シーンを開く"),
+        ("ko", "장면 열기"),
+        ("zh", "打开场景"),
+        ("ar", "افتح المشهد"),
+        ("hi", "दृश्य खोलें"),
+        ("ru", "Открыть сцену"),
+        ("vi", "Mở cảnh"),
+        ("tr", "Sahneyi aç"),
+    ] {
+        let (glyphs, _) = glyphs_of(&text, Style::Row, line);
+        assert!(!glyphs.is_empty(), "{language}: no glyph");
+        assert!(
+            glyphs.iter().all(|glyph| *glyph != 0),
+            "{language}: a box of a missing glyph in {glyphs:?}"
+        );
+        assert!(text.width(Style::Row, line) > 0, "{language}");
+        let mut canvas = canvas(600, 60, BLACK);
+        text.draw(&mut canvas, (4, 4), Style::Row, WHITE, line);
+        assert!(ink(&canvas) > 0, "{language}: nothing drawn");
+    }
+    // Arabic runs right to left, its letters joined: shaping gives another count of glyphs
+    // than of letters, or the same glyphs in another order than letter by letter.
+    let arabic = "المشهد";
+    let (joined, right_to_left) = glyphs_of(&text, Style::Row, arabic);
+    assert!(right_to_left, "Arabic runs right to left");
+    let alone: Vec<u32> = arabic
+        .chars()
+        .flat_map(|letter| glyphs_of(&text, Style::Row, letter.encode_utf8(&mut [0; 4])).0)
+        .collect();
+    assert_ne!(
+        joined, alone,
+        "the letters are joined and ordered right to left"
+    );
+    // Devanagari: the vowel sign before its consonant is reordered by shaping.
+    let (hindi, _) = glyphs_of(&text, Style::Row, "कि");
+    let (consonant, _) = glyphs_of(&text, Style::Row, "क");
+    assert_ne!(
+        hindi.first(),
+        consonant.first(),
+        "the sign i comes first: {hindi:?}"
+    );
+}
+
+/// The words of the interface in the fifteen languages: their code, and « Properties », « Scene »
+/// and « File ».
+const FIFTEEN: [(&str, &str); 15] = [
+    ("fr", "Propriétés · Scène · Fichier"),
+    ("en", "Properties · Scene · File"),
+    ("de", "Eigenschaften · Szene · Datei"),
+    ("es", "Propiedades · Escena · Archivo"),
+    ("hi", "गुण · दृश्य · फ़ाइल"),
+    ("id", "Properti · Adegan · Berkas"),
+    ("it", "Proprietà · Scena · File"),
+    ("ja", "プロパティ · シーン · ファイル"),
+    ("ko", "속성 · 장면 · 파일"),
+    ("pt", "Propriedades · Cena · Arquivo"),
+    ("ru", "Свойства · Сцена · Файл"),
+    ("tr", "Özellikler · Sahne · Dosya"),
+    ("vi", "Thuộc tính · Cảnh · Tệp"),
+    ("zh", "属性 · 场景 · 文件"),
+    ("ar", "الخصائص · المشهد · ملف"),
+];
+
+#[test]
+fn the_sheet_of_the_fifteen_languages() {
+    let (Some(single), Some(double)) = (system_text(1.0), system_text(2.0)) else {
+        return;
+    };
+    let mut canvas = canvas(1000, 620, crate::theme::PANEL);
+    for (text, x, scale) in [(&single, 10, 1), (&double, 300, 2)] {
+        let mut y = 10;
+        for (code, words) in FIFTEEN {
+            let (glyphs, _) = glyphs_of(text, Style::Row, words);
+            assert!(glyphs.iter().all(|glyph| *glyph != 0), "{code}: {words}");
+            text.draw(&mut canvas, (x, y), Style::Label, crate::theme::MUTED, code);
+            text.draw(
+                &mut canvas,
+                (x + 24 * scale, y),
+                Style::Row,
+                crate::theme::TEXT,
+                words,
+            );
+            y += 20 * scale;
+        }
+    }
+    if let Some(path) = std::env::var_os("P2_APERCU_LANGUAGES_SHEET")
+        && let Err(error) = crate::snapshot::write(&canvas, Path::new(&path))
+    {
+        panic!("{error}");
+    }
+}
