@@ -258,7 +258,7 @@ fn newer_block_opens_rest() -> Outcome {
         one_object(&format!("\n{newer}\n"))
     );
     let (records, report) = read(&text)?;
-    // The block is kept as it is, and named with its line.
+    // The block is kept as it is, and named with the version it carries and its line.
     assert_eq!(
         records.kept,
         vec![(
@@ -267,6 +267,7 @@ fn newer_block_opens_rest() -> Outcome {
             newer.to_owned()
         )]
     );
+    assert_eq!(records.kept_versions, vec![("test.crate".to_owned(), 3)]);
     assert_eq!(
         said_at(&report, codes::TYPE_VERSION_TOO_NEW),
         vec![("test.crate", 6)]
