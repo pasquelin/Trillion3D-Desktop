@@ -7,7 +7,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::time::Duration;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use super::common::{
@@ -30,6 +30,7 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     CommandLineSetting, EntryValue, FactSet, SettingSetDecl, SettingValue, Settings,
 };
+use t3dd_tasks::ThreadWatch;
 
 /// The settings of the lingering modules of the tests.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -51,6 +52,8 @@ struct Lingers {
     release: AtomicBool,
     /// The ends of its threads.
     ended: AtomicUsize,
+    /// A watch of the thread its last preparation started: what the host reads of it.
+    last: Mutex<Option<ThreadWatch>>,
 }
 
 impl Lingers {
@@ -59,7 +62,17 @@ impl Lingers {
             prepared: AtomicUsize::new(0),
             release: AtomicBool::new(false),
             ended: AtomicUsize::new(0),
+            last: Mutex::new(None),
         }
+    }
+
+    /// Whether the thread its last preparation started finished, as the host reads it.
+    fn last_finished(&self) -> bool {
+        self.last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(ThreadWatch::is_finished)
     }
 
     fn prepared(&self) -> usize {
@@ -98,7 +111,7 @@ impl ModuleDefinition for Lingering {
         seen.prepared.fetch_add(1, Ordering::Relaxed);
         let closed = Arc::new(AtomicBool::new(false));
         let watched = Arc::clone(&closed);
-        open_thread(
+        let thread = open_thread(
             context.opener(),
             "test-linger",
             Box::new(move |_thread| {
@@ -109,6 +122,7 @@ impl ModuleDefinition for Lingering {
                 seen.ended.fetch_add(1, Ordering::Relaxed);
             }),
         )?;
+        *seen.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(thread.watch());
         Ok(Box::new(Holding { closed }))
     }
 }
@@ -655,7 +669,9 @@ fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
     ask(&host, "first_stop", false, 91)?;
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
     FIRST_SEEN.release();
-    assert!(until(|| FIRST_SEEN.ended.load(Ordering::Relaxed) == 1));
+    // Ended as the host reads it, its watch still in the list: the body counts its end before
+    // it returns.
+    assert!(until(|| FIRST_SEEN.last_finished()));
     ask(&host, "second_stop", false, 92)?;
     let mut report = ServeReport::default();
     let counted = allocation_counter::measure(|| {
