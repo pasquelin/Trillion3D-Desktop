@@ -120,6 +120,27 @@ fn system_meets_floor() -> bool {
     (APPLE_SYSTEM_FLOOR.meets)()
 }
 
+/// Fixed (standard): the first version of each system that has the messages of Metal 4, the
+/// family `Metal4` among them (`docs/design/gpu.md` §10, the rule of the native messages; the
+/// headers of the SDK give `newMTL4CommandQueue` and `MTLGPUFamilyMetal4` as
+/// `API_AVAILABLE(macos(26.0), ios(26.0))`, read on 2026-11-30; tvOS and visionOS, which these
+/// headers do not name, are taken at the same version, not verified): macOS 26, iOS and iPadOS
+/// 26, tvOS 26, visionOS 26.
+const APPLE_METAL4_SYSTEMS: SystemFloor = apple_system_floor!(
+    MacOs: macos = 26,
+    Ios: ios = 26,
+    TvOs: tvos = 26,
+    VisionOs: visionos = 26,
+);
+
+/// What the running system offers, read once per list of the adapters or opening, off the image:
+/// its verdict against the floor (P2), and whether it has the messages of Metal 4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ThisSystem {
+    floor: FloorVerdict,
+    metal4: bool,
+}
+
 /// The largest side of a 2D texture on a device of `family` (P9).
 fn texture_side_of(family: AppleFamily) -> u32 {
     APPLE_TEXTURE_2D_SIDE_BY_FAMILY
@@ -182,7 +203,7 @@ pub struct AdapterInfo {
     pub headless: bool,
     /// The newest family of the floor it supports, if any.
     pub family: Option<AppleFamily>,
-    /// Whether it takes Metal 4.
+    /// Whether it takes Metal 4: the system has its messages, and the adapter its family.
     pub metal4: bool,
     /// The largest buffer it makes, in bytes.
     pub max_buffer_bytes: u64,
@@ -205,18 +226,25 @@ pub fn adapters() -> Vec<AdapterInfo> {
     })
 }
 
-/// The verdict of the running system against the floor (P2).
-fn this_system() -> FloorVerdict {
-    if system_meets_floor() {
+/// What the running system offers (P2, and the messages of Metal 4): two calls of
+/// `objc2::available!`, one atomic read each once the version is read.
+fn this_system() -> ThisSystem {
+    let floor = if system_meets_floor() {
         FloorVerdict::Meets
     } else {
         FloorVerdict::Below {
             missing: "system.version",
         }
+    };
+    ThisSystem {
+        floor,
+        metal4: (APPLE_METAL4_SYSTEMS.meets)(),
     }
 }
 
-fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: FloorVerdict) -> AdapterInfo {
+/// An adapter, read on a system that offers `system`: it takes Metal 4 only on a system that has
+/// its messages, and only then is its family `Metal4` asked.
+fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: ThisSystem) -> AdapterInfo {
     let family = FAMILIES
         .iter()
         .find(|(native, _)| device.supportsFamily(*native))
@@ -225,7 +253,7 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: FloorVerdict) ->
         None => FloorVerdict::Below {
             missing: "gpu.family.apple7",
         },
-        Some(_) => system,
+        Some(_) => system.floor,
     };
     let (low_power, removable, headless) = mac_facts(device);
     AdapterInfo {
@@ -236,7 +264,7 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: FloorVerdict) ->
         removable,
         headless,
         family,
-        metal4: device.supportsFamily(MTLGPUFamily::Metal4),
+        metal4: system.metal4 && device.supportsFamily(MTLGPUFamily::Metal4),
         max_buffer_bytes: u64::try_from(device.maxBufferLength()).unwrap_or(u64::MAX),
         recommended_working_set_bytes: device.recommendedMaxWorkingSetSize(),
         floor,
@@ -340,9 +368,9 @@ pub fn open(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, BridgeE
     crate::autorelease::per_call(|| open_on_system(this_system(), adapter, options))
 }
 
-/// The body of [`open`], inside its pool, on a system of verdict `system`.
+/// The body of [`open`], inside its pool, on a system that offers `system`.
 fn open_on_system(
-    system: FloorVerdict,
+    system: ThisSystem,
     adapter: u64,
     options: &OpenOptions,
 ) -> Result<OpenedDevice, BridgeError> {
@@ -350,7 +378,7 @@ fn open_on_system(
         return Err(BridgeError::InvalidDescription);
     }
     // P2: the system below its floor is refused before Metal is asked anything.
-    if system != FloorVerdict::Meets {
+    if system.floor != FloorVerdict::Meets {
         return Err(BridgeError::BelowFloor);
     }
     let device = MTLCopyAllDevices()
@@ -1302,8 +1330,46 @@ mod tests {
             ]
         );
         assert!(system_meets_floor());
-        assert_eq!(this_system(), FloorVerdict::Meets);
+        assert_eq!(this_system().floor, FloorVerdict::Meets);
         assert_eq!(BridgeError::BelowFloor.code(), "gpu.adapter_below_floor");
+    }
+
+    /// `metal4_is_taken_only_on_a_system_that_has_it` (§10, the rule of the native messages): the
+    /// first systems of Metal 4 are those its headers give (these numbers are their oracle): macOS,
+    /// iOS, tvOS and visionOS 26; on a system without its messages, an adapter does not take
+    /// Metal 4, even one whose family says it does, and the path is refused
+    /// (`gpu.path_blocked`).
+    #[test]
+    fn metal4_is_taken_only_on_a_system_that_has_it() {
+        assert_eq!(
+            APPLE_METAL4_SYSTEMS.table,
+            [
+                (AppleSystem::MacOs, 26),
+                (AppleSystem::Ios, 26),
+                (AppleSystem::TvOs, 26),
+                (AppleSystem::VisionOs, 26),
+            ]
+        );
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let without = ThisSystem {
+            floor: FloorVerdict::Meets,
+            metal4: false,
+        };
+        let read = crate::autorelease::per_call(|| {
+            MTLCopyAllDevices()
+                .iter()
+                .find(|device| device.registryID() == adapter.registry_id)
+                .map(|device| adapter_info(&device, without))
+        });
+        assert!(!read.must().metal4, "Metal 4 taken on a system without it");
+        assert_eq!(
+            open_on_system(without, adapter.registry_id, &options(ApiPath::Metal4))
+                .map(|_| ())
+                .err(),
+            Some(BridgeError::PathBlocked)
+        );
     }
 
     /// A system below its floor is refused before any call to Metal (P2): with an adapter that
@@ -1311,8 +1377,11 @@ mod tests {
     /// `gpu.adapter_not_found`; it is `gpu.adapter_below_floor`.
     #[test]
     fn system_below_its_floor_is_refused_before_metal() {
-        let below = FloorVerdict::Below {
-            missing: "system.version",
+        let below = ThisSystem {
+            floor: FloorVerdict::Below {
+                missing: "system.version",
+            },
+            metal4: true,
         };
         assert_eq!(
             open_on_system(below, u64::MAX, &options(ApiPath::Metal3))

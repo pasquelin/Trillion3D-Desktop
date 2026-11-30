@@ -69,7 +69,9 @@ pub(crate) enum QueueObject {
 
 impl QueueObject {
     /// A native queue of the path `api`, with the residency set of the device set on it once;
-    /// under Metal 3, its fence.
+    /// under Metal 3, its fence. The path of Metal 4 reaches here only on an adapter that takes
+    /// it, so on a system that has its messages (`objc2::available!`, read at the list of the
+    /// adapters and at the opening).
     pub(crate) fn new(
         device: &ProtocolObject<dyn MTLDevice>,
         api: ApiPath,
