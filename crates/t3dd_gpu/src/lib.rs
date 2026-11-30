@@ -55,7 +55,9 @@ pub use backend::{
     NotYet, ObjectBackend, RegionOutcome, ResourceDesc,
 };
 pub use backend::{DeviceBackend, DeviceOptions, GpuBackend, RuntimeConstraints};
-pub use binding::{SamplerAddress, SamplerDesc, SamplerFilter, ViewDesc, ViewResource};
+pub use binding::{
+    SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,
+};
 pub use commands::memory::{
     MemoryGroup, MemoryGrouping, MemoryReport, ResourceEntry, ResourceSort,
 };

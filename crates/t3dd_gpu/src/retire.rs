@@ -47,7 +47,7 @@ use crate::memory::suballoc::Range;
 use crate::memory::upload_ring::UploadRing;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
-use crate::model::handles::{BindIndex, HeapId, SamplerIndex};
+use crate::model::handles::HeapId;
 use crate::queue::QueueMap;
 use crate::settings::memory::{
     OBJECTS_HIGHEST, ObjectSizes, RESOURCE_SLOTS_HIGHEST, dedicated_min_rule,
@@ -322,30 +322,6 @@ impl<I: Copy> ObjectSlots<I> {
             }
         })
         .map_err(Some)
-    }
-
-    /// The handle of the live object in the slot `index`: for an object named by its case.
-    pub(crate) fn handle_at(
-        &self,
-        index: u32,
-        object: &'static str,
-    ) -> Result<RawHandle, GpuError> {
-        let word = self
-            .words
-            .get(widen(index))
-            .ok_or(GpuError::OutOfBounds {
-                what: "a case of a table",
-            })?
-            .load(Ordering::Acquire);
-        let handle = RawHandle::new(
-            index,
-            NonZeroU32::new(generation_of(word)).unwrap_or(NonZeroU32::MIN),
-        );
-        match state_of(word) {
-            LIVE => Ok(handle),
-            RETIRING | AWAITING_DEPENDANTS => Err(GpuError::AlreadyRetiring),
-            _ => Err(GpuError::StaleHandle { object }),
-        }
     }
 
     /// Marks the object of `handle` retiring, its dependants kept: its native slot. Refused
@@ -670,13 +646,8 @@ impl GpuDevice {
             DeviceObject::Buffer(id) => (RetiredKind::Buffer, id.raw()),
             DeviceObject::Texture(id) => (RetiredKind::Texture, id.raw()),
             DeviceObject::Heap(id) => (RetiredKind::Heap, id.raw()),
-            DeviceObject::View(BindIndex(case)) => {
-                (RetiredKind::View, objects.views.handle_at(case, "view")?)
-            }
-            DeviceObject::Sampler(SamplerIndex(case)) => (
-                RetiredKind::Sampler,
-                objects.samplers.handle_at(case, "sampler")?,
-            ),
+            DeviceObject::View(id) => (RetiredKind::View, id.raw()),
+            DeviceObject::Sampler(id) => (RetiredKind::Sampler, id.raw()),
         };
         let capacity = objects.sizes.retire_capacity;
         // The place is taken before anything is marked, and given back once the request left

@@ -8,7 +8,7 @@
 //! one more indirect call, the readiness of its buffer.
 
 use crate::backend::objects::CreateRequest;
-use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
+use crate::binding::{SamplerDesc, SamplerId, ViewDesc, ViewId, ViewResource};
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::model::handles::{BindIndex, SamplerIndex};
@@ -27,7 +27,7 @@ impl GpuDevice {
     /// `AwaitingResidency`, nothing taken (make it again once it says `Ready`, an image
     /// later); `gpu.stale_handle`, `gpu.use_after_destroy` for a resource gone or retiring;
     /// `gpu.usage_mismatch`: what the realization refused.
-    pub fn create_view(&self, view: &ViewDesc) -> Result<BindIndex, GpuError> {
+    pub fn create_view(&self, view: &ViewDesc) -> Result<ViewId, GpuError> {
         let objects = &self.objects;
         let backend = self.backend_ref();
         if let ViewResource::Buffer(buffer) = view.resource {
@@ -59,14 +59,14 @@ impl GpuDevice {
             case: BindIndex(case),
         }) {
             Ok(made) => {
-                objects.views.publish(
+                let handle = objects.views.publish(
                     case,
                     made,
                     ViewInfo {
                         resource: view.resource,
                     },
                 );
-                Ok(BindIndex(case))
+                Ok(ViewId::from_raw(handle))
             }
             Err(error) => {
                 let (kind, held) = retired_of(view.resource);
@@ -83,7 +83,7 @@ impl GpuDevice {
     ///
     /// `gpu.table_full` when every case is taken (`gpu.table.sampler_slots`); what the
     /// realization refused.
-    pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<SamplerIndex, GpuError> {
+    pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<SamplerId, GpuError> {
         let objects = &self.objects;
         let case = objects.samplers.take()?;
         match self.backend_ref().create(&CreateRequest::Sampler {
@@ -91,8 +91,8 @@ impl GpuDevice {
             case: SamplerIndex(case),
         }) {
             Ok(made) => {
-                objects.samplers.publish(case, made, *desc);
-                Ok(SamplerIndex(case))
+                let handle = objects.samplers.publish(case, made, *desc);
+                Ok(SamplerId::from_raw(handle))
             }
             Err(error) => {
                 objects.samplers.put_back(case);

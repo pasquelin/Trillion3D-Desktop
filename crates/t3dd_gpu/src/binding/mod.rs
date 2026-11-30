@@ -8,7 +8,33 @@
 
 pub(crate) mod table;
 
-use crate::model::handles::{BufferId, TextureId};
+use crate::model::handles::{BindIndex, BufferId, SamplerIndex, TextureId};
+
+t3dd_base::define_handle! {
+    /// A view, held by its owner: its case and its generation, so that a second destruction
+    /// never reaches the next view of its case.
+    pub struct ViewId;
+}
+
+impl ViewId {
+    /// Its case in the resource table: what shaders index, and what the data of the GPU
+    /// keeps.
+    pub const fn index(self) -> BindIndex {
+        BindIndex(self.raw().index())
+    }
+}
+
+t3dd_base::define_handle! {
+    /// A sampler, held by its owner: its case and its generation.
+    pub struct SamplerId;
+}
+
+impl SamplerId {
+    /// Its case in the sampler table: what shaders index.
+    pub const fn index(self) -> SamplerIndex {
+        SamplerIndex(self.raw().index())
+    }
+}
 
 /// The resource a view names.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

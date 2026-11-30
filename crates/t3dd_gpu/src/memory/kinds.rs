@@ -5,7 +5,8 @@
 use t3dd_alloc::MemoryAccount;
 use t3dd_collections::NameId;
 
-use crate::model::handles::{BindIndex, BufferId, HeapId, SamplerIndex, TextureId};
+use crate::binding::{SamplerId, ViewId};
+use crate::model::handles::{BufferId, HeapId, TextureId};
 
 /// The kind of memory of a resource.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -288,8 +289,8 @@ pub enum DeviceObject {
     Texture(TextureId),
     /// A heap.
     Heap(HeapId),
-    /// A view, by its case in the resource table.
-    View(BindIndex),
-    /// A sampler, by its case in the sampler table.
-    Sampler(SamplerIndex),
+    /// A view, by its handle.
+    View(ViewId),
+    /// A sampler, by its handle.
+    Sampler(SamplerId),
 }

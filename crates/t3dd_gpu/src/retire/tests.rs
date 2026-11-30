@@ -15,7 +15,7 @@ use crate::backend::objects::{
     ObjectBackend, RegionOutcome, ResourceDesc,
 };
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
-use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
+use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
 use crate::memory::heap::TrimReport;
@@ -335,7 +335,7 @@ fn null_descriptor_after_release() {
     };
     let texture_view = view(ViewResource::Texture(texture));
     let buffer_view = view(ViewResource::Buffer(buffer));
-    let case = |index| reference(&device).resource_case(index);
+    let case = |view: ViewId| reference(&device).resource_case(view.index());
     assert!(matches!(
         case(texture_view),
         Some(CaseContent::Object { .. })
@@ -406,11 +406,15 @@ fn table_update_needs_no_heap_copy() {
     let changed: Vec<_> = (0..slots)
         .filter(|&index| before[index as usize] != after[index as usize])
         .collect();
-    assert_eq!(changed, vec![written.0], "only the case written changes");
+    assert_eq!(
+        changed,
+        vec![written.index().0],
+        "only the case written changes"
+    );
     assert_ne!(written, in_flight);
     assert_eq!(
-        reference(&device).resource_case(in_flight),
-        before[in_flight.0 as usize]
+        reference(&device).resource_case(in_flight.index()),
+        before[in_flight.index().0 as usize]
     );
 }
 
@@ -646,7 +650,7 @@ fn budget_unread_is_said_unread() {
 }
 
 /// A view of `resource` on `device`, read by shaders.
-fn view_of(device: &GpuDevice, resource: ViewResource) -> crate::model::handles::BindIndex {
+fn view_of(device: &GpuDevice, resource: ViewResource) -> ViewId {
     device
         .create_view(&ViewDesc {
             resource,
@@ -840,6 +844,38 @@ fn trim_under_a_full_queue_keeps_the_block_and_counts_nothing() {
         }
     );
     assert_eq!(device.memory_report().blocks, 0);
+}
+
+#[test]
+fn a_view_destroyed_twice_never_reaches_the_next_owner() {
+    let device = device(&DeviceOptions::default());
+    let texture = device
+        .create_texture(&texture_desc(4), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    // Every case held but one, so that the next view takes the case of the one released.
+    let slots = device.objects.sizes.resource_slots;
+    let held: Vec<_> = (1..slots)
+        .map(|_| view_of(&device, ViewResource::Texture(texture)))
+        .collect();
+    let old = view_of(&device, ViewResource::Texture(texture));
+    device
+        .destroy(DeviceObject::View(old))
+        .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    device.serve_objects();
+    assert_eq!(device.serve_objects().released, 1);
+    let next = view_of(&device, ViewResource::Texture(texture));
+    assert_eq!(next.index(), old.index(), "the case is taken again");
+    // The second destruction of the old handle is refused; the next owner's view lives.
+    assert_eq!(
+        device.destroy(DeviceObject::View(old)),
+        Err(GpuError::StaleHandle { object: "view" })
+    );
+    assert!(matches!(
+        reference(&device).resource_case(next.index()),
+        Some(CaseContent::Object { .. })
+    ));
+    assert_eq!(device.destroy(DeviceObject::View(next)), Ok(()));
+    assert_eq!(held.len(), usize::try_from(slots - 1).unwrap_or(usize::MAX));
 }
 
 #[test]
@@ -1206,7 +1242,7 @@ fn view_on_a_resource_being_destroyed_is_refused() {
         .create_sampler(&SamplerDesc::default())
         .unwrap_or_else(|error| panic!("a sampler: {error}"));
     assert!(matches!(
-        reference(&device).sampler_case(sampler),
+        reference(&device).sampler_case(sampler.index()),
         Some(CaseContent::Object { .. })
     ));
 }
