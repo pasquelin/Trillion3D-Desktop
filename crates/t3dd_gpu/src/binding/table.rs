@@ -12,7 +12,7 @@ use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::model::handles::{BindIndex, SamplerIndex};
-use crate::retire::ViewInfo;
+use crate::retire::{ViewInfo, retired_of};
 
 impl GpuDevice {
     /// Makes a view of `view.resource` in a free case of the resource table: the index a
@@ -62,11 +62,8 @@ impl GpuDevice {
                 Ok(BindIndex(case))
             }
             Err(error) => {
-                let held = match view.resource {
-                    ViewResource::Buffer(buffer) => buffer.raw(),
-                    ViewResource::Texture(texture) => texture.raw(),
-                };
-                slots.drop_dependant(held);
+                let (kind, held) = retired_of(view.resource);
+                objects.dependant_left(kind, held);
                 objects.views.put_back(case);
                 Err(error)
             }

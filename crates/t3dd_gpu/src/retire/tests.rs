@@ -28,6 +28,7 @@ use crate::reference::{
     ALL_LINKS, CaseContent, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
 };
 use crate::settings::base::{GpuPathSettings, GpuQueueSettings, PathSettingValues, QueueChoice};
+use crate::settings::memory::RETIRE_CAPACITY_LOWEST;
 use crate::system::GpuSystem;
 
 /// The reference backend over one simulated adapter of Vulkan's column.
@@ -612,6 +613,156 @@ fn budget_unread_is_said_unread() {
         .unwrap_or_else(|error| panic!("destroyed: {error}"));
     assert_eq!(device.serve_objects().released, 1);
     assert_eq!(device.memory_status().taken_bytes, taken - own_bytes);
+}
+
+/// A view of `resource` on `device`, read by shaders.
+fn view_of(device: &GpuDevice, resource: ViewResource) -> crate::model::handles::BindIndex {
+    device
+        .create_view(&ViewDesc {
+            resource,
+            writable: false,
+        })
+        .unwrap_or_else(|error| panic!("a view: {error}"))
+}
+
+/// Fixed (test): views destroyed in one go.
+const VIEWS_TOGETHER: u32 = 8;
+
+#[test]
+fn views_destroyed_together_leave_in_two_service_points() {
+    let device = device(&DeviceOptions::default());
+    let texture = device
+        .create_texture(&texture_desc(4), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    for _ in 0..VIEWS_TOGETHER {
+        let view = view_of(&device, ViewResource::Texture(texture));
+        device
+            .destroy(DeviceObject::View(view))
+            .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    }
+    // No queue holds them: the first service point writes every neutral value, the second
+    // releases them all.
+    let first = device.serve_objects();
+    assert_eq!((first.released, first.waiting), (0, VIEWS_TOGETHER));
+    let second = device.serve_objects();
+    assert_eq!((second.released, second.waiting), (VIEWS_TOGETHER, 0));
+}
+
+#[test]
+fn resource_destroyed_before_its_view_leaves_after_it() {
+    let device = device(&DeviceOptions::default());
+    let buffer = device
+        .create_buffer(&buffer_desc(256), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let other = device
+        .create_buffer(&buffer_desc(256), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let view = view_of(&device, ViewResource::Buffer(buffer));
+    for object in [DeviceObject::Buffer(buffer), DeviceObject::Buffer(other)] {
+        device
+            .destroy(object)
+            .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    }
+    // The buffer its view names does not hold the head: the other one leaves behind it.
+    assert_eq!(device.serve_objects().released, 1);
+    assert_eq!(device.resource(DeviceObject::Buffer(other)), None);
+    let kept = device
+        .resource(DeviceObject::Buffer(buffer))
+        .unwrap_or_else(|| panic!("the buffer waits on its view"));
+    assert!(kept.retiring);
+    assert_eq!(kept.held_by, 1);
+    device
+        .destroy(DeviceObject::View(view))
+        .unwrap_or_else(|error| panic!("view destroyed: {error}"));
+    // The neutral value, the view, then the buffer it put back.
+    let released: Vec<_> = (0..3).map(|_| device.serve_objects().released).collect();
+    assert_eq!(released, vec![0, 1, 1]);
+    assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+}
+
+/// Fixed (test): the service points a resource waits on its view through.
+const SERVICE_POINTS_KEPT: u32 = 16;
+
+#[test]
+fn waiting_resource_costs_nothing_per_service_point() {
+    let device = device(&DeviceOptions::default());
+    let buffer = device
+        .create_buffer(&buffer_desc(256), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let view = view_of(&device, ViewResource::Buffer(buffer));
+    device
+        .destroy(DeviceObject::Buffer(buffer))
+        .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    for _ in 0..SERVICE_POINTS_KEPT {
+        let report = device.serve_objects();
+        // Nothing to read: no request in any queue, no service point asked for it.
+        assert_eq!((report.released, report.waiting), (0, 0));
+        assert_eq!(device.objects.retiring.len(), 0);
+        assert_eq!(device.objects.aside.len(), 0);
+    }
+    assert_eq!(device.waiting_on_views(), 1);
+    device
+        .destroy(DeviceObject::View(view))
+        .unwrap_or_else(|error| panic!("view destroyed: {error}"));
+    let released: u32 = (0..3).map(|_| device.serve_objects().released).sum();
+    assert_eq!(released, 2, "the view, then the buffer");
+    assert_eq!(device.waiting_on_views(), 0);
+}
+
+#[test]
+fn waiting_resource_returns_even_when_the_queue_is_full() {
+    // The fewest places the setting admits, and one view per place but the buffer's.
+    let mut options = DeviceOptions::default();
+    options.objects.retire.capacity = RETIRE_CAPACITY_LOWEST;
+    let device = device(&options);
+    let capacity = device.objects.sizes.retire_capacity;
+    assert!(capacity - 1 <= device.objects.sizes.resource_slots);
+    let buffer = device
+        .create_buffer(&buffer_desc(256), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let view = view_of(&device, ViewResource::Buffer(buffer));
+    let texture = device
+        .create_texture(&texture_desc(4), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    // The view, the buffer and these take every place.
+    let others: Vec<_> = (2..capacity)
+        .map(|_| view_of(&device, ViewResource::Texture(texture)))
+        .collect();
+    let main = device.queues().native(QueueRole::Main);
+    let value = reference(&device).simulate_submission(main);
+    let destroyed = [DeviceObject::View(view), DeviceObject::Buffer(buffer)]
+        .into_iter()
+        .chain(others.iter().map(|&other| DeviceObject::View(other)));
+    for object in destroyed {
+        device
+            .destroy(object)
+            .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    }
+    // The views fill the second queue; the buffer waits on its view in the last place.
+    assert_eq!(device.serve_objects().released, 0);
+    assert_eq!(
+        device.objects.aside.len(),
+        usize::try_from(capacity - 1).unwrap_or(usize::MAX)
+    );
+    assert_eq!(device.waiting_on_views(), 1);
+    // No place left, though the first queue is empty: refused at once.
+    assert_eq!(
+        device.destroy(DeviceObject::Texture(texture)),
+        Err(GpuError::RetireFull { capacity })
+    );
+    reference(&device).simulate_progress(main, value);
+    assert_eq!(device.serve_objects().released, 0, "the neutral values");
+    assert_eq!(device.serve_objects().released, capacity - 1, "every view");
+    assert_eq!(device.waiting_on_views(), 0);
+    assert!(
+        device
+            .resource(DeviceObject::Buffer(buffer))
+            .is_some_and(|entry| entry.retiring)
+    );
+    // Put back into the place it kept: it leaves at the next service point.
+    assert_eq!(device.serve_objects().released, 1);
+    assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+    assert_eq!(device.destroy(DeviceObject::Texture(texture)), Ok(()));
 }
 
 #[test]

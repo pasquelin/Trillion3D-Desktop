@@ -24,7 +24,7 @@ use crate::memory::kinds::{
 use crate::memory::suballoc::SubAllocator;
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, HeapId, TextureId};
-use crate::retire::{Backing, HeapInfo, ResourceInfo};
+use crate::retire::{Backing, HeapInfo, ResourceInfo, RetiredKind};
 use crate::settings::memory::ObjectSizes;
 
 /// Fixed (format): the account of the blocks a device makes itself, and the name each block
@@ -380,7 +380,7 @@ impl GpuDevice {
                 }
             }
         };
-        objects.heaps.drop_dependant(heap.raw());
+        objects.dependant_left(RetiredKind::Heap, heap.raw());
     }
 
     /// The empty blocks, closed and handed to `retire`: what a trim gives back. With `dry_run`,

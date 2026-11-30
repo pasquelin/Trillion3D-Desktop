@@ -14,9 +14,19 @@
 //! notes its proof. The service point asks the realization to release the requests at the
 //! head, in their order, until the first refusal: what it pays is the objects released, plus
 //! one refusal. Two kinds of request do not hold the head, so that nothing waits behind them
-//! for good: a view or a sampler, whose release takes two calls (the neutral value written
-//! into its case, then the object destroyed), and a resource or a heap still named by a live
-//! view or a placed resource; both wait aside, tried again at each service point.
+//! for good. A view or a sampler, whose release takes two calls (the neutral value written
+//! into its case, then the object destroyed), waits aside, tried again at each service point:
+//! it leaves at most two service points after its epoch closes. A resource or a heap still
+//! named by a live view or a placed resource waits on its dependants in no queue at all, so
+//! that it costs nothing per service point however long it is kept: the release of its last
+//! dependant puts it back aside, one push.
+//!
+//! **The places.** Each request takes one place of `gpu.retire.capacity` at its destruction
+//! and keeps it until it leaves, wherever it waits; a destruction that finds no place is
+//! refused at once (`gpu.retire_full`). Both queues hold as many requests as there are
+//! places, so no push into them is ever refused, and an object put back aside is never lost.
+//! Destroying a resource never destroys its views: their owner does, so that a case a shader
+//! indexes never changes under it.
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -49,6 +59,8 @@ const FREE: u64 = 0;
 const LIVE: u64 = 1;
 /// Fixed (structure): the state of a retiring slot.
 const RETIRING: u64 = 2;
+/// Fixed (structure): the state of a retiring slot that waits on its dependants, in no queue.
+const AWAITING_DEPENDANTS: u64 = 3;
 /// Fixed (format): the account of the upload ring, and the name of its buffer.
 const UPLOAD_ACCOUNT: &str = "gpu.upload_ring";
 
@@ -242,7 +254,7 @@ impl<I: Copy> ObjectSlots<I> {
     ) -> Result<(u32, NativeSlot), GpuError> {
         match self.word(handle) {
             Some((slot, LIVE)) => Ok((handle.index(), self.native(slot))),
-            Some((_, RETIRING)) => Err(GpuError::UseAfterDestroy { object }),
+            Some((_, RETIRING | AWAITING_DEPENDANTS)) => Err(GpuError::UseAfterDestroy { object }),
             _ => Err(GpuError::StaleHandle { object }),
         }
     }
@@ -266,7 +278,7 @@ impl<I: Copy> ObjectSlots<I> {
         );
         match word >> STATE_SHIFT {
             LIVE => Ok(handle),
-            RETIRING => Err(GpuError::AlreadyRetiring),
+            RETIRING | AWAITING_DEPENDANTS => Err(GpuError::AlreadyRetiring),
             _ => Err(GpuError::StaleHandle { object }),
         }
     }
@@ -294,21 +306,43 @@ impl<I: Copy> ObjectSlots<I> {
                     .map_err(|_| GpuError::AlreadyRetiring)?;
                 Ok(self.native(slot))
             }
-            RETIRING => Err(GpuError::AlreadyRetiring),
+            RETIRING | AWAITING_DEPENDANTS => Err(GpuError::AlreadyRetiring),
             _ => Err(GpuError::StaleHandle { object }),
         }
     }
 
-    /// Marks the object of `handle` live again: a retirement the queue refused.
-    pub(crate) fn unmark(&self, handle: RawHandle) {
-        let slot = widen(handle.index());
+    /// Moves the state of the slot of `handle` from `from` to `to`, when it is still `from`
+    /// in its generation: whether it moved. Sequentially consistent, so that a parking and
+    /// the departure of the last dependant always see one another (see `park`).
+    fn shift(&self, handle: RawHandle, from: u64, to: u64) -> bool {
         let generation = handle.generation().get();
-        let _ = self.words[slot].compare_exchange(
-            word_of(generation, RETIRING),
-            word_of(generation, LIVE),
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
+        self.words.get(widen(handle.index())).is_some_and(|word| {
+            word.compare_exchange(
+                word_of(generation, from),
+                word_of(generation, to),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+        })
+    }
+
+    /// Parks the retiring object of `handle`, named by a dependant, out of every queue: true
+    /// when it waits now, and the departure of its last dependant puts it back; false when
+    /// its dependants all left meanwhile, and it may be released at once. At the service
+    /// point. The parking is written before the count is read again, and a departure lowers
+    /// the count before it reads the state, all four sequentially consistent: one of the two
+    /// sees the other, and the one compare-exchange back to retiring that succeeds owns the
+    /// request, so that it is neither lost nor pushed twice.
+    pub(crate) fn park(&self, handle: RawHandle) -> bool {
+        if !self.shift(handle, RETIRING, AWAITING_DEPENDANTS) {
+            return false;
+        }
+        let left = self
+            .dependants
+            .get(widen(handle.index()))
+            .is_none_or(|count| count.load(Ordering::SeqCst) == 0);
+        !(left && self.shift(handle, AWAITING_DEPENDANTS, RETIRING))
     }
 
     /// The native slot of the retiring object of `handle`, and its dependants.
@@ -340,13 +374,17 @@ impl<I: Copy> ObjectSlots<I> {
         }
     }
 
-    /// One object that named the slot of `handle` is released.
-    pub(crate) fn drop_dependant(&self, handle: RawHandle) {
-        if let Some(count) = self.dependants.get(widen(handle.index())) {
-            let _ = count.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                count.checked_sub(1)
-            });
-        }
+    /// One object that named the slot of `handle` is released: true when it was the last one
+    /// of an object parked on its dependants, which is retiring again and must be put back
+    /// into a queue (see `park` for the order).
+    pub(crate) fn drop_dependant(&self, handle: RawHandle) -> bool {
+        let Some(count) = self.dependants.get(widen(handle.index())) else {
+            return false;
+        };
+        let before = count.try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+            count.checked_sub(1)
+        });
+        before == Ok(1) && self.shift(handle, AWAITING_DEPENDANTS, RETIRING)
     }
 
     /// What the slot `index` holds, live or retiring: read by the commands, off the frame.
@@ -360,7 +398,7 @@ impl<I: Copy> ObjectSlots<I> {
         let info = self.info().get(slot).copied().flatten()?;
         Some(Held {
             handle: RawHandle::new(index, NonZeroU32::new(generation_of(word))?),
-            retiring: state == RETIRING,
+            retiring: state != LIVE,
             dependants: self.dependants[slot].load(Ordering::Acquire),
             info,
         })
@@ -382,7 +420,7 @@ pub(crate) struct Held<I> {
 
 /// The kind of a request of retirement.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum RetiredKind {
+pub(crate) enum RetiredKind {
     Buffer,
     Texture,
     Heap,
@@ -403,6 +441,8 @@ enum Attempt {
     Released,
     /// Not yet, and it holds nothing behind it: tried again aside.
     Aside,
+    /// Named by a dependant: parked out of every queue until the last one leaves.
+    Parked,
     /// Not yet: the head waits.
     Waiting,
 }
@@ -446,8 +486,13 @@ pub(crate) struct DeviceObjects {
     dedicated_min: AtomicU64,
     /// The requests of retirement, in their order.
     retiring: BoundedQueue<Retired>,
-    /// The requests that wait without holding the head.
+    /// The requests that wait without holding the head, tried again at each service point.
     aside: BoundedQueue<Retired>,
+    /// The places of `gpu.retire.capacity` taken: one per request, from its destruction until
+    /// it leaves, wherever it waits.
+    places: AtomicU32,
+    /// The buffers and textures parked on their views: `retire.waiting_on_views`.
+    waiting_on_views: AtomicU32,
     /// The request at the head that waits; its lock is held for a whole service point, one at
     /// a time.
     held: Mutex<Option<Retired>>,
@@ -497,6 +542,8 @@ impl DeviceObjects {
             dedicated_min: AtomicU64::new(sizes.dedicated_min_bytes),
             retiring: BoundedQueue::new(requests),
             aside: BoundedQueue::new(requests),
+            places: AtomicU32::new(0),
+            waiting_on_views: AtomicU32::new(0),
             held: Mutex::new(None),
             sizes,
         })
@@ -506,9 +553,42 @@ impl DeviceObjects {
     pub(crate) fn dedicated_min_bytes(&self) -> u64 {
         self.dedicated_min.load(Ordering::Relaxed)
     }
+
+    /// One object that named the object of `kind` and `handle` is released: an object parked
+    /// on its dependants whose last one this was goes back aside, into the place it kept. From
+    /// any thread; one atomic subtraction, and one push for the last one of a parked object.
+    pub(crate) fn dependant_left(&self, kind: RetiredKind, handle: RawHandle) {
+        let returned = match kind {
+            RetiredKind::Buffer => self.buffers.drop_dependant(handle),
+            RetiredKind::Texture => self.textures.drop_dependant(handle),
+            RetiredKind::Heap => self.heaps.drop_dependant(handle),
+            RetiredKind::View | RetiredKind::Sampler => false,
+        };
+        if returned {
+            if kind != RetiredKind::Heap {
+                self.waiting_on_views.fetch_sub(1, Ordering::Relaxed);
+            }
+            // It kept its place: the queue holds every place, it never refuses.
+            let _ = self.aside.push(Retired { kind, handle });
+        }
+    }
+}
+
+/// The kind and the handle of the resource a view names.
+pub(crate) fn retired_of(resource: ViewResource) -> (RetiredKind, RawHandle) {
+    match resource {
+        ViewResource::Buffer(buffer) => (RetiredKind::Buffer, buffer.raw()),
+        ViewResource::Texture(texture) => (RetiredKind::Texture, texture.raw()),
+    }
 }
 
 impl GpuDevice {
+    /// The buffers and textures retiring that wait on their views, at no cost per service
+    /// point: `retire.waiting_on_views` of `gpu.status`. One atomic load.
+    pub fn waiting_on_views(&self) -> u32 {
+        self.objects.waiting_on_views.load(Ordering::Relaxed)
+    }
+
     /// Its upload ring.
     pub fn upload_ring(&self) -> &UploadRing {
         &self.objects.upload
@@ -525,15 +605,17 @@ impl GpuDevice {
     }
 
     /// Destroys `object`, from any thread: its handle is refused from now on, and the object is
-    /// given back at a service point once every queue passed it. No lock, no allocation: one
-    /// exchange on the word of its handle, one push into the queue of retirements, one
-    /// indirect call.
+    /// given back at a service point once every queue passed it. Its views are not destroyed:
+    /// a resource still named waits on them, at no cost per service point. No lock, no
+    /// allocation: one atomic add for its place, one exchange on the word of its handle, one
+    /// push into the queue of retirements, one indirect call.
     ///
     /// # Errors
     ///
     /// `gpu.stale_handle` for an object gone, `gpu.already_retiring` for one destroyed already
     /// (nothing marked); `gpu.retire_full` when the queue of retirements is full (nothing
-    /// marked: destroy it again after the next service point); what the realization refused,
+    /// marked: destroy it again after the next service point, or raise `gpu.retire.capacity`);
+    /// what the realization refused,
     /// the object retiring anyway.
     pub fn destroy(&self, object: DeviceObject) -> Result<(), GpuError> {
         let objects = &self.objects;
@@ -549,32 +631,39 @@ impl GpuDevice {
                 objects.samplers.handle_at(case, "sampler")?,
             ),
         };
-        let native = match kind {
+        let capacity = objects.sizes.retire_capacity;
+        // The place is taken before anything is marked, and given back once the request left
+        // its queue: acquire and release order the steps of the queue between the two threads.
+        objects
+            .places
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                (held < capacity).then_some(held + 1)
+            })
+            .map_err(|_| GpuError::RetireFull { capacity })?;
+        let marked = match kind {
             RetiredKind::Buffer => objects.buffers.mark(handle, "buffer"),
             RetiredKind::Texture => objects.textures.mark(handle, "texture"),
             RetiredKind::Heap => objects.heaps.mark(handle, "heap"),
             RetiredKind::View => objects.views.mark(handle, "view"),
             RetiredKind::Sampler => objects.samplers.mark(handle, "sampler"),
-        }?;
-        if objects.retiring.push(Retired { kind, handle }).is_err() {
-            match kind {
-                RetiredKind::Buffer => objects.buffers.unmark(handle),
-                RetiredKind::Texture => objects.textures.unmark(handle),
-                RetiredKind::Heap => objects.heaps.unmark(handle),
-                RetiredKind::View => objects.views.unmark(handle),
-                RetiredKind::Sampler => objects.samplers.unmark(handle),
+        };
+        let native = match marked {
+            Ok(native) => native,
+            Err(error) => {
+                objects.places.fetch_sub(1, Ordering::AcqRel);
+                return Err(error);
             }
-            return Err(GpuError::RetireFull {
-                capacity: objects.sizes.retire_capacity,
-            });
-        }
+        };
+        // It holds a place: the queue holds every place, it never refuses.
+        let _ = objects.retiring.push(Retired { kind, handle });
         self.backend_ref().retire(native)
     }
 
     /// The work of the service point on the objects: the proof moved forward, the budget read
     /// and the pressure classed (the empty blocks given back under a critical one), then the
     /// releases, the requests aside first, then the head of the queue until its first refusal.
-    /// One service point at a time: a second call meanwhile returns at once. No allocation.
+    /// An object parked on its dependants is not read. One service point at a time: a second
+    /// call meanwhile returns at once. No allocation.
     pub fn serve_objects(&self) -> ServiceReport {
         let objects = &self.objects;
         let mut held = match objects.held.try_lock() {
@@ -597,8 +686,9 @@ impl GpuDevice {
             };
             match self.attempt(request) {
                 Attempt::Released => report.released += 1,
+                Attempt::Parked => {}
                 Attempt::Aside | Attempt::Waiting => {
-                    // The service point alone pushes aside, and it just took this place.
+                    // It holds a place: the queue holds every place, it never refuses.
                     let _ = objects.aside.push(request);
                 }
             }
@@ -606,13 +696,18 @@ impl GpuDevice {
         while let Some(request) = held.take().or_else(|| objects.retiring.pop()) {
             match self.attempt(request) {
                 Attempt::Released => report.released += 1,
-                Attempt::Aside if objects.aside.push(request).is_ok() => {}
-                Attempt::Aside | Attempt::Waiting => {
+                Attempt::Parked => {}
+                Attempt::Aside => {
+                    // It holds a place: the queue holds every place, it never refuses.
+                    let _ = objects.aside.push(request);
+                }
+                Attempt::Waiting => {
                     *held = Some(request);
                     break;
                 }
             }
         }
+        objects.places.fetch_sub(report.released, Ordering::AcqRel);
         let waiting = objects.retiring.len() + objects.aside.len() + usize::from(held.is_some());
         report.waiting = u32::try_from(waiting).unwrap_or(u32::MAX);
         report
@@ -628,7 +723,8 @@ impl GpuDevice {
         })
     }
 
-    /// One try of the release of `request`.
+    /// One try of the release of `request`, out of its queue: it leaves for good when it is
+    /// released.
     fn attempt(&self, request: Retired) -> Attempt {
         let objects = &self.objects;
         let handle = request.handle;
@@ -643,7 +739,24 @@ impl GpuDevice {
             return Attempt::Released;
         };
         if dependants != 0 {
-            return Attempt::Aside;
+            let resource = matches!(request.kind, RetiredKind::Buffer | RetiredKind::Texture);
+            // Counted before it parks, so that the departure of its last view, which counts it
+            // out, always comes after.
+            if resource {
+                objects.waiting_on_views.fetch_add(1, Ordering::Relaxed);
+            }
+            let parked = match request.kind {
+                RetiredKind::Buffer => objects.buffers.park(handle),
+                RetiredKind::Texture => objects.textures.park(handle),
+                RetiredKind::Heap => objects.heaps.park(handle),
+                RetiredKind::View | RetiredKind::Sampler => false,
+            };
+            if parked {
+                return Attempt::Parked;
+            }
+            if resource {
+                objects.waiting_on_views.fetch_sub(1, Ordering::Relaxed);
+            }
         }
         if self.backend_ref().release(native).is_err() {
             return match request.kind {
@@ -669,14 +782,8 @@ impl GpuDevice {
             }
             RetiredKind::View => {
                 if let Some(view) = objects.views.release(handle) {
-                    match view.resource {
-                        ViewResource::Buffer(buffer) => {
-                            objects.buffers.drop_dependant(buffer.raw())
-                        }
-                        ViewResource::Texture(texture) => {
-                            objects.textures.drop_dependant(texture.raw());
-                        }
-                    }
+                    let (kind, resource) = retired_of(view.resource);
+                    objects.dependant_left(kind, resource);
                 }
             }
             RetiredKind::Sampler => {

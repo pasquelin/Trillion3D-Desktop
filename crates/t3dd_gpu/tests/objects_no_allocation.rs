@@ -1,7 +1,8 @@
 //! No allocation once warm (C-2): making resources in a block and of their own allocation,
 //! writing cases of both tables, taking chunks of the upload ring, writing a buffer of ranges,
-//! destroying everything and releasing it at the service point allocate nothing on any thread
-//! of the process. The counting allocator of t3dd_alloc sees every allocation of the process;
+//! destroying everything and releasing it at the service point (the texture, destroyed with
+//! its view, waiting on it out of every queue and put back when it leaves) allocate nothing
+//! on any thread of the process. The counting allocator of t3dd_alloc sees every allocation of the process;
 //! one test in this program, so that no other test allocates while its window is open.
 
 use t3dd_alloc::counting::AllocationWindow;
