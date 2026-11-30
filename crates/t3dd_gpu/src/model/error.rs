@@ -222,6 +222,14 @@ pub enum GpuError {
         /// Its size, `gpu.retire.capacity`.
         capacity: u32,
     },
+    /// A table of the process the device took from is full: its own code says which (the
+    /// accounts of the memory, the interned names), and the crate that keeps it, its size.
+    ProcessTableFull {
+        /// The code of the crate that refused.
+        code: ErrorCode,
+        /// What was asked of it.
+        what: &'static str,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -244,6 +252,7 @@ impl HasErrorCode for GpuError {
             Self::UploadFull { .. } => codes::UPLOAD_FULL,
             Self::RegionSubmitted => codes::REGION_SUBMITTED,
             Self::RetireFull { .. } => codes::RETIRE_FULL,
+            Self::ProcessTableFull { code, .. } => *code,
         }
     }
 }
@@ -315,6 +324,9 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: the queue of retirements is full ({capacity}, set by gpu.retire.capacity); destroy again after the next service point"
             ),
+            Self::ProcessTableFull { what, .. } => {
+                write!(f, "{code}: a table of the process is full: {what}")
+            }
         }
     }
 }
@@ -385,5 +397,11 @@ mod tests {
             refusals[2].to_string(),
             "gpu.no_usable_adapter: no adapter meets the floor and may be taken (3 listed, 2 under the floor, 1 on the processor refused by gpu.adapter.allow_software)"
         );
+        let foreign = GpuError::ProcessTableFull {
+            code: t3dd_alloc::AccountsFull.code(),
+            what: "an account",
+        };
+        assert_eq!(foreign.code(), t3dd_alloc::AccountsFull.code());
+        assert!(foreign.to_string().starts_with(foreign.code().as_str()));
     }
 }

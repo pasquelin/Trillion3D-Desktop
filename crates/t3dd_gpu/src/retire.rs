@@ -32,16 +32,16 @@ use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, TryLockError};
 
-use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_alloc::MemoryAccount;
 use t3dd_base::RawHandle;
-use t3dd_collections::{BoundedQueue, NameId, intern};
+use t3dd_collections::{BoundedQueue, NameId};
 
 use crate::backend::objects::NativeSlot;
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::binding::{SamplerDesc, ViewResource};
 use crate::device::GpuDevice;
 use crate::memory::budget::{BudgetChange, MemoryBudget, MemoryPressure};
-use crate::memory::heap::HeapBlocks;
+use crate::memory::heap::{HeapBlocks, account_and_name};
 use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind, TextureDesc};
 use crate::memory::suballoc::Range;
 use crate::memory::upload_ring::UploadRing;
@@ -49,10 +49,18 @@ use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::{BindIndex, HeapId, SamplerIndex};
 use crate::queue::QueueMap;
-use crate::settings::memory::{ObjectSizes, dedicated_min_rule};
+use crate::settings::memory::{
+    OBJECTS_HIGHEST, ObjectSizes, RESOURCE_SLOTS_HIGHEST, dedicated_min_rule,
+};
 
 /// Fixed (structure): where the state of a slot starts in its word, after its generation.
 const STATE_SHIFT: u32 = u32::BITS;
+/// Fixed (structure): the bits of the state, once shifted.
+const STATE_MASK: u64 = 0b11;
+/// Fixed (structure): where the count of the dependants starts in the word, after the state.
+const COUNT_SHIFT: u32 = STATE_SHIFT + STATE_MASK.count_ones();
+/// Fixed (structure): the most dependants the word of a slot counts.
+const COUNT_MAX: u64 = u64::MAX >> COUNT_SHIFT;
 /// Fixed (structure): the state of a free slot.
 const FREE: u64 = 0;
 /// Fixed (structure): the state of a live slot.
@@ -61,6 +69,14 @@ const LIVE: u64 = 1;
 const RETIRING: u64 = 2;
 /// Fixed (structure): the state of a retiring slot that waits on its dependants, in no queue.
 const AWAITING_DEPENDANTS: u64 = 3;
+
+// The count of a word never overflows: an object is named at most by every view of the
+// resource table, or by every buffer and texture placed in a heap, all at their highest bounds.
+const _: () = assert!(
+    RESOURCE_SLOTS_HIGHEST as u64 <= COUNT_MAX
+        && OBJECTS_HIGHEST as u64 + OBJECTS_HIGHEST as u64 <= COUNT_MAX
+);
+
 /// Fixed (format): the account of the upload ring, and the name of its buffer.
 const UPLOAD_ACCOUNT: &str = "gpu.upload_ring";
 
@@ -122,12 +138,13 @@ pub(crate) struct ViewInfo {
 pub(crate) struct ObjectSlots<I> {
     table: &'static str,
     setting: &'static str,
-    /// Per slot: its generation, then its state.
+    /// Per slot, one word: its generation, its state, and the count of the live objects that
+    /// name it (the views of a resource, the resources placed in a heap). Every change of the
+    /// state or of the count is one compare-exchange on this word, at its generation, so that
+    /// a dependant never reaches the next occupant of a slot taken again.
     words: Box<[AtomicU64]>,
     /// Per slot: the rank and the generation of its native slot.
     natives: Box<[AtomicU64]>,
-    /// Per slot: the live objects that name it (views of a resource, resources of a heap).
-    dependants: Box<[AtomicU32]>,
     /// The device of the native slots.
     device: AtomicU32,
     free: BoundedQueue<u32>,
@@ -135,14 +152,29 @@ pub(crate) struct ObjectSlots<I> {
     info: Mutex<Vec<Option<I>>>,
 }
 
-/// The parts of a word.
-fn word_of(generation: u32, state: u64) -> u64 {
-    u64::from(generation) | state << STATE_SHIFT
+/// The word of a slot of `generation`, in `state`, named by `count` live objects.
+fn word_of(generation: u32, state: u64, count: u64) -> u64 {
+    u64::from(generation) | state << STATE_SHIFT | count << COUNT_SHIFT
 }
 
 /// The generation in a word.
 fn generation_of(word: u64) -> u32 {
     u32::try_from(word & u64::from(u32::MAX)).unwrap_or(0)
+}
+
+/// The state in a word.
+fn state_of(word: u64) -> u64 {
+    word >> STATE_SHIFT & STATE_MASK
+}
+
+/// The count of the dependants in a word.
+fn count_of(word: u64) -> u64 {
+    word >> COUNT_SHIFT
+}
+
+/// A count of dependants as the commands show it.
+fn narrow(count: u64) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 /// An index of the arrays.
@@ -163,10 +195,9 @@ impl<I: Copy> ObjectSlots<I> {
             table,
             setting,
             words: (0..slots)
-                .map(|_| AtomicU64::new(word_of(1, FREE)))
+                .map(|_| AtomicU64::new(word_of(1, FREE, 0)))
                 .collect(),
             natives: (0..slots).map(|_| AtomicU64::new(0)).collect(),
-            dependants: (0..slots).map(|_| AtomicU32::new(0)).collect(),
             device: AtomicU32::new(0),
             free,
             info: Mutex::new(Vec::with_capacity(slots)),
@@ -218,9 +249,10 @@ impl<I: Copy> ObjectSlots<I> {
             u64::from(native.generation()) << u32::BITS | u64::from(native.rank()),
             Ordering::Relaxed,
         );
-        self.dependants[slot].store(0, Ordering::Relaxed);
         let generation = generation_of(self.words[slot].load(Ordering::Relaxed));
-        self.words[slot].store(word_of(generation, LIVE), Ordering::Release);
+        // Release: whoever reads the word live (acquire) sees the native slot and the
+        // information written above.
+        self.words[slot].store(word_of(generation, LIVE, 0), Ordering::Release);
         RawHandle::new(
             index,
             NonZeroU32::new(generation).unwrap_or(NonZeroU32::MIN),
@@ -237,11 +269,22 @@ impl<I: Copy> ObjectSlots<I> {
         )
     }
 
-    /// The word of the slot of `handle`, when it is of its generation.
+    /// The word of the slot of `handle`, and the slot, when it is of its generation.
     fn word(&self, handle: RawHandle) -> Option<(usize, u64)> {
         let slot = widen(handle.index());
+        // Acquire: a word read live shows the native slot and the information its
+        // publication wrote before it (release).
         let word = self.words.get(slot)?.load(Ordering::Acquire);
-        (generation_of(word) == handle.generation().get()).then_some((slot, word >> STATE_SHIFT))
+        (generation_of(word) == handle.generation().get()).then_some((slot, word))
+    }
+
+    /// The refusal of `handle` for a word that is not live: `gpu.use_after_destroy` while it
+    /// retires, `gpu.stale_handle` once it is gone.
+    fn not_live(word: Option<(usize, u64)>, object: &'static str) -> GpuError {
+        match word.map(|(_, word)| state_of(word)) {
+            Some(RETIRING | AWAITING_DEPENDANTS) => GpuError::UseAfterDestroy { object },
+            _ => GpuError::StaleHandle { object },
+        }
     }
 
     /// The live object of `handle`, its index and its native slot: one acquire load.
@@ -253,10 +296,32 @@ impl<I: Copy> ObjectSlots<I> {
         object: &'static str,
     ) -> Result<(u32, NativeSlot), GpuError> {
         match self.word(handle) {
-            Some((slot, LIVE)) => Ok((handle.index(), self.native(slot))),
-            Some((_, RETIRING | AWAITING_DEPENDANTS)) => Err(GpuError::UseAfterDestroy { object }),
-            _ => Err(GpuError::StaleHandle { object }),
+            Some((slot, word)) if state_of(word) == LIVE => Ok((handle.index(), self.native(slot))),
+            found => Err(Self::not_live(found, object)),
         }
+    }
+
+    /// Changes the word of the slot of `handle` by `change`, at its generation, until the
+    /// exchange holds or `change` refuses: the word before the change, or the refusal.
+    /// Acquire and release on success: a dependant taken sees the publication of what it
+    /// names, and a state written here is seen with everything done before it.
+    fn update(
+        &self,
+        handle: RawHandle,
+        mut change: impl FnMut(u64) -> Option<u64>,
+    ) -> Result<u64, Option<u64>> {
+        let Some(cell) = self.words.get(widen(handle.index())) else {
+            return Err(None);
+        };
+        let generation = handle.generation().get();
+        cell.try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+            if generation_of(word) == generation {
+                change(word)
+            } else {
+                None
+            }
+        })
+        .map_err(Some)
     }
 
     /// The handle of the live object in the slot `index`: for an object named by its case.
@@ -276,82 +341,86 @@ impl<I: Copy> ObjectSlots<I> {
             index,
             NonZeroU32::new(generation_of(word)).unwrap_or(NonZeroU32::MIN),
         );
-        match word >> STATE_SHIFT {
+        match state_of(word) {
             LIVE => Ok(handle),
             RETIRING | AWAITING_DEPENDANTS => Err(GpuError::AlreadyRetiring),
             _ => Err(GpuError::StaleHandle { object }),
         }
     }
 
-    /// Marks the object of `handle` retiring: its native slot. Refused when it is gone or
-    /// retiring already; nothing is marked then.
+    /// Marks the object of `handle` retiring, its dependants kept: its native slot. Refused
+    /// when it is gone or retiring already; nothing is marked then.
     pub(crate) fn mark(
         &self,
         handle: RawHandle,
         object: &'static str,
     ) -> Result<NativeSlot, GpuError> {
-        let Some((slot, state)) = self.word(handle) else {
-            return Err(GpuError::StaleHandle { object });
-        };
-        match state {
-            LIVE => {
-                let generation = handle.generation().get();
-                self.words[slot]
-                    .compare_exchange(
-                        word_of(generation, LIVE),
-                        word_of(generation, RETIRING),
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
-                    .map_err(|_| GpuError::AlreadyRetiring)?;
-                Ok(self.native(slot))
-            }
-            RETIRING | AWAITING_DEPENDANTS => Err(GpuError::AlreadyRetiring),
-            _ => Err(GpuError::StaleHandle { object }),
+        let generation = handle.generation().get();
+        match self.update(handle, |word| {
+            (state_of(word) == LIVE).then(|| word_of(generation, RETIRING, count_of(word)))
+        }) {
+            Ok(_) => Ok(self.native(widen(handle.index()))),
+            Err(Some(word)) if generation_of(word) == generation => Err(GpuError::AlreadyRetiring),
+            Err(_) => Err(GpuError::StaleHandle { object }),
         }
     }
 
-    /// Moves the state of the slot of `handle` from `from` to `to`, when it is still `from`
-    /// in its generation: whether it moved. Sequentially consistent, so that a parking and
-    /// the departure of the last dependant always see one another (see `park`).
-    fn shift(&self, handle: RawHandle, from: u64, to: u64) -> bool {
+    /// Takes one dependant on the live object of `handle`, before anything that names it is
+    /// made: its index and its native slot. Refused, nothing taken, when it retires
+    /// (`gpu.use_after_destroy`) or is gone (`gpu.stale_handle`).
+    pub(crate) fn take_dependant(
+        &self,
+        handle: RawHandle,
+        object: &'static str,
+    ) -> Result<(u32, NativeSlot), GpuError> {
         let generation = handle.generation().get();
-        self.words.get(widen(handle.index())).is_some_and(|word| {
-            word.compare_exchange(
-                word_of(generation, from),
-                word_of(generation, to),
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            )
-            .is_ok()
-        })
+        match self.update(handle, |word| {
+            (state_of(word) == LIVE).then(|| word_of(generation, LIVE, count_of(word) + 1))
+        }) {
+            Ok(_) => Ok((handle.index(), self.native(widen(handle.index())))),
+            Err(word) => Err(Self::not_live(
+                word.map(|word| (widen(handle.index()), word))
+                    .filter(|(_, word)| generation_of(*word) == generation),
+                object,
+            )),
+        }
+    }
+
+    /// Gives back one dependant of the object of `handle`, at its generation: true when it
+    /// was the last one of an object parked on its dependants, which is retiring again in the
+    /// same exchange and must be put back into a queue.
+    pub(crate) fn drop_dependant(&self, handle: RawHandle) -> bool {
+        let generation = handle.generation().get();
+        let before = self.update(handle, |word| {
+            let count = count_of(word).checked_sub(1)?;
+            let state = match state_of(word) {
+                AWAITING_DEPENDANTS if count == 0 => RETIRING,
+                state => state,
+            };
+            Some(word_of(generation, state, count))
+        });
+        matches!(before, Ok(word) if state_of(word) == AWAITING_DEPENDANTS && count_of(word) == 1)
     }
 
     /// Parks the retiring object of `handle`, named by a dependant, out of every queue: true
     /// when it waits now, and the departure of its last dependant puts it back; false when
-    /// its dependants all left meanwhile, and it may be released at once. At the service
-    /// point. The parking is written before the count is read again, and a departure lowers
-    /// the count before it reads the state, all four sequentially consistent: one of the two
-    /// sees the other, and the one compare-exchange back to retiring that succeeds owns the
-    /// request, so that it is neither lost nor pushed twice.
+    /// no dependant names it, and it may be released at once. One exchange on its word, which
+    /// its dependants change too, so that one of the two always sees the other.
     pub(crate) fn park(&self, handle: RawHandle) -> bool {
-        if !self.shift(handle, RETIRING, AWAITING_DEPENDANTS) {
-            return false;
-        }
-        let left = self
-            .dependants
-            .get(widen(handle.index()))
-            .is_none_or(|count| count.load(Ordering::SeqCst) == 0);
-        !(left && self.shift(handle, AWAITING_DEPENDANTS, RETIRING))
+        let generation = handle.generation().get();
+        self.update(handle, |word| {
+            (state_of(word) == RETIRING && count_of(word) != 0)
+                .then(|| word_of(generation, AWAITING_DEPENDANTS, count_of(word)))
+        })
+        .is_ok()
     }
 
     /// The native slot of the retiring object of `handle`, and its dependants.
     pub(crate) fn retiring(&self, handle: RawHandle) -> Option<(NativeSlot, u32)> {
         match self.word(handle) {
-            Some((slot, RETIRING)) => Some((
-                self.native(slot),
-                self.dependants[slot].load(Ordering::Acquire),
-            )),
+            Some((slot, word)) if state_of(word) == RETIRING => {
+                Some((self.native(slot), narrow(count_of(word))))
+            }
             _ => None,
         }
     }
@@ -362,36 +431,19 @@ impl<I: Copy> ObjectSlots<I> {
         let slot = widen(handle.index());
         let kept = self.info().get_mut(slot).and_then(Option::take);
         let next = handle.generation().get().checked_add(1).unwrap_or(1);
-        self.words[slot].store(word_of(next, FREE), Ordering::Release);
+        // Release: the next occupant, published after its take from the free queue, follows
+        // the reading of what this one kept.
+        self.words[slot].store(word_of(next, FREE, 0), Ordering::Release);
         self.put_back(handle.index());
         kept
-    }
-
-    /// One more live object names the slot `index`.
-    pub(crate) fn add_dependant(&self, index: u32) {
-        if let Some(count) = self.dependants.get(widen(index)) {
-            count.fetch_add(1, Ordering::AcqRel);
-        }
-    }
-
-    /// One object that named the slot of `handle` is released: true when it was the last one
-    /// of an object parked on its dependants, which is retiring again and must be put back
-    /// into a queue (see `park` for the order).
-    pub(crate) fn drop_dependant(&self, handle: RawHandle) -> bool {
-        let Some(count) = self.dependants.get(widen(handle.index())) else {
-            return false;
-        };
-        let before = count.try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-            count.checked_sub(1)
-        });
-        before == Ok(1) && self.shift(handle, AWAITING_DEPENDANTS, RETIRING)
     }
 
     /// What the slot `index` holds, live or retiring: read by the commands, off the frame.
     pub(crate) fn held_at(&self, index: u32) -> Option<Held<I>> {
         let slot = widen(index);
+        // Acquire: the information of a slot read held was written before its publication.
         let word = self.words.get(slot)?.load(Ordering::Acquire);
-        let state = word >> STATE_SHIFT;
+        let state = state_of(word);
         if state == FREE {
             return None;
         }
@@ -399,7 +451,7 @@ impl<I: Copy> ObjectSlots<I> {
         Some(Held {
             handle: RawHandle::new(index, NonZeroU32::new(generation_of(word))?),
             retiring: state != LIVE,
-            dependants: self.dependants[slot].load(Ordering::Acquire),
+            dependants: narrow(count_of(word)),
             info,
         })
     }
@@ -508,20 +560,13 @@ impl DeviceObjects {
         backend: &dyn DeviceBackend,
     ) -> Result<Self, GpuError> {
         let sizes = options.objects.sizes(capabilities.profile());
+        let (account, name) = account_and_name(UPLOAD_ACCOUNT)?;
         let ring = BufferDesc {
             bytes: 0,
             kind: MemoryKind::Upload,
             usage: BufferUsage::default(),
-            account: declare_account(UPLOAD_ACCOUNT).map_err(|_| GpuError::TableFull {
-                table: "memory accounts",
-                capacity: u32::from(u16::MAX),
-                setting: "none (a format of 16 bits)",
-            })?,
-            name: intern(UPLOAD_ACCOUNT).map_err(|_| GpuError::TableFull {
-                table: "names",
-                capacity: u32::MAX,
-                setting: "names.max_bytes",
-            })?,
+            account,
+            name,
         };
         let requests = NonZeroUsize::new(widen(sizes.retire_capacity)).unwrap_or(NonZeroUsize::MIN);
         let upload = UploadRing::new(backend, &sizes, ring)?;

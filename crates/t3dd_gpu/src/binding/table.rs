@@ -30,22 +30,29 @@ impl GpuDevice {
     pub fn create_view(&self, view: &ViewDesc) -> Result<BindIndex, GpuError> {
         let objects = &self.objects;
         let backend = self.backend_ref();
-        let (resource, slots) = match view.resource {
-            ViewResource::Buffer(buffer) => {
-                let (index, native) = objects.buffers.live(buffer.raw(), "buffer")?;
-                if !backend.is_ready(native) {
-                    return Err(GpuError::NotResidentYet);
-                }
-                ((index, native), &objects.buffers)
+        if let ViewResource::Buffer(buffer) = view.resource {
+            let (_, native) = objects.buffers.live(buffer.raw(), "buffer")?;
+            if !backend.is_ready(native) {
+                return Err(GpuError::NotResidentYet);
             }
-            ViewResource::Texture(texture) => (
-                objects.textures.live(texture.raw(), "texture")?,
-                &objects.textures,
-            ),
-        };
-        let (index, native) = resource;
+        }
         let case = objects.views.take()?;
-        slots.add_dependant(index);
+        // The dependant is taken before anything native is made: one compare-exchange that
+        // holds only on the live resource of this generation, so that a view never names a
+        // resource being destroyed, nor the next occupant of its slot.
+        let taken = match view.resource {
+            ViewResource::Buffer(buffer) => objects.buffers.take_dependant(buffer.raw(), "buffer"),
+            ViewResource::Texture(texture) => {
+                objects.textures.take_dependant(texture.raw(), "texture")
+            }
+        };
+        let native = match taken {
+            Ok((_, native)) => native,
+            Err(error) => {
+                objects.views.put_back(case);
+                return Err(error);
+            }
+        };
         match backend.create(&CreateRequest::View {
             desc: view,
             resource: native,

@@ -15,8 +15,8 @@ use t3dd_gpu::reference::{
 };
 use t3dd_gpu::{
     AdapterId, AdapterKind, ApiFamily, BufferDesc, BufferUsage, DeviceObject, DeviceOptions,
-    FloorVerdict, GpuDevice, GpuSystem, MemoryKind, QueueRole, SamplerDesc, TextureDesc,
-    TextureFormat, TextureUsage, TimelinePoint, ViewDesc, ViewResource,
+    FloorVerdict, GpuDevice, GpuSystem, HeapDesc, MemoryKind, Placement, QueueRole, SamplerDesc,
+    TextureDesc, TextureFormat, TextureUsage, TimelinePoint, ViewDesc, ViewResource,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -67,6 +67,19 @@ fn round(device: &GpuDevice, ranges: &mut t3dd_gpu::RangeBuffer, round: u32) {
             writable: false,
         })
         .unwrap_or_else(|error| panic!("a view: {error}"));
+    // A heap of its owner, a buffer placed in it: its dependant taken on the heap, which is
+    // destroyed first and waits on the buffer.
+    let heap = device
+        .create_heap(&HeapDesc {
+            bytes: 1 << 20,
+            kind: MemoryKind::Device,
+            account,
+            name,
+        })
+        .unwrap_or_else(|error| panic!("a heap: {error}"));
+    let placed = device
+        .create_buffer(&buffer(4_096), Some(Placement { heap, offset: 0 }))
+        .unwrap_or_else(|error| panic!("a placed buffer: {error}"));
     let sampler = device
         .create_sampler(&SamplerDesc::default())
         .unwrap_or_else(|error| panic!("a sampler: {error}"));
@@ -107,6 +120,8 @@ fn round(device: &GpuDevice, ranges: &mut t3dd_gpu::RangeBuffer, round: u32) {
     ranges.send(&mut |_, bytes| sent += bytes.len());
     ranges.give_range(range);
     for object in [
+        DeviceObject::Heap(heap),
+        DeviceObject::Buffer(placed),
         DeviceObject::View(view),
         DeviceObject::Sampler(sampler),
         DeviceObject::Texture(texture),
@@ -122,7 +137,7 @@ fn round(device: &GpuDevice, ranges: &mut t3dd_gpu::RangeBuffer, round: u32) {
     for _ in 0..SERVICE_POINTS {
         released += device.serve_objects().released;
     }
-    assert_eq!(released, 5, "everything destroyed is released");
+    assert_eq!(released, 7, "everything destroyed is released");
     assert!(sent > 0);
 }
 

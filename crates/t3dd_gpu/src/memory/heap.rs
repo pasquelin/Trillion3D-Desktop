@@ -16,12 +16,16 @@ use std::sync::{Mutex, PoisonError};
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_collections::{NameId, intern};
 
-use crate::backend::objects::{CreateRequest, NativePlacement, NativeSlot, ResourceDesc};
+use t3dd_base::HasErrorCode;
+
+use crate::backend::objects::{
+    CreateRequest, Footprint, NativePlacement, NativeSlot, ResourceDesc,
+};
 use crate::device::GpuDevice;
 use crate::memory::kinds::{
-    BufferDesc, HeapDesc, MemoryKind, Placement, ResourceState, TextureDesc,
+    BufferDesc, DeviceObject, HeapDesc, MemoryKind, Placement, ResourceState, TextureDesc,
 };
-use crate::memory::suballoc::SubAllocator;
+use crate::memory::suballoc::{Range, SubAllocator};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, HeapId, TextureId};
 use crate::retire::{Backing, HeapInfo, ResourceInfo, RetiredKind};
@@ -43,8 +47,26 @@ pub(crate) struct HeapBlocks {
 /// What the lock of the blocks holds.
 struct BlockSet {
     ranges: SubAllocator,
-    /// For each block open, its heap and its kind of memory; the index is the block's number.
-    open: Vec<Option<OpenBlock>>,
+    /// For each number of block, what it is; the index is the block's number.
+    open: Vec<BlockSlot>,
+}
+
+/// A number of block: free, kept while its heap is made outside the lock, or open.
+#[derive(Clone, Copy, Debug)]
+enum BlockSlot {
+    Free,
+    Making,
+    Open(OpenBlock),
+}
+
+impl BlockSlot {
+    /// The block, when it is open.
+    fn open(self) -> Option<OpenBlock> {
+        match self {
+            Self::Open(block) => Some(block),
+            Self::Free | Self::Making => None,
+        }
+    }
 }
 
 /// A block open.
@@ -64,20 +86,11 @@ impl HeapBlocks {
         let nodes = resources
             .saturating_add(resources)
             .saturating_add(sizes.max_heaps);
-        let account = declare_account(BLOCK_ACCOUNT).map_err(|_| GpuError::TableFull {
-            table: "memory accounts",
-            capacity: u32::from(u16::MAX),
-            setting: "none (a format of 16 bits)",
-        })?;
-        let name = intern(BLOCK_ACCOUNT).map_err(|_| GpuError::TableFull {
-            table: "names",
-            capacity: u32::MAX,
-            setting: "names.max_bytes",
-        })?;
+        let (account, name) = account_and_name(BLOCK_ACCOUNT)?;
         Ok(Self {
             inner: Mutex::new(BlockSet {
                 ranges: SubAllocator::new(sizes.max_heaps, nodes),
-                open: (0..sizes.max_heaps).map(|_| None).collect(),
+                open: (0..sizes.max_heaps).map(|_| BlockSlot::Free).collect(),
             }),
             block_bytes: sizes.block_bytes,
             account,
@@ -99,8 +112,7 @@ impl HeapBlocks {
         let set = self.lock();
         set.open
             .get(usize::try_from(block).ok()?)
-            .copied()
-            .flatten()
+            .and_then(|slot| slot.open())
             .map(|open| open.heap)
     }
 
@@ -110,13 +122,27 @@ impl HeapBlocks {
         let mut blocks = 0;
         let mut taken = 0;
         for (number, block) in set.open.iter().enumerate() {
-            if block.is_some() {
+            if block.open().is_some() {
                 blocks += 1;
                 taken += u32::try_from(number).map_or(0, |number| set.ranges.taken_bytes(number));
             }
         }
         (blocks, taken)
     }
+}
+
+/// The account `name` and the interned name `name`: what a part of the device that takes
+/// memory of its own carries. Refused with the code of the crate that keeps the table.
+pub(crate) fn account_and_name(name: &'static str) -> Result<(MemoryAccount, NameId), GpuError> {
+    let account = declare_account(name).map_err(|full| GpuError::ProcessTableFull {
+        code: full.code(),
+        what: "an account of the memory",
+    })?;
+    let interned = intern(name).map_err(|refused| GpuError::ProcessTableFull {
+        code: refused.code(),
+        what: "an interned name",
+    })?;
+    Ok((account, interned))
 }
 
 impl GpuDevice {
@@ -255,6 +281,9 @@ impl GpuDevice {
 
     /// Makes the native resource `resource` of `kind`: at the placement its owner gives, of its
     /// own allocation from `gpu.heap.dedicated_min_bytes` on, sub-allocated in a block below.
+    /// A placed resource takes its dependant on its heap before it is made; the native calls
+    /// are made outside the lock of the blocks, so that a service point never waits behind
+    /// one.
     fn place<'d>(
         &self,
         resource: ResourceDesc<'_>,
@@ -265,19 +294,23 @@ impl GpuDevice {
         let backend = self.backend_ref();
         let objects = &self.objects;
         if let Some(at) = at {
-            let (heap, native) = objects.heaps.live(at.heap.raw(), "heap")?;
-            let slot = backend.create(&request(Some(NativePlacement {
+            let (_, native) = objects.heaps.take_dependant(at.heap.raw(), "heap")?;
+            return match backend.create(&request(Some(NativePlacement {
                 heap: native,
                 offset: at.offset,
-            })))?;
-            objects.heaps.add_dependant(heap);
-            return Ok((
-                slot,
-                Backing::Placed {
-                    heap: at.heap,
-                    offset: at.offset,
-                },
-            ));
+            }))) {
+                Ok(slot) => Ok((
+                    slot,
+                    Backing::Placed {
+                        heap: at.heap,
+                        offset: at.offset,
+                    },
+                )),
+                Err(error) => {
+                    objects.dependant_left(RetiredKind::Heap, at.heap.raw());
+                    Err(error)
+                }
+            };
         }
         let footprint = backend.footprint(resource)?;
         if footprint.bytes >= objects.dedicated_min_bytes()
@@ -285,77 +318,103 @@ impl GpuDevice {
         {
             return Ok((backend.create(&request(None))?, Backing::Own));
         }
-        let blocks = &objects.blocks;
-        let mut set = blocks.lock();
-        // Every open block of the kind is tried, in the order of their numbers: a few per
-        // device.
-        let BlockSet { ranges, open } = &mut *set;
-        let mut taken = open.iter().enumerate().find_map(|(number, block)| {
-            let block = (*block).filter(|block| block.kind == kind)?;
-            ranges
-                .take(
-                    u32::try_from(number).ok()?,
-                    footprint.bytes,
-                    footprint.align,
-                )
-                .map(|range| (range, block))
-        });
-        if taken.is_none() {
-            let Some(number) = set.open.iter().position(Option::is_none) else {
-                return Err(GpuError::TableFull {
-                    table: "heaps",
-                    capacity: u32::try_from(set.open.len()).unwrap_or(u32::MAX),
-                    setting: "gpu.objects.max_heaps",
-                });
-            };
-            let number = u32::try_from(number).unwrap_or(u32::MAX);
-            if !set.ranges.open_block(number, blocks.block_bytes) {
-                return Err(GpuError::TableFull {
-                    table: "ranges of the blocks",
-                    capacity: u32::MAX,
-                    setting: "gpu.objects.max_buffers",
-                });
-            }
-            let desc = HeapDesc {
-                bytes: blocks.block_bytes,
-                kind,
-                account: blocks.account,
-                name: blocks.name,
-            };
-            let (heap, native) = match self.make_heap(&desc, Some(number)) {
-                Ok(made) => made,
-                Err(error) => {
-                    set.ranges.close_block(number);
-                    return Err(error);
-                }
-            };
-            let block = OpenBlock { heap, native, kind };
-            set.open[usize::try_from(number).unwrap_or(usize::MAX)] = Some(block);
-            taken = set
-                .ranges
-                .take(number, footprint.bytes, footprint.align)
-                .map(|range| (range, block));
-        }
-        let Some((range, block)) = taken else {
-            return Err(GpuError::OutOfBounds {
-                what: "a resource in a block",
-            });
-        };
+        let (range, block) = self.block_range(kind, footprint)?;
         match backend.create(&request(Some(NativePlacement {
             heap: block.native,
             offset: range.offset,
         }))) {
-            Ok(slot) => {
-                if let Ok((heap, _)) = objects.heaps.live(block.heap.raw(), "heap") {
-                    objects.heaps.add_dependant(heap);
-                }
-                Ok((slot, Backing::Block(range)))
-            }
+            Ok(slot) => Ok((slot, Backing::Block(range))),
             Err(error) => {
-                set.ranges.give(range);
+                objects.blocks.lock().ranges.give(range);
+                objects.dependant_left(RetiredKind::Heap, block.heap.raw());
                 Err(error)
             }
         }
+    }
+
+    /// A range of `footprint` in an open block of `kind`, its dependant taken on the block: in
+    /// the first block that holds it, or in a block made for it, its heap made outside the
+    /// lock.
+    fn block_range(
+        &self,
+        kind: MemoryKind,
+        footprint: Footprint,
+    ) -> Result<(Range, OpenBlock), GpuError> {
+        let blocks = &self.objects.blocks;
+        let heaps = &self.objects.heaps;
+        let number = {
+            let mut set = blocks.lock();
+            let BlockSet { ranges, open } = &mut *set;
+            // Every open block of the kind is tried, in the order of their numbers: a few per
+            // device. The dependant is taken under the lock, so that no trim sees the block
+            // empty in between.
+            let found = open.iter().enumerate().find_map(|(number, slot)| {
+                let block = slot.open().filter(|block| block.kind == kind)?;
+                ranges
+                    .take(
+                        u32::try_from(number).ok()?,
+                        footprint.bytes,
+                        footprint.align,
+                    )
+                    .map(|range| (range, block))
+            });
+            if let Some((range, block)) = found {
+                return match heaps.take_dependant(block.heap.raw(), "heap") {
+                    Ok(_) => Ok((range, block)),
+                    Err(error) => {
+                        ranges.give(range);
+                        Err(error)
+                    }
+                };
+            }
+            let Some(number) = open.iter().position(|slot| matches!(slot, BlockSlot::Free)) else {
+                return Err(GpuError::TableFull {
+                    table: "heaps",
+                    capacity: u32::try_from(open.len()).unwrap_or(u32::MAX),
+                    setting: "gpu.objects.max_heaps",
+                });
+            };
+            open[number] = BlockSlot::Making;
+            number
+        };
+        let block_number = u32::try_from(number).unwrap_or(u32::MAX);
+        let desc = HeapDesc {
+            bytes: blocks.block_bytes,
+            kind,
+            account: blocks.account,
+            name: blocks.name,
+        };
+        let made = self.make_heap(&desc, Some(block_number));
+        let mut set = blocks.lock();
+        let (heap, native) = match made {
+            Ok(made) => made,
+            Err(error) => {
+                set.open[number] = BlockSlot::Free;
+                return Err(error);
+            }
+        };
+        let block = OpenBlock { heap, native, kind };
+        if !set.ranges.open_block(block_number, blocks.block_bytes) {
+            set.open[number] = BlockSlot::Free;
+            drop(set);
+            // The heap holds nothing yet: given back at the next service point.
+            let _ = self.destroy(DeviceObject::Heap(heap));
+            return Err(GpuError::TableFull {
+                table: "ranges of the blocks",
+                capacity: u32::MAX,
+                setting: "gpu.objects.max_buffers",
+            });
+        }
+        set.open[number] = BlockSlot::Open(block);
+        let range = set
+            .ranges
+            .take(block_number, footprint.bytes, footprint.align)
+            .ok_or(GpuError::OutOfBounds {
+                what: "a resource in a block",
+            })?;
+        // A heap just made, live: the dependant is never refused.
+        heaps.take_dependant(heap.raw(), "heap")?;
+        Ok((range, block))
     }
 
     /// Gives back the memory the resource `info` released held: its own allocation, its range
@@ -374,9 +433,10 @@ impl GpuDevice {
                 match set
                     .open
                     .get(usize::try_from(range.block).unwrap_or(usize::MAX))
+                    .and_then(|slot| slot.open())
                 {
-                    Some(Some(block)) => block.heap,
-                    _ => return,
+                    Some(block) => block.heap,
+                    None => return,
                 }
             }
         };
@@ -393,7 +453,7 @@ impl GpuDevice {
             let Ok(block) = u32::try_from(number) else {
                 break;
             };
-            let Some(open) = set.open[number] else {
+            let Some(open) = set.open[number].open() else {
                 continue;
             };
             if !set.ranges.is_empty(block) {
@@ -402,7 +462,7 @@ impl GpuDevice {
             freed += objects.blocks.block_bytes;
             if !dry_run {
                 set.ranges.close_block(block);
-                set.open[number] = None;
+                set.open[number] = BlockSlot::Free;
                 retire(open.heap);
             }
         }

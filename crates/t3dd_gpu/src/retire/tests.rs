@@ -1002,23 +1002,25 @@ fn range_buffer_sends_only_changes() {
 }
 
 #[test]
-fn buffer_view_on_a_retiring_buffer_is_refused_and_takes_nothing() {
+fn view_on_a_resource_being_destroyed_is_refused() {
     let device = device(&DeviceOptions::default());
-    let buffer = device
-        .create_buffer(&buffer_desc(256), None)
-        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let texture = device
+        .create_texture(&texture_desc(8), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
     device
-        .destroy(DeviceObject::Buffer(buffer))
+        .destroy(DeviceObject::Texture(texture))
         .unwrap_or_else(|error| panic!("destroyed: {error}"));
     let held = device.objects.views.held_count();
     assert_eq!(
         device.create_view(&ViewDesc {
-            resource: ViewResource::Buffer(buffer),
+            resource: ViewResource::Texture(texture),
             writable: false,
         }),
-        Err(GpuError::UseAfterDestroy { object: "buffer" })
+        Err(GpuError::UseAfterDestroy { object: "texture" })
     );
+    // Nothing taken: no case, no dependant; the texture leaves at once.
     assert_eq!(device.objects.views.held_count(), held);
+    assert_eq!(device.serve_objects().released, 1);
     let sampler = device
         .create_sampler(&SamplerDesc::default())
         .unwrap_or_else(|error| panic!("a sampler: {error}"));
@@ -1026,4 +1028,43 @@ fn buffer_view_on_a_retiring_buffer_is_refused_and_takes_nothing() {
         reference(&device).sampler_case(sampler),
         Some(CaseContent::Object { .. })
     ));
+}
+
+#[test]
+fn a_dependant_of_a_case_taken_again_never_reaches_its_next_occupant() {
+    use crate::backend::objects::NativeSlot;
+    use crate::retire::ObjectSlots;
+    // One slot, so that the next occupant takes the case of the one before.
+    let slots: ObjectSlots<u32> = ObjectSlots::new("tests", "none", 1);
+    let native = NativeSlot::new(0, 1, 0);
+    let first = slots.publish(
+        slots.take().unwrap_or_else(|error| panic!("{error}")),
+        native,
+        1,
+    );
+    // A creation read the first occupant live, then was suspended; it is destroyed and
+    // released, and its case taken again.
+    slots
+        .mark(first, "test")
+        .unwrap_or_else(|error| panic!("marked: {error}"));
+    assert!(!slots.park(first), "no dependant: released at once");
+    slots.release(first);
+    let next = slots.publish(
+        slots.take().unwrap_or_else(|error| panic!("{error}")),
+        native,
+        2,
+    );
+    assert_eq!(next.index(), first.index());
+    // The suspended creation takes its dependant now: refused, nothing taken.
+    assert_eq!(
+        slots.take_dependant(first, "test"),
+        Err(GpuError::StaleHandle { object: "test" })
+    );
+    assert!(!slots.drop_dependant(first));
+    // The next occupant, destroyed, leaves at once: no ghost dependant holds it.
+    slots
+        .mark(next, "test")
+        .unwrap_or_else(|error| panic!("marked: {error}"));
+    assert!(!slots.park(next), "the next occupant is named by nothing");
+    assert_eq!(slots.retiring(next).map(|(_, count)| count), Some(0));
 }
