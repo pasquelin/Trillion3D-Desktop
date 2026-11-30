@@ -4,9 +4,11 @@
 //! two steps, the instants of a shutter, and the refusal of an instant not kept; and no
 //! allocation once its columns and its queue have their size.
 
-use t3dd_alloc::{FrameBuffer, MemoryAccount, declare_account};
+mod l4_common;
+
+use t3dd_alloc::{FrameBuffer, declare_account};
 use t3dd_base::{TickIndex, TrackId};
-use t3dd_frame::clock::{SimClock, SimInstant};
+use t3dd_frame::clock::SimInstant;
 use t3dd_frame::interp::{
     CpuInterpolation, DisplayInstant, InterpolatedTransform, InterpolationMode, codes,
 };
@@ -15,39 +17,13 @@ use t3dd_frame::ring::FrameSlot;
 use t3dd_frame::settings::FrameInterpolationSettings;
 use t3dd_math::{Quat, Vec3, WorldPosition};
 
-/// The track of the tests.
-const TRACK: TrackId = TrackId::from_raw(0);
+use l4_common::{TRACK, account, close_step, member_record, step_clock};
 
 /// The duration of a step, in nanoseconds of simulated time.
 const STEP: u64 = 8_000_000;
 
 /// The steps a slot holds at most.
 const SLOT_STEPS: usize = 8;
-
-/// The account of the buffers of the tests.
-fn account() -> MemoryAccount {
-    declare_account("test.frame.l4").unwrap_or_else(|_| panic!("an account"))
-}
-
-/// The clock of step `tick`.
-fn clock(tick: u64) -> SimClock {
-    SimClock {
-        tick: TickIndex(tick),
-        start: SimInstant(tick * STEP),
-        end: SimInstant((tick + 1) * STEP),
-    }
-}
-
-/// The record of entity `instance` at `position`, followed by the processor.
-fn record(instance: u32, extra: u32, position: [f64; 3], rotation: Quat) -> TransformRecord {
-    TransformRecord::new(
-        instance,
-        flags::CPU_MEMBER | extra,
-        WorldPosition::from_array(position),
-        rotation,
-        Vec3::ONE,
-    )
-}
 
 /// A slot of the steps `first ..` whose display sets published `steps[i]` at step
 /// `first + i`.
@@ -59,30 +35,11 @@ fn slot_of(first: u64, steps: &[Vec<TransformRecord>]) -> FrameSlot {
         close_step(
             &mut slot,
             &mut case,
-            first + at as u64,
+            step_clock(first + at as u64, STEP),
             records.iter().copied(),
         );
     }
     slot
-}
-
-/// Closes step `tick` in `slot`, its display sets having published `records`, written in
-/// `case` then exchanged against the lane of the slot.
-fn close_step(
-    slot: &mut FrameSlot,
-    case: &mut FrameBuffer<TransformRecord>,
-    tick: u64,
-    records: impl IntoIterator<Item = TransformRecord>,
-) {
-    case.recycle();
-    for record in records {
-        case.push(record);
-    }
-    slot.publication_mut().sets_mut().exchange(case);
-    assert!(
-        slot.close_tick(clock(tick)).is_ok(),
-        "the slot holds its steps"
-    );
 }
 
 /// A generator of numbers, the same on every machine.
@@ -154,7 +111,7 @@ impl Truth {
                 if self.jumps[k][entity] {
                     extra |= flags::TELEPORT;
                 }
-                record(
+                member_record(
                     entity as u32,
                     extra,
                     self.positions[k][entity],
@@ -241,9 +198,14 @@ fn interpolation_never_slides_a_jump() {
     let mut interpolation = CpuInterpolation::new(TRACK, account(), 1, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), 1);
     let steps = [
-        vec![record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY)],
-        vec![record(0, flags::TELEPORT, [50.0, 0.0, 0.0], Quat::IDENTITY)],
-        vec![record(0, 0, [52.0, 0.0, 0.0], Quat::IDENTITY)],
+        vec![member_record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY)],
+        vec![member_record(
+            0,
+            flags::TELEPORT,
+            [50.0, 0.0, 0.0],
+            Quat::IDENTITY,
+        )],
+        vec![member_record(0, 0, [52.0, 0.0, 0.0], Quat::IDENTITY)],
     ];
     interpolation.apply(&slot_of(0, &steps));
     let at = |tau| DisplayInstant {
@@ -268,7 +230,7 @@ fn interpolation_never_slides_a_jump() {
     interpolation.set_snap_distance(10.0);
     interpolation.apply(&slot_of(
         3,
-        &[vec![record(0, 0, [80.0, 0.0, 0.0], Quat::IDENTITY)]],
+        &[vec![member_record(0, 0, [80.0, 0.0, 0.0], Quat::IDENTITY)]],
     ));
     interpolation.sample(
         at(3 * STEP + STEP / 2),
@@ -288,8 +250,8 @@ fn interpolation_keeps_far_positions_to_the_millimetre() {
     interpolation.apply(&slot_of(
         0,
         &[
-            vec![record(0, flags::CPU_IN, from, Quat::IDENTITY)],
-            vec![record(0, 0, to, Quat::IDENTITY)],
+            vec![member_record(0, flags::CPU_IN, from, Quat::IDENTITY)],
+            vec![member_record(0, 0, to, Quat::IDENTITY)],
         ],
     ));
     interpolation.sample(
@@ -322,7 +284,7 @@ fn interpolation_turns_within_half_a_degree() {
         .enumerate()
         .map(|(k, &angle)| {
             let extra = if k == 0 { flags::CPU_IN } else { 0 };
-            vec![record(
+            vec![member_record(
                 0,
                 extra,
                 [0.0; 3],
@@ -364,8 +326,8 @@ fn interpolation_counts_an_image_past_the_steps_and_extrapolates_one_step() {
     interpolation.apply(&slot_of(
         0,
         &[
-            vec![record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY)],
-            vec![record(0, 0, [4.0, 0.0, 0.0], Quat::IDENTITY)],
+            vec![member_record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY)],
+            vec![member_record(0, 0, [4.0, 0.0, 0.0], Quat::IDENTITY)],
         ],
     ));
     let past = DisplayInstant {
@@ -393,8 +355,8 @@ fn interpolation_counts_an_image_past_the_steps_and_extrapolates_one_step() {
     fresh.apply(&slot_of(
         0,
         &[
-            vec![record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY)],
-            vec![record(0, 0, [4.0, 0.0, 0.0], Quat::IDENTITY)],
+            vec![member_record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY)],
+            vec![member_record(0, 0, [4.0, 0.0, 0.0], Quat::IDENTITY)],
         ],
     ));
     fresh.sample(far_past, InterpolationMode::Extrapolate, &mut out);
@@ -413,8 +375,8 @@ fn interpolation_shows_the_last_state_as_published() {
         Vec3::from_array([0.267_261_24, 0.534_522_5, 0.801_783_7]),
         1.234,
     );
-    let first = record(0, flags::CPU_IN, [0.1, 0.2, 0.3], Quat::IDENTITY);
-    let last = record(0, 0, [0.7, -1.9, 2.3], turned);
+    let first = member_record(0, flags::CPU_IN, [0.1, 0.2, 0.3], Quat::IDENTITY);
+    let last = member_record(0, 0, [0.7, -1.9, 2.3], turned);
     let mut interpolation = CpuInterpolation::new(TRACK, account(), 1, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), 1);
     interpolation.apply(&slot_of(0, &[vec![first], vec![last]]));
@@ -457,7 +419,7 @@ fn interpolation_queues_only_its_set_and_counts_its_queue() {
         )
     });
     let mixed: Vec<TransformRecord> =
-        core::iter::once(record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY))
+        core::iter::once(member_record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY))
             .chain(late)
             .collect();
     interpolation.apply(&slot_of(0, &[mixed]));
@@ -465,7 +427,7 @@ fn interpolation_queues_only_its_set_and_counts_its_queue() {
     // Many records of its set: the queue grows, and its account with it; all given back when
     // it falls.
     let own: Vec<TransformRecord> = (0..64)
-        .map(|instance| record(instance, flags::CPU_IN, [0.0; 3], Quat::IDENTITY))
+        .map(|instance| member_record(instance, flags::CPU_IN, [0.0; 3], Quat::IDENTITY))
         .collect();
     interpolation.apply(&slot_of(1, &[own]));
     assert!(reserved() - before >= made + 63 * record_bytes);
@@ -479,8 +441,8 @@ fn interpolation_follows_the_set_in_and_out() {
     let mut out = FrameBuffer::new(account(), 2);
     let steps = [
         vec![
-            record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY),
-            record(1, flags::CPU_IN, [1.0; 3], Quat::IDENTITY),
+            member_record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY),
+            member_record(1, flags::CPU_IN, [1.0; 3], Quat::IDENTITY),
         ],
         // Entity 1 leaves the set; a record of the late set alone is not followed.
         vec![TransformRecord::new(
@@ -499,7 +461,7 @@ fn interpolation_follows_the_set_in_and_out() {
                 Quat::IDENTITY,
                 Vec3::ONE,
             ),
-            record(2, flags::CPU_IN, [2.0; 3], Quat::IDENTITY),
+            member_record(2, flags::CPU_IN, [2.0; 3], Quat::IDENTITY),
         ],
     ];
     interpolation.apply(&slot_of(0, &steps));
@@ -630,9 +592,9 @@ fn interpolation_allocates_nothing_once_warm() {
             let extra = if first == 0 { flags::CPU_IN } else { 0 };
             let records = (0..ENTITIES as u32).map(|entity| {
                 let x = (first + step) as f64 + f64::from(entity);
-                record(entity, extra, [x, 0.0, 0.0], Quat::IDENTITY)
+                member_record(entity, extra, [x, 0.0, 0.0], Quat::IDENTITY)
             });
-            close_step(slot, case, first + step, records);
+            close_step(slot, case, step_clock(first + step, STEP), records);
         }
     };
     // Warm: every column, the queue and the lanes take their size.

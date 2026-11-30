@@ -16,11 +16,12 @@ mod commands;
     reason = "the helpers of the conductor's tests, shared whole: this program uses their registry of settings only"
 )]
 mod l2_common;
+mod l4_common;
 
 use core::num::NonZeroU32;
 
-use t3dd_alloc::{FrameBuffer, declare_account};
-use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_alloc::FrameBuffer;
+use t3dd_base::{Nanos, Rate, TickIndex};
 use t3dd_frame::cadence::{
     CadenceCase, CadenceInputs, CadenceLock, DelayMeter, DelayRules, OutputCadence, StageRules,
     choose_cadence,
@@ -28,16 +29,17 @@ use t3dd_frame::cadence::{
 use t3dd_frame::clock::{RealAnchor, SimClock, SimInstant, SimSpeed};
 use t3dd_frame::interp::{CpuInterpolation, InterpolatedTransform, InterpolationMode, codes};
 use t3dd_frame::pacing::DisplayCadence;
-use t3dd_frame::publish::{TransformRecord, flags};
+use t3dd_frame::publish::TransformRecord;
 use t3dd_frame::ring::FrameSlot;
 use t3dd_frame::settings::{FrameCadenceSettings, FrameInterpolationSettings};
-use t3dd_math::{Quat, Vec3, WorldPosition};
+use t3dd_math::Quat;
 use t3dd_settings::{
     PublishTarget, PublishedCopies, SettingValue, SettingsPublisher, SettingsVersion,
 };
 
 use l2_common::facts::session_write;
 use l2_common::settings::{TrialSettings, key};
+use l4_common::{TRACK, account, close_step, member_record};
 
 /// The period of a display at `hz` images per second, in nanoseconds, rounded.
 fn period(hz: f64) -> u64 {
@@ -293,31 +295,17 @@ fn interpolation_delay_refuses_rules_out_of_their_range() {
     assert_eq!(meter.rules(), rules(64));
 }
 
-/// The account of the records of the tests.
-fn account() -> t3dd_alloc::MemoryAccount {
-    declare_account("test.frame.l4.cadence").unwrap_or_else(|_| panic!("an account"))
-}
-
 /// How long after it was due a step is taken by an image, in the tests that publish steps.
 const TAKEN_NS: u64 = 1_500_000;
 
 /// The slot of the one step `tick`, under the real anchor of the tests, holding the record of
 /// one entity of the set the processor interpolates, written in `case`.
 fn slot_of_step(tick: u64, case: &mut FrameBuffer<TransformRecord>) -> FrameSlot {
-    let mut slot = FrameSlot::new(TrackId::from_raw(0), 4);
+    let mut slot = FrameSlot::new(TRACK, 4);
     slot.restart(TickIndex(tick));
-    let publication = slot.publication_mut();
-    publication.set_real_anchor(anchor());
-    case.recycle();
-    case.push(TransformRecord::new(
-        0,
-        flags::CPU_MEMBER,
-        WorldPosition::ORIGIN,
-        Quat::IDENTITY,
-        Vec3::ONE,
-    ));
-    publication.sets_mut().exchange(case);
-    assert!(slot.close_tick(step_clock(tick)).is_ok());
+    slot.publication_mut().set_real_anchor(anchor());
+    let record = member_record(0, 0, [0.0; 3], Quat::IDENTITY);
+    close_step(&mut slot, case, step_clock(tick), [record]);
     slot
 }
 
@@ -447,7 +435,7 @@ impl Stage {
         }
         let mut stage = Self {
             cadence,
-            interpolation: CpuInterpolation::new(TrackId::from_raw(0), account(), 1, 4),
+            interpolation: CpuInterpolation::new(TRACK, account(), 1, 4),
             case: FrameBuffer::new(account(), 1),
             out: FrameBuffer::new(account(), 1),
             next: 0,
@@ -602,16 +590,12 @@ fn interpolation_delay_is_taken_again_after_the_latest_is_shown() {
 
 /// The clock of step `tick` at 120 steps a second.
 fn step_clock(tick: u64) -> SimClock {
-    SimClock {
-        tick: TickIndex(tick),
-        start: SimInstant(tick * STEP_NS),
-        end: SimInstant((tick + 1) * STEP_NS),
-    }
+    l4_common::step_clock(tick, STEP_NS)
 }
 
 #[test]
 fn each_step_keeps_the_anchor_of_its_lot() {
-    let mut slot = FrameSlot::new(TrackId::from_raw(0), 4);
+    let mut slot = FrameSlot::new(TRACK, 4);
     slot.restart(TickIndex(0));
     // A lot of one step under one anchor; a second lot adds its step under another.
     let first = anchor();
@@ -654,7 +638,7 @@ fn cadence_allocates_nothing_once_warm() {
     let mut version = project(&mut registry, &[quantile]);
     assert!(image_start(&mut changed, &mut version, "wall"));
     let stage = StageRules::default();
-    let mut slot = FrameSlot::new(TrackId::from_raw(0), 4);
+    let mut slot = FrameSlot::new(TRACK, 4);
     let displays = [
         inputs(120.0, InterpolationMode::Auto),
         inputs(144.0, InterpolationMode::Auto),
