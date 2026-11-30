@@ -76,8 +76,8 @@ pub use encode::{
 pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
 pub use event::{WakeOutcome, Watcher};
 pub use memory::{
-    BufferDesc, BufferUsage, HeapCreator, HeapDesc, MemoryKind, NewHeap, TextureDesc,
-    TextureFormat, TextureUsage, ViewDesc,
+    BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc, MemoryKind, NewHeap, ResourceDesc,
+    TextureDesc, TextureFormat, TextureUsage, ViewDesc,
 };
 pub use pool::{
     BackgroundPool, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted, PoolSizes, Reservoir,

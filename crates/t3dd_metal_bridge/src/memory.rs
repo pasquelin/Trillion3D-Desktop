@@ -28,7 +28,7 @@ use objc2_metal::{
     MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
 
-use crate::device::ObjectKind;
+use crate::device::{BridgeDevice, ObjectKind};
 use crate::residency::ServiceHome;
 use crate::table::{NativeSlot, NativeTable, ViewWait};
 use crate::{BridgeError, keep_forever};
@@ -774,6 +774,67 @@ pub(crate) fn new_heap(
     Ok(OwnedHeap(heap))
 }
 
+/// A resource whose room in a heap is asked (F6 `resource_footprint`): a buffer or a 2D texture,
+/// as its placement would describe it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceDesc {
+    /// A buffer.
+    Buffer(BufferDesc),
+    /// A 2D texture.
+    Texture(TextureDesc),
+}
+
+/// The room a resource takes in a heap (F6, P10), as the device gives it: its bytes, and the
+/// multiple its offset keeps, a power of two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Footprint {
+    /// The bytes it takes from its offset.
+    pub bytes: u64,
+    /// The multiple of bytes its offset keeps.
+    pub align: u64,
+}
+
+/// The length and the options of a buffer of `desc`, its description checked (P9).
+fn buffer_shape(
+    desc: &BufferDesc,
+    limits: &MemoryLimits,
+) -> Result<(usize, MTLResourceOptions), BridgeError> {
+    check_buffer(desc, limits)?;
+    let length = usize::try_from(desc.bytes).map_err(|_| BridgeError::InvalidDescription)?;
+    Ok((length, desc.kind.options()))
+}
+
+impl BridgeDevice {
+    /// The room a resource of `desc` takes in a heap, before it is placed (F6; P9, P10): its
+    /// description checked as its placement checks it (`gpu.invalid_description`), then the size
+    /// and the alignment the device gives for it, the very two a placement compares its offset
+    /// with. An alignment the device would give that is not a power of two is refused
+    /// (`gpu.native_refused`). Off the image.
+    ///
+    /// Cost: one message to the device; for a texture, its native description made first.
+    pub fn resource_footprint(&self, desc: &ResourceDesc) -> Result<Footprint, BridgeError> {
+        let limits = self.memory_limits();
+        let need = match desc {
+            ResourceDesc::Buffer(buffer) => {
+                let (length, options) = buffer_shape(buffer, limits)?;
+                self.native()
+                    .heapBufferSizeAndAlignWithLength_options(length, options)
+            }
+            ResourceDesc::Texture(texture) => {
+                check_texture(texture, limits)?;
+                self.native()
+                    .heapTextureSizeAndAlignWithDescriptor(&texture_descriptor(texture))
+            }
+        };
+        let bytes = u64::try_from(need.size).map_err(|_| BridgeError::NativeRefused)?;
+        let align = u64::try_from(need.align).map_err(|_| BridgeError::NativeRefused)?;
+        if !align.is_power_of_two() {
+            return Err(BridgeError::NativeRefused);
+        }
+        Ok(Footprint { bytes, align })
+    }
+}
+
 /// Checks a placement (P10): the offset aligned on what the device asks for this resource, and
 /// the resource inside the heap. Two comparisons, an addition checked against overflow.
 fn check_placement(
@@ -803,12 +864,10 @@ pub(crate) fn place_buffer(
     offset: u64,
     limits: &MemoryLimits,
 ) -> Result<BufferObject, BridgeError> {
-    check_buffer(desc, limits)?;
+    let (length, options) = buffer_shape(desc, limits)?;
     if desc.kind != creator.desc.kind {
         return Err(BridgeError::InvalidDescription);
     }
-    let length = usize::try_from(desc.bytes).map_err(|_| BridgeError::InvalidDescription)?;
-    let options = desc.kind.options();
     let need = device.heapBufferSizeAndAlignWithLength_options(length, options);
     let offset = check_placement(offset, need.size, need.align, creator.desc.bytes)?;
     // SAFETY: P10 — `offset` is a multiple of the alignment the device gives for this length and
@@ -1200,4 +1259,91 @@ pub(crate) fn give_back(object: Option<Arc<NativeObject>>, table: &BindTable) {
         table.give_back(case);
     }
     drop(object);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::{options, paths};
+    use crate::device::open;
+    use crate::test_support::Must;
+
+    /// The bytes of the buffer of the test: not a multiple of any alignment of the device.
+    const PLACED_BUFFER_BYTES: u64 = 1000;
+
+    /// The side of the texture of the test, in texels.
+    const PLACED_TEXTURE_SIDE: u32 = 64;
+
+    /// `footprint_matches_the_heap_placement` (F6, P10): for a buffer and a texture, the room the
+    /// device gives is the one a placement keeps to: in a heap of exactly its bytes, the resource
+    /// is placed at the start, and refused one alignment further; in a heap of its bytes and one
+    /// alignment, it is placed at that alignment, and refused at half of it (an alignment above
+    /// one). A description a placement refuses is refused alike. On each path.
+    #[test]
+    fn footprint_matches_the_heap_placement() {
+        for (adapter, api) in paths() {
+            let mut opened = open(adapter, &options(api)).must();
+            let buffer = ResourceDesc::Buffer(BufferDesc {
+                bytes: PLACED_BUFFER_BYTES,
+                kind: MemoryKind::Device,
+                usage: BufferUsage::COPY_SOURCE,
+                upload_ring: false,
+            });
+            let texture = ResourceDesc::Texture(TextureDesc {
+                width: PLACED_TEXTURE_SIDE,
+                height: PLACED_TEXTURE_SIDE,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsage::SHADER_READ,
+                kind: MemoryKind::Device,
+            });
+            for desc in [buffer, texture] {
+                let Footprint { bytes, align } = opened.device.resource_footprint(&desc).must();
+                assert!(bytes > 0 && align.is_power_of_two(), "{api:?}: {desc:?}");
+                let half = (align > 1).then_some(align / 2);
+                for (heap_bytes, fits, refused) in
+                    [(bytes, 0, Some(align)), (bytes + align, align, half)]
+                {
+                    let heap = opened
+                        .device
+                        .create_heap(&HeapDesc {
+                            bytes: heap_bytes,
+                            kind: MemoryKind::Device,
+                        })
+                        .must();
+                    let mut creator = opened.service.make_resident(&opened.device, heap).must();
+                    let device = &opened.device;
+                    let mut place = |offset| match &desc {
+                        ResourceDesc::Buffer(buffer) => {
+                            device.place_buffer(&mut creator, buffer, offset)
+                        }
+                        ResourceDesc::Texture(texture) => {
+                            device.place_texture(&mut creator, texture, offset)
+                        }
+                    };
+                    if let Some(refused) = refused {
+                        assert_eq!(
+                            place(refused).err(),
+                            Some(BridgeError::OutOfBounds),
+                            "{api:?}: {desc:?} at {refused} of a heap of {heap_bytes} bytes"
+                        );
+                    }
+                    assert!(
+                        place(fits).is_ok(),
+                        "{api:?}: {desc:?} at {fits} of a heap of {heap_bytes} bytes"
+                    );
+                }
+            }
+            let empty = ResourceDesc::Buffer(BufferDesc {
+                bytes: 0,
+                kind: MemoryKind::Device,
+                usage: BufferUsage::COPY_SOURCE,
+                upload_ring: false,
+            });
+            assert_eq!(
+                opened.device.resource_footprint(&empty).err(),
+                Some(BridgeError::InvalidDescription),
+                "{api:?}"
+            );
+        }
+    }
 }

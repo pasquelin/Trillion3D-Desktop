@@ -702,6 +702,11 @@ impl BridgeDevice {
         &self.counts
     }
 
+    /// The limits a creation is compared with (P9).
+    pub(crate) fn memory_limits(&self) -> &MemoryLimits {
+        &self.limits
+    }
+
     /// The largest side of a 2D texture on this device (P9, P53).
     #[inline]
     pub(crate) fn largest_texture_side(&self) -> u32 {
