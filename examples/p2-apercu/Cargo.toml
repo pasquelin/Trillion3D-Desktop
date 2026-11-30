@@ -24,6 +24,9 @@ t3dd_ecs = { path = "../../crates/t3dd_ecs" }
 t3dd_reflect = { path = "../../crates/t3dd_reflect" }
 t3dd_base = { path = "../../crates/t3dd_base" }
 t3dd_alloc = { path = "../../crates/t3dd_alloc" }
+# The maths of the view in space: vectors, quaternions, the perspective projection, the plane of the
+# cut, the ray of a pick.
+t3dd_math = { path = "../../crates/t3dd_math" }
 
 [lints]
 workspace = true

@@ -1,0 +1,1133 @@
+//! The view in space: the world of the swarm seen in perspective, from a camera that turns around
+//! it. **Drawn on the processor** into the image the bridge presents, not by a renderer of the
+//! engine, which is not written yet: a floor of lines, the three axes at the origin, and each
+//! entity as a cube of its colour, its faces lit by one fixed light, hidden behind one another by
+//! a buffer of depth.
+//!
+//! The maths are the engine's (`t3dd_math`): the rotation of the camera is a quaternion, the view a
+//! rigid transform and its inverse, the projection the engine's perspective without a far plane,
+//! its depth reversed (1 at the near plane, towards 0 far away), the cut at the near plane a
+//! `Plane`. The projection, the cuts and the filling are functions of their values alone, which the
+//! tests call without a window.
+//!
+//! What is behind the camera is cut at the near plane before anything is projected; what falls out
+//! of the view is cut at its edges: no line crosses the image, nothing is drawn outside the view,
+//! and a camera inside a cube sees none of its faces. Nothing is allocated per image: the buffer of
+//! depth is reserved once for the largest screen.
+
+use std::f32::consts::TAU;
+
+use t3dd_math::projection::perspective_infinite_reverse;
+use t3dd_math::transcendental::pow_f32;
+use t3dd_math::{Affine, Mat4, Plane, Quat, Vec3, Vec4};
+
+use crate::canvas::{Canvas, Pixel, rgb};
+use crate::font;
+use crate::swarm::{CUBE_HALF, Swarm, Tint};
+
+/// The vertical field of view of the camera, in radians (about 57 degrees).
+const FIELD_OF_VIEW: f32 = 1.0;
+
+/// The distance of the near plane, in metres: what is nearer is cut.
+const NEAR: f32 = 0.1;
+
+/// The point the camera turns around and looks at, in metres: the middle of the box of the
+/// world, a little above the floor.
+const TARGET: Vec3 = Vec3::new(0.0, 1.5, 0.0);
+
+/// The camera at the start: its turn around the vertical axis, its height as an angle above the
+/// floor (both in radians), and its distance to the target, in metres.
+const START_YAW: f32 = 0.65;
+const START_PITCH: f32 = 0.42;
+const START_DISTANCE: f32 = 28.0;
+
+/// The highest and lowest the camera goes, in radians: never straight above nor below, where its
+/// turn around the vertical axis would have no meaning.
+const MAX_PITCH: f32 = 1.45;
+const MIN_PITCH: f32 = -1.45;
+
+/// The nearest and farthest the camera goes from its target, in metres.
+const MIN_DISTANCE: f32 = 0.5;
+const MAX_DISTANCE: f32 = 150.0;
+
+/// The turn of a key press, in radians.
+const KEY_TURN: f32 = 0.1;
+
+/// The turn of a drag of the mouse, in radians per point moved.
+const DRAG_TURN_PER_POINT: f32 = 0.006;
+
+/// The factor of the distance at one step closer (a key, or a line of the wheel).
+const ZOOM_FACTOR: f32 = 1.12;
+
+/// The lines of the floor, every [`GRID_STEP`] metres, from minus this many steps to this many.
+const GRID_LINES: i32 = 12;
+
+/// The space between two lines of the floor, in metres.
+const GRID_STEP: f32 = 1.0;
+
+/// Every so many lines of the floor, one brighter.
+const GRID_MAJOR: i32 = 5;
+
+/// A line of the floor, and a brighter one.
+const GRID_INK: Pixel = rgb(48, 54, 72);
+const GRID_MAJOR_INK: Pixel = rgb(82, 90, 116);
+
+/// The thickness of a line of the floor, and of an axis, in points.
+const GRID_POINTS: f64 = 1.0;
+const AXIS_POINTS: f64 = 2.0;
+
+/// The length of an axis drawn at the origin, in metres.
+const AXIS_LENGTH: f32 = 3.0;
+
+/// The height of the axes above the floor, in metres: above its lines, never mixed with them.
+const AXIS_LIFT: f32 = 0.01;
+
+/// The axes x, y and z, and their colours.
+const AXES: [(Vec3, Pixel); 3] = [
+    (Vec3::X, rgb(235, 70, 70)),
+    (Vec3::Y, rgb(90, 210, 90)),
+    (Vec3::Z, rgb(80, 140, 255)),
+];
+
+/// Where the fixed light comes from (towards it), in the world; made of unit length at its use.
+const LIGHT_TOWARDS: Vec3 = Vec3::new(0.35, 1.0, 0.55);
+
+/// The light every face receives, and the share the fixed light adds to a face that faces it.
+const AMBIENT: f32 = 0.35;
+const DIFFUSE: f32 = 0.65;
+
+/// Past this many entities, each is drawn as a dot rather than a cube: the cubes of millions of
+/// entities, filled by the processor, would take seconds an image.
+const CUBES_AT_MOST: u64 = 40_000;
+
+/// The side of the dot of an entity, in points.
+const DOT_ENTITY_POINTS: f64 = 1.0;
+
+/// The words in the view, top left: what it is, and how to move the camera.
+const LABELS: [&str; 2] = [
+    "3D VIEW OF THE WORLD, DRAWN BY THE PROCESSOR: THE ENGINE HAS NO RENDERER YET",
+    "DRAG OR A D W S: TURN  |  WHEEL OR Z X: CLOSER, FARTHER  |  C: CAMERA BACK",
+];
+
+/// The ink of the words in the view.
+const LABEL_INK: Pixel = rgb(150, 160, 185);
+
+/// The side of a dot of the words, in points, and the space around them, in dots.
+const LABEL_DOT_POINTS: f64 = 1.0;
+const LABEL_MARGIN_DOTS: i64 = 6;
+const LABEL_GAP_DOTS: i64 = 3;
+
+/// The fingerprint of the view reads one pixel in so many, across and down.
+const FINGERPRINT_STRIDE: usize = 5;
+
+/// Fixed (format): the start and the factor of the hash of a fingerprint (64-bit FNV-1a).
+const FINGERPRINT_START: u64 = 0xcbf2_9ce4_8422_2325;
+const FINGERPRINT_FACTOR: u64 = 0x0100_0000_01b3;
+
+/// The depth of the background: as far as can be (the depth is reversed, nearer is larger).
+const FAR: f32 = 0.0;
+
+/// A triangle whose area on the screen is less than this, in square pixels, covers nothing.
+const MIN_AREA: f32 = 1.0e-6;
+
+/// Fixed (math): a half, and the square root of three (the half diagonal of a cube of half side 1).
+const HALF: f32 = 0.5;
+const SQRT_3: f32 = 1.732_050_8;
+
+/// Fixed (format): the vertices of a polygon of four once cut by one plane, at most.
+const CUT_MAX: usize = 5;
+
+/// Fixed (format): the corners and the faces of a cube.
+const CORNERS: usize = 8;
+const FACES: usize = 6;
+
+/// A face of a cube: its normal, outwards, and its four corners in turn (a corner `k` is on the
+/// side of plus on the axis x when its bit 0 is set, on y for bit 1, on z for bit 2).
+#[derive(Debug, Clone, Copy)]
+struct Face {
+    normal: Vec3,
+    corners: [usize; 4],
+}
+
+/// The six faces of a cube.
+const CUBE_FACES: [Face; FACES] = [
+    Face {
+        normal: Vec3::X,
+        corners: [1, 3, 7, 5],
+    },
+    Face {
+        normal: Vec3::new(-1.0, 0.0, 0.0),
+        corners: [0, 2, 6, 4],
+    },
+    Face {
+        normal: Vec3::Y,
+        corners: [2, 3, 7, 6],
+    },
+    Face {
+        normal: Vec3::new(0.0, -1.0, 0.0),
+        corners: [0, 1, 5, 4],
+    },
+    Face {
+        normal: Vec3::Z,
+        corners: [4, 5, 7, 6],
+    },
+    Face {
+        normal: Vec3::new(0.0, 0.0, -1.0),
+        corners: [0, 1, 3, 2],
+    },
+];
+
+/// The camera: it turns around [`TARGET`] and looks at it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Camera {
+    /// Its turn around the vertical axis, in radians.
+    yaw: f32,
+    /// Its height, as an angle above the floor seen from the target, in radians.
+    pitch: f32,
+    /// Its distance to the target, in metres.
+    distance: f32,
+}
+
+impl Camera {
+    /// The camera at the start.
+    pub(crate) const START: Self = Self {
+        yaw: START_YAW,
+        pitch: START_PITCH,
+        distance: START_DISTANCE,
+    };
+
+    /// Turns it by `across` radians around the vertical axis and raises it by `up` radians, within
+    /// its bounds.
+    pub(crate) fn turn(&mut self, across: f32, up: f32) {
+        self.yaw = (self.yaw + across).rem_euclid(TAU);
+        self.pitch = (self.pitch + up).clamp(MIN_PITCH, MAX_PITCH);
+    }
+
+    /// Brings it `steps` steps closer to its target (farther for a negative count), within its
+    /// bounds.
+    pub(crate) fn approach(&mut self, steps: f32) {
+        self.distance =
+            (self.distance * pow_f32(ZOOM_FACTOR, -steps)).clamp(MIN_DISTANCE, MAX_DISTANCE);
+    }
+
+    /// The turn of a key press, as `turn` takes it: `(across, up)` in steps of a key.
+    pub(crate) fn turn_by_keys(&mut self, across: f32, up: f32) {
+        self.turn(across * KEY_TURN, up * KEY_TURN);
+    }
+
+    /// Its rotation: raised, then turned around the vertical axis.
+    fn rotation(&self) -> Quat {
+        Quat::from_axis_angle(Vec3::Y, self.yaw)
+            .mul_quat(Quat::from_axis_angle(Vec3::X, -self.pitch))
+    }
+
+    /// Where it is, in the world.
+    pub(crate) fn eye(&self) -> Vec3 {
+        TARGET + self.rotation().rotate(Vec3::Z * self.distance)
+    }
+
+    /// The transform from the world to its view: it looks along minus z, y up.
+    pub(crate) fn view(&self) -> Affine {
+        Affine::from_scale_rotation_translation(Vec3::ONE, self.rotation(), self.eye()).inverse()
+    }
+}
+
+/// The turn a drag of the mouse from `from` to `to` (in pixels, `scale` pixels to the point) gives
+/// the camera, `(across, up)` in radians: dragged to the right, the world turns to the right;
+/// dragged down, the camera rises.
+pub(crate) fn drag_turn(from: (f64, f64), to: (f64, f64), scale: f64) -> (f32, f32) {
+    let per_pixel = f64::from(DRAG_TURN_PER_POINT) / scale.max(f64::MIN_POSITIVE);
+    (
+        (-(to.0 - from.0) * per_pixel) as f32,
+        ((to.1 - from.1) * per_pixel) as f32,
+    )
+}
+
+/// The rectangle of the image the view fills, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Viewport {
+    pub(crate) left: i64,
+    pub(crate) top: i64,
+    pub(crate) width: i64,
+    pub(crate) height: i64,
+}
+
+impl Viewport {
+    /// Whether it holds no pixel.
+    fn is_empty(&self) -> bool {
+        self.width <= 0 || self.height <= 0
+    }
+
+    /// Its right edge and its bottom edge, outside it.
+    fn right(&self) -> i64 {
+        self.left + self.width
+    }
+
+    fn bottom(&self) -> i64 {
+        self.top + self.height
+    }
+
+    /// Whether the point `x`, `y` of the image, in pixels, is in it.
+    pub(crate) fn contains(&self, (x, y): (f64, f64)) -> bool {
+        let (x, y) = (x.floor(), y.floor());
+        x >= self.left as f64
+            && x < self.right() as f64
+            && y >= self.top as f64
+            && y < self.bottom() as f64
+    }
+
+    /// Its middle, in pixels.
+    pub(crate) fn middle(&self) -> (f64, f64) {
+        (
+            self.left as f64 + self.width as f64 / 2.0,
+            self.top as f64 + self.height as f64 / 2.0,
+        )
+    }
+}
+
+/// A point on the screen: its place in pixels, and its depth (reversed: 1 at the near plane,
+/// towards 0 far away).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ScreenPoint {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) depth: f32,
+}
+
+impl ScreenPoint {
+    /// The point a share `t` of the way to `other`, its depth with it (the depth is affine on the
+    /// screen).
+    fn towards(self, other: Self, t: f32) -> Self {
+        Self {
+            x: self.x + (other.x - self.x) * t,
+            y: self.y + (other.y - self.y) * t,
+            depth: self.depth + (other.depth - self.depth) * t,
+        }
+    }
+}
+
+/// The near plane of the view: a point of the view is in front of it when its signed distance is
+/// not negative.
+fn near_plane() -> Plane {
+    Plane::new(Vec3::new(0.0, 0.0, -1.0), -NEAR)
+}
+
+/// The point `point` of the view through `projection`, onto `viewport`: `None` when it is not in
+/// front of the eye. `t3dd_math` gives the product of two matrices: the point is the first column
+/// of the second.
+pub(crate) fn project(projection: &Mat4, viewport: Viewport, point: Vec3) -> Option<ScreenPoint> {
+    let column = Mat4::from_cols(
+        Vec4::new(point.x, point.y, point.z, 1.0),
+        Vec4::ZERO,
+        Vec4::ZERO,
+        Vec4::ZERO,
+    );
+    let clip = projection.mul_mat4(column).x_axis;
+    if clip.w <= 0.0 || !clip.w.is_finite() {
+        return None;
+    }
+    let (across, up) = (clip.x / clip.w, clip.y / clip.w);
+    Some(ScreenPoint {
+        x: viewport.left as f32 + (across + 1.0) * HALF * viewport.width as f32,
+        y: viewport.top as f32 + (1.0 - up) * HALF * viewport.height as f32,
+        depth: clip.z / clip.w,
+    })
+}
+
+/// The part of the convex `polygon` on the inner side of `plane`, into `out`: its count of
+/// vertices, 0 when nothing is left. A polygon of four at most.
+pub(crate) fn cut(plane: &Plane, polygon: &[Vec3], out: &mut [Vec3; CUT_MAX]) -> usize {
+    let mut count = 0;
+    let mut push = |point: Vec3| {
+        if let Some(slot) = out.get_mut(count) {
+            *slot = point;
+            count += 1;
+        }
+    };
+    for (index, &from) in polygon.iter().enumerate() {
+        let to = polygon[(index + 1) % polygon.len()];
+        let (from_distance, to_distance) = (plane.signed_distance(from), plane.signed_distance(to));
+        if from_distance >= 0.0 {
+            push(from);
+        }
+        if (from_distance >= 0.0) != (to_distance >= 0.0) {
+            push(from.lerp(to, from_distance / (from_distance - to_distance)));
+        }
+    }
+    count
+}
+
+/// The part of the segment from `from` to `to` on the inner side of `plane`, if any.
+pub(crate) fn cut_segment(plane: &Plane, from: Vec3, to: Vec3) -> Option<(Vec3, Vec3)> {
+    let (from_distance, to_distance) = (plane.signed_distance(from), plane.signed_distance(to));
+    match (from_distance >= 0.0, to_distance >= 0.0) {
+        (true, true) => Some((from, to)),
+        (false, false) => None,
+        _ => {
+            let crossing = from.lerp(to, from_distance / (from_distance - to_distance));
+            Some(if from_distance >= 0.0 {
+                (from, crossing)
+            } else {
+                (crossing, to)
+            })
+        }
+    }
+}
+
+/// The part of the segment from `from` to `to` inside `viewport`, if any: cut at its four edges.
+pub(crate) fn cut_to_viewport(
+    viewport: Viewport,
+    from: ScreenPoint,
+    to: ScreenPoint,
+) -> Option<(ScreenPoint, ScreenPoint)> {
+    let (across, down) = (to.x - from.x, to.y - from.y);
+    let (mut enter, mut leave) = (0.0_f32, 1.0_f32);
+    for (towards, room) in [
+        (-across, from.x - viewport.left as f32),
+        (across, viewport.right() as f32 - from.x),
+        (-down, from.y - viewport.top as f32),
+        (down, viewport.bottom() as f32 - from.y),
+    ] {
+        if towards == 0.0 {
+            if room < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let at = room / towards;
+        if towards < 0.0 {
+            enter = enter.max(at);
+        } else {
+            leave = leave.min(at);
+        }
+        if enter > leave || !at.is_finite() {
+            return None;
+        }
+    }
+    Some((from.towards(to, enter), from.towards(to, leave)))
+}
+
+/// `color`, its light scaled by `factor`.
+fn shaded(color: Pixel, factor: f32) -> Pixel {
+    let [blue, green, red, alpha] = color;
+    let scale = |channel: u8| (f32::from(channel) * factor).min(f32::from(u8::MAX)) as u8;
+    [scale(blue), scale(green), scale(red), alpha]
+}
+
+/// What the view draws into: the image, and the depth of each pixel of the view.
+pub(crate) struct Target<'a> {
+    canvas: &'a mut Canvas,
+    /// The depth of each pixel of the viewport, rows packed top to bottom.
+    depth: &'a mut [f32],
+    viewport: Viewport,
+}
+
+impl<'a> Target<'a> {
+    /// A target of the `viewport` of `canvas`; `depth` holds a value per pixel of the viewport,
+    /// set to [`FAR`] here. `None` when the viewport is empty or not wholly in the image.
+    pub(crate) fn new(
+        canvas: &'a mut Canvas,
+        depth: &'a mut [f32],
+        viewport: Viewport,
+    ) -> Option<Self> {
+        let inside = viewport.left >= 0
+            && viewport.top >= 0
+            && viewport.right() <= i64::from(canvas.width())
+            && viewport.bottom() <= i64::from(canvas.height());
+        let pixels = usize::try_from(viewport.width * viewport.height).ok()?;
+        if viewport.is_empty() || !inside || depth.len() < pixels {
+            return None;
+        }
+        let depth = &mut depth[..pixels];
+        depth.fill(FAR);
+        Some(Self {
+            canvas,
+            depth,
+            viewport,
+        })
+    }
+
+    /// A square of `size` pixels around the pixel `x`, `y`, at `depth`, where nothing nearer is
+    /// drawn already.
+    fn plot(&mut self, x: i64, y: i64, depth: f32, color: Pixel, size: i64) {
+        let viewport = self.viewport;
+        let (left, top) = (x - size / 2, y - size / 2);
+        for row in top.max(viewport.top)..(top + size).min(viewport.bottom()) {
+            let Some(pixels) = self.canvas.row_mut(row) else {
+                continue;
+            };
+            let depth_row = ((row - viewport.top) * viewport.width) as usize;
+            for column in left.max(viewport.left)..(left + size).min(viewport.right()) {
+                let at = depth_row + (column - viewport.left) as usize;
+                if depth >= self.depth[at] {
+                    self.depth[at] = depth;
+                    pixels[column as usize] = color;
+                }
+            }
+        }
+    }
+
+    /// The segment from `from` to `to`, `size` pixels thick, cut at the edges of the view.
+    fn line(&mut self, from: ScreenPoint, to: ScreenPoint, color: Pixel, size: i64) {
+        let Some((from, to)) = cut_to_viewport(self.viewport, from, to) else {
+            return;
+        };
+        let steps = (to.x - from.x)
+            .abs()
+            .max((to.y - from.y).abs())
+            .ceil()
+            .max(1.0);
+        let count = steps as i64;
+        for step in 0..=count {
+            let point = from.towards(to, step as f32 / steps);
+            self.plot(
+                point.x.floor() as i64,
+                point.y.floor() as i64,
+                point.depth,
+                color,
+                size,
+            );
+        }
+    }
+
+    /// Fills the triangle `a`, `b`, `c`, where nothing nearer is drawn already: the pixels whose
+    /// centre is inside it, within the view, their depth interpolated.
+    pub(crate) fn fill_triangle(
+        &mut self,
+        a: ScreenPoint,
+        b: ScreenPoint,
+        c: ScreenPoint,
+        color: Pixel,
+    ) {
+        let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        // Also refuses a triangle whose area is not a number.
+        if area.abs().partial_cmp(&MIN_AREA) != Some(std::cmp::Ordering::Greater) {
+            return;
+        }
+        let (b, c, area) = if area < 0.0 {
+            (c, b, -area)
+        } else {
+            (b, c, area)
+        };
+        let depth_across =
+            ((b.depth - a.depth) * (c.y - a.y) - (c.depth - a.depth) * (b.y - a.y)) / area;
+        let depth_down =
+            ((c.depth - a.depth) * (b.x - a.x) - (b.depth - a.depth) * (c.x - a.x)) / area;
+        let viewport = self.viewport;
+        let lowest = a.y.min(b.y).min(c.y);
+        let highest = a.y.max(b.y).max(c.y);
+        let first_row = ((lowest - HALF).ceil() as i64).max(viewport.top);
+        let last_row = ((highest - HALF).floor() as i64).min(viewport.bottom() - 1);
+        let edges = [(a, b), (b, c), (c, a)];
+        for row in first_row..=last_row {
+            let centre_y = row as f32 + HALF;
+            // Inside every edge: an interval of the centres of the row.
+            let (mut from, mut to) = (f32::NEG_INFINITY, f32::INFINITY);
+            let mut empty = false;
+            for (start, end) in edges {
+                let slope = start.y - end.y;
+                let offset = (end.x - start.x) * (centre_y - start.y) + (end.y - start.y) * start.x;
+                if slope > 0.0 {
+                    from = from.max(-offset / slope);
+                } else if slope < 0.0 {
+                    to = to.min(-offset / slope);
+                } else if offset < 0.0 {
+                    empty = true;
+                }
+            }
+            if empty {
+                continue;
+            }
+            let first = ((from - HALF).ceil() as i64).max(viewport.left);
+            let last = ((to - HALF).floor() as i64).min(viewport.right() - 1);
+            if first > last {
+                continue;
+            }
+            let Some(pixels) = self.canvas.row_mut(row) else {
+                continue;
+            };
+            let depth_row = ((row - viewport.top) * viewport.width) as usize;
+            let mut depth = a.depth
+                + depth_across * (first as f32 + HALF - a.x)
+                + depth_down * (centre_y - a.y);
+            for column in first..=last {
+                let at = depth_row + (column - viewport.left) as usize;
+                if depth > self.depth[at] {
+                    self.depth[at] = depth;
+                    pixels[column as usize] = color;
+                }
+                depth += depth_across;
+            }
+        }
+    }
+}
+
+/// What every drawing of one image shares: the camera's view and projection, where the eye is, the
+/// corners of a cube seen from it, and the light of each face.
+pub(crate) struct Scene {
+    projection: Mat4,
+    view: Affine,
+    eye: Vec3,
+    viewport: Viewport,
+    /// The offsets of the corners of a cube from its centre, in the view.
+    corners: [Vec3; CORNERS],
+    /// The light of each face of [`CUBE_FACES`].
+    shades: [f32; FACES],
+}
+
+impl Scene {
+    /// The scene of `camera` on `viewport`.
+    pub(crate) fn new(camera: &Camera, viewport: Viewport) -> Self {
+        let aspect = viewport.width.max(1) as f32 / viewport.height.max(1) as f32;
+        let view = camera.view();
+        let light = LIGHT_TOWARDS.normalize();
+        Self {
+            projection: perspective_infinite_reverse(FIELD_OF_VIEW, aspect, NEAR),
+            view,
+            eye: camera.eye(),
+            viewport,
+            corners: std::array::from_fn(|corner| {
+                view.transform_vector(corner_offset(corner).to_aligned())
+                    .store()
+            }),
+            shades: CUBE_FACES.map(|face| AMBIENT + DIFFUSE * face.normal.dot(light).max(0.0)),
+        }
+    }
+
+    /// A point of the world in the view.
+    fn in_view(&self, point: Vec3) -> Vec3 {
+        self.view.transform_point(point.to_aligned()).store()
+    }
+
+    /// The segment of the world from `from` to `to`, `size` pixels thick: cut at the near plane,
+    /// projected, cut at the edges of the view.
+    fn segment(&self, target: &mut Target<'_>, from: Vec3, to: Vec3, color: Pixel, size: i64) {
+        let Some((from, to)) = cut_segment(&near_plane(), self.in_view(from), self.in_view(to))
+        else {
+            return;
+        };
+        if let (Some(from), Some(to)) = (
+            project(&self.projection, self.viewport, from),
+            project(&self.projection, self.viewport, to),
+        ) {
+            target.line(from, to, color, size);
+        }
+    }
+
+    /// The cube of an entity at `at`, of colour `tint`: its faces turned to the eye, lit, cut at
+    /// the near plane. Nothing when the eye is inside it.
+    pub(crate) fn cube(&self, target: &mut Target<'_>, at: Vec3, tint: Pixel) {
+        let centre = self.in_view(at);
+        let near = near_plane();
+        let reach = CUBE_HALF * SQRT_3;
+        let distance = near.signed_distance(centre);
+        if distance < -reach {
+            return;
+        }
+        let corners: [Vec3; CORNERS] = std::array::from_fn(|corner| centre + self.corners[corner]);
+        let whole = distance >= reach;
+        let projected: [Option<ScreenPoint>; CORNERS] = if whole {
+            corners.map(|corner| project(&self.projection, self.viewport, corner))
+        } else {
+            [None; CORNERS]
+        };
+        let from_eye = self.eye - at;
+        for (face, shade) in CUBE_FACES.iter().zip(self.shades) {
+            // Turned to the eye: the eye is on the outer side of the plane of the face.
+            if from_eye.dot(face.normal) <= CUBE_HALF {
+                continue;
+            }
+            let color = shaded(tint, shade);
+            if whole {
+                if let [Some(a), Some(b), Some(c), Some(d)] =
+                    face.corners.map(|corner| projected[corner])
+                {
+                    target.fill_triangle(a, b, c, color);
+                    target.fill_triangle(a, c, d, color);
+                }
+                continue;
+            }
+            let mut kept = [Vec3::ZERO; CUT_MAX];
+            let count = cut(
+                &near,
+                &face.corners.map(|corner| corners[corner]),
+                &mut kept,
+            );
+            let mut points = [None; CUT_MAX];
+            for (point, vertex) in points.iter_mut().zip(&kept[..count]) {
+                *point = project(&self.projection, self.viewport, *vertex);
+            }
+            if let Some(first) = points[0] {
+                for pair in points[1..count].windows(2) {
+                    if let [Some(b), Some(c)] = pair {
+                        target.fill_triangle(first, *b, *c, color);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The dot of an entity at `at`, of colour `tint`, `size` pixels.
+    fn dot(&self, target: &mut Target<'_>, at: Vec3, tint: Pixel, size: i64) {
+        let centre = self.in_view(at);
+        if near_plane().signed_distance(centre) < 0.0 {
+            return;
+        }
+        if let Some(point) = project(&self.projection, self.viewport, centre) {
+            target.plot(
+                point.x.floor() as i64,
+                point.y.floor() as i64,
+                point.depth,
+                tint,
+                size,
+            );
+        }
+    }
+}
+
+/// The offset of the corner `corner` of a cube from its centre, in the world.
+fn corner_offset(corner: usize) -> Vec3 {
+    let side = |bit: usize| {
+        if corner & bit == 0 {
+            -CUBE_HALF
+        } else {
+            CUBE_HALF
+        }
+    };
+    Vec3::new(side(1), side(2), side(4))
+}
+
+/// The view in space: its camera, the mouse that turns it, and the buffer of depth.
+pub(crate) struct Space {
+    camera: Camera,
+    /// Where the mouse was when a drag that turns the camera last moved, if one is under way.
+    drag: Option<(f64, f64)>,
+    /// The depth of each pixel of the view, reserved once for the largest screen.
+    depth: Vec<f32>,
+}
+
+impl Space {
+    /// A view at the start, its buffer of depth holding `largest_pixels` pixels. Off the image.
+    pub(crate) fn new(largest_pixels: usize) -> Self {
+        Self {
+            camera: Camera::START,
+            drag: None,
+            depth: Vec::with_capacity(largest_pixels),
+        }
+    }
+
+    /// The camera, to move it.
+    pub(crate) fn camera_mut(&mut self) -> &mut Camera {
+        &mut self.camera
+    }
+
+    /// A drag starts at `at`, in pixels.
+    pub(crate) fn begin_drag(&mut self, at: (f64, f64)) {
+        self.drag = Some(at);
+    }
+
+    /// The mouse moved to `at` during a drag, `scale` pixels to the point: the camera turns.
+    pub(crate) fn drag_to(&mut self, at: (f64, f64), scale: f64) {
+        if let Some(from) = self.drag.replace(at) {
+            let (across, up) = drag_turn(from, at, scale);
+            self.camera.turn(across, up);
+        }
+    }
+
+    /// The drag ends, if one was under way.
+    pub(crate) fn end_drag(&mut self) {
+        self.drag = None;
+    }
+
+    /// Whether a drag is under way.
+    pub(crate) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Draws the world of `swarm` into the `viewport` of `canvas`, `scale` pixels to the point:
+    /// the floor, the axes, an entity per cube (or per dot past [`CUBES_AT_MOST`]), and the words
+    /// of the view. No allocation: the buffer of depth is within its storage.
+    pub(crate) fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        viewport: Viewport,
+        scale: f64,
+        swarm: &mut Swarm,
+    ) -> Result<(), String> {
+        let pixels = usize::try_from(viewport.width.max(0) * viewport.height.max(0)).unwrap_or(0);
+        // Within the storage reserved for the largest screen: no allocation.
+        if self.depth.len() < pixels {
+            self.depth.resize(pixels, FAR);
+        }
+        let scene = Scene::new(&self.camera, viewport);
+        let Some(mut target) = Target::new(canvas, &mut self.depth, viewport) else {
+            return Ok(());
+        };
+        let to_pixels = |points: f64| (points * scale).round().max(1.0) as i64;
+
+        let extent = GRID_LINES as f32 * GRID_STEP;
+        for line in -GRID_LINES..=GRID_LINES {
+            let along = line as f32 * GRID_STEP;
+            let ink = if line % GRID_MAJOR == 0 {
+                GRID_MAJOR_INK
+            } else {
+                GRID_INK
+            };
+            let size = to_pixels(GRID_POINTS);
+            scene.segment(
+                &mut target,
+                Vec3::new(along, 0.0, -extent),
+                Vec3::new(along, 0.0, extent),
+                ink,
+                size,
+            );
+            scene.segment(
+                &mut target,
+                Vec3::new(-extent, 0.0, along),
+                Vec3::new(extent, 0.0, along),
+                ink,
+                size,
+            );
+        }
+        let origin = Vec3::new(0.0, AXIS_LIFT, 0.0);
+        for (axis, ink) in AXES {
+            scene.segment(
+                &mut target,
+                origin,
+                origin + axis * AXIS_LENGTH,
+                ink,
+                to_pixels(AXIS_POINTS),
+            );
+        }
+
+        let as_dots = swarm.entities() > CUBES_AT_MOST;
+        let dot = to_pixels(DOT_ENTITY_POINTS);
+        swarm.visit(|at, tint: Tint| {
+            if as_dots {
+                scene.dot(&mut target, at, tint.pixel(), dot);
+            } else {
+                scene.cube(&mut target, at, tint.pixel());
+            }
+        })?;
+
+        let dot = to_pixels(LABEL_DOT_POINTS);
+        let room = viewport.width / dot - 2 * LABEL_MARGIN_DOTS;
+        for (index, label) in (0..).zip(LABELS) {
+            let y = viewport.top
+                + LABEL_MARGIN_DOTS * dot
+                + index * (font::GLYPH_HEIGHT + LABEL_GAP_DOTS) * dot;
+            if y + font::GLYPH_HEIGHT * dot > viewport.bottom() {
+                break;
+            }
+            let text = font::prefix_within(label, room);
+            font::draw(
+                canvas,
+                viewport.left + LABEL_MARGIN_DOTS * dot,
+                y,
+                dot,
+                LABEL_INK,
+                text,
+            );
+        }
+        Ok(())
+    }
+}
+
+/// A fingerprint of the pixels of `viewport` in `canvas`: one in [`FINGERPRINT_STRIDE`] across and
+/// down. Two images that differ in what the view shows differ in it, but for a change smaller than
+/// its stride.
+pub(crate) fn fingerprint(canvas: &Canvas, viewport: Viewport) -> u64 {
+    let mut hash = FINGERPRINT_START;
+    for y in (viewport.top..viewport.bottom()).step_by(FINGERPRINT_STRIDE) {
+        for x in (viewport.left..viewport.right()).step_by(FINGERPRINT_STRIDE) {
+            for byte in canvas.pixel(x, y).unwrap_or_default() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(FINGERPRINT_FACTOR);
+            }
+        }
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VIEW: Viewport = Viewport {
+        left: 10,
+        top: 20,
+        width: 200,
+        height: 100,
+    };
+    const RED: Pixel = rgb(255, 0, 0);
+    const BLUE: Pixel = rgb(0, 0, 255);
+
+    fn projection() -> Mat4 {
+        perspective_infinite_reverse(FIELD_OF_VIEW, 2.0, NEAR)
+    }
+
+    fn canvas() -> Canvas {
+        let mut canvas = Canvas::with_capacity(240 * 140);
+        canvas.resize(240, 140);
+        canvas
+    }
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1.0e-3
+    }
+
+    #[test]
+    fn a_known_point_projects_where_it_should() {
+        let projection = projection();
+        let Some(middle) = project(&projection, VIEW, Vec3::new(0.0, 0.0, -5.0)) else {
+            panic!("in front");
+        };
+        assert!(near(middle.x, 110.0) && near(middle.y, 70.0), "{middle:?}");
+        assert!(near(middle.depth, NEAR / 5.0));
+        // At the top edge of the field of view, the top of the view; at the side, its side.
+        let half_height = 5.0 * t3dd_math::transcendental::tan_f32(FIELD_OF_VIEW * HALF);
+        let Some(top) = project(&projection, VIEW, Vec3::new(0.0, half_height, -5.0)) else {
+            panic!("in front");
+        };
+        assert!(near(top.y, 20.0), "{top:?}");
+        let Some(right) = project(&projection, VIEW, Vec3::new(2.0 * half_height, 0.0, -5.0))
+        else {
+            panic!("in front");
+        };
+        assert!(near(right.x, 210.0), "{right:?}");
+        assert_eq!(
+            project(&projection, VIEW, Vec3::new(0.0, 0.0, 5.0)),
+            None,
+            "behind"
+        );
+    }
+
+    #[test]
+    fn a_triangle_across_the_near_plane_is_cut() {
+        let plane = near_plane();
+        let mut out = [Vec3::ZERO; CUT_MAX];
+        // One corner in front, two behind: a smaller triangle, wholly in front.
+        let one_in_front = [
+            Vec3::new(0.0, 0.0, -2.0),
+            Vec3::new(1.0, 0.0, 1.0),
+            Vec3::new(-1.0, 0.0, 1.0),
+        ];
+        let count = cut(&plane, &one_in_front, &mut out);
+        assert_eq!(count, 3);
+        for point in &out[..count] {
+            assert!(plane.signed_distance(*point) >= -1.0e-5, "{point:?}");
+        }
+        // Two in front: four corners.
+        let two_in_front = [
+            Vec3::new(0.0, 0.0, -2.0),
+            Vec3::new(1.0, 0.0, -2.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ];
+        assert_eq!(cut(&plane, &two_in_front, &mut out), 4);
+        // Wholly behind: nothing.
+        let behind = [
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 1.0),
+            Vec3::new(0.0, 1.0, 1.0),
+        ];
+        assert_eq!(cut(&plane, &behind, &mut out), 0);
+        // A segment through the camera keeps its part in front.
+        let Some((from, to)) =
+            cut_segment(&plane, Vec3::new(0.0, 0.0, -3.0), Vec3::new(0.0, 0.0, 3.0))
+        else {
+            panic!("a part in front");
+        };
+        assert_eq!(from, Vec3::new(0.0, 0.0, -3.0));
+        assert!(near(to.z, -NEAR));
+        assert_eq!(cut_segment(&plane, Vec3::Z, Vec3::Z * 2.0), None);
+    }
+
+    #[test]
+    fn a_triangle_out_of_view_draws_nothing() {
+        let mut image = canvas();
+        let before = image.bytes().to_vec();
+        let mut depth = vec![FAR; 200 * 100];
+        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+            panic!("a view");
+        };
+        let point = |x: f32, y: f32| ScreenPoint { x, y, depth: 0.5 };
+        // Left of the view, below it, and far away on the right.
+        target.fill_triangle(point(-50.0, 30.0), point(5.0, 30.0), point(5.0, 90.0), RED);
+        target.fill_triangle(
+            point(20.0, 125.0),
+            point(100.0, 125.0),
+            point(60.0, 139.0),
+            RED,
+        );
+        target.fill_triangle(
+            point(1.0e6, 0.0),
+            point(2.0e6, 50.0),
+            point(1.0e6, 90.0),
+            RED,
+        );
+        target.line(point(-100.0, -100.0), point(5.0, 300.0), RED, 3);
+        assert_eq!(image.bytes(), &before[..]);
+        assert!(depth.iter().all(|value| *value == FAR));
+    }
+
+    #[test]
+    fn the_nearer_triangle_hides_the_farther_one_and_nothing_spills() {
+        let point = |x: f32, y: f32, depth: f32| ScreenPoint { x, y, depth };
+        let mut image = canvas();
+        let mut depth = vec![FAR; 200 * 100];
+        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+            panic!("a view");
+        };
+        // The nearer first, then a farther one over it, then one far larger than the view.
+        target.fill_triangle(
+            point(40.0, 30.0, 0.5),
+            point(120.0, 30.0, 0.5),
+            point(40.0, 100.0, 0.5),
+            RED,
+        );
+        target.fill_triangle(
+            point(30.0, 25.0, 0.1),
+            point(130.0, 25.0, 0.1),
+            point(30.0, 110.0, 0.1),
+            BLUE,
+        );
+        target.fill_triangle(
+            point(-1.0e5, -1.0e5, 0.01),
+            point(1.0e5, -1.0e5, 0.01),
+            point(0.0, 1.0e5, 0.01),
+            BLUE,
+        );
+        assert_eq!(image.pixel(50, 40), Some(RED), "the nearer stays");
+        assert_eq!(
+            image.pixel(125, 27),
+            Some(BLUE),
+            "the farther shows where alone"
+        );
+        for y in 0..140 {
+            for x in 0..240 {
+                let inside = VIEW.contains((x as f64, y as f64));
+                assert_eq!(
+                    inside,
+                    image.pixel(x, y) != Some(Pixel::default()),
+                    "{x}, {y}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_is_cut_at_the_edges_of_the_view() {
+        let point = |x: f32, y: f32| ScreenPoint { x, y, depth: 0.5 };
+        let Some((from, to)) = cut_to_viewport(VIEW, point(-90.0, 70.0), point(1.0e6, 70.0)) else {
+            panic!("it crosses the view");
+        };
+        assert!(near(from.x, 10.0) && near(to.x, 210.0));
+        assert_eq!(
+            cut_to_viewport(VIEW, point(0.0, 0.0), point(300.0, 5.0)),
+            None,
+            "above"
+        );
+    }
+
+    #[test]
+    fn the_camera_turns_comes_closer_and_keeps_its_bounds() {
+        let mut camera = Camera::START;
+        assert!(near((camera.eye() - TARGET).length(), START_DISTANCE));
+        camera.turn_by_keys(1.0, 0.0);
+        assert_ne!(camera.eye(), Camera::START.eye());
+        camera.turn(0.0, 10.0);
+        assert_eq!(camera.pitch, MAX_PITCH);
+        camera.approach(1000.0);
+        assert_eq!(camera.distance, MIN_DISTANCE);
+        camera.approach(-1000.0);
+        assert_eq!(camera.distance, MAX_DISTANCE);
+        camera = Camera::START;
+        assert_eq!(camera, Camera::START);
+        // The target is straight ahead: in the middle of the view.
+        let scene = Scene::new(&camera, VIEW);
+        let Some(middle) = project(&scene.projection, VIEW, scene.in_view(TARGET)) else {
+            panic!("in front");
+        };
+        assert!(near(middle.x, 110.0) && near(middle.y, 70.0), "{middle:?}");
+        // Dragged to the right, the camera turns the other way round its target.
+        assert!(drag_turn((0.0, 0.0), (10.0, 0.0), 2.0).0 < 0.0);
+        assert!(drag_turn((0.0, 0.0), (0.0, 10.0), 2.0).1 > 0.0);
+    }
+
+    #[test]
+    fn a_cube_is_drawn_lit_and_a_camera_inside_it_sees_nothing() {
+        // Some five metres away: the cube some twenty pixels wide.
+        let mut camera = Camera::START;
+        camera.approach(15.0);
+        let scene = Scene::new(&camera, VIEW);
+        let mut image = canvas();
+        let mut depth = vec![FAR; 200 * 100];
+        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+            panic!("a view");
+        };
+        let white = rgb(200, 200, 200);
+        scene.cube(&mut target, TARGET, white);
+        let drawn = image
+            .bytes()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| **pixel != Pixel::default())
+            .count();
+        assert!(drawn > 100, "the cube shows ({drawn} pixels)");
+        // Its faces turned to the light are lighter than the one turned away.
+        let lit: Vec<Pixel> = image
+            .bytes()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| **pixel != Pixel::default())
+            .copied()
+            .collect();
+        assert!(
+            lit.iter().any(|pixel| pixel != &lit[0]),
+            "two shades at least"
+        );
+        // The camera in a cube: none of its faces. A cube the near plane goes through: cut, and
+        // nothing outside the view.
+        let mut close = Camera::START;
+        close.approach(1000.0);
+        let scene = Scene::new(&close, VIEW);
+        let mut image = canvas();
+        let mut depth = vec![FAR; 200 * 100];
+        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+            panic!("a view");
+        };
+        scene.cube(&mut target, scene.eye, white);
+        assert!(
+            depth.iter().all(|value| *value == FAR),
+            "inside a cube, nothing"
+        );
+        let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+            panic!("a view");
+        };
+        // Its centre just past the reach of its side, the near plane through its corners.
+        let ahead =
+            scene.eye + (TARGET - scene.eye).normalize() * (CUBE_HALF * SQRT_3 + NEAR * HALF);
+        scene.cube(&mut target, ahead, white);
+        for y in 0..140 {
+            for x in 0..240 {
+                let drawn = image.pixel(x, y) != Some(Pixel::default());
+                assert!(!drawn || VIEW.contains((x as f64, y as f64)), "{x}, {y}");
+            }
+        }
+        assert!(
+            depth.iter().any(|value| *value != FAR),
+            "the faces in front are drawn"
+        );
+    }
+
+    #[test]
+    fn the_fingerprint_sees_a_change_in_the_view() {
+        let mut image = canvas();
+        let before = fingerprint(&image, VIEW);
+        image.fill(10, 20, 10, 10, RED);
+        assert_ne!(fingerprint(&image, VIEW), before);
+        image.fill(10, 20, 10, 10, Pixel::default());
+        assert_eq!(fingerprint(&image, VIEW), before);
+    }
+}

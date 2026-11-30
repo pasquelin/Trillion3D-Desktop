@@ -53,8 +53,9 @@ pub(crate) struct Figures<'a> {
     pub(crate) making: Option<u64>,
     /// The mean time of a step of the world, in milliseconds.
     pub(crate) world_ms: f64,
-    /// The mean time of the drawing of its squares, in milliseconds.
-    pub(crate) squares_ms: f64,
+    /// The mean time of the drawing of the world (its squares, or the view in space), in
+    /// milliseconds.
+    pub(crate) drawing_ms: f64,
     /// The mean time of the drawing of the panel, in milliseconds.
     pub(crate) panel_ms: f64,
     /// Whether the world is paused.
@@ -98,8 +99,8 @@ impl Banner {
         }
         let _ = write!(
             numbers,
-            " | WORLD {:.2} MS | SQUARES {:.2} MS",
-            figures.world_ms, figures.squares_ms,
+            " | WORLD {:.2} MS | DRAWING {:.2} MS",
+            figures.world_ms, figures.drawing_ms,
         );
         if figures.paused {
             numbers.push_str(" | PAUSED");
@@ -152,7 +153,7 @@ mod tests {
             entities: 4000,
             making: Some(40000),
             world_ms: 0.126,
-            squares_ms: 1.5,
+            drawing_ms: 1.5,
             panel_ms: 0.05,
             paused: true,
         };
@@ -164,7 +165,7 @@ mod tests {
         assert_eq!(
             banner.lines[1],
             "119.9 IMG/S | MEAN 8.34 MS | WORST 12.50 MS | 4000 ENTITIES (MAKING 40000) \
-             | WORLD 0.13 MS | SQUARES 1.50 MS | PAUSED"
+             | WORLD 0.13 MS | DRAWING 1.50 MS | PAUSED"
         );
         assert_eq!(
             banner.lines.each_ref().map(String::capacity),

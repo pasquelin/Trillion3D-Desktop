@@ -8,7 +8,10 @@
 //! every button in turn (the world started again, ten times the entities and back, the next
 //! pattern and back, the panel hidden, then shown again by its key); a button held down and
 //! released off it does nothing; no click on the panel leaves a mark; at last it clicks the button
-//! that quits.
+//! that quits. Before it, in the 3D view, with the world paused: it puts the camera back and notes
+//! the view, turns the camera by a key and by a drag of the mouse, brings it closer by the wheel,
+//! takes it farther by a key, and checks that the view changes each time; then puts the camera back
+//! and checks that the view is the one noted, pixel for pixel (by a fingerprint of the view).
 //!
 //! It fails, and the preview ends with a code other than 0, when: an image is composed or presented
 //! at another size than the window's; a size asked is not reached in time; the surface gives no
@@ -68,6 +71,12 @@ const MAX_MISSES_IN_A_ROW: u32 = 3;
 /// The turns of the loop of events a second allowed while nothing is shown: above, it spins.
 const MAX_IDLE_TURNS_PER_SECOND: f64 = 30.0;
 
+/// The drag of the mouse across the view that turns the camera, in pixels: across, and down.
+const DRAG_PIXELS: (f64, f64) = (120.0, 40.0);
+
+/// The lines of the wheel that bring the camera closer.
+const WHEEL_LINES: f32 = 2.0;
+
 /// What the loop of events does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Order {
@@ -103,6 +112,11 @@ pub(crate) enum Gesture {
     Click(Action),
     /// Presses the key at this place of the keyboard, whose command plays this action.
     Key(KeyCode, Action),
+    /// Moves the mouse to the middle of the view, presses, moves by this many pixels across and
+    /// down, releases.
+    Drag(f64, f64),
+    /// Moves the mouse to the middle of the view, turns the wheel by this many lines.
+    Wheel(f32),
 }
 
 /// A place the mouse is moved to.
@@ -112,6 +126,8 @@ pub(crate) enum Target {
     Button(Action),
     /// The middle of the part of the image the panel leaves.
     Away,
+    /// The middle of the view in space.
+    View,
 }
 
 /// What the loop of events saw as it presented an image.
@@ -143,6 +159,8 @@ pub(crate) struct Seen {
     pub(crate) marks: usize,
     /// The last command the band says, and its answer.
     pub(crate) last: Option<(Action, Answer)>,
+    /// A fingerprint of what the view in space shows, when it is drawn.
+    pub(crate) view: Option<u64>,
 }
 
 /// What a step waits for once its order is given.
@@ -170,6 +188,12 @@ enum Expect {
     Calm,
     /// Images where the band says the command of this action refused, and nothing changed.
     Refused(Action),
+    /// Images of the view in space, the world paused, all the same: the view is noted.
+    ViewNoted,
+    /// Images of the view in space, the world paused, other than the last image before the order.
+    ViewChanged,
+    /// Images of the view in space, the world paused, the same as the view noted.
+    ViewBack,
     /// The preview asked to quit.
     Quit,
 }
@@ -220,6 +244,11 @@ pub(crate) struct SelfTest {
     /// The entities and the pattern at the start: a calm image shows them.
     start_entities: u64,
     start_pattern: Pattern,
+    /// The fingerprint of the view noted, of the last image presented, and of the last image
+    /// before the order of the step under way.
+    noted_view: Option<u64>,
+    latest_view: Option<u64>,
+    view_before: Option<u64>,
 }
 
 impl SelfTest {
@@ -305,6 +334,10 @@ impl SelfTest {
             ),
             step(
                 Gesture::Click(Action::NextPattern),
+                Expect::Pattern(pattern.next().next()),
+            ),
+            step(
+                Gesture::Click(Action::NextPattern),
                 Expect::Pattern(pattern),
             ),
             // Held down, then dragged off before the release: nothing.
@@ -326,6 +359,35 @@ impl SelfTest {
                 Gesture::Key(KeyCode::KeyH, Action::TogglePanel),
                 Expect::Panel(true),
             ),
+        ]);
+        if pattern == Pattern::Space {
+            steps.extend([
+                step(Gesture::Click(Action::TogglePause), Expect::Paused(true)),
+                step(
+                    Gesture::Key(KeyCode::KeyC, Action::ResetCamera),
+                    Expect::ViewNoted,
+                ),
+                step(
+                    Gesture::Key(KeyCode::KeyD, Action::TurnRight),
+                    Expect::ViewChanged,
+                ),
+                step(
+                    Gesture::Drag(DRAG_PIXELS.0, DRAG_PIXELS.1),
+                    Expect::ViewChanged,
+                ),
+                step(Gesture::Wheel(WHEEL_LINES), Expect::ViewChanged),
+                step(
+                    Gesture::Key(KeyCode::KeyX, Action::Farther),
+                    Expect::ViewChanged,
+                ),
+                step(
+                    Gesture::Key(KeyCode::KeyC, Action::ResetCamera),
+                    Expect::ViewBack,
+                ),
+                step(Gesture::Click(Action::TogglePause), Expect::Paused(false)),
+            ]);
+        }
+        steps.extend([
             step(
                 pointed(Action::Quit),
                 Expect::Look(Action::Quit, Look::Hovered),
@@ -346,6 +408,9 @@ impl SelfTest {
             held_steps: None,
             start_entities: entities,
             start_pattern: pattern,
+            noted_view: None,
+            latest_view: None,
+            view_before: None,
         }
     }
 
@@ -414,6 +479,10 @@ impl SelfTest {
             self.held = 0;
             self.held_steps = None;
             self.idle_turns = 0;
+            self.view_before = self.latest_view;
+            if step.expect == Expect::ViewNoted {
+                self.noted_view = None;
+            }
             return Next::Apply(step.order);
         }
         let elapsed = now - self.since;
@@ -460,6 +529,9 @@ impl SelfTest {
             | Expect::Panel(_)
             | Expect::Calm
             | Expect::Refused(_)
+            | Expect::ViewNoted
+            | Expect::ViewChanged
+            | Expect::ViewBack
                 if elapsed >= SETTLE_TIMEOUT && self.held < HOLD_IMAGES =>
             {
                 Next::Failed(format!(
@@ -478,6 +550,9 @@ impl SelfTest {
             | Expect::Panel(_)
             | Expect::Calm
             | Expect::Refused(_)
+            | Expect::ViewNoted
+            | Expect::ViewChanged
+            | Expect::ViewBack
             | Expect::Quit => Next::WaitUntil(self.since + SETTLE_TIMEOUT),
             Expect::Entities(_) => Next::WaitUntil(self.since + WORLD_TIMEOUT),
         }
@@ -511,6 +586,7 @@ impl SelfTest {
             self.fail("a click of the test left a mark".to_owned());
             return;
         }
+        self.latest_view = seen.view;
         let Some(step) = self.current() else {
             return;
         };
@@ -560,6 +636,25 @@ impl SelfTest {
                     true
                 }
                 Expect::Refused(_) => seen.entities == self.start_entities && !seen.making,
+                Expect::ViewNoted => {
+                    let Some(view) = seen.view.filter(|_| seen.paused) else {
+                        return;
+                    };
+                    if *self.noted_view.get_or_insert(view) != view {
+                        self.fail(
+                            "the view changed with the world paused and the camera still"
+                                .to_owned(),
+                        );
+                        return;
+                    }
+                    true
+                }
+                Expect::ViewChanged => {
+                    seen.paused && seen.view.is_some() && seen.view != self.view_before
+                }
+                Expect::ViewBack => {
+                    seen.paused && seen.view.is_some() && seen.view == self.noted_view
+                }
                 Expect::Hidden | Expect::Quit => false,
             };
         if held {
@@ -630,6 +725,8 @@ mod tests {
         /// What the button of the mouse released over a button does: `false` for a preview whose
         /// buttons do nothing.
         buttons_work: bool,
+        /// The camera of the view: its turn, its height and its distance, in steps.
+        camera: (i64, i64, i64),
     }
 
     impl Obedient {
@@ -640,13 +737,14 @@ mod tests {
                 entities: 400,
                 paused: false,
                 steps: 0,
-                pattern: Pattern::Card,
+                pattern: Pattern::Space,
                 panel: true,
                 hovered: None,
                 pressed: None,
                 away: false,
                 last: None,
                 buttons_work: true,
+                camera: (0, 0, 0),
             }
         }
 
@@ -665,6 +763,13 @@ mod tests {
                 Action::NextPattern => self.pattern = self.pattern.next(),
                 Action::TogglePanel => self.panel = !self.panel,
                 Action::Quit => test.quit_asked(),
+                Action::ResetCamera => self.camera = (0, 0, 0),
+                Action::TurnLeft => self.camera.0 += 1,
+                Action::TurnRight => self.camera.0 -= 1,
+                Action::TiltUp => self.camera.1 += 1,
+                Action::TiltDown => self.camera.1 -= 1,
+                Action::Closer => self.camera.2 += 1,
+                Action::Farther => self.camera.2 -= 1,
             }
             self.last = Some((action, answer));
         }
@@ -682,7 +787,7 @@ mod tests {
                     self.hovered = Some(action);
                     self.away = false;
                 }
-                Order::Gesture(Gesture::Point(Target::Away)) => {
+                Order::Gesture(Gesture::Point(Target::Away | Target::View)) => {
                     self.hovered = None;
                     self.away = true;
                 }
@@ -699,6 +804,8 @@ mod tests {
                     self.act(test, action);
                 }
                 Order::Gesture(Gesture::Key(_, action)) => self.act(test, action),
+                Order::Gesture(Gesture::Drag(..)) => self.camera.0 -= 1,
+                Order::Gesture(Gesture::Wheel(_)) => self.camera.2 += 1,
             }
         }
 
@@ -715,6 +822,10 @@ mod tests {
                 }
             });
             let size = self.size;
+            let (turn, height, distance) = self.camera;
+            let moving = if self.paused { 0 } else { self.steps };
+            let view = (self.pattern == Pattern::Space)
+                .then(|| (turn * 31 + height * 17 + distance).unsigned_abs() ^ (moving << 32));
             test.presented(&Seen {
                 composed: size,
                 surface: size,
@@ -731,6 +842,7 @@ mod tests {
                 cross: self.away,
                 marks: 0,
                 last: self.last,
+                view,
             });
         }
 
@@ -766,7 +878,8 @@ mod tests {
         assert_eq!(test.sizes_reached(), (ROUNDS * 5 + 1) as u32);
         assert_eq!(test.check_end(obedient.size), Ok(()));
         assert_eq!(obedient.entities, 400);
-        assert_eq!(obedient.pattern, Pattern::Card);
+        assert_eq!(obedient.pattern, Pattern::Space);
+        assert_eq!(obedient.camera, (0, 0, 0), "the camera put back");
         assert!(obedient.panel && !obedient.paused);
         Ok(())
     }
@@ -805,6 +918,7 @@ mod tests {
             cross: true,
             marks: 0,
             last: None,
+            view: None,
         };
         test.presented(&seen);
         assert!(matches!(test.next(now, true), Next::Failed(_)));
@@ -836,6 +950,7 @@ mod tests {
             cross: false,
             marks: 0,
             last: None,
+            view: None,
         }
     }
 

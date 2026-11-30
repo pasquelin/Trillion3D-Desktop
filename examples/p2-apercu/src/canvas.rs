@@ -82,6 +82,15 @@ impl Canvas {
         }
     }
 
+    /// The pixels of the row `y`, if inside.
+    #[inline]
+    pub(crate) fn row_mut(&mut self, y: i64) -> Option<&mut [Pixel]> {
+        let width = self.width as usize;
+        (0..i64::from(self.height))
+            .contains(&y)
+            .then(|| &mut self.pixels[y as usize * width..(y as usize + 1) * width])
+    }
+
     /// Fills the rectangle of corner `x`, `y` and of size `width` by `height`, its part inside.
     pub(crate) fn fill(&mut self, x: i64, y: i64, width: i64, height: i64, color: Pixel) {
         let left = x.clamp(0, i64::from(self.width));

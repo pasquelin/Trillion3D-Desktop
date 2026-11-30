@@ -1,9 +1,9 @@
 # p2-apercu
 
-A preview, provisional: a real window on macOS that shows a test card composed on the processor
-and presented through the engine's bridge to Metal (`t3dd_metal_bridge`). It lives on a branch of
-its own, is never merged, and gives way to the example of the window of P2 (`p2-fenetre`) once
-that one exists.
+A preview, provisional: a real window on macOS that shows the world of the engine in 3D, composed
+on the processor and presented through the engine's bridge to Metal (`t3dd_metal_bridge`). It
+lives on a branch of its own, is never merged, and gives way to the example of the window of P2
+(`p2-fenetre`) once that one exists.
 
 ```sh
 cargo run --release -p p2-apercu
@@ -11,6 +11,24 @@ cargo run --release -p p2-apercu -- --seconds 5 --snapshot /path/to/image.bmp
 ```
 
 `--help` lists the arguments.
+
+It opens on the **3D view** (`--pattern space`, the default): the entities of a world of the
+engine's ECS (`t3dd_ecs`), each with a position in space (three coordinates, in metres), a velocity
+and a colour, moving and bouncing in a box, each drawn as a cube of its colour over a floor of
+lines, with the three axes at the origin (x red, y green, z blue). **The view is drawn by the
+processor, not by a renderer of the engine, which is not written yet**: faces filled one by one
+with a buffer of depth (the nearer hides the farther), each face lit by one fixed light, what is
+behind the camera cut at its near plane, what falls out of the view cut at its edges. Its maths are
+the engine's (`t3dd_math`): a quaternion turns the camera, a rigid transform gives the view, the
+engine's perspective projection (without a far plane, its depth reversed) gives the screen, a
+`Plane` cuts. Past 40 000 entities, each is drawn as a dot rather than a cube.
+
+The camera turns around the world: **drag with the mouse** (or A and D to turn, W and S to raise and
+lower it); **the wheel** (or two fingers on a trackpad, or Z and X) brings it closer or farther;
+**C** (or Home, or the button CAMERA BACK) puts it back where it started. Each key is a command of
+the table below; the drag and the wheel move the camera by the same code. On the machine of measure,
+the view of 400 entities at 2560x1600 pixels takes about 2 to 3 ms an image, under the period of
+the screen (8.3 ms): the preview keeps its 120 images a second.
 
 On the right of the image, a **panel of commands**. Its section of state repeats the figures of
 the banner, from the same values (the graphics adapter, the generation of Metal, the size, the
@@ -31,12 +49,16 @@ played it (a key or a button) and its answer: `ok`, or why it was refused.
 | `preview.world.pause` | pause the world (resume the world, when paused) | P |
 | `preview.world.grow` | 10× more entities, up to 4 000 000 | `+` (or `=`), the `+` of the keypad, the up arrow |
 | `preview.world.shrink` | 10× fewer entities, down to 400 | `-`, the `-` of the keypad, the down arrow |
-| `preview.pattern.next` | next pattern (the test card, or a field of colors under a grid of single-pixel lines) | Space |
+| `preview.pattern.next` | next pattern (the 3D view, the test card, a field of colors under a grid of single-pixel lines) | Space |
+| `preview.camera.reset` | camera back | C, Home |
 | `preview.panel.toggle` | hide the panel (H shows it again) | H |
 | `preview.app.quit` | quit | Escape, Cmd+Q |
+| `preview.camera.left`, `.right` | (no button) turn the camera around the world | A, D |
+| `preview.camera.up`, `.down` | (no button) raise or lower the camera | W, S |
+| `preview.camera.closer`, `.farther` | (no button) bring the camera closer or farther | Z, X |
 
-The close button of the window closes it too, and a click on the image leaves a mark where the
-mouse is. The table is the preview's own: the engine's registry of commands is not wired here.
+The close button of the window closes it too, and on the test card or the field a click on the
+image leaves a mark where the mouse is (in the 3D view, it starts a drag). The table is the preview's own: the engine's registry of commands is not wired here.
 
 The panel and the band are painted in the layer the image is copied from at each image (the layer
 of the pattern), again only when something in them changes (their texts twice a second, a button
@@ -75,7 +97,10 @@ call, with positions and clicks given, it points at a button (seen lighter, no c
 holds it (seen blue), releases it (the world paused), and clicks every button in turn: the world
 started again, ten times the entities and back, a refusal at the fewest, the next pattern and
 back, the panel hidden then shown again by H; a button held and released off it does nothing; the
-band says each command and its answer; at last it clicks the button that quits. At every size
+band says each command and its answer. In the 3D view, the world paused, it puts the camera back
+and notes the view, turns the camera by a key and by a drag, brings it closer by the wheel, takes
+it farther by a key, checks that the view changes each time, then puts the camera back and checks
+that the view is the one noted. At last it clicks the button that quits. At every size
 the panel stays inside the image, above the band, its buttons apart. Every image presented is checked: the image composed, the images of
 the surface and the window have one size; a size asked is reached in time and held for 30
 images; the surface does not refuse more than three images in a row; nothing is presented while
@@ -87,13 +112,13 @@ At the end it writes one line: the images presented, the mean and the worst time
 them, the period of the screen, the size of the image, the graphics adapter and the generation of
 Metal.
 
-What is of the engine: the window library the design chose (`winit`), the ECS whose world moves
-the swarm (with the reflection its components carry and the memory facts of the machine its rules
+What is of the engine: the window library the design chose (`winit`), the maths of the 3D view
+(`t3dd_math`), the ECS whose world moves the swarm (with the reflection its components carry and the memory facts of the machine its rules
 read, from `t3dd_alloc`), and the bridge to Metal,
 which opens the device (on Metal 3: under Metal 4 the bridge has a known fault being corrected
 elsewhere), attaches the surface to the window, takes the upload of each image, copies it into the
-image of the surface and presents it. What is not: the image itself, drawn on the processor, since
-the bridge has no shader nor render pipeline yet; the panel, its buttons and the band, the
+image of the surface and presents it. What is not: the image itself, the 3D view included, drawn on the
+processor, since the bridge has no shader nor render pipeline yet; the panel, its buttons and the band, the
 preview's own (the engine has no interface nor rendering of text yet); and the table of commands,
 local to the preview, in place of the engine's registry of commands.
 

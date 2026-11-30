@@ -20,7 +20,8 @@ const MAX_ENTITIES_ARGUMENT: f64 = 100_000_000.0;
 
 /// The help the preview prints for `--help`.
 const USAGE: &str = "\
-p2-apercu: a window that shows a test card drawn on the processor and presented through Metal.
+p2-apercu: a window that shows the world of the engine in 3D, drawn on the processor (the engine
+has no renderer yet) and presented through Metal.
 
 Usage: p2-apercu [options]
 
@@ -29,16 +30,18 @@ Options:
   --snapshot <path>  at the end, write the last image composed to <path> (BMP)
   --width <points>   width of the window at its opening, in points (default 1280)
   --height <points>  height of the window at its opening, in points (default 800)
-  --pattern <name>   the pattern at the opening: card (default) or field
+  --pattern <name>   at the opening: space (default, the 3D view), card or field
   --entities <n>     the entities of the world at the opening (default 400; keys + and - change
                      them by ten times)
   --self-test        resize, minimize, hide the window by itself, click every button of the
                      panel, check every image, then close (exit code 0 if every check passed)
   --help             print this help
 
-In the window, a panel of buttons on the right; each says its key. Escape or Cmd+Q closes, Space
-changes the pattern, + and - change the entities, P pauses the world, H hides or shows the panel,
-a click on the image leaves a mark. The band at the bottom says the last command and its answer.";
+In the 3D view, drag with the mouse (or A, D, W, S) to turn the camera around the world, the wheel
+(or Z, X) brings it closer or farther, C puts it back. A panel of buttons on the right; each says
+its key. Escape or Cmd+Q closes, Space changes the pattern (the 3D view, the test card, a field of
+colors), + and - change the entities, P pauses the world, H hides or shows the panel; on the card
+or the field, a click leaves a mark. The band at the bottom says the last command and its answer.";
 
 /// What the preview runs with.
 #[derive(Debug, Clone)]
@@ -80,7 +83,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         snapshot: None,
         width_points: DEFAULT_WIDTH_POINTS,
         height_points: DEFAULT_HEIGHT_POINTS,
-        pattern: Pattern::Card,
+        pattern: Pattern::Space,
         self_test: false,
         entities: DEFAULT_ENTITIES,
     };
@@ -105,9 +108,10 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             "--pattern" => {
                 let value = arguments.next().unwrap_or_default();
                 options.pattern = match value.to_string_lossy().as_ref() {
+                    "space" => Pattern::Space,
                     "card" => Pattern::Card,
                     "field" => Pattern::Field,
-                    other => return Err(format!("{name} is card or field, not {other:?}")),
+                    other => return Err(format!("{name} is space, card or field, not {other:?}")),
                 };
             }
             "--snapshot" => {
@@ -147,6 +151,11 @@ mod tests {
         };
         assert_eq!(options.seconds, None);
         assert_eq!(options.width_points, DEFAULT_WIDTH_POINTS);
+        assert_eq!(
+            options.pattern,
+            Pattern::Space,
+            "the 3D view at the opening"
+        );
         let Ok(Parsed::Run(options)) = parse(words("--seconds 5 --snapshot out.bmp --width 640"))
         else {
             panic!("the arguments are read");
@@ -158,6 +167,10 @@ mod tests {
             panic!("a pattern is read");
         };
         assert_eq!(options.pattern, Pattern::Field);
+        let Ok(Parsed::Run(options)) = parse(words("--pattern space")) else {
+            panic!("the view in space is read");
+        };
+        assert_eq!(options.pattern, Pattern::Space);
         assert!(parse(words("--pattern stripes")).is_err());
         let Ok(Parsed::Run(options)) = parse(words("--self-test")) else {
             panic!("the self-test is read");

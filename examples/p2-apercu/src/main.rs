@@ -1,5 +1,6 @@
-//! A preview, provisional: a real window that shows a test card composed on the processor and
-//! presented through the engine's bridge to Metal (`t3dd_metal_bridge`). It lives on a branch of
+//! A preview, provisional: a real window that shows the world of the engine's ECS in 3D, composed
+//! on the processor (the engine has no renderer yet) and presented through the engine's bridge to
+//! Metal (`t3dd_metal_bridge`). It lives on a branch of
 //! its own and gives way to the example of the window of P2 once that one exists.
 //!
 //! Its values are named constants and arguments of its command line: it does not go through the
@@ -31,6 +32,8 @@ mod presenter;
 mod selftest;
 #[cfg(target_os = "macos")]
 mod snapshot;
+#[cfg(target_os = "macos")]
+mod space;
 #[cfg(target_os = "macos")]
 mod swarm;
 

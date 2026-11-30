@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use crate::banner::Figures;
 use crate::canvas::{Canvas, Pixel, rgb};
-use crate::command::{Action, COMMANDS};
+use crate::command::{Action, BUTTONS, COMMANDS};
 use crate::font;
 
 /// The width of the panel, in points.
@@ -109,7 +109,7 @@ const ROWS: [&str; 10] = [
     "WORST",
     "ENTITIES",
     "WORLD",
-    "SQUARES",
+    "DRAWING",
     "PANEL",
 ];
 
@@ -184,7 +184,7 @@ pub(crate) struct Layout {
     /// The top of the title of the buttons.
     buttons_title: i64,
     /// The buttons, in the order of [`COMMANDS`].
-    pub(crate) buttons: [Rect; COMMANDS.len()],
+    pub(crate) buttons: [Rect; BUTTONS],
     /// The space between the edge of a button and its text.
     inset: i64,
 }
@@ -222,12 +222,12 @@ pub(crate) fn layout(width: u32, height: u32, scale: f64, top: i64, bottom: i64)
     let inset = pixels(BUTTON_INSET_POINTS);
     // Every button says all it has to say: its longest label, and its key.
     let room_dots = (text_width - 2 * inset) / dot;
-    let texts_fit = COMMANDS.iter().all(|button| {
+    let texts_fit = COMMANDS[..BUTTONS].iter().all(|button| {
         let label =
             font::width_in_dots(button.label).max(button.label_on.map_or(0, font::width_in_dots));
         label + KEY_GAP_DOTS + font::width_in_dots(button.key_label) <= room_dots
     });
-    let last = buttons[COMMANDS.len() - 1];
+    let last = buttons[BUTTONS - 1];
     if !texts_fit || last.bottom() + padding > bottom {
         return None;
     }
@@ -448,7 +448,9 @@ impl Panel {
     /// The middle of the button of `action`, in pixels of the image, if the panel is drawn.
     pub(crate) fn middle_of(&self, action: Action) -> Option<(f64, f64)> {
         let layout = self.drawn_layout()?;
-        let index = COMMANDS.iter().position(|button| button.action == action)?;
+        let index = COMMANDS[..BUTTONS]
+            .iter()
+            .position(|button| button.action == action)?;
         Some(layout.buttons[index].middle())
     }
 
@@ -456,7 +458,9 @@ impl Panel {
     /// edge. `None` if the panel is not drawn, or the color is none of a button's.
     pub(crate) fn look_in(&self, canvas: &Canvas, action: Action) -> Option<Look> {
         let layout = self.drawn_layout()?;
-        let index = COMMANDS.iter().position(|button| button.action == action)?;
+        let index = COMMANDS[..BUTTONS]
+            .iter()
+            .position(|button| button.action == action)?;
         let button = layout.buttons[index];
         let inside = EDGE_PIXELS + 1;
         let pixel = canvas.pixel(button.x + inside, button.y + inside)?;
@@ -490,7 +494,7 @@ impl Panel {
             worst,
             entities,
             world,
-            squares,
+            drawing,
             panel,
         ] = &mut self.values;
         adapter.push_str(figures.adapter);
@@ -509,7 +513,7 @@ impl Panel {
                 let _ = write!(world, "{:.2} MS", figures.world_ms);
             }
         }
-        let _ = write!(squares, "{:.2} MS", figures.squares_ms);
+        let _ = write!(drawing, "{:.2} MS", figures.drawing_ms);
         let _ = write!(panel, "{:.2} MS", figures.panel_ms);
     }
 
@@ -578,7 +582,7 @@ impl Panel {
             COMMANDS_TITLE,
         );
         let text_top = (layout.buttons[0].height - font::GLYPH_HEIGHT * dot) / 2;
-        for (index, (button, rect)) in COMMANDS.iter().zip(&layout.buttons).enumerate() {
+        for (index, (button, rect)) in COMMANDS[..BUTTONS].iter().zip(&layout.buttons).enumerate() {
             let look = self.look(index);
             canvas.fill(rect.x, rect.y, rect.width, rect.height, look.color());
             canvas.frame(
@@ -822,7 +826,7 @@ mod tests {
             entities: 4000,
             making: Some(40000),
             world_ms: 0.126,
-            squares_ms: 1.5,
+            drawing_ms: 1.5,
             panel_ms: 0.05,
             paused: false,
         };

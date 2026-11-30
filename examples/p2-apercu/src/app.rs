@@ -12,7 +12,7 @@ use raw_window_handle::HasWindowHandle;
 use t3dd_metal_bridge::{ApiPath, LayerExtent, MainThreadMarker, main_thread};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NativeKey, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -28,6 +28,7 @@ use crate::panel::Panel;
 use crate::presenter::{self, Presenter, Shown};
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
 use crate::snapshot;
+use crate::space::{self, Camera, Space, Viewport};
 use crate::swarm::{BASE_ENTITIES, Swarm};
 
 /// The title of the window, before the figures.
@@ -54,6 +55,9 @@ const ENTITY_FACTOR: u64 = 10;
 /// thread and the drawing of its squares by the processor 23 ms: about 31 images a second. Ten times
 /// more would show three images a second.
 const MAX_ENTITIES: u64 = 4_000_000;
+
+/// The move of the wheel of a trackpad, in points, that counts as one step of the camera closer.
+const WHEEL_POINTS_PER_STEP: f64 = 40.0;
 
 /// Fixed (unit): millihertz in a hertz, and milliseconds in a second.
 const MILLI: f32 = 1000.0;
@@ -204,6 +208,11 @@ struct Running {
     overlay: Overlay,
     /// The world of the swarm, one step per image.
     swarm: Swarm,
+    /// The view in space: its camera, the drag of the mouse that turns it, its buffer of depth.
+    space: Space,
+    /// Where the view goes in the image last composed: the part under the banner that the panel
+    /// and the band leave.
+    viewport: Viewport,
     /// The world being made on a thread of its own, if one is: its entities, and where it comes.
     making: Option<(u64, Receiver<Result<Swarm, String>>)>,
     /// The rate of the screen, which a world numbers its steps at.
@@ -321,7 +330,7 @@ impl Running {
         } else {
             (0.0, 0.0)
         };
-        let (world_ms, squares_ms) = self.swarm.take_times_ms();
+        let (world_ms, drawing_ms) = self.swarm.take_times_ms();
         let panel_ms = self.panel.take_time_ms();
         let extent = self.presenter.extent();
         self.title.text.clear();
@@ -342,7 +351,7 @@ impl Running {
             entities: self.swarm.entities(),
             making: self.making.as_ref().map(|(entities, _)| *entities),
             world_ms,
-            squares_ms,
+            drawing_ms,
             panel_ms,
             paused: self.swarm.paused(),
         };
@@ -448,6 +457,13 @@ impl App {
             card_drawn: false,
             frame: Canvas::with_capacity(largest_pixels),
             overlay: Overlay::new(),
+            space: Space::new(largest_pixels),
+            viewport: Viewport {
+                left: 0,
+                top: 0,
+                width: 0,
+                height: 0,
+            },
             swarm,
             making: None,
             rate_hz,
@@ -516,11 +532,31 @@ impl App {
         running.band.paint(&mut running.card, scale);
         running.frame.copy_from(&running.card);
         running.take_made_world()?;
-        // What lives keeps to the part of the image the panel and the band leave.
+        // What lives keeps to the part of the image the panel and the band leave; the view in
+        // space, to that part under the banner.
         let free = (running.panel.free_width(width), free_height);
-        running
-            .swarm
-            .step_and_draw(&mut running.frame, scale, free)?;
+        let banner_bottom = banner::height_px(scale) + 1;
+        let viewport = Viewport {
+            left: 0,
+            top: banner_bottom,
+            width: free.0,
+            height: free_height - banner_bottom,
+        };
+        running.viewport = viewport;
+        let frame = &mut running.frame;
+        if running.pattern == Pattern::Space {
+            let space = &mut running.space;
+            running
+                .swarm
+                .step_and_draw(|swarm| space.draw(frame, viewport, scale, swarm))?;
+        } else {
+            running
+                .swarm
+                .step_and_draw(|swarm| swarm.draw_flat(frame, scale, free))?;
+        }
+        // What the view shows, for the self-test alone, before anything is drawn over it.
+        let view = (self.self_test.is_some() && running.pattern == Pattern::Space)
+            .then(|| space::fingerprint(&running.frame, viewport));
         running
             .overlay
             .draw(&mut running.frame, scale, running.period_ms, free);
@@ -554,6 +590,7 @@ impl App {
                         cross: running.overlay.has_cursor(),
                         last: running.band.last(),
                         marks: running.overlay.marks(),
+                        view,
                     });
                 }
                 Shown::NoImage => test.missed(),
@@ -603,6 +640,23 @@ impl App {
                 running.follow_cursor();
                 Ok(())
             }
+            Action::ResetCamera => {
+                *running.space.camera_mut() = Camera::START;
+                Ok(())
+            }
+            // The same turn as a drag of the mouse to the left, to the right, down, up.
+            Action::TurnLeft => turn_camera(&mut running.space, 1.0, 0.0),
+            Action::TurnRight => turn_camera(&mut running.space, -1.0, 0.0),
+            Action::TiltUp => turn_camera(&mut running.space, 0.0, 1.0),
+            Action::TiltDown => turn_camera(&mut running.space, 0.0, -1.0),
+            Action::Closer => {
+                running.space.camera_mut().approach(1.0);
+                Ok(())
+            }
+            Action::Farther => {
+                running.space.camera_mut().approach(-1.0);
+                Ok(())
+            }
         };
         running.band.record(action, source, answer);
     }
@@ -617,28 +671,65 @@ impl App {
         }
     }
 
-    /// The mouse moved to `cursor`, in pixels of the image, or left the window (`None`).
+    /// The mouse moved to `cursor`, in pixels of the image, or left the window (`None`). During
+    /// a drag in the view in space, the camera turns.
     fn cursor_moved(&mut self, cursor: Option<(f64, f64)>) {
         if let Some(running) = self.running.as_mut() {
             running.cursor = cursor;
+            if let Some(at) = cursor
+                && running.space.dragging()
+            {
+                let scale = running.window.scale_factor();
+                running.space.drag_to(at, scale);
+            }
             running.follow_cursor();
         }
     }
 
+    /// The wheel of the mouse, or two fingers on a trackpad, moved by `delta`: over the view in
+    /// space, the camera comes closer (or goes farther).
+    fn wheel(&mut self, delta: MouseScrollDelta) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let over_view = running.cursor.is_some_and(|cursor| {
+            !running.panel.covers(cursor) && running.viewport.contains(cursor)
+        });
+        if running.pattern != Pattern::Space || !over_view {
+            return;
+        }
+        let steps = match delta {
+            MouseScrollDelta::LineDelta(_, lines) => lines,
+            MouseScrollDelta::PixelDelta(position) => {
+                (position.y / (WHEEL_POINTS_PER_STEP * running.window.scale_factor())) as f32
+            }
+        };
+        running.space.camera_mut().approach(steps);
+    }
+
     /// The left button of the mouse went down or up. Down on the panel, it holds the button
-    /// under it; down elsewhere, it leaves a mark. Up, the button held plays its action if the
-    /// mouse is still over it.
+    /// under it; down on the view in space, it starts a drag that turns the camera; down
+    /// elsewhere, it leaves a mark. Up, the drag ends, and the button held plays its action if
+    /// the mouse is still over it.
     fn left_button(&mut self, event_loop: &ActiveEventLoop, state: ElementState) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
         match state {
             ElementState::Pressed => {
-                if !running.panel.press() {
-                    running.overlay.mark();
+                if running.panel.press() {
+                    return;
+                }
+                match (running.pattern, running.cursor) {
+                    (Pattern::Space, Some(at)) if running.viewport.contains(at) => {
+                        running.space.begin_drag(at);
+                    }
+                    (Pattern::Space, _) => {}
+                    _ => running.overlay.mark(),
                 }
             }
             ElementState::Released => {
+                running.space.end_drag();
                 if let Some(action) = running.panel.release() {
                     self.perform(event_loop, action, Source::Button);
                 }
@@ -719,6 +810,21 @@ impl App {
                 self.left_button(event_loop, ElementState::Released);
                 Ok(())
             }
+            Gesture::Drag(across, down) => {
+                self.point_at(Target::View)?;
+                self.left_button(event_loop, ElementState::Pressed);
+                let start = self.running.as_ref().and_then(|running| running.cursor);
+                if let Some((x, y)) = start {
+                    self.cursor_moved(Some((x + across, y + down)));
+                }
+                self.left_button(event_loop, ElementState::Released);
+                Ok(())
+            }
+            Gesture::Wheel(lines) => {
+                self.point_at(Target::View)?;
+                self.wheel(MouseScrollDelta::LineDelta(0.0, lines));
+                Ok(())
+            }
             Gesture::Click(action) => {
                 self.point_at(Target::Button(action))?;
                 self.left_button(event_loop, ElementState::Pressed);
@@ -758,6 +864,7 @@ impl App {
                 let free = running.panel.free_width(running.frame.width());
                 (free as f64 / 2.0, f64::from(running.frame.height()) / 2.0)
             }
+            Target::View => running.viewport.middle(),
         };
         self.cursor_moved(Some(point));
         let hovered = self
@@ -766,7 +873,7 @@ impl App {
             .and_then(|running| running.panel.hovered());
         let expected = match target {
             Target::Button(action) => Some(action),
-            Target::Away => None,
+            Target::Away | Target::View => None,
         };
         if hovered == expected {
             Ok(())
@@ -792,7 +899,9 @@ impl App {
                      image by image, minimized and restored, hidden and shown, ten times the \
                      entities and back, every button of the panel clicked and its effect seen, the \
                      band saying each command and a refusal, a click released off its button \
-                     doing nothing, back to {}x{} pixels, closed by its button",
+                     doing nothing, the camera of the 3D view turned by a key and by a drag, \
+                     brought closer by the wheel, taken farther by a key and put back, the view \
+                     changing each time and coming back, back to {}x{} pixels, closed by its button",
                     test.sizes_reached(),
                     test.start_size().width,
                     test.start_size().height,
@@ -829,7 +938,7 @@ impl App {
             }
         }
         let extent = running.presenter.extent();
-        let (world_ms, squares_ms) = running.swarm.mean_times_ms();
+        let (world_ms, drawing_ms) = running.swarm.mean_times_ms();
         let panel_ms = running.panel.mean_time_ms();
         let span = self.stats.span().as_secs_f64();
         let per_second = self.stats.per_second();
@@ -838,7 +947,7 @@ impl App {
              frame time mean {:.2} ms, worst {:.2} ms; screen period {:.2} ms; \
              image {}x{} pixels; adapter {}; {}; \
              skipped {} (GPU still reading), {} (no image from the surface); \
-             {} entities, world step {world_ms:.2} ms, squares {squares_ms:.2} ms, \
+             {} entities, world step {world_ms:.2} ms, drawing {drawing_ms:.2} ms, \
              panel {panel_ms:.3} ms",
             self.stats.presented,
             millis(self.stats.mean()),
@@ -909,6 +1018,7 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => self.left_button(event_loop, state),
+            WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::RedrawRequested => self.draw_or_fail(event_loop),
             // Drawn at once at the new size: while the system resizes the window by hand, it
             // shows the image of the right size, never the one before stretched.
@@ -963,6 +1073,13 @@ impl ApplicationHandler for App {
         }
         self.finish();
     }
+}
+
+/// Turns the camera of `space` by `across` and `up` key presses: the one code of the keys that
+/// turn it.
+fn turn_camera(space: &mut Space, across: f32, up: f32) -> Answer {
+    space.camera_mut().turn_by_keys(across, up);
+    Ok(())
 }
 
 /// Gives `order` to `window`, through the window library, as a person would by hand.

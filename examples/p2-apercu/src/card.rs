@@ -1,3 +1,6 @@
+//! The patterns under the live elements: the background of the view in space, the test card, and
+//! a field of colors.
+//!
 //! The test card: color bars, gradients, a checkerboard, a patch of single-pixel lines, a circle
 //! and a frame of one pixel at the edge of the image. Drawn once per size of the image, never per
 //! image shown: the frames copy it.
@@ -76,12 +79,19 @@ const GRID_POINTS: f64 = 32.0;
 /// The lines of the grid of the color field.
 const GRID: Pixel = rgb(255, 255, 255);
 
+/// The background of the view in space, at the top of the image and at its bottom: a dark blue
+/// that lightens a little downwards.
+const SPACE_TOP: [u8; 3] = [14, 16, 24];
+const SPACE_BOTTOM: [u8; 3] = [34, 38, 52];
+
 /// The last value of a channel, as a number to scale.
 const CHANNEL_TOP: f64 = 255.0;
 
 /// The patterns the preview shows, one after the other at a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Pattern {
+    /// The world in space, in perspective, over a plain background (`space.rs`).
+    Space,
     /// The test card.
     Card,
     /// A field of colors, red growing to the right and green downwards, under a grid of lines
@@ -93,8 +103,9 @@ impl Pattern {
     /// The pattern after this one.
     pub(crate) fn next(self) -> Self {
         match self {
+            Self::Space => Self::Card,
             Self::Card => Self::Field,
-            Self::Field => Self::Card,
+            Self::Field => Self::Space,
         }
     }
 }
@@ -102,6 +113,7 @@ impl Pattern {
 /// Draws `pattern` over the whole of `canvas`, `scale` pixels to the point.
 pub(crate) fn draw(canvas: &mut Canvas, scale: f64, pattern: Pattern) {
     match pattern {
+        Pattern::Space => draw_space(canvas),
         Pattern::Card => draw_card(canvas, scale),
         Pattern::Field => draw_field(canvas, scale),
     }
@@ -110,6 +122,24 @@ pub(crate) fn draw(canvas: &mut Canvas, scale: f64, pattern: Pattern) {
 /// The pixels of `points` points, at least one.
 fn to_pixels(points: f64, scale: f64) -> i64 {
     (points * scale).round().max(1.0) as i64
+}
+
+/// The background of the view in space: a gradient from top to bottom, one row at a time.
+fn draw_space(canvas: &mut Canvas) {
+    let (width, height) = (i64::from(canvas.width()), i64::from(canvas.height()));
+    let last_row = (height - 1).max(1) as f64;
+    for row in 0..height {
+        let level = row as f64 / last_row;
+        let channel = |top: u8, bottom: u8| {
+            (f64::from(top) + (f64::from(bottom) - f64::from(top)) * level).round() as u8
+        };
+        let color = rgb(
+            channel(SPACE_TOP[0], SPACE_BOTTOM[0]),
+            channel(SPACE_TOP[1], SPACE_BOTTOM[1]),
+            channel(SPACE_TOP[2], SPACE_BOTTOM[2]),
+        );
+        canvas.fill(0, row, width, 1, color);
+    }
 }
 
 /// The color field, its grid and its edge.

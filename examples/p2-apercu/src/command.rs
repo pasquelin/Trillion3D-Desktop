@@ -25,6 +25,17 @@ pub(crate) enum Action {
     TogglePanel,
     /// Close the preview.
     Quit,
+    /// Put the camera of the view in space back where it started.
+    ResetCamera,
+    /// Turn the camera around the world, to the left or to the right.
+    TurnLeft,
+    TurnRight,
+    /// Raise the camera, or lower it.
+    TiltUp,
+    TiltDown,
+    /// Bring the camera closer to the world, or take it farther.
+    Closer,
+    Farther,
 }
 
 /// A key that plays a command.
@@ -71,8 +82,12 @@ pub(crate) struct Command {
     pub(crate) label_on: Option<&'static str>,
 }
 
-/// The commands, in the order of the buttons of the panel, top first.
-pub(crate) const COMMANDS: [Command; 6] = [
+/// The commands that have a button on the panel: the first ones of [`COMMANDS`], top first. The
+/// others are played by their keys alone.
+pub(crate) const BUTTONS: usize = 7;
+
+/// The commands: those with a button first, in the order of the buttons of the panel, top first.
+pub(crate) const COMMANDS: [Command; 13] = [
     Command {
         name: "preview.world.pause",
         action: Action::TogglePause,
@@ -115,6 +130,17 @@ pub(crate) const COMMANDS: [Command; 6] = [
         label_on: None,
     },
     Command {
+        name: "preview.camera.reset",
+        action: Action::ResetCamera,
+        keys: &[
+            KeyMatch::Place(KeyCode::KeyC),
+            KeyMatch::Named(NamedKey::Home),
+        ],
+        key_label: "C",
+        label: "CAMERA BACK",
+        label_on: None,
+    },
+    Command {
         name: "preview.panel.toggle",
         action: Action::TogglePanel,
         keys: &[KeyMatch::Place(KeyCode::KeyH)],
@@ -131,6 +157,54 @@ pub(crate) const COMMANDS: [Command; 6] = [
         ],
         key_label: "ESC",
         label: "QUIT",
+        label_on: None,
+    },
+    Command {
+        name: "preview.camera.left",
+        action: Action::TurnLeft,
+        keys: &[KeyMatch::Place(KeyCode::KeyA)],
+        key_label: "A",
+        label: "TURN LEFT",
+        label_on: None,
+    },
+    Command {
+        name: "preview.camera.right",
+        action: Action::TurnRight,
+        keys: &[KeyMatch::Place(KeyCode::KeyD)],
+        key_label: "D",
+        label: "TURN RIGHT",
+        label_on: None,
+    },
+    Command {
+        name: "preview.camera.up",
+        action: Action::TiltUp,
+        keys: &[KeyMatch::Place(KeyCode::KeyW)],
+        key_label: "W",
+        label: "RAISE THE CAMERA",
+        label_on: None,
+    },
+    Command {
+        name: "preview.camera.down",
+        action: Action::TiltDown,
+        keys: &[KeyMatch::Place(KeyCode::KeyS)],
+        key_label: "S",
+        label: "LOWER THE CAMERA",
+        label_on: None,
+    },
+    Command {
+        name: "preview.camera.closer",
+        action: Action::Closer,
+        keys: &[KeyMatch::Place(KeyCode::KeyZ)],
+        key_label: "Z",
+        label: "CLOSER",
+        label_on: None,
+    },
+    Command {
+        name: "preview.camera.farther",
+        action: Action::Farther,
+        keys: &[KeyMatch::Place(KeyCode::KeyX)],
+        key_label: "X",
+        label: "FARTHER",
         label_on: None,
     },
 ];
