@@ -597,6 +597,11 @@ impl Running {
         if let Some(surface) = self.inputs.shelves.surface(setup, (&catalog, all)) {
             return Some((Owner::Shelves, surface, false));
         }
+        let lines = shell::project_lines(self.language, &self.project.name);
+        let list = (widgets::Level::List, widgets::Rect::default());
+        if let Some(surface) = self.inputs.project_menu.surface(list, setup, &lines) {
+            return Some((Owner::Project, surface, false));
+        }
         if let Some(rect) = self.ui.rect_of(Hit::Browser) {
             let words = panels::browser_words(self.language);
             let orders = panels::browser_orders(self.language);
@@ -788,6 +793,16 @@ impl Running {
                 let ask = self.tools.event_surface(bar, event, &look, (state, size));
                 self.play_tools(ask);
             }
+            Some(Owner::Project) => {
+                let lines = shell::project_lines(self.language, &self.project.name);
+                let look = self.inputs.look;
+                let at = (widgets::Level::List, event);
+                let intent = self
+                    .inputs
+                    .project_menu
+                    .event_surface(at, &look, &lines, size);
+                self.take_project(intent);
+            }
             Some(Owner::Browser) => {
                 let rect = self.ui.rect_of(Hit::Browser).unwrap_or_default().control();
                 let words = panels::browser_words(self.language);
@@ -877,6 +892,13 @@ impl Running {
                     tools.draw_surface(bar, canvas, setup, (state, size));
                 })
             }
+            Some(Owner::Project) => {
+                let lines = shell::project_lines(self.language, &self.project.name);
+                let menu = &self.inputs.project_menu;
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    menu.draw_surface((widgets::Level::List, canvas), setup, &lines, size);
+                })
+            }
             Some(Owner::Browser) => {
                 let rect = self.ui.rect_of(Hit::Browser).unwrap_or_default().control();
                 let words = panels::browser_words(self.language);
@@ -934,6 +956,33 @@ impl Running {
             }
         }
         Err("no press on the bar of the browser opened a menu".to_owned())
+    }
+
+    /// Gives `event` to the chooser of the project at `rect`: its menu opens in a window of its
+    /// own; a line chosen plays its command. The focus goes back at the release when no menu is
+    /// open, so that the keys of the editor play again.
+    fn give_project(&mut self, event: widgets::Event<'_>, rect: widgets::Rect) -> bool {
+        let lines = shell::project_lines(self.language, &self.project.name);
+        let menu = &mut self.inputs.project_menu;
+        let was_open = menu.is_open();
+        let intent = menu.event_button(event, rect, &lines);
+        let open = menu.is_open();
+        self.take_project(intent);
+        if !open && matches!(event, widgets::Event::Up(..)) {
+            self.focus = None;
+        }
+        was_open || open || event.is_pointer()
+    }
+
+    /// What the menu of the chooser of the project meant: a line chosen plays its command.
+    fn take_project(&mut self, intent: Intent) {
+        if let Intent::Chosen(line) = intent
+            && let Some(action) = shell::project_action(line)
+        {
+            self.call(action, Source::Menu);
+        }
+        self.layer_stale = true;
+        self.woken = true;
     }
 
     /// Gives `event` to the bar of the content browser, and plays what it means.
@@ -1604,6 +1653,7 @@ impl Running {
                 self.give_browser(event);
                 return true;
             }
+            Hit::Project => return self.give_project(event, rect),
             Hit::FileTiles => {
                 let side = self.inputs.files_tile.unwrap_or(self.inputs.look.tile.0);
                 let count = panels::files_shown(&self.project, &self.session.editor.filters[3]);
@@ -2668,6 +2718,7 @@ impl App {
                     | Hit::Asset(_)
                     | Hit::Browser
                     | Hit::FileTiles
+                    | Hit::Project
                     | Hit::Tools(_)),
                 ) = under
                 {
@@ -3217,6 +3268,7 @@ impl App {
                 .map(|(bar, index)| Gesture::ClickTool(bar, index)),
             Some(("palette", "category")) => Some(Gesture::Categories),
             Some(("browser", "order")) => Some(Gesture::BrowserMenu),
+            _ if name == "project" => Some(Gesture::ClickPiece(Hit::Project)),
             _ => panels::list_named(&name).map(|place| Gesture::ClickPiece(Hit::List(place))),
         };
         let played = gesture
@@ -3943,6 +3995,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Tools(_)
         | Hit::Browser
         | Hit::FileTiles
+        | Hit::Project
         | Hit::Inert(_) => {}
         Hit::Fold(fold) => {
             running.folds.toggle(fold);

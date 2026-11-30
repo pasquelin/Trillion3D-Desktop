@@ -139,6 +139,8 @@ pub(crate) enum Hit {
     Asset(u8),
     /// The bar of the content browser: its search, its order, its view, its sizes.
     Browser,
+    /// The chooser of the project, in the header.
+    Project,
     /// The tiles of the content browser shown as icons.
     FileTiles,
     /// A bar of tools over the view: its items and the lists they open.
@@ -322,6 +324,8 @@ pub(crate) struct Inputs {
     pub(crate) files_grid: bool,
     pub(crate) files_tile: Option<i64>,
     pub(crate) files_tiles: widgets::Tiles,
+    /// The menu of the chooser of the project.
+    pub(crate) project_menu: widgets::MenuButton,
 }
 
 /// The count of the forms of the panels: the generation's, a group of the character each.
@@ -350,6 +354,7 @@ impl Inputs {
             files_grid: false,
             files_tile: None,
             files_tiles: widgets::Tiles::default(),
+            project_menu: widgets::MenuButton::default(),
             assets: std::array::from_fn(|_| widgets::AssetField::new()),
             asset_chosen: [None; crate::sample_data::ASSET_FIELDS],
             lists: std::array::from_fn(|_| widgets::Select::default()),

@@ -37,6 +37,8 @@ pub(crate) enum Owner {
     Shelves,
     /// A menu of the bar of the content browser (its order, or « ⋯ »).
     Browser,
+    /// The menu of the chooser of the project.
+    Project,
 }
 
 /// A surface shown: whose it is, the window it opened from, and where it lies, in the pixels of

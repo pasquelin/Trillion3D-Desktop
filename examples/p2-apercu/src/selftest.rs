@@ -775,6 +775,25 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::Files, true)),
                 Expect::Panel(PanelId::Files, true),
             ),
+            // The chooser of the project: its menu, a new project asked by it (the window of a
+            // new document), closed by its button of the system; the menu closed by Escape.
+            step(
+                Gesture::ClickPiece(Hit::Project),
+                Expect::Surface(Some(Owner::Project)),
+            ),
+            step(
+                Gesture::ChooseInSurface(3),
+                Expect::Window(WindowKind::NewDocument, true),
+            ),
+            step(
+                Gesture::CloseWindowBySystem(WindowKind::NewDocument),
+                Expect::Window(WindowKind::NewDocument, false),
+            ),
+            step(
+                Gesture::ClickPiece(Hit::Project),
+                Expect::Surface(Some(Owner::Project)),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
             // The order of the content browser, in its menu: from Z, then from A again.
             step(Gesture::BrowserMenu, Expect::Surface(Some(Owner::Browser))),
             step(

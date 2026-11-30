@@ -7,13 +7,13 @@
 use crate::canvas::Pixel;
 use crate::command::{self, Action};
 use crate::icons::Icon;
-use crate::labels::Label;
+use crate::labels::{Label, Language};
 use crate::session::{Editor, PanelId, WindowKind};
 use crate::text::Style;
 use crate::theme;
 use crate::ui::{Hit, Paint, Rect, Tool};
 use crate::widgets::WindowHead;
-use crate::widgets::{Tab, TabKind, TabStrip, ToolHost};
+use crate::widgets::{MenuEntry, MenuItem, Tab, TabKind, TabStrip, ToolHost};
 
 /// A row of a menu.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -173,6 +173,43 @@ pub(crate) struct FrameState<'a> {
     pub(crate) counts: &'a str,
 }
 
+/// The lines of the menu of the chooser of the project: the recent projects (`project`, the one
+/// open, ticked), then what to do with a project; what the engine does not do yet is greyed.
+pub(crate) fn project_lines(language: Language, project: &str) -> [MenuEntry<'_>; PROJECT_LINES] {
+    let item = |label: Label, disabled: bool| {
+        MenuEntry::Item(MenuItem {
+            disabled,
+            ..MenuItem::new(label.text(language))
+        })
+    };
+    [
+        MenuEntry::Heading(Label::ProjectRecent.text(language)),
+        MenuEntry::Item(MenuItem {
+            tick: Some(true),
+            icon: Some((Icon::Folder, None)),
+            ..MenuItem::new(project)
+        }),
+        MenuEntry::Separator,
+        item(Label::ProjectNew, false),
+        item(Label::OpenProject, true),
+        item(Label::ProjectOpenFolder, true),
+        MenuEntry::Separator,
+        item(Label::ProjectClose, true),
+    ]
+}
+
+/// The count of the lines of the menu of the chooser of the project.
+pub(crate) const PROJECT_LINES: usize = 8;
+
+/// What the line `line` of the menu of the chooser of the project plays, if anything.
+pub(crate) fn project_action(line: usize) -> Option<Action> {
+    match line {
+        // A new project: the window of a new document.
+        3 => Some(Action::Window(WindowKind::NewDocument, true)),
+        _ => None,
+    }
+}
+
 /// Paints the band of tabs of the document at `document` (§4.8): on the panel, the tab of the
 /// scene open, its ground raised, its name and its close; the view under it is the caller's.
 pub(crate) fn document_tabs(paint: &mut Paint<'_>, document: Rect, view: Rect, scene: &str) {
@@ -241,7 +278,13 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
     );
     right -= gap * 2;
     let ink = theme::MUTED;
+    let end = right;
     right = labelled(paint, (right, row), Icon::Folder, state.project, ink, true);
+    // The chooser of the project: its menu opens in a window of the system.
+    paint.note(
+        Rect::new(right, row.y, end - right, row.height),
+        Hit::Project,
+    );
     right -= gap * 2;
     paint.write_right(
         (right, row.y, row.height),
