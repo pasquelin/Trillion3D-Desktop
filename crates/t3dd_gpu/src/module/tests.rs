@@ -35,11 +35,12 @@ use crate::commands::status::{
     AdapterEntry, AdapterList, CapabilityEntry, CapabilityList, ChoiceFallback, GpuStatus,
 };
 use crate::commands::{READ_THE_JOURNAL, RereadResult};
+use crate::memory::budget::MemoryPressure;
 use crate::model::capability::GpuCapabilities;
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo, GpuApiLevel};
 use crate::reference::{
-    ALL_LINKS, REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceBackend, SIMULATED_BUDGET_BYTES,
-    simulated_adapter, simulated_profile,
+    ALL_LINKS, REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceBackend, ReferenceDevice,
+    SIMULATED_BUDGET_BYTES, simulated_adapter, simulated_profile,
 };
 use crate::settings::base::{HeadlessChoice, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi};
 
@@ -1633,5 +1634,61 @@ fn a_dry_reread_refuses_as_the_call() -> Outcome {
     assert_eq!(called.error_code(), Some(t3dd_command::codes::MODULE_OFF));
     assert_eq!(refusal_of(&dry), refusal_of(&called));
     scheduler.stop();
+    Ok(())
+}
+
+/// What the journal says when the open device refuses a threshold of its own allocations.
+const THRESHOLD_REFUSED_SAID: &str = "refused by the open device";
+
+#[test]
+fn a_memory_setting_changed_while_running_reaches_the_device() -> Outcome {
+    let opened = OPENS
+        .open(&Values::default(), None, Kept::default())
+        .map_err(|_| "the device opens")?;
+    let device = &opened.device;
+    let realization: &ReferenceDevice = device
+        .realization()
+        .downcast_ref()
+        .ok_or("a device of the reference backend")?;
+    // The threshold of an allocation of its own, set: taken at once.
+    let set = device.objects.dedicated_min_bytes() + 1;
+    let heap = GpuHeapSettings {
+        dedicated_min_bytes: Some(set),
+        ..GpuHeapSettings::default()
+    };
+    carry_memory_setting(device, &heap);
+    assert_eq!(device.objects.dedicated_min_bytes(), set);
+    // A share the device refuses: the former threshold kept, and said.
+    let refused = GpuHeapSettings {
+        dedicated_min_bytes: None,
+        dedicated_min_permille: *GpuHeapSettings::DEDICATED_MIN_PERMILLE_RANGE.start() - 1,
+        ..GpuHeapSettings::default()
+    };
+    let sequence = t3dd_journal::newest_sequence();
+    carry_memory_setting(device, &refused);
+    assert_eq!(device.objects.dedicated_min_bytes(), set);
+    assert_eq!(
+        journal_lines_after(sequence, GPU_CHANNEL, THRESHOLD_REFUSED_SAID)?,
+        1
+    );
+    // The thresholds of the pressure: half the budget in use is normal under the defaults,
+    // critical once the thresholds come under it, from the next service point on.
+    device.serve_objects();
+    let status = device.memory_status();
+    let used = status.used_bytes.unwrap_or(status.taken_bytes);
+    assert!(used > 0, "the device holds memory of its own");
+    realization.set_budget(used * 2);
+    device.serve_objects();
+    assert_eq!(device.memory_status().pressure, MemoryPressure::Normal);
+    let lowered = GpuMemorySettings {
+        warning_permille: *GpuMemorySettings::WARNING_PERMILLE_RANGE.start(),
+        critical_permille: *GpuMemorySettings::CRITICAL_PERMILLE_RANGE.start(),
+    };
+    carry_memory_setting(device, &lowered);
+    device.serve_objects();
+    assert_eq!(device.memory_status().pressure, MemoryPressure::Critical);
+    // A set that takes effect elsewhere changes nothing of the device.
+    carry_memory_setting(device, &GpuSettings::default());
+    assert_eq!(device.objects.dedicated_min_bytes(), set);
     Ok(())
 }

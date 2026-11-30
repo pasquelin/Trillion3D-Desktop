@@ -19,7 +19,7 @@ use t3dd_module::{
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::fact_names::{GPU_ADAPTER_COUNT, HOST_PROFILE, OS_VERSION};
-use t3dd_settings::{DeclaredKey, FactSet, FactValue, SettingSetDecl, SettingSetValue};
+use t3dd_settings::{DeclaredKey, FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetValue};
 
 use crate::backend::{BackendOptions, DeviceOptions, Realization};
 use crate::commands;
@@ -660,8 +660,41 @@ struct Running {
     live: Option<Live>,
 }
 
+/// Carries to the open `device` what `values` changed of the settings that take effect at
+/// once: `gpu.heap.dedicated_min_*` and `gpu.memory.*`; any other set is left to its own
+/// taking of effect. A value the device refuses leaves the former one, said in the journal.
+/// Off the frame: once per change, at node S3.
+fn carry_memory_setting(device: &GpuDevice, values: &dyn SettingSetValue) {
+    if let Some(heap) = value_as::<GpuHeapSettings>(values) {
+        let carried =
+            device.set_dedicated_min_bytes(heap.dedicated_min_bytes, heap.dedicated_min_permille);
+        if let Err(error) = carried {
+            journal!(
+                warn,
+                GPU_CHANNEL,
+                "gpu.heap.dedicated_min_bytes and gpu.heap.dedicated_min_permille refused by the open device ({}): the former threshold is kept",
+                error.to_string()
+            );
+        }
+    } else if let Some(memory) = value_as::<GpuMemorySettings>(values) {
+        device.set_memory_settings(memory);
+    }
+}
+
 impl RunningModule for Running {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn settings_changed(
+        &mut self,
+        _set: &'static SettingSetDecl,
+        _changed: &FieldBits,
+        values: &dyn SettingSetValue,
+        _ctx: &mut ServiceContext<'_>,
+    ) {
+        if let Some(live) = &self.live {
+            carry_memory_setting(&live.opened.device, values);
+        }
+    }
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         let Some(live) = &mut self.live else {
