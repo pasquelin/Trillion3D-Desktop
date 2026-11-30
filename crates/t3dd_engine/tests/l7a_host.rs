@@ -780,10 +780,13 @@ fn a_host_launched_after_another_is_woken_by_the_journal() {
     wait_for("the lot the record woke", || {
         next.state.lots() > before.lots
     });
+    // Back at rest, the record drained. By a drain this lot posted, or by the one still on its
+    // way from the lot before, which takes too what was written while it drained: no new drain
+    // is asked of the loop then.
     let after = counts_at_rest(&next.state, "the rest of the next host after the record");
     assert!(
-        after.sleeps > before.sleeps && after.drains_posted > before.drains_posted,
-        "the journal woke the loop of the next host, which drained: {before:?} then {after:?}"
+        after.sleeps > before.sleeps,
+        "the journal woke the loop of the next host: {before:?} then {after:?}"
     );
     assert_rested(before, after);
     drop(next.end());
