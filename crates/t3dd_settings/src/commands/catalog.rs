@@ -612,8 +612,9 @@ const KEY_DEFAULT_ORIGIN_KIND: &str = "constant";
 const MANIFEST_ORIGIN_KIND: &str = "manifest";
 
 /// Fixed (format): how the text of a default given by the manifest of a module begins
-/// (`manifest: initial-state`): no constant gives it.
-const MANIFEST_ORIGIN_PREFIX: &str = "manifest:";
+/// (`manifest: initial-state`): no constant gives it. The one place of that beginning: a
+/// module that gives a key a default from its manifest builds its text on it.
+pub const MANIFEST_ORIGIN_PREFIX: &str = "manifest:";
 
 /// Whether the default of a key whose text is `text` is given by the manifest of its module,
 /// and so by no constant.
