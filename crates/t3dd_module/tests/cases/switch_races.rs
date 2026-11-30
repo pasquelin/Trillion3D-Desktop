@@ -1210,3 +1210,141 @@ fn a_pass_that_applies_switches_allocates_nothing() -> Outcome {
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
+
+static P_STOPPED_BASE: PresentModule = present("stopped_base", &[], &PLAIN);
+static P_STOPPED_TOP: PresentModule = present("stopped_top", &["stopped_base"], &PLAIN);
+
+/// A pass that answers a switch-off by the stops it asks allocates nothing: B requires A, both
+/// running; `module.disable A` with the cascade stops B then A in the pass, and is said done
+/// by the event of the last stop — measured once a first round has warmed what it fills.
+#[test]
+fn a_pass_that_answers_a_cascade_by_its_stops_allocates_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_STOPPED_BASE, &P_STOPPED_TOP], true, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let round =
+        |host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, invocation: u64| -> Outcome<u64> {
+            assert!(serve_until(host, ctx, "stopped_top", ModuleState::On));
+            assert!(rest(host, ctx));
+            drop(
+                host.board()
+                    .request("stopped_base", switch_of(false, true, invocation))?,
+            );
+            let counted = allocation_counter::measure(|| {
+                serve(host, ctx);
+            });
+            for name in ["stopped_base", "stopped_top"] {
+                assert_eq!(
+                    host.board().state_of(name),
+                    Some(ModuleState::Off),
+                    "{name}"
+                );
+            }
+            let answered = outcome(&commands, invocation)?;
+            assert_eq!(answered.status, "done");
+            assert_eq!(answered.modules, ["stopped_top", "stopped_base"]);
+            ask(host, "stopped_top", true, invocation + 1)?;
+            Ok(counted.count_total)
+        };
+    round(&mut host, &mut ctx, 211)?;
+    assert_eq!(round(&mut host, &mut ctx, 213)?, 0);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static P_SPELLED_BASE: PresentModule = PresentModule {
+    switch_needs_admin: true,
+    ..present("spelled_base", &[], &PLAIN)
+};
+static P_SPELLED_1: PresentModule = present("spelled_1", &["spelled_base"], &PLAIN);
+static P_SPELLED_2: PresentModule = present("spelled_2", &["spelled_base", "spelled_1"], &PLAIN);
+static P_SPELLED_3: PresentModule = present(
+    "spelled_3",
+    &["spelled_base", "spelled_1", "spelled_2"],
+    &PLAIN,
+);
+static P_SPELLED_4: PresentModule = present(
+    "spelled_4",
+    &["spelled_base", "spelled_1", "spelled_2", "spelled_3"],
+    &PLAIN,
+);
+static P_SPELLED_5: PresentModule = present(
+    "spelled_5",
+    &[
+        "spelled_base",
+        "spelled_1",
+        "spelled_2",
+        "spelled_3",
+        "spelled_4",
+    ],
+    &PLAIN,
+);
+
+/// A pass that walks the requirements of a module all written out allocates nothing: each
+/// module requires every module before it, the first needs `admin`; `module.enable` of the
+/// last, without `admin`, walks the five below it and is refused at its pass, naming the first
+/// — measured once a first round on a shorter part of the graph has warmed what it fills. (A
+/// switch-on that goes on posts the preparation of each module it asks, a job handed to the
+/// scheduler: outside this measure.)
+#[test]
+fn a_pass_that_walks_requirements_written_out_allocates_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let present = [
+        &P_SPELLED_BASE,
+        &P_SPELLED_1,
+        &P_SPELLED_2,
+        &P_SPELLED_3,
+        &P_SPELLED_4,
+        &P_SPELLED_5,
+    ];
+    let (mut host, commands) = said_host(&present, false, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let round = |host: &mut ModuleHost,
+                 ctx: &mut ServiceContext<'_>,
+                 (name, invocation): (&str, u64)|
+     -> Outcome<u64> {
+        let enable = Switch {
+            sense: SwitchSense::On,
+            admin: false,
+            invocation,
+        };
+        drop(host.board().request(name, enable)?);
+        let counted = allocation_counter::measure(|| {
+            serve(host, ctx);
+        });
+        let refused = outcome(&commands, invocation)?;
+        assert_eq!(
+            (
+                refused.status.as_str(),
+                refused.code.as_str(),
+                refused.module.as_str()
+            ),
+            (
+                "failed",
+                t3dd_command::codes::PERMISSION_DENIED.as_str(),
+                "spelled_base"
+            )
+        );
+        Ok(counted.count_total)
+    };
+    // The first round walks two requirements only: the walk of the measured round goes past
+    // anything it could have warmed.
+    round(&mut host, &mut ctx, ("spelled_2", 222))?;
+    assert_eq!(round(&mut host, &mut ctx, ("spelled_5", 223))?, 0);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
