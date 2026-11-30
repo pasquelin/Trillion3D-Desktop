@@ -222,6 +222,13 @@ pub(crate) struct Editor {
     pub(crate) windows_front: [bool; 3],
     /// Whether each module of the engine is on, by its place in the modules of example.
     pub(crate) modules: Vec<bool>,
+    /// The levels and the subjects the log shows, a bit each (`command::LogLevel::ALL`,
+    /// `command::LogTopic::ALL`); none set shows them all.
+    pub(crate) log_levels: u32,
+    pub(crate) log_topics: u32,
+    /// The log is asked to be cleared: the window clears it once the answers of the boundary are
+    /// written.
+    pub(crate) log_cleared: bool,
 }
 
 /// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
@@ -234,7 +241,7 @@ const OPENING_PANELS: [bool; PANEL_COUNT] = [
 const FILTER_BYTES: usize = 64;
 
 /// The count of the panels that have a search.
-pub(crate) const SEARCH_COUNT: usize = 5;
+pub(crate) const SEARCH_COUNT: usize = 6;
 
 impl Editor {
     /// The editor at the opening, its history keeping `depth` edits.
@@ -262,6 +269,9 @@ impl Editor {
                 .iter()
                 .map(|module| module.on)
                 .collect(),
+            log_levels: 0,
+            log_topics: 0,
+            log_cleared: false,
         }
     }
 

@@ -106,6 +106,7 @@ mod field;
 mod file_name;
 mod folders;
 mod form;
+mod log_bar;
 mod menu;
 mod menu_button;
 mod model;
@@ -154,6 +155,7 @@ pub(crate) use field::{FieldKind, TextField};
 pub(crate) use file_name::{FileNameField, FileNameParts};
 pub(crate) use folders::{FolderColumns, FolderTree};
 pub(crate) use form::{Form, FormField, FormIntent, FormKind, FormValue};
+pub(crate) use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
 pub(crate) use menu::{Choices, Level, Menu, MenuEntry, MenuItem};
 pub(crate) use menu_button::MenuButton;
 pub(crate) use model::{ModelChoice, ModelIntent, Models};
@@ -723,6 +725,9 @@ pub(crate) struct Look {
     pub(crate) tile_step: i64,
     /// The width of the search in the title of a panel, and the least it shrinks to.
     pub(crate) header_search: (i64, i64),
+    /// A button of a glyph that also writes its words (a menu of filters in the title of a
+    /// panel): the room at its two ends, and between its glyph and its words.
+    pub(crate) labelled_tool: (i64, i64),
     /// The outline of a place a drag is over, and of a zone of a list (also the rule of insertion).
     pub(crate) drop_edge: (i64, i64),
     /// The milliseconds a drag rests on a folded folder before it opens.
@@ -889,6 +894,7 @@ impl Look {
             window_grip: px(theme::WINDOW_GRIP),
             tile_step: px(24.0),
             header_search: (px(280.0), px(140.0)),
+            labelled_tool: (px(theme::LABELLED_TOOL.0), px(theme::LABELLED_TOOL.1)),
             drop_edge: (theme::EDGE_PIXELS.max(px(1.0)), px(2.0)),
             drop_open_delay: 600,
             category_width: px(theme::CATEGORY_WIDTH),

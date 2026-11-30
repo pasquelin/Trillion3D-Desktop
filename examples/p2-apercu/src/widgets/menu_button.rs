@@ -9,7 +9,10 @@ use super::{
 };
 use crate::canvas::{Canvas, Pixel, mix};
 use crate::icons::Icon;
-use crate::text::{Cut, Text};
+use crate::text::{Cut, Style, Text};
+
+/// The words of a button of a glyph that writes them: the body's, as the line of title it sits in.
+const LABELLED_STYLE: Style = Style::Body;
 
 /// The state of a button with a menu, kept by the caller.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -249,6 +252,54 @@ impl MenuButton {
             rect.y + (rect.h - side) / 2,
             side,
             ink,
+        );
+    }
+
+    /// The width of the button of a glyph that writes `label` after it ([`Self::draw_labelled`]).
+    pub(crate) fn labelled_width(text: &Text, look: &Look, label: &str) -> i64 {
+        let (room, gap) = look.labelled_tool;
+        2 * room + look.glyph_row + gap + text.width(LABELLED_STYLE, label)
+    }
+
+    /// Draws the button at `rect` as a button of a header that writes its words after its glyph
+    /// (a menu of filters): clear and muted at rest; raised in the color of text under the
+    /// pointer, while its menu is open, or `active` (a filter in force); its words cut short with
+    /// an ellipsis when the room is short. No chevron: its words say what it chose.
+    pub(crate) fn draw_labelled(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (icon, rect): (Icon, Rect),
+        (label, active): (&str, bool),
+    ) {
+        let raised = active || self.menu.is_open();
+        let glyph = look.glyph_row;
+        let (_, _, _, ink) = ToolButton::ground_in(
+            canvas,
+            look,
+            (rect, glyph),
+            &self.button,
+            (raised, false, None),
+        );
+        let (room, gap) = look.labelled_tool;
+        let left = rect.x + room;
+        text.icon(
+            canvas,
+            icon,
+            left,
+            rect.y + (rect.h - glyph) / 2,
+            glyph,
+            ink,
+        );
+        let start = left + glyph + gap;
+        text.draw_within(
+            canvas,
+            (start, text.centred(LABELLED_STYLE, rect.y, rect.h)),
+            LABELLED_STYLE,
+            ink,
+            label,
+            (rect.right() - room - start).max(0),
+            Cut::End,
         );
     }
 

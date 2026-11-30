@@ -149,9 +149,21 @@ pub struct ColourArgs {
 #[reflect(name = "preview.filter_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FilterArgs {
-    #[reflect(range(0..=3))]
+    #[reflect(range(0..=5))]
     pub panel: u32,
     pub words: String,
+}
+
+/// The levels and the subjects the log keeps, one bit each in the order of [`LogLevel::ALL`] and
+/// [`LogTopic::ALL`]; none set keeps them all.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.log_filter_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LogFilterArgs {
+    #[reflect(range(0..=7))]
+    pub levels: u32,
+    #[reflect(range(0..=255))]
+    pub topics: u32,
 }
 
 /// A setting, by its name, and its new value, in words (`true`, `0.5`, the rank of a choice, a
@@ -228,8 +240,9 @@ pub mod preview {
     use t3dd_math::Vec3;
 
     use super::{
-        CameraArgs, ColourArgs, EntityArgs, FilterArgs, ModuleArgs, MoveArgs, PanelArgs, PlaceArgs,
-        RowArgs, ScrollArgs, SettingArgs, SettingNameArgs, ShowArgs, SwitchArgs, WindowArgs, codes,
+        CameraArgs, ColourArgs, EntityArgs, FilterArgs, LogFilterArgs, ModuleArgs, MoveArgs,
+        PanelArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs, SettingNameArgs, ShowArgs,
+        SwitchArgs, WindowArgs, codes,
     };
     use crate::history::Edit;
     use crate::session::{PanelId, Session, WindowKind};
@@ -745,6 +758,40 @@ pub mod preview {
         nothing(args)
     }
 
+    /// Show only the lines of these levels and subjects in the log.
+    ///
+    /// A bit by level, a bit by subject; none set in a family keeps the whole family. The lines
+    /// stay: only what the log shows changes.
+    #[command(name = "preview.log_filter.set", effect = control,
+              example(args = r#"{"levels": 6, "topics": 0}"#))]
+    fn log_filter_set(
+        args: &LogFilterArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        editor.log_levels = args.levels;
+        editor.log_topics = args.topics;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn log_filter_set_plan(
+        args: &LogFilterArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Clear every line of the log; its filters stay as they are.
+    #[command(name = "preview.log.clear", effect = control, example(args = "{}"))]
+    fn log_clear(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.log_cleared = true;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn log_clear_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
     /// Choose a folder of the files of the project.
     #[command(name = "preview.folder.set", effect = control, example(args = r#"{"row": 0}"#))]
     fn folder_set(args: &RowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -1009,6 +1056,10 @@ pub(crate) enum Action {
     Window(WindowKind, bool),
     /// A module of the engine, by its place, switched on or off.
     Module(u32, bool),
+    /// The log keeps the lines of these levels and of these subjects (a bit each; none: all).
+    LogFilter(u32, u32),
+    /// Every line of the log cleared.
+    ClearLog,
 }
 
 /// The arguments of `entity` and of the colour of red, green and blue `colour`.
@@ -1108,6 +1159,11 @@ impl Action {
                 }),
             ),
             Self::Module(module, on) => ("preview.module.set", Box::new(ModuleArgs { module, on })),
+            Self::LogFilter(levels, topics) => (
+                "preview.log_filter.set",
+                Box::new(LogFilterArgs { levels, topics }),
+            ),
+            Self::ClearLog => ("preview.log.clear", none()),
         }
     }
 
@@ -1144,6 +1200,8 @@ impl Action {
             Self::Settings(_) => Label::SetTitle,
             Self::Window(kind, _) => window_row(kind),
             Self::Module(..) => Label::ModulesTitle,
+            Self::LogFilter(..) => Label::LogFilterHelp,
+            Self::ClearLog => Label::LogClear,
         }
     }
 }
@@ -1449,11 +1507,121 @@ pub(crate) const LOG_LINES: usize = 64;
 /// The room of a line of the log, in bytes.
 const LINE_BYTES: usize = 160;
 
-/// A line of the log: the command, what played it, its answer, and whether it was refused.
+/// How grave a line of the log is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogLevel {
+    /// What was done.
+    Info,
+    /// What was done, but may surprise.
+    Warning,
+    /// What failed: a command refused.
+    Error,
+}
+
+impl LogLevel {
+    /// Every level, in the order of the menu of the log and of the bits of its filter.
+    pub(crate) const ALL: [Self; 3] = [Self::Info, Self::Warning, Self::Error];
+
+    /// Its name, as the menu of the log writes it.
+    pub(crate) const fn label(self) -> Label {
+        match self {
+            Self::Info => Label::LevelInfo,
+            Self::Warning => Label::LevelWarning,
+            Self::Error => Label::LevelError,
+        }
+    }
+}
+
+/// What a line of the log is about: what the person acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogTopic {
+    /// The document open: its actors, the view of it, the world it plays.
+    Document,
+    /// The files of the project and their folders.
+    Library,
+    /// What is brought into the project.
+    Import,
+    /// The project itself.
+    Project,
+    /// What is generated.
+    Generation,
+    /// A game running.
+    Game,
+    /// What an assistant does.
+    Assistant,
+    /// The editor itself: its panels, its windows, its settings.
+    Shell,
+}
+
+impl LogTopic {
+    /// Every subject, in the order of the menu of the log and of the bits of its filter.
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Document,
+        Self::Library,
+        Self::Import,
+        Self::Project,
+        Self::Generation,
+        Self::Game,
+        Self::Assistant,
+        Self::Shell,
+    ];
+
+    /// Its name, as the menu of the log writes it.
+    pub(crate) const fn label(self) -> Label {
+        match self {
+            Self::Document => Label::TopicDocument,
+            Self::Library => Label::TopicLibrary,
+            Self::Import => Label::TopicImport,
+            Self::Project => Label::TopicProject,
+            Self::Generation => Label::TopicGeneration,
+            Self::Game => Label::TopicGame,
+            Self::Assistant => Label::TopicAssistant,
+            Self::Shell => Label::TopicShell,
+        }
+    }
+
+    /// The subject of the command `name` (`preview.<what>.<verb>`): by what it acts on.
+    pub(crate) fn of_command(name: &str) -> Self {
+        let what = name.split('.').nth(1).unwrap_or_default();
+        match what {
+            "world" | "swarm" | "camera" | "entity" | "colour" | "colour_shown" | "tool"
+            | "selection" | "position" | "visibility" => Self::Document,
+            "folder" | "sort" => Self::Library,
+            _ => Self::Shell,
+        }
+    }
+}
+
+/// Whether the filter `chosen` (a bit by place; none set: all) keeps the value at `place`.
+fn kept(chosen: u32, place: usize) -> bool {
+    chosen == 0 || chosen & crate::widgets::bit(place) != 0
+}
+
+/// A line of the log: the command, what played it, its answer; how grave it is and what it is
+/// about.
 #[derive(Debug)]
 pub(crate) struct LogLine {
     pub(crate) text: String,
-    pub(crate) refused: bool,
+    pub(crate) level: LogLevel,
+    pub(crate) topic: LogTopic,
+}
+
+impl LogLine {
+    /// Whether the log shows it when it keeps the levels `levels` and the subjects `topics` (a
+    /// bit each; none: all) and holds the words `searched` (none: all).
+    pub(crate) fn shown(&self, (levels, topics): (u32, u32), searched: &str) -> bool {
+        let level = LogLevel::ALL
+            .iter()
+            .position(|known| *known == self.level)
+            .unwrap_or_default();
+        let topic = LogTopic::ALL
+            .iter()
+            .position(|known| *known == self.topic)
+            .unwrap_or_default();
+        kept(levels, level)
+            && kept(topics, topic)
+            && crate::panels::holds(&self.text, searched.trim())
+    }
 }
 
 /// The log of the commands played and their answers, newest last: what the panel « Journal de
@@ -1477,7 +1645,8 @@ impl Log {
             lines: (0..LOG_LINES)
                 .map(|_| LogLine {
                     text: String::with_capacity(LINE_BYTES),
-                    refused: false,
+                    level: LogLevel::Info,
+                    topic: LogTopic::Shell,
                 })
                 .collect(),
             next: 0,
@@ -1500,7 +1669,13 @@ impl Log {
         let source = self.sources.pop_front().unwrap_or(Source::Mouse);
         let line = &mut self.lines[self.next];
         line.text.clear();
-        line.refused = envelope.status != Status::Done && envelope.status != Status::Unchanged;
+        let refused = envelope.status != Status::Done && envelope.status != Status::Unchanged;
+        line.level = if refused {
+            LogLevel::Error
+        } else {
+            LogLevel::Info
+        };
+        line.topic = LogTopic::of_command(name);
         let _ = write!(line.text, "{name} · {} · ", source.label().text(language));
         match envelope.error_code() {
             None => line.text.push_str(Label::Done.text(language)),
@@ -1520,12 +1695,13 @@ impl Log {
         self.version += 1;
     }
 
-    /// Writes a line of `parts` parted by a dot, `refused` or not: what the editor did without a
-    /// command (a box of the system answered).
-    pub(crate) fn noted(&mut self, parts: [&str; 3], refused: bool) {
+    /// Writes a line of `parts` parted by a dot, of `level`, about `topic`: what the editor did
+    /// without a command (a box of the system answered).
+    pub(crate) fn noted(&mut self, parts: [&str; 3], (level, topic): (LogLevel, LogTopic)) {
         let line = &mut self.lines[self.next];
         line.text.clear();
-        line.refused = refused;
+        line.level = level;
+        line.topic = topic;
         for (rank, part) in parts.iter().enumerate() {
             if rank > 0 {
                 line.text.push_str(" · ");
@@ -1537,8 +1713,16 @@ impl Log {
         self.version += 1;
     }
 
+    /// Clears every line: the log is empty again; the calls still waiting for their answers are
+    /// kept.
+    pub(crate) fn clear(&mut self) {
+        self.next = 0;
+        self.count = 0;
+        self.version += 1;
+    }
+
     /// The lines written, oldest first.
-    pub(crate) fn lines(&self) -> impl Iterator<Item = &LogLine> {
+    pub(crate) fn lines(&self) -> impl DoubleEndedIterator<Item = &LogLine> {
         let start = (self.next + LOG_LINES - self.count) % LOG_LINES;
         (0..self.count).map(move |offset| &self.lines[(start + offset) % LOG_LINES])
     }
@@ -1630,6 +1814,8 @@ mod tests {
             Action::Settings(false),
             Action::Window(WindowKind::Modules, true),
             Action::Module(0, false),
+            Action::LogFilter(0b100, 0b1),
+            Action::ClearLog,
         ] {
             for paused in [false, true] {
                 let (name, _) = action.request(paused);
@@ -1637,6 +1823,103 @@ mod tests {
             }
         }
         assert_eq!(REFUSALS.len(), codes::ALL.len());
+    }
+
+    #[test]
+    fn a_line_of_the_log_is_about_what_its_command_acts_on() {
+        assert_eq!(
+            LogTopic::of_command("preview.entity.create"),
+            LogTopic::Document
+        );
+        assert_eq!(
+            LogTopic::of_command("preview.camera.move"),
+            LogTopic::Document
+        );
+        assert_eq!(
+            LogTopic::of_command("preview.folder.set"),
+            LogTopic::Library
+        );
+        assert_eq!(LogTopic::of_command("preview.panel.set"), LogTopic::Shell);
+        assert_eq!(LogTopic::of_command("preview.log.clear"), LogTopic::Shell);
+        assert_eq!(LogTopic::of_command(""), LogTopic::Shell);
+    }
+
+    #[test]
+    fn the_log_shows_the_lines_its_levels_its_subjects_and_its_search_keep() {
+        let line = LogLine {
+            text: "preview.entity.create · par bouton · fait".to_owned(),
+            level: LogLevel::Warning,
+            topic: LogTopic::Library,
+        };
+        // None set in a family keeps it whole.
+        assert!(line.shown((0, 0), ""));
+        assert!(line.shown((0b010, 0), ""), "its level kept");
+        assert!(!line.shown((0b101, 0), ""), "its level dropped");
+        assert!(line.shown((0, 0b10), ""), "its subject kept");
+        assert!(!line.shown((0, 0b01), ""), "its subject dropped");
+        assert!(
+            line.shown((0, 0), "  ENTITY "),
+            "the search, trimmed, in any case"
+        );
+        assert!(!line.shown((0, 0), "folder"));
+    }
+
+    #[test]
+    fn the_filters_of_the_log_its_clearing_and_every_search_are_commands_of_the_registry() {
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let mut play = |name: &str, args: Box<dyn Reflect>| {
+            if let Some(refused) = host.call(name, args) {
+                panic!("{name}, refused at once: {:?}", refused.status);
+            }
+            assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
+            let status = host.answer().map(|envelope| envelope.status);
+            assert_eq!(status, Some(Status::Done), "{name} is done");
+            session.editor.log_cleared
+        };
+        let (name, args) = Action::LogFilter(0b100, 0b10).request(false);
+        play(name, args);
+        let (name, args) = Action::ClearLog.request(false);
+        assert!(play(name, args), "the window is asked to clear the log");
+        for place in 0..crate::session::SEARCH_COUNT {
+            let args = FilterArgs {
+                panel: u32::try_from(place).unwrap_or(u32::MAX),
+                words: "light".to_owned(),
+            };
+            play("preview.filter.set", Box::new(args));
+        }
+        assert_eq!(
+            (session.editor.log_levels, session.editor.log_topics),
+            (0b100, 0b10)
+        );
+        assert!(session.editor.filters.iter().all(|words| words == "light"));
+    }
+
+    #[test]
+    fn a_log_cleared_is_empty_and_writes_again_from_its_start() {
+        let mut log = Log::new();
+        let about = (LogLevel::Error, LogTopic::Import);
+        log.noted(["a", "1", "b"], about);
+        log.noted(["c", "2", "d"], about);
+        let version = log.version;
+        log.clear();
+        assert_eq!(log.lines().count(), 0);
+        assert!(log.last().is_none());
+        assert!(log.version > version, "the panel paints again");
+        log.noted(["e", "3", "f"], about);
+        assert_eq!(
+            log.lines()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["e · 3 · f"]
+        );
+        assert_eq!(log.last().map(|line| (line.level, line.topic)), Some(about));
     }
 }
 

@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use t3dd_ecs::EntityHandle;
 
 use crate::canvas::Pixel;
-use crate::command::{Action, Log};
+use crate::command::{Action, Log, LogLevel, LogTopic};
 use crate::icons::Icon;
 use crate::labels::Language;
 use crate::labels::{self, Label};
@@ -25,8 +25,8 @@ use crate::theme;
 use crate::ui::{Fold, Hit, Paint, Rect, Tool};
 use crate::widgets::{
     Answer, BarLay, BarView, BarWords, Button, ButtonKind, ButtonState, Catalog, Column,
-    ColumnHead, FormField, FormKind, FormValue, Models, Order, TileLay, TileSpec, ToolHost,
-    TreeRow, TreeSpec,
+    ColumnHead, FACETS, Facet, FormField, FormKind, FormValue, LogWords, Models, Order, TileLay,
+    TileSpec, ToolHost, TreeRow, TreeSpec,
 };
 
 /// The sections folded, per panel: a bit per section, set when folded.
@@ -1006,22 +1006,29 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
 }
 
 /// The card of the panel `panel` of the low band at `rect`, titled `title` (§3.1 rule 2: its bar
-/// in the line of its title), its head the component of a head, its one tool (fold all) waiting
-/// for the engine: the head, the body, and the room of its bar, from after its title to before
-/// its tools.
+/// in the line of its title), its head the component of a head, with its one tool `tool` playing
+/// `hit` (fold all, waiting for the engine, when `None`): the head, the body, and the room of its
+/// bar, from after its title to before its tools.
 fn band_card(
     paint: &mut Paint<'_>,
     rect: Rect,
     (panel, title): (PanelId, Label),
+    tool: Option<(Icon, Hit)>,
 ) -> (Rect, Rect, (i64, i64)) {
     paint.round(rect, theme::RADIUS_LARGE, theme::PANEL);
     let look = paint.inputs.look;
     let (head, body) = rect.split_top(crate::widgets::PanelHead::height(&look));
-    let fold_all = crate::widgets::Tool {
-        disabled: true,
-        ..crate::widgets::Tool::new(Icon::Collapse)
+    let (tool, hit) = match tool {
+        Some((icon, hit)) => (crate::widgets::Tool::new(icon), hit),
+        None => (
+            crate::widgets::Tool {
+                disabled: true,
+                ..crate::widgets::Tool::new(Icon::Collapse)
+            },
+            Hit::Inert(0),
+        ),
     };
-    let (title_end, tools) = paint.head(head, (panel, title), (&[fold_all], &[Hit::Inert(0)]));
+    let (title_end, tools) = paint.head(head, (panel, title), (&[tool], &[hit]));
     let inset = paint.p(theme::INSET);
     (head, body, (title_end + inset, tools - inset))
 }
@@ -1075,7 +1082,8 @@ pub(crate) fn library_templates(
 /// kind, the button that creates it, inert while the engine creates no document) or what to do
 /// to see one. The templates are those of a new document, of example.
 pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
-    let (head, body, (x, right)) = band_card(paint, rect, (PanelId::Library, Label::PanelLibrary));
+    let (head, body, (x, right)) =
+        band_card(paint, rect, (PanelId::Library, Label::PanelLibrary), None);
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let y = head.y + (head.height - control) / 2;
@@ -2184,7 +2192,8 @@ pub(crate) fn files(
     session: &Session,
     count: &mut String,
 ) {
-    let (head, body, (mut x, right)) = band_card(paint, rect, (PanelId::Files, Label::PanelFiles));
+    let (head, body, (mut x, right)) =
+        band_card(paint, rect, (PanelId::Files, Label::PanelFiles), None);
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let y = head.y + (head.height - control) / 2;
@@ -2446,36 +2455,165 @@ pub(crate) fn files(
     );
 }
 
-/// Paints the log of the commands (§4.13) at `rect`: a line per command played, newest last,
-/// refused in the colour of danger; an empty panel says that none played yet.
-pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log) {
-    let body = paint.panel(rect, (PanelId::Log, Label::PanelLog), false, None);
+/// A value of a family of filters: its words, and its glyph if it has one.
+type FilterValue = (&'static str, Option<Icon>);
+
+/// The values of the two families of filters of the log: its levels, its subjects.
+pub(crate) type LogValues = ([FilterValue; 3], [FilterValue; 8]);
+
+/// The values of the two families of filters of the log in `language`: its levels, each with its
+/// glyph, and its subjects, in the order of their bits.
+pub(crate) fn log_values(language: Language) -> LogValues {
+    (
+        LogLevel::ALL.map(|level| (level.label().text(language), Some(level_glyph(level)))),
+        LogTopic::ALL.map(|topic| (topic.label().text(language), None)),
+    )
+}
+
+/// The two families of filters of the log, `values` theirs, as `editor` keeps them.
+pub(crate) fn log_facets<'a>(
+    language: Language,
+    values: &'a LogValues,
+    editor: &crate::session::Editor,
+) -> [Facet<'a>; FACETS] {
+    [
+        Facet {
+            name: Label::LogLevels.text(language),
+            values: &values.0,
+            chosen: editor.log_levels,
+        },
+        Facet {
+            name: Label::LogTopics.text(language),
+            values: &values.1,
+            chosen: editor.log_topics,
+        },
+    ]
+}
+
+/// The words of the bar of the log in `language`.
+pub(crate) fn log_words(language: Language) -> LogWords<'static> {
+    LogWords {
+        search: Label::Search.text(language),
+        all: Label::FilterAll.text(language),
+        summary: Label::FilterSummary.text(language),
+        comma: Label::ListComma.text(language),
+        or: Label::ListOr.text(language),
+    }
+}
+
+/// The glyph of a line of `level`.
+fn level_glyph(level: LogLevel) -> Icon {
+    match level {
+        LogLevel::Info => Icon::Done,
+        LogLevel::Warning => Icon::Warning,
+        LogLevel::Error => Icon::Alert,
+    }
+}
+
+/// The ink of the glyph of a line of `level`: muted, the warning's, the danger's.
+fn level_ink(look: &crate::widgets::Look, level: LogLevel) -> crate::canvas::Pixel {
+    match level {
+        LogLevel::Info => look.muted,
+        LogLevel::Warning => look.warning,
+        LogLevel::Error => look.danger,
+    }
+}
+
+/// Paints the log of the commands (§4.13) at `rect`: in its line of title, its menus of filters
+/// (the levels, the subjects), its search and its button that clears it; then a line per command
+/// played that they keep, the newest first, each with the glyph of its level in its tone. An
+/// empty log says there is nothing to report; a log whose filters keep nothing says so, with the
+/// button that shows every line again.
+pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::session::Editor) {
+    let clear = (Icon::Sweep, Hit::Act(Action::ClearLog));
+    let (head, body, (start, end)) =
+        band_card(paint, rect, (PanelId::Log, Label::PanelLog), Some(clear));
+    let look = paint.inputs.look;
+    let gap = paint.p(theme::GAP);
+    let bar = Rect::new(start, head.y, (end - start).max(0), head.height);
+    paint.note(bar, Hit::LogBar);
+    let values = log_values(paint.language);
+    let facets = log_facets(paint.language, &values, editor);
+    let words = log_words(paint.language);
+    paint.inputs.log_bar.draw(
+        paint.canvas,
+        (paint.text, &look),
+        bar.control(),
+        (&facets, &words),
+    );
     let row = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let area = Rect::new(
-        body.x + inset,
+        body.x,
         body.y,
-        body.width - 2 * inset,
+        body.width,
         body.height - paint.p(theme::RADIUS_LARGE),
     );
-    let Some(_) = log.last() else {
-        empty(paint, area, Icon::Log, Label::LogEmpty);
+    let searched = crate::ui::search_of(PanelId::Log)
+        .and_then(|place| editor.filters.get(usize::from(place)))
+        .map_or("", String::as_str);
+    let filter = (editor.log_levels, editor.log_topics);
+    let kept = || log.lines().filter(|line| line.shown(filter, searched));
+    if log.last().is_none() {
+        empty(paint, area, Icon::History, Label::LogEmpty);
         return;
-    };
+    }
+    if kept().next().is_none() {
+        let words = paint.word(Label::LogNoMatch);
+        let under = crate::widgets::EmptyState::draw(
+            paint.canvas,
+            paint.text,
+            &look,
+            area.control(),
+            (Icon::History, words, None),
+        );
+        let words = paint.word(Label::LogShowAll);
+        let width = Button::width(paint.text, &look, words);
+        let button = Rect::new(area.x + (area.width - width) / 2, under, width, row);
+        paint.note(button, Hit::LogShowAll);
+        let mut state = ButtonState::default();
+        if paint.ui.look(Hit::LogShowAll) != crate::ui::Look::Resting {
+            let (x, y) = button.middle();
+            let _ = state.event(
+                crate::widgets::Event::Move((x as f32, y as f32), crate::widgets::Mods::default()),
+                button.control(),
+            );
+        }
+        Button::draw(
+            paint.canvas,
+            paint.text,
+            &look,
+            button.control(),
+            (words, ButtonKind::Neutral),
+            &state,
+        );
+        return;
+    }
+    // The newest first, as many as the panel holds.
     let shown = usize::try_from((area.height / row).max(0)).unwrap_or(0);
-    let count = log.lines().count();
-    for (rank, line) in (0..).zip(log.lines().skip(count.saturating_sub(shown))) {
-        let ink = if line.refused {
-            theme::DANGER
-        } else {
-            theme::TEXT
-        };
+    let glyph = look.glyph_row;
+    let newest = log
+        .lines()
+        .rev()
+        .filter(|line| line.shown(filter, searched));
+    for (rank, line) in (0..).zip(newest.take(shown)) {
+        let y = area.y + rank * row;
+        let x = area.x + inset;
+        paint.text.icon(
+            paint.canvas,
+            level_glyph(line.level),
+            x,
+            y + (row - glyph) / 2,
+            glyph,
+            level_ink(&look, line.level),
+        );
+        let start = x + glyph + gap;
         paint.write(
-            (area.x + inset, area.y + rank * row, row),
-            Style::Value,
-            ink,
+            (start, y, row),
+            Style::Label,
+            theme::TEXT,
             &line.text,
-            area.width - inset,
+            area.right() - inset - start,
         );
     }
 }

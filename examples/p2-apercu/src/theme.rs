@@ -148,6 +148,8 @@ pub(crate) const MENU_LEAST: f64 = 176.0;
 pub(crate) const MENU_PADDING: f64 = 4.0;
 /// A search in a line of title, at most.
 pub(crate) const HEADER_SEARCH: f64 = 260.0;
+/// A button of a glyph with its words: the room at each end, and between the glyph and the words.
+pub(crate) const LABELLED_TOOL: (f64, f64) = (6.0, 6.0);
 /// The column of the folders of the files.
 pub(crate) const FOLDER_COLUMN: f64 = 200.0;
 /// The columns of the list of the files, from the right: modified, size, type.

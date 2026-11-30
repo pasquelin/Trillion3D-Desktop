@@ -102,7 +102,7 @@ pub(crate) enum Icon {
     Files,
     /// The log: lines in a sheet.
     Log,
-    /// Filter: a funnel.
+    /// Filter: three lines, each shorter than the one above.
     Filter,
     /// Sort: an arrow up and an arrow down.
     Sort,
@@ -206,11 +206,17 @@ pub(crate) enum Icon {
     Padlock,
     /// An axis free: a padlock open, its shackle lifted.
     PadlockOpen,
+    /// Every line swept away: a bin, and the lines it takes beside it.
+    Sweep,
+    /// Done: a ring and its tick.
+    Done,
+    /// A warning: a triangle and its mark.
+    Warning,
 }
 
 impl Icon {
     /// Every icon, in order.
-    pub(crate) const ALL: [Self; 90] = [
+    pub(crate) const ALL: [Self; 93] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -301,6 +307,9 @@ impl Icon {
         Self::LinkOff,
         Self::Padlock,
         Self::PadlockOpen,
+        Self::Sweep,
+        Self::Done,
+        Self::Warning,
     ];
 }
 
@@ -582,15 +591,11 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Path(&[[8.0, 12.0], [16.0, 12.0]]),
             Path(&[[8.0, 16.0], [13.0, 16.0]]),
         ],
-        Icon::Filter => &[Path(&[
-            [3.5, 5.0],
-            [20.5, 5.0],
-            [14.0, 12.5],
-            [14.0, 19.5],
-            [10.0, 17.5],
-            [10.0, 12.5],
-            [3.5, 5.0],
-        ])],
+        Icon::Filter => &[
+            Path(&[[3.5, 7.0], [20.5, 7.0]]),
+            Path(&[[6.5, 12.0], [17.5, 12.0]]),
+            Path(&[[10.5, 17.0], [13.5, 17.0]]),
+        ],
         Icon::Sort => &[
             Path(&[[8.0, 4.0], [8.0, 20.0]]),
             Path(&[[4.5, 7.5], [8.0, 4.0], [11.5, 7.5]]),
@@ -995,6 +1000,23 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Path(&[[16.0, 10.5], [16.0, 5.5]]),
             Path(&[[8.0, 5.5], [8.0, 6.5]]),
             Arc([12.0, 5.5], 4.0, 180.0, 360.0),
+        ],
+        Icon::Sweep => &[
+            Path(&[[2.5, 6.0], [13.5, 6.0]]),
+            Path(&[[6.0, 6.0], [6.0, 4.0], [10.0, 4.0], [10.0, 6.0]]),
+            Path(&[[4.0, 6.0], [4.5, 19.0], [11.5, 19.0], [12.0, 6.0]]),
+            Path(&[[16.0, 9.0], [22.0, 9.0]]),
+            Path(&[[16.0, 13.0], [21.0, 13.0]]),
+            Path(&[[16.0, 17.0], [19.0, 17.0]]),
+        ],
+        Icon::Done => &[
+            Ring([12.0, 12.0], 9.0),
+            Path(&[[8.0, 12.5], [11.0, 15.5], [16.5, 9.5]]),
+        ],
+        Icon::Warning => &[
+            Path(&[[12.0, 3.5], [21.5, 20.0], [2.5, 20.0], [12.0, 3.5]]),
+            Path(&[[12.0, 9.5], [12.0, 14.0]]),
+            Dot([12.0, 17.0], 1.3),
         ],
         Icon::Trash => &[
             Path(&[[4.0, 6.5], [20.0, 6.5]]),

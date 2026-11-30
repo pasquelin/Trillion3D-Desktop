@@ -31,7 +31,7 @@ use t3dd_math::Vec3;
 use crate::args::{self, Options, Parsed};
 use crate::asks::{self, Pending, Question};
 use crate::canvas::{Canvas, pixel_count};
-use crate::command::{self, Action, Log, Source};
+use crate::command::{self, Action, Log, LogLevel, LogTopic, Source};
 use crate::config::{Config, ConfigIntent};
 use crate::editor::{self, Sizes, Zones};
 use crate::editor_windows::{self, Asked, EditorWindow};
@@ -284,6 +284,8 @@ struct PanelsShown {
     tree: usize,
     files: (Option<u32>, bool),
     filters: usize,
+    /// The levels and the subjects the log keeps.
+    log_filter: (u32, u32),
     world: (u64, bool),
     /// Whether a world is being made: a task the status bar shows.
     making: bool,
@@ -333,9 +335,11 @@ struct Running {
     /// the position under way: the actor, where it was, where it is now.
     inputs: Inputs,
     focus: Option<Hit>,
-    /// Whether the pointer was over the panel of things to place, over the bar of the browser.
+    /// Whether the pointer was over the panel of things to place, over the bar of the browser,
+    /// over the bar of the log.
     over_browser: bool,
     over_shelves: bool,
+    over_log_bar: bool,
     /// The piece of the documents the pointer was over: their band of tabs, or the welcome.
     over_documents: Option<Hit>,
     /// The line of a vector the pointer was over, by its place.
@@ -927,6 +931,10 @@ impl Running {
             let name = self.host.name_of(&envelope);
             self.log.answered(name, &envelope, self.language);
         }
+        // Cleared once the answers are written: the answer of the command that clears it too.
+        if std::mem::take(&mut self.session.editor.log_cleared) {
+            self.log.clear();
+        }
         if applied == 0 {
             return;
         }
@@ -1112,6 +1120,14 @@ impl Running {
             let bar = (rect.control(), widgets::BarLay::Header);
             if let Some(surface) = self.inputs.browser.surface(setup, bar, (&view, &words)) {
                 return Some((Owner::Browser, surface, false));
+            }
+        }
+        {
+            let values = panels::log_values(self.language);
+            let facets = panels::log_facets(self.language, &values, &self.session.editor);
+            let words = panels::log_words(self.language);
+            if let Some(surface) = self.inputs.log_bar.surface(setup, (&facets, &words)) {
+                return Some((Owner::LogBar, surface, false));
             }
         }
         let list = || {
@@ -1354,6 +1370,18 @@ impl Running {
                 self.take_browser(intent);
                 self.layer_stale = true;
             }
+            Some(Owner::LogBar) => {
+                let values = panels::log_values(self.language);
+                let facets = panels::log_facets(self.language, &values, &self.session.editor);
+                let words = panels::log_words(self.language);
+                let look = self.inputs.look;
+                let intent =
+                    self.inputs
+                        .log_bar
+                        .event_surface(event, &look, (&facets, &words), size);
+                self.take_log_bar(intent);
+                self.layer_stale = true;
+            }
             Some(Owner::Shelves) => {
                 let catalog = panels::Palette(self.language);
                 let all = Label::CategoryAll.text(self.language);
@@ -1472,6 +1500,15 @@ impl Running {
                         (&view, &words),
                         size,
                     );
+                })
+            }
+            Some(Owner::LogBar) => {
+                let values = panels::log_values(self.language);
+                let facets = panels::log_facets(self.language, &values, &self.session.editor);
+                let words = panels::log_words(self.language);
+                let bar = &self.inputs.log_bar;
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    bar.draw_surface(canvas, setup, (&facets, &words), size);
                 })
             }
             Some(Owner::Shelves) => {
@@ -1637,7 +1674,7 @@ impl Running {
         let Some(chosen) = chosen.filter(|paths| !paths.is_empty()) else {
             return;
         };
-        let what = match ask {
+        let (what, topic) = match ask {
             FileAsk::Project => {
                 let Some(name) = chosen
                     .first()
@@ -1652,9 +1689,9 @@ impl Running {
                 recent.truncate(shell::RECENT_MOST);
                 return;
             }
-            FileAsk::Import => Label::ImportFiles,
-            FileAsk::SaveAs => Label::SaveSceneAs,
-            FileAsk::Asset => Label::BrowseFile,
+            FileAsk::Import => (Label::ImportFiles, LogTopic::Import),
+            FileAsk::SaveAs => (Label::SaveSceneAs, LogTopic::Document),
+            FileAsk::Asset => (Label::BrowseFile, LogTopic::Library),
         };
         let count = chosen.len().to_string();
         self.log.noted(
@@ -1663,7 +1700,7 @@ impl Running {
                 &count,
                 Label::NotYet.text(self.language),
             ],
-            true,
+            (LogLevel::Error, topic),
         );
     }
 
@@ -1709,6 +1746,63 @@ impl Running {
             widgets::BarIntent::Tile(side) => self.inputs.files_tile = Some(side),
             widgets::BarIntent::None => {}
         }
+    }
+
+    /// Gives `event` to the bar of the log, and plays what it means.
+    fn give_log_bar(&mut self, event: widgets::Event<'_>) {
+        let Some(rect) = self.ui.rect_of(Hit::LogBar) else {
+            return;
+        };
+        let values = panels::log_values(self.language);
+        let facets = panels::log_facets(self.language, &values, &self.session.editor);
+        let words = panels::log_words(self.language);
+        let look = self.inputs.look;
+        let (intent, changed) = self.inputs.log_bar.event_seen(
+            event,
+            (&self.text, &look),
+            rect.control(),
+            (&facets, &words),
+        );
+        self.take_log_bar(intent);
+        // Drawn again only when what it shows changed.
+        if changed {
+            self.layer_stale = true;
+            self.woken = true;
+        }
+    }
+
+    /// What the bar of the log means: the search kept by its command, a family of filters by the
+    /// command of the filters of the log.
+    fn take_log_bar(&mut self, intent: widgets::LogIntent) {
+        let editor = &self.session.editor;
+        match intent {
+            widgets::LogIntent::Searched => {
+                let words = self.inputs.log_bar.query().to_owned();
+                if let Some(place) = crate::ui::search_of(PanelId::Log) {
+                    self.filter(place, words);
+                }
+            }
+            widgets::LogIntent::Filtered(family, chosen) => {
+                let (levels, topics) = if family == 0 {
+                    (chosen, editor.log_topics)
+                } else {
+                    (editor.log_levels, chosen)
+                };
+                self.call(Action::LogFilter(levels, topics), Source::Menu);
+            }
+            widgets::LogIntent::None => {}
+        }
+    }
+
+    /// The button of a log whose filters keep nothing: every line shown again, its filters and
+    /// its search cleared.
+    fn show_all_log(&mut self) {
+        self.call(Action::LogFilter(0, 0), Source::Button);
+        self.inputs.log_bar.clear_search();
+        if let Some(place) = crate::ui::search_of(PanelId::Log) {
+            self.filter(place, String::new());
+        }
+        self.layer_stale = true;
     }
 
     /// Plays what a press in the bars of tools asked; the bars are drawn again with the view.
@@ -2130,6 +2224,7 @@ impl Running {
             tree: editor.tree_first,
             files: (editor.folder, editor.descending),
             filters: editor.filters.iter().map(String::len).sum(),
+            log_filter: (editor.log_levels, editor.log_topics),
             world: (self.session.swarm.entities(), self.session.swarm.paused()),
             making: self.session.editor.making.is_some(),
             history: editor.history.depths(),
@@ -2364,6 +2459,10 @@ impl Running {
             Hit::Tools(bar) => return self.give_tools(bar, event),
             Hit::Browser => {
                 self.give_browser(event);
+                return true;
+            }
+            Hit::LogBar => {
+                self.give_log_bar(event);
                 return true;
             }
             Hit::Project => return self.give_project(event, rect),
@@ -2741,6 +2840,9 @@ impl Running {
         if std::mem::take(&mut self.over_browser) {
             self.give_browser(lost);
         }
+        if std::mem::take(&mut self.over_log_bar) {
+            self.give_log_bar(lost);
+        }
         if let Some(hit) = self.over_documents.take() {
             let rect = self.ui.rect_of(hit).unwrap_or_default().control();
             let setup = (&self.text, &self.inputs.look);
@@ -2825,6 +2927,7 @@ impl Running {
                     .browser
                     .cursor_at(setup, (rect, widgets::BarLay::Header), (&view, point))
             }
+            Hit::LogBar => inputs.log_bar.cursor_at(setup, rect, point),
             Hit::FileTiles => {
                 let side = inputs.files_tile.unwrap_or(inputs.look.tile.0);
                 let count = panels::files_shown(&self.project, &self.session.editor.filters[3]);
@@ -2882,6 +2985,7 @@ impl Running {
             | Hit::Project
             | Hit::Collections
             | Hit::Tools(_)
+            | Hit::LogShowAll
             | Hit::Home => Cursor::hand(false),
         }
     }
@@ -3051,7 +3155,7 @@ impl Running {
                 Some(PanelId::History) => {
                     panels::history(&mut paint, rect, &self.session.editor.history);
                 }
-                _ => panels::log(&mut paint, rect, &self.log),
+                _ => panels::log(&mut paint, rect, &self.log, &self.session.editor),
             }
         }
         let mut result = Ok(());
@@ -3228,6 +3332,7 @@ impl App {
             tools: ViewTools::new(),
             over_tools: None,
             over_browser: false,
+            over_log_bar: false,
             over_documents: None,
             over_vector: None,
             started: Instant::now(),
@@ -3419,7 +3524,7 @@ impl App {
                         last: running
                             .log
                             .last()
-                            .map(|line| (line.text.clone(), line.refused)),
+                            .map(|line| (line.text.clone(), line.level == LogLevel::Error)),
                         logged: running.log.version,
                         view: fingerprint,
                         panels,
@@ -3610,6 +3715,13 @@ impl App {
                     let mods = mods_of(running.modifiers);
                     running.give_browser(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
                 }
+                // The bar of the log, the same.
+                let over = running.ui.at(at) == Some(Hit::LogBar);
+                if over || running.over_log_bar {
+                    running.over_log_bar = over;
+                    let mods = mods_of(running.modifiers);
+                    running.give_log_bar(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                }
                 // The band of the tabs (the close of the tab under the pointer) and the welcome
                 // (the tile and the button under it), the same.
                 let documents = match running.ui.at(at) {
@@ -3773,6 +3885,7 @@ impl App {
                     | Hit::Model
                     | Hit::Asset(_)
                     | Hit::Browser
+                    | Hit::LogBar
                     | Hit::FileTiles
                     | Hit::Project
                     | Hit::Collections
@@ -5320,6 +5433,7 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
             command::shortcut(action),
             Some(Label::SetHelp),
         ),
+        Hit::Act(action @ Action::ClearLog) => (action.label(), None, Some(Label::LogClearHelp)),
         Hit::Act(action) => (action.label(), command::shortcut(action), None),
         Hit::Inert(_) => (Label::NotYet, None, None),
         Hit::Search(_) => (Label::Search, None, None),
@@ -5355,6 +5469,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Asset(_)
         | Hit::Tools(_)
         | Hit::Browser
+        | Hit::LogBar
         | Hit::FileTiles
         | Hit::Project
         | Hit::Collections
@@ -5362,6 +5477,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Home
         | Hit::Status(_)
         | Hit::Inert(_) => {}
+        Hit::LogShowAll => running.show_all_log(),
         Hit::Fold(fold) => {
             running.folds.toggle(fold);
             running.layer_stale = true;

@@ -35,6 +35,8 @@ pub(crate) enum Owner {
     Shelves,
     /// A menu of the bar of the content browser (its order, or « ⋯ »).
     Browser,
+    /// A menu of filters of the bar of the log.
+    LogBar,
     /// The menu of the chooser of the project.
     Project,
     /// The menu of the tabs of the documents that do not fit in their band.

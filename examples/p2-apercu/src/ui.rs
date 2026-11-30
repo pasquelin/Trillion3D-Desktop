@@ -140,6 +140,11 @@ pub(crate) enum Hit {
     Asset(u8),
     /// The bar of the content browser: its search, its order, its view, its sizes.
     Browser,
+    /// The bar of the log: its menus of filters, its search.
+    LogBar,
+    /// The button of an empty log that shows every line again: its filters and its search
+    /// cleared.
+    LogShowAll,
     /// The chooser of the project, in the header.
     Project,
     /// The line of the collections of the content browser, and its « + ».
@@ -172,6 +177,7 @@ pub(crate) const SEARCHES: [PanelId; crate::session::SEARCH_COUNT] = [
     PanelId::Properties,
     PanelId::Files,
     PanelId::Library,
+    PanelId::Log,
 ];
 
 /// The place of the search of `panel`, if it has one.
@@ -378,6 +384,8 @@ pub(crate) struct Inputs {
     pub(crate) files_grid: bool,
     pub(crate) files_tile: Option<i64>,
     pub(crate) files_tiles: widgets::Tiles,
+    /// The bar of the log: its menus of filters, its search.
+    pub(crate) log_bar: widgets::LogBar,
     /// The menu of the chooser of the project.
     pub(crate) project_menu: widgets::MenuButton,
     /// The line of the collections of the content browser, and the collections made (their
@@ -420,6 +428,7 @@ impl Inputs {
             files_grid: false,
             files_tile: None,
             files_tiles: widgets::Tiles::default(),
+            log_bar: widgets::LogBar::new(SEARCH_BYTES),
             project_menu: widgets::MenuButton::default(),
             collections_row: widgets::TreeRow::default(),
             collections: Vec::new(),
