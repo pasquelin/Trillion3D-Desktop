@@ -4,8 +4,6 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::card::Pattern;
-
 /// Default: the width of the window at its opening, in points (logical pixels): room for the
 /// list, the view and the fiche side by side.
 const DEFAULT_WIDTH_POINTS: f64 = 1440.0;
@@ -31,7 +29,6 @@ Options:
   --snapshot <path>  at the end, write the last image composed to <path> (BMP)
   --width <points>   width of the window at its opening, in points (default 1440)
   --height <points>  height of the window at its opening, in points (default 900)
-  --pattern <name>   at the opening: space (default, the 3D view), card or field
   --entities <n>     the entities of the world at the opening (default 400; keys + and - change
                      them by ten times)
   --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
@@ -48,8 +45,10 @@ of commands on the right, the band of the last command and a status bar at the b
 In the 3D view, a click chooses the entity under the mouse; drag (or A, D, W, S) to turn the camera,
 the wheel (or Z, X) brings it closer or farther, C puts it back. N makes an entity, Delete removes
 the one chosen, Cmd+Z undoes, Cmd+Shift+Z redoes, L hides or shows the list, H the right column.
-Escape or Cmd+Q closes, Space changes the pattern (the 3D view, the test card, a field of colors),
-+ and - change the entities, P pauses the world. The band says the last command and its answer.";
+M takes the tool that moves: a drag on an axis of the entity chosen moves it along that axis; V
+takes back the tool that chooses. K gives the entity chosen the next colour; Tab picks the value of
+the fiche that [ and ] change. Escape or Cmd+Q closes, + and - change the entities ten times, P
+pauses the world. The band says the last command and its answer.";
 
 /// What the preview runs with.
 #[derive(Debug, Clone)]
@@ -62,8 +61,6 @@ pub(crate) struct Options {
     pub(crate) width_points: f64,
     /// The height of the window at its opening, in points.
     pub(crate) height_points: f64,
-    /// The pattern shown at the opening.
-    pub(crate) pattern: Pattern,
     /// Whether to run the self-test.
     pub(crate) self_test: bool,
     /// The entities of the world at the opening.
@@ -91,7 +88,6 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         snapshot: None,
         width_points: DEFAULT_WIDTH_POINTS,
         height_points: DEFAULT_HEIGHT_POINTS,
-        pattern: Pattern::Space,
         self_test: false,
         entities: DEFAULT_ENTITIES,
     };
@@ -113,15 +109,6 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             "--seconds" => options.seconds = Some(positive(&name, arguments.next())?),
             "--width" => options.width_points = positive(&name, arguments.next())?,
             "--height" => options.height_points = positive(&name, arguments.next())?,
-            "--pattern" => {
-                let value = arguments.next().unwrap_or_default();
-                options.pattern = match value.to_string_lossy().as_ref() {
-                    "space" => Pattern::Space,
-                    "card" => Pattern::Card,
-                    "field" => Pattern::Field,
-                    other => return Err(format!("{name} is space, card or field, not {other:?}")),
-                };
-            }
             "--snapshot" => {
                 let path = arguments
                     .next()
@@ -159,11 +146,6 @@ mod tests {
         };
         assert_eq!(options.seconds, None);
         assert_eq!(options.width_points, DEFAULT_WIDTH_POINTS);
-        assert_eq!(
-            options.pattern,
-            Pattern::Space,
-            "the 3D view at the opening"
-        );
         let Ok(Parsed::Run(options)) = parse(words("--seconds 5 --snapshot out.bmp --width 640"))
         else {
             panic!("the arguments are read");
@@ -171,15 +153,10 @@ mod tests {
         assert_eq!(options.seconds, Some(5.0));
         assert_eq!(options.snapshot, Some(PathBuf::from("out.bmp")));
         assert_eq!(options.width_points, 640.0);
-        let Ok(Parsed::Run(options)) = parse(words("--pattern field")) else {
-            panic!("a pattern is read");
-        };
-        assert_eq!(options.pattern, Pattern::Field);
-        let Ok(Parsed::Run(options)) = parse(words("--pattern space")) else {
-            panic!("the view in space is read");
-        };
-        assert_eq!(options.pattern, Pattern::Space);
-        assert!(parse(words("--pattern stripes")).is_err());
+        assert!(
+            parse(words("--pattern card")).is_err(),
+            "no pattern but the 3D view"
+        );
         let Ok(Parsed::Run(options)) = parse(words("--self-test")) else {
             panic!("the self-test is read");
         };

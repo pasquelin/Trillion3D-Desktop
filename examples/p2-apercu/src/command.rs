@@ -21,8 +21,6 @@ pub(crate) enum Action {
     MoreEntities,
     /// A tenth of the entities.
     FewerEntities,
-    /// Show the next pattern.
-    NextPattern,
     /// Hide the panel, or show it again.
     TogglePanel,
     /// Close the preview.
@@ -115,12 +113,12 @@ pub(crate) struct Command {
 
 /// The commands that have a button on the panel: the first ones of [`COMMANDS`], top first. The
 /// others are played by their keys alone.
-pub(crate) const BUTTONS: usize = 7;
+pub(crate) const BUTTONS: usize = 6;
 
 /// The commands: those with a button first, in the order of the buttons of the panel, top first.
 /// A key is read in this order: a key with Command and Shift comes before the same with Command,
 /// which comes before the same alone.
-pub(crate) const COMMANDS: [Command; 25] = [
+pub(crate) const COMMANDS: [Command; 24] = [
     Command {
         name: "preview.world.pause",
         action: Action::TogglePause,
@@ -152,14 +150,6 @@ pub(crate) const COMMANDS: [Command; 25] = [
         ],
         key_label: "-",
         label: "10× FEWER ENTITIES",
-        label_on: None,
-    },
-    Command {
-        name: "preview.pattern.next",
-        action: Action::NextPattern,
-        keys: &[KeyMatch::Named(NamedKey::Space)],
-        key_label: "SPACE",
-        label: "NEXT PATTERN",
         label_on: None,
     },
     Command {
@@ -556,7 +546,8 @@ mod tests {
         assert_eq!(key_action(&escape, elsewhere, none), Some(Action::Quit));
         assert_eq!(
             key_action(&space, PhysicalKey::Code(KeyCode::Space), none),
-            Some(Action::NextPattern)
+            None,
+            "Space plays nothing"
         );
         assert_eq!(
             key_action(&q, q_place, ModifiersState::SUPER),

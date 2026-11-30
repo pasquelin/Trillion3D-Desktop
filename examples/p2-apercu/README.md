@@ -68,7 +68,6 @@ the panel, a tool of the bar) and its answer: `ok`, or why it was refused.
 | `preview.world.pause` | PAUSE (bar), PAUSE THE WORLD (panel) | P |
 | `preview.world.grow` | 10× MORE ENTITIES, up to 4 000 000 | `+` (or `=`), the `+` of the keypad, the up arrow |
 | `preview.world.shrink` | 10× FEWER ENTITIES, down to 400 | `-`, the `-` of the keypad, the down arrow |
-| `preview.pattern.next` | NEXT PATTERN (the 3D view, the test card, a field of colors under a grid of single-pixel lines) | Space |
 | `preview.camera.reset` | CAMERA BACK (bar and panel) | C, Home |
 | `preview.panel.toggle` | ENTITY (bar), HIDE THE COLUMN (panel): the right column | H |
 | `preview.list.toggle` | LIST (bar): the left column | L |
@@ -82,11 +81,8 @@ the panel, a tool of the bar) and its answer: `ok`, or why it was refused.
 | `preview.camera.closer`, `.farther` | (no button) bring the camera closer or farther | Z, X |
 
 Undo and redo keep at most 64 edits (`history::DEPTH`); a world made anew by `+` or `-` forgets
-them, and the entity chosen. The close button of the window closes it too. On the test card or the
-field, a click in the middle leaves a mark, and the graph of the time of the last 240 images (one bar
-each, green on time, red late, with the lines of one and two periods of the screen), a white square
-that slides by a fixed step per image and a cross that follows the mouse are drawn over the pattern;
-the 3D view keeps to the world. The table is the preview's own: the engine's registry of commands is
+them, and the entity chosen. The close button of the window closes it too. The middle of the window
+is always the 3D view: the preview has no other picture. The table is the preview's own: the engine's registry of commands is
 not wired here.
 
 The bar, the list, the fiche, the panel, the band and the status bar are painted in the layer the
@@ -106,10 +102,9 @@ engine has no rendering of text yet; this font is for the preview alone.**
 system: through the window library, it resizes its own window (smaller, larger, odd in points, very
 small, back to the start, three rounds), minimizes and restores it, hides and shows it, then comes
 back to its starting size. Then, through the very functions the events of the mouse and the keys
-call, with positions and clicks given, it points at a button (seen lighter, no cross over it),
-holds it (seen blue), releases it (the world paused), and clicks every button in turn: the world
-started again, ten times the entities and back, a refusal at the fewest, the next pattern and
-back, the right column hidden then shown again by H, the list hidden by its tool then shown by L, an
+call, with positions and clicks given, it points at a button (seen lighter), holds it (seen
+blue), releases it (the world paused), and clicks buttons in turn: the world started again, ten
+times the entities and back, a refusal at the fewest, the right column hidden then shown again by H, the list hidden by its tool then shown by L, an
 entity made, the edit undone, redone, the entity removed; a button held and released off it does
 nothing; the band says each command and its answer. In the 3D view, the world paused, it clicks a row
 of the list and then, in the view, the entity nearest the eye, and checks each time that the entity

@@ -4,8 +4,7 @@
 //! image, as the track of a game would, on the rate of the screen, unless paused. A world is made
 //! off the image (on a thread of its own, by the loop of events), never during an image.
 //!
-//! The flat patterns draw each entity as a small square, seen from the side (across, and its
-//! height); the view in space (`space.rs`) draws it as a cube.
+//! The view in space (`space.rs`) draws each entity as a cube.
 //!
 //! The step is one walk on one thread (an exclusive node): the preview does not run the engine's
 //! scheduler, which would spread the walk over the workers. The drawing is done on the processor,
@@ -25,15 +24,10 @@ use t3dd_ecs::{
 use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
 
-use crate::canvas::{Canvas, Pixel, rgb};
-use crate::panel::Rect;
+use crate::canvas::{Pixel, rgb};
 
 /// The entities of the swarm at the start.
 pub(crate) const BASE_ENTITIES: u64 = 400;
-
-/// The side of the square of an entity, in points, for [`BASE_ENTITIES`] entities: with more, the
-/// squares shrink so that they cover about the same area, down to one pixel.
-const SQUARE_POINTS: f64 = 6.0;
 
 /// Fixed (unit): milliseconds in a second.
 const MILLIS_PER_SECOND: f64 = 1000.0;
@@ -324,8 +318,8 @@ impl Swarm {
     }
 
     /// Plays one step of the world, unless paused: every entity moves by its velocity, and
-    /// bounces on the walls of the box. Then draws the world by `draw` (the squares of a flat
-    /// pattern, or the view in space), whose time it counts.
+    /// bounces on the walls of the box. Then draws the world by `draw` (the view in space),
+    /// whose time it counts.
     ///
     /// Cost: one step of the world, one walk that writes over every row; the drawing; four reads
     /// of the clock. No allocation once the walks have run once.
@@ -492,32 +486,6 @@ impl Swarm {
         self.edits += 1;
         Ok(Some(values))
     }
-
-    /// Draws every entity as a square seen from the side (across, and its height), within `area`
-    /// of `canvas`, `scale` pixels to the point.
-    pub(crate) fn draw_flat(
-        &mut self,
-        canvas: &mut Canvas,
-        scale: f64,
-        area: Rect,
-    ) -> Result<(), String> {
-        // Ten times the entities, squares of a third of the side: about the same area covered.
-        let shrink = (self.entities as f64 / BASE_ENTITIES as f64)
-            .sqrt()
-            .max(1.0);
-        let side = (SQUARE_POINTS * scale / shrink).round().max(1.0) as i64;
-        // The squares stay inside the edge of the image, which the pattern frames.
-        let room = |length: i64| (length - side - 2).max(0) as f64;
-        let (width, height) = (room(area.width), room(area.height));
-        let span = BOX_MAX - BOX_MIN;
-        self.visit(|_, at, tint| {
-            let across = f64::from((at.x - BOX_MIN.x) / span.x);
-            let down = f64::from((BOX_MAX.y - at.y) / span.y);
-            let x = area.x + 1 + (across * width) as i64;
-            let y = area.y + 1 + (down * height) as i64;
-            canvas.fill(x, y, side, side, tint.pixel());
-        })
-    }
 }
 
 /// Makes an entity of `values` in `world`, at once.
@@ -549,53 +517,20 @@ fn bounced(at: Vec3, per_step: Vec3) -> (Vec3, Vec3) {
 mod tests {
     use super::*;
 
-    /// The area of `width` by `height` pixels at the top left corner.
-    fn corner(width: i64, height: i64) -> Rect {
-        Rect {
-            x: 0,
-            y: 0,
-            width,
-            height,
-        }
-    }
-
     #[test]
-    fn the_swarm_moves_and_is_drawn() -> Result<(), String> {
+    fn the_swarm_moves_unless_paused() -> Result<(), String> {
         let mut swarm = Swarm::new(BASE_ENTITIES, Some(120))?;
-        let mut canvas = Canvas::with_capacity(200 * 100);
-        canvas.resize(200, 100);
         for _ in 0..3 {
-            swarm.step_and_draw(|swarm| swarm.draw_flat(&mut canvas, 1.0, corner(200, 100)))?;
+            swarm.step_and_draw(|_| Ok(()))?;
         }
         assert_eq!(swarm.steps, 3);
         swarm.toggle_pause();
-        swarm.step_and_draw(|swarm| swarm.draw_flat(&mut canvas, 1.0, corner(120, 70)))?;
+        swarm.step_and_draw(|_| Ok(()))?;
         assert_eq!(swarm.steps, 3, "a paused world does not step");
         assert!(swarm.paused());
         let (step_ms, draw_ms) = swarm.take_times_ms();
-        assert!(step_ms >= 0.0 && draw_ms > 0.0);
+        assert!(step_ms >= 0.0 && draw_ms >= 0.0);
         assert_eq!(swarm.timed, 0);
-        let colors = PALETTE.map(|[red, green, blue]| rgb(red, green, blue));
-        let drawn = canvas
-            .bytes()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|pixel| colors.contains(pixel))
-            .count();
-        assert!(drawn > 0, "the entities are drawn");
-        // The last drawing kept to the 120 by 70 pixels of the top left.
-        let mut canvas = Canvas::with_capacity(200 * 100);
-        canvas.resize(200, 100);
-        swarm.step_and_draw(|swarm| swarm.draw_flat(&mut canvas, 1.0, corner(120, 70)))?;
-        for y in 0..100 {
-            for x in 0..200 {
-                let drawn = colors
-                    .iter()
-                    .any(|color| canvas.pixel(x, y) == Some(*color));
-                assert!(!drawn || (x < 120 && y < 70));
-            }
-        }
         Ok(())
     }
 

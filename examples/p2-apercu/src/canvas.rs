@@ -74,14 +74,6 @@ impl Canvas {
         self.index(x, y).map(|index| self.pixels[index])
     }
 
-    /// Sets the pixel at `x`, `y`, if inside.
-    #[inline]
-    pub(crate) fn put(&mut self, x: i64, y: i64, color: Pixel) {
-        if let Some(index) = self.index(x, y) {
-            self.pixels[index] = color;
-        }
-    }
-
     /// The pixels of the row `y`, if inside.
     #[inline]
     pub(crate) fn row_mut(&mut self, y: i64) -> Option<&mut [Pixel]> {

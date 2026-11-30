@@ -23,14 +23,13 @@ use t3dd_ecs::EntityHandle;
 use t3dd_math::Vec3;
 
 use crate::args::{self, Options, Parsed};
+use crate::backdrop;
 use crate::browser::{self, EntityList, Inspector, Value};
 use crate::canvas::{Canvas, pixel_count};
-use crate::card::{self, Pattern};
 use crate::command::{self, Action, Answer, Band, Refusal, Source};
 use crate::editor::{self, Columns, Zones};
 use crate::history::{Edit, History};
 use crate::input;
-use crate::overlay::Overlay;
 use crate::panel::{Panel, Rect};
 use crate::presenter::{self, Presenter, Shown};
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
@@ -69,7 +68,7 @@ const TITLE_PERIOD: Duration = Duration::from_millis(500);
 const TITLE_BYTES: usize = 256;
 
 /// The period of the screen assumed until the screen gives its own (60 images a second), in
-/// milliseconds: it only sets the scale of the graph.
+/// milliseconds: what the line written at the end says of it.
 const ASSUMED_PERIOD_MS: f32 = 1000.0 / 60.0;
 
 /// The factor between two numbers of entities, at a key.
@@ -222,15 +221,13 @@ struct Running {
     presenter: Presenter,
     window: Window,
     adapter_name: String,
-    /// The pattern shown.
-    pattern: Pattern,
-    /// The pattern, drawn once per size of the image and per pattern.
-    card: Canvas,
-    /// Whether the card is drawn at the size of the surface.
-    card_drawn: bool,
-    /// The image composed at each image: the card, then the live elements over it.
+    /// The layer the images are copied from: the background and the zones around the view,
+    /// painted again only where something changed.
+    layer: Canvas,
+    /// Whether the layer is drawn at the size of the surface.
+    layer_drawn: bool,
+    /// The image composed at each image: the layer, then the view drawn over it.
     frame: Canvas,
-    overlay: Overlay,
     /// The world of the swarm, one step per image.
     swarm: Swarm,
     /// The view in space: its camera, the drag of the mouse that turns it, its buffer of depth.
@@ -431,16 +428,10 @@ impl Running {
         nearest.map(|(_, point, entity)| (point, entity))
     }
 
-    /// Gives the mouse to the bar of tools and to the panel, and to the cross of a flat pattern
-    /// over the view: no cross over a button.
+    /// Gives the mouse to the bar of tools and to the panel.
     fn follow_cursor(&mut self) {
         self.toolbar.pointer_moved(self.cursor);
         self.panel.pointer_moved(self.cursor);
-        let view = self.zones.view();
-        let over_view = self
-            .cursor
-            .filter(|cursor| self.pattern != Pattern::Space && view.contains(*cursor));
-        self.overlay.set_cursor(over_view);
     }
 
     /// The size of the image composed last, in pixels.
@@ -549,33 +540,33 @@ impl Running {
         })
     }
 
-    /// Paints into the layer the zones that changed: all of them over the pattern drawn again
-    /// when the layout or the pattern changed.
+    /// Paints into the layer the zones that changed: all of them over the background drawn again
+    /// when the layout changed.
     fn paint_layer(&mut self, scale: f64) -> Result<(), String> {
         let zones = self.zones;
-        if !self.card_drawn || self.painted_zones != Some(zones) {
-            self.card.resize(self.frame_width(), self.frame_height());
-            card::draw(&mut self.card, scale, self.pattern);
-            editor::paint_frame(&mut self.card, &zones);
+        if !self.layer_drawn || self.painted_zones != Some(zones) {
+            self.layer.resize(self.frame_width(), self.frame_height());
+            backdrop::draw(&mut self.layer);
+            editor::paint_frame(&mut self.layer, &zones);
             self.panel.layer_redrawn();
             self.band.layer_redrawn();
             self.toolbar.layer_redrawn();
             self.list.layer_redrawn();
             self.inspector.layer_redrawn();
             self.status.layer_redrawn();
-            self.card_drawn = true;
+            self.layer_drawn = true;
             self.painted_zones = Some(zones);
         }
         let state = self.tool_state();
-        self.toolbar.paint(&mut self.card, zones.top, scale, state);
-        self.panel.paint(&mut self.card, self.swarm.paused());
+        self.toolbar.paint(&mut self.layer, zones.top, scale, state);
+        self.panel.paint(&mut self.layer, self.swarm.paused());
         self.list
-            .paint(&mut self.card, &mut self.swarm, self.chosen)?;
+            .paint(&mut self.layer, &mut self.swarm, self.chosen)?;
         if let Some(area) = self.inspector_area(scale) {
-            self.inspector.paint(&mut self.card, area, scale);
+            self.inspector.paint(&mut self.layer, area, scale);
         }
-        self.band.paint(&mut self.card, zones.band, scale);
-        self.status.paint(&mut self.card, zones.status, scale);
+        self.band.paint(&mut self.layer, zones.band, scale);
+        self.status.paint(&mut self.layer, zones.status, scale);
         Ok(())
     }
 
@@ -809,11 +800,9 @@ impl App {
             presenter,
             window,
             adapter_name: adapter.name,
-            pattern: self.options.pattern,
-            card: Canvas::with_capacity(largest_pixels),
-            card_drawn: false,
+            layer: Canvas::with_capacity(largest_pixels),
+            layer_drawn: false,
             frame: Canvas::with_capacity(largest_pixels),
-            overlay: Overlay::new(),
             space: Space::new(largest_pixels),
             zones: editor::arrange(0, 0, 1.0, OPENING_COLUMNS),
             painted_zones: None,
@@ -868,45 +857,28 @@ impl App {
         };
         if extent != running.presenter.extent() {
             running.presenter.resize(extent, main_marker()?)?;
-            running.card_drawn = false;
+            running.layer_drawn = false;
         }
         let scale = running.window.scale_factor();
         running.take_made_world()?;
         running.place(extent.width, extent.height, scale);
         running.paint_layer(scale)?;
-        running.frame.copy_from(&running.card);
+        running.frame.copy_from(&running.layer);
         let view = running.zones.view();
-        let view_rect = Rect {
-            x: view.left,
-            y: view.top,
-            width: view.width,
-            height: view.height,
-        };
         let frame = &mut running.frame;
-        if running.pattern == Pattern::Space {
-            let chosen_at = running
-                .chosen
-                .and_then(|entity| running.swarm.read(entity))
-                .map(|values| values.position.at);
-            let space = &mut running.space;
-            running
-                .swarm
-                .step_and_draw(|swarm| space.draw(frame, view, scale, swarm, chosen_at))?;
-        } else {
-            running
-                .swarm
-                .step_and_draw(|swarm| swarm.draw_flat(frame, scale, view_rect))?;
-        }
-        // What the view shows, for the self-test alone, before anything is drawn over it.
-        let fingerprint = (self.self_test.is_some() && running.pattern == Pattern::Space)
+        let chosen_at = running
+            .chosen
+            .and_then(|entity| running.swarm.read(entity))
+            .map(|values| values.position.at);
+        let space = &mut running.space;
+        running
+            .swarm
+            .step_and_draw(|swarm| space.draw(frame, view, scale, swarm, chosen_at))?;
+        // What the view shows, for the self-test alone.
+        let fingerprint = self
+            .self_test
+            .is_some()
             .then(|| space::fingerprint(&running.frame, view));
-        // The graph of the times, the square that slides and the cross go over a flat pattern;
-        // the view in space keeps to the world (the status bar says the times).
-        if running.pattern != Pattern::Space {
-            running
-                .overlay
-                .draw(&mut running.frame, scale, running.period_ms, view_rect);
-        }
         let shown = running.presenter.present(running.frame.bytes())?;
         if let Some(test) = self.self_test.as_mut() {
             match shown {
@@ -928,13 +900,10 @@ impl App {
                         making: running.making.is_some(),
                         paused: running.swarm.paused(),
                         steps: running.swarm.steps(),
-                        pattern: running.pattern,
                         panel: running.panel.drawn(),
                         layout,
                         look,
-                        cross: running.overlay.has_cursor(),
                         last: running.band.last(),
-                        marks: running.overlay.marks(),
                         view: fingerprint,
                         list: running.zones.list.is_some(),
                         moving: running.moving,
@@ -948,9 +917,6 @@ impl App {
         }
         let now = Instant::now();
         if let Some(interval) = self.stats.count(shown, now) {
-            running
-                .overlay
-                .record_time((interval.as_secs_f64() * f64::from(MILLI)) as f32);
             running.title.intervals += 1;
             running.title.total += interval;
             running.title.worst = running.title.worst.max(interval);
@@ -971,11 +937,6 @@ impl App {
                     test.quit_asked();
                 }
                 event_loop.exit();
-                Ok(())
-            }
-            Action::NextPattern => {
-                running.pattern = running.pattern.next();
-                running.card_drawn = false;
                 Ok(())
             }
             Action::MoreEntities => running.make_world(ENTITY_FACTOR, 1),
@@ -1080,15 +1041,15 @@ impl App {
         {
             let entities = running.swarm.entities();
             running.list.scroll(lines, entities);
-        } else if running.pattern == Pattern::Space && running.zones.view().contains(cursor) {
+        } else if running.zones.view().contains(cursor) {
             running.space.camera_mut().approach(lines);
         }
     }
 
     /// The left button of the mouse went down or up. Down on a button of the bar of tools or of
     /// the panel, it holds it; on a row of the list, it chooses its entity; on the view in space,
-    /// it starts a drag that turns the camera, or a click that chooses; on a flat pattern, it
-    /// leaves a mark. Up, the drag ends, a click in the view chooses the entity under it, and the
+    /// it starts a drag that turns the camera, or a click that chooses (with the tool that moves,
+    /// on an axis of the entity chosen, a drag that moves it). Up, the drag ends, a click in the view chooses the entity under it, and the
     /// button held plays its action if the mouse is still over it.
     fn left_button(&mut self, event_loop: &ActiveEventLoop, state: ElementState) {
         let Some(running) = self.running.as_mut() else {
@@ -1114,15 +1075,11 @@ impl App {
                 if !running.zones.view().contains(at) {
                     return;
                 }
-                if running.pattern == Pattern::Space {
-                    let scale = running.window.scale_factor();
-                    running.axis_drag = running.take_axis(at, scale);
-                    if running.axis_drag.is_none() {
-                        running.space.begin_drag(at);
-                        running.pressed_at = Some(at);
-                    }
-                } else {
-                    running.overlay.mark();
+                let scale = running.window.scale_factor();
+                running.axis_drag = running.take_axis(at, scale);
+                if running.axis_drag.is_none() {
+                    running.space.begin_drag(at);
+                    running.pressed_at = Some(at);
                 }
             }
             ElementState::Released => {
@@ -1467,8 +1424,7 @@ impl ApplicationHandler for App {
                     let size = running.window.inner_size();
                     let scale = running.window.scale_factor();
                     let entities = running.swarm.entities();
-                    self.self_test =
-                        Some(SelfTest::new(size, scale, entities, running.pattern, now));
+                    self.self_test = Some(SelfTest::new(size, scale, entities, now));
                 }
                 self.running = Some(running);
             }
@@ -1524,7 +1480,7 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(_) => self.draw_or_fail(event_loop),
             WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(running) = self.running.as_mut() {
-                    running.card_drawn = false;
+                    running.layer_drawn = false;
                 }
             }
             WindowEvent::Occluded(occluded) => {

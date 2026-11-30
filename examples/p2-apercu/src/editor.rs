@@ -216,7 +216,7 @@ pub(crate) fn arrange(width: u32, height: u32, scale: f64, asked: Columns) -> Zo
 }
 
 /// Paints the frame of `zones` into `layer`: the backgrounds of the bars and of the columns, the
-/// rules between the zones, the title strips and their titles. The view is left to the pattern
+/// rules between the zones, the title strips and their titles. The view is left to the background
 /// under it.
 pub(crate) fn paint_frame(layer: &mut Canvas, zones: &Zones) {
     let width = i64::from(layer.width());
@@ -339,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_leaves_the_view_to_the_pattern() {
+    fn the_frame_leaves_the_view_to_the_background() {
         let mut layer = Canvas::with_capacity(1600 * 1000);
         layer.resize(1600, 1000);
         let zones = arrange(1600, 1000, 1.0, BOTH);

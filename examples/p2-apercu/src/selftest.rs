@@ -4,14 +4,16 @@
 //! shown, then ten times the entities of the world and back, made off the image while the images
 //! go on, then the starting size again. Then the panel: through the very functions the events of
 //! the mouse and of the keys call, with positions and clicks given, it points at a button (seen
-//! lighter, no cross over it), holds it down (seen lit), releases it (the world paused), and clicks
-//! every button in turn (the world started again, ten times the entities and back, the next
-//! pattern and back, the panel hidden, then shown again by its key); a button held down and
-//! released off it does nothing; no click on the panel leaves a mark; at last it clicks the button
-//! that quits. Before it, in the 3D view, with the world paused: it puts the camera back and notes
-//! the view, turns the camera by a key and by a drag of the mouse, brings it closer by the wheel,
-//! takes it farther by a key, and checks that the view changes each time; then puts the camera back
-//! and checks that the view is the one noted, pixel for pixel (by a fingerprint of the view).
+//! lighter), holds it down (seen lit), releases it (the world paused), and clicks buttons in turn
+//! (the world started again, ten times the entities and back, the right column hidden then shown
+//! again by its key, the list likewise, an entity made, undone, redone, removed); a button held
+//! down and released off it does nothing. Then, in the 3D view, with the world paused: it chooses an
+//! entity by the list and by the view (the fiche shows it), puts the camera back and notes the view,
+//! turns the camera by a key and by a drag of the mouse, brings it closer by the wheel, takes it
+//! farther by a key, and checks that the view changes each time; puts the camera back and checks
+//! that the view is the one noted, pixel for pixel (by a fingerprint of the view); moves the entity
+//! chosen along an axis, colours it again, moves it by a key, undoes each, and finds the view noted
+//! again. At last it clicks the button that quits.
 //!
 //! It fails, and the preview ends with a code other than 0, when: an image is composed or presented
 //! at another size than the window's; a size asked is not reached in time; the surface gives no
@@ -28,7 +30,6 @@ use std::time::{Duration, Instant};
 use winit::dpi::{LogicalSize, PhysicalSize, Size};
 use winit::keyboard::KeyCode;
 
-use crate::card::Pattern;
 use crate::command::{Action, Answer};
 use crate::press::Look;
 
@@ -157,16 +158,11 @@ pub(crate) struct Seen {
     /// Whether the world is paused, and the steps it played.
     pub(crate) paused: bool,
     pub(crate) steps: u64,
-    /// The pattern drawn.
-    pub(crate) pattern: Pattern,
     /// Whether the panel is drawn, and what its check of the layout found.
     pub(crate) panel: bool,
     pub(crate) layout: Result<(), &'static str>,
     /// How the button [`SelfTest::watched`] names looks in the image, read from its pixels.
     pub(crate) look: Option<Look>,
-    /// Whether the cross of the mouse is drawn, and the marks the clicks left.
-    pub(crate) cross: bool,
-    pub(crate) marks: usize,
     /// The last command the band says, and its answer.
     pub(crate) last: Option<(Action, Answer)>,
     /// A fingerprint of what the view in space shows, when it is drawn.
@@ -191,13 +187,10 @@ enum Expect {
     Shown,
     /// Images presented with a world of this many entities.
     Entities(u64),
-    /// Images where the button of this action looks so; under the mouse or held down, no cross
-    /// over it.
+    /// Images where the button of this action looks so.
     Look(Action, Look),
     /// Images where the world is paused and does not move, or plays and moves.
     Paused(bool),
-    /// Images of this pattern.
-    Pattern(Pattern),
     /// Images where the panel is drawn, or not.
     Panel(bool),
     /// Images where the list is drawn, or not.
@@ -207,8 +200,8 @@ enum Expect {
     /// Images where the entity the loop of events said it clicked is chosen, and the fiche shows
     /// it.
     Chosen,
-    /// Images where nothing changed: the entities, the pattern and the panel as at the start, the
-    /// world playing, no world being made, the cross drawn.
+    /// Images where nothing changed: the entities and the panel as at the start, the world
+    /// playing, no world being made.
     Calm,
     /// Images where the band says the command of this action refused, and nothing changed.
     Refused(Action),
@@ -267,9 +260,8 @@ pub(crate) struct SelfTest {
     failure: Option<String>,
     /// The steps of the world at the first image held, in this step.
     held_steps: Option<u64>,
-    /// The entities and the pattern at the start: a calm image shows them.
+    /// The entities at the start: a calm image shows them.
     start_entities: u64,
-    start_pattern: Pattern,
     /// The fingerprint of the view noted, of the last image presented, and of the last image
     /// before the order of the step under way.
     noted_view: Option<u64>,
@@ -281,14 +273,8 @@ pub(crate) struct SelfTest {
 
 impl SelfTest {
     /// The test of a window of `start` pixels at `scale` pixels to the point, its world of
-    /// `entities` entities, showing `pattern`. Off the image: it allocates its list of steps once.
-    pub(crate) fn new(
-        start: PhysicalSize<u32>,
-        scale: f64,
-        entities: u64,
-        pattern: Pattern,
-        now: Instant,
-    ) -> Self {
+    /// `entities` entities. Off the image: it allocates its list of steps once.
+    pub(crate) fn new(start: PhysicalSize<u32>, scale: f64, entities: u64, now: Instant) -> Self {
         let pixels =
             |(width, height): (f64, f64)| LogicalSize::new(width, height).to_physical::<u32>(scale);
         let resize_points = |points: (f64, f64)| Step {
@@ -356,18 +342,6 @@ impl SelfTest {
                 Gesture::Click(Action::FewerEntities),
                 Expect::Refused(Action::FewerEntities),
             ),
-            step(
-                Gesture::Click(Action::NextPattern),
-                Expect::Pattern(pattern.next()),
-            ),
-            step(
-                Gesture::Click(Action::NextPattern),
-                Expect::Pattern(pattern.next().next()),
-            ),
-            step(
-                Gesture::Click(Action::NextPattern),
-                Expect::Pattern(pattern),
-            ),
             // Held down, then dragged off before the release: nothing.
             step(
                 pointed(Action::MoreEntities),
@@ -404,49 +378,47 @@ impl SelfTest {
                 Expect::Entities(entities),
             ),
         ]);
-        if pattern == Pattern::Space {
-            steps.extend([
-                step(Gesture::Click(Action::TogglePause), Expect::Paused(true)),
-                // An entity chosen by the list, then by the view; the fiche shows each.
-                step(Gesture::ChooseRow(LIST_ROW), Expect::Chosen),
-                step(Gesture::ChooseNearest, Expect::Chosen),
-                step(
-                    Gesture::Key(KeyCode::KeyC, Action::ResetCamera),
-                    Expect::ViewNoted,
-                ),
-                step(
-                    Gesture::Key(KeyCode::KeyD, Action::TurnRight),
-                    Expect::ViewChanged,
-                ),
-                step(
-                    Gesture::Drag(DRAG_PIXELS.0, DRAG_PIXELS.1),
-                    Expect::ViewChanged,
-                ),
-                step(Gesture::Wheel(WHEEL_LINES), Expect::ViewChanged),
-                step(
-                    Gesture::Key(KeyCode::KeyX, Action::Farther),
-                    Expect::ViewChanged,
-                ),
-                step(
-                    Gesture::Key(KeyCode::KeyC, Action::ResetCamera),
-                    Expect::ViewBack,
-                ),
-                // The entity chosen moved along an axis, undone; coloured again, moved by a key,
-                // both undone: the view as noted.
-                step(Gesture::Click(Action::MoveTool), Expect::Tool(true)),
-                step(Gesture::DragAxis, Expect::ViewChanged),
-                step(Gesture::Click(Action::Undo), Expect::ViewBack),
-                step(Gesture::Click(Action::RecolourEntity), Expect::ViewChanged),
-                step(
-                    Gesture::Key(KeyCode::BracketRight, Action::RaiseValue),
-                    Expect::ViewChanged,
-                ),
-                step(Gesture::Click(Action::Undo), Expect::ViewChanged),
-                step(Gesture::Click(Action::Undo), Expect::ViewBack),
-                step(Gesture::Click(Action::ChooseTool), Expect::Tool(false)),
-                step(Gesture::Click(Action::TogglePause), Expect::Paused(false)),
-            ]);
-        }
+        steps.extend([
+            step(Gesture::Click(Action::TogglePause), Expect::Paused(true)),
+            // An entity chosen by the list, then by the view; the fiche shows each.
+            step(Gesture::ChooseRow(LIST_ROW), Expect::Chosen),
+            step(Gesture::ChooseNearest, Expect::Chosen),
+            step(
+                Gesture::Key(KeyCode::KeyC, Action::ResetCamera),
+                Expect::ViewNoted,
+            ),
+            step(
+                Gesture::Key(KeyCode::KeyD, Action::TurnRight),
+                Expect::ViewChanged,
+            ),
+            step(
+                Gesture::Drag(DRAG_PIXELS.0, DRAG_PIXELS.1),
+                Expect::ViewChanged,
+            ),
+            step(Gesture::Wheel(WHEEL_LINES), Expect::ViewChanged),
+            step(
+                Gesture::Key(KeyCode::KeyX, Action::Farther),
+                Expect::ViewChanged,
+            ),
+            step(
+                Gesture::Key(KeyCode::KeyC, Action::ResetCamera),
+                Expect::ViewBack,
+            ),
+            // The entity chosen moved along an axis, undone; coloured again, moved by a key,
+            // both undone: the view as noted.
+            step(Gesture::Click(Action::MoveTool), Expect::Tool(true)),
+            step(Gesture::DragAxis, Expect::ViewChanged),
+            step(Gesture::Click(Action::Undo), Expect::ViewBack),
+            step(Gesture::Click(Action::RecolourEntity), Expect::ViewChanged),
+            step(
+                Gesture::Key(KeyCode::BracketRight, Action::RaiseValue),
+                Expect::ViewChanged,
+            ),
+            step(Gesture::Click(Action::Undo), Expect::ViewChanged),
+            step(Gesture::Click(Action::Undo), Expect::ViewBack),
+            step(Gesture::Click(Action::ChooseTool), Expect::Tool(false)),
+            step(Gesture::Click(Action::TogglePause), Expect::Paused(false)),
+        ]);
         steps.extend([
             step(
                 pointed(Action::Quit),
@@ -468,7 +440,6 @@ impl SelfTest {
             failure: None,
             held_steps: None,
             start_entities: entities,
-            start_pattern: pattern,
             noted_view: None,
             latest_view: None,
             view_before: None,
@@ -600,7 +571,6 @@ impl SelfTest {
             }
             Expect::Look(..)
             | Expect::Paused(_)
-            | Expect::Pattern(_)
             | Expect::Panel(_)
             | Expect::List(_)
             | Expect::Tool(_)
@@ -624,7 +594,6 @@ impl SelfTest {
             | Expect::Shown
             | Expect::Look(..)
             | Expect::Paused(_)
-            | Expect::Pattern(_)
             | Expect::Panel(_)
             | Expect::List(_)
             | Expect::Tool(_)
@@ -663,10 +632,6 @@ impl SelfTest {
             self.fail(format!("at {}x{}: {reason}", surface.width, surface.height));
             return;
         }
-        if seen.marks > 0 {
-            self.fail("a click of the test left a mark".to_owned());
-            return;
-        }
         self.latest_view = seen.view;
         let Some(step) = self.current() else {
             return;
@@ -686,9 +651,7 @@ impl SelfTest {
                 Expect::Size(size) => size == surface,
                 Expect::Shown => true,
                 Expect::Entities(count) => count == seen.entities,
-                Expect::Look(_, look) => {
-                    seen.look == Some(look) && (look == Look::Resting || !seen.cross)
-                }
+                Expect::Look(_, look) => seen.look == Some(look),
                 Expect::Paused(paused) => {
                     let first = *self.held_steps.get_or_insert(seen.steps);
                     if paused && seen.steps != first {
@@ -701,7 +664,6 @@ impl SelfTest {
                     }
                     seen.paused == paused
                 }
-                Expect::Pattern(pattern) => seen.pattern == pattern,
                 Expect::Panel(drawn) => seen.panel == drawn,
                 Expect::List(drawn) => seen.list == drawn,
                 Expect::Tool(moving) => seen.moving == moving,
@@ -714,10 +676,7 @@ impl SelfTest {
                     let calm = seen.entities == self.start_entities
                         && !seen.making
                         && !seen.paused
-                        && seen.pattern == self.start_pattern
                         && seen.panel
-                        // The cross is drawn over a flat pattern, not over the view in space.
-                        && (seen.cross || seen.pattern == Pattern::Space)
                         && seen.last.map(|(action, _)| action) != Some(Action::MoreEntities);
                     if !calm {
                         self.fail(format!("a button released off it did something: {seen:?}"));
@@ -805,12 +764,10 @@ mod tests {
         entities: u64,
         paused: bool,
         steps: u64,
-        pattern: Pattern,
         panel: bool,
-        /// The button under the mouse, the one held, and whether the mouse is on the image.
+        /// The button under the mouse, and the one held.
         hovered: Option<Action>,
         pressed: Option<Action>,
-        away: bool,
         last: Option<(Action, Answer)>,
         /// What the button of the mouse released over a button does: `false` for a preview whose
         /// buttons do nothing.
@@ -834,11 +791,9 @@ mod tests {
                 entities: 400,
                 paused: false,
                 steps: 0,
-                pattern: Pattern::Space,
                 panel: true,
                 hovered: None,
                 pressed: None,
-                away: false,
                 last: None,
                 buttons_work: true,
                 camera: (0, 0, 0),
@@ -862,7 +817,6 @@ mod tests {
                     answer = Err(crate::command::Refusal::Fewest(400));
                 }
                 Action::FewerEntities => self.entities /= ENTITY_FACTOR,
-                Action::NextPattern => self.pattern = self.pattern.next(),
                 Action::TogglePanel => self.panel = !self.panel,
                 Action::Quit => test.quit_asked(),
                 Action::ResetCamera => self.camera = (0, 0, 0),
@@ -917,11 +871,9 @@ mod tests {
                 Order::Entities(count) => self.entities = count,
                 Order::Gesture(Gesture::Point(Target::Button(action))) => {
                     self.hovered = Some(action);
-                    self.away = false;
                 }
                 Order::Gesture(Gesture::Point(Target::Away | Target::View)) => {
                     self.hovered = None;
-                    self.away = true;
                 }
                 Order::Gesture(Gesture::Press) => self.pressed = self.hovered,
                 Order::Gesture(Gesture::Release) => {
@@ -932,7 +884,6 @@ mod tests {
                 }
                 Order::Gesture(Gesture::Click(action)) => {
                     self.hovered = Some(action);
-                    self.away = false;
                     self.act(test, action);
                 }
                 Order::Gesture(Gesture::Key(_, action)) => self.act(test, action),
@@ -966,8 +917,7 @@ mod tests {
             let size = self.size;
             let (turn, height, distance) = self.camera;
             let moving = if self.paused { 0 } else { self.steps };
-            let view = (self.pattern == Pattern::Space)
-                .then(|| (turn * 31 + height * 17 + distance).unsigned_abs() ^ (moving << 32));
+            let view = Some((turn * 31 + height * 17 + distance).unsigned_abs() ^ (moving << 32));
             test.presented(&Seen {
                 composed: size,
                 surface: size,
@@ -977,12 +927,9 @@ mod tests {
                 making: false,
                 paused: self.paused,
                 steps: self.steps,
-                pattern: self.pattern,
                 panel: self.panel,
                 layout: Ok(()),
                 look,
-                cross: self.away,
-                marks: 0,
                 last: self.last,
                 view,
                 list: self.list,
@@ -995,7 +942,7 @@ mod tests {
         /// Plays the test to its end: `Ok` if it passed, the reason if it failed.
         fn play(&mut self) -> Result<SelfTest, String> {
             let mut now = Instant::now();
-            let mut test = SelfTest::new(START, 2.0, self.entities, self.pattern, now);
+            let mut test = SelfTest::new(START, 2.0, self.entities, now);
             for _ in 0..100_000 {
                 now += Duration::from_millis(8);
                 match test.next(now, self.showing) {
@@ -1024,7 +971,6 @@ mod tests {
         assert_eq!(test.sizes_reached(), (ROUNDS * 5 + 1) as u32);
         assert_eq!(test.check_end(obedient.size), Ok(()));
         assert_eq!(obedient.entities, 400);
-        assert_eq!(obedient.pattern, Pattern::Space);
         assert_eq!(obedient.camera, (0, 0, 0), "the camera put back");
         assert!(obedient.panel && obedient.list && !obedient.paused);
         Ok(())
@@ -1040,7 +986,7 @@ mod tests {
     #[test]
     fn a_click_released_off_its_button_that_plays_fails() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 400, Pattern::Card, now);
+        let mut test = SelfTest::new(START, 2.0, 400, now);
         // Up to the step of the release off the button.
         test.step = test
             .steps
@@ -1057,12 +1003,9 @@ mod tests {
             making: false,
             paused: false,
             steps: 1,
-            pattern: Pattern::Card,
             panel: true,
             layout: Ok(()),
             look: None,
-            cross: true,
-            marks: 0,
             last: None,
             view: None,
             list: true,
@@ -1077,7 +1020,7 @@ mod tests {
     #[test]
     fn quitting_before_the_last_step_fails() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 400, Pattern::Card, now);
+        let mut test = SelfTest::new(START, 2.0, 400, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
         test.quit_asked();
         assert!(matches!(test.next(now, true), Next::Failed(_)));
@@ -1093,12 +1036,9 @@ mod tests {
             making: false,
             paused: false,
             steps: 0,
-            pattern: Pattern::Card,
             panel: true,
             layout: Ok(()),
             look: None,
-            cross: false,
-            marks: 0,
             last: None,
             view: None,
             list: true,
@@ -1111,37 +1051,30 @@ mod tests {
     #[test]
     fn an_image_of_the_wrong_size_fails() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 400, Pattern::Card, now);
+        let mut test = SelfTest::new(START, 2.0, 400, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
         test.presented(&seen_at(PhysicalSize::new(2560, 1598)));
         assert!(matches!(test.next(now, true), Next::Failed(_)));
     }
 
     #[test]
-    fn a_panel_that_spills_over_or_a_mark_fails() {
+    fn a_zone_that_spills_over_fails() {
         let now = Instant::now();
-        for seen in [
-            Seen {
-                layout: Err("the panel spills over the image"),
-                ..seen_at(START)
-            },
-            Seen {
-                marks: 1,
-                ..seen_at(START)
-            },
-        ] {
-            let mut test = SelfTest::new(START, 2.0, 400, Pattern::Card, now);
-            assert!(matches!(test.next(now, true), Next::Apply(_)));
-            test.presented(&seen);
-            assert!(matches!(test.next(now, true), Next::Failed(_)));
-        }
+        let seen = Seen {
+            layout: Err("a zone spills over the image"),
+            ..seen_at(START)
+        };
+        let mut test = SelfTest::new(START, 2.0, 400, now);
+        assert!(matches!(test.next(now, true), Next::Apply(_)));
+        test.presented(&seen);
+        assert!(matches!(test.next(now, true), Next::Failed(_)));
     }
 
     #[test]
     fn a_loop_that_spins_hidden_fails_unless_the_mouse_of_the_machine_woke_it() {
         for woken in [false, true] {
             let mut now = Instant::now();
-            let mut test = SelfTest::new(START, 2.0, 400, Pattern::Card, now);
+            let mut test = SelfTest::new(START, 2.0, 400, now);
             test.step = test
                 .steps
                 .iter()
@@ -1167,7 +1100,7 @@ mod tests {
     #[test]
     fn a_size_never_reached_fails() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 400, Pattern::Card, now);
+        let mut test = SelfTest::new(START, 2.0, 400, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
         test.presented(&seen_at(START));
         let later = now + SETTLE_TIMEOUT;
@@ -1177,7 +1110,7 @@ mod tests {
     #[test]
     fn refused_images_in_a_row_fail() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 400, Pattern::Card, now);
+        let mut test = SelfTest::new(START, 2.0, 400, now);
         for _ in 0..=MAX_MISSES_IN_A_ROW {
             test.missed();
         }
@@ -1186,7 +1119,7 @@ mod tests {
 
     #[test]
     fn the_end_must_be_the_starting_size() {
-        let test = SelfTest::new(START, 2.0, 400, Pattern::Card, Instant::now());
+        let test = SelfTest::new(START, 2.0, 400, Instant::now());
         assert!(test.check_end(START).is_ok());
         assert!(test.check_end(PhysicalSize::new(1, 1)).is_err());
     }

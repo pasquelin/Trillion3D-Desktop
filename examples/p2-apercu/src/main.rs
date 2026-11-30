@@ -11,11 +11,11 @@ mod app;
 #[cfg(target_os = "macos")]
 mod args;
 #[cfg(target_os = "macos")]
+mod backdrop;
+#[cfg(target_os = "macos")]
 mod browser;
 #[cfg(target_os = "macos")]
 mod canvas;
-#[cfg(target_os = "macos")]
-mod card;
 #[cfg(target_os = "macos")]
 mod command;
 #[cfg(target_os = "macos")]
@@ -26,8 +26,6 @@ mod font;
 mod history;
 #[cfg(target_os = "macos")]
 mod input;
-#[cfg(target_os = "macos")]
-mod overlay;
 #[cfg(target_os = "macos")]
 mod panel;
 #[cfg(target_os = "macos")]
