@@ -45,6 +45,8 @@ struct Drawings {
     images: Mutex<Vec<Drawn>>,
     /// The images ended.
     done: AtomicU64,
+    /// While set, an image, once recorded, holds before it ends.
+    hold: AtomicBool,
 }
 
 impl Drawings {
@@ -66,6 +68,12 @@ fn drawing_graph(scheduler: &Scheduler, drawings: &Arc<Drawings>) -> BoundGraph 
             redraw: image.request.redraw,
             slots: image.taken.len(),
         });
+        // Held at most half the bound of a wait of the tests: a test whose step never comes
+        // still ends with its own message.
+        let held = std::time::Instant::now();
+        while drawings.hold.load(Ordering::Acquire) && held.elapsed() < INNER_LIMIT / 2 {
+            std::thread::yield_now();
+        }
         drawings.done.fetch_add(1, Ordering::AcqRel);
         Ok(ExclusiveOutcome::Finish)
     })
@@ -393,7 +401,9 @@ fn an_image_request_at_rest_wakes_the_conductor_once() {
         let (window_stage, shown, calls) = on_demand(&mut rig, "window");
         let requests = rig.conductor.image_requests();
         // The steps of the test, on the thread that watches the loop: at rest, a request, then
-        // a burst of them while the loop, woken, has not served the first, then the rest again.
+        // a burst of them while the loop, woken, has not served the first; its image held until
+        // the loop waits for it, so that the image's wake comes after a wait of its own; then
+        // the rest again.
         let step = Arc::new(AtomicU8::new(0));
         // The waits woken and those with a deadline, from the rest before the request to the
         // rest after its image.
@@ -408,6 +418,7 @@ fn an_image_request_at_rest_wakes_the_conductor_once() {
                         base.store(count.load(Ordering::Acquire), Ordering::Release);
                     }
                     watch.gate.store(true, Ordering::Release);
+                    watched.hold.store(true, Ordering::Release);
                     requests.request(window_stage);
                     said.store(1, Ordering::Release);
                 }
@@ -420,8 +431,19 @@ fn an_image_request_at_rest_wakes_the_conductor_once() {
                     watch.gate.store(false, Ordering::Release);
                     said.store(2, Ordering::Release);
                 }
-                2 if watched.done.load(Ordering::Acquire) >= 1
-                    && watch.resting.load(Ordering::Acquire) =>
+                2 if watched.count() >= 1
+                    && watch.resting.load(Ordering::Acquire)
+                    && watch.woken.load(Ordering::Acquire)
+                        == base[0].load(Ordering::Acquire).saturating_add(1) =>
+                {
+                    // The image drawn and held, the loop in a wait for it: let it come back.
+                    watched.hold.store(false, Ordering::Release);
+                    said.store(3, Ordering::Release);
+                }
+                3 if watched.done.load(Ordering::Acquire) >= 1
+                    && watch.resting.load(Ordering::Acquire)
+                    && watch.woken.load(Ordering::Acquire)
+                        >= base[0].load(Ordering::Acquire).saturating_add(2) =>
                 {
                     for ((said, base), count) in episode_said
                         .iter()
@@ -435,16 +457,17 @@ fn an_image_request_at_rest_wakes_the_conductor_once() {
                             Ordering::Release,
                         );
                     }
-                    said.store(3, Ordering::Release);
+                    said.store(4, Ordering::Release);
                 }
                 _ => {}
             }
-            said.load(Ordering::Acquire) == 3
+            said.load(Ordering::Acquire) == 4
         });
         assert_eq!(
             step.load(Ordering::Acquire),
-            3,
-            "the loop never served the request"
+            4,
+            "the test stopped before its end: the request never served, or a wake too many while \
+             the image was held"
         );
         // One image for the request and the burst, one call; at rest again, its wait has no
         // deadline: nothing wakes it periodically.
@@ -452,8 +475,8 @@ fn an_image_request_at_rest_wakes_the_conductor_once() {
         assert_eq!(calls.load(Ordering::Acquire), 1);
         let [woken, timed] = [&episode[0], &episode[1]].map(|count| count.load(Ordering::Acquire));
         assert_eq!(timed, 0, "a wait at rest had a deadline");
-        // The request's wake, and the image's when its return came after the loop slept.
-        assert!((1..=2).contains(&woken), "{woken} wakes");
+        // The request's wake, and the image's: none of the burst left a wake behind.
+        assert_eq!(woken, 2, "{woken} wakes");
         // The first request woke it, and none of the burst did.
         assert_eq!(rig.conductor.status().system_image_wakes, 1);
     });
