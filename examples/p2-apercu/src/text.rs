@@ -222,11 +222,18 @@ pub(crate) const TEXT_SCALE_MAX: f32 = 1.4;
 /// Step (setting): the scale of the text moves by this step.
 pub(crate) const TEXT_SCALE_STEP: f32 = 0.05;
 
-/// Default (setting): the glyphs the cache holds (each font, size and quarter of a pixel apart).
+/// Default (setting): the glyphs each of the two generations of the cache holds (each font, size
+/// and quarter of a pixel apart).
 pub(crate) const CACHE_GLYPHS: usize = 4096;
 
-/// Default (setting): the bytes of coverage the cache holds (4 MiB).
+/// Default (setting): the bytes of coverage each of the two generations of the cache holds (4 MiB,
+/// 8 for the two).
 pub(crate) const CACHE_COVERAGE_BYTES: usize = 4 << 20;
+
+/// Default (setting): how many times its first bounds a generation of glyphs grows to at most,
+/// when what a screen draws does not fit one (an interface in ideographs at a large scale of the
+/// text on a dense screen).
+pub(crate) const CACHE_GLYPHS_GROWTH: usize = 4;
 
 /// Default (setting): the gamma that thickens a text lighter than what is under it. Mixed by its
 /// coverage alone, a light text on a dark ground reads thinner than the same text dark on light;
@@ -433,7 +440,14 @@ impl Text {
                 mono,
                 variable,
                 layouts: Layouts::new(CACHE_LAYOUTS),
-                glyphs: Glyphs::new(CACHE_GLYPHS, CACHE_COVERAGE_BYTES, CACHE_HINTERS),
+                glyphs: Glyphs::new(
+                    (CACHE_GLYPHS, CACHE_COVERAGE_BYTES),
+                    (
+                        CACHE_GLYPHS * CACHE_GLYPHS_GROWTH,
+                        CACHE_COVERAGE_BYTES * CACHE_GLYPHS_GROWTH,
+                    ),
+                    CACHE_HINTERS,
+                ),
                 chars: Chars::new(CACHE_DIRECT),
                 capitals: String::new(),
                 light: coverage_curve(LIGHT_TEXT_GAMMA),
