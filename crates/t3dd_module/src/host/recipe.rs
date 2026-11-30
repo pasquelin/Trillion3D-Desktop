@@ -101,8 +101,9 @@ impl GraphRecipe {
     ///
     /// # Errors
     ///
-    /// A family refused, the template refused the systems, the hook or the scheduler refused a
-    /// graph.
+    /// `module.recipe_not_main`: `service` is not the template of the main track, the only
+    /// graph of service the nodes of the modules live in. A family refused, the template
+    /// refused the systems, the hook or the scheduler refused a graph.
     pub fn compile(
         &self,
         compiler: &GraphCompiler,
@@ -110,6 +111,15 @@ impl GraphRecipe {
         service: ServiceTemplate,
         hook: Option<(TrackId, &mut dyn TrackHook)>,
     ) -> Result<CompiledTrackGraphs, FrameError> {
+        if !service.is_main() {
+            return Err(FrameError::new(
+                crate::codes::RECIPE_NOT_MAIN,
+                t3dd_base::message!(
+                    "the recipe of the graphs of the modules is compiled on the template of service of a track that is not the main one";
+                    hint = "compile it on ServiceTemplate::main, the graph of service of the main track"
+                ),
+            ));
+        }
         let mut families = Families::new();
         let mut systems = Vec::new();
         for (part, _) in self

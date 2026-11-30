@@ -9,6 +9,7 @@
 mod image_period;
 mod l2_common;
 mod poll;
+mod released;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
@@ -17,6 +18,7 @@ use std::thread::ThreadId;
 use std::time::Instant;
 
 use l2_common::{LIMIT, levels, one_level, quiet_config, until, within};
+use released::Released;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, Count, Counter, DedicatedRole,
@@ -1009,11 +1011,21 @@ fn hold(
     band: Band,
     release: &Arc<AtomicBool>,
 ) -> Result<TaskHandle, TaskError> {
+    hold_with(scheduler, band, TaskTraits::default(), release)
+}
+
+/// `hold`, for a task of `traits`.
+fn hold_with(
+    scheduler: &Scheduler,
+    band: Band,
+    traits: TaskTraits,
+    release: &Arc<AtomicBool>,
+) -> Result<TaskHandle, TaskError> {
     let started = Arc::new(AtomicBool::new(false));
     let (running, held) = (Arc::clone(&started), Arc::clone(release));
     let handle = scheduler.spawn_boxed(
         band,
-        TaskTraits::default(),
+        traits,
         Box::new(move |_| {
             running.store(true, Ordering::Release);
             let since = Instant::now();
@@ -1434,6 +1446,438 @@ fn perf_hint_opens_with_the_first_period() {
             || scheduler.status().perf_hint == PerfHintState::Active
         ));
         assert_eq!(received.target.load(Ordering::Acquire), INITIAL_PERIOD.0);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// What a thread was answered when it asked to be attached.
+type AttachAnswer = Arc<Mutex<Option<Result<(), TaskError>>>>;
+
+/// Asks `scheduler` to attach the calling thread in `role`: what it answered, an attachment
+/// given let go at once.
+fn attach_answer(scheduler: &Scheduler, role: AttachedRole) -> Result<(), TaskError> {
+    scheduler
+        .attach_current_thread(role, CoreOccupancy::Sleeping)
+        .map(drop)
+}
+
+/// Every role an attachment may ask for.
+const EVERY_ROLE: [AttachedRole; 3] = [
+    AttachedRole::Conductor,
+    AttachedRole::Main,
+    AttachedRole::Participant("asking"),
+];
+
+/// Notes `given` in `answer`.
+fn note_answer(answer: &Mutex<Option<Result<(), TaskError>>>, given: Result<(), TaskError>) {
+    if let Ok(mut noted) = answer.lock() {
+        *noted = Some(given);
+    }
+}
+
+/// The answer noted in `answer`, if any.
+fn answer_of(answer: &Mutex<Option<Result<(), TaskError>>>) -> Option<Result<(), TaskError>> {
+    answer.lock().ok().and_then(|noted| *noted)
+}
+
+thread_local! {
+    /// A second attachment of the test thread, with the task it is asked to wait for, taken by
+    /// a task that thread runs for its first attachment.
+    static SECOND: core::cell::RefCell<Option<(AttachedThread, TaskHandle)>> =
+        const { core::cell::RefCell::new(None) };
+    /// What that wait gave.
+    static WAITED: core::cell::Cell<Option<Result<WaitReport, TaskError>>> =
+        const { core::cell::Cell::new(None) };
+}
+
+/// Asks the second attachment of this thread, if it has one, to wait, and notes what it gave.
+fn wait_from_second() {
+    let waited = SECOND.with(|second| {
+        second
+            .borrow_mut()
+            .as_mut()
+            .map(|(second, held)| second.wait_task(*held))
+    });
+    if waited.is_some() {
+        WAITED.set(waited);
+    }
+}
+
+/// A task run by the first attachment of the test thread — bound to it, or a timer it runs as
+/// the keeper of time: it asks the second one to wait.
+fn wait_from_task(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    wait_from_second();
+}
+
+static WAIT_FROM_TASK: TaskKind = TaskKind {
+    name: "test.wait_from_task",
+    run: wait_from_task,
+};
+
+/// EX-9, §3.10: a task never waits nor attaches its thread — refused at once by
+/// `task.wait_inside_task`, nothing taken, no thread asleep: an attach in every role, on a
+/// worker of each family; and, on an attached thread, a task that asks another attachment of
+/// the same thread to wait for a task still held. Outside the task, that attachment waits as
+/// ever.
+#[test]
+fn wait_inside_task_refused() {
+    within(|| {
+        let mut config = quiet_config();
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(2);
+        // Each family takes its own band: the service takes no task of a frame.
+        config.service_helps_frame = t3dd_tasks::Choice::Off;
+        let scheduler = Arc::new(Scheduler::start(&config, &one_level(4))?);
+        let release = Arc::new(AtomicBool::new(false));
+        let released = Released(Arc::clone(&release));
+        // The task the wait below would wait for: held on a worker of service.
+        let held = hold(&scheduler, Band::Deferred, &release)?;
+        let threads = scheduler.thread_list().len();
+        let bands = [(Band::Frame, "t3dd-frame"), (Band::Service, "t3dd-service")];
+        for ((band, family), role) in bands
+            .into_iter()
+            .flat_map(|band| EVERY_ROLE.map(|role| (band, role)))
+        {
+            let answer = AttachAnswer::default();
+            let ran_on = Arc::new(Mutex::new(None));
+            let (owned, noted, noted_on) = (
+                Arc::clone(&scheduler),
+                Arc::clone(&answer),
+                Arc::clone(&ran_on),
+            );
+            let asking = scheduler.spawn_boxed(
+                band,
+                TaskTraits::default(),
+                Box::new(move |_| {
+                    if let Ok(mut ran_on) = noted_on.lock() {
+                        *ran_on = std::thread::current().name().map(str::to_owned);
+                    }
+                    note_answer(&noted, attach_answer(&owned, role));
+                }),
+            )?;
+            assert!(until(|| scheduler.is_finished(asking)));
+            let ran_on: Option<String> = ran_on.lock().ok().and_then(|name| name.clone());
+            assert!(
+                ran_on
+                    .as_deref()
+                    .is_some_and(|name| name.starts_with(family)),
+                "the task of the band {band:?} ran on {ran_on:?}"
+            );
+            assert_eq!(
+                answer_of(&answer),
+                Some(Err(TaskError::WaitInsideTask)),
+                "a task of the band {band:?} attached its worker as {role:?}"
+            );
+        }
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        let second = scheduler
+            .attach_current_thread(AttachedRole::Participant("second"), CoreOccupancy::Sleeping)?;
+        SECOND.set(Some((second, held)));
+        let Some(id) = me.id() else {
+            panic!("the test thread runs tasks");
+        };
+        scheduler.spawn_fixed_to(id, &WAIT_FROM_TASK, TaskPayload::default(), Band::Frame)?;
+        // The task runs here, and gives the hand back while the task waited for is still held.
+        let ran = me.pump(NanoDuration(u64::MAX)).ran;
+        assert_eq!(ran, 1);
+        assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
+        assert!(!scheduler.is_finished(held));
+        // No thread slept, none was attached by a task: the two attachments of the test only.
+        assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
+        assert_eq!(scheduler.thread_list().len(), threads + 2);
+        drop(released);
+        let Some((mut second, held)) = SECOND.take() else {
+            panic!("the second attachment is kept");
+        };
+        assert_eq!(second.wait_task(held)?, WaitReport::Done);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A sink of the performance hint that asks to attach the thread that serves it.
+struct AttachingSink {
+    scheduler: std::sync::Weak<Scheduler>,
+    answer: AttachAnswer,
+    /// The name of the thread that served it.
+    served_on: Arc<Mutex<Option<String>>>,
+}
+
+impl PerfHintSink for AttachingSink {
+    fn open(&mut self, _threads: &[OsThreadId], _target_ns: u64) -> PerfHintState {
+        if let Ok(mut served_on) = self.served_on.lock() {
+            *served_on = std::thread::current().name().map(str::to_owned);
+        }
+        // The scheduler is let go before the answer is noted: the test, which ends once it reads
+        // the answer, holds the last one, never this worker.
+        let given = self
+            .scheduler
+            .upgrade()
+            .map(|scheduler| attach_answer(&scheduler, AttachedRole::Participant("asking")));
+        if let Some(given) = given {
+            note_answer(&self.answer, given);
+        }
+        PerfHintState::Absent
+    }
+
+    fn report_actual(&mut self, _work_ns: u64) {}
+
+    fn set_target(&mut self, _target_ns: u64) {}
+
+    fn close(&mut self) {}
+}
+
+/// EX-9, §3.10: a worker never waits nor is attached — outside a task, where it calls the sink
+/// of the performance hint, the attach is refused at once by `task.wait_on_worker`, nothing
+/// taken; the worker goes on serving tasks.
+#[test]
+fn wait_on_worker_refused() {
+    within(|| {
+        let mut config = quiet_config();
+        config.perf_hint = true;
+        config.initial_frame_period = Some(INITIAL_PERIOD);
+        let scheduler = Arc::new(Scheduler::start(&config, &one_level(4))?);
+        let threads = scheduler.thread_list().len();
+        let answer = AttachAnswer::default();
+        let served_on = Arc::new(Mutex::new(None));
+        scheduler.set_perf_hint(Box::new(AttachingSink {
+            scheduler: Arc::downgrade(&scheduler),
+            answer: Arc::clone(&answer),
+            served_on: Arc::clone(&served_on),
+        }));
+        assert!(until(|| answer_of(&answer).is_some()));
+        assert_eq!(answer_of(&answer), Some(Err(TaskError::WaitOnWorker)));
+        let served_on = served_on.lock().ok().and_then(|name| name.clone());
+        assert!(
+            served_on
+                .as_deref()
+                .is_some_and(|name| name.starts_with("t3dd-service")),
+            "the sink was served on {served_on:?}"
+        );
+        assert_eq!(scheduler.thread_list().len(), threads);
+        // The worker that served it goes on: a task of service runs.
+        let after =
+            scheduler.spawn_boxed(Band::Service, TaskTraits::default(), Box::new(|_| {}))?;
+        assert!(until(|| scheduler.is_finished(after)));
+        assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// EX-9, §3.10: a timer is a task — run by an attached thread as the keeper of time (no worker
+/// of service), the timer asks another attachment of the same thread to wait for a task still
+/// held: refused at once by `task.wait_inside_task`, no thread asleep.
+#[test]
+fn wait_inside_timer_task_refused() {
+    within(|| {
+        let mut config = quiet_config();
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let release = Arc::new(AtomicBool::new(false));
+        let released = Released(Arc::clone(&release));
+        // The task the wait would wait for: held on the worker of frame.
+        let held = hold(&scheduler, Band::Frame, &release)?;
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("keeper"), CoreOccupancy::Sleeping)?;
+        let second = scheduler
+            .attach_current_thread(AttachedRole::Participant("second"), CoreOccupancy::Sleeping)?;
+        SECOND.set(Some((second, held)));
+        // Due now: the next pump of this thread runs it, as the keeper of time.
+        scheduler.wake_service_at(
+            scheduler.clock().now(),
+            &WAIT_FROM_TASK,
+            TaskPayload::default(),
+        );
+        assert!(me.pump(NanoDuration(u64::MAX)).ran >= 1);
+        assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
+        assert!(!scheduler.is_finished(held));
+        assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
+        drop(released);
+        let Some((mut second, held)) = SECOND.take() else {
+            panic!("the second attachment is kept");
+        };
+        assert_eq!(second.wait_task(held)?, WaitReport::Done);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A priming task that asks the second attachment of the thread that plays it to wait.
+fn wait_from_priming(_payload: TaskPayload) -> Result<(), t3dd_base::ErrorCode> {
+    wait_from_second();
+    Ok(())
+}
+
+static WAIT_FROM_PRIMING: t3dd_tasks::PrimingKind = t3dd_tasks::PrimingKind {
+    name: "test.wait_from_priming",
+    run: wait_from_priming,
+};
+
+/// EX-9, §3.10, §3.11: a priming task is a task — played by a thread at its attach, it asks
+/// another attachment of the same thread to wait for a task still held: refused at once by
+/// `task.wait_inside_task`, no thread asleep.
+#[test]
+fn wait_inside_priming_task_refused() {
+    within(|| {
+        let mut config = quiet_config();
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(2);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let release = Arc::new(AtomicBool::new(false));
+        let released = Released(Arc::clone(&release));
+        let held = hold(&scheduler, Band::Deferred, &release)?;
+        let _enlisted = scheduler.enlist_priming(t3dd_tasks::PrimingSpec {
+            kind: &WAIT_FROM_PRIMING,
+            payload: TaskPayload::default(),
+            module: t3dd_base::ModuleName("test"),
+        })?;
+        // Attached first, it plays the priming task with no second attachment: nothing waits.
+        let second = scheduler
+            .attach_current_thread(AttachedRole::Participant("second"), CoreOccupancy::Sleeping)?;
+        assert_eq!(WAITED.take(), None);
+        SECOND.set(Some((second, held)));
+        // Attached next, this place plays it at its attach, and the second attachment is asked.
+        let _me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
+        assert!(!scheduler.is_finished(held));
+        assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
+        drop(released);
+        let Some((mut second, held)) = SECOND.take() else {
+            panic!("the second attachment is kept");
+        };
+        assert_eq!(second.wait_task(held)?, WaitReport::Done);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+fn panic_here(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    panic!("a task of the test panics on purpose");
+}
+
+static PANIC_HERE: TaskKind = TaskKind {
+    name: "test.panic_here",
+    run: panic_here,
+};
+
+/// A task that panics out of the pump of an attached thread, the panic caught by the caller,
+/// leaves no mark of a task running: a later wait of another attachment of the same thread is
+/// a wait as ever, never refused as one from inside a task.
+#[test]
+fn a_caught_panic_leaves_no_task_running() {
+    within(|| {
+        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        let mut second = scheduler
+            .attach_current_thread(AttachedRole::Participant("second"), CoreOccupancy::Sleeping)?;
+        let Some(id) = me.id() else {
+            panic!("the test thread runs tasks");
+        };
+        scheduler.spawn_fixed_to(id, &PANIC_HERE, TaskPayload::default(), Band::Frame)?;
+        let pumped = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            me.pump(NanoDuration(u64::MAX))
+        }));
+        assert!(pumped.is_err(), "the task did not panic");
+        let after = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_| {}))?;
+        assert_eq!(second.wait_task(after), Ok(WaitReport::Done));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The threads of `scheduler`, as `task.status` and `task.thread.list` give them: the workers
+/// alive, the workers listed, every thread listed.
+fn threads_of(scheduler: &Scheduler) -> (u32, usize, usize) {
+    let list = scheduler.thread_list();
+    let workers = list
+        .iter()
+        .filter(|record| matches!(record.kind, ThreadKind::Worker(_)))
+        .count();
+    (scheduler.status().live_workers, workers, list.len())
+}
+
+/// TSK-F5 (§3.10): no thread is made to stand for one that waits. Under a load that makes
+/// everyone wait — every worker held, one by a blocking task, blocking tasks past their places
+/// and tasks of the service bands queued behind them, two attached threads asleep in a wait —
+/// the threads are those of the start, plus the two the test attached; and so after the load.
+#[test]
+fn thread_count_constant_under_load() {
+    within(|| {
+        let mut config = quiet_config();
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(2);
+        config.max_blocking = Count::Set(1);
+        // Each family holds its own: the service takes no task of a frame.
+        config.service_helps_frame = t3dd_tasks::Choice::Off;
+        let scheduler = Scheduler::start(&config, &one_level(8))?;
+        let (live, workers, threads) = threads_of(&scheduler);
+        assert_eq!((live, workers), (4, 4));
+        let release = Arc::new(AtomicBool::new(false));
+        let released = Released(Arc::clone(&release));
+        let blocking = TaskTraits {
+            blocking: true,
+            family: None,
+        };
+        // The one place of blocking task taken, held, by a worker of service.
+        let mut posted = vec![hold_with(&scheduler, Band::Service, blocking, &release)?];
+        // Every other worker held.
+        for band in [Band::Frame, Band::Frame, Band::Service] {
+            posted.push(hold(&scheduler, band, &release)?);
+        }
+        // Blocking tasks wait for their place; tasks of the service bands wait for a worker.
+        // None of a frame: the attached threads below would run them, not sleep.
+        for _ in 0..4 {
+            posted.push(scheduler.spawn_boxed(Band::Service, blocking, Box::new(|_| {}))?);
+        }
+        for band in [Band::Service, Band::Deferred] {
+            for _ in 0..16 {
+                posted.push(scheduler.spawn_boxed(
+                    band,
+                    TaskTraits::default(),
+                    Box::new(|_| {}),
+                )?);
+            }
+        }
+        // One waiter per task: each waits for a task of its own, still held.
+        let awaited = [posted[0], posted[1]];
+        let (slept, during) = std::thread::scope(|scope| {
+            let scheduler = &scheduler;
+            let waiters: Vec<_> = awaited
+                .into_iter()
+                .map(|awaited| {
+                    scope.spawn(move || {
+                        let mut me = scheduler.attach_current_thread(
+                            AttachedRole::Participant("waiter"),
+                            CoreOccupancy::Sleeping,
+                        )?;
+                        me.wait_task(awaited)
+                    })
+                })
+                .collect();
+            let slept = until(|| scheduler.status().counter(Counter::BlockingWaits) >= 2);
+            let during = threads_of(scheduler);
+            drop(released);
+            for waiter in waiters {
+                assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
+            }
+            (slept, during)
+        });
+        assert!(slept, "the attached threads never slept in their wait");
+        assert_eq!(
+            during,
+            (live, workers, threads + 2),
+            "a thread was made under the load"
+        );
+        assert!(until(|| posted
+            .iter()
+            .all(|handle| scheduler.is_finished(*handle))));
+        assert_eq!(threads_of(&scheduler), (live, workers, threads));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

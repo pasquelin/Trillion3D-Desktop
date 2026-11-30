@@ -16,13 +16,13 @@
 
 use core::cell::RefCell;
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::task::Waker;
 
 use t3dd_alloc::CacheAligned;
 use t3dd_base::{EncodeArg, EncodedArgs, MonotonicClock, Nanos, RawHandle, TickIndex};
-use t3dd_collections::{SpscConsumer, SpscRing};
+use t3dd_collections::{BoundedQueue, SpscConsumer, SpscRing};
 
 use crate::channels::JOURNAL_CHANNEL;
 use crate::error::JournalError;
@@ -181,20 +181,343 @@ fn take_counts(counts: &[AtomicU64; LEVEL_COUNT]) -> [u64; LEVEL_COUNT] {
         .map(|count| count.swap(0, Ordering::Relaxed))
 }
 
-/// "Wake armed": set by the loop when it goes idle, cleared when it starts a batch again or
-/// by the one writer that wakes it. Read by every record kept; written only at those
-/// moments, alone on its line.
-static IDLE_WAKE_ARMED: CacheAligned<AtomicBool> = CacheAligned(AtomicBool::new(false));
+/// Fixed (structure): the bit of the word of the wake that says the loop rests: the first
+/// record written into an empty ring wakes it. Set by the loop when it goes idle, cleared when
+/// it starts a batch again or by the one writer that takes it.
+pub(crate) const WAKE_ARMED: u8 = 1;
+/// Fixed (structure): the bit that says a writer took the waker out of its place and is waking
+/// the loop: while it is set, no other writer touches the place.
+pub(crate) const WAKER_OUT: u8 = 1 << 1;
+/// Fixed (structure): the bit that says another writer took `WAKE_ARMED` while the waker was
+/// out: the writer that holds it wakes the loop once more before it gives it back.
+pub(crate) const WAKE_MISSED: u8 = 1 << 2;
 
-/// The waker of the idle loop, given once by the facade.
-static IDLE_WAKER: OnceLock<Waker> = OnceLock::new();
+/// A waker of the idle loop in its place, with the generation of the hold that gave it.
+pub(crate) type PlacedWaker = (u64, Waker);
 
-/// Gives the journal the waker of the idle loop, made by the facade from the loop's wake
-/// handle. Once, at start.
-pub fn set_idle_waker(waker: Waker) -> Result<(), JournalError> {
-    IDLE_WAKER
-        .set(waker)
-        .map_err(|_| JournalError::IdleWakerAlreadySet)
+/// What the wake of the idle loop is made of: one word of state, the generation of the hold,
+/// the place of the waker. The functions of the wake are written over it, so that the engine
+/// runs them on the hardware's atomics and its bounded queue, and the model checker on its
+/// own (`writer::idle_wake_model`): a model calls them, it does not copy them.
+pub(crate) trait IdleWakeParts {
+    /// A full barrier.
+    fn full_fence(&self);
+    /// Loads the word of state.
+    fn load_word(&self, order: Ordering) -> u8;
+    /// Changes the word of state from `current` to `new`, if it holds `current`; may fail while
+    /// it does. The only way the word changes.
+    fn exchange_word(
+        &self,
+        current: u8,
+        new: u8,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<u8, u8>;
+    /// Loads the generation.
+    fn generation(&self, order: Ordering) -> u64;
+    /// Moves the generation on, by one.
+    fn advance_generation(&self, order: Ordering);
+    /// Takes the waker out of its place, if one is there.
+    fn take_waker(&self) -> Option<PlacedWaker>;
+    /// Puts a waker in its place, or gives it back when the place is full.
+    fn put_waker(&self, placed: PlacedWaker) -> Result<(), PlacedWaker>;
+}
+
+/// The wake of the idle loop of the process.
+struct IdleWake {
+    /// The word of state: `WAKE_ARMED`, `WAKER_OUT`, `WAKE_MISSED`. Read by every record kept;
+    /// changed only by an exchange, at a rest, at a batch and at a wake; alone on its line.
+    word: CacheAligned<AtomicU8>,
+    /// The generation of the hold of the waker: moved on when a hold is let go, so that a
+    /// waker of a hold let go is never put back in its place.
+    generation: AtomicU64,
+    /// The place of the waker, one slot, made at the first hold of the process.
+    place: LazyLock<BoundedQueue<PlacedWaker>>,
+}
+
+impl IdleWakeParts for IdleWake {
+    #[inline]
+    fn full_fence(&self) {
+        fence(Ordering::SeqCst);
+    }
+
+    #[inline]
+    fn load_word(&self, order: Ordering) -> u8 {
+        self.word.load(order)
+    }
+
+    #[inline]
+    fn exchange_word(
+        &self,
+        current: u8,
+        new: u8,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<u8, u8> {
+        self.word
+            .compare_exchange_weak(current, new, success, failure)
+    }
+
+    fn generation(&self, order: Ordering) -> u64 {
+        self.generation.load(order)
+    }
+
+    fn advance_generation(&self, order: Ordering) {
+        self.generation.fetch_add(1, order);
+    }
+
+    /// Never makes the place: before the first hold, there is no waker to take.
+    fn take_waker(&self) -> Option<PlacedWaker> {
+        LazyLock::get(&self.place).and_then(BoundedQueue::pop)
+    }
+
+    fn put_waker(&self, placed: PlacedWaker) -> Result<(), PlacedWaker> {
+        LazyLock::force(&self.place).push(placed)
+    }
+}
+
+/// Makes the place of the waker: one slot.
+fn waker_place() -> BoundedQueue<PlacedWaker> {
+    BoundedQueue::new(NonZeroUsize::MIN)
+}
+
+/// The wake of the idle loop of the process.
+static IDLE_WAKE: IdleWake = IdleWake {
+    word: CacheAligned(AtomicU8::new(0)),
+    generation: AtomicU64::new(0),
+    place: LazyLock::new(waker_place),
+};
+
+/// Arms the wake on `parts`: the loop rests. Already armed, nothing changes, and a writer that
+/// takes it wakes the loop once. Then a full barrier: the loop asks once more whether a ring
+/// holds records, and a record written while it armed is either seen by that question or
+/// wakes it, never neither.
+pub(crate) fn arm<P: IdleWakeParts>(parts: &P) {
+    // Relaxed: the value read is only the first guess of the exchange.
+    let mut word = parts.load_word(Ordering::Relaxed);
+    while word & WAKE_ARMED == 0 {
+        // Release: the arming comes after everything the loop did before its rest. Relaxed on
+        // failure: the value read is the next guess.
+        match parts.exchange_word(
+            word,
+            word | WAKE_ARMED,
+            Ordering::Release,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(now) => word = now,
+        }
+    }
+    parts.full_fence();
+}
+
+/// Disarms the wake on `parts`: the loop starts a batch again. One relaxed load when it is not
+/// armed, the case of every batch the journal did not wake. A load that misses an arming made
+/// meanwhile by another thread (a drain at rest arms too) places this disarming before it, as
+/// a store would have been: that arming stands, as it did.
+pub(crate) fn disarm<P: IdleWakeParts>(parts: &P) {
+    let mut word = parts.load_word(Ordering::Relaxed);
+    while word & WAKE_ARMED != 0 {
+        // Release, as the arming; Relaxed on failure: the value read is the next guess.
+        match parts.exchange_word(
+            word,
+            word & !WAKE_ARMED,
+            Ordering::Release,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return,
+            Err(now) => word = now,
+        }
+    }
+}
+
+/// Takes the armed mark on `parts`, if it is set: says whether this caller holds the waker now
+/// and is to wake the loop (`wake_taken`). The caller has just written what the loop is to see
+/// (a mark, a request); the full barrier keeps that write before the read of the word, as the
+/// loop keeps its arming before its read of the marks. Then a relaxed load, the one access of
+/// a record kept while the loop runs: the exchange is tried only while the loop rests.
+#[inline]
+pub(crate) fn take_wake<P: IdleWakeParts>(parts: &P) -> bool {
+    parts.full_fence();
+    let word = parts.load_word(Ordering::Relaxed);
+    word & WAKE_ARMED != 0 && take_armed(parts, word)
+}
+
+/// The armed mark seen: takes it. With the waker in its place, this caller takes the waker
+/// out (`WAKER_OUT`) and wakes the loop; with the waker out already, it leaves the wake to the
+/// writer that holds it (`WAKE_MISSED`) and is done. One exchange of the word does either, so
+/// that the holder, which gives the waker back by an exchange too, always reads the mark.
+#[cold]
+fn take_armed<P: IdleWakeParts>(parts: &P, mut word: u8) -> bool {
+    while word & WAKE_ARMED != 0 {
+        let out = word & WAKER_OUT != 0;
+        let taken = if out {
+            (word & !WAKE_ARMED) | WAKE_MISSED
+        } else {
+            (word & !WAKE_ARMED) | WAKER_OUT
+        };
+        // AcqRel: the release publishes this caller's record to the writer that reads
+        // `WAKE_MISSED` and wakes the loop for it; the acquire reads the place as the last
+        // writer that gave the waker back left it. Relaxed on failure: the next guess.
+        match parts.exchange_word(word, taken, Ordering::AcqRel, Ordering::Relaxed) {
+            Ok(_) => return !out,
+            Err(now) => word = now,
+        }
+    }
+    false
+}
+
+/// Wakes the loop as the writer that holds the waker (`take_wake` said so): takes the waker out
+/// of its place, wakes the loop, puts it back unless its hold was let go meanwhile, then gives
+/// the waker back by an exchange of the word. A `WAKE_MISSED` read by that exchange is a rest
+/// another writer found while the waker was out: it is cleared, and the loop woken once more.
+/// Each turn answers a rest of its own: the loop is never woken more often than it rested, a
+/// writer wakes it at most twice in one rest, and no writer waits for another.
+pub(crate) fn wake_taken<P: IdleWakeParts>(parts: &P) {
+    loop {
+        if let Some((generation, waker)) = parts.take_waker() {
+            waker.wake_by_ref();
+            // Acquire: pairs with the release of the generation when the hold is let go; a
+            // waker of a hold let go is dropped here, never put back. Full, the place holds the
+            // waker of a later hold: this one is dropped too.
+            if parts.generation(Ordering::Acquire) == generation {
+                let _kept_or_dropped = parts.put_waker((generation, waker));
+            }
+        }
+        // Relaxed: the first guess of the exchange.
+        let mut word = parts.load_word(Ordering::Relaxed);
+        loop {
+            let missed = word & WAKE_MISSED != 0;
+            let given = if missed {
+                word & !WAKE_MISSED
+            } else {
+                word & !WAKER_OUT
+            };
+            // AcqRel: the acquire reads the record of the writer that set `WAKE_MISSED`, which
+            // the next wake makes the loop see; the release gives the place, as this writer left
+            // it, to the next writer that takes the waker out. Relaxed on failure: the next
+            // guess.
+            match parts.exchange_word(word, given, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) if missed => break,
+                Ok(_) => return,
+                Err(now) => word = now,
+            }
+        }
+    }
+}
+
+/// Lets go of the hold whose waker is in `parts`: the generation moves on, then the waker
+/// leaves its place. A writer that holds it at that moment drops it instead of putting it
+/// back, or, past its look at the generation, puts it back: the next hold drops it then.
+pub(crate) fn let_go<P: IdleWakeParts>(parts: &P) {
+    // Release: a writer that reads the new generation (in acquire) drops the waker it holds.
+    parts.advance_generation(Ordering::Release);
+    drop(parts.take_waker());
+}
+
+/// Puts `waker`, of the hold of `generation`, in its place. A waker found there is of a hold let
+/// go, put back by a writer in a race with that release, or the one this hold gave before: it
+/// is dropped. Never waits: each writer puts back at most one waker of a past hold.
+pub(crate) fn place_waker<P: IdleWakeParts>(parts: &P, generation: u64, waker: Waker) {
+    let mut placed = (generation, waker);
+    while let Err(back) = parts.put_waker(placed) {
+        drop(parts.take_waker());
+        placed = back;
+    }
+}
+
+/// Fixed (structure): the hold of the waker free, as `IDLE_WAKER_HELD` holds it; held, it holds
+/// the rank of the name of its holder in `IDLE_WAKER_HOLDERS`, plus one.
+const HOLD_FREE: usize = 0;
+
+/// Whether a hold of the waker lives, and the rank of its holder: taken by an exchange, so that
+/// one hold lives at a time in the process.
+static IDLE_WAKER_HELD: AtomicUsize = AtomicUsize::new(HOLD_FREE);
+
+/// The names of the holders of the process: read without a lock by a refusal, which names the
+/// holder. A name is added the first time a hold is asked for it, refused or not, off any frame
+/// (twice when two first asks of one name race: the first found serves): a process asks for a
+/// few, the kinds and profiles of its hosts.
+static IDLE_WAKER_HOLDERS: boxcar::Vec<&'static str> = boxcar::Vec::new();
+
+/// Fixed (format): the name said of a holder whose name cannot be read, which does not happen:
+/// a rank is published only once its name is in the list.
+const UNNAMED_HOLDER: &str = "a host";
+
+/// The hold of the waker of the idle loop: one at a time in the process, by the host that runs.
+/// The waker given through it wakes the loop of that host; let go, the generation moves on and
+/// the waker leaves its place.
+#[derive(Debug)]
+pub struct IdleWakerHold {
+    /// Who holds it.
+    holder: &'static str,
+    /// The generation of the hold.
+    generation: u64,
+}
+
+/// Takes the hold of the waker of the idle loop for `holder`, the host that starts, named by
+/// its kind and profile: the first step of its start, before anything of the process is
+/// touched. The waker is given once the loop exists ([`IdleWakerHold::set_waker`]); the hold
+/// is let go when it is dropped (the stop, a failed start, a panic).
+///
+/// # Errors
+///
+/// `journal.idle_waker_already_set`, naming the holder, while another hold lives: one host
+/// runs at a time in a process.
+pub fn hold_idle_waker(holder: &'static str) -> Result<IdleWakerHold, JournalError> {
+    let rank = IDLE_WAKER_HOLDERS
+        .iter()
+        .find(|(_, name)| **name == holder)
+        .map_or_else(|| IDLE_WAKER_HOLDERS.push(holder), |(rank, _)| rank);
+    // AcqRel: the acquire puts this hold after the release of the last one, its generation
+    // moved on and its waker out of the place; the release publishes the name of this holder,
+    // pushed above, with its rank. Acquire on failure: the rank read comes with its name.
+    match IDLE_WAKER_HELD.compare_exchange(
+        HOLD_FREE,
+        rank.saturating_add(1),
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => {}
+        Err(held) => {
+            let holder = held
+                .checked_sub(1)
+                .and_then(|rank| IDLE_WAKER_HOLDERS.get(rank))
+                .map_or(UNNAMED_HOLDER, |name| *name);
+            return Err(JournalError::IdleWakerAlreadySet { holder });
+        }
+    }
+    // The place is made here, once in the process, so that a write never makes it.
+    let _place = LazyLock::force(&IDLE_WAKE.place);
+    Ok(IdleWakerHold {
+        holder,
+        // Relaxed: the generation was moved on before the release this hold acquired.
+        generation: IDLE_WAKE.generation(Ordering::Relaxed),
+    })
+}
+
+impl IdleWakerHold {
+    /// Gives the journal the waker of the loop of the host, made from the loop's wake handle,
+    /// once the loop exists: once per hold, before its loop first rests. A waker found in the
+    /// place is dropped; given again while a writer holds the waker out, it would make that
+    /// writer find the place empty and lose the wake of that rest.
+    pub fn set_waker(&self, waker: Waker) {
+        place_waker(&IDLE_WAKE, self.generation, waker);
+    }
+
+    /// Who holds it.
+    pub fn holder(&self) -> &'static str {
+        self.holder
+    }
+}
+
+impl Drop for IdleWakerHold {
+    /// The generation moves on, the waker leaves its place, then the hold is free.
+    fn drop(&mut self) {
+        let_go(&IDLE_WAKE);
+        // Release: the next hold, which acquires it, comes after this release.
+        IDLE_WAKER_HELD.store(HOLD_FREE, Ordering::Release);
+    }
 }
 
 /// Arms the wake: the loop goes idle, no batch is in flight. The first record written into
@@ -202,39 +525,39 @@ pub fn set_idle_waker(waker: Waker) -> Result<(), JournalError> {
 /// `any_ring_pending` once more before it sleeps: a record written while it armed either
 /// wakes it or is seen by that question, never neither.
 pub fn arm_idle_wake() {
-    IDLE_WAKE_ARMED.store(true, Ordering::Release);
-    fence(Ordering::SeqCst);
+    arm(&IDLE_WAKE);
 }
 
-/// Wakes the idle loop if it is armed, once: the one writer, request or ending thread that
-/// takes the armed mark calls the waker.
+/// Whether the wake is armed: the loop rests, and no wake of this rest is on its way, since a
+/// writer that takes it lowers it. One relaxed load of the word of state, for a reader that
+/// tells a loop at rest from one woken and not yet running.
+pub fn idle_wake_armed() -> bool {
+    IDLE_WAKE.load_word(Ordering::Relaxed) & WAKE_ARMED != 0
+}
+
+/// Wakes the idle loop if it is armed: the writer, request or ending thread that takes the
+/// armed mark wakes it, or leaves it to the writer that holds the waker.
 pub(crate) fn wake_idle_loop() {
     if take_idle_wake() {
         call_idle_waker();
     }
 }
 
-/// Takes the armed mark, if it is set: says whether this caller is the one to wake the loop.
-/// The caller has just written what the loop is to see (a mark, a request); the full barrier
-/// keeps that write before the read of "wake armed", as the loop keeps its arming before its
-/// read of the marks. Then a relaxed load, so that the exchange is tried only while the loop
-/// is idle.
+/// Takes the armed mark, if it is set: says whether this caller holds the waker and is to
+/// wake the loop.
 #[inline]
 fn take_idle_wake() -> bool {
-    fence(Ordering::SeqCst);
-    IDLE_WAKE_ARMED.load(Ordering::Relaxed) && IDLE_WAKE_ARMED.swap(false, Ordering::AcqRel)
+    take_wake(&IDLE_WAKE)
 }
 
-/// Calls the waker of the idle loop, if the facade gave one.
+/// Wakes the idle loop as the writer that holds the waker.
 fn call_idle_waker() {
-    if let Some(waker) = IDLE_WAKER.get() {
-        waker.wake_by_ref();
-    }
+    wake_taken(&IDLE_WAKE);
 }
 
 /// Disarms the wake: the loop starts a batch again, and drains at its service points.
 pub fn disarm_idle_wake() {
-    IDLE_WAKE_ARMED.store(false, Ordering::Release);
+    disarm(&IDLE_WAKE);
 }
 
 /// The kind of thread a ring is made for.
@@ -517,3 +840,6 @@ fn publish(record: WriterRecord) {
         }
     }
 }
+
+#[cfg(test)]
+mod idle_wake_model;

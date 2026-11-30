@@ -205,6 +205,35 @@ fn a_topology_read_again_refused_is_not_given_again_in_the_same_lot() {
     assert_eq!(refusals_said_after(before), 1, "one refusal, said once");
 }
 
+/// The due of a drain of the journal tried again, past: it ends the sleep of the loop, which
+/// decides to sleep again, and it is no work of a lot, so that the loop runs none for it and
+/// counts no sleep.
+#[test]
+fn the_retry_due_never_plays_a_lot() {
+    let mut test = host(&[]);
+    let service_loop = test.host.service_loop();
+    // Served until no work waits: nothing is due, no wake waits.
+    let served = (0..LOOKS).any(|_| {
+        let works = service_loop.has_work();
+        if works {
+            service_loop.lot();
+        }
+        !works
+    });
+    assert!(served, "the loop comes to rest");
+    assert_eq!(service_loop.next_due(), None, "nothing is due");
+    // Past from here on: the clock of the loop never goes back.
+    let due = service_loop.now();
+    service_loop.drain_retry_due = Some(due);
+    // The proof: the loop runs a lot only when `has_work` holds.
+    assert!(
+        !service_loop.has_work(),
+        "the due of a drain tried again runs no lot"
+    );
+    assert_eq!(service_loop.next_due(), None, "it is no due of a lot");
+    assert_eq!(service_loop.sleep_due(), Some(due), "it ends the sleep");
+}
+
 /// The topology the loop runs on read again as `read`: its facts pushed at the next lot, the
 /// scheduler taking it once they are resolved.
 fn read_again(service_loop: &mut ServiceOnlyLoop, read: CpuTopology) {

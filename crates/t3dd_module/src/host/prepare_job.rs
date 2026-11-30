@@ -7,7 +7,10 @@
 //! through the safe interface of the standard library, on a cold path (once per switch-on): it
 //! gives the outcome « interrupted » (`module.prepare_interrupted`), and the worker goes back
 //! to its loop. The job holds its outcome until it is given, and a job dropped before —
-//! dropped without running, or its scheduler stopped — gives « interrupted » as it drops.
+//! dropped without running, or its scheduler stopped — gives « interrupted » as it drops. A job
+//! the scheduler refuses as the host hands it over gives it too, and wakes whoever waits as any
+//! outcome does: it is not the outcome of the preparation under way, and the pass it asks drops
+//! it without a word.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
@@ -19,6 +22,7 @@ use t3dd_command::JobStep;
 use t3dd_tasks::{SteppedJob, TaskContext};
 
 use super::board::ModuleBoard;
+use super::serve::drop_caught;
 use crate::codes;
 use crate::contract::{PreparedModule, PresentModule};
 use crate::facts::FactOutbox;
@@ -28,8 +32,10 @@ use crate::prepare::{Blocked, PrepareContext, PrepareInputs};
 
 /// What one preparation gave back.
 pub(crate) struct Outcome {
-    /// The place of the module in the order of the start.
+    /// The place of the module in the order of the start, and the number of the life the
+    /// preparation was posted for.
     pub(crate) place: usize,
+    pub(crate) instance: u32,
     /// Its prepared value, or why it failed.
     pub(crate) prepared: Result<Box<dyn PreparedModule>, EngineError>,
     /// How long it took.
@@ -50,13 +56,31 @@ pub(crate) struct Outcomes {
     pub(crate) board: Arc<ModuleBoard>,
 }
 
+impl Drop for Outcomes {
+    /// The outcomes not taken — what the modules prepared, offered or kept — drop caught, on
+    /// whichever thread lets the queue go last.
+    fn drop(&mut self) {
+        while let Some(outcome) = self.results.pop() {
+            let name = self
+                .board
+                .entries
+                .get(outcome.place)
+                .map_or(ModuleName(""), |entry| entry.name);
+            drop_caught(&self.board.counts, name, outcome);
+        }
+    }
+}
+
 impl Outcomes {
-    /// Gives `outcome` of the module `name` and wakes whoever waits.
+    /// Gives `outcome` of the module `name`, then wakes whoever waits, always: the push comes
+    /// before the wake, so the pass or the start it wakes sees the outcome.
     fn give(&self, name: ModuleName, outcome: Outcome) {
         // One place per module present, one preparation at most in flight per module: the
         // queue is never full. Were it so, the outcome is said and dropped, and the module
         // stays in its preparation until it is asked again.
-        if self.results.push(outcome).is_err() {
+        if let Err(lost) = self.results.push(outcome) {
+            // What the module made drops caught.
+            drop_caught(&self.board.counts, name, lost);
             t3dd_journal::journal!(
                 error,
                 "module",
@@ -74,6 +98,7 @@ impl Outcomes {
 /// The preparation of one module, posted as a job of one step.
 pub(crate) struct PrepareJob {
     place: usize,
+    instance: u32,
     present: &'static PresentModule,
     inputs: PrepareInputs,
     opener: ModuleOpener,
@@ -85,10 +110,11 @@ pub(crate) struct PrepareJob {
 }
 
 impl PrepareJob {
-    /// The preparation of the module `present`, at `place`, on `inputs`, opening and
-    /// publishing through `handles`, giving its outcome to `shared` and timing it by its clock.
+    /// The preparation of the module `present`, at `place`, for its life `instance`, on
+    /// `inputs`, opening and publishing through `handles`, giving its outcome to `shared` and
+    /// timing it by its clock.
     pub(crate) fn new(
-        place: usize,
+        (place, instance): (usize, u32),
         present: &'static PresentModule,
         inputs: PrepareInputs,
         handles: (ModuleOpener, FactOutbox),
@@ -98,6 +124,7 @@ impl PrepareJob {
         let (outcomes, clock) = shared;
         Self {
             place,
+            instance,
             present,
             inputs,
             opener,
@@ -144,12 +171,14 @@ impl SteppedJob for PrepareJob {
             Err(error) if error.code == codes::BLOCKED => context.blocked.take(),
             _ => None,
         };
-        drop(context);
+        // What the module kept and did not take, or offered and failed, drops caught.
+        drop_caught(&self.outcomes.board.counts, self.present.name, context);
         self.given = true;
         self.outcomes.give(
             self.present.name,
             Outcome {
                 place: self.place,
+                instance: self.instance,
                 prepared,
                 took,
                 offered,
@@ -166,6 +195,13 @@ impl SteppedJob for PrepareJob {
 
 impl Drop for PrepareJob {
     fn drop(&mut self) {
+        // What the module made among the inputs — what a blocked life kept, the places of the
+        // offers it may take — drops caught, run or refused.
+        drop_caught(
+            &self.outcomes.board.counts,
+            self.present.name,
+            self.inputs.take_module_values(),
+        );
         if self.given {
             return;
         }
@@ -174,6 +210,7 @@ impl Drop for PrepareJob {
             name,
             Outcome {
                 place: self.place,
+                instance: self.instance,
                 prepared: Err(interrupted(name)),
                 took: NanoDuration(0),
                 offered: Vec::new(),

@@ -72,8 +72,8 @@ pub(crate) struct FactBox {
 struct Boxed {
     /// The facts published and not taken yet: the last value of each name.
     waiting: FactSet,
-    /// Every name the living life published, kept until its end, so that each goes absent
-    /// then — the members of a family among them — whether the registry holds it or not.
+    /// Every name the living life published, sorted, kept until its end, so that each goes
+    /// absent then — the members of a family among them — whether the registry holds it or not.
     given: Vec<&'static str>,
 }
 
@@ -96,7 +96,7 @@ impl FactBox {
     /// are dropped; the names it published are kept, for their absence.
     pub(crate) fn empty(&self) {
         let mut held = self.facts.lock().unwrap_or_else(PoisonError::into_inner);
-        held.waiting = FactSet::new();
+        held.waiting.clear();
         self.pending.store(false, Ordering::Release);
     }
 
@@ -137,7 +137,9 @@ impl ModuleBoard {
 
     /// Moves into `into` the facts every module published and that wait, without waiting for
     /// a box its module writes at this instant: that box stays, with its flag, for the next
-    /// call. Off a step: it allocates the names new to `into`.
+    /// call. Off a step: a box taken while `into` is empty moves whole, by a swap; another
+    /// copies its facts, allocating the names new to `into`, and gets its set back emptied,
+    /// its room kept.
     pub fn take_facts(&self, into: &mut FactSet) {
         if !self.take(ModuleDemand::FACTS) {
             return;
@@ -157,10 +159,22 @@ impl ModuleBoard {
                 }
             };
             fact_box.pending.store(false, Ordering::Release);
-            let taken = core::mem::take(&mut held.waiting);
+            if into.is_empty() {
+                core::mem::swap(&mut held.waiting, into);
+                continue;
+            }
+            let mut taken = core::mem::take(&mut held.waiting);
             drop(held);
             for (name, value) in taken.iter() {
                 into.set(name, value.clone());
+            }
+            // Its room goes back to the box, emptied, unless its module published meanwhile:
+            // a box that publishes again does not grow its set again.
+            taken.clear();
+            if let Ok(mut held) = fact_box.facts.try_lock()
+                && held.waiting.is_empty()
+            {
+                held.waiting = taken;
             }
         }
         if left {
@@ -264,8 +278,9 @@ impl FactOutbox {
             if !entry.lives(self.instance) {
                 return Err(revoked(self.module, "publishes the fact", name));
             }
-            if !held.given.contains(&name) {
-                held.given.push(name);
+            // Kept sorted: a name already given is found by a search of the halves.
+            if let Err(at) = held.given.binary_search(&name) {
+                held.given.insert(at, name);
             }
             held.waiting.set(name, value);
             fact_box.pending.store(true, Ordering::Release);

@@ -1338,7 +1338,8 @@ fn place_commands(world: &mut World, commands: Option<BoundaryCommands>) {
 
 #[cfg(test)]
 mod tests {
-    use super::topological;
+    use super::{StepTarget, StepTemplate, topological};
+    use crate::step::tests::{Outcome, scheduler, world};
 
     /// The order of the items, as the walk of every item at each step gave it before the file
     /// of the items ready: kept here only, to show the file gives the same order.
@@ -1401,5 +1402,28 @@ mod tests {
                 "graph {graph}"
             );
         }
+    }
+
+    /// The graph of steps compiled by the handle of compilation holds what the handle reads of
+    /// its scheduler: a lane for each place of a participant, and the clock of the scheduler.
+    #[test]
+    fn compiled_steps_hold_the_lanes_and_the_clock_of_their_compiler() -> Outcome {
+        let (scheduler, _me, _port, _keep) = scheduler()?;
+        let existing = world(0)?;
+        let compiled = StepTemplate::ordinary()
+            .assemble(&StepTarget::of(&existing), &[])?
+            .compile_with(&scheduler.graph_compiler(), None)?;
+        assert_eq!(
+            usize::try_from(compiled.lanes)?,
+            scheduler.participant_slots()
+        );
+        let before = scheduler.clock().now();
+        let read = compiled.clock.now();
+        let after = scheduler.clock().now();
+        assert!(
+            before <= read && read <= after,
+            "the graph holds another clock"
+        );
+        Ok(())
     }
 }

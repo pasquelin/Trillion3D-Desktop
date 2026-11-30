@@ -8,6 +8,7 @@ mod image_period;
 mod l4_common;
 mod l4_runs;
 mod poll;
+mod released;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -15,7 +16,8 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use l4_common::{one_level, until, within, workers};
-use l4_runs::{Released, held_run, held_run_config};
+use l4_runs::{held_run, held_run_config};
+use released::Released;
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Counter, LaneSpec, Scheduler, TaskContext, TaskError,
     TaskKind, TaskPayload, TaskTraits,

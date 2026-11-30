@@ -10,7 +10,7 @@
 //!
 //! | writer of a record (`t3dd_journal`) | the loop, or the drain at its end (`arm_at_rest`) |
 //! |-------------------------------------|-----------------------------------------------------|
-//! | marks its ring pending (a read-modify-write) | stores "wake armed" |
+//! | marks its ring pending (a read-modify-write) | sets "wake armed" by an exchange |
 //! | full fence (`SeqCst`) | full fence (`SeqCst`) |
 //! | reads "wake armed"; if set, takes it and wakes the loop | reads the marks of the rings (`any_ring_pending`) |
 //!
@@ -35,9 +35,9 @@
 //! unwritten for want of a wake. The flag `RESTING`, the wake of the loop and the wake of the
 //! log are the process's, as the log is: one loop rests on them.
 //!
-//! **What it costs.** At rest, each wait arms — one store, the fence, one relaxed load per
-//! ring —, and the cycle after it disarms — one store: two stores per image when an output
-//! stage keeps the loop busy at rest. `RESTING` is written only when the loop goes from play to
+//! **What it costs.** At rest, each wait arms — an exchange of the word, the fence, one relaxed
+//! load per ring —, and the cycle after it disarms — a relaxed load and an exchange: two
+//! exchanges per image when an output stage keeps the loop busy at rest. `RESTING` is written only when the loop goes from play to
 //! rest or back. While it plays, the writers read "wake armed" once at the first record after a
 //! drain, and nothing wakes. No allocation, no lock, no wait.
 
@@ -63,11 +63,12 @@ pub enum RestArming {
     Pending,
 }
 
-/// Arms the wake of the log at rest: "wake armed" stored, a full fence, then the marks of the
-/// rings read once more; a ring found pending disarms the wake (`RestArming::Pending`). A
-/// record written while it arms is either found here or wakes the loop (see the module).
+/// Arms the wake of the log at rest: "wake armed" set by an exchange of the word of the wake, a
+/// full fence, then the marks of the rings read once more; a ring found pending disarms the
+/// wake (`RestArming::Pending`). A record written while it arms is either found here or wakes
+/// the loop (see the module).
 pub fn arm_at_rest() -> RestArming {
-    // The store, then the full fence: `arm_idle_wake` does both.
+    // The exchange that sets "armed", then the full fence: `arm_idle_wake` does both.
     t3dd_journal::arm_idle_wake();
     if t3dd_journal::any_ring_pending() {
         t3dd_journal::disarm_idle_wake();
@@ -82,8 +83,9 @@ pub fn arm_at_rest() -> RestArming {
 /// before it arms or posts itself again.
 static RESTING: AtomicBool = AtomicBool::new(false);
 
-/// The wake of the loop that rests: given by the first conductor made, as the wake of the log
-/// is given once; a drain whose next drain is refused calls it.
+/// The wake of the loop that rests: given by the first conductor made, once in the process; a
+/// drain whose next drain is refused calls it. The wake of the log, unlike it, follows the hold
+/// of the host that runs.
 static RESTING_LOOP: OnceLock<WakeHandle> = OnceLock::new();
 
 /// The drains posted at rest that the queue refused, the loop's and the chain's.
@@ -237,8 +239,8 @@ impl Rest {
     }
 
     /// The conductor wakes, before it may launch a lot: one that armed disarms the wake, so
-    /// that no record wakes it while its lots run, and says so. One store; the rest itself goes
-    /// on while no track is awake.
+    /// that no record wakes it while its lots run, and says so. One relaxed load and one
+    /// exchange; the rest itself goes on while no track is awake.
     #[inline]
     pub(crate) fn leave(&mut self) -> bool {
         let armed = core::mem::take(&mut self.armed);

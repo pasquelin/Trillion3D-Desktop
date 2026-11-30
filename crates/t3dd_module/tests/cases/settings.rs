@@ -6,8 +6,8 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, commands, install_launch, launch_target, prepared_host, present,
-    scheduler, serve_with, settings_service, values, world, write_setting,
+    DIRECTORY, Outcome, TRACK, ask, behind, closed, commands, install_launch, installed, launched,
+    prepared_host, present, scheduler, serve_with, settings_service, values, world, write_setting,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NameKey};
@@ -47,6 +47,16 @@ pub const TUNED_FAMILY_BUDGET: u32 = 40;
 /// width read in the values.
 static TOLD: Mutex<Vec<(&'static str, usize, Option<u64>)>> = Mutex::new(Vec::new());
 
+/// `name` as a key of the tests: a refusal is an error of the engine.
+fn test_key(name: &str) -> Result<NameKey, EngineError> {
+    NameKey::new(name).map_err(|error| {
+        EngineError::new(
+            t3dd_base::HasErrorCode::code(&error),
+            t3dd_base::message!("a key of the tests"),
+        )
+    })
+}
+
 /// A module that declares a set of settings and a family, and keeps what it is told.
 struct Tuned;
 
@@ -54,14 +64,8 @@ impl ModuleDefinition for Tuned {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
         declared.settings(TunedSettings::DECL);
-        let name = NameKey::new("tuned_family").map_err(|error| {
-            EngineError::new(
-                t3dd_base::HasErrorCode::code(&error),
-                t3dd_base::message!("the name of the family of the tests"),
-            )
-        })?;
         declared.family(SystemFamily {
-            name,
+            name: test_key("tuned_family")?,
             cadence: FamilyCadence::EveryStep,
             default_budget: t3dd_settings::key_default!(ModuleName("tuned"), TUNED_FAMILY_BUDGET),
             passes: None,
@@ -140,6 +144,7 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
         )]
     );
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -225,19 +230,7 @@ fn counted_host(
 ) -> Outcome<(ModuleHost, SettingsService, t3dd_ecs::World)> {
     let mut service =
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
-    let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
-    let mut host = prepared_host(&[present], true, scheduler, commands)?;
-    let set_count = service.registry().set_count();
-    let _launch = host.launch_recipe(launch_target(&world)?, set_count)?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    let report = serve_with(&mut host, &mut ctx, &mut service);
-    if report.installed != 1 {
-        return Err(format!("the counted module is not installed: {report:?}").into());
-    }
+    let (host, world) = installed(&[present], &mut service, scheduler, commands)?;
     Ok((host, service, world))
 }
 
@@ -247,8 +240,11 @@ static FIRST_COUNTED: Counted = Counted {
 };
 static P_FIRST_COUNTED: PresentModule = present("tuned", &[], &FIRST_COUNTED);
 
-/// The width the test of the first change writes.
-const WRITTEN_WIDTH: u64 = 12;
+/// The width the test of the first change writes, and the width both tests of
+/// `install_values` write while their module prepares: each needs a width that is neither the
+/// default of its set nor a width a world of its own holds — a change to it is a change to all
+/// three.
+pub(super) const WRITTEN_WIDTH: u64 = 12;
 
 /// The first set a pass changes reaches its module, and the lot that tells it allocates
 /// nothing: the room of the ranks was reserved at the recipe of the launch.
@@ -276,6 +272,55 @@ fn a_first_set_change_allocates_nothing() -> Outcome {
     assert_eq!(FIRST_COUNTS.told(), at_install + 1);
     assert_eq!(counted.count_total, 0, "{counted:?}");
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static INSTALLING_COUNTS: Counts = Counts::new();
+static INSTALLING_COUNTED: Counted = Counted {
+    counts: &INSTALLING_COUNTS,
+};
+static P_INSTALLING_COUNTED: PresentModule = present("tuned", &[], &INSTALLING_COUNTED);
+
+/// A set changed in the pass that installs its module reaches it with the value written: the
+/// installation tells the common values the registry holds, every field marked, and the same
+/// pass tells them again, the set changed.
+#[test]
+fn a_set_changed_in_the_installing_pass_reaches_its_module() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service =
+        settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
+    let (mut host, mut world) = launched(
+        &[&P_INSTALLING_COUNTED],
+        false,
+        &mut service,
+        &scheduler,
+        &commands,
+    )?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "tuned", true, 3)?;
+    serve_with(&mut host, &mut ctx, &mut service);
+    // The preparation ran, its outcome given: the next pass installs it.
+    assert!(behind(&scheduler)?);
+    write_setting(
+        &mut service,
+        &commands,
+        "tuned.width",
+        SettingValue::Unsigned(WRITTEN_WIDTH),
+    );
+    let report = serve_with(&mut host, &mut ctx, &mut service);
+    assert_eq!(report.installed, 1, "{report:?}");
+    assert_eq!(INSTALLING_COUNTS.told(), 2);
+    assert_eq!(
+        INSTALLING_COUNTS.width.load(Ordering::Relaxed),
+        WRITTEN_WIDTH
+    );
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -320,6 +365,7 @@ fn set_change_reaches_its_module_without_allocation() -> Outcome {
     }
     assert_eq!(allocations, 0);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -362,27 +408,24 @@ mod keyed_codes {
     pub static ALL: &[&t3dd_base::ErrorCode] = &[&KEYED_FAILED];
 }
 
-/// A module that declares its error codes, and a set of keys under `keys`.
+/// A module that declares, under `keys`, a set of keys and a set of resources, and its error
+/// codes under `codes`.
 struct Keyed {
     keys: bool,
+    codes: bool,
 }
 
 impl ModuleDefinition for Keyed {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let key = |name: &str| {
-            NameKey::new(name).map(DeclaredKey::plain).map_err(|error| {
-                EngineError::new(
-                    t3dd_base::HasErrorCode::code(&error),
-                    t3dd_base::message!("a key of the tests"),
-                )
-            })
-        };
+        let key = |name: &str| test_key(name).map(DeclaredKey::plain);
         let mut declared = ModuleDeclarations::new();
         if self.keys {
             declared.setting_keys("keyed_lanes", vec![key("near")?, key("far")?]);
             declared.resources(&KEYED_RESOURCES);
         }
-        declared.error_codes(keyed_codes::ALL);
+        if self.codes {
+            declared.error_codes(keyed_codes::ALL);
+        }
         Ok(declared)
     }
 
@@ -404,10 +447,22 @@ static KEYED_RESOURCES: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
     events: &[],
 };
 
-static KEYED: Keyed = Keyed { keys: true };
-static CODED: Keyed = Keyed { keys: false };
+static KEYED: Keyed = Keyed {
+    keys: true,
+    codes: true,
+};
+static CODED: Keyed = Keyed {
+    keys: false,
+    codes: true,
+};
+/// Keys alone: two of them declare one set of keys twice, and nothing else.
+static KEYS_ONLY: Keyed = Keyed {
+    keys: true,
+    codes: false,
+};
 static P_KEYED: PresentModule = present("keyed", &[], &KEYED);
-static P_KEYED_TOO: PresentModule = present("k2", &[], &KEYED);
+static P_KEYS_ONLY: PresentModule = present("k1", &[], &KEYS_ONLY);
+static P_KEYS_ONLY_TOO: PresentModule = present("k2", &[], &KEYS_ONLY);
 static P_CODED: PresentModule = present("c1", &[], &CODED);
 static P_CODED_TOO: PresentModule = present("c2", &[], &CODED);
 
@@ -471,7 +526,7 @@ fn a_code_declared_twice_is_refused() {
     };
     for (pair, what) in [
         ([&P_CODED, &P_CODED_TOO], "error code"),
-        ([&P_KEYED, &P_KEYED_TOO], "set of keys"),
+        ([&P_KEYS_ONLY, &P_KEYS_ONLY_TOO], "set of keys"),
     ] {
         let Some((code, text)) = declare(pair) else {
             panic!("two modules declared the same {what}");
@@ -531,7 +586,7 @@ fn a_stop_wait_on_an_unknown_setting_is_refused() -> Outcome {
         return Err("a stop_wait on an unknown setting was accepted".into());
     };
     assert_eq!(error.code, t3dd_module::codes::STOP_WAIT_UNKNOWN);
-    assert!(error.to_string().contains("tuned"), "{error}");
+    assert!(error.to_string().contains("the module tuned"), "{error}");
     Ok(())
 }
 
@@ -575,5 +630,12 @@ fn initial_state_keys_follow_the_manifest() -> Outcome {
         assert_eq!(&value, expected, "{profile:?}");
         assert_eq!(origin, t3dd_module::INITIAL_STATE_ORIGIN);
     }
+    // The registry of the settings reads it as given by the manifest: it begins as the
+    // registry looks for, then names the key of the manifest.
+    assert!(
+        t3dd_module::INITIAL_STATE_ORIGIN
+            .starts_with(t3dd_settings::commands::MANIFEST_ORIGIN_PREFIX)
+    );
+    assert_eq!(t3dd_module::INITIAL_STATE_ORIGIN, "manifest: initial-state");
     Ok(())
 }

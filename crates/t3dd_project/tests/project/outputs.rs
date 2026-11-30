@@ -398,6 +398,40 @@ fn generated_list_carries_load_fingerprints() -> Outcome {
     Ok(())
 }
 
+/// The entry of the module `name` in the generated list `text`: from its name to the end of
+/// its static.
+fn entry_of<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let start = text.find(&format!("name: t3dd_base::ModuleName(\"{name}\")"))?;
+    let rest = &text[start..];
+    rest.find("\n};").map(|end| &rest[..end])
+}
+
+/// The generated list says, for each module, the facts without which it is blocked and its
+/// state at the launch in each profile, as its manifest gives them.
+#[test]
+fn generated_list_carries_needs_and_initial_state() -> Outcome {
+    let fixture = Fixture::new("needs")?;
+    let (_game, created) = fixture.create_game("blocked", Some(&["sky", "link"]))?;
+    let text = &created.list.list.text;
+    let sky = entry_of(text, "sky").ok_or("the sky is listed")?;
+    assert!(sky.contains("needs: &[\"device.gpu\"],"), "{sky}");
+    assert!(
+        sky.contains(
+            "initial_state: t3dd_module::InitialState { development: true, shipped: true },"
+        ),
+        "{sky}"
+    );
+    let link = entry_of(text, "link").ok_or("the link is listed")?;
+    assert!(link.contains("needs: &[],"), "{link}");
+    assert!(
+        link.contains(
+            "initial_state: t3dd_module::InitialState { development: true, shipped: false },"
+        ),
+        "{link}"
+    );
+    Ok(())
+}
+
 #[test]
 fn renamed_module_built_with_two_sets_of_options() -> Outcome {
     let fixture = Fixture::new("renamed")?;

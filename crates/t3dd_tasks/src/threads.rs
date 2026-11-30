@@ -314,12 +314,45 @@ impl ThreadRegistry {
 
     /// Takes a free place for `record`.
     pub(crate) fn enlist(&self, record: ThreadRecord) -> Result<Enlisted, TaskError> {
-        self.enlist_for(record, Opened::default())
+        let mut records = lock(&self.records);
+        self.take_free(
+            &mut records,
+            Listed {
+                record,
+                opened: Opened::default(),
+            },
+        )
     }
 
-    /// Takes a free place for `record`, with what opened it beside it.
-    fn enlist_for(&self, record: ThreadRecord, opened: Opened) -> Result<Enlisted, TaskError> {
+    /// Takes a free place for the dedicated thread `record`, with what opened it beside it,
+    /// unless `most` dedicated threads are listed already. The count and the taking happen
+    /// under the same lock: two openings at once never pass the bound together.
+    fn enlist_dedicated(
+        &self,
+        record: ThreadRecord,
+        opened: Opened,
+        most: u32,
+    ) -> Result<Enlisted, TaskError> {
         let mut records = lock(&self.records);
+        let dedicated = records
+            .iter()
+            .flatten()
+            .filter(|listed| matches!(listed.record.kind, ThreadKind::Dedicated(_)))
+            .count();
+        if dedicated >= usize::try_from(most).unwrap_or(usize::MAX) {
+            return Err(TaskError::TooManyThreads {
+                places: "the dedicated threads (`task.max_dedicated_threads`)",
+            });
+        }
+        self.take_free(&mut records, Listed { record, opened })
+    }
+
+    /// Puts `listed` in the first free place of `records`, the lock held by the caller.
+    fn take_free(
+        &self,
+        records: &mut [Option<Listed>],
+        listed: Listed,
+    ) -> Result<Enlisted, TaskError> {
         let (at, place) = records
             .iter_mut()
             .enumerate()
@@ -327,7 +360,7 @@ impl ThreadRegistry {
             .ok_or(TaskError::TooManyThreads {
                 places: "the threads of the scheduler (`task.threads.per_place`)",
             })?;
-        *place = Some(Listed { record, opened });
+        *place = Some(listed);
         Ok(Enlisted {
             at,
             generation: self
@@ -449,11 +482,6 @@ impl ThreadRegistry {
     pub(crate) fn occupying(&self) -> u32 {
         self.count_where(|record| record.occupancy == CoreOccupancy::DuringFrame)
     }
-
-    /// The dedicated threads listed now.
-    pub(crate) fn dedicated(&self) -> u32 {
-        self.count_where(|record| matches!(record.kind, ThreadKind::Dedicated(_)))
-    }
 }
 
 /// What a dedicated thread's body receives: the generation of its place, which its stop is
@@ -513,11 +541,7 @@ impl DedicatedThread {
 
     /// A watch of the same thread, which one may keep apart from this handle.
     pub fn watch(&self) -> ThreadWatch {
-        ThreadWatch {
-            shared: Arc::downgrade(&self.shared),
-            place: self.place,
-            name: self.name,
-        }
+        ThreadWatch::of(&self.shared, self.place, self.name)
     }
 }
 
@@ -534,6 +558,15 @@ pub struct ThreadWatch {
 }
 
 impl ThreadWatch {
+    /// The watch of the thread enlisted as `place` under `name`.
+    fn of(shared: &Arc<Shared>, place: Enlisted, name: &'static str) -> Self {
+        Self {
+            shared: Arc::downgrade(shared),
+            place,
+            name,
+        }
+    }
+
     /// The name of the thread, as its spec gives it.
     pub fn name(&self) -> &'static str {
         self.name
@@ -590,11 +623,7 @@ pub(crate) fn close_owned_threads(
                 shared.threads.ask_stop(enlisted);
                 *asked = asked.saturating_add(1);
             }
-            still_running.push(ThreadWatch {
-                shared: Arc::downgrade(shared),
-                place: enlisted,
-                name,
-            });
+            still_running.push(ThreadWatch::of(shared, enlisted, name));
         });
 }
 
@@ -604,31 +633,31 @@ pub(crate) fn spawn_dedicated(
     spec: DedicatedSpec,
     body: Box<dyn FnOnce(&DedicatedContext) + Send>,
 ) -> Result<DedicatedThread, TaskError> {
-    spawn_dedicated_for(shared, (None, None), spec, body)
+    spawn_dedicated_for(shared, None, None, spec, body)
 }
 
-/// Starts a dedicated thread through the provider, listed as opened by the life of a module
-/// and with an index when `owned` gives them (`TaskOpener::spawn_dedicated_for`,
+/// Starts a dedicated thread through the provider, listed as opened by the life `owner` of a
+/// module and with an index when they are given (`TaskOpener::spawn_dedicated_for`,
 /// `TaskOpener::spawn_dedicated_indexed_for`). An index shows in the list as `<name>-<index>`;
 /// the system is given the name of the spec, which bounds its length.
 pub(crate) fn spawn_dedicated_for(
     shared: &Arc<Shared>,
-    owned: (Option<TaskOwner>, Option<u32>),
+    owner: Option<TaskOwner>,
+    index: Option<u32>,
     spec: DedicatedSpec,
     body: Box<dyn FnOnce(&DedicatedContext) + Send>,
 ) -> Result<DedicatedThread, TaskError> {
-    let (owner, index) = owned;
-    if shared.threads.dedicated() >= shared.tunables.max_dedicated() {
-        return Err(TaskError::TooManyThreads {
-            places: "the dedicated threads (`task.max_dedicated_threads`)",
-        });
+    // Acquire: pairs with the write of the stop, as for a lane or a timer; once the stop is
+    // seen, no thread opens on a scheduler that no longer serves.
+    if shared.stopping.load(Ordering::Acquire) {
+        return Err(TaskError::Stopping);
     }
     let rules = *lock(&shared.creation);
     // The setting of its own role, never that of another (amendment 26 point 10).
     let role = spec.role.index();
     let class = spec.class.unwrap_or(rules.dedicated_classes[role]);
     let stack_bytes = spec.stack_bytes.unwrap_or(rules.dedicated_stacks[role]);
-    let enlisted = shared.threads.enlist_for(
+    let enlisted = shared.threads.enlist_dedicated(
         ThreadRecord {
             name: index.map_or_else(
                 || spec.name.to_owned(),
@@ -651,6 +680,7 @@ pub(crate) fn spawn_dedicated_for(
             owner,
             index,
         },
+        shared.tunables.max_dedicated(),
     )?;
     let place = enlisted.at;
     let context = DedicatedContext {
@@ -679,6 +709,142 @@ pub(crate) fn spawn_dedicated_for(
         place: enlisted,
         name: spec.name,
     })
+}
+
+#[cfg(test)]
+mod enlist_tests {
+    use t3dd_topology::{ReadBack, ThreadClass};
+
+    use super::{
+        CoreOccupancy, DedicatedRole, Opened, PinState, ThreadKind, ThreadRecord, ThreadRegistry,
+        ThreadState,
+    };
+    use crate::participant::{Family, TaskError};
+
+    /// A record of the kind `kind`.
+    fn record(kind: ThreadKind) -> ThreadRecord {
+        ThreadRecord {
+            name: String::from("test-thread"),
+            kind,
+            requested: ThreadClass::Standard,
+            read_back: ReadBack::NotReadable,
+            state: ThreadState::Ok,
+            stack_bytes: None,
+            occupancy: CoreOccupancy::Sleeping,
+            participant: None,
+            pinned: PinState::NotAsked,
+            slack_refused: false,
+            refusal: None,
+            fallback: None,
+        }
+    }
+
+    /// Whether `taken` is the refusal of the bound of the dedicated threads.
+    fn past_the_bound(taken: Result<super::Enlisted, TaskError>) -> bool {
+        matches!(taken, Err(TaskError::TooManyThreads { places })
+            if places.contains("task.max_dedicated_threads"))
+    }
+
+    /// The bound of the dedicated threads is read where their place is taken: one taking past
+    /// it is refused, while a free place remains; a thread that is not dedicated does not
+    /// count; a place given back counts no more.
+    #[test]
+    fn a_dedicated_place_is_refused_past_its_bound_where_it_is_taken() {
+        let registry = ThreadRegistry::new(4);
+        let dedicated = || record(ThreadKind::Dedicated(DedicatedRole::Service));
+        let worker = registry.enlist(record(ThreadKind::Worker(Family::Service)));
+        assert!(worker.is_ok(), "a worker takes a place");
+        let first = match registry.enlist_dedicated(dedicated(), Opened::default(), 1) {
+            Ok(first) => first,
+            Err(error) => panic!("the first dedicated thread is refused: {error}"),
+        };
+        assert!(
+            past_the_bound(registry.enlist_dedicated(dedicated(), Opened::default(), 1)),
+            "a second dedicated thread passed a bound of one"
+        );
+        registry.release(first.at);
+        assert!(
+            registry
+                .enlist_dedicated(dedicated(), Opened::default(), 1)
+                .is_ok(),
+            "a place given back still counts"
+        );
+    }
+}
+
+/// The wait of the tests the dedicated threads of the tests take.
+#[cfg(test)]
+use crate::participant::until;
+
+/// The dedicated threads of the tests, shared with the tests beside the crate.
+#[cfg(test)]
+#[path = "../tests/thread_bodies/mod.rs"]
+mod thread_bodies;
+
+#[cfg(test)]
+mod stop_tests {
+    use super::thread_bodies::{ended, spec, until_asked, until_released};
+    use crate::participant::given_machine;
+    use crate::{Count, Scheduler, SchedulerConfig, TaskError};
+
+    /// The word of the stop of a place only rises, and each thread reads it against its own
+    /// generation, in every order of the race: the first thread of a place is born not asked; a
+    /// thread asked, then ended, leaves its successor in the same place not asked; a stop asked
+    /// late for an ended thread, before the stop of its successor, does not stop the successor,
+    /// and, after it, does not erase it. Each successor is checked to sit in the place of the
+    /// thread before it.
+    #[test]
+    fn stop_requests_in_every_order_reach_only_their_thread() -> Result<(), TaskError> {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
+        let opener = scheduler.task_opener();
+        let (release, body) = until_released();
+        let first = opener.spawn_dedicated(spec("test-first"), body)?;
+        assert!(
+            !first.watch().stop_requested(),
+            "the first thread of a place was born asked to stop"
+        );
+        first.request_stop();
+        assert!(first.watch().stop_requested());
+        drop(release);
+        assert!(ended(&first));
+
+        let (release, body) = until_released();
+        let second = opener.spawn_dedicated(spec("test-second"), body)?;
+        assert_eq!(second.place.at, first.place.at, "another place was taken");
+        assert!(
+            !second.watch().stop_requested(),
+            "the stop of the thread before reached the one in its place"
+        );
+        drop(release);
+        assert!(ended(&second));
+
+        let successor = opener.spawn_dedicated(spec("test-successor"), until_asked())?;
+        assert_eq!(
+            successor.place.at, first.place.at,
+            "another place was taken"
+        );
+        first.request_stop();
+        second.watch().request_stop();
+        assert!(
+            !successor.watch().stop_requested(),
+            "a late stop of an ended thread reached the one in its place"
+        );
+        assert!(!successor.is_finished());
+        successor.request_stop();
+        first.request_stop();
+        second.request_stop();
+        assert!(
+            successor.watch().stop_requested(),
+            "a late stop of an ended thread erased the stop of the one in its place"
+        );
+        assert!(ended(&successor));
+        let _ = scheduler.stop();
+        Ok(())
+    }
 }
 
 #[cfg(test)]

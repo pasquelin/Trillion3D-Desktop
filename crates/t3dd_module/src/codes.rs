@@ -124,8 +124,8 @@ t3dd_base::error_code!(
     pub GRAPHS_REFUSED = "module.graphs_refused"
 );
 t3dd_base::error_code!(
-    /// A compilation of the graphs failed with no switch-on waiting for it: the graphs in force stay;
-    /// any change that builds a recipe tries again.
+    /// A compilation of the graphs failed with no switch-on waiting for it: the graphs in force
+    /// stay; any change that builds a recipe tries again.
     pub GRAPHS_FAILED_WITHOUT_MODULE = "module.graphs_failed_without_module"
 );
 t3dd_base::error_code!(
@@ -149,13 +149,46 @@ t3dd_base::error_code!(
     pub PANICKED = "module.panicked"
 );
 t3dd_base::error_code!(
-    /// A module switched on again, whose threads of an earlier life still run past the time its stop
-    /// gives them: the switch-on fails.
+    /// The drop of a value a module made panicked as the host dropped it: caught and counted,
+    /// the host goes on.
+    pub DROP_PANICKED = "module.drop_panicked"
+);
+t3dd_base::error_code!(
+    /// A module switched on again, whose threads of an earlier life still run past the time its
+    /// stop gives them: the switch-on fails.
     pub EARLIER_THREAD_ALIVE = "module.earlier_thread_alive"
 );
 t3dd_base::error_code!(
-    /// The recipe of the launch asked once the host was lent: every later recipe comes from node S3.
+    /// The recipe of the launch asked once the host was lent: every later recipe comes from node
+    /// S3.
     pub LAUNCH_RECIPE_LATE = "module.launch_recipe_late"
+);
+t3dd_base::error_code!(
+    /// A node of the modules received an input that is not the lot of a track: a fault of the
+    /// graph that holds it.
+    pub NOT_A_TRACK_LOT = "module.not_a_track_lot"
+);
+t3dd_base::error_code!(
+    /// A recipe of the graphs was compiled on the template of service of a track that is not the
+    /// main one: the nodes of the modules live in the graph of service of the main track only.
+    pub RECIPE_NOT_MAIN = "module.recipe_not_main"
+);
+t3dd_base::error_code!(
+    /// A switch refused because too many wait already: no place is free in the reserve of the
+    /// requests, or `module.switch_requests_per_module` requests of the same sense wait on the
+    /// module. Asked again once the module has ended its switch, it goes.
+    pub SWITCHES_BUSY = "module.switches_busy"
+);
+t3dd_base::error_code!(
+    /// A switch refused because the host of the modules stopped, or was dropped: nothing more
+    /// is switched.
+    pub HOST_STOPPED = "module.host_stopped"
+);
+t3dd_base::error_code!(
+    /// The host of the modules is not born: the reserve of the places of the switches, twice
+    /// `module.switch_requests_per_module` per module present plus one per module, passes what
+    /// the receipt of a request can name. The message gives the largest value admitted.
+    pub RESERVE_TOO_LARGE = "module.reserve_too_large"
 );
 
 /// Every code of the domain `module`.
@@ -192,6 +225,24 @@ pub static ALL: &[&ErrorCode] = &[
     &REQUIREMENT_FAILED,
     &SERVICE_OVERRAN,
     &PANICKED,
+    &DROP_PANICKED,
     &EARLIER_THREAD_ALIVE,
     &LAUNCH_RECIPE_LATE,
+    &NOT_A_TRACK_LOT,
+    &RECIPE_NOT_MAIN,
+    &SWITCHES_BUSY,
+    &HOST_STOPPED,
+    &RESERVE_TOO_LARGE,
 ];
+
+#[cfg(test)]
+mod tests {
+    /// Each code of the list is in the domain `module`, and none is there twice.
+    #[test]
+    fn codes_are_distinct_and_in_the_domain_module() {
+        for (at, code) in super::ALL.iter().enumerate() {
+            assert_eq!(code.domain(), "module", "{}", code.as_str());
+            assert!(super::ALL[at + 1..].iter().all(|other| other != code));
+        }
+    }
+}

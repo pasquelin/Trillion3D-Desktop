@@ -4,29 +4,34 @@
 //! waits, its life ends and what it kept drops.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use core::time::Duration;
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    Heard, Outcome, TRACK, commands, head_of, install_launch, prepared_host, present, said_host,
-    scheduler, serve, until, world,
+    Heard, Inert, Log, Outcome, TRACK, Witness, ask, closed, commands, head_of, install_launch,
+    open_thread, place, prepared_host, present, result, said_host, scheduler, serve, serve_until,
+    until, witness, world,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
 use t3dd_command::EVENT_PAYLOAD_WORDS;
+use t3dd_module::commands::{HostStatus, ModuleList};
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, Switch,
+    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleState, PrepareContext, PreparedModule,
+    PresentModule, ServiceContext,
 };
-use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec};
 
 /// What the capability the tests miss is named.
 const CARD: &str = "test_card";
 
+/// How long a watching thread waits for its card before it looks at its stop again: it sleeps
+/// meanwhile, as its thread says.
+const WATCH_PAUSE: Duration = Duration::from_millis(1);
+
 /// What a blocked module keeps: a number, and a count of its drops.
-struct Kept {
-    number: u32,
-    dropped: &'static AtomicUsize,
+pub(super) struct Kept {
+    pub(super) number: u32,
+    pub(super) dropped: &'static AtomicUsize,
 }
 
 impl Drop for Kept {
@@ -63,6 +68,17 @@ impl Seen {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+
+    /// Tells the watching thread the card came.
+    fn card_arrives(&self) -> Outcome {
+        self.arrive
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .ok_or("no watching thread was started")?
+            .send(())?;
+        Ok(())
+    }
 }
 
 /// A module whose first preparation finds no card: it starts a thread that watches for one,
@@ -89,7 +105,7 @@ impl ModuleDefinition for Watcher {
             .unwrap_or_else(PoisonError::into_inner)
             .push(kept.as_ref().map(|kept| kept.number));
         if kept.is_some() {
-            return Ok(Box::new(Running));
+            return Ok(Box::new(Inert));
         }
         let (arrive, arrived) = channel::<()>();
         *self
@@ -99,32 +115,21 @@ impl ModuleDefinition for Watcher {
             .unwrap_or_else(PoisonError::into_inner) = Some(arrive);
         let opener = context.opener().clone();
         let seen = self.seen;
-        context
-            .opener()
-            .spawn_dedicated(
-                DedicatedSpec {
-                    name: "test-card-watch",
-                    role: DedicatedRole::Service,
-                    class: None,
-                    stack_bytes: None,
-                    occupancy: CoreOccupancy::Sleeping,
-                },
-                Box::new(move |thread| {
-                    while !thread.should_stop() {
-                        if arrived.try_recv().is_ok() {
-                            opener.request_service();
-                        }
-                        std::thread::yield_now();
+        open_thread(
+            context.opener(),
+            "test-card-watch",
+            Box::new(move |thread| {
+                while !thread.should_stop() {
+                    match arrived.recv_timeout(WATCH_PAUSE) {
+                        Ok(()) => opener.request_service(),
+                        Err(RecvTimeoutError::Timeout) => {}
+                        // No card can come any more: it waits for its stop alone.
+                        Err(RecvTimeoutError::Disconnected) => std::thread::sleep(WATCH_PAUSE),
                     }
-                    seen.watchers_ended.fetch_add(1, Ordering::Relaxed);
-                }),
-            )
-            .map_err(|error| {
-                EngineError::new(
-                    t3dd_base::HasErrorCode::code(&error),
-                    t3dd_base::message!("the watching thread did not start"),
-                )
-            })?;
+                }
+                seen.watchers_ended.fetch_add(1, Ordering::Relaxed);
+            }),
+        )?;
         Err(context.blocked(
             CARD,
             t3dd_base::message!("no card of the tests yet"),
@@ -134,25 +139,6 @@ impl ModuleDefinition for Watcher {
             })),
         ))
     }
-}
-
-/// A watcher installed and running.
-struct Running;
-
-impl PreparedModule for Running {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
-}
-
-impl RunningModule for Running {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
-
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
 static RESTART_SEEN: Seen = Seen::new();
@@ -178,24 +164,26 @@ fn a_blocked_preparation_restarts_on_request() -> Outcome {
     let blocked = Some(ModuleState::Blocked { capability: CARD });
     for _ in 0..5 {
         serve(&mut host, &mut ctx);
-        assert_eq!(host.state_of("restart_watch"), blocked);
+        assert_eq!(host.board().state_of("restart_watch"), blocked);
     }
     assert_eq!(RESTART_SEEN.took_back(), [None]);
-    if let Some(arrive) = RESTART_SEEN
-        .arrive
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-    {
-        arrive.send(())?;
-    }
-    while host.state_of("restart_watch") != Some(ModuleState::On) {
-        serve(&mut host, &mut ctx);
-        std::thread::yield_now();
-    }
+    RESTART_SEEN.card_arrives()?;
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "restart_watch",
+        ModuleState::On
+    ));
     assert_eq!(RESTART_SEEN.took_back(), [None, Some(7)]);
     assert_eq!(RESTART_SEEN.dropped.load(Ordering::Relaxed), 1);
+    // The stop of the host asks its watching thread to stop: nothing of the test runs on.
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    assert!(until(|| RESTART_SEEN
+        .watchers_ended
+        .load(Ordering::Relaxed)
+        > 0));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -219,38 +207,42 @@ fn a_blocked_module_disabled_closes_what_it_kept() -> Outcome {
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(
-        host.state_of("disabled_watch"),
+        host.board().state_of("disabled_watch"),
         Some(ModuleState::Blocked { capability: CARD })
     );
-    let off = Switch {
-        on: false,
-        cascade: false,
-        dry_run: false,
-        invocation: 2,
-    };
-    host.board().request("disabled_watch", off)?;
-    while host.state_of("disabled_watch") != Some(ModuleState::Off) {
-        serve(&mut host, &mut ctx);
-        std::thread::yield_now();
-    }
+    ask(&host, "disabled_watch", false, 2)?;
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "disabled_watch",
+        ModuleState::Off
+    ));
     assert_eq!(DISABLED_SEEN.dropped.load(Ordering::Relaxed), 1);
-    while DISABLED_SEEN.watchers_ended.load(Ordering::Relaxed) == 0 {
-        std::thread::yield_now();
-    }
+    assert!(
+        until(|| DISABLED_SEEN.watchers_ended.load(Ordering::Relaxed) > 0),
+        "the watching thread never ended"
+    );
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
 static SAYING_SEEN: Seen = Seen::new();
 static SAYING: Watcher = Watcher { seen: &SAYING_SEEN };
 static P_SAYING: PresentModule = present("saying_watch", &[], &SAYING);
+static ASIDE_LOG: Log = Log::new();
+static ASIDE: Witness = witness("a_first", &ASIDE_LOG);
+/// A module placed first, never switched on: the watcher is at the place 1.
+static P_ASIDE: PresentModule = present("a_first", &[], &ASIDE);
 
 /// An event carries only numbers: `module.blocked` the place of the module, then the head of
 /// the hash of the capability it misses; `module.unblocked` the place alone.
 #[test]
 fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
     let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_SAYING], false, &scheduler)?;
+    let (mut host, commands) = said_host(&[&P_ASIDE, &P_SAYING], false, &scheduler)?;
+    let place = place(&host, "saying_watch")?;
+    assert_eq!(place, 1);
     let mut heard = Heard::of(&commands, &["module.blocked", "module.unblocked"])?;
 
     let mut world = world()?;
@@ -258,36 +250,115 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    let on = Switch {
-        on: true,
-        cascade: false,
-        dry_run: false,
-        invocation: 3,
-    };
-    host.board().request("saying_watch", on)?;
-    let blocked = Some(ModuleState::Blocked { capability: CARD });
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        host.state_of("saying_watch") == blocked
-    }));
-    if let Some(arrive) = SAYING_SEEN
-        .arrive
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-    {
-        arrive.send(())?;
-    }
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        host.state_of("saying_watch") == Some(ModuleState::On)
-    }));
+    ask(&host, "saying_watch", true, 3)?;
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "saying_watch",
+        ModuleState::Blocked { capability: CARD }
+    ));
+    let list: ModuleList = result(&commands, "module.list", "{}")?;
+    let listed: Vec<(&str, &str)> = list
+        .modules
+        .iter()
+        .map(|entry| (entry.state.as_str(), entry.capability.as_str()))
+        .collect();
+    assert_eq!(listed, [("off", ""), ("blocked", CARD)]);
+    let status: HostStatus = result(&commands, "module.status", "{}")?;
+    let blocked: Vec<(&str, &str, u64)> = status
+        .blocked
+        .iter()
+        .map(|entry| {
+            (
+                entry.module.as_str(),
+                entry.capability.as_str(),
+                entry.capability_head,
+            )
+        })
+        .collect();
+    assert_eq!(blocked, [("saying_watch", CARD, head_of(CARD))]);
+    SAYING_SEEN.card_arrives()?;
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "saying_watch",
+        ModuleState::On
+    ));
+    let status: HostStatus = result(&commands, "module.status", "{}")?;
+    assert!(status.blocked.is_empty(), "unblocked");
     let said = heard.said(&commands);
     let mut blocked_words = [0; EVENT_PAYLOAD_WORDS];
+    blocked_words[0] = place;
     blocked_words[1] = head_of(CARD);
-    let unblocked_words = [0; EVENT_PAYLOAD_WORDS];
+    let mut unblocked_words = [0; EVENT_PAYLOAD_WORDS];
+    unblocked_words[0] = place;
     assert_eq!(said, [(0, blocked_words), (1, unblocked_words)]);
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    // Its watching thread holds the opener of its life until it ends.
+    assert!(until(
+        || SAYING_SEEN.watchers_ended.load(Ordering::Relaxed) > 0
+    ));
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// The preparations of the module blocked once.
+static ONCE_PREPARED: AtomicUsize = AtomicUsize::new(0);
+
+/// A module whose first preparation says it blocked, with no thread to unblock it; every later
+/// preparation runs.
+struct BlockedOnce;
+
+impl ModuleDefinition for BlockedOnce {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        if ONCE_PREPARED.fetch_add(1, Ordering::Relaxed) == 0 {
+            return Err(context.blocked(
+                CARD,
+                t3dd_base::message!("no card of the tests yet"),
+                None,
+            ));
+        }
+        Ok(Box::new(Inert))
+    }
+}
+
+static ONCE: BlockedOnce = BlockedOnce;
+static P_ONCE: PresentModule = present("once_blocked", &[], &ONCE);
+
+/// A module blocked, then switched off, whose next life is prepared at once, says no
+/// unblocking: the life that was blocked ended with its switch-off.
+#[test]
+fn unblocked_is_not_said_for_a_life_never_blocked() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_ONCE], false, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.unblocked"])?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let blocked = ModuleState::Blocked { capability: CARD };
+    for (invocation, on, state) in [
+        (4, true, blocked),
+        (5, false, ModuleState::Off),
+        (6, true, ModuleState::On),
+    ] {
+        ask(&host, "once_blocked", on, invocation)?;
+        assert!(serve_until(&mut host, &mut ctx, "once_blocked", state));
+    }
+    assert!(heard.said(&commands).is_empty());
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

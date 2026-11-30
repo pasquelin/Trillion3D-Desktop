@@ -10,9 +10,12 @@ pub enum ModuleState {
     Off,
     /// Present and on.
     On,
-    /// Switching on: preparing, or prepared and waiting for its installation.
+    /// Switching on: asked on and not running yet — still off, preparing, or prepared and
+    /// waiting for its installation.
     Starting,
-    /// Switching off: waiting for its stop at the next service point.
+    /// Switching off: no longer asked on, and not off yet — running until its stop, prepared
+    /// or blocked until it is ended, or preparing, even after its start failed, until the
+    /// outcome of its preparation.
     Stopping,
     /// Present, switched on, and missing what it needs to run: its preparation said so
     /// (`PrepareContext::blocked`) — no device good enough, for one. Its life stays; when one

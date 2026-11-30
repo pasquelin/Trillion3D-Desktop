@@ -171,7 +171,7 @@ const FIXTURE_CRATES: &[FixtureCrate] = &[
     },
     FixtureCrate {
         name: "t3dd_sky",
-        manifest: "[package.metadata.t3dd]\nchantier = \"P3c\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\ninitial-state = { development = \"on\", shipped = \"on\" }\nname = \"sky\"\nhosts = [\"game\", \"editor\"]\nrequires = [\"renderer\"]\nprovides = [\"ScatteringSky\"]\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\nt3dd_renderer = { path = \"../t3dd_renderer\" }\n",
+        manifest: "[package.metadata.t3dd]\nchantier = \"P3c\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\ninitial-state = { development = \"on\", shipped = \"on\" }\nname = \"sky\"\nhosts = [\"game\", \"editor\"]\nrequires = [\"renderer\"]\nneeds = [\"device.gpu\"]\nprovides = [\"ScatteringSky\"]\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\nt3dd_renderer = { path = \"../t3dd_renderer\" }\n",
         library: MODULE_LIBRARY,
     },
     FixtureCrate {
