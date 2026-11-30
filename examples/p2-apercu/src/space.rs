@@ -697,6 +697,14 @@ impl Scene {
         }
     }
 
+    /// Where the entity chosen at `at` is in the view, and the ends of its three axes, as
+    /// [`axis_under`] takes them; `None` when it is behind the eye.
+    pub(crate) fn axis_handles(&self, at: Vec3) -> Option<AxisHandles> {
+        let centre = self.screen_of(at)?;
+        let ends = AXIS_DIRECTIONS.map(|axis| self.screen_of(at + axis * CHOSEN_AXIS_LENGTH));
+        Some((centre, ends))
+    }
+
     /// Where the point `at` of the world is in the view, in pixels, if in front of the eye.
     pub(crate) fn screen_of(&self, at: Vec3) -> Option<(f64, f64)> {
         let in_view = self.in_view(at);
@@ -802,6 +810,67 @@ pub(crate) fn ray_through(camera: &Camera, viewport: Viewport, (x, y): (f64, f64
 pub(crate) fn hit(ray: &Ray, at: Vec3) -> Option<f32> {
     let cube = Aabb::from_center_half_extent(at, Vec3::splat(CUBE_HALF));
     ray.hits_aabb(&cube).then(|| (at - ray.origin()).length())
+}
+
+/// Where an entity is in the view, in pixels, and the ends of its three axes (`None` behind the
+/// eye).
+pub(crate) type AxisHandles = ((f64, f64), [Option<(f64, f64)>; 3]);
+
+/// The three axes of the world, x, y and z: those an entity is moved along.
+pub(crate) const AXIS_DIRECTIONS: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
+
+/// How near an axis of the entity chosen the mouse must be pressed to take it, in points.
+const GRAB_POINTS: f64 = 6.0;
+
+/// Below this, a ray runs along an axis: no point of the axis is nearer it than another.
+const PARALLEL: f32 = 1.0e-6;
+
+/// The axis of the entity chosen under `point`, in pixels, if any: `centre` is where the entity is
+/// in the view, `ends` where the ends of its three axes are (`None` behind the eye); the nearest
+/// axis within [`GRAB_POINTS`] at `scale`.
+pub(crate) fn axis_under(
+    centre: (f64, f64),
+    ends: [Option<(f64, f64)>; 3],
+    point: (f64, f64),
+    scale: f64,
+) -> Option<usize> {
+    let grab = GRAB_POINTS * scale;
+    let mut nearest: Option<(f64, usize)> = None;
+    for (axis, end) in ends.into_iter().enumerate() {
+        let Some(end) = end else {
+            continue;
+        };
+        let distance = distance_to_segment(point, centre, end);
+        if distance <= grab && nearest.is_none_or(|(best, _)| distance < best) {
+            nearest = Some((distance, axis));
+        }
+    }
+    nearest.map(|(_, axis)| axis)
+}
+
+/// The distance from `point` to the segment from `from` to `to`, in pixels.
+fn distance_to_segment(point: (f64, f64), from: (f64, f64), to: (f64, f64)) -> f64 {
+    let (along_x, along_y) = (to.0 - from.0, to.1 - from.1);
+    let squared = along_x * along_x + along_y * along_y;
+    let t = if squared > 0.0 {
+        (((point.0 - from.0) * along_x + (point.1 - from.1) * along_y) / squared).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (point.0 - (from.0 + t * along_x)).hypot(point.1 - (from.1 + t * along_y))
+}
+
+/// Where along the line through `origin` of direction `axis` (of length one) the point nearest
+/// `ray` is, in metres from `origin`; `None` when the ray runs along the line.
+pub(crate) fn along_axis(ray: &Ray, origin: Vec3, axis: Vec3) -> Option<f32> {
+    let direction = ray.direction();
+    let between = origin - ray.origin();
+    let (across, facing) = (axis.dot(direction), direction.dot(direction));
+    let denominator = facing - across * across;
+    if denominator.abs() < PARALLEL * facing {
+        return None;
+    }
+    Some((across * direction.dot(between) - facing * axis.dot(between)) / denominator)
 }
 
 /// The offset of the corner `corner` of a cube from its centre, in the world.
@@ -1269,6 +1338,42 @@ mod tests {
         };
         assert!(hit(&ray_through(&camera, VIEW, place), aside).is_some());
         assert_eq!(hit(&ray_through(&camera, VIEW, (12.0, 22.0)), TARGET), None);
+    }
+
+    #[test]
+    fn an_axis_is_taken_near_its_line_and_followed_by_the_mouse() {
+        let ends = [Some((100.0, 50.0)), Some((50.0, 0.0)), None];
+        assert_eq!(axis_under((50.0, 50.0), ends, (90.0, 53.0), 1.0), Some(0));
+        assert_eq!(axis_under((50.0, 50.0), ends, (52.0, 10.0), 1.0), Some(1));
+        assert_eq!(
+            axis_under((50.0, 50.0), ends, (90.0, 60.0), 1.0),
+            None,
+            "too far"
+        );
+        assert_eq!(
+            axis_under((50.0, 50.0), ends, (110.0, 50.0), 1.0),
+            None,
+            "past its end"
+        );
+        // The mouse at the place of a point of the axis gives that point back.
+        let camera = Camera::START;
+        let scene = Scene::new(&camera, VIEW);
+        let origin = Vec3::new(1.0, 2.0, -1.0);
+        for (axis, step) in AXIS_DIRECTIONS.into_iter().zip([2.0, -1.5, 3.0]) {
+            let Some(place) = scene.screen_of(origin + axis * step) else {
+                panic!("in front");
+            };
+            let Some(found) = along_axis(&ray_through(&camera, VIEW, place), origin, axis) else {
+                panic!("not along the ray");
+            };
+            assert!((found - step).abs() < 0.01, "{axis:?}: {found} for {step}");
+        }
+        let straight = Ray::new(Vec3::ZERO, Vec3::X, f32::INFINITY);
+        assert_eq!(
+            along_axis(&straight, Vec3::Y, Vec3::X),
+            None,
+            "along the line"
+        );
     }
 
     #[test]

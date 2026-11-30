@@ -1,11 +1,12 @@
 //! What can be undone and redone: the last edits of the world made by a command (an entity made,
-//! removed), at most [`DEPTH`] of them; the oldest is forgotten past that. A small pile of
+//! removed, moved, coloured again), at most [`DEPTH`] of them; the oldest is forgotten past that. A small pile of
 //! the preview's own, which keeps the values an edit needs to be played back either way; the loop
 //! of events plays them on the world.
 
 use t3dd_ecs::EntityHandle;
+use t3dd_math::Vec3;
 
-use crate::swarm::EntityValues;
+use crate::swarm::{EntityValues, Tint};
 
 /// The edits kept to undo, at most.
 pub(crate) const DEPTH: usize = 64;
@@ -17,6 +18,23 @@ pub(crate) enum Edit {
     Made(EntityValues, EntityHandle),
     /// An entity removed, of these values, under this handle (the handle it had).
     Removed(EntityValues, EntityHandle),
+    /// An entity moved from a point to another.
+    Moved(EntityHandle, Vec3, Vec3),
+    /// An entity coloured again, from a colour to another.
+    Recoloured(EntityHandle, Tint, Tint),
+}
+
+impl Edit {
+    /// The edit, the entity `old` now under the handle `new`.
+    fn renamed(self, old: EntityHandle, new: EntityHandle) -> Self {
+        let rename = |entity: EntityHandle| if entity == old { new } else { entity };
+        match self {
+            Self::Made(values, entity) => Self::Made(values, rename(entity)),
+            Self::Removed(values, entity) => Self::Removed(values, rename(entity)),
+            Self::Moved(entity, from, to) => Self::Moved(rename(entity), from, to),
+            Self::Recoloured(entity, from, to) => Self::Recoloured(rename(entity), from, to),
+        }
+    }
 }
 
 /// The two piles: the edits to undo, the newest last, and those undone that can be redone.
@@ -59,6 +77,14 @@ impl History {
     /// The edit redone, as played again: it can be undone, and the rest stays to redo.
     pub(crate) fn redone(&mut self, edit: Edit) {
         push_bounded(&mut self.done, edit);
+    }
+
+    /// An entity removed was made again under the handle `new` in place of `old`: every edit
+    /// kept names it so, and can still be played on it.
+    pub(crate) fn rename(&mut self, old: EntityHandle, new: EntityHandle) {
+        for edit in self.done.iter_mut().chain(&mut self.undone) {
+            *edit = edit.renamed(old, new);
+        }
     }
 
     /// Forgets everything: the world was made again.
@@ -108,6 +134,23 @@ mod tests {
         assert_eq!(history.counts(), (2, 0), "a new edit: nothing to redo");
         history.clear();
         assert_eq!(history.counts(), (0, 0));
+    }
+
+    #[test]
+    fn an_entity_made_again_keeps_its_edits() -> Result<(), String> {
+        let mut swarm = crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(120))?;
+        let old = swarm.create(&EntityValues::newborn(0))?;
+        let new = swarm.create(&EntityValues::newborn(1))?;
+        let mut history = History::new();
+        history.record(Edit::Moved(old, Vec3::ZERO, Vec3::X));
+        history.record(Edit::Recoloured(new, Tint::default(), Tint::default()));
+        history.rename(old, new);
+        assert_eq!(
+            history.undo(),
+            Some(Edit::Recoloured(new, Tint::default(), Tint::default()))
+        );
+        assert_eq!(history.undo(), Some(Edit::Moved(new, Vec3::ZERO, Vec3::X)));
+        Ok(())
     }
 
     #[test]

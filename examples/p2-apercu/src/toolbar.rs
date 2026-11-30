@@ -1,6 +1,7 @@
 //! The bar of tools, across the top of the window: the name, then one button per command an editor
-//! plays most (play or pause the world, make an entity, remove the one chosen, undo, redo, put the
-//! camera back, show or hide each column). Every button plays its command of the table
+//! plays most (play or pause the world, the tool that chooses or the one that moves, make an
+//! entity, remove the one chosen, colour it again, undo, redo, put the camera back, show or hide
+//! each column). Every button plays its command of the table
 //! (`command.rs`), through the same code as its key; a command that cannot play now (nothing to
 //! undo, no entity chosen) is written dim, and refused with its reason in the band if clicked.
 //!
@@ -46,11 +47,21 @@ struct Tool {
 }
 
 /// The buttons of the bar, left to right.
-const TOOLS: [Tool; 8] = [
+const TOOLS: [Tool; 11] = [
     Tool {
         action: Action::TogglePause,
         label: "PAUSE",
         label_on: Some("PLAY"),
+    },
+    Tool {
+        action: Action::ChooseTool,
+        label: "CHOOSE",
+        label_on: None,
+    },
+    Tool {
+        action: Action::MoveTool,
+        label: "MOVE",
+        label_on: None,
     },
     Tool {
         action: Action::CreateEntity,
@@ -60,6 +71,11 @@ const TOOLS: [Tool; 8] = [
     Tool {
         action: Action::RemoveEntity,
         label: "DELETE",
+        label_on: None,
+    },
+    Tool {
+        action: Action::RecolourEntity,
+        label: "COLOUR",
         label_on: None,
     },
     Tool {
@@ -101,13 +117,15 @@ pub(crate) struct ToolState {
     /// The columns shown.
     pub(crate) list: bool,
     pub(crate) right: bool,
+    /// The tool of the mouse moves the entity chosen (else it chooses).
+    pub(crate) moving: bool,
 }
 
 impl ToolState {
     /// Whether the command of `action` can play now.
     fn can(self, action: Action) -> bool {
         match action {
-            Action::RemoveEntity => self.chosen,
+            Action::RemoveEntity | Action::RecolourEntity => self.chosen,
             Action::Undo => self.undo,
             Action::Redo => self.redo,
             _ => true,
@@ -120,6 +138,8 @@ impl ToolState {
             Action::TogglePause => self.paused,
             Action::ToggleList => self.list,
             Action::TogglePanel => self.right,
+            Action::ChooseTool => !self.moving,
+            Action::MoveTool => self.moving,
             _ => false,
         }
     }
@@ -325,7 +345,7 @@ mod tests {
         let mut layer = Canvas::with_capacity(3200 * 60);
         layer.resize(3200, 60);
         bar.paint(&mut layer, TOP, 2.0, ToolState::default());
-        let Some(button) = layout(TOP, 2.0)[3] else {
+        let Some(button) = layout(TOP, 2.0)[6] else {
             panic!("placed");
         };
         let row = (button.y..button.bottom())

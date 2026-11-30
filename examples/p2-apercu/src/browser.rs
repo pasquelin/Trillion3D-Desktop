@@ -61,8 +61,9 @@ pub(crate) struct EntityList {
     count: usize,
     /// The text of a row, in its room.
     text: String,
-    /// What it was painted for: its area, its first row, the entity chosen, the entities.
-    painted: Option<(Rect, usize, Option<EntityHandle>, u64)>,
+    /// What it was painted for: its area, its first row, the entity chosen, the entities and the
+    /// edits of the world.
+    painted: Option<(Rect, usize, Option<EntityHandle>, u64, u64)>,
 }
 
 impl EntityList {
@@ -154,7 +155,7 @@ impl EntityList {
         };
         let entities = swarm.entities();
         self.scroll(0.0, entities);
-        let now = (area, self.first, chosen, entities);
+        let now = (area, self.first, chosen, entities, swarm.edits());
         if self.painted == Some(now) {
             return Ok(());
         }
@@ -202,7 +203,54 @@ impl EntityList {
 }
 
 /// The lines of the fiche: a name and a value each, or a title of a component (no value).
-const LINES: usize = 7;
+const LINES: usize = 9;
+
+/// The value of the entity chosen that the keys change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Value {
+    /// One coordinate of its position.
+    #[default]
+    X,
+    Y,
+    Z,
+    /// Its colour, along the palette.
+    Colour,
+}
+
+impl Value {
+    /// The value after this one, cycling.
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::X => Self::Y,
+            Self::Y => Self::Z,
+            Self::Z => Self::Colour,
+            Self::Colour => Self::X,
+        }
+    }
+
+    /// The axis of a coordinate, `None` for the colour.
+    pub(crate) fn axis(self) -> Option<usize> {
+        match self {
+            Self::X => Some(0),
+            Self::Y => Some(1),
+            Self::Z => Some(2),
+            Self::Colour => None,
+        }
+    }
+
+    /// What the fiche calls it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::X => "POSITION X",
+            Self::Y => "POSITION Y",
+            Self::Z => "POSITION Z",
+            Self::Colour => "TINT",
+        }
+    }
+}
+
+/// What the fiche says of the keys that change a value.
+const VALUE_KEYS: &str = "TAB: NEXT  [ ]: CHANGE";
 
 /// The titles of the components, as the ECS names them.
 const POSITION_TITLE: &str = "APERCU.POSITION";
@@ -244,8 +292,9 @@ impl Inspector {
         self.shown.map(|(number, _)| number)
     }
 
-    /// Writes the values of `chosen`, read in the ECS, or that none is chosen. In their rooms.
-    pub(crate) fn update(&mut self, chosen: Option<(EntityHandle, EntityValues)>) {
+    /// Writes the values of `chosen`, read in the ECS, or that none is chosen, and the value
+    /// `editing` the keys change. In their rooms.
+    pub(crate) fn update(&mut self, chosen: Option<(EntityHandle, EntityValues)>, editing: Value) {
         self.stale = true;
         for value in &mut self.values {
             value.clear();
@@ -255,7 +304,9 @@ impl Inspector {
             return;
         };
         self.shown = Some((swarm::number(entity), values.tint));
-        let [number, _, at, _, per_step, _, tint] = &mut self.values;
+        let [number, _, at, _, per_step, _, tint, edited, keys] = &mut self.values;
+        edited.push_str(editing.name());
+        keys.push_str(VALUE_KEYS);
         let _ = write!(number, "{}", swarm::number(entity));
         let point = values.position.at;
         let _ = write!(at, "{:.2} {:.2} {:.2} M", point.x, point.y, point.z);
@@ -298,6 +349,8 @@ impl Inspector {
             ("PER STEP", palette::NAME),
             (TINT_TITLE, palette::TITLE),
             ("RGB", palette::NAME),
+            ("KEYS CHANGE", palette::TITLE),
+            ("", palette::NAME),
         ];
         for (rank, ((name, ink), value)) in (0..).zip(names.iter().zip(&self.values)) {
             let y = y_of(rank);
@@ -371,7 +424,9 @@ mod tests {
         let entity = swarm.create(&values)?;
         let mut fiche = Inspector::new();
         let rooms = fiche.values.each_ref().map(String::capacity);
-        fiche.update(swarm.read(entity).map(|values| (entity, values)));
+        fiche.update(swarm.read(entity).map(|values| (entity, values)), Value::Z);
+        assert_eq!(fiche.values[7], "POSITION Z");
+        assert_eq!(Value::Colour.next(), Value::X);
         assert_eq!(fiche.shown(), Some(swarm::number(entity)));
         assert_eq!(fiche.values[2], "0.00 2.00 0.00 M");
         assert_eq!(fiche.values[4], "0.000 0.000 0.000 M");
@@ -392,7 +447,7 @@ mod tests {
                 .0
                 .contains(&values.tint.pixel())
         );
-        fiche.update(None);
+        fiche.update(None, Value::X);
         assert_eq!(fiche.shown(), None);
         Ok(())
     }

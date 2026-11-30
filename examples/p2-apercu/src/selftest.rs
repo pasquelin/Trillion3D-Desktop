@@ -125,6 +125,8 @@ pub(crate) enum Gesture {
     /// Clicks in the view where the entity nearest the eye among those in it is seen: it is to
     /// be chosen.
     ChooseNearest,
+    /// Presses on the axis x of the entity chosen, drags along it, releases: the entity moves.
+    DragAxis,
 }
 
 /// A place the mouse is moved to.
@@ -174,6 +176,8 @@ pub(crate) struct Seen {
     /// The number of the entity chosen, and of the entity the fiche shows.
     pub(crate) chosen: Option<u32>,
     pub(crate) shown: Option<u32>,
+    /// Whether the tool of the mouse moves the entity chosen.
+    pub(crate) moving: bool,
 }
 
 /// What a step waits for once its order is given.
@@ -198,6 +202,8 @@ enum Expect {
     Panel(bool),
     /// Images where the list is drawn, or not.
     List(bool),
+    /// Images where the tool of the mouse moves the entity chosen, or chooses.
+    Tool(bool),
     /// Images where the entity the loop of events said it clicked is chosen, and the fiche shows
     /// it.
     Chosen,
@@ -425,6 +431,19 @@ impl SelfTest {
                     Gesture::Key(KeyCode::KeyC, Action::ResetCamera),
                     Expect::ViewBack,
                 ),
+                // The entity chosen moved along an axis, undone; coloured again, moved by a key,
+                // both undone: the view as noted.
+                step(Gesture::Click(Action::MoveTool), Expect::Tool(true)),
+                step(Gesture::DragAxis, Expect::ViewChanged),
+                step(Gesture::Click(Action::Undo), Expect::ViewBack),
+                step(Gesture::Click(Action::RecolourEntity), Expect::ViewChanged),
+                step(
+                    Gesture::Key(KeyCode::BracketRight, Action::RaiseValue),
+                    Expect::ViewChanged,
+                ),
+                step(Gesture::Click(Action::Undo), Expect::ViewChanged),
+                step(Gesture::Click(Action::Undo), Expect::ViewBack),
+                step(Gesture::Click(Action::ChooseTool), Expect::Tool(false)),
                 step(Gesture::Click(Action::TogglePause), Expect::Paused(false)),
             ]);
         }
@@ -584,6 +603,7 @@ impl SelfTest {
             | Expect::Pattern(_)
             | Expect::Panel(_)
             | Expect::List(_)
+            | Expect::Tool(_)
             | Expect::Chosen
             | Expect::Calm
             | Expect::Refused(_)
@@ -607,6 +627,7 @@ impl SelfTest {
             | Expect::Pattern(_)
             | Expect::Panel(_)
             | Expect::List(_)
+            | Expect::Tool(_)
             | Expect::Chosen
             | Expect::Calm
             | Expect::Refused(_)
@@ -653,6 +674,7 @@ impl SelfTest {
         // A click or a key: the band says its command, done or refused as the step expects.
         let played = match step.order {
             Order::Gesture(Gesture::Click(action) | Gesture::Key(_, action)) => Some(action),
+            Order::Gesture(Gesture::DragAxis) => Some(Action::MoveEntity),
             _ => None,
         };
         let refused = matches!(step.expect, Expect::Refused(_));
@@ -682,6 +704,7 @@ impl SelfTest {
                 Expect::Pattern(pattern) => seen.pattern == pattern,
                 Expect::Panel(drawn) => seen.panel == drawn,
                 Expect::List(drawn) => seen.list == drawn,
+                Expect::Tool(moving) => seen.moving == moving,
                 Expect::Chosen => {
                     self.to_choose.is_some()
                         && seen.chosen == self.to_choose
@@ -794,7 +817,8 @@ mod tests {
         buttons_work: bool,
         /// The camera of the view: its turn, its height and its distance, in steps.
         camera: (i64, i64, i64),
-        /// Whether the list is drawn, and the entity chosen.
+        /// Whether the list is drawn, the entity chosen, and the tool that moves.
+        moving: bool,
         list: bool,
         chosen: Option<u32>,
         /// The edits to undo and to redo: the change of the entities each made.
@@ -818,6 +842,7 @@ mod tests {
                 last: None,
                 buttons_work: true,
                 camera: (0, 0, 0),
+                moving: false,
                 list: true,
                 chosen: None,
                 done: Vec::new(),
@@ -850,10 +875,19 @@ mod tests {
                 Action::ToggleList => self.list = !self.list,
                 Action::CreateEntity => self.edit(1),
                 Action::RemoveEntity => self.edit(-1),
+                Action::ChooseTool | Action::MoveTool => self.moving = action == Action::MoveTool,
+                Action::MoveEntity | Action::RecolourEntity | Action::RaiseValue => {
+                    self.edit(0);
+                    self.camera.1 += 100;
+                }
+                Action::LowerValue | Action::NextValue => {}
                 Action::Undo => {
                     if let Some(change) = self.done.pop() {
                         self.entities = self.entities.saturating_add_signed(-change);
                         self.undone.push(change);
+                        if change == 0 {
+                            self.camera.1 -= 100;
+                        }
                     }
                 }
                 Action::Redo => {
@@ -909,6 +943,7 @@ mod tests {
                     test.clicked_entity(number);
                     self.chosen = Some(number);
                 }
+                Order::Gesture(Gesture::DragAxis) => self.act(test, Action::MoveEntity),
                 Order::Gesture(Gesture::ChooseNearest) => {
                     test.clicked_entity(99);
                     self.chosen = Some(99);
@@ -953,6 +988,7 @@ mod tests {
                 list: self.list,
                 chosen: self.chosen,
                 shown: self.chosen,
+                moving: self.moving,
             });
         }
 
@@ -1032,6 +1068,7 @@ mod tests {
             list: true,
             chosen: None,
             shown: None,
+            moving: false,
         };
         test.presented(&seen);
         assert!(matches!(test.next(now, true), Next::Failed(_)));
@@ -1067,6 +1104,7 @@ mod tests {
             list: true,
             chosen: None,
             shown: None,
+            moving: false,
         }
     }
 

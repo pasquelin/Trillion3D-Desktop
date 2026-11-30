@@ -20,9 +20,10 @@ use winit::keyboard::{Key, ModifiersState, NativeKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use t3dd_ecs::EntityHandle;
+use t3dd_math::Vec3;
 
 use crate::args::{self, Options, Parsed};
-use crate::browser::{self, EntityList, Inspector};
+use crate::browser::{self, EntityList, Inspector, Value};
 use crate::canvas::{Canvas, pixel_count};
 use crate::card::{self, Pattern};
 use crate::command::{self, Action, Answer, Band, Refusal, Source};
@@ -48,8 +49,14 @@ const OPENING_COLUMNS: Columns = Columns {
     right: true,
 };
 
-/// The tool of the mouse in the view: a click chooses the entity under it, a drag turns the camera.
-const TOOL_NAME: &str = "CHOOSE";
+/// The tools of the mouse in the view, as the status bar names them: the one that chooses (a click
+/// chooses the entity under it, a drag turns the camera), and the one that moves (a drag along an
+/// axis of the entity chosen moves it along that axis; elsewhere, as the one that chooses).
+const CHOOSE_TOOL_NAME: &str = "CHOOSE";
+const MOVE_TOOL_NAME: &str = "MOVE";
+
+/// The step of a coordinate changed by a key, in metres.
+const POSITION_STEP: f32 = 0.5;
 
 /// How far the mouse may move between the press and the release of a click in the view, in
 /// pixels, and still be a click rather than a drag.
@@ -246,6 +253,14 @@ struct Running {
     made: u64,
     /// Where a press of the mouse in the view in space started: a release near it is a click.
     pressed_at: Option<(f64, f64)>,
+    /// Whether the tool of the mouse moves the entity chosen (else it chooses).
+    moving: bool,
+    /// The drag along an axis of the entity chosen under way, if one is.
+    axis_drag: Option<AxisDrag>,
+    /// The move a drag along an axis made, for the command that records it.
+    finished_move: Option<(EntityHandle, Vec3, Vec3)>,
+    /// The value of the entity chosen that the keys change.
+    editing: Value,
     /// The world being made on a thread of its own, if one is: its entities, and where it comes.
     making: Option<(u64, Receiver<Result<Swarm, String>>)>,
     /// The rate of the screen, which a world numbers its steps at.
@@ -349,7 +364,7 @@ impl Running {
         if read.is_none() {
             self.chosen = None;
         }
-        self.inspector.update(read);
+        self.inspector.update(read, self.editing);
     }
 
     /// The entity whose cube is under `point` of the view, the nearer of those met, if any.
@@ -367,6 +382,34 @@ impl Running {
             eprintln!("p2-apercu: {message}");
         }
         nearest.map(|(_, entity)| entity)
+    }
+
+    /// With the tool that moves, the axis of the entity chosen under the mouse pressed at `at`
+    /// (`scale` pixels to the point), taken to drag the entity along it; else none.
+    fn take_axis(&mut self, at: (f64, f64), scale: f64) -> Option<AxisDrag> {
+        let entity = self.chosen.filter(|_| self.moving)?;
+        let from = self.swarm.read(entity)?.position.at;
+        let view = self.zones.view();
+        let (centre, ends) = self.space.scene(view).axis_handles(from)?;
+        let axis = space::axis_under(centre, ends, at, scale)?;
+        let ray = space::ray_through(self.space.camera(), view, at);
+        let grab = space::along_axis(&ray, from, space::AXIS_DIRECTIONS[axis])?;
+        Some(AxisDrag {
+            entity,
+            axis,
+            from,
+            grab,
+        })
+    }
+
+    /// The mouse moved to `at` during `drag`: the entity follows it along the axis taken.
+    fn follow_axis(&mut self, drag: AxisDrag, at: (f64, f64)) {
+        let direction = space::AXIS_DIRECTIONS[drag.axis];
+        let ray = space::ray_through(self.space.camera(), self.zones.view(), at);
+        if let Some(along) = space::along_axis(&ray, drag.from, direction) {
+            self.swarm
+                .place(drag.entity, drag.from + direction * (along - drag.grab));
+        }
     }
 
     /// Of the entities whose middle the view shows, the one nearest the eye, and where it is in
@@ -447,7 +490,11 @@ impl Running {
             panel_ms,
             paused: self.swarm.paused(),
             chosen: self.chosen.map(swarm::number),
-            tool: TOOL_NAME,
+            tool: if self.moving {
+                MOVE_TOOL_NAME
+            } else {
+                CHOOSE_TOOL_NAME
+            },
         };
         self.status.update(&figures);
         self.panel.update(&figures);
@@ -468,6 +515,7 @@ impl Running {
             redo: redo > 0,
             list: self.zones.list.is_some(),
             right: self.zones.right.is_some(),
+            moving: self.moving,
         }
     }
 
@@ -540,8 +588,35 @@ impl Running {
         self.presenter.extent().height
     }
 
-    /// Plays an edit of the world asked by a command: makes an entity, removes the one chosen,
-    /// undoes or redoes the last edit. The entity chosen follows; the edit is kept to undo.
+    /// Puts `entity` from `from` at `to` (within the box), and keeps the move to undo: the one code
+    /// of a move, by a drag or by a key.
+    fn move_entity(&mut self, entity: EntityHandle, from: Vec3, to: Vec3) -> Answer {
+        if !self.swarm.place(entity, to) {
+            return Err(Refusal::Gone);
+        }
+        let to = self
+            .swarm
+            .read(entity)
+            .map_or(to, |values| values.position.at);
+        self.history.record(Edit::Moved(entity, from, to));
+        self.refresh_inspector();
+        Ok(())
+    }
+
+    /// Gives `entity` the colour `steps` places along the palette from its own, and keeps the
+    /// change to undo.
+    fn recolour_entity(&mut self, entity: EntityHandle, steps: i64) -> Answer {
+        let from = self.swarm.read(entity).ok_or(Refusal::Gone)?.tint;
+        let to = from.shifted(steps);
+        self.swarm.paint(entity, to);
+        self.history.record(Edit::Recoloured(entity, from, to));
+        self.refresh_inspector();
+        Ok(())
+    }
+
+    /// Plays an edit of the world asked by a command: makes an entity, removes, moves or colours
+    /// again the one chosen, undoes or redoes the last edit. The entity chosen follows; the edit is
+    /// kept to undo.
     fn edit(&mut self, action: Action) -> Answer {
         if let Some((making, _)) = &self.making {
             return Err(Refusal::Making(*making));
@@ -578,6 +653,24 @@ impl Running {
                 let redone = self.play_back(edit, false).map_err(failed)?;
                 self.history.redone(redone);
             }
+            Action::MoveEntity => {
+                let (entity, from, to) = self.finished_move.take().ok_or(Refusal::NoneChosen)?;
+                return self.move_entity(entity, from, to);
+            }
+            Action::RecolourEntity => {
+                let entity = self.chosen.ok_or(Refusal::NoneChosen)?;
+                return self.recolour_entity(entity, 1);
+            }
+            Action::RaiseValue | Action::LowerValue => {
+                let entity = self.chosen.ok_or(Refusal::NoneChosen)?;
+                let sign = if action == Action::RaiseValue { 1 } else { -1 };
+                let Some(axis) = self.editing.axis() else {
+                    return self.recolour_entity(entity, sign);
+                };
+                let from = self.swarm.read(entity).ok_or(Refusal::Gone)?.position.at;
+                let step = space::AXIS_DIRECTIONS[axis] * (POSITION_STEP * sign as f32);
+                return self.move_entity(entity, from, from + step);
+            }
             _ => {}
         }
         Ok(())
@@ -600,14 +693,29 @@ impl Running {
                 }
             }
             // Removed, then undone; or made, then redone: the entity comes back, chosen.
-            (Edit::Removed(values, _), true) | (Edit::Made(values, _), false) => {
+            (Edit::Removed(values, old), true) | (Edit::Made(values, old), false) => {
                 let entity = self.swarm.create(&values)?;
+                self.history.rename(old, entity);
                 self.choose(Some(entity));
                 if undo {
                     Edit::Removed(values, entity)
                 } else {
                     Edit::Made(values, entity)
                 }
+            }
+            (Edit::Moved(entity, from, to), undo) => {
+                if !self.swarm.place(entity, if undo { from } else { to }) {
+                    return Err("an entity moved is gone".to_owned());
+                }
+                self.choose(Some(entity));
+                Edit::Moved(entity, from, to)
+            }
+            (Edit::Recoloured(entity, from, to), undo) => {
+                if !self.swarm.paint(entity, if undo { from } else { to }) {
+                    return Err("an entity coloured again is gone".to_owned());
+                }
+                self.choose(Some(entity));
+                Edit::Recoloured(entity, from, to)
             }
         })
     }
@@ -718,6 +826,10 @@ impl App {
             history: History::new(),
             made: 0,
             pressed_at: None,
+            moving: false,
+            axis_drag: None,
+            finished_move: None,
+            editing: Value::default(),
             swarm,
             making: None,
             rate_hz,
@@ -825,6 +937,7 @@ impl App {
                         marks: running.overlay.marks(),
                         view: fingerprint,
                         list: running.zones.list.is_some(),
+                        moving: running.moving,
                         chosen: running.chosen.map(swarm::number),
                         shown: running.inspector.shown(),
                     });
@@ -879,8 +992,23 @@ impl App {
                 running.columns.list = !running.columns.list;
                 Ok(())
             }
-            Action::CreateEntity | Action::RemoveEntity | Action::Undo | Action::Redo => {
-                running.edit(action)
+            Action::CreateEntity
+            | Action::RemoveEntity
+            | Action::Undo
+            | Action::Redo
+            | Action::MoveEntity
+            | Action::RecolourEntity
+            | Action::RaiseValue
+            | Action::LowerValue => running.edit(action),
+            Action::ChooseTool | Action::MoveTool => {
+                running.moving = action == Action::MoveTool;
+                running.axis_drag = None;
+                Ok(())
+            }
+            Action::NextValue => {
+                running.editing = running.editing.next();
+                running.refresh_inspector();
+                Ok(())
             }
             Action::ResetCamera => {
                 *running.space.camera_mut() = Camera::START;
@@ -918,7 +1046,9 @@ impl App {
     fn cursor_moved(&mut self, cursor: Option<(f64, f64)>) {
         if let Some(running) = self.running.as_mut() {
             running.cursor = cursor;
-            if let Some(at) = cursor
+            if let (Some(at), Some(drag)) = (cursor, running.axis_drag) {
+                running.follow_axis(drag, at);
+            } else if let Some(at) = cursor
                 && running.space.dragging()
             {
                 let scale = running.window.scale_factor();
@@ -985,14 +1115,29 @@ impl App {
                     return;
                 }
                 if running.pattern == Pattern::Space {
-                    running.space.begin_drag(at);
-                    running.pressed_at = Some(at);
+                    let scale = running.window.scale_factor();
+                    running.axis_drag = running.take_axis(at, scale);
+                    if running.axis_drag.is_none() {
+                        running.space.begin_drag(at);
+                        running.pressed_at = Some(at);
+                    }
                 } else {
                     running.overlay.mark();
                 }
             }
             ElementState::Released => {
                 running.space.end_drag();
+                if let Some(drag) = running.axis_drag.take() {
+                    let to = running
+                        .swarm
+                        .read(drag.entity)
+                        .map(|values| values.position.at);
+                    if let Some(to) = to.filter(|to| *to != drag.from) {
+                        running.finished_move = Some((drag.entity, drag.from, to));
+                        self.perform(event_loop, Action::MoveEntity, Source::Mouse);
+                    }
+                    return;
+                }
                 if let (Some(from), Some(to)) = (running.pressed_at.take(), running.cursor)
                     && (to.0 - from.0).hypot(to.1 - from.1) <= CLICK_SLOP_PIXELS
                 {
@@ -1120,6 +1265,7 @@ impl App {
                 self.click_entity_at(event_loop, point, entity);
                 Ok(())
             }
+            Gesture::DragAxis => self.drag_axis(event_loop),
             Gesture::ChooseNearest => {
                 let nearest = self.running.as_mut().and_then(Running::nearest_in_view);
                 let (point, entity) = nearest.ok_or("no entity in the view")?;
@@ -1167,6 +1313,35 @@ impl App {
         } else {
             Err(format!("{expected:?} not under the mouse ({hovered:?} is)"))
         }
+    }
+
+    /// Presses on the axis x of the entity chosen, two thirds along it, drags along it by half its
+    /// length on the screen, releases.
+    fn drag_axis(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        let handles = self.running.as_mut().and_then(|running| {
+            let at = running.swarm.read(running.chosen?)?.position.at;
+            running.space.scene(running.zones.view()).axis_handles(at)
+        });
+        let Some((centre, [Some(end), ..])) = handles else {
+            return Err("no axis x of an entity chosen in the view".to_owned());
+        };
+        let along = (end.0 - centre.0, end.1 - centre.1);
+        let (start_x, start_y) = (
+            centre.0 + along.0 * 2.0 / 3.0,
+            centre.1 + along.1 * 2.0 / 3.0,
+        );
+        self.cursor_moved(Some((start_x, start_y)));
+        self.left_button(event_loop, ElementState::Pressed);
+        if self
+            .running
+            .as_ref()
+            .is_none_or(|running| running.axis_drag.is_none())
+        {
+            return Err("the axis x was not taken".to_owned());
+        }
+        self.cursor_moved(Some((start_x + along.0 / 2.0, start_y + along.1 / 2.0)));
+        self.left_button(event_loop, ElementState::Released);
+        Ok(())
     }
 
     /// Moves the mouse to `point`, presses and releases there, and tells the self-test that the
@@ -1397,6 +1572,16 @@ impl ApplicationHandler for App {
         }
         self.finish();
     }
+}
+
+/// A drag along an axis of the entity chosen: the entity, the axis (its place in
+/// [`space::AXIS_DIRECTIONS`]), where the entity was, and where along the axis the mouse took it.
+#[derive(Debug, Clone, Copy)]
+struct AxisDrag {
+    entity: EntityHandle,
+    axis: usize,
+    from: Vec3,
+    grab: f32,
 }
 
 /// Turns the camera of `space` by `across` and `up` key presses: the one code of the keys that

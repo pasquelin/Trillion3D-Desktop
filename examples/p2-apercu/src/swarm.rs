@@ -117,6 +117,18 @@ impl Tint {
     pub(crate) const fn pixel(self) -> Pixel {
         rgb(self.red, self.green, self.blue)
     }
+
+    /// The colour `steps` places after this one in the palette (before it, for a negative
+    /// count), cycling; from the first, for a colour not of the palette.
+    pub(crate) fn shifted(self, steps: i64) -> Self {
+        let length = PALETTE.len() as i64;
+        let place = PALETTE
+            .iter()
+            .position(|colour| *colour == [self.red, self.green, self.blue])
+            .map_or(0, |place| place as i64);
+        let [red, green, blue] = PALETTE[(place + steps).rem_euclid(length) as usize];
+        Self { red, green, blue }
+    }
 }
 
 /// The components of one entity: what the history keeps of an entity removed, to make it again.
@@ -158,6 +170,9 @@ static SWARM: ComponentSet = component_set!(apercu: Position, Velocity, Tint);
 pub(crate) struct Swarm {
     world: World,
     entities: u64,
+    /// The entities made, removed or coloured again by a command so far: what the list shows
+    /// changed when it changed.
+    edits: u64,
     /// Whether the world stands still: drawn, not stepped.
     paused: bool,
     /// The time of the steps and of the drawings since the last reading, and their count.
@@ -172,6 +187,9 @@ pub(crate) struct Swarm {
     reading: QueryState<(&'static Position, &'static Tint)>,
     /// The query that reads one entity whole, by its handle.
     inspecting: QueryState<(&'static Position, &'static Velocity, &'static Tint)>,
+    /// The queries that write the position, or the colour, of one entity, by its handle.
+    placing: QueryState<&'static mut Position>,
+    painting: QueryState<&'static mut Tint>,
     /// The nodes of a step: none, the walks run as one exclusive node; made once.
     no_nodes: NodeSet,
     anchor: RateAnchor,
@@ -232,9 +250,12 @@ impl Swarm {
         let movement = QueryState::new(world.types()).map_err(failed)?;
         let reading = QueryState::new(world.types()).map_err(failed)?;
         let inspecting = QueryState::new(world.types()).map_err(failed)?;
+        let placing = QueryState::new(world.types()).map_err(failed)?;
+        let painting = QueryState::new(world.types()).map_err(failed)?;
         Ok(Self {
             world,
             entities,
+            edits: 0,
             paused: false,
             step_time: Duration::ZERO,
             draw_time: Duration::ZERO,
@@ -245,6 +266,8 @@ impl Swarm {
             movement,
             reading,
             inspecting,
+            placing,
+            painting,
             no_nodes: NodeSet::with_capacity(0),
             anchor: RateAnchor::at_birth(Rate::whole(rate_hz)),
             steps: 0,
@@ -254,6 +277,11 @@ impl Swarm {
     /// The entities of the world.
     pub(crate) fn entities(&self) -> u64 {
         self.entities
+    }
+
+    /// The entities made, removed or coloured again by a command so far.
+    pub(crate) fn edits(&self) -> u64 {
+        self.edits
     }
 
     /// The steps the world played.
@@ -423,11 +451,32 @@ impl Swarm {
         })
     }
 
+    /// Puts `entity` at `at`, kept within the box; whether it lives.
+    pub(crate) fn place(&mut self, entity: EntityHandle, at: Vec3) -> bool {
+        let kept = at.max(BOX_MIN).min(BOX_MAX);
+        self.world
+            .query(&mut self.placing, WorldVersion(0))
+            .and_then(|mut query| query.get_mut(entity, |mut position| position.at = kept))
+            .is_ok()
+    }
+
+    /// Gives `entity` the colour `tint`; whether it lives.
+    pub(crate) fn paint(&mut self, entity: EntityHandle, tint: Tint) -> bool {
+        let painted = self
+            .world
+            .query(&mut self.painting, WorldVersion(0))
+            .and_then(|mut query| query.get_mut(entity, |mut colour| *colour = tint))
+            .is_ok();
+        self.edits += 1;
+        painted
+    }
+
     /// Makes an entity of `values`, at once; its handle.
     pub(crate) fn create(&mut self, values: &EntityValues) -> Result<EntityHandle, String> {
         let entity = create(&mut self.world, values)
             .map_err(|error| format!("an entity made: {error:?}"))?;
         self.entities += 1;
+        self.edits += 1;
         Ok(entity)
     }
 
@@ -440,6 +489,7 @@ impl Swarm {
             .destroy_now(entity)
             .map_err(|error| format!("an entity removed: {error:?}"))?;
         self.entities = self.entities.saturating_sub(1);
+        self.edits += 1;
         Ok(Some(values))
     }
 
@@ -576,6 +626,21 @@ mod tests {
         assert_eq!(swarm.rows(total - 2, &mut rows)?, 2, "the last two rows");
         assert!(rows[..2].iter().any(|(entity, _)| *entity == made));
         assert_eq!(swarm.rows(0, &mut rows)?, 4);
+        assert!(swarm.place(made, Vec3::new(1.0, 2.0, 3.0)));
+        let placed = swarm.read(made).map(|values| values.position.at);
+        assert_eq!(placed, Some(Vec3::new(1.0, 2.0, 3.0)));
+        assert!(swarm.place(made, Vec3::splat(100.0)), "kept within the box");
+        assert_eq!(
+            swarm.read(made).map(|values| values.position.at),
+            Some(BOX_MAX)
+        );
+        let edits = swarm.edits();
+        let other = values.tint.shifted(1);
+        assert_ne!(other, values.tint);
+        assert_eq!(other.shifted(-1), values.tint);
+        assert!(swarm.paint(made, other));
+        assert_eq!(swarm.read(made).map(|values| values.tint), Some(other));
+        assert_eq!(swarm.edits(), edits + 1, "the list paints again");
         let values = swarm.read(made).ok_or("alive")?;
         assert_eq!(swarm.remove(made)?, Some(values));
         assert_eq!(swarm.read(made), None, "gone");

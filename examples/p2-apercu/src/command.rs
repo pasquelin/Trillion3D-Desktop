@@ -47,6 +47,19 @@ pub(crate) enum Action {
     Redo,
     /// Hide the list of the entities, or show it again.
     ToggleList,
+    /// The tool of the mouse in the view: choose an entity (and turn the camera), or move the
+    /// entity chosen along one of its axes.
+    ChooseTool,
+    MoveTool,
+    /// Move the entity chosen where a drag along one of its axes took it.
+    MoveEntity,
+    /// Give the entity chosen the next colour of the palette.
+    RecolourEntity,
+    /// The value of the entity chosen that the keys change: the next one; and change it up or
+    /// down by a step.
+    NextValue,
+    RaiseValue,
+    LowerValue,
 }
 
 /// A key that plays a command.
@@ -107,7 +120,7 @@ pub(crate) const BUTTONS: usize = 7;
 /// The commands: those with a button first, in the order of the buttons of the panel, top first.
 /// A key is read in this order: a key with Command and Shift comes before the same with Command,
 /// which comes before the same alone.
-pub(crate) const COMMANDS: [Command; 18] = [
+pub(crate) const COMMANDS: [Command; 25] = [
     Command {
         name: "preview.world.pause",
         action: Action::TogglePause,
@@ -270,6 +283,63 @@ pub(crate) const COMMANDS: [Command; 18] = [
         label: "FARTHER",
         label_on: None,
     },
+    Command {
+        name: "preview.tool.choose",
+        action: Action::ChooseTool,
+        keys: &[KeyMatch::Place(KeyCode::KeyV)],
+        key_label: "V",
+        label: "CHOOSE",
+        label_on: None,
+    },
+    Command {
+        name: "preview.tool.move",
+        action: Action::MoveTool,
+        keys: &[KeyMatch::Place(KeyCode::KeyM)],
+        key_label: "M",
+        label: "MOVE",
+        label_on: None,
+    },
+    // Played by a drag along an axis of the entity chosen, with the tool that moves; no key.
+    Command {
+        name: "preview.entity.move",
+        action: Action::MoveEntity,
+        keys: &[],
+        key_label: "DRAG",
+        label: "MOVE ALONG AN AXIS",
+        label_on: None,
+    },
+    Command {
+        name: "preview.entity.recolour",
+        action: Action::RecolourEntity,
+        keys: &[KeyMatch::Place(KeyCode::KeyK)],
+        key_label: "K",
+        label: "COLOUR",
+        label_on: None,
+    },
+    Command {
+        name: "preview.value.next",
+        action: Action::NextValue,
+        keys: &[KeyMatch::Named(NamedKey::Tab)],
+        key_label: "TAB",
+        label: "NEXT VALUE",
+        label_on: None,
+    },
+    Command {
+        name: "preview.value.raise",
+        action: Action::RaiseValue,
+        keys: &[KeyMatch::Place(KeyCode::BracketRight)],
+        key_label: "]",
+        label: "RAISE THE VALUE",
+        label_on: None,
+    },
+    Command {
+        name: "preview.value.lower",
+        action: Action::LowerValue,
+        keys: &[KeyMatch::Place(KeyCode::BracketLeft)],
+        key_label: "[",
+        label: "LOWER THE VALUE",
+        label_on: None,
+    },
 ];
 
 /// The command of `action`.
@@ -329,6 +399,8 @@ pub(crate) enum Source {
     Button,
     /// A button of the bar of tools.
     Tool,
+    /// The mouse, in the view.
+    Mouse,
 }
 
 /// The room reserved for the text of the band, in bytes.
@@ -398,6 +470,7 @@ impl Band {
             Source::Key => "KEY",
             Source::Button => "BUTTON",
             Source::Tool => "TOOL",
+            Source::Mouse => "MOUSE",
         };
         self.command.clear();
         let _ = write!(self.command, "{} ({by})", command_of(action).name);
@@ -523,7 +596,11 @@ mod tests {
         for (index, command) in COMMANDS.iter().enumerate() {
             assert_eq!(command_of(command.action).name, command.name);
             assert!(command.name.starts_with("preview."));
-            assert!(!command.keys.is_empty());
+            // A key for each, but the move, which a drag plays.
+            assert_eq!(
+                command.keys.is_empty(),
+                command.action == Action::MoveEntity
+            );
             assert!(
                 COMMANDS[index + 1..]
                     .iter()
