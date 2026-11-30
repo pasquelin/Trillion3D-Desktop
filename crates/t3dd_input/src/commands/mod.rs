@@ -272,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn the_injection_names_every_refusal_of_an_event() {
+    fn simulate_declares_every_code_it_returns() {
         let listed: BTreeSet<&str> = super::SET
             .commands
             .iter()

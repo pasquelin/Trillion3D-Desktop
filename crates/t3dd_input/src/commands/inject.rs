@@ -7,7 +7,6 @@ use t3dd_base::{HasErrorCode, NS_PER_MS, Nanos};
 use t3dd_command::CommandError;
 
 use super::status::{InputState, kind_name};
-use super::unknown_device;
 use crate::devices::InputDeviceId;
 use crate::inject::{CheckedInjection, InjectedEvent, InputError, QueueFull};
 use crate::record::{AXIS_VALUE_MOST, InputKind, NO_WINDOW, PAIR, TouchPhase, text_pieces};
@@ -78,8 +77,8 @@ fn refused(error: InputError, at: usize, now: Nanos) -> CommandError {
             at = at;
             hint_command = "input.device.list"
         ),
-        // A device the event names is refused by `unknown_device`, which names it: here, the
-        // door has no injected device to give an event that names none.
+        // A device the event names is refused by `unknown_named_device`, which names it: here,
+        // the door has no injected device to give an event that names none.
         InputError::UnknownDevice => t3dd_base::message!(
             "the event {at} of the call is refused: the door of the injection holds no injected device",
             at = at;
@@ -114,6 +113,20 @@ fn refused(error: InputError, at: usize, now: Nanos) -> CommandError {
         ),
     };
     CommandError::new(error.code(), message)
+}
+
+/// The refusal of the event at `at` of a call, which names the device `id` the table does not
+/// hold now, or that is not injected: its rank and the identifier, two short arguments.
+fn unknown_named_device(id: &str, at: usize) -> CommandError {
+    CommandError::new(
+        crate::codes::UNKNOWN_DEVICE,
+        t3dd_base::message!(
+            "the event {at} of the call is refused: the device {id} no longer exists, or is not an injected device",
+            at = at,
+            id = id;
+            hint_command = "input.device.list"
+        ),
+    )
 }
 
 /// The refusal of a call of more events than `input.inject.max_events`, a text counting one
@@ -171,7 +184,9 @@ impl InputState {
             let device = asked
                 .device
                 .as_deref()
-                .map(|named| InputDeviceId::parse(named).map_err(|_| unknown_device(named)))
+                .map(|named| {
+                    InputDeviceId::parse(named).map_err(|_| unknown_named_device(named, at))
+                })
                 .transpose()?;
             if asked
                 .at_ns
@@ -194,7 +209,7 @@ impl InputState {
                 text: None,
             };
             let refusal = |error| match (error, asked.device.as_deref()) {
-                (InputError::UnknownDevice, Some(named)) => unknown_device(named),
+                (InputError::UnknownDevice, Some(named)) => unknown_named_device(named, at),
                 (error, _) => refused(error, at, now),
             };
             if kind == InputKind::Text {

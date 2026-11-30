@@ -41,7 +41,7 @@ command and reads the gamepads.
 
 | Command | What it answers |
 |---------|-----------------|
-| `input.status` | each producer: whether its ring exists, its free places, what it pushed and what did not fit, the source of its time, the times refused or raised, the events refused for their device or their element, the fingers past its places; and, for the injection queue, whether it is open, its free places, the injections accepted, those a full queue did not take, and the times raised; the devices present, and those refused for want of a slot |
+| `input.status` | each producer: whether its ring exists, its free places, what it pushed and what did not fit, the source of its time, the times refused or raised, the events refused for their device or their element, the fingers past its places; and, for the injection queue, whether it is open, its free places, the injections accepted, those a full queue did not take, and the times raised, its time source being `command`; the devices present, and those refused for want of a slot |
 | `input.device.list` | every device, with its identifier, kind, name, path and state; `{"kind":"injected"}` keeps one kind |
 | `input.device.get` | one device: what it is, and what it holds now |
 | `input.state.get` | what one device, or every attached device, holds now |

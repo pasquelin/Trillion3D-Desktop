@@ -703,6 +703,19 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
     for cause in ["input.inject.max_events", "TEXT_PIECE_BYTES"] {
         assert!(said.contains(cause), "{said}");
     }
+    // A device the second event names, which the table does not hold: its rank and its
+    // identifier, as every refusal of an event of the call.
+    let said = gate
+        .refused(
+            ctx.world,
+            "input.event.simulate",
+            &format!(r#"{{"events":[{key},{stale}]}}"#),
+        )?
+        .message
+        .to_string();
+    for cause in ["the event 1 of the call", "the device 99v1"] {
+        assert!(said.contains(cause), "{said}");
+    }
     // The longest identifier a handle writes passes the schema, and names no device; one byte
     // more is refused by the registry, before the command.
     let longest = format!("{max}v{max}", max = u32::MAX);
