@@ -67,9 +67,18 @@ pub const REFERENCE_REALIZATION: Realization = Realization {
 /// Fixed (format): the identifier of the one adapter of `REFERENCE_REALIZATION`.
 pub(crate) const REFERENCE_ADAPTER: AdapterId = AdapterId(0);
 
-/// Fixed (format): what the reference backend could not make when the table of interned names
-/// is full.
-const ADAPTER_NAME_OBJECT: &str = "the name of the simulated adapter";
+/// Fixed (format): what the reference backend could not name when the table of interned names
+/// refuses.
+const ADAPTER_NAME_OBJECT: &str = "the simulated adapter";
+
+/// The refusal of the table of interned names, `error`, as the reference backend gives it:
+/// its own code, the API having refused nothing.
+fn adapter_name_refused(error: NameError) -> GpuError {
+    GpuError::NameRefused {
+        what: ADAPTER_NAME_OBJECT,
+        error,
+    }
+}
 
 /// Makes the backend of `REFERENCE_REALIZATION`. Off the frame, at the preparation of the
 /// module; it reads nothing of `_options`.
@@ -80,9 +89,7 @@ fn make_reference(_options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuE
         FloorVerdict::Meets,
         simulated_profile(ApiFamily::PLATFORM, ALL_LINKS),
     )
-    .map_err(|_| GpuError::NativeRefused {
-        object: ADAPTER_NAME_OBJECT,
-    })?;
+    .map_err(adapter_name_refused)?;
     Ok(Box::new(ReferenceBackend::new(vec![adapter])))
 }
 
@@ -155,6 +162,7 @@ pub fn simulated_adapter(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_base::HasErrorCode;
 
     #[test]
     fn reference_adapter_takes_the_target_column() {
@@ -172,5 +180,23 @@ mod tests {
         assert_eq!(adapter.floor, FloorVerdict::Meets);
         assert_eq!(adapter.profile.column, ApiFamily::PLATFORM);
         assert_eq!(adapter.profile.links, ALL_LINKS);
+    }
+
+    #[test]
+    fn a_name_the_table_refuses_is_named_by_its_own_code() {
+        let too_long = NameError::TooLong {
+            bytes: 300,
+            max_bytes: 256,
+        };
+        for refused in [NameError::TableFull, too_long] {
+            let error = adapter_name_refused(refused);
+            // Its own code, never the one of a refusal of the API.
+            assert_eq!(error.code(), crate::codes::NAME_REFUSED);
+            // The message says what could not be named and the code of the table.
+            let said = error.to_string();
+            assert!(said.starts_with("gpu.name_refused: "), "{said}");
+            assert!(said.contains(ADAPTER_NAME_OBJECT), "{said}");
+            assert!(said.contains(refused.code().as_str()), "{said}");
+        }
     }
 }

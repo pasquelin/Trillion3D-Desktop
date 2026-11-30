@@ -7,6 +7,7 @@
 use core::fmt;
 
 use t3dd_base::{ErrorCode, HasErrorCode};
+use t3dd_collections::NameError;
 
 use crate::model::handles::{AdapterAsked, AdapterId};
 
@@ -46,6 +47,12 @@ pub mod codes {
         /// platform.
         pub BACKEND_ABSENT = "gpu.backend_absent"
     );
+    t3dd_base::error_code!(
+        /// A name of the layer (an adapter's, an extension's) the table of interned names
+        /// refused; the API refused nothing. What to do: read the code of the table it carries
+        /// (`name.table_full`, `name.too_long`); for a name too long, raise `name.max_bytes`.
+        pub NAME_REFUSED = "gpu.name_refused"
+    );
 
     /// Every code of this list, in the order above.
     pub static ALL: &[&ErrorCode] = &[
@@ -55,6 +62,7 @@ pub mod codes {
         &PATH_BLOCKED,
         &NATIVE_REFUSED,
         &BACKEND_ABSENT,
+        &NAME_REFUSED,
     ];
 }
 
@@ -103,6 +111,13 @@ pub enum GpuError {
         /// The value of `gpu.backend` that named it.
         asked: &'static str,
     },
+    /// `gpu.name_refused`: the table of interned names refused a name of the layer.
+    NameRefused {
+        /// What could not be named.
+        what: &'static str,
+        /// Why the table refused it.
+        error: NameError,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -114,6 +129,7 @@ impl HasErrorCode for GpuError {
             Self::PathBlocked { .. } => codes::PATH_BLOCKED,
             Self::NativeRefused { .. } => codes::NATIVE_REFUSED,
             Self::BackendAbsent { .. } => codes::BACKEND_ABSENT,
+            Self::NameRefused { .. } => codes::NAME_REFUSED,
         }
     }
 }
@@ -152,6 +168,11 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: the realization {asked} is not in this binary; choose auto, or a binary of its platform"
             ),
+            Self::NameRefused { what, error } => write!(
+                f,
+                "{code}: {what} could not be named ({}: {error})",
+                error.code()
+            ),
         }
     }
 }
@@ -184,6 +205,10 @@ mod tests {
             },
             GpuError::NativeRefused { object: "device" },
             GpuError::BackendAbsent { asked: "metal" },
+            GpuError::NameRefused {
+                what: "the name of an adapter",
+                error: NameError::TableFull,
+            },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {
