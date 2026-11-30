@@ -7,8 +7,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::common::{
     CAUSE_HOST_STOP, Held, HeldStep, Inert, KeptOpener, Latch, LatchHeld, Latched, Outcome,
-    StepHold, TRACK, ask, closed, present, result, said_host, scheduler, serve, serve_until,
-    switch_of, switch_when_entered, until, world,
+    StepHold, TRACK, ask, closed, head_of, present, result, said_host, scheduler, serve,
+    serve_until, switch_of, switch_when_entered, until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
@@ -70,8 +70,9 @@ impl Heard {
     }
 
     /// Every event heard so far: the rank of its topic, the place of the module, the
-    /// invocation, and the fifth word (the cause of a change).
-    fn rows(&mut self, commands: &Registry) -> Vec<[u64; 4]> {
+    /// invocation, the fourth word (the code of a switch-on failed) and the fifth (the cause of
+    /// a change).
+    fn rows(&mut self, commands: &Registry) -> Vec<[u64; 5]> {
         self.inner
             .said(commands)
             .iter()
@@ -80,6 +81,7 @@ impl Heard {
                     u64::try_from(*topic).unwrap_or(u64::MAX),
                     words[0],
                     words[2],
+                    words[3],
                     words[4],
                 ]
             })
@@ -549,19 +551,43 @@ fn the_stop_of_the_host_answers_every_switch_asked() -> Outcome {
     let rows = heard.rows(&commands);
     let off_on = place(&host, "asked_off_on_unplayed")?;
     assert!(
-        rows.contains(&[STOPPED, off_on, 0, CAUSE_HOST_STOP]),
+        rows.iter()
+            .any(|row| [row[0], row[1], row[2], row[4]] == [STOPPED, off_on, 0, CAUSE_HOST_STOP]),
         "the stop of the host says its cause: {rows:?}"
     );
-    let mut said: Vec<[u64; 3]> = rows.iter().map(|row| [row[0], row[1], row[2]]).collect();
+    // The code of a switch-on failed is compared; the fourth word of the other events is not.
+    let mut said: Vec<[u64; 4]> = rows
+        .iter()
+        .map(|row| {
+            let code = if row[0] == START_FAILED { row[3] } else { 0 };
+            [row[0], row[1], row[2], code]
+        })
+        .collect();
     said.sort_unstable();
+    let cancelled = head_of(codes::START_CANCELLED.as_str());
     let mut expected = vec![
-        [START_FAILED, place(&host, "asked_on_unplayed")?, 61],
-        [STOPPED, place(&host, "asked_off_unplayed")?, 62],
-        [START_FAILED, place(&host, "asked_on_off_unplayed")?, 63],
-        [STOPPED, place(&host, "asked_on_off_unplayed")?, 64],
-        [STOP_CANCELLED, place(&host, "asked_off_on_unplayed")?, 65],
-        [STARTED, place(&host, "asked_off_on_unplayed")?, 66],
-        [STOPPED, place(&host, "asked_off_on_unplayed")?, 0],
+        [
+            START_FAILED,
+            place(&host, "asked_on_unplayed")?,
+            61,
+            cancelled,
+        ],
+        [STOPPED, place(&host, "asked_off_unplayed")?, 62, 0],
+        [
+            START_FAILED,
+            place(&host, "asked_on_off_unplayed")?,
+            63,
+            cancelled,
+        ],
+        [STOPPED, place(&host, "asked_on_off_unplayed")?, 64, 0],
+        [
+            STOP_CANCELLED,
+            place(&host, "asked_off_on_unplayed")?,
+            65,
+            0,
+        ],
+        [STARTED, place(&host, "asked_off_on_unplayed")?, 66, 0],
+        [STOPPED, place(&host, "asked_off_on_unplayed")?, 0, 0],
     ];
     expected.sort_unstable();
     assert_eq!(said, expected);
@@ -632,19 +658,16 @@ fn disable_while_a_dependent_stops_already_is_done() -> Outcome {
             serve(&mut host, &mut ctx);
         }
         ask(&host, "stops_first", false, module_off)?;
-        assert!(serve_until(
-            &mut host,
-            &mut ctx,
-            "stops_first",
-            ModuleState::Off
-        ));
+        assert!(rest(&mut host, &mut ctx));
         for invocation in [dependent_off, module_off] {
+            let answered = outcome(&commands, invocation)?;
             assert_eq!(
-                outcome(&commands, invocation)?.status,
-                "done",
+                (answered.status.as_str(), answered.code.as_str()),
+                ("done", ""),
                 "{invocation}"
             );
         }
+        assert_eq!(host.board().state_of("stops_first"), Some(ModuleState::Off));
         let stops: Vec<u64> = heard
             .rows(&commands)
             .iter()
@@ -966,6 +989,10 @@ static P_FROM_THREAD: PresentModule = present("from_another_thread", &[], &PLAIN
 
 /// A request deposited from another thread than the gate, its outcome written before anyone
 /// reads it, keeps its answer.
+///
+/// No fault of its own makes it fall yet: nobody waits for the answer, so an outcome written
+/// before a wait begins is not played here; only a fault that breaks every switch — a deposit
+/// that wakes nobody — does. It proves that a request deposited from another thread is applied.
 #[test]
 fn a_switch_posed_from_another_thread_keeps_its_answer() -> Outcome {
     let scheduler = scheduler()?;
