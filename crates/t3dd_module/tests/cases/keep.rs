@@ -527,7 +527,7 @@ fn a_value_kept_after_the_end_of_the_host_drops_caught() -> Outcome {
         world: &mut world,
     };
     let latch = LATE_LATCH.held();
-    ask(&mut host, "keeper_late", true, 1)?;
+    ask(&host, "keeper_late", true, 1)?;
     serve(&mut host, &mut ctx);
     if !until(|| LATE_BEGAN.load(Ordering::Acquire)) {
         return Err("the preparation never began".into());
