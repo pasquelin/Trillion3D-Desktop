@@ -31,9 +31,9 @@ pub const SOCKET_BUFFER_LEAST: u64 = 4 * KIB;
 /// Setting bound (link.socket_buffer_bytes): the most size asked of the system.
 pub const SOCKET_BUFFER_MOST: u64 = 64 * MIB;
 
-/// Setting bound (link.max_message_bytes, link.greeting_max_bytes): the least bound of a
-/// message, and the most of a greeting: one bound for both, so that a greeting never passes the
-/// bound of a message and no combination is to check.
+/// Setting bound (link.max_message_bytes): the least bound of a message; the most bound of
+/// `link.greeting_max_bytes` too, so that a greeting never passes the bound of a message and no
+/// combination is to check.
 pub const MESSAGE_BYTES_LEAST: u64 = 64 * KIB;
 
 /// Setting bound (link.max_message_bytes): the most bound of a message.
