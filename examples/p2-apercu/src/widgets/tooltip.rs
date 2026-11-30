@@ -4,6 +4,7 @@
 //! shadow of what floats, never translucent: the name of the control, its shortcut at the end of
 //! that line, and under it the words that explain, wrapped at a width of 42 characters.
 
+use super::empty::lines_of;
 use super::{Event, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::text::Text;
@@ -86,7 +87,7 @@ impl Tooltip {
             };
         let mut width = head.min(widest);
         let mut lines = 1;
-        for (start, end) in wrap(text, look, tip.explains, widest) {
+        for (start, end) in lines_of(text, look.menu_style, tip.explains, widest) {
             width = width.max(text.width(style, &tip.explains[start..end]));
             lines += 1;
         }
@@ -183,7 +184,7 @@ impl Tooltip {
                 tip.shortcut,
             );
         }
-        for (start, end) in wrap(text, look, tip.explains, widest) {
+        for (start, end) in lines_of(text, look.menu_style, tip.explains, widest) {
             top += line;
             text.draw(
                 canvas,
@@ -194,39 +195,4 @@ impl Tooltip {
             );
         }
     }
-}
-
-/// The lines of `words` wrapped at `width` pixels in the style of a tooltip: each its start and
-/// end in bytes. A word wider than the width has a line of its own. No allocation.
-fn wrap<'w>(
-    text: &'w Text,
-    look: &'w Look,
-    words: &'w str,
-    width: i64,
-) -> impl Iterator<Item = (usize, usize)> + 'w {
-    let style = look.menu_style;
-    let mut from = 0;
-    std::iter::from_fn(move || {
-        let rest = &words[from..];
-        let skipped = rest.len() - rest.trim_start().len();
-        let start = from + skipped;
-        if start >= words.len() {
-            return None;
-        }
-        let mut end = start;
-        let mut at = start;
-        while at < words.len() {
-            let word_end = words[at..]
-                .find(char::is_whitespace)
-                .map_or(words.len(), |offset| at + offset);
-            if end > start && text.width(style, &words[start..word_end]) > width {
-                break;
-            }
-            end = word_end;
-            let spaces = words[word_end..].len() - words[word_end..].trim_start().len();
-            at = word_end + spaces;
-        }
-        from = end;
-        Some((start, end))
-    })
 }

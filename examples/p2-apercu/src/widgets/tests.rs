@@ -479,7 +479,7 @@ fn a_list_opens_chooses_by_click_and_by_keys_and_closes_outside() {
     let rect = Rect::new(10, 10, 200, look.control);
     let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
     let mut list = Select::default();
-    let mut play = |list: &mut Select, event: Event<'_>| {
+    let play = |list: &mut Select, event: Event<'_>| {
         list.event(event, rect, (&text, &look), (&options, 0), bounds)
     };
     let field = (50.0, 20.0);
