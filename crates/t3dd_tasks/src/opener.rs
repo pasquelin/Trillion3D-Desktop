@@ -1,7 +1,7 @@
 //! What opens, off the frame, what a background work keeps beyond its own end: lanes,
-//! dedicated threads, tasks of fixed payload and timers. A clonable handle on the shared state
-//! of the scheduler, given only to whom the owner of the scheduler hands it — never to a node of
-//! a step, where opening a lane would allocate.
+//! dedicated threads, tasks of fixed payload, timers and priming tasks. A clonable handle on
+//! the shared state of the scheduler, given only to whom the owner of the scheduler hands it —
+//! never to a node of a step, where opening a lane would allocate.
 //!
 //! Each opening calls the very function `Scheduler` calls, so it refuses with the same errors.
 //! A thread or a timer may be opened for a module: the tables of the scheduler then note the
@@ -19,6 +19,7 @@ use t3dd_base::{ModuleName, NanoDuration};
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::lane::{Lane, LaneSpec};
 use crate::participant::{Poster, Shared, TaskError, post};
+use crate::priming::{Priming, PrimingSpec};
 use crate::queue::Band;
 use crate::threads::{DedicatedContext, DedicatedSpec, DedicatedThread, TaskOwner, ThreadWatch};
 use crate::timer::{TimerHandle, TimerSpec};
@@ -174,6 +175,17 @@ impl TaskOpener {
         self.shared
             .upgrade()
             .is_some_and(|shared| crate::timer::retime_timer(&shared, timer, period, None))
+    }
+
+    /// Enlists a priming task, as `Scheduler::enlist_priming`: what the preparation of a module
+    /// calls, its module filled in by its context. It waits for no thread to play it.
+    ///
+    /// # Errors
+    ///
+    /// `task.priming_table_full` when every case of `task.priming.max_entries` is taken, or
+    /// that setting is 0; `task.stopping`.
+    pub fn enlist_priming(&self, spec: PrimingSpec) -> Result<Priming, TaskError> {
+        crate::priming::enlist(&self.shared()?, spec)
     }
 
     /// Closes what the life `owner` of a module still holds, after its stop: every timer of the
@@ -363,6 +375,51 @@ mod tests {
         let mut report = crate::OwnedReport::default();
         opener.close_owned(owner, &mut report);
         assert_eq!((report.timers_disarmed, report.threads_asked), (0, 0));
+        Ok(())
+    }
+
+    fn play_nothing(_payload: TaskPayload) -> Result<(), t3dd_base::ErrorCode> {
+        Ok(())
+    }
+
+    static PLAY_NOTHING: crate::PrimingKind = crate::PrimingKind {
+        name: "test.opener.priming",
+        run: play_nothing,
+    };
+
+    /// What the opener enlists lands in the table of the scheduler that gave it, under the
+    /// module of its spec, and leaves it when dropped; once the scheduler stopped, it refuses.
+    #[test]
+    fn task_opener_enlists_like_the_scheduler() -> Result<(), TaskError> {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
+        let opener = scheduler.task_opener();
+        let spec = crate::PrimingSpec {
+            kind: &PLAY_NOTHING,
+            payload: TaskPayload([0; 4]),
+            module: ModuleName("test.opener"),
+        };
+        let priming = opener.enlist_priming(spec)?;
+        let listed = |scheduler: &Scheduler| {
+            crate::priming::primings_of(scheduler)
+                .primings
+                .iter()
+                .any(|entry| entry.module == "test.opener" && entry.task == "test.opener.priming")
+        };
+        assert!(listed(&scheduler), "the enlistment is not in the table");
+        drop(priming);
+        assert!(
+            !listed(&scheduler),
+            "a dropped enlistment stays in the table"
+        );
+        let _ = scheduler.stop();
+        assert!(matches!(
+            opener.enlist_priming(spec),
+            Err(TaskError::Stopping)
+        ));
         Ok(())
     }
 }
