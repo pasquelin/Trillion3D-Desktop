@@ -6,12 +6,18 @@
 //! the service point: a request at the head that waits, the heap (destroyed before the buffer
 //! placed in it), the texture and the buffer (each destroyed before its view) parked out of
 //! every queue and put back when what names them leaves, and, every other round, a critical
-//! pressure that gives back the block a round emptied, which the next one opens again. None of
+//! pressure that gives back the block a round emptied, which the next one opens again; a range
+//! the region does not hold whole, sent in pieces, a range given back and written, a placement
+//! in a block refused, a `retire` the realization refuses, and a service point that finds
+//! another running, through a realization that wraps the reference backend. None of
 //! it allocates on any thread of the process. The counting allocator of t3dd_alloc sees every
 //! allocation of the process; one test in this program, so that no other test allocates while
 //! its window is open.
 
+use core::any::Any;
 use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_alloc::{MemoryAccount, declare_account};
@@ -20,18 +26,129 @@ use t3dd_gpu::reference::{
     ALL_LINKS, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
 };
 use t3dd_gpu::{
-    AdapterId, AdapterKind, ApiFamily, BufferDesc, BufferUsage, DeviceObject, DeviceOptions,
-    FloorVerdict, GpuDevice, GpuError, GpuSystem, HeapDesc, MemoryKind, MemoryPressure, Placement,
-    QueueRole, RangeBuffer, RegionOutcome, ResourceState, SamplerDesc, TextureDesc, TextureFormat,
-    TextureUsage, TimelinePoint, ViewDesc, ViewResource,
+    AdapterId, AdapterKind, ApiFamily, BufferDesc, BufferUsage, CreateRequest, DeviceBackend,
+    DeviceObject, DeviceOptions, FloorVerdict, Footprint, GpuAdapterInfo, GpuBackend,
+    GpuCapabilities, GpuDevice, GpuError, GpuSystem, HeapDesc, MemoryKind, MemoryPressure,
+    MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, Placement,
+    QueueRole, RangeBuffer, RegionOutcome, ResourceDesc, ResourceState, SamplerDesc, TextureDesc,
+    TextureFormat, TextureUsage, TimelinePoint, TrimReport, ViewDesc, ViewResource,
 };
 
 t3dd_alloc::install_counting_allocator!();
 
-/// Rounds of warm-up.
-const WARM_ROUNDS: u32 = 8;
+/// The device of the program, which the realization below serves again from inside a service
+/// point.
+static DEVICE: OnceLock<Weak<GpuDevice>> = OnceLock::new();
+/// Whether the next `retire` of the realization below is refused.
+static REFUSE_RETIRE: AtomicBool = AtomicBool::new(false);
+/// The service points asked from inside another, which found it running.
+static NESTED: AtomicU32 = AtomicU32::new(0);
+
+/// The reference backend, wrapped: its devices are those of the wrapper below.
+struct Wrapped(ReferenceBackend);
+
+impl GpuBackend for Wrapped {
+    fn adapters(&mut self) -> Result<Vec<GpuAdapterInfo>, GpuError> {
+        self.0.adapters()
+    }
+
+    fn open(
+        &mut self,
+        adapter: AdapterId,
+        capabilities: &GpuCapabilities,
+        options: &DeviceOptions,
+    ) -> Result<Box<dyn DeviceBackend>, GpuError> {
+        Ok(Box::new(WrappedDevice(self.0.open(
+            adapter,
+            capabilities,
+            options,
+        )?)))
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// A device of the reference backend whose service asks a second service point of the device,
+/// which finds the first running, and whose `retire` refuses once when asked: two paths no
+/// realization of the engine takes on purpose, taken here on the thread of the program.
+struct WrappedDevice(Box<dyn DeviceBackend>);
+
+impl DeviceBackend for WrappedDevice {
+    fn as_any(&self) -> &dyn Any {
+        self.0.as_any()
+    }
+}
+
+impl ObjectBackend for WrappedDevice {
+    fn create(&self, request: &CreateRequest<'_>) -> Result<NativeSlot, GpuError> {
+        self.0.create(request)
+    }
+
+    fn retire(&self, slot: NativeSlot) -> Result<(), GpuError> {
+        if REFUSE_RETIRE.swap(false, Ordering::Relaxed) {
+            return Err(GpuError::NativeRefused {
+                object: "a retirement",
+            });
+        }
+        self.0.retire(slot)
+    }
+
+    fn release(&self, slot: NativeSlot) -> Result<(), NotYet> {
+        self.0.release(slot)
+    }
+
+    fn service(&self) {
+        if let Some(device) = DEVICE.get().and_then(Weak::upgrade) {
+            let nested = device.serve_objects();
+            assert_eq!((nested.released, nested.trim), (0, TrimReport::default()));
+            NESTED.fetch_add(1, Ordering::Relaxed);
+        }
+        self.0.service();
+    }
+
+    fn is_ready(&self, slot: NativeSlot) -> bool {
+        self.0.is_ready(slot)
+    }
+
+    fn completed(&self, queue: NativeQueue) -> u64 {
+        self.0.completed(queue)
+    }
+
+    fn footprint(&self, resource: ResourceDesc<'_>) -> Result<Footprint, GpuError> {
+        self.0.footprint(resource)
+    }
+
+    fn memory(&self) -> MemoryReading {
+        self.0.memory()
+    }
+
+    fn open_upload_region(
+        &self,
+        region: u32,
+        after: Option<NativeWait>,
+    ) -> Result<RegionOutcome, GpuError> {
+        self.0.open_upload_region(region, after)
+    }
+
+    fn upload_write(
+        &self,
+        region: u32,
+        bytes: u64,
+        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+    ) -> Result<u64, GpuError> {
+        self.0.upload_write(region, bytes, write)
+    }
+}
+
+/// Rounds of warm-up: one, which opens the number of the block of each kind of memory, its
+/// lists made the first time only; any other allocation made once would show.
+const WARM_ROUNDS: u32 = 1;
 /// Rounds counted, once warm.
 const COUNTED_ROUNDS: u32 = 64;
+/// The bytes of the range of a round that the region of its send does not hold whole.
+const LARGE_RANGE_BYTES: u64 = 1_024;
 /// The objects a round destroys.
 const DESTROYED: u32 = 8;
 /// Service points that release what a round destroyed once the GPU reached it: the requests of
@@ -207,9 +324,61 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
             Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
         })
         .unwrap_or_else(|error| panic!("sent: {error}"));
+    // A range the region does not hold whole: it leaves in pieces, the small range after it
+    // first, then its rest.
+    let large = ranges
+        .take_range(LARGE_RANGE_BYTES, 16)
+        .unwrap_or_else(|| panic!("a large range"));
+    let short = ranges
+        .take_range(128, 16)
+        .unwrap_or_else(|| panic!("a small range"));
+    let mut pieces = 0;
+    let mut left = LARGE_RANGE_BYTES / 2;
     ranges
-        .give_range(range)
-        .unwrap_or_else(|error| panic!("given back: {error}"));
+        .send(&mut |_, bytes| {
+            let taken = left.min(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+            left -= taken;
+            pieces += 1;
+            Ok(taken)
+        })
+        .unwrap_or_else(|error| panic!("a lack of room is no refusal: {error}"));
+    assert_eq!(ranges.pending_bytes(), LARGE_RANGE_BYTES / 2 + 128);
+    // The region full, said by the callback: no byte taken, never a refusal.
+    assert_eq!(
+        ranges.send(&mut |_, bytes| Err(GpuError::UploadFull {
+            asked: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            left: 0,
+        })),
+        Ok(())
+    );
+    ranges
+        .send(&mut |_, bytes| {
+            pieces += 1;
+            Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+        })
+        .unwrap_or_else(|error| panic!("sent: {error}"));
+    assert_eq!((pieces, ranges.pending_bytes()), (3, 0));
+    for taken in [range, large, short] {
+        ranges
+            .give_range(taken)
+            .unwrap_or_else(|error| panic!("given back: {error}"));
+    }
+    // A range given back: refused by its generation, written nowhere.
+    assert_eq!(
+        ranges.write(range, 0, &[byte; 4]),
+        Err(GpuError::StaleHandle { object: "range" })
+    );
+    // A placement in a block of the device's own: refused, the dependant given back.
+    assert!(matches!(
+        device.create_buffer(
+            &buffer(4_096, MemoryKind::DeviceVisible),
+            Some(Placement {
+                heap: block,
+                offset: 0
+            }),
+        ),
+        Err(GpuError::UsageMismatch { .. })
+    ));
     // Each resource named by another object is destroyed before what names it: each parks.
     let destroyed = [
         DeviceObject::Heap(heap),
@@ -222,6 +391,13 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
         DeviceObject::Buffer(own),
     ];
     assert_eq!(destroyed.len(), usize::try_from(DESTROYED).unwrap_or(0));
+    // A `retire` the realization refuses: the mark undone, the place given back, the sampler
+    // live, destroyed again below.
+    REFUSE_RETIRE.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        device.destroy(DeviceObject::Sampler(sampler)),
+        Err(GpuError::NativeRefused { .. })
+    ));
     for object in destroyed {
         device
             .destroy(object)
@@ -292,11 +468,17 @@ fn retire_without_allocation() {
         simulated_profile(ApiFamily::Vulkan, ALL_LINKS),
     )
     .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"));
-    let mut system = GpuSystem::new(Box::new(ReferenceBackend::new(vec![adapter])), None)
+    let backend = Wrapped(ReferenceBackend::new(vec![adapter]));
+    let mut system = GpuSystem::new(Box::new(backend), None)
         .unwrap_or_else(|error| panic!("the reference backend lists its adapter: {error}"));
-    let device = system
-        .open(AdapterId(1), &DeviceOptions::default())
-        .unwrap_or_else(|error| panic!("the device opens: {error}"));
+    let device = Arc::new(
+        system
+            .open(AdapterId(1), &DeviceOptions::default())
+            .unwrap_or_else(|error| panic!("the device opens: {error}")),
+    );
+    DEVICE
+        .set(Arc::downgrade(&device))
+        .unwrap_or_else(|_| panic!("one device in the program"));
     let report = device.memory_report();
     let setup = Setup {
         account: declare_account("test.gpu").unwrap_or_else(|_| panic!("an account")),
@@ -324,4 +506,6 @@ fn retire_without_allocation() {
         round(&device, &mut ranges, WARM_ROUNDS + index, &setup);
     }
     assert_eq!(window.allocated_bytes(), 0, "bytes allocated once warm");
+    // Each service point of the rounds found the second one it asked running.
+    assert!(NESTED.load(Ordering::Relaxed) >= COUNTED_ROUNDS * SERVICE_POINTS);
 }
