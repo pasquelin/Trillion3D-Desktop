@@ -29,7 +29,7 @@ use crate::memory::range_buffer::{RangeBuffer, RangeId};
 use crate::memory::suballoc::SubAllocator;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::{GpuError, codes};
-use crate::model::handles::{AdapterId, BindIndex};
+use crate::model::handles::{AdapterId, BindIndex, HeapId};
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
 use crate::queue::timeline::TimelinePoint;
 use crate::queue::{QueueRole, QueueService};
@@ -94,6 +94,11 @@ struct Watch {
     early: AtomicU32,
     /// Whether `retire` refuses.
     refuse: AtomicBool,
+    /// The calls of `retire` it refused.
+    refused: AtomicU32,
+    /// Whether `retire` forwards without its service point: for a destruction under the lock
+    /// of the blocks, which that service point would take again.
+    quiet: AtomicBool,
     /// What the next creation of a view does to the resource it names, once.
     view_hook: Mutex<Option<ViewHook>>,
 }
@@ -225,12 +230,15 @@ impl ObjectBackend for ProbeDevice {
             return self.inner.retire(slot);
         };
         if watch.refuse.load(Ordering::Relaxed) {
+            watch.refused.fetch_add(1, Ordering::Relaxed);
             return Err(GpuError::NativeRefused {
                 object: "a retirement",
             });
         }
         // A service point runs before the realization is told: it sees no request yet.
-        if let Some(device) = watch.device.get().and_then(Weak::upgrade) {
+        if !watch.quiet.load(Ordering::Relaxed)
+            && let Some(device) = watch.device.get().and_then(Weak::upgrade)
+        {
             device.serve_objects();
         }
         watch
@@ -2192,6 +2200,127 @@ fn a_critical_pressure_trims_only_once_a_block_empties() {
     device.serve_objects();
     assert_eq!(walks(), 1);
     assert_eq!(device.memory_report().blocks, 0);
+}
+
+/// A small buffer made in a block of `device`, then destroyed and released: the heap of its
+/// block, open and empty.
+fn an_emptied_block(device: &GpuDevice) -> HeapId {
+    let small = device
+        .create_buffer(&buffer_desc(4_096), None)
+        .unwrap_or_else(|error| panic!("a small buffer: {error}"));
+    let block = device
+        .resource(DeviceObject::Buffer(small))
+        .and_then(|entry| entry.placement)
+        .unwrap_or_else(|| panic!("in a block"))
+        .heap;
+    device
+        .destroy(DeviceObject::Buffer(small))
+        .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    pass_every_queue(device);
+    assert_eq!(device.serve_objects().released, 1);
+    assert_eq!(device.memory_report().blocks, 1);
+    block
+}
+
+#[test]
+fn a_refused_creation_leaves_the_blocks_as_they_were() {
+    let device = device(&DeviceOptions::default());
+    let block = an_emptied_block(&device);
+    // The heap of the empty block found refuses the dependant of a creation.
+    device
+        .objects
+        .heaps
+        .mark(block.raw(), "heap")
+        .unwrap_or_else(|error| panic!("marked: {error}"));
+    assert!(matches!(
+        device.create_buffer(&buffer_desc(4_096), None),
+        Err(GpuError::UseAfterDestroy { .. })
+    ));
+    device.objects.heaps.unmark(block.raw());
+    // The block is still among the empty ones: a trim gives it back.
+    assert_eq!(
+        device.trim(false).given_back_bytes,
+        device.objects.sizes.block_bytes
+    );
+    assert_eq!(device.memory_report().blocks, 0);
+}
+
+/// Makes a small buffer on `device` while the take in a new block is refused: the new block
+/// fails, and stays listed open and empty, as its destruction was refused.
+fn a_new_block_fails(device: &GpuDevice) {
+    device
+        .objects
+        .blocks
+        .refuse_new_take
+        .store(true, Ordering::Relaxed);
+    assert!(matches!(
+        device.create_buffer(&buffer_desc(4_096), None),
+        Err(GpuError::OutOfBounds { .. })
+    ));
+    device
+        .objects
+        .blocks
+        .refuse_new_take
+        .store(false, Ordering::Relaxed);
+    assert_eq!(device.memory_report().blocks, 1, "listed open and empty");
+}
+
+#[test]
+fn a_block_the_queue_refuses_is_given_back_later() {
+    // The queue of retirements full.
+    let mut options = DeviceOptions::default();
+    options.objects.retire.capacity = RETIRE_CAPACITY_LOWEST;
+    let device = device(&options);
+    fill_the_retire_queue(&device);
+    a_new_block_fails(&device);
+    pass_every_queue(&device);
+    device.serve_objects();
+    device.serve_objects();
+    let given_back = device.trim(false);
+    assert_eq!(
+        given_back.given_back_bytes,
+        device.objects.sizes.block_bytes
+    );
+    assert_eq!(device.memory_report().blocks, 0);
+    // The realization refuses `retire`.
+    let watch = Arc::new(Watch::default());
+    watch.quiet.store(true, Ordering::Relaxed);
+    let device = watched_device(&watch);
+    watch.refuse.store(true, Ordering::Relaxed);
+    a_new_block_fails(&device);
+    assert_eq!(watch.refused.load(Ordering::Relaxed), 1);
+    watch.refuse.store(false, Ordering::Relaxed);
+    assert_eq!(
+        device.trim(false).given_back_bytes,
+        device.objects.sizes.block_bytes
+    );
+    assert_eq!(device.memory_report().blocks, 0);
+}
+
+/// Fixed (test): the service points under a critical pressure that follow a block emptied.
+const CRITICAL_SERVICE_POINTS: u32 = 4;
+
+#[test]
+fn trim_retries_only_a_full_queue() {
+    let watch = Arc::new(Watch::default());
+    let device = watched_device(&watch);
+    an_emptied_block(&device);
+    // Critical, the block emptied, a realization that refuses `retire` for good: one try, the
+    // block counted refused, then none again until another block empties.
+    let used = device
+        .backend_ref()
+        .memory()
+        .used_bytes
+        .unwrap_or_else(|| panic!("the reference backend says what it allocated"));
+    reference(&device).set_budget(used);
+    watch.refuse.store(true, Ordering::Relaxed);
+    let refused: u32 = (0..CRITICAL_SERVICE_POINTS)
+        .map(|_| device.serve_objects().trim.refused_blocks)
+        .sum();
+    assert_eq!(device.objects.budget.pressure(), MemoryPressure::Critical);
+    assert_eq!(refused, 1);
+    assert_eq!(watch.refused.load(Ordering::Relaxed), 1);
+    assert_eq!(device.memory_report().blocks, 1, "the block stays open");
 }
 
 /// Makes objects by `make` until a refusal, at most `bound` and one more: how many were made,
