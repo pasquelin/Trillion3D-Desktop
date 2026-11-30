@@ -23,7 +23,7 @@ use super::error::GraphError;
 use super::run::{CompletionPort, RunOutcome};
 use super::spec::RunInput;
 use crate::atomics::{AtomicWord, Atomics, Hardware};
-use crate::participant::{Occupant, Shared, lock, put_cell};
+use crate::participant::{Occupant, Shared, in_task_zone, lock, put_cell};
 use crate::queue::{Band, Shelf, TaskRef, Token};
 
 /// Fixed (structure): the segments the table may ever have (§9): 32 segments doubled from
@@ -1220,21 +1220,11 @@ pub(crate) fn round_again<A: Atomics>(newest: &A::U64, behind: impl FnOnce(u64) 
 /// The name of the task of retirement: the text of its zone and of its window of the probe.
 const RETIREMENT: &str = "task.graph.retire";
 
-/// The arm of the token of the retirement in `run_found`: the zone `task.run` and the window
-/// of the probe named after the task, as for a task of the reserve, then the task itself. No
-/// context of a task is made: the retirement reads none.
+/// The arm of the token of the retirement in `run_found`: the task, under the zone `task.run`
+/// and the window of the probe named after it, as a task of the reserve. No context of a task
+/// is made: the retirement reads none.
 pub(crate) fn run_retirement(shared: &Shared) {
-    let zone = crate::probe::outside(|| {
-        let zone = t3dd_profiling::cpu_zone!("task.run");
-        zone.attach_text(RETIREMENT);
-        zone
-    });
-    #[cfg(feature = "allocation-probe")]
-    let probed = crate::probe::open();
-    shared.graphs.retire_now(shared);
-    #[cfg(feature = "allocation-probe")]
-    crate::probe::close(probed, RETIREMENT);
-    crate::probe::outside(|| drop(zone));
+    in_task_zone(Some(RETIREMENT), || shared.graphs.retire_now(shared));
 }
 
 #[cfg(test)]
@@ -1529,98 +1519,115 @@ mod tests {
         }
     }
 
-    /// Installs in `slot` a graph of a parallel node of eight blocks.
-    fn install_blocks(scheduler: &Scheduler, slot: GraphSlot) {
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
-            "test",
-            vec![NodeSpec::new(
-                "blocks",
-                t3dd_base::ModuleName("test"),
-                NodeKind::Parallel(Box::new(Blocks)),
-            )],
-        )) else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
-        assert!(scheduler.install_graph(slot, bound).is_ok());
+    /// Installs in `slot` a graph of a parallel node of eight blocks: whether it was installed.
+    fn install_blocks(scheduler: &Scheduler, slot: GraphSlot) -> bool {
+        scheduler
+            .compile_graph(GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
+                    "blocks",
+                    t3dd_base::ModuleName("test"),
+                    NodeKind::Parallel(Box::new(Blocks)),
+                )],
+            ))
+            .ok()
+            .and_then(|compiled| compiled.bind(&mut ()).ok())
+            .is_some_and(|bound| scheduler.install_graph(slot, bound).is_ok())
     }
 
     /// A participant W that takes again a place left — whose announcement said `u64::MAX` —
     /// and runs a batch of a graph before its first rest holds that graph in its cache: once
     /// the graph is replaced, the task of retirement keeps it until W rests, so that the last
-    /// reference is never W's. W and the other participant C hand over by a barrier.
+    /// reference is never W's. W and the other participant C hand over by a barrier; each side
+    /// keeps what it sees and the test says it once every hand-over is done, so that a failure
+    /// on one side never leaves the other waiting at the barrier.
     #[test]
     fn a_place_taken_again_never_holds_the_last_reference() {
         let scheduler = threadless(|_| {});
-        let attach = |name| match scheduler
-            .attach_current_thread(AttachedRole::Participant(name), CoreOccupancy::Sleeping)
-        {
-            Ok(attached) => attached,
-            Err(error) => panic!("not attached: {error}"),
+        let attach = |name| {
+            scheduler
+                .attach_current_thread(AttachedRole::Participant(name), CoreOccupancy::Sleeping)
+                .ok()
         };
         // W leaves its place, whose announcement says so, then takes it again.
-        let left = attach("test.w").id();
-        let mut w = attach("test.w");
-        assert_eq!(w.id(), left);
+        let left = attach("test.w").map(|attached| attached.id());
+        let Some(mut w) = attach("test.w") else {
+            panic!("W not attached");
+        };
+        assert_eq!(Some(w.id()), left);
         let (Ok(slot), Ok(empty)) = (
             scheduler.reserve_graph_slot(),
             scheduler.reserve_graph_slot(),
         ) else {
             panic!("no slots");
         };
-        install_blocks(&scheduler, slot);
+        assert!(
+            install_blocks(&scheduler, slot),
+            "the first graph not installed"
+        );
         let graphs = &scheduler.shared.graphs;
+        // A launch refused on the empty slot only rests: whether it was refused so.
         let rest = |attached: &mut AttachedThread| {
-            assert_eq!(
-                attached.run_graph(empty, Band::Frame, VersionBase(0)).err(),
-                Some(GraphError::UnknownGraph)
-            );
+            attached.run_graph(empty, Band::Frame, VersionBase(0)).err()
+                == Some(GraphError::UnknownGraph)
         };
         let turn = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
             let other = scope.spawn(|| {
                 let mut c = attach("test.c");
-                let Ok(ticket) = c.run_graph(slot, Band::Frame, VersionBase(0)) else {
-                    panic!("refused");
-                };
+                let ticket = c
+                    .as_mut()
+                    .and_then(|c| c.run_graph(slot, Band::Frame, VersionBase(0)).ok());
+                let started = ticket.is_some();
                 turn.wait();
                 // W ran a batch; the run ends here.
                 turn.wait();
-                assert!(matches!(
-                    c.wait(ticket),
-                    Ok(RunWait::Finished(RunOutcome::Done))
-                ));
+                let finished = c.as_mut().zip(ticket).is_some_and(|(c, ticket)| {
+                    matches!(c.wait(ticket), Ok(RunWait::Finished(RunOutcome::Done)))
+                });
                 turn.wait();
                 // The graph replaced: C rests, then plays the task of retirement.
                 turn.wait();
-                rest(&mut c);
-                let _ = c.pump(NanoDuration(u64::MAX));
+                let rested = c.as_mut().is_some_and(|c| {
+                    let rested = rest(c);
+                    let _ = c.pump(NanoDuration(u64::MAX));
+                    rested
+                });
                 turn.wait();
                 // W rested: the task it posted runs.
                 turn.wait();
-                let _ = c.pump(NanoDuration(u64::MAX));
+                if let Some(c) = c.as_mut() {
+                    let _ = c.pump(NanoDuration(u64::MAX));
+                }
                 turn.wait();
+                [c.is_some(), started, finished, rested]
             });
             turn.wait();
             // A batch of the run, without a rest: the graph in W's cache.
-            assert_eq!(w.pump(NanoDuration(0)).ran, 1);
+            let ran = w.pump(NanoDuration(0)).ran;
             turn.wait();
             turn.wait();
-            install_blocks(&scheduler, slot);
+            let replaced = install_blocks(&scheduler, slot);
             turn.wait();
             turn.wait();
-            // Read now, said once every hand-over is done: a failure never leaves C waiting.
             let kept = graphs.retired.len();
-            rest(&mut w);
+            let w_rested = rest(&mut w);
             turn.wait();
             turn.wait();
-            assert!(other.join().is_ok());
+            let Ok([attached, started, finished, c_rested]) = other.join() else {
+                panic!("C failed");
+            };
+            assert!(attached, "C not attached");
+            assert!(started, "the run of C refused");
+            assert_eq!(ran, 1, "W ran no batch of the run before its first rest");
+            assert!(finished, "the run of C not finished");
+            assert!(replaced, "the graph not replaced");
+            assert!(c_rested, "C did not rest");
             assert_eq!(
                 kept, 1,
                 "a body was freed while a participant that took a place again may hold it"
             );
+            assert!(w_rested, "W did not rest");
         });
         assert!(
             graphs.retired.is_empty(),
