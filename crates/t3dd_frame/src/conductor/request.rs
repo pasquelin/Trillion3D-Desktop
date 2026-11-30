@@ -150,10 +150,13 @@ impl ImageRequests {
     }
 
     /// Raises again the flag of the stage of place `place`, whose image the scheduler refused:
-    /// the conductor, which alone calls it, serves it at its next cycle. No wake: the retry of
-    /// the image wakes the conductor. A request of the system that comes meanwhile still wakes
-    /// it at rest: this bit is not one of theirs. Relaxed: the conductor reads it on its own
-    /// thread.
+    /// the conductor, which alone calls it, serves it at its next cycle. No wake, and the bit
+    /// does not keep the conductor from sleeping: the next cycle comes by the deadline of the
+    /// retry of the image, or, for a conductor with neither a track nor a stage at a cadence,
+    /// which gives the retry no deadline, by its next wake, whatever brings it; a conductor kept
+    /// awake would spin for as long as the refusal lasts. A request of the system that comes
+    /// meanwhile still wakes it at rest: this bit is not one of theirs. Relaxed: the conductor
+    /// reads it on its own thread.
     pub(crate) fn ask_again(&self, place: usize) {
         if let Some(flag) = self.flag(place) {
             flag.store(true, Ordering::Relaxed);
@@ -355,8 +358,8 @@ mod tests {
         assert!(!woke());
         assert!(!handle.requests.take());
         assert_eq!(taken(&handle.requests, 2), [false, true]);
-        // A refused image asked again wakes nothing: its retry does; a request of the system
-        // that comes meanwhile still wakes the conductor, once.
+        // A refused image asked again wakes nothing; a request of the system that comes
+        // meanwhile still wakes the conductor, once.
         let _ = handle.requests.take();
         handle.requests.ask_again(1);
         assert!(!woke());

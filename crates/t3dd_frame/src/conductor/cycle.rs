@@ -3618,7 +3618,8 @@ impl FrameConductor {
                 stage.refused += 1;
                 if stage.system_asked {
                     // The stage took the request as answered: it is asked again at the next
-                    // cycle, which the retry below wakes.
+                    // cycle, which the deadline of the retry below brings; without a step nor a
+                    // period, the retry has none, and the next wake, whatever brings it, does.
                     self.image_requests.ask_again(usize::from(output.0));
                 }
                 let own = stage.stage.rate().map(period_of);
