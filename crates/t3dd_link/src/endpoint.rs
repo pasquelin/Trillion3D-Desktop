@@ -136,8 +136,8 @@ impl EndpointHandle {
     }
 
     /// Posts a new copy of `link.*`: the loop takes it at its next wake; a value that takes
-    /// effect at the reload of the module (`link.socket_dir`, `link.local_transport`) waits
-    /// for it. Off every frame: a short lock, one copy.
+    /// effect at the reload of the module (`link.socket_dir`, `link.local_transport`,
+    /// `link.max_message_bytes`) waits for it. Off every frame: a short lock, one copy.
     pub fn post_settings(&self, settings: &LinkSettings) {
         *self.0.posted.lock().unwrap_or_else(PoisonError::into_inner) = Some(settings.clone());
         self.0.posts.fetch_add(1, Ordering::AcqRel);
@@ -589,6 +589,13 @@ impl Endpoint {
         Ok(())
     }
 
+    /// The longest message read or written once a connection greeted: `link.max_message_bytes`
+    /// as the endpoint opened, the bound its announcement says to every client; a value posted
+    /// after waits for the module to start again.
+    fn bound(&self) -> u64 {
+        self.announcement.max_message_bytes
+    }
+
     /// The places of connections, from `link.max_connections`.
     fn places(&self) -> usize {
         usize::try_from(self.settings.max_connections()).unwrap_or(usize::MAX)
@@ -796,6 +803,12 @@ impl Endpoint {
         }
     }
 
+    /// The copies of the settings the loop took, for the tests that post some.
+    #[cfg(all(test, unix))]
+    pub(crate) fn settings_taken(&self) -> u64 {
+        self.posts_taken
+    }
+
     /// The connections whose client sent its last byte, for the tests that cut a client.
     #[cfg(all(test, unix))]
     pub(crate) fn inputs_ended(&self) -> usize {
@@ -832,7 +845,10 @@ impl Endpoint {
             let held = u64::try_from(connection.inbox.len()).unwrap_or(u64::MAX);
             let budget = whole.saturating_sub(held);
             if budget == 0 {
-                // A whole message waits that `take_messages` could not take: it refused it.
+                // A message as long as the bound allows is held and not whole: the bound of a
+                // greeting was lowered under it. Judged by the bound now, it is refused; nothing
+                // more is read.
+                self.take_messages(slot);
                 return;
             }
             let read = (&mut connection.stream)
@@ -862,7 +878,7 @@ impl Endpoint {
     fn message_bounds(&self) -> MessageBounds {
         MessageBounds {
             greeting: self.settings.greeting_max_bytes(),
-            greeted: self.settings.max_message_bytes(),
+            greeted: self.bound(),
         }
     }
 
@@ -1069,7 +1085,7 @@ impl Endpoint {
     /// A call: through the one gate with the source of the connection; its envelope now, or
     /// later through the outbound queue or a service of the waits.
     fn call(&mut self, slot: usize, header: &CallHeader, args: &str) {
-        let most = self.settings.max_message_bytes();
+        let most = self.bound();
         let registry = &self.registry;
         let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
             return;
@@ -1118,7 +1134,7 @@ impl Endpoint {
     /// by its key. The source of a connection gone keeps it the same way; an answer nobody can
     /// ask again is counted unclaimed.
     fn route(&mut self, envelope: &Envelope) {
-        let most = self.settings.max_message_bytes();
+        let most = self.bound();
         let owner = envelope.invocation.source;
         let registry = &self.registry;
         let unclaimed = &self.shared.counters.unclaimed;

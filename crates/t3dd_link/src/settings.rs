@@ -233,11 +233,12 @@ pub struct LinkSettings {
 
     /// The longest message read or written: a longer one read is refused `limit_exceeded`
     /// without being read; a longer answer is not written, its call refused
-    /// `link.answer_too_large`.
+    /// `link.answer_too_large`. Takes effect when the module starts again.
     #[reflect(range(65536..=1073741824), unit = "bytes")]
     #[setting(default = 64 * MIB, machine = none,
               origin = "trillion3d: trillion3d-actions-et-mcp.md §6.3",
-              sources = "project", writer = author)]
+              sources = "project", writer = author,
+              takes_effect = reload(module, reason = "the bound is written in the announcement every client reads when it attaches"))]
     pub(crate) max_message_bytes: u64,
 
     /// The keys of request a connection keeps with their results: calling again with one gives

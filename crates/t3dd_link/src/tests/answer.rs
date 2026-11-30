@@ -117,3 +117,43 @@ fn the_client_refuses_a_message_past_the_announced_bound() -> Outcome {
     drop(client);
     Ok(())
 }
+
+#[test]
+fn a_bound_posted_waits_for_the_reload() -> Outcome {
+    let opened = LinkSettings::default();
+    let (registry, _jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(registry, opened.clone())?;
+    let mut raw = stepped.raw()?;
+    send_raw(&mut raw, &hello(&stepped.token))?;
+    let start = Instant::now();
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    // A bound far lower posted and taken: the announcement every client read still says the
+    // bound of the opening, and the endpoint keeps it.
+    let lowered = LinkSettings {
+        max_message_bytes: SMALL_BOUND,
+        ..opened.clone()
+    };
+    stepped.endpoint.handle().post_settings(&lowered);
+    stepped.turn_until(start, |endpoint| endpoint.settings_taken() == 1)?;
+    assert_eq!(
+        stepped.endpoint.announcement().max_message_bytes,
+        opened.max_message_bytes
+    );
+    // A call, and its answer, both past the bound posted and under the one announced: served.
+    let past = usize::try_from(SMALL_BOUND)?;
+    let args = format!(r#"{{"bytes":{past}{:past$}}}"#, "");
+    let mut call = Vec::new();
+    push_call(&mut call, 1, "probe.text.get", &args);
+    send_raw(&mut raw, &call)?;
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut raw)?)?,
+        ToClient::Welcome { .. }
+    ));
+    stepped.turn_until(start, |_| readable(&raw))?;
+    let answer = read_raw(&mut raw)?;
+    match wire::read_to_client(&answer)? {
+        ToClient::Answer { id: 1, envelope } => assert!(envelope.len() > past),
+        other => return Err(format!("{other:?}").into()),
+    }
+    Ok(())
+}
