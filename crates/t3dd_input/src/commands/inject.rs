@@ -276,7 +276,7 @@ impl InputState {
 
 /// Whether the time `given` an event gives lies farther than `window` nanoseconds from `now`,
 /// the acceptance of its call, before or after: at the bound, it passes.
-fn outside_window(given: u64, now: Nanos, window: u64) -> bool {
+pub(crate) fn outside_window(given: u64, now: Nanos, window: u64) -> bool {
     given.abs_diff(now.0) > window
 }
 
