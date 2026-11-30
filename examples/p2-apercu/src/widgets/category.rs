@@ -75,6 +75,9 @@ enum Place {
     Item(usize, usize),
 }
 
+/// The things a search found, each with its category, and what they were found for.
+type ThingsFound = (Vec<(usize, usize)>, Option<Searched>);
+
 /// The things a category lists: all of them, or those a search found there.
 enum Things<'f> {
     /// Every thing, so many.
@@ -187,7 +190,7 @@ pub(crate) struct Shelves {
     /// The things found by the search, category by category in their order, and what they were
     /// found for (where the catalog lies, its count of things, the digest of the words): searched
     /// again only when one of them changes, never at each image.
-    finds: RefCell<(Vec<(usize, usize)>, Option<Searched>)>,
+    finds: RefCell<ThingsFound>,
 }
 
 impl Shelves {
