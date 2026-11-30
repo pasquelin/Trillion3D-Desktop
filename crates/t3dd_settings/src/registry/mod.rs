@@ -274,6 +274,8 @@ pub struct SettingsRegistry {
     /// The former limits, kept to merge the next ones in without allocation.
     pub(crate) limits_spare: Vec<(SettingKey, Limit)>,
     pub(crate) facts: FactSet,
+    /// Moved each time an entry of facts, or a fact that matured, changes at least one value.
+    pub(crate) facts_generation: u64,
     pub(crate) waiting_facts: Vec<WaitingFact>,
     pub(crate) derived_facts: Vec<(&'static str, &'static [&'static str])>,
     pub(crate) fact_readers: Vec<(&'static str, SettingKey)>,
@@ -418,6 +420,13 @@ impl SettingsRegistry {
         &self.facts
     }
 
+    /// The generation of the facts: it moves each time an entry of facts, or a fact that
+    /// matured after `setting.fact_settle_ms`, changes at least one value, and only then. A
+    /// reader that keeps the last it saw knows by one comparison whether any fact changed.
+    pub fn facts_generation(&self) -> u64 {
+        self.facts_generation
+    }
+
     /// When the next fact that gives means back matures: the conductor gives a batch then.
     pub fn next_fact_due(&self) -> Option<Nanos> {
         self.waiting_facts.iter().map(|fact| fact.due).min()
@@ -432,6 +441,22 @@ impl SettingsRegistry {
             .iter()
             .filter(|state| !state.changed.is_clear())
             .map(|state| (state.decl, &state.changed, &*state.reference))
+    }
+
+    /// The set of rank `rank`, when the last batch changed its common values: its declaration,
+    /// its changed fields and its running values. One read, no walk: what node S3 calls for
+    /// each rank `SettingsService::take_changed_sets` gives.
+    pub fn changed_set(
+        &self,
+        rank: usize,
+    ) -> Option<(&'static SettingSetDecl, &FieldBits, &dyn SettingSetValue)> {
+        let state = self.sets.get(rank)?;
+        (!state.changed.is_clear()).then_some((state.decl, &state.changed, &*state.reference))
+    }
+
+    /// The number of sets the registry holds: the most ranks a batch may change.
+    pub fn set_count(&self) -> usize {
+        self.sets.len()
     }
 
     /// Turns the module `module` on or off: a write to its settings while it is off is done,

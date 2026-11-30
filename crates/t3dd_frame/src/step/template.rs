@@ -24,8 +24,8 @@ use t3dd_ecs::{
 };
 use t3dd_settings::{DeclIndex, SettingKey};
 use t3dd_tasks::{
-    BoundGraph, CompiledGraph, ExclusiveTask, FrameTask, GraphSpec, ModulePresence, NodeKind,
-    NodeOrigin, NodeRank, NodeSpec, OrderConstraint, Scheduler,
+    BoundGraph, CompiledGraph, ExclusiveTask, FrameTask, GraphCompiler, GraphSpec, ModulePresence,
+    NodeKind, NodeOrigin, NodeRank, NodeSpec, OrderConstraint, Scheduler,
 };
 
 use super::boundary::BoundaryNode;
@@ -117,6 +117,42 @@ pub struct StepSettings<'a> {
     pub index: &'a DeclIndex,
     /// The value of the integer setting of `key`, as the graph is compiled.
     pub count: &'a dyn Fn(SettingKey) -> Option<u32>,
+}
+
+/// The owned form of `StepTarget`, which a work of the background keeps while it compiles:
+/// the identity of the world, its frozen types and the index of the settings of the build
+/// shared — copied once after the freeze, never by a compilation —, its mode of authority and
+/// the counts of passes read in the registry.
+#[derive(Clone)]
+pub struct OwnedStepTarget {
+    /// The identity of the world.
+    pub world: WorldId,
+    /// Its frozen types.
+    pub types: Arc<FrozenTypes>,
+    /// Its mode of authority.
+    pub authority: AuthorityCheck,
+    /// The settings the counts of passes are read in.
+    pub settings: OwnedStepSettings,
+}
+
+/// The owned form of `StepSettings`: the index of the settings of the build, and the count of
+/// passes read for each setting of passes a system of the graph names.
+#[derive(Clone)]
+pub struct OwnedStepSettings {
+    /// The index of the settings of the build.
+    pub index: Arc<DeclIndex>,
+    /// The count of passes of each setting of passes named, as read in the registry.
+    pub counts: Vec<(SettingKey, u32)>,
+}
+
+impl OwnedStepSettings {
+    /// The count read for `key`; `None` for a setting not read.
+    pub fn count(&self, key: SettingKey) -> Option<u32> {
+        self.counts
+            .iter()
+            .find(|(read, _)| *read == key)
+            .map(|&(_, count)| count)
+    }
 }
 
 /// A system of the step, and the flag of presence of its module: a node of a module absent
@@ -1142,15 +1178,29 @@ impl StepGraph {
         scheduler: &Scheduler,
         hook: Option<(TrackId, &mut dyn TrackHook)>,
     ) -> Result<CompiledStep, FrameError> {
+        self.compile_with(&scheduler.graph_compiler(), hook)
+    }
+
+    /// Compiles the graph as `compile` does, by `compiler`, without the scheduler in hand: a
+    /// work of the background compiles it while the facade keeps the scheduler.
+    ///
+    /// # Errors
+    ///
+    /// Those of `compile`.
+    pub fn compile_with(
+        self,
+        compiler: &GraphCompiler,
+        hook: Option<(TrackId, &mut dyn TrackHook)>,
+    ) -> Result<CompiledStep, FrameError> {
         if let Some((track, hook)) = hook {
             hook.validate_graph(track, &self.spec)?;
         }
-        let lanes = u32::try_from(scheduler.participant_slots())
+        let lanes = u32::try_from(compiler.participant_slots())
             .map_err(|_| errors::of_code(t3dd_ecs::codes::FULL, "the lanes of the participants"))?;
         if let Some(cases) = self.publish_cases {
             let _ = crate::publish::say_cases_short(cases, lanes);
         }
-        let graph = scheduler
+        let graph = compiler
             .compile_graph(self.spec)
             .map_err(|error| errors::of_code(error.code(), "the scheduler"))?;
         Ok(CompiledStep {
@@ -1159,7 +1209,7 @@ impl StepGraph {
             systems: self.systems,
             families: self.families,
             layout: self.layout,
-            clock: scheduler.clock(),
+            clock: compiler.clock(),
             lanes,
         })
     }
@@ -1288,7 +1338,8 @@ fn place_commands(world: &mut World, commands: Option<BoundaryCommands>) {
 
 #[cfg(test)]
 mod tests {
-    use super::topological;
+    use super::{StepTarget, StepTemplate, topological};
+    use crate::step::tests::{Outcome, scheduler, world};
 
     /// The order of the items, as the walk of every item at each step gave it before the file
     /// of the items ready: kept here only, to show the file gives the same order.
@@ -1351,5 +1402,28 @@ mod tests {
                 "graph {graph}"
             );
         }
+    }
+
+    /// The graph of steps compiled by the handle of compilation holds what the handle reads of
+    /// its scheduler: a lane for each place of a participant, and the clock of the scheduler.
+    #[test]
+    fn compiled_steps_hold_the_lanes_and_the_clock_of_their_compiler() -> Outcome {
+        let (scheduler, _me, _port, _keep) = scheduler()?;
+        let existing = world(0)?;
+        let compiled = StepTemplate::ordinary()
+            .assemble(&StepTarget::of(&existing), &[])?
+            .compile_with(&scheduler.graph_compiler(), None)?;
+        assert_eq!(
+            usize::try_from(compiled.lanes)?,
+            scheduler.participant_slots()
+        );
+        let before = scheduler.clock().now();
+        let read = compiled.clock.now();
+        let after = scheduler.clock().now();
+        assert!(
+            before <= read && read <= after,
+            "the graph holds another clock"
+        );
+        Ok(())
     }
 }

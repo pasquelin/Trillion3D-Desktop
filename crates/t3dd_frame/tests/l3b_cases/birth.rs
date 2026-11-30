@@ -44,6 +44,8 @@ struct Facade {
     births: Vec<TrackBirth>,
     graphs: Option<(TrackId, CompiledTrackGraphs)>,
     back: Vec<ServiceBundle>,
+    /// The tracks whose graph of steps the conductor said installed, in the order it said.
+    installed: Vec<TrackId>,
 }
 
 impl ServiceSource for Facade {
@@ -69,6 +71,10 @@ impl ServiceSource for Facade {
 
     fn give_back(&mut self, bundle: ServiceBundle) {
         self.back.push(bundle);
+    }
+
+    fn step_graph_installed(&mut self, track: TrackId) {
+        self.installed.push(track);
     }
 }
 
@@ -101,6 +107,7 @@ fn main_rig() -> (Rig, Facade, Arc<Registry>) {
         births: Vec::new(),
         graphs: None,
         back: Vec::new(),
+        installed: Vec::new(),
     };
     // A first lot of service applies the value written.
     rig.ask_service(main);
@@ -303,6 +310,27 @@ fn service_graph_installed_between_lots() {
                 .filter_map(|bundle| bundle.graphs.as_deref())
                 .all(CompiledTrackGraphs::is_empty)
         );
+    });
+}
+
+#[test]
+fn installed_step_graphs_are_told() {
+    within(|| {
+        let (mut rig, mut facade, _) = main_rig();
+        let service = service_graph(&rig, ServiceTemplate::track());
+        let (track, _) = add_served_track(&mut rig, "l3b.told", &[core(&AWAKE)], false, service);
+        let start = rig.conductor.time();
+        rig.settle_with(&mut facade, start);
+        // Lots that carry no graph of steps tell nothing.
+        assert!(!facade.installed.contains(&track));
+        let graphs = graphs_of(&mut rig, track, None);
+        facade.graphs = Some((track, graphs));
+        for step in 1..4 {
+            rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
+        }
+        // The graph the lot carried, installed on its return, is told once.
+        let told = facade.installed.iter().filter(|&&of| of == track).count();
+        assert_eq!(told, 1);
     });
 }
 
