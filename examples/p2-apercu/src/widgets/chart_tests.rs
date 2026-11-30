@@ -761,6 +761,55 @@ const ROW: TreeSpec<'static> = TreeSpec {
 };
 
 #[test]
+fn a_tree_row_with_a_button_at_its_end_presses_it_without_choosing_the_row() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 300, look.control);
+    let mut row = TreeRow::default();
+    let plus = Some(Icon::Plus);
+    let side = look.control_inline;
+    let button = Rect::new(
+        rect.right() - look.tab_padding - side,
+        (rect.h - side) / 2,
+        side,
+        side,
+    );
+    assert_eq!(
+        row.event_with(Event::Down(center(button), NONE), &look, rect, (&ROW, plus)),
+        RowIntent::None,
+        "a press on the button does not choose the row"
+    );
+    assert_eq!(
+        row.event_with(Event::Up(center(button), NONE), &look, rect, (&ROW, plus)),
+        RowIntent::Action
+    );
+    // The eye moves before the button; the name gives way to both.
+    let eye = (
+        (button.x - look.gap / 2 - side / 2) as f32,
+        (look.control / 2) as f32,
+    );
+    row.event_with(Event::Down(eye, NONE), &look, rect, (&ROW, plus));
+    assert_eq!(
+        row.event_with(Event::Up(eye, NONE), &look, rect, (&ROW, plus)),
+        RowIntent::Show(false)
+    );
+    let name = TreeRow::name_rect_with(&look, rect, (&ROW, plus));
+    assert!(name.right() < TreeRow::name_rect(&look, rect, &ROW).right());
+    assert!(name.right() <= eye.0 as i64 - side / 2);
+    // Drawn at rest, its glyph shows.
+    let mut canvas = canvas(300, look.control as u32);
+    canvas.fill(0, 0, 300, look.control, look.panel);
+    let plain = TreeSpec {
+        chosen: false,
+        ..ROW
+    };
+    TreeRow::default().draw_with(&mut canvas, (&text, &look), rect, (&plain, plus), None);
+    let inked = (button.x..button.right())
+        .flat_map(|x| (button.y..button.bottom()).map(move |y| (x, y)))
+        .any(|(x, y)| canvas.pixel(x, y) != Some(look.panel));
+    assert!(inked, "the « + » is drawn at rest");
+}
+
+#[test]
 fn a_tree_row_folds_shows_chooses_and_asks_to_be_renamed() {
     let look = Look::chart(1.0);
     let rect = Rect::new(0, 0, 300, look.control);
