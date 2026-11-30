@@ -272,8 +272,9 @@ pub(crate) enum TreeIntent {
     None,
     /// What the row at the index means.
     Row(usize, RowIntent),
-    /// The menu of the row at the index is asked, or of the tree under its rows.
-    Menu(Option<usize>),
+    /// The menu of the row at the index is asked, or of the tree under its rows, at the point
+    /// pressed (in the pixels of the window): the caller asks the system for it there.
+    Menu(Option<usize>, (i64, i64)),
     /// The rows chosen are to be removed.
     Remove,
     /// Every row is to be chosen.
@@ -410,7 +411,7 @@ impl ScrolledTree {
         match event {
             Event::Secondary(..) => {
                 return if rows.view.contains(point) {
-                    TreeIntent::Menu(at)
+                    TreeIntent::Menu(at, (point.0 as i64, point.1 as i64))
                 } else {
                     TreeIntent::None
                 };

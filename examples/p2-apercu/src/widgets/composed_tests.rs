@@ -322,7 +322,13 @@ fn a_tree_folds_by_a_chevron_scrolls_by_the_wheel_and_asks_its_menu() {
     );
     assert_eq!(
         play(&mut tree, Event::Secondary(on_row(&look, rect, 1), NONE)),
-        TreeIntent::Menu(Some(4))
+        TreeIntent::Menu(
+            Some(4),
+            (
+                on_row(&look, rect, 1).0 as i64,
+                on_row(&look, rect, 1).1 as i64
+            )
+        )
     );
     // A short tree: under its rows, the menu of the tree.
     let short = Forest::new(2);
@@ -334,7 +340,13 @@ fn a_tree_folds_by_a_chevron_scrolls_by_the_wheel_and_asks_its_menu() {
             rect,
             &short
         ),
-        TreeIntent::Menu(None)
+        TreeIntent::Menu(
+            None,
+            (
+                on_row(&look, rect, 5).0 as i64,
+                on_row(&look, rect, 5).1 as i64
+            )
+        )
     );
 }
 
