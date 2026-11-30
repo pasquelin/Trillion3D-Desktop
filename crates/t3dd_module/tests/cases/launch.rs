@@ -79,7 +79,8 @@ static P_LONG: PresentModule = present(
 );
 
 /// A preparation the scheduler refuses at the launch fails the launch and its switch-on with the
-/// code of the refusal itself, whatever the length of the name of its module: the change it
+/// code of the refusal itself, whatever the length of the name of its module: the switch-on is
+/// said failed — `module.start_failed`, the invocation 0 of the launch — and the change it
 /// records — `module.stopped` — says the head of that code, not of a code that wraps it in a
 /// message; the module stays off, never prepared.
 #[test]
@@ -89,21 +90,26 @@ fn a_launch_refusal_says_the_code_of_the_scheduler() -> Outcome {
     let mut host = ModuleHost::declare(&[&P_LONG], DIRECTORY, values(), clock)?;
     let commands = Arc::new(board_registry(&host, DIRECTORY)?);
     host.attach_commands(Arc::clone(&commands));
-    let mut heard = Heard::of(&commands, &["module.stopped"])?;
+    let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
     let launched = prepare_every(&mut host, &scheduler, &commands, clock);
     assert_eq!(
         launched.err().map(|error| error.code),
         Some(codes::STEP_FAILED)
     );
-    let said: Vec<u64> = heard
+    let refused = head_of(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER.as_str());
+    let said: Vec<(usize, u64, u64)> = heard
         .said(&commands)
         .iter()
-        .map(|(_, words)| words[5])
+        .map(|(topic, words)| match topic {
+            // `module.start_failed`: the invocation, then the code.
+            0 => (0, words[2], words[3]),
+            // `module.stopped`: the code last.
+            _ => (1, 0, words[5]),
+        })
         .collect();
-    assert_eq!(
-        said,
-        [head_of(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER.as_str())]
-    );
+    assert!(said.contains(&(0, 0, refused)), "{said:?}");
+    assert!(said.contains(&(1, 0, refused)), "{said:?}");
+    assert_eq!(said.len(), 2, "{said:?}");
     assert_eq!(
         host.board()
             .state_of("a_module_whose_name_is_long_enough_to_cut_a_message"),

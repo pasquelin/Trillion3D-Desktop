@@ -944,10 +944,11 @@ impl ModuleBoard {
         (0..self.entries.len())
             .filter(|&at| {
                 wanted[at]
-                    && self
-                        .entries
-                        .get(at)
-                        .is_some_and(|entry| !entry.byte().is_on_or_starting())
+                    && self.entries.get(at).is_some_and(|entry| {
+                        // A switch-on that fell while its preparation runs is asked again:
+                        // its outcome decides.
+                        !entry.byte().is_on_or_starting() || !entry.asked_on()
+                    })
             })
             .collect()
     }

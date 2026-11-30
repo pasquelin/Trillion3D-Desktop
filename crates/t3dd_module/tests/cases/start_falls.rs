@@ -1,0 +1,396 @@
+//! The ends of a switch-on that falls: a launch that fails cancels every switch-on it began,
+//! each said on its own; a switch-on that fell while its preparation runs, asked on again, is
+//! played at its outcome and forgets the cause of its fall; asked off, its switch-off is said by
+//! its invocation; a job of a preparation refused while the host runs asks no lot more.
+
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+use super::blocked::Kept;
+use super::common::{
+    CAUSE_COMMAND, CAUSE_FAILURE, DIRECTORY, Fault, Heard, Inert, Latch, Latched, Log, Outcome,
+    TRACK, UNCHANGED, Witness, ask, behind, board_registry, closed, head_of, history,
+    prepare_every, present, said_host, scheduler, scheduler_refusing_preparations, serve,
+    serve_only, serve_until, until, values, witness, world,
+};
+use std::sync::Arc;
+use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_command::EVENT_PAYLOAD_WORDS;
+use t3dd_module::{
+    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
+    PreparedModule, PresentModule, ServiceContext, Switch, codes,
+};
+
+/// Every `module.start_failed` heard: the place of the module and the code.
+fn starts_failed(said: &[(usize, [u64; EVENT_PAYLOAD_WORDS])]) -> Vec<[u64; 2]> {
+    said.iter()
+        .filter(|(topic, _)| *topic == 0)
+        .map(|(_, words)| [words[0], words[3]])
+        .collect()
+}
+
+/// A module whose preparation says it blocked, keeping a `Kept`.
+struct BlocksAtLaunch {
+    drops: &'static AtomicUsize,
+}
+
+impl ModuleDefinition for BlocksAtLaunch {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Err(context.blocked(
+            "test_launch_card",
+            t3dd_base::message!("no card of the tests at the launch"),
+            Some(Box::new(Kept {
+                number: 0,
+                dropped: self.drops,
+            })),
+        ))
+    }
+}
+
+static PREPARED_LOG: Log = Log::new();
+static PREPARED: Witness = witness("prepared_at_launch", &PREPARED_LOG);
+static P_PREPARED: PresentModule = present("prepared_at_launch", &[], &PREPARED);
+static BLOCKED_DROPS: AtomicUsize = AtomicUsize::new(0);
+static BLOCKED: BlocksAtLaunch = BlocksAtLaunch {
+    drops: &BLOCKED_DROPS,
+};
+static P_BLOCKED: PresentModule = present("blocked_at_launch", &[], &BLOCKED);
+static LATER_LOG: Log = Log::new();
+static LATER: Witness = Witness {
+    fault: Fault::Prepare,
+    ..witness("failing_later", &LATER_LOG)
+};
+static P_LATER: PresentModule = present(
+    "failing_later",
+    &["prepared_at_launch", "blocked_at_launch"],
+    &LATER,
+);
+
+/// A launch whose second rank fails: the module that fails says its own code; then each
+/// switch-on the launch began — one prepared and not installed, one blocked — is cancelled in
+/// the reverse order of the sort and says it on its own (`module.start_cancelled`, never the
+/// fall of a requirement); what the blocked one kept drops; every module is off.
+#[test]
+fn a_failed_launch_says_every_start_it_cancels() -> Outcome {
+    let scheduler = scheduler()?;
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(
+        &[&P_PREPARED, &P_BLOCKED, &P_LATER],
+        DIRECTORY,
+        values(),
+        clock,
+    )?;
+    let commands = Arc::new(board_registry(&host, DIRECTORY)?);
+    host.attach_commands(Arc::clone(&commands));
+    let mut heard = Heard::of(&commands, &["module.start_failed"])?;
+    let launched = prepare_every(&mut host, &scheduler, &commands, clock);
+    assert_eq!(
+        launched.err().map(|error| error.code),
+        Some(codes::STEP_FAILED)
+    );
+    let place = |name: &str| -> Outcome<u64> {
+        Ok(u64::try_from(
+            host.board().place_of(name).ok_or("a module of the test")?,
+        )?)
+    };
+    let cancelled = head_of(codes::START_CANCELLED.as_str());
+    // The reverse order of the sort: the later place first.
+    let (prepared, blocked) = (place("prepared_at_launch")?, place("blocked_at_launch")?);
+    let later_first = (prepared.max(blocked), prepared.min(blocked));
+    assert_eq!(
+        starts_failed(&heard.said(&commands)),
+        [
+            [place("failing_later")?, head_of("witness.failed")],
+            [later_first.0, cancelled],
+            [later_first.1, cancelled],
+        ]
+    );
+    assert_eq!(BLOCKED_DROPS.load(Ordering::Relaxed), 1);
+    for name in ["prepared_at_launch", "blocked_at_launch", "failing_later"] {
+        assert_eq!(
+            host.board().state_of(name),
+            Some(ModuleState::Off),
+            "{name}"
+        );
+    }
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// Asks `name` on by the board, for `invocation`: the modules the switch takes.
+fn enable(host: &ModuleHost, name: &str, invocation: u64) -> Outcome<usize> {
+    let switch = Switch {
+        on: true,
+        cascade: false,
+        dry_run: false,
+        invocation,
+    };
+    Ok(host.board().request(name, switch)?.len())
+}
+
+static AGAIN_LATCH: Latch = Latch::new();
+static AGAIN: Latched = Latched {
+    latch: &AGAIN_LATCH,
+    shapes_graphs: false,
+};
+static P_AGAIN: PresentModule = present("fallen_again", &[], &AGAIN);
+
+/// The invocation that asks the fallen module on again.
+const ON_AGAIN: u64 = 32;
+
+/// A switch-on that fell — its graphs refused — while its preparation runs, asked on again
+/// before its outcome: the command takes it, no second preparation is posted, and its outcome
+/// installs it, under the invocation of the new switch-on.
+#[test]
+fn enable_while_a_failed_start_ends_is_played_at_its_outcome() -> Outcome {
+    let scheduler = scheduler()?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let again_latch = AGAIN_LATCH.held();
+    let (mut host, commands) = said_host(&[&P_AGAIN], false, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let place = u32::try_from(host.board().place_of("fallen_again").ok_or("the module")?)?;
+    ask(&host, "fallen_again", true, 31)?;
+    // A lot with no graphs said in force: the switch-on waits for those the test refuses.
+    serve_only(&mut host, &mut ctx);
+    assert!(until(|| AGAIN_LATCH.prepared() == 1));
+    host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
+    assert_eq!(enable(&host, "fallen_again", ON_AGAIN)?, 1);
+    again_latch.open();
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "fallen_again",
+        ModuleState::On
+    ));
+    assert_eq!(AGAIN_LATCH.prepared(), 1, "one preparation only");
+    assert_eq!(
+        history(&host).last(),
+        Some(&(
+            place,
+            ChangeCause::Command {
+                invocation: ON_AGAIN
+            }
+        ))
+    );
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// A module whose first preparation waits behind `first`, then asks its service and says itself
+/// blocked; every later preparation waits behind `second` and runs.
+struct Rebound {
+    first: &'static Latch,
+    second: &'static Latch,
+    prepared: &'static AtomicUsize,
+}
+
+impl ModuleDefinition for Rebound {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        if self.prepared.fetch_add(1, Ordering::AcqRel) > 0 {
+            self.second.pass()?;
+            return Ok(Box::new(Inert));
+        }
+        self.first.pass()?;
+        // Kept while it prepares: the next pass prepares it again, for the same life.
+        context.opener().request_service();
+        Err(context.blocked(
+            "test_rebound_card",
+            t3dd_base::message!("no card of the tests yet"),
+            None,
+        ))
+    }
+}
+
+static REBOUND_FIRST: Latch = Latch::new();
+static REBOUND_SECOND: Latch = Latch::new();
+static REBOUND_PREPARED: AtomicUsize = AtomicUsize::new(0);
+static REBOUND: Rebound = Rebound {
+    first: &REBOUND_FIRST,
+    second: &REBOUND_SECOND,
+    prepared: &REBOUND_PREPARED,
+};
+static P_REBOUND: PresentModule = present("rebound", &[], &REBOUND);
+
+/// The invocation that asks the module off at last.
+const OFF_AT_LAST: u64 = 35;
+
+/// A switch-on that fell while its preparation runs, asked on again, blocked at its outcome,
+/// prepared again for the same life, then asked off: the end recorded is that switch-off, with
+/// the code of a switch-on cancelled — the cause of its fall was forgotten when it was taken
+/// up again.
+#[test]
+fn a_start_taken_again_forgets_the_cause_of_its_fall() -> Outcome {
+    let scheduler = scheduler()?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let rebound_first = REBOUND_FIRST.held();
+    let rebound_second = REBOUND_SECOND.held();
+    let (mut host, commands) = said_host(&[&P_REBOUND], false, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let place = u32::try_from(host.board().place_of("rebound").ok_or("the module")?)?;
+    ask(&host, "rebound", true, 33)?;
+    serve_only(&mut host, &mut ctx);
+    assert!(until(|| REBOUND_PREPARED.load(Ordering::Acquire) == 1));
+    host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
+    assert_eq!(enable(&host, "rebound", 34)?, 1);
+    rebound_first.open();
+    assert!(
+        until(|| {
+            serve(&mut host, &mut ctx);
+            REBOUND_PREPARED.load(Ordering::Acquire) == 2
+        }),
+        "the blocked module was never prepared again"
+    );
+    let mut heard = Heard::of(&commands, &["module.stopped"])?;
+    ask(&host, "rebound", false, OFF_AT_LAST)?;
+    serve(&mut host, &mut ctx);
+    rebound_second.open();
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "rebound",
+        ModuleState::Off
+    ));
+    assert_eq!(
+        history(&host).last(),
+        Some(&(
+            place,
+            ChangeCause::Command {
+                invocation: OFF_AT_LAST
+            }
+        ))
+    );
+    let said: Vec<[u64; 2]> = heard
+        .said(&commands)
+        .iter()
+        .map(|(_, words)| [words[4], words[5]])
+        .collect();
+    assert_eq!(
+        said,
+        [[
+            CAUSE_COMMAND | UNCHANGED,
+            head_of(codes::START_CANCELLED.as_str())
+        ]]
+    );
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static OFF_LATCH: Latch = Latch::new();
+static OFF: Latched = Latched {
+    latch: &OFF_LATCH,
+    shapes_graphs: false,
+};
+static P_OFF: PresentModule = present("fallen_off", &[], &OFF);
+
+/// The invocation that asks the fallen module off.
+const OFF_ASKED: u64 = 42;
+
+/// A switch-on that fell while its preparation runs, asked off before its outcome: at its
+/// outcome, the end recorded is its fall, and a `module.stopped` carries the invocation of the
+/// switch-off, the module never having run; no second `module.start_failed`.
+#[test]
+fn disable_while_a_failed_start_ends_says_its_stop() -> Outcome {
+    let scheduler = scheduler()?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let off_latch = OFF_LATCH.held();
+    let (mut host, commands) = said_host(&[&P_OFF], false, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let place = u32::try_from(host.board().place_of("fallen_off").ok_or("the module")?)?;
+    ask(&host, "fallen_off", true, 41)?;
+    serve_only(&mut host, &mut ctx);
+    assert!(until(|| OFF_LATCH.prepared() == 1));
+    let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
+    host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
+    ask(&host, "fallen_off", false, OFF_ASKED)?;
+    off_latch.open();
+    assert!(behind(&scheduler)?);
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        !host.board().pending()
+    }));
+    assert_eq!(history(&host).last(), Some(&(place, ChangeCause::Failure)));
+    let said = heard.said(&commands);
+    let refused = head_of(codes::GRAPHS_REFUSED.as_str());
+    // The fall: its switch-on said failed once, by the invocation that asked it.
+    let failed: Vec<[u64; 2]> = said
+        .iter()
+        .filter(|(topic, _)| *topic == 0)
+        .map(|(_, words)| [words[2], words[3]])
+        .collect();
+    assert_eq!(failed, [[41, refused]], "{said:?}");
+    let stopped: Vec<[u64; 3]> = said
+        .iter()
+        .filter(|(topic, _)| *topic == 1)
+        .map(|(_, words)| [words[2], words[4], words[5]])
+        .collect();
+    assert_eq!(
+        stopped,
+        [
+            // The end recorded at its outcome: the fall.
+            [0, CAUSE_FAILURE | UNCHANGED, refused],
+            // The switch-off, done, by its invocation.
+            [OFF_ASKED, CAUSE_COMMAND | UNCHANGED, 0],
+        ],
+        "{said:?}"
+    );
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static REFUSED_LOG: Log = Log::new();
+static REFUSED: Witness = witness("refused_in_play", &REFUSED_LOG);
+static P_REFUSED: PresentModule = present("refused_in_play", &[], &REFUSED);
+
+/// A switch-on whose job the scheduler refuses while the host runs fails in the lot that posts
+/// it; the « interrupted » of the job dropped asks no lot more: one lot, then rest.
+#[test]
+fn a_job_refused_in_play_wakes_no_lot_more() -> Outcome {
+    let scheduler = scheduler_refusing_preparations()?;
+    let (mut host, commands) = said_host(&[&P_REFUSED], false, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "refused_in_play", true, 51)?;
+    assert!(host.board().pending());
+    assert_eq!(serve_only(&mut host, &mut ctx).failed, 1);
+    assert!(!host.board().pending(), "the refused job asks a lot more");
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}

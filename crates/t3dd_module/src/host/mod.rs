@@ -355,6 +355,7 @@ impl ModuleHost {
             results: BoundedQueue::new(capacity),
             waiter: OnceLock::new(),
             board: Arc::clone(&board),
+            handing: core::sync::atomic::AtomicU32::new(0),
         });
         let count = modules.len();
         let grace = crate::settings::ModuleStateSettings::default().thread_stop_grace_ms;

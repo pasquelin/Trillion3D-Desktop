@@ -213,8 +213,9 @@ impl ModuleHost {
                     entry.set_mark(generation);
                 }
                 if let Err(error) = self.post(place, inputs(name), false) {
-                    // Refused, it goes back off with the code of the refusal; those of its rank
-                    // posted are awaited first.
+                    // Refused, it goes back off with the code of the refusal, said failed; those
+                    // of its rank posted are awaited first.
+                    self.modules[place].starting = true;
                     self.fail_start(place, ChangeCause::Failure, error.code, None);
                     failure = Some(step_failed("prepare", name, &error));
                     break;
@@ -1219,7 +1220,10 @@ impl ModuleHost {
             priority: t3dd_command::JobPriority::Normal,
             blocking: true,
         };
+        // A job refused drops in `spawn_job`, on this thread: its outcome wakes nobody.
+        self.outcomes.handing.store(instance, Ordering::Relaxed);
         let spawned = spawner.spawn_job(Box::new(job), traits);
+        self.outcomes.handing.store(0, Ordering::Relaxed);
         if spawned.is_err() && !again {
             // The absences an earlier life left in the box are said again by the end.
             self.end_life(place, None);
@@ -1266,6 +1270,9 @@ impl ModuleHost {
             drop_caught((prepared, offered, blocked));
             return Ok(false);
         }
+        // The end kept for a fall of this preparation is taken with its outcome: a module asked
+        // on again since takes its switch-on up again, and forgets the cause of its fall.
+        let cancelled = module.cancelled.take();
         let name = module.present.name;
         if took > self.values.prepare_warn {
             t3dd_journal::journal!(
@@ -1292,11 +1299,14 @@ impl ModuleHost {
                 .entries
                 .get(place)
                 .map_or(0, BoardEntry::take_stop);
-            let (cause, code) = self.modules[place]
-                .cancelled
-                .take()
-                .unwrap_or((cause_of(stopped), codes::START_CANCELLED));
+            let fell = cancelled.is_some();
+            let (cause, code) = cancelled.unwrap_or((cause_of(stopped), codes::START_CANCELLED));
             self.fail_start(place, cause, code, facts);
+            if fell && stopped != 0 {
+                // Asked off after its fall: the end recorded is the fall; the switch-off is said
+                // done, by its invocation, the module never having run.
+                self.say_without_record(place, RecordedState::Off, stopped, None);
+            }
             return Ok(true);
         }
         match prepared {
@@ -1597,23 +1607,17 @@ impl ModuleHost {
         }
     }
 
-    /// Drops every value prepared and not installed: the modules go back off. A module blocked
-    /// at the launch has its switch-on cancelled: what it kept drops, its life ends.
+    /// Cancels every switch-on the failed launch began, in the reverse order of the sort, as
+    /// stops go: each module prepared and not installed, or blocked, says its own cancellation
+    /// (`module.start_failed`, `module.start_cancelled`, the cause « start of the host »), what
+    /// it prepared or kept drops caught, its life ends; never a requirement that fell before it.
     fn drop_prepared(&mut self) {
-        for place in 0..self.modules.len() {
-            if matches!(self.modules[place].phase, Phase::Blocked(_)) {
+        for place in (0..self.modules.len()).rev() {
+            if matches!(
+                self.modules[place].phase,
+                Phase::Prepared(_) | Phase::Blocked(_)
+            ) {
                 self.fail_start(place, ChangeCause::HostStart, codes::START_CANCELLED, None);
-            } else if matches!(self.modules[place].phase, Phase::Prepared(_)) {
-                drop_caught(core::mem::replace(
-                    &mut self.modules[place].phase,
-                    Phase::Off,
-                ));
-                self.modules[place].starting = false;
-                self.end_life(place, None);
-                self.ask(place, false);
-                if let Some(entry) = self.board.entries.get(place) {
-                    entry.set_byte(StateByte::Off);
-                }
             }
         }
     }
