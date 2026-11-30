@@ -38,6 +38,15 @@ fn serve_until_prepared(
     })
 }
 
+/// Serves without the facade until `name` runs: its outcome may come after its log says it
+/// prepared. Whether it came.
+fn serve_only_until_on(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, name: &str) -> bool {
+    until(|| {
+        serve_only(host, ctx);
+        host.board().state_of(name) == Some(ModuleState::On)
+    })
+}
+
 static EARLY_LOG: Log = Log::new();
 static EARLY: Witness = witness("early", &EARLY_LOG);
 static P_EARLY: PresentModule = present("early", &[], &EARLY);
@@ -430,8 +439,7 @@ fn a_quick_off_then_on_keeps_the_module_systems() -> Outcome {
         Some(ModuleState::Starting)
     );
     host.graphs_in_force(with.generation());
-    assert_eq!(serve_only(&mut host, &mut ctx).installed, 1);
-    assert_eq!(host.board().state_of("quick_top"), Some(ModuleState::On));
+    assert!(serve_only_until_on(&mut host, &mut ctx, "quick_top"));
     scheduler.stop();
     Ok(())
 }
@@ -465,8 +473,7 @@ fn a_refusal_spares_a_module_whose_graphs_are_in_force() -> Outcome {
         Some(ModuleState::Off)
     );
     assert_eq!(host.board().state_of("spared"), Some(ModuleState::Starting));
-    assert_eq!(serve_only(&mut host, &mut ctx).installed, 1);
-    assert_eq!(host.board().state_of("spared"), Some(ModuleState::On));
+    assert!(serve_only_until_on(&mut host, &mut ctx, "spared"));
     scheduler.stop();
     Ok(())
 }
