@@ -149,11 +149,8 @@ fn a_number_is_read_with_the_decimal_sign_of_the_language() {
     };
     let mut english = Look::chart(1.0);
     english.decimal = '.';
-    // In English a comma parts thousands: never 1.
-    assert_eq!(
-        typed(&english, "1,000"),
-        [Intent::Changed(1000.0), Intent::Committed(1000.0)]
-    );
+    // In English a comma is no number: the value of before comes back, never 1 nor 1000.
+    assert_eq!(typed(&english, "1,000"), [Intent::Cancelled(3.0)]);
     assert_eq!(
         typed(&english, "1.5"),
         [Intent::Changed(1.5), Intent::Committed(1.5)]
@@ -168,6 +165,60 @@ fn a_number_is_read_with_the_decimal_sign_of_the_language() {
         typed(&french, "2.25"),
         [Intent::Changed(2.25), Intent::Committed(2.25)]
     );
+}
+
+#[test]
+fn a_simple_expression_typed_is_worked_out_and_one_that_is_not_brings_back_the_value() {
+    let text = text(1.0);
+    let look = Look::chart(1.0);
+    let spec = NumberSpec {
+        exact_typing: true,
+        ..NumberSpec::new(1.0, 2)
+    };
+    let inside = (40.0, 20.0);
+    let committed = |typed: &str| {
+        let mut field = NumberField::new(3.0);
+        let events = [
+            Event::Down(inside, NONE),
+            Event::Up(inside, NONE),
+            Event::Key(Key::Letter('a'), COMMAND),
+            Event::Text(typed),
+            Event::Key(Key::Enter, NONE),
+        ];
+        play_number(&mut field, &events, &spec, &look, &text)
+            .last()
+            .copied()
+    };
+    for (typed, value) in [
+        ("2*3", 6.0),
+        ("10/4", 2.5),
+        ("1+2-3", 0.0),
+        ("2+3*4", 14.0),
+        ("-(1+1)*2", -4.0),
+        ("1,5*2", 3.0),
+        ("+=5", 8.0),
+        ("-=1", 2.0),
+        ("*=2", 6.0),
+        ("/=2", 1.5),
+    ] {
+        assert_eq!(
+            committed(typed),
+            Some(Intent::Committed(value)),
+            "{typed} from 3"
+        );
+    }
+    for typed in ["1/0", "/=0", "2*", "abc", "3)", "(3"] {
+        assert_eq!(
+            committed(typed),
+            Some(Intent::Cancelled(3.0)),
+            "{typed}: the value of before"
+        );
+    }
+    // Read at each key typed: nothing allocated.
+    let counted = allocation_counter::measure(|| {
+        assert_eq!(read_number("-(1,5+2)*2e1", ',', 3.0), Some(-70.0));
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
 #[test]

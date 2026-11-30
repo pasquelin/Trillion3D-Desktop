@@ -762,6 +762,140 @@ pub(crate) fn write_number(
     Ok(())
 }
 
+/// Reads `text` typed in a field of a number, its decimal sign `sign`: the one reading of a number
+/// typed, whatever field holds it. A point is always a decimal sign, the decimal sign of the
+/// language too; a comma that is not it makes no number (it never parts thousands). A simple
+/// expression is worked out (`2*3`, `10/4`, `1+2-3`, brackets, a sign before a term), and
+/// `+=`, `-=`, `*=`, `/=` before one act on `current`. `None` for what is no number, a division by
+/// zero, or a value out of range. No allocation.
+pub(crate) fn read_number(text: &str, sign: char, current: f64) -> Option<f64> {
+    use std::fmt::Write as _;
+    let mut plain = Small::new();
+    for character in text.chars() {
+        let character = match character {
+            '\u{2212}' => '-',
+            decimal if decimal == sign => '.',
+            ',' => return None,
+            space if space.is_whitespace() => continue,
+            other if other.is_ascii() => other,
+            _ => return None,
+        };
+        plain.write_char(character).ok()?;
+    }
+    let bytes = plain.as_str().as_bytes();
+    let (applied, expression) = match bytes {
+        [operator @ (b'+' | b'-' | b'*' | b'/'), b'=', rest @ ..] => (Some(*operator), rest),
+        _ => (None, bytes),
+    };
+    let mut reader = Expression {
+        bytes: expression,
+        at: 0,
+    };
+    let value = reader.sum()?;
+    if reader.at != expression.len() {
+        return None;
+    }
+    let value = match applied {
+        None => value,
+        Some(operator) => apply(operator, current, value)?,
+    };
+    value.is_finite().then_some(value)
+}
+
+/// `left` `operator` `right`, `None` for a division by zero.
+fn apply(operator: u8, left: f64, right: f64) -> Option<f64> {
+    match operator {
+        b'+' => Some(left + right),
+        b'-' => Some(left - right),
+        b'*' => Some(left * right),
+        _ => (right != 0.0).then(|| left / right),
+    }
+}
+
+/// A simple expression read from its start: sums of products of numbers, signs and brackets.
+struct Expression<'a> {
+    /// Its bytes, ASCII, without spaces.
+    bytes: &'a [u8],
+    /// Where it is read.
+    at: usize,
+}
+
+impl Expression<'_> {
+    /// The byte at the place read, if any.
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.at).copied()
+    }
+
+    /// Terms added and taken away.
+    fn sum(&mut self) -> Option<f64> {
+        let mut value = self.product()?;
+        while let Some(operator @ (b'+' | b'-')) = self.peek() {
+            self.at += 1;
+            value = apply(operator, value, self.product()?)?;
+        }
+        Some(value)
+    }
+
+    /// Factors multiplied and divided.
+    fn product(&mut self) -> Option<f64> {
+        let mut value = self.factor()?;
+        while let Some(operator @ (b'*' | b'/')) = self.peek() {
+            self.at += 1;
+            value = apply(operator, value, self.factor()?)?;
+        }
+        Some(value)
+    }
+
+    /// A number, a term in brackets, or either with a sign before it.
+    fn factor(&mut self) -> Option<f64> {
+        match self.peek()? {
+            b'-' => {
+                self.at += 1;
+                Some(-self.factor()?)
+            }
+            b'+' => {
+                self.at += 1;
+                self.factor()
+            }
+            b'(' => {
+                self.at += 1;
+                let value = self.sum()?;
+                (self.peek()? == b')').then_some(())?;
+                self.at += 1;
+                Some(value)
+            }
+            _ => self.number(),
+        }
+    }
+
+    /// Digits, a decimal point, and an exponent.
+    fn number(&mut self) -> Option<f64> {
+        let start = self.at;
+        while self
+            .peek()
+            .is_some_and(|byte| byte.is_ascii_digit() || byte == b'.')
+        {
+            self.at += 1;
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            let mark = self.at;
+            self.at += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.at += 1;
+            }
+            if self.peek().is_some_and(|byte| byte.is_ascii_digit()) {
+                while self.peek().is_some_and(|byte| byte.is_ascii_digit()) {
+                    self.at += 1;
+                }
+            } else {
+                self.at = mark;
+            }
+        }
+        let digits = std::str::from_utf8(self.bytes.get(start..self.at)?).ok()?;
+        digits.parse().ok()
+    }
+}
+
 impl std::fmt::Debug for Small {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.as_str().fmt(formatter)

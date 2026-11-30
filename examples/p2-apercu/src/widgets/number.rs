@@ -11,12 +11,12 @@
 //! - The arrows up and down step it while it is edited.
 //! - Bounds apply to what is dragged, stepped and typed; what is typed lands on the step too (but
 //!   where the spec asks to keep it exactly). The decimal sign of the look (that of the language)
-//!   is shown; it and a point are read as the decimal sign, a comma that is not it parts thousands.
-
-use std::fmt::Write;
+//!   is shown; it and a point are read as the decimal sign, a comma that is not it is no number. A
+//!   simple expression is worked out (`2*3`, `+=5` from the value of before).
 
 use super::{
-    Cursor, Event, FieldKind, Intent, Key, Look, Rect, Small, TextField, paint, write_number,
+    Cursor, Event, FieldKind, Intent, Key, Look, Rect, Small, TextField, paint, read_number,
+    write_number,
 };
 use crate::canvas::{Canvas, Pixel};
 use crate::text::{Cut, Text};
@@ -335,26 +335,10 @@ impl NumberField {
         }
     }
 
-    /// The value typed, if it reads as a number: the decimal sign of the look or a point part the
-    /// decimals; a comma that is not the decimal sign parts thousands.
+    /// The value typed, if it reads as a number or a simple expression ([`read_number`]), an
+    /// expression that acts on the value starting from the value of before the edit.
     fn typed(&self, spec: &NumberSpec, look: &Look) -> Option<f64> {
-        let mut plain = Small::new();
-        for character in self.field.text().chars() {
-            let character = match character {
-                // A comma that is not the decimal sign of the language parts thousands.
-                ',' if look.decimal != ',' => continue,
-                '\u{2212}' => '-',
-                sign if sign == look.decimal => '.',
-                other => other,
-            };
-            if !character.is_whitespace() && plain.write_char(character).is_err() {
-                return None;
-            }
-        }
-        let value: f64 = plain.as_str().parse().ok()?;
-        if !value.is_finite() {
-            return None;
-        }
+        let value = read_number(self.field.text(), look.decimal, self.before)?;
         Some(spec.snap(value))
     }
 
