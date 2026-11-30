@@ -1859,8 +1859,33 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
         CaptureIntent::Captured(Key::Letter('k'), COMMAND)
     );
     assert!(!capture.is_waiting());
+    // A key of one letter (as the move, turn and scale tools have) comes as the text it types.
+    for (typed, wanted) in [
+        ("g", (Key::Letter('g'), NONE)),
+        (
+            "G",
+            (
+                Key::Letter('g'),
+                Mods {
+                    shift: true,
+                    ..NONE
+                },
+            ),
+        ),
+        ("5", (Key::Letter('5'), NONE)),
+    ] {
+        capture.event(down, rect);
+        capture.event(up, rect);
+        assert_eq!(
+            capture.event(Event::Text(typed), rect),
+            CaptureIntent::Captured(wanted.0, wanted.1),
+            "{typed}"
+        );
+    }
     capture.event(down, rect);
     capture.event(up, rect);
+    assert_eq!(capture.event(Event::Text("ab"), rect), CaptureIntent::None);
+    assert_eq!(capture.event(Event::Text(" "), rect), CaptureIntent::None);
     assert_eq!(
         capture.event(Event::Key(Key::Escape, NONE), rect),
         CaptureIntent::Cancelled
