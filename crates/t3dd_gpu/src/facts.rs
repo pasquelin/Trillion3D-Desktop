@@ -33,7 +33,8 @@ pub(crate) fn adapter_count(system: &GpuSystem, allow_software: bool) -> u64 {
     u64::try_from(usable).unwrap_or(u64::MAX)
 }
 
-/// Publishes every fact of the device `device`, open on an adapter of `system`.
+/// Publishes every fact of the device `device`, open on an adapter of `system`: the count of
+/// the adapters it published as `gpu.adapter_count`.
 ///
 /// # Errors
 ///
@@ -43,7 +44,8 @@ pub(crate) fn publish_device(
     system: &GpuSystem,
     device: &GpuDevice,
     allow_software: bool,
-) -> Result<(), EngineError> {
+) -> Result<u64, EngineError> {
+    let count = adapter_count(system, allow_software);
     let capabilities = device.capabilities();
     let profile = capabilities.profile();
     let unified = system
@@ -55,10 +57,7 @@ pub(crate) fn publish_device(
         FactValue::Unsigned(u64::from(tier))
     });
     let published = [
-        (
-            GPU_ADAPTER_COUNT,
-            FactValue::Unsigned(adapter_count(system, allow_software)),
-        ),
+        (GPU_ADAPTER_COUNT, FactValue::Unsigned(count)),
         (GPU_UNIFIED_MEMORY, FactValue::Bool(unified)),
         (
             GPU_MEMORY_DEVICE_BYTES,
@@ -92,7 +91,7 @@ pub(crate) fn publish_device(
     for (name, value) in published {
         facts.publish(name, value)?;
     }
-    Ok(())
+    Ok(count)
 }
 
 /// Whether `technique` takes a native path on the device: a path in use that is not the

@@ -446,7 +446,7 @@ impl ModuleDefinition for GpuModule {
         match self.open(&values, os_version, kept) {
             Ok(opened) => {
                 let allow_software = values.adapter.allow_software;
-                facts::publish_device(
+                let adapter_count = facts::publish_device(
                     context.facts_out(),
                     &opened.system,
                     &opened.device,
@@ -458,7 +458,6 @@ impl ModuleDefinition for GpuModule {
                     opened.by,
                     context.opener().service_requester(),
                 );
-                let adapter_count = facts::adapter_count(&opened.system, allow_software);
                 Ok(Box::new(Prepared {
                     live: Some(Live {
                         opened,
