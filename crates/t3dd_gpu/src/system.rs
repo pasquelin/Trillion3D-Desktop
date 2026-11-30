@@ -6,7 +6,7 @@ use core::any::Any;
 use core::cmp::Reverse;
 use core::fmt;
 
-use t3dd_base::DisplayKey;
+use t3dd_base::{DisplayKey, read_unsigned_decimal};
 
 use crate::backend::{DeviceOptions, GpuBackend};
 use crate::device::GpuDevice;
@@ -14,7 +14,7 @@ use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::{ASKED_ID, ASKED_RANK, AdapterAsked, AdapterId};
 use crate::model::identity::{
-    AdapterKind, DriverIdentity, FloorVerdict, GpuAdapterInfo, OsVersion, canonical_digits,
+    AdapterKind, DriverIdentity, FloorVerdict, GpuAdapterInfo, OsVersion,
 };
 use crate::settings::base::ADAPTER_CHOICE_AUTO;
 
@@ -77,14 +77,21 @@ impl AdapterChoice {
             return Some(Self::Auto);
         }
         if let Some(digits) = text.strip_prefix(ASKED_RANK) {
-            if !canonical_digits(digits, u8::is_ascii_digit) || digits.len() > RANK_DIGITS {
+            if digits.len() > RANK_DIGITS {
                 return None;
             }
-            return digits.parse().ok().map(Self::Rank);
+            return read_unsigned_decimal(digits)
+                .and_then(|rank| u32::try_from(rank).ok())
+                .map(Self::Rank);
         }
+        // Lowercase hexadecimal digits alone, at least one, without a leading zero: the one
+        // text of each identifier, as the canonical decimals of the engine.
         let digits = text.strip_prefix(ASKED_ID)?;
         let lower_hex = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
-        if !canonical_digits(digits, lower_hex) {
+        if digits.is_empty()
+            || !digits.as_bytes().iter().all(lower_hex)
+            || matches!(digits.as_bytes(), [b'0', _, ..])
+        {
             return None;
         }
         u64::from_str_radix(digits, ID_RADIX)

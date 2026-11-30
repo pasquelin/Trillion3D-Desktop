@@ -353,8 +353,9 @@ impl PathRow {
 pub(crate) const PATH_FORCE_SETTING: &str = "gpu.path.force";
 /// Fixed (format): the setting that bounds the levels of driving by the GPU.
 const INDIRECT_LEVEL_SETTING: &str = "gpu.indirect.max_level";
-/// Fixed (format): the head of the refusal of a value of `gpu.path.force` outside its row.
-const REFUSAL_HEAD: &str = "gpu.path.force.";
+/// Fixed (format): what joins the setting and the capability, its key, in the refusal of a
+/// value of `gpu.path.force` outside its row.
+const REFUSAL_KEY_DOT: &str = ".";
 /// Fixed (format): what follows the capability in that refusal.
 const REFUSAL_TAKES: &str = " takes: ";
 /// Fixed (format): what separates two values in that refusal.
@@ -362,7 +363,8 @@ const REFUSAL_SEPARATOR: &str = ", ";
 
 /// The length of the refusal of `capability`, which takes `values`.
 const fn refusal_len(capability: &str, values: &[PathForceChoice]) -> usize {
-    let mut len = REFUSAL_HEAD.len() + capability.len() + REFUSAL_TAKES.len();
+    let mut len =
+        PATH_FORCE_SETTING.len() + REFUSAL_KEY_DOT.len() + capability.len() + REFUSAL_TAKES.len();
     let mut at = 0;
     while at < values.len() {
         if at > 0 {
@@ -375,21 +377,19 @@ const fn refusal_len(capability: &str, values: &[PathForceChoice]) -> usize {
 }
 
 /// Copies `text` into `out` from `at`; where it ends.
-const fn append<const N: usize>(out: &mut [u8; N], at: usize, text: &str) -> usize {
-    let bytes = text.as_bytes();
-    let mut from = 0;
-    while from < bytes.len() {
-        out[at + from] = bytes[from];
-        from += 1;
-    }
-    at + bytes.len()
+const fn append(out: &mut [u8], at: usize, text: &str) -> usize {
+    let (_, rest) = out.split_at_mut(at);
+    let (into, _) = rest.split_at_mut(text.len());
+    into.copy_from_slice(text.as_bytes());
+    at + text.len()
 }
 
 /// The refusal of `capability`, which takes `values`, by the names the reflection gives them:
 /// `gpu.path.force.<capability> takes: auto, ...`. Built at compile time.
 const fn refusal_bytes<const N: usize>(capability: &str, values: &[PathForceChoice]) -> [u8; N] {
     let mut out = [0; N];
-    let mut end = append(&mut out, 0, REFUSAL_HEAD);
+    let mut end = append(&mut out, 0, PATH_FORCE_SETTING);
+    end = append(&mut out, end, REFUSAL_KEY_DOT);
     end = append(&mut out, end, capability);
     end = append(&mut out, end, REFUSAL_TAKES);
     let mut at = 0;
