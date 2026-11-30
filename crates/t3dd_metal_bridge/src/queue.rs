@@ -532,8 +532,8 @@ impl QueueTimelines {
     /// Whether Metal gave the feedback of every commit of `queue` up to `value`: every mark is
     /// returned, or armed past `value` (a mark is armed again only once returned); none under
     /// Metal 3, which has no marks. Read by the one wait of the destruction, up to the last value
-    /// submitted, and by the tests, once the GPU reached `value`. Off the image: two atomic reads
-    /// per place, stopped at the first awaited.
+    /// submitted ([`Self::all_feedback_came`]), and by the tests, once the GPU reached `value`.
+    /// Off the image: two atomic reads per place, stopped at the first awaited.
     pub(crate) fn feedback_up_to(&self, queue: NativeQueue, value: u64) -> bool {
         self.queues.get(queue.0).is_none_or(|timeline| {
             timeline.marks.iter().all(|mark| {
@@ -545,6 +545,15 @@ impl QueueTimelines {
                 }
                 came
             })
+        })
+    }
+
+    /// Whether Metal gave the feedback of every commit of every queue, up to the last value
+    /// submitted on each ([`Self::feedback_up_to`]): for the one wait of the destruction.
+    pub(crate) fn all_feedback_came(&self) -> bool {
+        (0..self.count()).all(|index| {
+            let queue = NativeQueue(index);
+            self.feedback_up_to(queue, self.submitted(queue))
         })
     }
 

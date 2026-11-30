@@ -1011,11 +1011,7 @@ impl Drop for BridgeDevice {
                 .watch
                 .notifications_done_by(deadline, self.close_step, &mut SystemClock)
             && done_by(deadline, self.close_step, &mut SystemClock, || {
-                (0..self.timelines.count()).all(|index| {
-                    let queue = NativeQueue::from_index(index);
-                    let submitted = self.timelines.submitted(queue);
-                    self.timelines.feedback_up_to(queue, submitted)
-                })
+                self.timelines.all_feedback_came()
             });
         // What a service point let go held: given back, or kept and counted (P183).
         let mut kept = self.service_home.close(done);
