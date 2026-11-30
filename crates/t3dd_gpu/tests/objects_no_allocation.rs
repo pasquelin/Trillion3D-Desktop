@@ -349,7 +349,10 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
             Ok(taken)
         })
         .unwrap_or_else(|error| panic!("a lack of room is no refusal: {error}"));
-    assert_eq!(ranges.pending_bytes(), LARGE_RANGE_BYTES / 2 + SHORT_RANGE_BYTES);
+    assert_eq!(
+        ranges.pending_bytes(),
+        LARGE_RANGE_BYTES / 2 + SHORT_RANGE_BYTES
+    );
     // The region full, said by the callback: no byte taken, never a refusal.
     assert_eq!(
         ranges.send(&mut |_, bytes| Err(GpuError::UploadFull {

@@ -531,7 +531,9 @@ impl ObjectOptions {
                 share
                     .checked_div(descriptor)
                     .and_then(|slots| u32::try_from(slots).ok())
-                    .map_or(limits.resource_slots, |slots| slots.min(limits.resource_slots))
+                    .map_or(limits.resource_slots, |slots| {
+                        slots.min(limits.resource_slots)
+                    })
             },
         )?;
         let sampler_slots_asked = set_or_rule(
