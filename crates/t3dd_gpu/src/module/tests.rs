@@ -15,8 +15,8 @@ use t3dd_base::{NanoDuration, SessionSeed, TickIndex, TrackId};
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
     Capabilities, CommandSettingsValues, Envelope, GlobalCommands, Grants, HistoryBounds,
-    HistoryStore, HostFacts, MAIN_TRACK, PlayLimits, Registry, RegistryBuilder, ShippedOutput,
-    Status, TrackCommands, WorldAccess, WorldRead,
+    HistoryStore, HostFacts, MAIN_TRACK, Plan, PlayLimits, Registry, RegistryBuilder,
+    ShippedOutput, Status, TrackCommands, WorldAccess, WorldRead,
 };
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_module::{
@@ -1170,9 +1170,13 @@ impl Gate {
 
     /// Calls `name` with `args`; its answer, once the service lot that runs it is over.
     fn run(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<Envelope> {
-        let ticket = self
-            .registry
-            .call(&mut self.source, CallRequest::json(name, args));
+        self.call(world, CallRequest::json(name, args))
+    }
+
+    /// Calls `request`; its answer, once the service lot that runs it is over.
+    fn call(&mut self, world: &mut World, request: CallRequest<'_>) -> Outcome<Envelope> {
+        let name = request.name;
+        let ticket = self.registry.call(&mut self.source, request);
         let invocation = match ticket {
             CallTicket::Ready(envelope) => return Ok(*envelope),
             CallTicket::Queued(invocation) => invocation,
@@ -1573,6 +1577,57 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
     assert_eq!(said.state, "off");
     host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// The answers of a call of `gpu.adapter.reread` through `gate` and of its dry run, on `world`.
+fn reread_and_dry_run(gate: &mut Gate, world: &mut World) -> Outcome<(Envelope, Envelope)> {
+    let request = || CallRequest::json("gpu.adapter.reread", "{}");
+    let called = gate.call(world, request())?;
+    let dry = gate.call(world, request().dry_run())?;
+    Ok((called, dry))
+}
+
+#[test]
+fn a_dry_reread_refuses_as_the_call() -> Outcome {
+    let scheduler = scheduler()?;
+    // Open: the dry run answers its plan, and asks no reading.
+    let (mut host, registry) = host_with_commands(
+        &P_OPENS,
+        &Start::on(Vec::new()),
+        &scheduler,
+        Capabilities::GPU,
+    )?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    let mut gate = Gate::new(&registry)?;
+    let planned = gate.call(
+        ctx.world,
+        CallRequest::json("gpu.adapter.reread", "{}").dry_run(),
+    )?;
+    assert_eq!(planned.status, Status::Done, "{:?}", planned.error);
+    assert!(planned.result_as::<Plan>().is_some());
+    assert_eq!(serve_point(&mut host, &mut ctx).served, 0);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    // Blocked: the dry run refuses as the call does, by the same code, text and advice.
+    let (mut host, registry) = host_with_commands(
+        &P_WAITS,
+        &Start::on(Vec::new()),
+        &scheduler,
+        Capabilities::GPU,
+    )?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    let mut gate = Gate::new(&registry)?;
+    let (called, dry) = reread_and_dry_run(&mut gate, ctx.world)?;
+    assert_eq!(called.error_code(), Some(t3dd_command::codes::UNAVAILABLE));
+    assert_eq!(refusal_of(&dry), refusal_of(&called));
+    // Off: the same.
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    let (called, dry) = reread_and_dry_run(&mut gate, ctx.world)?;
+    assert_eq!(called.error_code(), Some(t3dd_command::codes::MODULE_OFF));
+    assert_eq!(refusal_of(&dry), refusal_of(&called));
     scheduler.stop();
     Ok(())
 }

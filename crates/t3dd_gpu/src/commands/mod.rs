@@ -204,12 +204,12 @@ mod set {
         Ok(Applied::Done)
     }
 
-    /// What `gpu.adapter.reread` would do.
+    /// What `gpu.adapter.reread` would do; without a state of the module, the refusal of the
+    /// call, never the promise of a reading.
     #[plan]
-    fn gpu_adapter_reread_plan(
-        _args: &NoArgs,
-        _ctx: &ObserveCtx<'_>,
-    ) -> Result<Plan, CommandError> {
+    fn gpu_adapter_reread_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        ctx.with_module_state::<GpuState, _>(|_| ())
+            .map_err(|missing| refusal_without_state(ctx.registry(), missing))?;
         Ok(Plan {
             summary: "the adapters would be read again at the next service point".to_owned(),
             ..Plan::default()
