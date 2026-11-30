@@ -17,7 +17,7 @@ use crate::backend::objects::{
 };
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
 use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
-use crate::commands::memory::{MemoryGroup, MemoryGrouping, ResourceSort};
+use crate::commands::memory::{MemoryGroup, MemoryGrouping, ResourceEntry, ResourceSort};
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
 use crate::memory::heap::{TrimReport, named_part};
@@ -1194,6 +1194,43 @@ fn the_list_of_resources_pages_and_filters() {
     // A page of nothing gives no cursor, so that no caller loops.
     assert_eq!(device.resource_list(None, None, 0, 0, &mut out), None);
     assert!(out.is_empty());
+}
+
+/// Fixed (test): the resources a page of the test of full pages holds.
+const PAGE: usize = 2;
+
+#[test]
+fn a_full_page_of_resources_builds_no_next_entry() {
+    let device = device(&DeviceOptions::default());
+    let buffers: Vec<_> = (0..PAGE)
+        .map(|_| {
+            let buffer = device
+                .create_buffer(&buffer_desc(256), None)
+                .unwrap_or_else(|error| panic!("a buffer: {error}"));
+            DeviceObject::Buffer(buffer)
+        })
+        .collect();
+    let texture = device
+        .create_texture(&texture_desc(16), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let mut out = Vec::new();
+    let objects = |out: &[ResourceEntry]| out.iter().map(|entry| entry.object).collect::<Vec<_>>();
+    // A page full of the buffers: its cursor at the next resource, of the next sort.
+    let account = Some(test_account());
+    let cursor = device.resource_list(None, account, 0, PAGE, &mut out);
+    assert_eq!(objects(&out), buffers);
+    let next = cursor.unwrap_or_else(|| panic!("a resource is left"));
+    assert_eq!(
+        device.resource_list(None, account, next, PAGE, &mut out),
+        None
+    );
+    assert_eq!(objects(&out), vec![DeviceObject::Texture(texture)]);
+    // A page full of the last resources of its sort: no cursor, never one to an empty page.
+    assert_eq!(
+        device.resource_list(Some(ResourceSort::Buffer), account, 0, PAGE, &mut out),
+        None
+    );
+    assert_eq!(objects(&out), buffers);
 }
 
 #[test]

@@ -190,13 +190,19 @@ impl GpuDevice {
                 index = 0;
                 continue;
             }
-            while let Some((entry, at)) = self.entry_from(walked, index, account) {
-                if out.len() == limit {
-                    let rank = u64::try_from(rank).unwrap_or(u64::MAX);
-                    return Some(rank << CURSOR_SORT_SHIFT | u64::from(at));
-                }
+            while out.len() < limit {
+                let Some((entry, at)) = self.entry_from(walked, index, account) else {
+                    break;
+                };
                 index = at + 1;
                 out.push(entry);
+            }
+            // The page full: the next resource that passes is found, never built.
+            if out.len() == limit
+                && let Some(at) = self.slot_from(walked, index, account)
+            {
+                let rank = u64::try_from(rank).unwrap_or(u64::MAX);
+                return Some(rank << CURSOR_SORT_SHIFT | u64::from(at));
             }
             index = 0;
         }
@@ -224,13 +230,44 @@ impl GpuDevice {
         from: u32,
         account: Option<MemoryAccount>,
     ) -> Option<(ResourceEntry, u32)> {
+        (from..self.slots_of(sort))
+            .find_map(|index| Some((self.entry_at(sort, index, account)?, index)))
+    }
+
+    /// The slot of the first resource of `sort` held in the slot `from` or after, of `account`
+    /// when given: nothing of it built, its placement never read.
+    fn slot_from(
+        &self,
+        sort: ResourceSort,
+        from: u32,
+        account: Option<MemoryAccount>,
+    ) -> Option<u32> {
         let objects = &self.objects;
-        let capacity = match sort {
+        let passes = |held: MemoryAccount| account.is_none_or(|account| account == held);
+        (from..self.slots_of(sort)).find(|&index| match sort {
+            ResourceSort::Buffer => objects
+                .buffers
+                .held_at(index)
+                .is_some_and(|held| passes(held.info.account)),
+            ResourceSort::Texture => objects
+                .textures
+                .held_at(index)
+                .is_some_and(|held| passes(held.info.account)),
+            ResourceSort::Heap => objects
+                .heaps
+                .held_at(index)
+                .is_some_and(|held| passes(held.info.account)),
+        })
+    }
+
+    /// The slots of the table of `sort`.
+    fn slots_of(&self, sort: ResourceSort) -> u32 {
+        let objects = &self.objects;
+        match sort {
             ResourceSort::Buffer => objects.buffers.capacity(),
             ResourceSort::Texture => objects.textures.capacity(),
             ResourceSort::Heap => objects.heaps.capacity(),
-        };
-        (from..capacity).find_map(|index| Some((self.entry_at(sort, index, account)?, index)))
+        }
     }
 
     /// The resource of `sort` held in the slot `index`, of `account` when given: one of
