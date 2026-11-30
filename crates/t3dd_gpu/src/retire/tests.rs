@@ -4,8 +4,8 @@
 
 use core::any::Any;
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
 use t3dd_base::HasErrorCode;
@@ -22,8 +22,8 @@ use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
 use crate::memory::heap::{TrimReport, named_part};
 use crate::memory::kinds::{
-    BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, TextureDesc,
-    TextureFormat, TextureUsage,
+    BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, ResourceState,
+    TextureDesc, TextureFormat, TextureUsage,
 };
 use crate::memory::range_buffer::{RangeBuffer, RangeId};
 use crate::model::capability::GpuCapabilities;
@@ -75,6 +75,21 @@ struct Probe {
     unread: bool,
     /// The calls of `open_upload_region` its devices received.
     openings: Arc<AtomicU32>,
+    /// What its devices tell of their retirements, when a test watches them.
+    watch: Option<Arc<Watch>>,
+}
+
+/// What a test watches of the retirements of a device of `Probe`.
+#[derive(Default)]
+struct Watch {
+    /// The device, whose service point `retire` runs before it forwards.
+    device: OnceLock<Weak<GpuDevice>>,
+    /// The native slots `retire` was told of.
+    announced: Mutex<Vec<NativeSlot>>,
+    /// The releases asked for a native slot `retire` was not told of yet.
+    early: AtomicU32,
+    /// Whether `retire` refuses.
+    refuse: AtomicBool,
 }
 
 impl GpuBackend for Probe {
@@ -93,6 +108,7 @@ impl GpuBackend for Probe {
             align: self.align,
             unread: self.unread,
             openings: Arc::clone(&self.openings),
+            watch: self.watch.clone(),
         }))
     }
 
@@ -108,6 +124,7 @@ struct ProbeDevice {
     align: u64,
     unread: bool,
     openings: Arc<AtomicU32>,
+    watch: Option<Arc<Watch>>,
 }
 
 impl DeviceBackend for ProbeDevice {
@@ -122,10 +139,37 @@ impl ObjectBackend for ProbeDevice {
     }
 
     fn retire(&self, slot: NativeSlot) -> Result<(), GpuError> {
+        let Some(watch) = &self.watch else {
+            return self.inner.retire(slot);
+        };
+        if watch.refuse.load(Ordering::Relaxed) {
+            return Err(GpuError::NativeRefused {
+                object: "a retirement",
+            });
+        }
+        // A service point runs before the realization is told: it sees no request yet.
+        if let Some(device) = watch.device.get().and_then(Weak::upgrade) {
+            device.serve_objects();
+        }
+        watch
+            .announced
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(slot);
         self.inner.retire(slot)
     }
 
     fn release(&self, slot: NativeSlot) -> Result<(), NotYet> {
+        if let Some(watch) = &self.watch {
+            let announced = watch
+                .announced
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&slot);
+            if !announced {
+                watch.early.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         self.inner.release(slot)
     }
 
@@ -185,9 +229,27 @@ fn probe_device(align: u64, unread: bool, openings: &Arc<AtomicU32>) -> GpuDevic
             align,
             unread,
             openings: Arc::clone(openings),
+            watch: None,
         }),
         &DeviceOptions::default(),
     )
+}
+
+/// A device of `Probe` whose retirements `watch` sees: its `retire` runs a service point of
+/// the device before it forwards, and its `release` counts the slots it was not told of.
+fn watched_device(watch: &Arc<Watch>) -> Arc<GpuDevice> {
+    let device = Arc::new(device_on(
+        Box::new(Probe {
+            inner: reference_backend(),
+            align: 1,
+            unread: false,
+            openings: Arc::default(),
+            watch: Some(Arc::clone(watch)),
+        }),
+        &DeviceOptions::default(),
+    ));
+    let _ = watch.device.set(Arc::downgrade(&device));
+    device
 }
 
 /// Options whose compute queue is native: four native queues.
@@ -1553,4 +1615,56 @@ fn the_marks_of_many_ranges_stay_one_per_range() {
         .write(taken[0], FIELDS[0], &[9; 4])
         .unwrap_or_else(|error| panic!("written: {error}"));
     assert_eq!(ranges.pending_bytes(), 0);
+}
+
+#[test]
+fn a_retirement_is_queued_only_once_announced() {
+    let watch = Arc::new(Watch::default());
+    let device = watched_device(&watch);
+    let small = device
+        .create_buffer(&buffer_desc(4_096), None)
+        .unwrap_or_else(|error| panic!("a small buffer: {error}"));
+    let submitted = submit_everywhere(&device);
+    // Its `retire` runs a service point before it forwards: that service point sees no
+    // request, so it asks the release of nothing the realization was not told of.
+    device
+        .destroy(DeviceObject::Buffer(small))
+        .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    assert_eq!(watch.early.load(Ordering::Relaxed), 0);
+    for (queue, value) in submitted {
+        reference(&device).simulate_progress(queue, value);
+    }
+    assert_eq!(device.serve_objects().released, 1);
+    assert_eq!(watch.early.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_refused_retire_leaves_nothing_marked() {
+    let watch = Arc::new(Watch::default());
+    let device = watched_device(&watch);
+    let small = device
+        .create_buffer(&buffer_desc(4_096), None)
+        .unwrap_or_else(|error| panic!("a small buffer: {error}"));
+    watch.refuse.store(true, Ordering::Relaxed);
+    assert_eq!(
+        device.destroy(DeviceObject::Buffer(small)),
+        Err(GpuError::NativeRefused {
+            object: "a retirement"
+        })
+    );
+    // Live, its place given back, nothing queued.
+    assert_eq!(device.buffer_state(small), ResourceState::Ready);
+    assert!(
+        device
+            .resource(DeviceObject::Buffer(small))
+            .is_some_and(|entry| !entry.retiring)
+    );
+    assert_eq!(device.objects.places.load(Ordering::Relaxed), 0);
+    assert_eq!(device.serve_objects().waiting, 0);
+    // Told again, it retires as any other.
+    watch.refuse.store(false, Ordering::Relaxed);
+    device
+        .destroy(DeviceObject::Buffer(small))
+        .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    assert_eq!(device.objects.places.load(Ordering::Relaxed), 1);
 }

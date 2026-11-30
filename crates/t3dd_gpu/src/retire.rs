@@ -351,6 +351,16 @@ impl<I: Copy> ObjectSlots<I> {
         }
     }
 
+    /// Undoes the mark of the object of `handle`, refused by the realization before its
+    /// request entered the queue: live again, its dependants kept. One compare-exchange at its
+    /// generation.
+    pub(crate) fn unmark(&self, handle: RawHandle) {
+        let generation = handle.generation().get();
+        let _ = self.update(handle, |word| {
+            (state_of(word) == RETIRING).then(|| word_of(generation, LIVE, count_of(word)))
+        });
+    }
+
     /// Takes one dependant on the live object of `handle`, before anything that names it is
     /// made: its index and its native slot. Refused, nothing taken, when it retires
     /// (`gpu.use_after_destroy`) or is gone (`gpu.stale_handle`).
@@ -687,16 +697,19 @@ impl GpuDevice {
 
     /// Destroys `object`, from any thread: its handle is refused from now on, and the object is
     /// given back at a service point once every queue passed it. Its views are not destroyed:
-    /// a resource still named waits on them, at no cost per service point. No lock, no
-    /// allocation: one compare-exchange for its place, one on the word of its handle, one
-    /// push into the queue of retirements, one indirect call.
+    /// a resource still named waits on them, at no cost per service point. In this order: its
+    /// place is taken, its word marked, the realization told (`retire`), and only then its
+    /// request enters the queue of retirements, so that no service point asks the release of
+    /// an object the realization has not marked. No lock, no allocation: one compare-exchange
+    /// for its place, one on the word of its handle, one indirect call, one push.
     ///
     /// # Errors
     ///
     /// `gpu.stale_handle` for an object gone, `gpu.already_retiring` for one destroyed already
     /// (nothing marked); `gpu.retire_full` when the queue of retirements is full (nothing
     /// marked: destroy it again after the next service point, or raise `gpu.retire.capacity`);
-    /// what the realization refused, the object retiring anyway.
+    /// what the realization refused: the mark undone and the place given back, the object
+    /// live, nothing queued.
     pub fn destroy(&self, object: DeviceObject) -> Result<(), GpuError> {
         let objects = &self.objects;
         let (kind, handle) = match object {
@@ -722,17 +735,29 @@ impl GpuDevice {
             RetiredKind::View => objects.views.mark(handle, "view"),
             RetiredKind::Sampler => objects.samplers.mark(handle, "sampler"),
         };
-        let native = match marked {
-            Ok(native) => native,
-            Err(error) => {
-                // As its take: acquire and release order the place between the threads.
-                objects.places.fetch_sub(1, Ordering::AcqRel);
-                return Err(error);
-            }
+        let refused = match marked {
+            Ok(native) => match self.backend_ref().retire(native) {
+                Ok(()) => {
+                    // It holds a place: the queue holds every place, it never refuses.
+                    let _ = objects.retiring.push(Retired { kind, handle });
+                    return Ok(());
+                }
+                Err(error) => {
+                    match kind {
+                        RetiredKind::Buffer => objects.buffers.unmark(handle),
+                        RetiredKind::Texture => objects.textures.unmark(handle),
+                        RetiredKind::Heap => objects.heaps.unmark(handle),
+                        RetiredKind::View => objects.views.unmark(handle),
+                        RetiredKind::Sampler => objects.samplers.unmark(handle),
+                    }
+                    error
+                }
+            },
+            Err(error) => error,
         };
-        // It holds a place: the queue holds every place, it never refuses.
-        let _ = objects.retiring.push(Retired { kind, handle });
-        self.backend_ref().retire(native)
+        // As its take: acquire and release order the place between the threads.
+        objects.places.fetch_sub(1, Ordering::AcqRel);
+        Err(refused)
     }
 
     /// The work of the service point on the objects: the proof moved forward, the budget read
