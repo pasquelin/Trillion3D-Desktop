@@ -53,8 +53,8 @@ use crate::memory::{
 };
 use crate::pool::InFlightCount;
 use crate::queue::{
-    NOTHING_SUBMITTED, NativeQueue, NativeWait, PoolPlace, QueueObject, SubmitToken,
-    feedback_block_work,
+    FeedbackMark, FeedbackMarks, NOTHING_SUBMITTED, NativeQueue, NativeWait, PoolPlace,
+    QueueObject, SubmitToken, feedback_block_work,
 };
 use crate::readback::{ReadChain, ReadSlot};
 use crate::surface::{BridgeSurface, FinalCopy, PresentedImage, SurfaceImage};
@@ -184,9 +184,14 @@ struct CommitFeedback {
     /// Set on `options` by each commit that takes them, just before it (P209); held here, so that
     /// nothing rests on a copy of it by Metal.
     block: RcBlock<FeedbackFn>,
-    /// The place of the parts' pool, held by the parts as by their pool: the mark the commits
-    /// they are first of arm, which no other parts arm while these live.
-    place: Arc<PoolPlace>,
+    /// The place of the parts' pool, held by the parts as by their pool, never read: the mark the
+    /// commits they are first of arm, which no other parts arm while these live.
+    _place: Arc<PoolPlace>,
+    /// The table of the marks of the parts' queue and the index of their place, the same as the
+    /// place's, copied here on purpose: the checks of an image, the commits and the submission read
+    /// them in this structure, one memory read less than through the place.
+    marks: FeedbackMarks,
+    index: usize,
     /// The mark the last submission of these parts noted: the place of the first batch of their
     /// commit; an ordinary integer, written under the queue's token.
     noted: Cell<usize>,
@@ -197,8 +202,7 @@ impl CommitFeedback {
     /// of the mark noted.
     #[inline]
     fn returned(&self, value: u64) -> bool {
-        self.place
-            .marks()
+        self.marks
             .get(self.noted.get())
             .is_some_and(|mark| mark.returned(value))
     }
@@ -206,9 +210,13 @@ impl CommitFeedback {
     /// Whether a commit made with these parts' options awaits its feedback: Metal may still call
     /// their block.
     fn awaited(&self) -> bool {
-        self.place
-            .mark()
-            .is_some_and(crate::queue::FeedbackMark::awaits_feedback)
+        self.mark().is_some_and(FeedbackMark::awaits_feedback)
+    }
+
+    /// The mark of the parts' place.
+    #[inline]
+    fn mark(&self) -> Option<&FeedbackMark> {
+        self.marks.get(self.index)
     }
 
     /// Keeps the options and the block until the end of the process: Metal may still call the
@@ -224,7 +232,7 @@ impl core::fmt::Debug for CommitFeedback {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter
             .debug_struct("CommitFeedback")
-            .field("place", &self.place.index())
+            .field("place", &self.index)
             .field("noted", &self.noted.get())
             .finish()
     }
@@ -2108,7 +2116,7 @@ fn commit_metal4(
                 }
                 queue.waitForDrawable(drawable);
                 token.array().push(address);
-                feedback.noted.set(feedback.place.index());
+                feedback.noted.set(feedback.index);
                 commit_run(queue, token, feedback, signal);
                 queue.signalDrawable(drawable);
                 match at {
@@ -2118,7 +2126,7 @@ fn commit_metal4(
             }
             None => {
                 let run = *first.get_or_insert(feedback);
-                feedback.noted.set(run.place.index());
+                feedback.noted.set(run.index);
                 token.array().push(address);
             }
         }
@@ -2143,7 +2151,7 @@ fn commit_run(
     first: &CommitFeedback,
     signal: u64,
 ) {
-    if let Some(mark) = first.place.mark() {
+    if let Some(mark) = first.mark() {
         mark.arm(signal);
         #[cfg(test)]
         mark.count_set();
@@ -2196,7 +2204,9 @@ fn commit_feedback(place: &Arc<PoolPlace>) -> CommitFeedback {
     CommitFeedback {
         options,
         block: RcBlock::new(work),
-        place: Arc::clone(place),
+        _place: Arc::clone(place),
+        marks: Arc::clone(place.marks()),
+        index,
         noted: Cell::new(index),
     }
 }
