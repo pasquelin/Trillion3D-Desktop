@@ -28,7 +28,7 @@ use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Val
 use crate::session::Session;
 use crate::text::{Cut, Style, Text};
 use crate::widgets::{
-    self, Button, ButtonKind, ButtonState, ColorField, ColorIntent, Dialog, DialogIntent,
+    self, Button, ButtonKind, ButtonState, Chip, ColorField, ColorIntent, Dialog, DialogIntent,
     DialogKind, DialogWords, EmptyState, Event, FieldKind, FloatingWindow, Intent, Key, Look,
     NavList, NumberField, NumberSpec, Rect, ResetButton, ScrollBar, SectionHead, SectionSpec,
     Select, SettingLine, Slider, SliderSpec, TextField, Toggle, WindowIntent,
@@ -49,6 +49,8 @@ struct PageDecl {
     title: Label,
     about: Option<Label>,
     engine: &'static [&'static str],
+    /// Whether its values are written for the whole project or for this scene only.
+    scoped: bool,
 }
 
 /// The settings of the engine whose domain no page names go to the page of the debug.
@@ -57,21 +59,21 @@ const FALLBACK: PageId = PageId::Debug;
 /// The pages, in the order of the list.
 #[rustfmt::skip]
 const PAGES: [PageDecl; 15] = [
-    PageDecl { id: PageId::General, title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation"] },
-    PageDecl { id: PageId::Appearance, title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &[] },
-    PageDecl { id: PageId::Account, title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[] },
-    PageDecl { id: PageId::Project, title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"] },
-    PageDecl { id: PageId::Quality, title: Label::PageQuality, about: Some(Label::PageQualityAbout), engine: &["task", "memory", "math"] },
-    PageDecl { id: PageId::Rendering, title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &[] },
-    PageDecl { id: PageId::World, title: Label::PageWorld, about: Some(Label::PageWorldAbout), engine: &["ecs", "frame"] },
-    PageDecl { id: PageId::Physics, title: Label::PagePhysics, about: Some(Label::PagePhysicsAbout), engine: &[] },
-    PageDecl { id: PageId::Audio, title: Label::PageAudio, about: Some(Label::PageAudioAbout), engine: &[] },
-    PageDecl { id: PageId::Debug, title: Label::PageDebug, about: Some(Label::PageDebugAbout), engine: &["journal", "profiling", "reflect", "script"] },
-    PageDecl { id: PageId::Compiler, title: Label::PageCompiler, about: Some(Label::PageCompilerAbout), engine: &[] },
-    PageDecl { id: PageId::Three, title: Label::PageThree, about: Some(Label::PageThreeAbout), engine: &[] },
-    PageDecl { id: PageId::Input, title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &[] },
-    PageDecl { id: PageId::Shortcuts, title: Label::PageShortcuts, about: Some(Label::PageShortcutsAbout), engine: &[] },
-    PageDecl { id: PageId::Mcp, title: Label::PageMcp, about: Some(Label::PageMcpAbout), engine: &["command", "event", "job", "session"] },
+    PageDecl { id: PageId::General, title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation"], scoped: false },
+    PageDecl { id: PageId::Appearance, title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Account, title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Project, title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"], scoped: false },
+    PageDecl { id: PageId::Quality, title: Label::PageQuality, about: Some(Label::PageQualityAbout), engine: &["task", "memory", "math"], scoped: true },
+    PageDecl { id: PageId::Rendering, title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &[], scoped: true },
+    PageDecl { id: PageId::World, title: Label::PageWorld, about: Some(Label::PageWorldAbout), engine: &["ecs", "frame"], scoped: true },
+    PageDecl { id: PageId::Physics, title: Label::PagePhysics, about: Some(Label::PagePhysicsAbout), engine: &[], scoped: true },
+    PageDecl { id: PageId::Audio, title: Label::PageAudio, about: Some(Label::PageAudioAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Debug, title: Label::PageDebug, about: Some(Label::PageDebugAbout), engine: &["journal", "profiling", "reflect", "script"], scoped: false },
+    PageDecl { id: PageId::Compiler, title: Label::PageCompiler, about: Some(Label::PageCompilerAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Three, title: Label::PageThree, about: Some(Label::PageThreeAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Input, title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Shortcuts, title: Label::PageShortcuts, about: Some(Label::PageShortcutsAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Mcp, title: Label::PageMcp, about: Some(Label::PageMcpAbout), engine: &["command", "event", "job", "session"], scoped: false },
 ];
 
 /// A page as the list shows it: its place among [`PAGES`] (or a group of the rendering), its words.
@@ -80,6 +82,7 @@ struct Page {
     id: PageId,
     title: &'static str,
     about: &'static str,
+    scoped: bool,
 }
 
 /// The control of a line, its state, and what it shows.
@@ -189,6 +192,8 @@ struct Layout {
     footer: Rect,
     /// Cancel, Apply, OK.
     buttons: [Rect; 3],
+    /// The choices of where the values are written, in the bar of title, when the page has them.
+    scopes: Option<[Rect; 2]>,
 }
 
 /// The window of settings, kept by the editor while it is open.
@@ -219,7 +224,20 @@ pub(crate) struct Config {
     /// words.
     dialog: Option<Dialog>,
     discard: Discard,
+    /// Where the values are written: the whole project (0) or this scene only (1); its two
+    /// choices, their words and what each does.
+    scope: usize,
+    scope_buttons: [ButtonState; 2],
+    scope_words: [(&'static str, &'static str); 2],
+    /// Why a line the window does not set is greyed.
+    fixed: &'static str,
+    /// What the pointer is over that has a tooltip: its identity and its rectangle.
+    tip: Option<(u64, Rect)>,
 }
+
+/// The identity of the tooltip of a choice of where the values are written; of a line, from it.
+const TIP_SCOPE: u64 = 1;
+const TIP_ROW: u64 = 16;
 
 /// The words of the question asked before closing on values not applied.
 #[derive(Debug, Clone, Copy)]
@@ -323,6 +341,7 @@ impl Config {
                 id: decl.id,
                 title: decl.title.text(language),
                 about: decl.about.map_or("", |about| about.text(language)),
+                scoped: decl.scoped,
             });
         }
         let nav_items = pages.iter().map(|page| (None, page.title)).collect();
@@ -359,6 +378,20 @@ impl Config {
                 confirm: Label::SetDiscard.text(language),
                 cancel: Label::SetCancel.text(language),
             },
+            scope: 0,
+            scope_buttons: [ButtonState::default(); 2],
+            scope_words: [
+                (
+                    Label::ScopeProject.text(language),
+                    Label::ScopeProjectHint.text(language),
+                ),
+                (
+                    Label::ScopeThisScene.text(language),
+                    Label::ScopeThisSceneHint.text(language),
+                ),
+            ],
+            fixed: Label::SetFixedByProject.text(language),
+            tip: None,
         };
         config.add_samples(&session.samples);
         config.add_specials();
@@ -776,7 +809,110 @@ impl Config {
             view,
             footer,
             buttons,
+            scopes: self.scoped().then(|| self.scope_rects(text, look)),
         }
+    }
+
+    /// Whether the choice of where the values are written shows: on a page that has it, and
+    /// over the lines a search finds.
+    fn scoped(&self) -> bool {
+        self.searching() || self.pages.get(self.page).is_some_and(|page| page.scoped)
+    }
+
+    /// The two choices of where the values are written, at the end of the bar of title, before
+    /// its button that closes.
+    fn scope_rects(&self, text: &Text, look: &Look) -> [Rect; 2] {
+        let window = self.window.rect();
+        let height = look.control_inline;
+        let y = window.y + (look.title_bar - height) / 2;
+        let mut right = window.right() - look.gap / 2 - look.control - look.gap;
+        let mut rects = [Rect::default(); 2];
+        for (index, (words, _)) in self.scope_words.iter().enumerate().rev() {
+            let width = Chip::width(text, look, words);
+            right -= width;
+            rects[index] = Rect::new(right, y, width, height);
+            right -= look.gap / 2;
+        }
+        rects
+    }
+
+    /// The page shown, if one is (not the results of a search).
+    pub(crate) fn page_id(&self) -> Option<PageId> {
+        self.pages.get(self.page).map(|page| page.id)
+    }
+
+    /// Where the values are written: the whole project (0) or this scene only (1).
+    #[cfg(test)]
+    pub(crate) fn scope(&self) -> usize {
+        self.scope
+    }
+
+    /// The same window in `language`, at the same place, on the same page, its values read
+    /// again from `session`: what Apply on the line of the language leads to. Off the images.
+    pub(crate) fn in_language(
+        &self,
+        session: &Session,
+        (language, look, text): (Language, &Look, &Text),
+        bounds: Rect,
+    ) -> Self {
+        let mut config = Self::open(session, (language, look, text), bounds, self.page_id());
+        config.window = self.window;
+        config.scope = self.scope;
+        config
+    }
+
+    /// What the pointer is over that has a tooltip, by its identity, if any.
+    pub(crate) fn tip_target(&self) -> Option<u64> {
+        self.tip.map(|(id, _)| id)
+    }
+
+    /// The tooltip of what the pointer is over: where it is, and what it says.
+    pub(crate) fn tip(&self) -> Option<(Rect, widgets::Tip<'_>)> {
+        let (id, rect) = self.tip?;
+        let (name, explains) = if id < TIP_ROW {
+            *self
+                .scope_words
+                .get(usize::try_from(id - TIP_SCOPE).ok()?)?
+        } else {
+            let row = self.rows.get(usize::try_from(id - TIP_ROW).ok()?)?;
+            (&*row.title, self.fixed)
+        };
+        Some((
+            rect,
+            widgets::Tip {
+                name,
+                shortcut: "",
+                explains,
+            },
+        ))
+    }
+
+    /// The pointer is at `point`: what it is over that has a tooltip (a choice of where the
+    /// values are written; a line the window shows without setting it).
+    fn follow_tip(&mut self, point: (f32, f32), layout: &Layout, text: &Text, look: &Look) {
+        let scope = layout.scopes.and_then(|rects| {
+            (0u64..)
+                .zip(rects)
+                .find(|(_, rect)| rect.contains(point))
+                .map(|(rank, rect)| (TIP_SCOPE + rank, rect))
+        });
+        self.tip = scope.or_else(|| {
+            if !layout.view.contains(point) {
+                return None;
+            }
+            self.visible.iter().find_map(|(item, rect)| match *item {
+                Item::Row(index)
+                    if rect.contains(point)
+                        && self.rows.get(index).is_some_and(|row| {
+                            !row.settable && matches!(row.source, Source::Engine(_))
+                        }) =>
+                {
+                    let line = SettingLine::at(text, look, *rect);
+                    Some((TIP_ROW + index as u64, line.label))
+                }
+                _ => None,
+            })
+        });
     }
 
     /// Places the items the view shows, whole or in part, in [`Self::visible`], from the top of the view
@@ -889,6 +1025,23 @@ impl Config {
         }
         if keys {
             return self.key_event(event, text, look, bounds);
+        }
+        if let Event::Move(point, _) = event {
+            self.follow_tip(point, &layout, text, look);
+        }
+        // The choices of where the values are written, in the bar of title: before the window,
+        // which would take a press there as the start of a move.
+        if let Some(rects) = layout.scopes {
+            for (index, rect) in rects.into_iter().enumerate() {
+                if self.scope_buttons[index].event(event, rect) == Intent::Pressed {
+                    self.scope = index;
+                }
+            }
+            let on_a_choice = matches!(event, Event::Down(point, _) | Event::Up(point, _)
+                if rects.iter().any(|rect| rect.contains(point)));
+            if on_a_choice {
+                return ConfigIntent::None;
+            }
         }
         match self.window.event(event, look, bounds) {
             WindowIntent::Close => return self.close((text, look), bounds),
@@ -1194,6 +1347,17 @@ impl Config {
         self.place(&layout, text, look);
         self.window
             .draw(canvas, text, look, Label::SetTitle.text(self.language));
+        if let Some(rects) = layout.scopes {
+            for (index, rect) in rects.into_iter().enumerate() {
+                Chip::draw(
+                    canvas,
+                    (text, look),
+                    rect,
+                    (self.scope_words[index].0, index == self.scope),
+                    &self.scope_buttons[index],
+                );
+            }
+        }
         let placeholder = self.words[3];
         self.search
             .draw(canvas, text, look, layout.search, placeholder);
@@ -1691,6 +1855,92 @@ mod tests {
         let _ = config.event(Event::Key(Key::Escape, mods), setup, bounds, &session);
         let intent = config.event(Event::Key(Key::Escape, mods), setup, bounds, &session);
         assert_eq!(intent, ConfigIntent::Close);
+    }
+
+    #[test]
+    fn where_the_values_go_is_chosen_in_the_bar_and_a_greyed_line_says_why() {
+        let swarm = match Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_host, session) = match Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let bounds = Rect::new(0, 0, 3000, 2000);
+        let open = |page| {
+            Config::open(
+                &session,
+                (Language::French, &look, &text),
+                bounds,
+                Some(page),
+            )
+        };
+        // A page with no choice of where its values go: none in the bar.
+        let general = open(PageId::General);
+        assert!(general.layout(&text, &look).scopes.is_none());
+        // The page of the world has it, in the bar of title, the whole project first.
+        let mut world = open(PageId::World);
+        let Some(rects) = world.layout(&text, &look).scopes else {
+            panic!("the world has the choice of where its values go");
+        };
+        let bar = world.window.rect();
+        for rect in rects {
+            assert!(rect.y >= bar.y && rect.bottom() <= bar.y + look.title_bar);
+        }
+        assert_eq!(world.scope(), 0);
+        let at = world.window.rect();
+        let _ = click(&mut world, middle(rects[1]), (&text, &look), &session);
+        assert_eq!(world.scope(), 1, "this scene only");
+        assert_eq!(
+            world.window.rect(),
+            at,
+            "a press on a choice does not move the window"
+        );
+        // Its tooltip says what it does.
+        let mods = Mods::default();
+        let _ = world.event(
+            Event::Move(middle(rects[0]), mods),
+            (&text, &look),
+            bounds,
+            &session,
+        );
+        let Some((_, tip)) = world.tip() else {
+            panic!("the choice has a tooltip");
+        };
+        assert_eq!(tip.name, Label::ScopeProject.text(Language::French));
+        assert_eq!(tip.explains, Label::ScopeProjectHint.text(Language::French));
+        // A line the window shows without setting it says why it is greyed.
+        let layout = world.layout(&text, &look);
+        world.place(&layout, &text, &look);
+        let greyed = world.visible.iter().find_map(|(item, rect)| match *item {
+            Item::Row(index) if !world.rows[index].settable => Some(*rect),
+            _ => None,
+        });
+        let Some(greyed) = greyed else {
+            panic!("the world shows a line it does not set");
+        };
+        let _ = world.event(
+            Event::Move(middle(greyed), mods),
+            (&text, &look),
+            bounds,
+            &session,
+        );
+        let Some((_, tip)) = world.tip() else {
+            panic!("a greyed line has a tooltip");
+        };
+        assert_eq!(
+            tip.explains,
+            Label::SetFixedByProject.text(Language::French)
+        );
+        // The same window in another language: same place, same page, same choice, its words.
+        let english = world.in_language(&session, (Language::English, &look, &text), bounds);
+        assert_eq!(english.window.rect(), world.window.rect());
+        assert_eq!(english.page_id(), Some(PageId::World));
+        assert_eq!(english.scope(), 1);
+        assert_eq!(english.words[2], Label::SetOk.text(Language::English));
     }
 
     #[test]

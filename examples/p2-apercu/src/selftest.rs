@@ -32,6 +32,7 @@ use winit::dpi::{LogicalSize, PhysicalSize, Size};
 use winit::keyboard::KeyCode;
 
 use crate::command::Action;
+use crate::labels::Language;
 use crate::session::PanelId;
 use crate::shell::Row;
 use crate::ui::Look;
@@ -126,6 +127,9 @@ pub(crate) enum Gesture {
     MenuRow(usize),
     /// Clicks this row of the menus of the system: the event the system gives for it.
     SystemMenu(Row),
+    /// Applies this value to the setting of this name (none: its default), as OK in the window
+    /// of settings does.
+    Setting(&'static str, Option<&'static str>),
 }
 
 /// A place the mouse is moved to.
@@ -168,6 +172,9 @@ pub(crate) struct Seen {
     pub(crate) rows: usize,
     /// Whether the window of settings is open.
     pub(crate) settings: bool,
+    /// The language of the window, and the one it opened in.
+    pub(crate) language: Language,
+    pub(crate) opening_language: Language,
 }
 
 /// What a step waits for once its order is given.
@@ -196,6 +203,9 @@ enum Expect {
     Rows(usize),
     /// Images where the window of settings is open, or not.
     Settings(bool),
+    /// Images in this language; in the language of the opening.
+    Language(Language),
+    OpeningLanguage,
     /// Images of the view, the world still, all the same: the view is noted.
     ViewNoted,
     /// Images of the view other than the last before the order.
@@ -387,6 +397,19 @@ impl SelfTest {
             step(key(KeyCode::Escape), Expect::Settings(false)),
             step(Gesture::SystemMenu(Row::Pause), Expect::Paused(true)),
             step(Gesture::SystemMenu(Row::Pause), Expect::Paused(false)),
+            // The language applied changes the window, and « System » gives the first back.
+            step(
+                Gesture::Setting("general.language", Some("2")),
+                Expect::Language(Language::English),
+            ),
+            step(
+                Gesture::Setting("general.language", Some("3")),
+                Expect::Language(Language::German),
+            ),
+            step(
+                Gesture::Setting("general.language", None),
+                Expect::OpeningLanguage,
+            ),
             step(command(KeyCode::KeyQ), Expect::Quit),
         ]);
         Self {
@@ -594,6 +617,8 @@ impl SelfTest {
             Expect::Refused => refused_last && !seen.making,
             Expect::Rows(rows) => seen.rows == rows,
             Expect::Settings(open) => seen.settings == open,
+            Expect::Language(language) => seen.language == language,
+            Expect::OpeningLanguage => seen.language == seen.opening_language,
             Expect::ViewNoted => {
                 let Some(view) = seen.view.filter(|_| !seen.moving) else {
                     return;
@@ -681,6 +706,8 @@ mod tests {
             chosen: None,
             rows: 5,
             settings: false,
+            language: Language::French,
+            opening_language: Language::French,
         }
     }
 

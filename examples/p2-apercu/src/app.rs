@@ -306,6 +306,10 @@ struct Running {
     project: Project,
     log: Log,
     language: Language,
+    /// The language the editor opened in: the one « System » gives back.
+    opening_language: Language,
+    /// What the tooltip of the window of settings is over, if anything.
+    tooltip_target: Option<u64>,
     title_bar: bool,
     zoom: f64,
     system_menu: SystemMenu,
@@ -421,6 +425,14 @@ impl Running {
     /// shows in it the values the commands just wrote.
     fn follow_settings(&mut self) {
         let open = self.session.editor.settings_open;
+        if open != self.config.is_some() {
+            // The tooltip of what was under the mouse does not outlive the window opening or
+            // closing over it.
+            self.tooltip_target = None;
+            self.hovered_since = None;
+            let now = self.millis(Instant::now());
+            self.tooltip.hover(None, now);
+        }
         match (&mut self.config, open) {
             (None, true) => {
                 let bounds = self.bounds();
@@ -436,6 +448,45 @@ impl Running {
             (Some(_), false) => self.config = None,
             (Some(config), true) => config.sync(&self.session),
             (None, false) => {}
+        }
+        self.follow_language();
+    }
+
+    /// The language the line of the language of the window of settings asks: the one the editor
+    /// opened in for « System », else the one chosen.
+    fn language_asked(&self) -> Language {
+        let chosen = crate::sample_data::Samples::rank("general.language")
+            .and_then(|rank| self.session.samples.value(rank));
+        match chosen {
+            Some(crate::sample_data::Value::Choice(rank)) if *rank > 0 => {
+                Language::of_rank(usize::from(*rank) - 1).unwrap_or(self.opening_language)
+            }
+            _ => self.opening_language,
+        }
+    }
+
+    /// The language applied changes the whole window: its panels, its menus, the window of
+    /// settings (at the same place, on the same page), its title.
+    fn follow_language(&mut self) {
+        let asked = self.language_asked();
+        if asked == self.language {
+            return;
+        }
+        self.language = asked;
+        self.layer_stale = true;
+        self.woken = true;
+        self.window.set_title(TITLE.text(asked));
+        match SystemMenu::install(asked, &self.session.editor, self.session.swarm.paused()) {
+            Ok(menu) => self.system_menu = menu,
+            Err(message) => eprintln!("p2-apercu: {message}"),
+        }
+        let bounds = self.bounds();
+        if let Some(config) = self.config.as_ref() {
+            self.config = Some(config.in_language(
+                &self.session,
+                (asked, &self.inputs.look, &self.text),
+                bounds,
+            ));
         }
     }
 
@@ -500,7 +551,14 @@ impl Running {
             bounds,
             &self.session,
         );
+        let target = config.tip_target();
         self.woken = true;
+        if matches!(event, widgets::Event::Move(..)) && self.tooltip_target != target {
+            self.tooltip_target = target;
+            let now = Instant::now();
+            self.hovered_since = target.map(|_| now);
+            self.tooltip.hover(target, self.millis(now));
+        }
         match intent {
             ConfigIntent::None => {}
             ConfigIntent::Close => self.call(Action::Settings(false), Source::Button),
@@ -1218,6 +1276,8 @@ impl App {
             project: Project::read(&self.options.project),
             log: Log::new(),
             language,
+            opening_language: language,
+            tooltip_target: None,
             title_bar,
             zoom: self.options.zoom,
             system_menu,
@@ -1334,7 +1394,8 @@ impl App {
         running
             .tooltip
             .event(widgets::Event::Tick(now_ms), &running.inputs.look);
-        if let Some(hit) = running.ui.hovered
+        if running.config.is_none()
+            && let Some(hit) = running.ui.hovered
             && let (Some(anchor), Some((name, shortcut, explains))) =
                 (running.ui.rect_of(hit), running.tip_of(hit))
         {
@@ -1367,6 +1428,16 @@ impl App {
                 (&running.text, &running.inputs.look),
                 bounds.control(),
             );
+            if let Some((anchor, tip)) = config.tip() {
+                running.tooltip.draw(
+                    &mut running.frame,
+                    &running.text,
+                    &running.inputs.look,
+                    (anchor, widgets::Placement::Bottom),
+                    &tip,
+                    bounds.control(),
+                );
+            }
         }
         running.composed += 1;
         let fingerprint = self
@@ -1424,6 +1495,8 @@ impl App {
                         chosen: running.session.editor.chosen.map(swarm::number),
                         rows: running.ui.rows(),
                         settings: running.config.is_some(),
+                        language: running.language,
+                        opening_language: running.opening_language,
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -1879,6 +1952,11 @@ impl App {
                 if let Some(test) = self.self_test.as_mut() {
                     test.clicked_entity(swarm::number(entity));
                 }
+                Ok(())
+            }
+            Gesture::Setting(name, value) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                running.call_setting(name.to_owned(), value.map(str::to_owned));
                 Ok(())
             }
             Gesture::SystemMenu(row) => {
