@@ -22,6 +22,10 @@ use crate::text::{Cut, Text};
 /// Fixed (format): the bytes a typed number holds.
 const NUMBER_BYTES: usize = 48;
 
+/// Fixed (format): the most decimals of a number written with its exponent (one too long to be
+/// written whole), so that it fits in a [`Small`].
+const SCIENTIFIC_DIGITS: usize = 16;
+
 /// What a number is and how it moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NumberSpec {
@@ -312,12 +316,19 @@ impl NumberField {
                 }
                 None => Intent::None,
             },
-            Intent::Submitted => {
-                if let Some(value) = self.typed(spec) {
+            Intent::Submitted => match self.typed(spec) {
+                Some(value) => {
                     self.value = value;
+                    Intent::Committed(value)
                 }
-                Intent::Committed(self.value)
-            }
+                // Validated unreadable (emptied, a sign alone): the value of before comes back,
+                // never one no longer seen.
+                None => {
+                    self.value = self.before;
+                    self.field.set(format(self.before, spec, look).as_str());
+                    Intent::Cancelled(self.before)
+                }
+            },
             Intent::Reverted => {
                 self.value = self.before;
                 Intent::Cancelled(self.before)
@@ -474,7 +485,11 @@ pub(crate) fn format(value: f64, spec: &NumberSpec, look: &Look) -> Small {
     // No negative zero: `-0,00` reads as a value below zero.
     let value = if value == 0.0 { 0.0 } else { value };
     if write!(written, "{value:.*}", spec.decimals).is_err() {
-        return written;
+        // Too long for its room: written with its exponent, which always fits.
+        written = Small::new();
+        if write!(written, "{value:.*e}", spec.decimals.min(SCIENTIFIC_DIGITS)).is_err() {
+            return Small::new();
+        }
     }
     if look.decimal != '.' && look.decimal.is_ascii() {
         let separator = look.decimal as u8;

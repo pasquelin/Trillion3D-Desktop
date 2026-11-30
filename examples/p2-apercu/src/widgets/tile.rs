@@ -33,9 +33,17 @@ pub(crate) enum TileIntent {
     Open(usize),
 }
 
-/// Draws the tile of `kind` at `rect`: its glyph on a ground of its color, faint.
-fn draw_tile(canvas: &mut Canvas, look: &Look, rect: Rect, (icon, color): (Icon, Pixel)) {
-    let ground = mix(look.surface, color, look.tile_tint);
+/// Draws the tile of `kind` at `rect`: its glyph on a ground of its color, faint; faded when it
+/// cannot be played.
+fn draw_tile(
+    canvas: &mut Canvas,
+    look: &Look,
+    rect: Rect,
+    (icon, color): (Icon, Pixel),
+    disabled: bool,
+) {
+    let color = look.faded(color, disabled);
+    let ground = look.faded(mix(look.surface, color, look.tile_tint), disabled);
     paint::rounded(canvas, rect, look.radius_middle, Some(ground), None);
     let side = (rect.w.min(rect.h) / 2).max(look.glyph_row);
     icons::draw(
@@ -71,11 +79,28 @@ pub(super) fn draw_tile_line(
     lit: (bool, bool),
 ) {
     draw_ground(canvas, look, line, lit);
-    draw_line(canvas, (text, look), line, spec);
+    draw_line(canvas, (text, look), line, spec, false);
 }
 
-/// Draws a line with a tile at `line`.
-fn draw_line(canvas: &mut Canvas, (text, look): (&Text, &Look), line: Rect, spec: &TileSpec<'_>) {
+/// Draws a line with a tile at `line` that cannot be played (a thing that cannot be added yet):
+/// faded, with no ground, whatever the pointer does.
+pub(super) fn draw_greyed_line(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    line: Rect,
+    spec: &TileSpec<'_>,
+) {
+    draw_line(canvas, (text, look), line, spec, true);
+}
+
+/// Draws a line with a tile at `line`, faded if `disabled`.
+fn draw_line(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    line: Rect,
+    spec: &TileSpec<'_>,
+    disabled: bool,
+) {
     let inset = look.tab_padding;
     let side = line.h - 2 * inset;
     draw_tile(
@@ -83,6 +108,7 @@ fn draw_line(canvas: &mut Canvas, (text, look): (&Text, &Look), line: Rect, spec
         look,
         Rect::new(line.x + inset, line.y + inset, side, side),
         spec.kind,
+        disabled,
     );
     let x = line.x + 2 * inset + side + look.gap / 2;
     let room = (line.right() - inset - x).max(0);
@@ -97,7 +123,7 @@ fn draw_line(canvas: &mut Canvas, (text, look): (&Text, &Look), line: Rect, spec
         canvas,
         (x, top),
         Style::Row,
-        look.text,
+        look.faded(look.text, disabled),
         spec.title,
         room,
         Cut::End,
@@ -107,7 +133,7 @@ fn draw_line(canvas: &mut Canvas, (text, look): (&Text, &Look), line: Rect, spec
             canvas,
             (x, top + title),
             look.menu_style,
-            look.muted,
+            look.faded(look.muted, disabled),
             spec.sentence,
             room,
             Cut::End,
@@ -285,7 +311,7 @@ impl Tiles {
                 _ => None,
             };
             match lay {
-                TileLay::Lines => draw_line(canvas, (text, look), place, spec),
+                TileLay::Lines => draw_line(canvas, (text, look), place, spec, false),
                 TileLay::Grid(side) => {
                     Self::draw_cell(canvas, (text, look), (place, side), spec, field)
                 }
@@ -307,6 +333,7 @@ impl Tiles {
             look,
             Rect::new(cell.x, cell.y, side, side),
             spec.kind,
+            false,
         );
         let name = Rect::new(
             cell.x,

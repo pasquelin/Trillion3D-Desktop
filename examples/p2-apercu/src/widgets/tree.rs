@@ -59,6 +59,8 @@ pub(crate) enum RowIntent {
     Rename,
     /// It is to be opened.
     Open,
+    /// The button at its end is pressed (the « + » of a row that adds under it).
+    Action,
 }
 
 /// The state of a row, kept by the caller.
@@ -68,6 +70,8 @@ pub(crate) struct TreeRow {
     chevron: Pointer,
     /// The eye.
     eye: ButtonState,
+    /// The button at its end.
+    action: ButtonState,
 }
 
 /// Where the parts of a row lie.
@@ -77,11 +81,13 @@ struct Parts {
     glyph: Rect,
     name: Rect,
     eye: Option<Rect>,
+    action: Option<Rect>,
 }
 
 impl TreeRow {
-    /// The parts of the row at `rect` showing `spec`.
-    fn parts(look: &Look, rect: Rect, spec: &TreeSpec<'_>) -> Parts {
+    /// The parts of the row at `rect` showing `spec`, with a button at its end if `action`: the
+    /// button last, the eye before it.
+    fn parts(look: &Look, rect: Rect, spec: &TreeSpec<'_>, action: bool) -> Parts {
         let depth = i64::try_from(spec.depth).unwrap_or(0);
         let start = rect.x + look.tab_padding + depth * look.indent;
         let chevron = Rect::new(start, rect.y, look.glyph_small, rect.h);
@@ -91,28 +97,39 @@ impl TreeRow {
             look.glyph_row,
             look.glyph_row,
         );
-        let eye = spec.shown.map(|_| {
-            let side = look.control_inline;
-            Rect::new(
-                rect.right() - look.tab_padding - side,
-                rect.y + (rect.h - side) / 2,
-                side,
-                side,
-            )
-        });
+        let side = look.control_inline;
+        let mut end = rect.right() - look.tab_padding;
+        let mut button = |shown: bool| {
+            shown.then(|| {
+                let place = Rect::new(end - side, rect.y + (rect.h - side) / 2, side, side);
+                end = place.x - look.gap / 2;
+                place
+            })
+        };
+        let action = button(action);
+        let eye = button(spec.shown.is_some());
         let name_x = glyph.right() + look.gap / 2;
-        let end = eye.map_or(rect.right() - look.tab_padding, |eye| eye.x - look.gap / 2);
         Parts {
             chevron,
             glyph,
             name: Rect::new(name_x, rect.y, (end - name_x).max(0), rect.h),
             eye,
+            action,
         }
     }
 
     /// The room of the name of the row at `rect`: where the field of a rename goes.
     pub(crate) fn name_rect(look: &Look, rect: Rect, spec: &TreeSpec<'_>) -> Rect {
-        Self::parts(look, rect, spec).name
+        Self::parts(look, rect, spec, false).name
+    }
+
+    /// The room of the name of the row at `rect` with a button at its end if `action`.
+    pub(crate) fn name_rect_with(
+        look: &Look,
+        rect: Rect,
+        (spec, action): (&TreeSpec<'_>, Option<Icon>),
+    ) -> Rect {
+        Self::parts(look, rect, spec, action.is_some()).name
     }
 
     /// Takes `event` for the row at `rect` showing `spec`.
@@ -123,7 +140,25 @@ impl TreeRow {
         rect: Rect,
         spec: &TreeSpec<'_>,
     ) -> RowIntent {
-        let parts = Self::parts(look, rect, spec);
+        self.event_with(event, look, rect, (spec, None))
+    }
+
+    /// Takes `event` for the row at `rect` showing `spec`, with the button of `action` at its end
+    /// if given (gives [`RowIntent::Action`] when it is pressed).
+    pub(crate) fn event_with(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        rect: Rect,
+        (spec, action): (&TreeSpec<'_>, Option<Icon>),
+    ) -> RowIntent {
+        let parts = Self::parts(look, rect, spec, action.is_some());
+        if let Some(button) = parts.action
+            && event.is_pointer()
+            && self.action.event(event, button) == Intent::Pressed
+        {
+            return RowIntent::Action;
+        }
         if let (Some(eye), Some(shown)) = (parts.eye, spec.shown)
             && event.is_pointer()
             && self.eye.event(event, eye) == Intent::Pressed
@@ -139,7 +174,8 @@ impl TreeRow {
             Event::Down(point, mods)
                 if rect.contains(point)
                     && !parts.chevron.contains(point)
-                    && !parts.eye.is_some_and(|eye| eye.contains(point)) =>
+                    && !parts.eye.is_some_and(|eye| eye.contains(point))
+                    && !parts.action.is_some_and(|button| button.contains(point)) =>
             {
                 RowIntent::Choose {
                     extend: mods.shift,
@@ -164,7 +200,20 @@ impl TreeRow {
         spec: &TreeSpec<'_>,
         rename: Option<&mut TextField>,
     ) {
-        let parts = Self::parts(look, rect, spec);
+        self.draw_with(canvas, (text, look), rect, (spec, None), rename);
+    }
+
+    /// Draws the row at `rect` showing `spec`, with the button of `action` at its end if given
+    /// (always there, muted, raised under the pointer); its name is `rename` while it is renamed.
+    pub(crate) fn draw_with(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (spec, action): (&TreeSpec<'_>, Option<Icon>),
+        rename: Option<&mut TextField>,
+    ) {
+        let parts = Self::parts(look, rect, spec, action.is_some());
         if spec.chosen {
             paint::rounded(
                 canvas,
@@ -251,6 +300,16 @@ impl TreeRow {
                 (ToolHost::Row, icon),
                 (eye.x, eye.y),
                 &self.eye,
+                (false, false, None),
+            );
+        }
+        if let (Some(button), Some(icon)) = (parts.action, action) {
+            ToolButton::draw(
+                canvas,
+                look,
+                (ToolHost::Row, icon),
+                (button.x, button.y),
+                &self.action,
                 (false, false, None),
             );
         }

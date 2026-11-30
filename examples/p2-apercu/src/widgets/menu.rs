@@ -138,6 +138,9 @@ enum Anchor {
     Point(i64, i64),
     /// Under a field (a select): at least as wide, over it when the room below is short.
     Under(Rect),
+    /// At the right of a control (a tool of a bar in a column), at its left when the room is
+    /// short.
+    Beside(Rect),
 }
 
 /// Which surface of a menu: its list, or the submenu open from it.
@@ -332,6 +335,14 @@ impl Menu {
         };
     }
 
+    /// Opens the list at the right of the control at `control`, nothing lit.
+    pub(crate) fn open_beside(&mut self, control: Rect) {
+        *self = Self {
+            anchor: Some(Anchor::Beside(control)),
+            ..Self::default()
+        };
+    }
+
     /// Whether it is open.
     pub(crate) fn is_open(&self) -> bool {
         self.anchor.is_some()
@@ -356,6 +367,11 @@ impl Menu {
                 look,
                 (field, Side::Below, look.menu_gap),
                 (width.max(field.w), height.min(look.flyout_height)),
+            ),
+            Anchor::Beside(control) => list_surface(
+                look,
+                (control, Side::Right, look.menu_gap),
+                (width, height.min(look.flyout_height)),
             ),
         })
     }

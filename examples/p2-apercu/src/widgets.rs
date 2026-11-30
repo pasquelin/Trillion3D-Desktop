@@ -47,7 +47,7 @@
 //! | `ModelChoice` (with `Models`) | the model in use, and the list that floats to change it | `event` → `ModelIntent`; `draw_list` last |
 //! | `MenuButton` | a button that opens a menu | `event_button` → `Opened`, `Chosen`; its menu: `surface`, `event_surface`, `draw_surface` |
 //! | `Dialog` | confirm, alert, prompt: the content of a window of its own | `size`, `in_window`; `event_window` → `DialogIntent`; `draw_window` |
-//! | `Shelves` (with `Catalog`) | things to add by category: a search, sections, lines | `event` → `ShelfIntent` |
+//! | `Shelves` (with `Catalog`) | things to add by category: a search, the list of categories at its end, sections, lines, greyed lines | `event_listed` → `ShelfIntent` (`None` when nothing seen changed, `Changed` to draw again); `draw_listed`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
 //! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed | `event` → `CaptureIntent`; `draw_combination` |
 //! | `Chip`, `Link`, `draw_tag`, `draw_keys` | a filter, a link, a tag, the keys of a shortcut | `ButtonState` for the first two |
@@ -58,10 +58,10 @@
 //! | `TabStrip`, `NavList` | tabs; the categories of a window, two levels, scrolling | `event` → `TabIntent`; `Chosen`; `event_pages` → `NavIntent` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
 //! | `ColumnHead` | the titles of columns that sort, over a table or a tree | `event` → the new sort |
-//! | `TreeRow` | a row of a tree | `event` → `RowIntent`; renamed by a `TextField` |
+//! | `TreeRow` | a row of a tree, a button at its end if asked | `event` (`event_with` for the button) → `RowIntent`; renamed by a `TextField` |
 //! | `ScrolledTree` (with `Branches`) | a tree that scrolls, only its rows in view read | `event` → `TreeIntent` |
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` |
-//! | `Toolbar` | a bar of tools and its rules | `event` → the index pressed |
+//! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
 //! | `Tooltip` | the bubble of help | `hover`, `Tick`, `due`; `surface`, `draw_surface` |
 //! | `WindowHead` | the head of every window of the editor | `draw`; `part_at` (content, pulled, button, edge); `tools_rect`; `event` → a button |
@@ -168,7 +168,7 @@ pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::{Checkbox, Tick, Toggle};
 pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
-pub(crate) use toolbar::{Lay, ToolItem, Toolbar};
+pub(crate) use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar};
 pub(crate) use tooltip::{Placement, Tip, Tooltip};
 pub(crate) use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
 pub(crate) use vector::{VectorField, VectorIntent};
@@ -570,6 +570,9 @@ pub(crate) struct Look {
     pub(crate) drop_edge: (i64, i64),
     /// The milliseconds a drag rests on a folded folder before it opens.
     pub(crate) drop_open_delay: u64,
+    /// The width of a list to choose from at the end of a bar (the category of a panel of things
+    /// to add).
+    pub(crate) category_width: i64,
 }
 
 /// Default (setting): the shadow of what floats, black at 55 % (the chart's `0 8px 24px`).
@@ -690,6 +693,7 @@ impl Look {
             header_search: (px(280.0), px(140.0)),
             drop_edge: (theme::EDGE_PIXELS.max(px(1.0)), px(2.0)),
             drop_open_delay: 600,
+            category_width: px(theme::CATEGORY_WIDTH),
         }
     }
 

@@ -290,7 +290,8 @@ impl Form {
             }
             (Some(Control::Color(color)), _) => {
                 match color.event_surface(event, (text, look), size) {
-                    ColorIntent::Changed(_) => Intent::Changed(0.0),
+                    // Put back: its value is read again, as it changed.
+                    ColorIntent::Changed(_) | ColorIntent::Cancelled(_) => Intent::Changed(0.0),
                     ColorIntent::Committed(_) => Intent::Committed(0.0),
                     _ => Intent::None,
                 }
@@ -459,7 +460,7 @@ impl Form {
                 Some(bounds) => color.event(event, rect, look, text, bounds),
                 None => color.event_field(event, rect, look, text),
             } {
-                ColorIntent::Changed(_) => Intent::Changed(0.0),
+                ColorIntent::Changed(_) | ColorIntent::Cancelled(_) => Intent::Changed(0.0),
                 ColorIntent::Committed(_) => Intent::Committed(0.0),
                 _ => Intent::None,
             },

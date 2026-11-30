@@ -65,6 +65,12 @@ impl ButtonState {
         self.pointer.hover() && !self.disabled
     }
 
+    /// Whether the pointer is over it, played or not (a control greyed still says why in its
+    /// tooltip).
+    pub(crate) fn over(&self) -> bool {
+        self.pointer.hover()
+    }
+
     /// What the pointer looks like over it.
     pub(crate) fn cursor(&self) -> Cursor {
         if self.disabled {

@@ -47,6 +47,31 @@ impl MenuButton {
         self.open(event, rect)
     }
 
+    /// Its button: what a bar of tools plays when the button acts instead of opening.
+    pub(super) fn button_mut(&mut self) -> &mut ButtonState {
+        &mut self.button
+    }
+
+    /// Its button.
+    pub(super) fn button(&self) -> &ButtonState {
+        &self.button
+    }
+
+    /// Opens its menu from the button at `rect`: under it, or at its right when `beside` (a bar
+    /// in a column).
+    pub(super) fn open_from(&mut self, rect: Rect, beside: bool) {
+        if beside {
+            self.menu.open_beside(rect);
+        } else {
+            self.menu.open_under(rect, None);
+        }
+    }
+
+    /// Closes its menu, giving [`Intent::Closed`] if it was open.
+    pub(super) fn close(&mut self) -> Intent {
+        self.menu.close()
+    }
+
     /// Opens the menu under the button at `rect` when `event` presses it.
     fn open(&mut self, event: Event<'_>, rect: Rect) -> Intent {
         if self.button.event(event, rect) == Intent::Pressed {

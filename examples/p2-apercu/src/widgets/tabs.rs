@@ -4,8 +4,8 @@
 //! tab has a ground (raised in the group that has the focus, the surface in another), the others
 //! are clear and take the surface under the pointer; its text in the color of text, the others
 //! muted; corners of 6, a margin of 6 down and 2 across, a padding of 4. Its button that closes is
-//! a disc of 18, shown under the pointer only (a mark always there would compete with the name),
-//! raised under the pointer; a document not saved shows a dot in its place.
+//! always there, its cross muted, a disc of 18 raised under it only when the pointer is over it;
+//! a document not saved shows its mark after its name, the one mark of a name not saved.
 //!
 //! Tabs of a window: the chosen one filled with the accent, its ink the color on it; the others
 //! take the surface under the pointer.
@@ -13,7 +13,7 @@
 //! A press on a tab chooses it; a click on its button closes it; a right click asks for its menu.
 
 use super::choice::{Answer, Choice};
-use super::name::draw_unsaved_mark;
+use super::name::draw_document_name;
 use super::scroll::{Rows, Scroller};
 use super::{Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
@@ -93,7 +93,13 @@ impl TabStrip {
             } else {
                 0
             };
-            let width = 2 * look.tab_padding + glyph + text.width(Style::Row, tab.label) + close;
+            let mark = if tab.unsaved {
+                look.modified_mark + look.gap / 2
+            } else {
+                0
+            };
+            let width =
+                2 * look.tab_padding + glyph + text.width(Style::Row, tab.label) + mark + close;
             let rect = Rect::new(x + across, band.y + down, width, band.h - 2 * down);
             x = rect.right() + across;
             let close = tab.closable.then(|| {
@@ -212,38 +218,32 @@ impl TabStrip {
                     close.x - look.gap / 2
                 });
             let top = text.centred(Style::Row, place.tab.y, place.tab.h);
-            text.draw_within(
+            draw_document_name(
                 canvas,
-                (x, top),
-                Style::Row,
-                ink,
-                tab.label,
-                (end - x).max(0),
-                Cut::End,
+                (text, look),
+                ((x, top), (end - x).max(0)),
+                (tab.label, tab.unsaved, ink),
             );
             let Some(close) = place.close else {
                 continue;
             };
-            let center = (
-                close.x as f32 + close.w as f32 / 2.0,
-                close.y as f32 + close.h as f32 / 2.0,
-            );
-            if hovered {
-                if self.hover == Some((index, true)) {
-                    paint::disc(canvas, center, close.w as f32 / 2.0, look.elevated);
-                }
-                let side = look.glyph_small;
-                icons::draw(
-                    canvas,
-                    Icon::Close,
-                    close.x + (close.w - side) / 2,
-                    close.y + (close.h - side) / 2,
-                    side,
-                    ink,
+            let over = self.hover == Some((index, true));
+            if over {
+                let center = (
+                    close.x as f32 + close.w as f32 / 2.0,
+                    close.y as f32 + close.h as f32 / 2.0,
                 );
-            } else if tab.unsaved {
-                draw_unsaved_mark(canvas, look, center);
+                paint::disc(canvas, center, close.w as f32 / 2.0, look.elevated);
             }
+            let side = look.glyph_small;
+            icons::draw(
+                canvas,
+                Icon::Close,
+                close.x + (close.w - side) / 2,
+                close.y + (close.h - side) / 2,
+                side,
+                if over { look.text } else { look.muted },
+            );
         }
     }
 }

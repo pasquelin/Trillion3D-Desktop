@@ -1,6 +1,5 @@
 //! The name of a document and the mark of the work its file lacks, one look wherever it is named
-//! (its tab, a crumb of a trail): a dot in the color of a warning, after the name, or in the place
-//! of the button that closes a tab while the pointer is away.
+//! (its tab, a crumb of a trail): a dot in the color of a warning, after the name.
 
 use super::{Look, paint};
 use crate::canvas::{Canvas, Pixel};

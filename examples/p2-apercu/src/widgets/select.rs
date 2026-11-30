@@ -3,7 +3,7 @@
 //! of the widgets under it (the one list of [`super::menu`]), the choice ticked and lit. The list
 //! is drawn by [`Select::draw_menu`], after everything else, so that it lies over it.
 
-use super::menu::{Choices, Level, Menu};
+use super::menu::{Choices, Level, Lines, Menu};
 use super::surface::Surface;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
@@ -94,11 +94,22 @@ impl Select {
         rect: Rect,
         (options, chosen): (&[&str], usize),
     ) -> Intent {
+        self.event_lines(event, rect, (&Choices { options, chosen }, chosen))
+    }
+
+    /// [`Self::event_field`] for options read one by one (`lines`, the line `chosen` ticked by
+    /// them): a list whose options are not a slice of words.
+    pub(super) fn event_lines<L: Lines + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        rect: Rect,
+        (lines, chosen): (&L, usize),
+    ) -> Intent {
         if self.disabled {
             return self.list.close();
         }
         if self.list.is_open() {
-            return self.list.event_opener(event, &Choices { options, chosen });
+            return self.list.event_opener(event, lines);
         }
         self.open(event, rect, chosen)
     }
@@ -114,6 +125,15 @@ impl Select {
             .surface((text, look), &Choices { options, chosen })
     }
 
+    /// [`Self::surface`] for options read one by one.
+    pub(super) fn surface_lines<L: Lines + ?Sized>(
+        &self,
+        (text, look): (&Text, &Look),
+        lines: &L,
+    ) -> Option<Surface> {
+        self.list.surface((text, look), lines)
+    }
+
     /// Takes `event`, in the pixels of the surface of its list (`size` large).
     pub(crate) fn event_surface(
         &mut self,
@@ -122,9 +142,19 @@ impl Select {
         (options, chosen): (&[&str], usize),
         size: (i64, i64),
     ) -> Intent {
-        let choices = Choices { options, chosen };
+        self.event_surface_lines(event, look, &Choices { options, chosen }, size)
+    }
+
+    /// [`Self::event_surface`] for options read one by one.
+    pub(super) fn event_surface_lines<L: Lines + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        lines: &L,
+        size: (i64, i64),
+    ) -> Intent {
         self.list
-            .event_surface((Level::List, event), look, &choices, size)
+            .event_surface((Level::List, event), look, lines, size)
     }
 
     /// Draws its list of `options` at (0, 0) of the canvas of its surface, `size` large.
@@ -135,9 +165,19 @@ impl Select {
         (options, chosen): (&[&str], usize),
         size: (i64, i64),
     ) {
-        let choices = Choices { options, chosen };
+        self.draw_surface_lines(canvas, (text, look), &Choices { options, chosen }, size);
+    }
+
+    /// [`Self::draw_surface`] for options read one by one.
+    pub(super) fn draw_surface_lines<L: Lines + ?Sized>(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        lines: &L,
+        size: (i64, i64),
+    ) {
         self.list
-            .draw_surface((Level::List, canvas), (text, look), &choices, size);
+            .draw_surface((Level::List, canvas), (text, look), lines, size);
     }
 
     /// Draws the field of the select at `rect`, showing `label`.
