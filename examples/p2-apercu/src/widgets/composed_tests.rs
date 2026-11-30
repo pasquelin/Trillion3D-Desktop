@@ -349,6 +349,285 @@ fn an_empty_or_flat_tree_takes_every_event_without_harm() {
     }
 }
 
+/// The things to place, by category; or one category of `many` cubes. It counts the things read.
+struct Shelf {
+    many: usize,
+    reads: Cell<usize>,
+}
+
+const SHAPES: [TileSpec<'static>; 3] = [
+    TileSpec {
+        kind: (Icon::Cube, [80, 200, 240, 255]),
+        title: "Cube",
+        sentence: "Six faces égales",
+    },
+    TileSpec {
+        kind: (Icon::Sphere, [80, 200, 240, 255]),
+        title: "Sphère",
+        sentence: "Une boule lisse",
+    },
+    TileSpec {
+        kind: (Icon::Cube, [80, 200, 240, 255]),
+        title: "Cylindre",
+        sentence: "Un tube fermé",
+    },
+];
+
+const LIGHTS: [TileSpec<'static>; 3] = [
+    TileSpec {
+        kind: (Icon::Light, [240, 200, 80, 255]),
+        title: "Ponctuelle",
+        sentence: "Rayonne partout",
+    },
+    TileSpec {
+        kind: (Icon::Sun, [240, 200, 80, 255]),
+        title: "Directionnelle",
+        sentence: "Le soleil",
+    },
+    TileSpec {
+        kind: (Icon::Light, [240, 200, 80, 255]),
+        title: "Spot",
+        sentence: "Un cône de lumière",
+    },
+];
+
+const CATEGORIES: [&str; 3] = ["Formes", "Lumières", "Caméras"];
+
+impl Catalog for Shelf {
+    fn categories(&self) -> usize {
+        if self.many > 0 { 1 } else { CATEGORIES.len() }
+    }
+
+    fn title(&self, category: usize) -> &str {
+        CATEGORIES[category]
+    }
+
+    fn count(&self, category: usize) -> usize {
+        match (self.many, category) {
+            (0, 0) | (0, 1) => 3,
+            (0, _) => 1,
+            (many, _) => many,
+        }
+    }
+
+    fn item(&self, category: usize, index: usize) -> TileSpec<'_> {
+        self.reads.set(self.reads.get() + 1);
+        match (self.many, category) {
+            (0, 0) => SHAPES[index],
+            (0, 1) => LIGHTS[index],
+            (0, _) => TILES_CAMERA,
+            _ => SHAPES[0],
+        }
+    }
+}
+
+const TILES_CAMERA: TileSpec<'static> = TileSpec {
+    kind: (Icon::Camera, [80, 80, 240, 255]),
+    title: "Caméra",
+    sentence: "Un point de vue",
+};
+
+fn shelf(many: usize) -> Shelf {
+    Shelf {
+        many,
+        reads: Cell::new(0),
+    }
+}
+
+/// The panel at the scale 1, and the top of its body.
+fn panel_rect(look: &Look) -> (Rect, i64) {
+    (Rect::new(0, 0, 300, 600), look.control + 2 * look.gap)
+}
+
+#[test]
+fn a_panel_of_categories_lights_takes_and_folds() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, body) = panel_rect(&look);
+    let shelf = shelf(0);
+    let mut panel = CategoryPanel::new(3, 64);
+    let play = |panel: &mut CategoryPanel, event| panel.event(event, (&text, &look), rect, &shelf);
+    let line = |y: i64| (150.0, (body + y) as f32);
+    let second = line(look.control + look.tile_row + look.tile_row / 2);
+    assert_eq!(
+        play(&mut panel, Event::Down(second, NONE)),
+        CategoryIntent::Lit(0, 1)
+    );
+    play(&mut panel, Event::Up(second, NONE));
+    assert_eq!(
+        play(&mut panel, Event::Down(second, NONE)),
+        CategoryIntent::Take(0, 1)
+    );
+    play(&mut panel, Event::Up(second, NONE));
+    // The head of the shapes folds: the lights come up under it.
+    let [down, up] = click(line(look.control / 2));
+    play(&mut panel, down);
+    play(&mut panel, up);
+    let first_light = line(2 * look.control + look.tile_row / 2);
+    assert_eq!(
+        play(&mut panel, Event::Down(first_light, NONE)),
+        CategoryIntent::Lit(1, 0)
+    );
+    play(&mut panel, Event::Up(first_light, NONE));
+    // Pressed on a head and let go elsewhere: no fold.
+    play(&mut panel, Event::Down(line(look.control / 2), NONE));
+    play(&mut panel, Event::Up(line(-look.gap), NONE));
+    assert_eq!(
+        play(&mut panel, Event::Down(first_light, NONE)),
+        CategoryIntent::Take(1, 0)
+    );
+}
+
+#[test]
+fn a_search_opens_every_section_shows_what_it_finds_and_the_arrows_walk_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, body) = panel_rect(&look);
+    let shelf = shelf(0);
+    let mut panel = CategoryPanel::new(3, 64);
+    let play = |panel: &mut CategoryPanel, event| panel.event(event, (&text, &look), rect, &shelf);
+    // Fold the shapes, then search.
+    let [down, up] = click((150.0, (body + look.control / 2) as f32));
+    play(&mut panel, down);
+    play(&mut panel, up);
+    let [down, up] = click((150.0, (look.gap + look.control / 2) as f32));
+    play(&mut panel, down);
+    play(&mut panel, up);
+    assert_eq!(
+        play(&mut panel, Event::Text("sp")),
+        CategoryIntent::Searched
+    );
+    assert_eq!(panel.query(), "sp");
+    assert_eq!(
+        play(&mut panel, Event::Key(Key::Down, NONE)),
+        CategoryIntent::Lit(0, 1),
+        "Sphère, its section open"
+    );
+    assert_eq!(
+        play(&mut panel, Event::Key(Key::Down, NONE)),
+        CategoryIntent::Lit(1, 2),
+        "Spot"
+    );
+    assert_eq!(
+        play(&mut panel, Event::Key(Key::Down, NONE)),
+        CategoryIntent::Lit(1, 2),
+        "the last stays"
+    );
+    assert_eq!(
+        play(&mut panel, Event::Key(Key::Up, NONE)),
+        CategoryIntent::Lit(0, 1)
+    );
+    assert_eq!(
+        play(&mut panel, Event::Key(Key::Enter, NONE)),
+        CategoryIntent::Take(0, 1)
+    );
+    // The second line found lies under the head of the lights: the cameras are gone.
+    let spot = (
+        150.0,
+        (body + 2 * look.control + look.tile_row + look.tile_row / 2) as f32,
+    );
+    assert_eq!(
+        play(&mut panel, Event::Down(spot, NONE)),
+        CategoryIntent::Lit(1, 2)
+    );
+    // Back in the search, Escape clears it; the fold of the shapes comes back.
+    play(&mut panel, Event::Up(spot, NONE));
+    play(&mut panel, down);
+    play(&mut panel, up);
+    assert_eq!(
+        play(&mut panel, Event::Key(Key::Escape, NONE)),
+        CategoryIntent::Searched
+    );
+    let first_light = (150.0, (body + 2 * look.control + look.tile_row / 2) as f32);
+    assert_eq!(
+        play(&mut panel, Event::Down(first_light, NONE)),
+        CategoryIntent::Lit(1, 0)
+    );
+    // A category with nothing found is not shown: the spot is the first line.
+    let mut panel = CategoryPanel::new(3, 64);
+    play(&mut panel, down);
+    play(&mut panel, up);
+    play(&mut panel, Event::Text("spot"));
+    let first = (150.0, (body + look.control + look.tile_row / 2) as f32);
+    assert_eq!(
+        play(&mut panel, Event::Down(first, NONE)),
+        CategoryIntent::Lit(1, 2)
+    );
+}
+
+#[test]
+fn a_panel_of_ten_thousand_things_reads_only_those_in_view() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, body) = panel_rect(&look);
+    let shelf = shelf(10_000);
+    let mut panel = CategoryPanel::new(1, 64);
+    let mut canvas = canvas(300, 600);
+    panel.draw(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        &shelf,
+        "Chercher une forme",
+    );
+    let in_view = usize::try_from((rect.h - body) / look.tile_row + 2).unwrap_or(0);
+    assert!(shelf.reads.get() <= in_view, "{} read", shelf.reads.get());
+    // Up from nothing lights the last; the view follows it.
+    assert_eq!(
+        panel.event(Event::Key(Key::Up, NONE), (&text, &look), rect, &shelf),
+        CategoryIntent::Lit(0, 9_999)
+    );
+    let bottom = (150.0, (rect.bottom() - 2) as f32);
+    assert_eq!(
+        panel.event(Event::Down(bottom, NONE), (&text, &look), rect, &shelf),
+        CategoryIntent::Take(0, 9_999)
+    );
+    shelf.reads.set(0);
+    panel.draw(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        &shelf,
+        "Chercher une forme",
+    );
+    assert!(shelf.reads.get() <= in_view, "{} read", shelf.reads.get());
+    let counted = allocation_counter::measure(|| {
+        panel.draw(
+            &mut canvas,
+            (&text, &look),
+            rect,
+            &shelf,
+            "Chercher une forme",
+        );
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+#[test]
+fn an_empty_panel_or_a_tiny_one_takes_every_event_without_harm() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let mut canvas = canvas(300, 600);
+    let empty = Shelf {
+        many: 0,
+        reads: Cell::new(0),
+    };
+    for (rect, categories) in [
+        (Rect::new(0, 0, 300, 600), 0),
+        (Rect::new(0, 0, 0, 0), 3),
+        (Rect::new(3, 3, 5, 9), 1),
+    ] {
+        let mut panel = CategoryPanel::new(categories, 16);
+        for event in [
+            Event::Key(Key::Down, NONE),
+            Event::Key(Key::Enter, NONE),
+            Event::Down((4.0, 4.0), NONE),
+            Event::Up((4.0, 4.0), NONE),
+            Event::Wheel((4.0, 4.0), 900.0),
+            Event::Text("zz"),
+        ] {
+            panel.event(event, (&text, &look), rect, &empty);
+        }
+        panel.draw(&mut canvas, (&text, &look), rect, &empty, "");
+    }
+}
+
 /// The components drawn: once seen, drawn again with no allocation.
 fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut ComposedState) {
     let unit = look.control;
@@ -364,6 +643,14 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
     state
         .tree
         .draw(canvas, (text, look), tree, &state.forest, None);
+    let panel = Rect::new(tree.right() + unit, 2 * unit, 9 * unit, 14 * unit);
+    state.panel.draw(
+        canvas,
+        (text, look),
+        panel,
+        &state.shelf,
+        "Chercher un acteur",
+    );
 }
 
 /// The state of the components drawn.
@@ -371,6 +658,8 @@ struct ComposedState {
     slider: Slider,
     tree: TreeView,
     forest: Forest,
+    panel: CategoryPanel,
+    shelf: Shelf,
 }
 
 impl ComposedState {
@@ -379,6 +668,8 @@ impl ComposedState {
             slider: Slider::default(),
             tree: TreeView::default(),
             forest: Forest::new(40),
+            panel: CategoryPanel::new(3, 64),
+            shelf: shelf(0),
         }
     }
 }

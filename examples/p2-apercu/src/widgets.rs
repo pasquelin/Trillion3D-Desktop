@@ -40,6 +40,7 @@
 //! | `Combo` | a field that proposes: free entry, search with suggestions | `event` → `ComboIntent`; `draw_list` last |
 //! | `MenuButton` | a button that opens a menu | `event` → `Opened`, `Chosen`; `draw_menu` last |
 //! | `Dialog` | confirm, alert, prompt over a veil | `event` → `DialogIntent`; Enter, Escape |
+//! | `CategoryPanel` (with `Catalog`) | things to add by category: a search, sections, lines | `event` → `CategoryIntent` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
 //! | `Chip`, `Link`, `draw_tag`, `draw_keys` | a filter, a link, a tag, the keys of a shortcut | `ButtonState` for the first two |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
@@ -71,6 +72,7 @@
 
 mod asset;
 mod button;
+mod category;
 mod chip;
 mod choice;
 mod color;
@@ -107,6 +109,7 @@ mod window;
 
 pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
+pub(crate) use category::{Catalog, CategoryIntent, CategoryPanel};
 pub(crate) use chip::{Chip, Link, draw_keys, draw_tag};
 pub(crate) use choice::{Answer, RadioList, Segmented};
 pub(crate) use color::{ColorField, ColorIntent};

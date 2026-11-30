@@ -48,6 +48,73 @@ fn draw_tile(canvas: &mut Canvas, look: &Look, rect: Rect, (icon, color): (Icon,
     );
 }
 
+/// Draws the ground of a tile or a line at `place`: the soft accent if chosen, the surface if
+/// under the pointer.
+fn draw_ground(canvas: &mut Canvas, look: &Look, place: Rect, (chosen, hover): (bool, bool)) {
+    let ground = if chosen {
+        look.accent_soft
+    } else if hover {
+        look.surface
+    } else {
+        return;
+    };
+    paint::rounded(canvas, place, look.radius_middle, Some(ground), None);
+}
+
+/// Draws a line with a tile at `line`, on its ground if it is chosen or under the pointer: the one
+/// line of a thing to add, wherever it is listed.
+pub(super) fn draw_tile_line(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    line: Rect,
+    spec: &TileSpec<'_>,
+    lit: (bool, bool),
+) {
+    draw_ground(canvas, look, line, lit);
+    draw_line(canvas, (text, look), line, spec);
+}
+
+/// Draws a line with a tile at `line`.
+fn draw_line(canvas: &mut Canvas, (text, look): (&Text, &Look), line: Rect, spec: &TileSpec<'_>) {
+    let inset = look.tab_padding;
+    let side = line.h - 2 * inset;
+    draw_tile(
+        canvas,
+        look,
+        Rect::new(line.x + inset, line.y + inset, side, side),
+        spec.kind,
+    );
+    let x = line.x + 2 * inset + side + look.gap / 2;
+    let room = (line.right() - inset - x).max(0);
+    let title = text.line_height(Style::Row);
+    let words = if spec.sentence.is_empty() {
+        0
+    } else {
+        text.line_height(look.menu_style)
+    };
+    let top = line.y + (line.h - title - words) / 2;
+    text.draw_within(
+        canvas,
+        (x, top),
+        Style::Row,
+        look.text,
+        spec.title,
+        room,
+        Cut::End,
+    );
+    if !spec.sentence.is_empty() {
+        text.draw_within(
+            canvas,
+            (x, top + title),
+            look.menu_style,
+            look.muted,
+            spec.sentence,
+            room,
+            Cut::End,
+        );
+    }
+}
+
 /// The state of a list or a grid of tiles, kept by the caller with its choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Tiles {
@@ -211,72 +278,18 @@ impl Tiles {
         let end = seen.end.saturating_mul(columns).min(specs.len());
         for (index, spec) in specs.iter().enumerate().take(end).skip(first) {
             let place = Self::place(text, look, (rect, offset), lay, index);
-            let ground = if self.chosen == Some(index) {
-                Some(look.accent_soft)
-            } else if self.hover == Some(index) {
-                Some(look.surface)
-            } else {
-                None
-            };
-            if let Some(ground) = ground {
-                paint::rounded(canvas, place, look.radius_middle, Some(ground), None);
-            }
+            let lit = (self.chosen == Some(index), self.hover == Some(index));
+            draw_ground(canvas, look, place, lit);
             let field = match renamed.as_mut() {
                 Some((at, field)) if *at == index => Some(&mut **field),
                 _ => None,
             };
             match lay {
-                TileLay::Lines => Self::draw_line(canvas, (text, look), place, spec),
+                TileLay::Lines => draw_line(canvas, (text, look), place, spec),
                 TileLay::Grid(side) => {
                     Self::draw_cell(canvas, (text, look), (place, side), spec, field)
                 }
             }
-        }
-    }
-
-    /// Draws a line with a tile at `line`.
-    fn draw_line(
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        line: Rect,
-        spec: &TileSpec<'_>,
-    ) {
-        let inset = look.tab_padding;
-        let side = line.h - 2 * inset;
-        draw_tile(
-            canvas,
-            look,
-            Rect::new(line.x + inset, line.y + inset, side, side),
-            spec.kind,
-        );
-        let x = line.x + 2 * inset + side + look.gap / 2;
-        let room = (line.right() - inset - x).max(0);
-        let title = text.line_height(Style::Row);
-        let words = if spec.sentence.is_empty() {
-            0
-        } else {
-            text.line_height(look.menu_style)
-        };
-        let top = line.y + (line.h - title - words) / 2;
-        text.draw_within(
-            canvas,
-            (x, top),
-            Style::Row,
-            look.text,
-            spec.title,
-            room,
-            Cut::End,
-        );
-        if !spec.sentence.is_empty() {
-            text.draw_within(
-                canvas,
-                (x, top + title),
-                look.menu_style,
-                look.muted,
-                spec.sentence,
-                room,
-                Cut::End,
-            );
         }
     }
 
