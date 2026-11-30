@@ -126,7 +126,8 @@ causes, from the history (`module.history_records` changes are kept). `module.st
 the generations of the set of modules wanted and in force, whether graphs are being compiled,
 the last graphs refused and why, the mode of authority awaited with the track and the lots
 its graphs were carried over, the lots that came without the host, the steps past their
-share, the threads still watched, and each module blocked with the capability it misses.
+share, the drops of your values that panicked, the threads still watched, and each module
+blocked with the capability it misses.
 `task.thread.list` gives, for each thread a module opened, the module, its life and its
 index. A preparation that lasts past `engine.module_prepare_warn_ms` is said in the journal;
 nothing is stopped.

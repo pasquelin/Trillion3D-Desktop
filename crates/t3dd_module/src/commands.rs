@@ -840,8 +840,9 @@ mod set {
     /// The generations wanted and in force, whether a recipe of graphs is out, the last graphs
     /// refused with their code, the mode of authority waited, the lots that came without the
     /// host, the steps of modules past their share, the drops of values of modules that
-    /// panicked, caught, the threads of stopped modules still watched, and each module blocked with the name of the capability it misses and the head
-    /// of its hash, which `module.blocked` carries. Read without a lock on the frame path.
+    /// panicked, caught, the threads of stopped modules still watched, and each module blocked
+    /// with the name of the capability it misses and the head of its hash, which
+    /// `module.blocked` carries. Read without a lock on the frame path.
     #[command(
         name = "module.status",
         effect = observe,

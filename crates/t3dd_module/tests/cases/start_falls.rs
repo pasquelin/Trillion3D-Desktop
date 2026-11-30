@@ -2,7 +2,8 @@
 //! each said on its own; a switch-on that fell while its preparation runs, asked on again, is
 //! played at its outcome and forgets the cause of its fall; asked off, its switch-off is said by
 //! its invocation; a switch-on asked since the fall and cancelled, at its outcome or at the stop
-//! of the host, is said cancelled with its own code; a job of a preparation refused while the host runs asks one quiet lot.
+//! of the host, is said cancelled with its own code; a job of a preparation refused while the
+//! host runs asks one quiet lot.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -11,14 +12,15 @@ use super::common::{
     CAUSE_COMMAND, CAUSE_FAILURE, DIRECTORY, Fault, Heard, Held, HeldStep, Inert, Latch, Latched,
     Log, Outcome, StepHold, TRACK, UNCHANGED, Witness, ask, behind, board_registry, closed,
     head_of, history, prepare_on, present, said_host, scheduler, scheduler_refusing_preparations,
-    serve, serve_only, serve_until, switch_when_entered, until, values, witness, world,
+    serve, serve_only, serve_until, until, values, witness, world,
 };
+use super::switch_races::{send_during_a_pass, switch};
 use std::sync::Arc;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
-    PreparedModule, PresentModule, ServiceContext, Switch, codes,
+    PreparedModule, PresentModule, ServiceContext, codes,
 };
 
 /// A module whose preparation says it blocked, keeping a `Kept`.
@@ -145,13 +147,7 @@ fn said_in_order(heard: &mut Heard, commands: &t3dd_command::Registry) -> Vec<[u
 
 /// Asks `name` on by the board, for `invocation`: the modules the switch takes.
 fn enable(host: &ModuleHost, name: &str, invocation: u64) -> Outcome<usize> {
-    let switch = Switch {
-        on: true,
-        cascade: false,
-        dry_run: false,
-        invocation,
-    };
-    Ok(host.board().request(name, switch)?.len())
+    Ok(host.board().request(name, switch(true, invocation))?.len())
 }
 
 static AGAIN_LATCH: Latch = Latch::new();
@@ -578,24 +574,13 @@ fn enable_while_the_host_stops_a_module_switches_nothing_on() -> Outcome {
     ));
     let mut trimmed = TrimReport::new();
     host.trim(TrimScope::All, &mut trimmed, None);
-    let switch = Switch {
-        on: true,
-        cascade: false,
-        dry_run: false,
-        invocation: ON_DURING_STOP,
-    };
-    let taken = std::thread::scope(|scope| {
-        let sender = switch_when_entered(
-            scope,
-            host.board(),
-            (&HOST_STOP_ENTERED, released),
-            "stop_held",
-            switch,
-        );
-        serve(&mut host, &mut ctx);
-        sender.join()
-    });
-    let taken = taken.map_err(|_| "the sender panicked")??;
+    let taken = send_during_a_pass(
+        &mut host,
+        &mut ctx,
+        (&HOST_STOP_ENTERED, released),
+        "stop_held",
+        switch(true, ON_DURING_STOP),
+    )?;
     assert_eq!(taken, 0, "a module the host stops was taken");
     assert!(until(|| {
         serve(&mut host, &mut ctx);

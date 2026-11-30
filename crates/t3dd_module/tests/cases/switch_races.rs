@@ -8,7 +8,7 @@ use super::common::{
 use t3dd_module::{ChangeCause, ModuleHost, ModuleState, PresentModule, ServiceContext, Switch};
 
 /// The switch `on` of the module, by `invocation`, without the cascade.
-fn switch(on: bool, invocation: u64) -> Switch {
+pub(super) fn switch(on: bool, invocation: u64) -> Switch {
     Switch {
         on,
         cascade: false,
@@ -19,7 +19,7 @@ fn switch(on: bool, invocation: u64) -> Switch {
 
 /// Sends the switch `sent` of `name` from another thread while node S3 runs the step held by
 /// `entered` and `released`, in one pass: the number of modules the switch took.
-fn send_during_a_pass(
+pub(super) fn send_during_a_pass(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
     (entered, released): (&'static Latch, super::common::LatchHeld),
