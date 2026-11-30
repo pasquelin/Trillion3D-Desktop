@@ -213,9 +213,8 @@ pub(crate) const HOME_WIDTH: f64 = 1100.0;
 pub(crate) const HOME_TILE: f64 = 112.0;
 /// The glyph of the kind of a template on its picture, in points.
 pub(crate) const PREVIEW_GLYPH: f64 = 48.0;
-/// A switch: its width and its height.
+/// A switch: its width.
 pub(crate) const TOGGLE_WIDTH: f64 = 26.0;
-pub(crate) const TOGGLE_HEIGHT: f64 = 14.0;
 
 /// The width of an edge or a rule, in pixels.
 pub(crate) const EDGE_PIXELS: i64 = 1;

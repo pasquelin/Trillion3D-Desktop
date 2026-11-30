@@ -775,14 +775,6 @@ impl Paint<'_> {
         );
     }
 
-    /// A switch at `rect`, on or off, dim when not in the engine yet (it does nothing then).
-    pub(crate) fn toggle(&mut self, rect: Rect, on: bool, inert: bool) {
-        if inert {
-            self.note_inert(rect);
-        }
-        widgets::Toggle::default().draw(self.canvas, &self.inputs.look, rect.control(), on);
-    }
-
     /// The button that puts back the default at the end of the line of property at `line`,
     /// played only when the value `differs` from its default (inert until then).
     pub(crate) fn reset(&mut self, line: Rect, differs: bool) {

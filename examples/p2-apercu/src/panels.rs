@@ -1484,6 +1484,15 @@ const SCENE_SECTIONS: [(Label, Option<bool>); 7] = [
     (Label::SectionClouds, Some(false)),
 ];
 
+/// The sections of the properties of an entity, in order, as the web editor's: the transform
+/// first, its name heading it; no line of its kind nor of its visibility (the eye of the outliner
+/// says it).
+const ENTITY_SECTIONS: [Label; 3] = [
+    Label::SectionTransform,
+    Label::SectionLook,
+    Label::SectionMotion,
+];
+
 /// The name of the scene.
 pub(crate) const SCENE_NAME: &str = "Main";
 
@@ -1581,13 +1590,7 @@ pub(crate) fn details(
     let _ = write!(hex, "#{:02X}{:02X}{:02X}", tint.red, tint.green, tint.blue);
     let kind = EntityKind::of(values.kind);
     let entity = session.editor.chosen;
-    let sections = [
-        Label::SectionActor,
-        Label::SectionTransform,
-        Label::SectionLook,
-        Label::SectionMotion,
-    ];
-    for (section, title) in (0..).zip(sections) {
+    for (section, title) in (0..).zip(ENTITY_SECTIONS) {
         let open = folds.open(PanelId::Properties, section + 8);
         if !lines.head(paint, (section + 8, title, ""), open, None) {
             return;
@@ -1598,21 +1601,6 @@ pub(crate) fn details(
         match section {
             0 => {
                 lines.text(paint, Label::FieldName, name, false);
-                lines.text(paint, Label::FieldKind, paint.word(kind_label(kind)), false);
-                let shown = values.visibility.shown;
-                let row = lines.next(paint, Label::FieldShown);
-                if let (Some(row), Some(entity)) = (row, entity) {
-                    let toggle = Rect::new(
-                        row.x,
-                        row.y + (row.height - paint.p(theme::TOGGLE_HEIGHT)) / 2,
-                        paint.p(theme::TOGGLE_WIDTH),
-                        paint.p(theme::TOGGLE_HEIGHT),
-                    );
-                    paint.note(toggle, Hit::Act(Action::Show(entity, !shown)));
-                    paint.toggle(toggle, shown, false);
-                }
-            }
-            1 => {
                 // Only the position of an actor with a shape is moved by the engine.
                 let live = kind.has_shape();
                 hold_axes_of(paint, entity, live);
@@ -1624,7 +1612,7 @@ pub(crate) fn details(
                 let scale = (Label::FieldScale, VECTOR_SCALE);
                 lines.transform(paint, scale, three(half, 2.0), (decimals, false));
             }
-            2 => {
+            1 => {
                 if kind.has_shape() {
                     lines.colour(paint, tint.pixel(), 0);
                 } else {
@@ -1713,17 +1701,6 @@ pub(crate) fn holds(words: &str, searched: &str) -> bool {
             .chars()
             .all(|wanted| rest.next().is_some_and(|got| same(got, wanted)))
     })
-}
-
-/// The words of a kind.
-fn kind_label(kind: EntityKind) -> Label {
-    match kind {
-        EntityKind::Plane => Label::KindPlane,
-        EntityKind::Cube => Label::KindCube,
-        EntityKind::Sun => Label::KindSun,
-        EntityKind::Ambient => Label::KindAmbient,
-        EntityKind::Camera => Label::KindCamera,
-    }
 }
 
 /// The lines of the properties, laid one under the other; with words searched, a line whose
@@ -2530,6 +2507,19 @@ fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_properties_of_an_entity_open_on_its_transform_with_no_line_of_kind_nor_of_visibility() {
+        // Its name heads the transform; its visibility is the eye of the outliner.
+        assert_eq!(
+            ENTITY_SECTIONS,
+            [
+                Label::SectionTransform,
+                Label::SectionLook,
+                Label::SectionMotion
+            ]
+        );
+    }
 
     #[test]
     fn the_lines_of_the_transform_put_back_their_defaults_and_only_the_scale_keeps_its_proportions()
