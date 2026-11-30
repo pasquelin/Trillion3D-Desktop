@@ -1066,10 +1066,10 @@ fn a_drop_over_a_row_lands_before_into_or_after_it() {
     );
 }
 
-const MONITOR_TOOLS: [ToolItem; 3] = [
-    ToolItem::Tool(Icon::Play, false, false),
-    ToolItem::Tool(Icon::Stop, false, false),
-    ToolItem::Tool(Icon::Fullscreen, false, true),
+const MONITOR_TOOLS: [ToolItem<'static>; 3] = [
+    ToolItem::button(Icon::Play, false, false),
+    ToolItem::button(Icon::Stop, false, false),
+    ToolItem::button(Icon::Fullscreen, false, true),
 ];
 
 #[test]
@@ -1079,13 +1079,15 @@ fn a_monitor_gives_its_surface_what_its_bar_and_its_line_leave_and_plays_its_bar
     let mut monitor = Monitor::new(MONITOR_TOOLS.len());
     let parts = monitor.parts((&text, &look), rect, &MONITOR_TOOLS);
     let role = text.line_height(look.menu_style);
-    assert_eq!(parts.surface.h, 300 - look.control - role - 2 * look.gap);
-    assert_eq!(parts.role.bottom(), rect.bottom(), "the line at the bottom");
     let side = look.control;
-    assert_eq!(parts.bar.0, (400 - 3 * side) / 2, "the bar in the middle");
+    let inset = look.edge + look.menu_padding;
+    let (length, bar) = (2 * inset + 3 * side + 2 * look.menu_gap, 2 * inset + side);
+    assert_eq!(parts.surface.h, 300 - bar - role - 2 * look.gap);
+    assert_eq!(parts.role.bottom(), rect.bottom(), "the line at the bottom");
+    assert_eq!(parts.bar.0, (400 - length) / 2, "the bar in the middle");
     let second = (
-        (parts.bar.0 + side + side / 2) as f32,
-        (parts.bar.1 + side / 2) as f32,
+        (parts.bar.0 + inset + side + look.menu_gap + side / 2) as f32,
+        (parts.bar.1 + inset + side / 2) as f32,
     );
     let [down, up] = click(second);
     monitor.event(down, (&text, &look), rect, &MONITOR_TOOLS);

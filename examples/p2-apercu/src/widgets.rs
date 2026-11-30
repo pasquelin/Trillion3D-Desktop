@@ -61,7 +61,7 @@
 //! | `TreeRow` | a row of a tree | `event` → `RowIntent`; renamed by a `TextField` |
 //! | `ScrolledTree` (with `Branches`) | a tree that scrolls, only its rows in view read | `event` → `TreeIntent` |
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` |
-//! | `Toolbar` | a bar of tools and its rules | `event` → the index pressed |
+//! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
 //! | `Tooltip` | the bubble of help | `hover`, `Tick`, `due`; `surface`, `draw_surface` |
 //! | `WindowHead` | the head of every window of the editor | `draw`; `part_at` (content, pulled, button, edge); `tools_rect`; `event` → a button |
@@ -168,7 +168,7 @@ pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::{Checkbox, Tick, Toggle};
 pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
-pub(crate) use toolbar::{Lay, ToolItem, Toolbar};
+pub(crate) use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar};
 pub(crate) use tooltip::{Placement, Tip, Tooltip};
 pub(crate) use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
 pub(crate) use vector::{VectorField, VectorIntent};

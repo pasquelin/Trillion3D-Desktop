@@ -1,18 +1,111 @@
-//! A bar of tools, in a row or a column: buttons with a glyph, rules between their groups. The
-//! states of its buttons live in it, made once for the count of its items; the item pressed is
-//! given by its index.
+//! A bar of tools, in a row or a column, as the chart draws it: its frame (the surface, an edge,
+//! large corners, a little room inside, the soft shadow of the furniture), its buttons of a glyph
+//! close together, rules between their groups. A tool on (the one armed, a switch on) is in the
+//! accent. A tool may carry modes, its variants: two or more make a list, which opens under the
+//! tool in a row and at its right in a column; a tool with no mode armed opens it at a click, one
+//! with a mode armed acts at a click and opens it at a right click. An item may also be a list: its
+//! glyph, the value chosen and a chevron, which opens its lines at a click. What opens is the one
+//! list of the menus, held by the one button with a menu ([`super::MenuButton`]), in a surface of
+//! its own ([`super::Surface`]). The item under the pointer is given with its place, for the
+//! tooltip that names it.
 
-use super::{ButtonState, Event, Intent, Look, Rect, ToolButton, ToolHost};
+use super::menu::{Level, MenuEntry};
+use super::surface::Surface;
+use super::tooltip::Placement;
+use super::{ButtonState, Event, Intent, Look, MenuButton, Rect, ToolButton, ToolHost, paint};
 use crate::canvas::{Canvas, Pixel};
-use crate::icons::Icon;
+use crate::icons::{self, Icon};
+use crate::text::{Cut, Text};
+
+/// A tool of a bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Tool<'a> {
+    /// Its glyph (the glyph of its mode armed, if any).
+    pub(crate) icon: Icon,
+    /// Whether it is on: the tool armed, a switch on; drawn in the accent.
+    pub(crate) on: bool,
+    /// Whether it cannot be played.
+    pub(crate) disabled: bool,
+    /// The color of its glyph, if not the bar's (a state: the play of a game in green).
+    pub(crate) tone: Option<Pixel>,
+    /// Its modes, the variants it offers, the one armed ticked by the caller; two or more make a
+    /// list.
+    pub(crate) modes: &'a [MenuEntry<'a>],
+    /// Whether one of its modes is armed: a click then acts and a right click opens its modes;
+    /// with none armed, a click opens them.
+    pub(crate) mode_armed: bool,
+}
+
+impl Tool<'_> {
+    /// A tool of `icon`, off, playable, with no mode.
+    pub(crate) const fn new(icon: Icon) -> Self {
+        Self {
+            icon,
+            on: false,
+            disabled: false,
+            tone: None,
+            modes: &[],
+            mode_armed: false,
+        }
+    }
+
+    /// Whether its modes make a list.
+    fn has_modes(&self) -> bool {
+        self.modes.len() > 1
+    }
+}
+
+/// A list of a bar: its glyph, the value chosen, a chevron; a click opens its lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ToolList<'a> {
+    /// Its glyph, if any.
+    pub(crate) icon: Option<Icon>,
+    /// The value chosen, as shown.
+    pub(crate) value: &'a str,
+    /// Its lines, the one chosen ticked by the caller.
+    pub(crate) lines: &'a [MenuEntry<'a>],
+    /// Whether it cannot be played.
+    pub(crate) disabled: bool,
+}
 
 /// An item of a bar of tools.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ToolItem {
-    /// A button: its glyph, whether it is on, whether it cannot be played.
-    Tool(Icon, bool, bool),
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ToolItem<'a> {
+    /// A button of a glyph.
+    Tool(Tool<'a>),
+    /// A list.
+    List(ToolList<'a>),
     /// A rule between two groups.
     Separator,
+}
+
+impl<'a> ToolItem<'a> {
+    /// A tool of `icon` with no mode, `on` or not, playable or not.
+    pub(crate) const fn button(icon: Icon, on: bool, disabled: bool) -> Self {
+        Self::Tool(Tool {
+            on,
+            disabled,
+            ..Tool::new(icon)
+        })
+    }
+
+    /// The lines it opens, if it opens any.
+    fn lines(&self) -> Option<&'a [MenuEntry<'a>]> {
+        match self {
+            Self::Tool(tool) if tool.has_modes() => Some(tool.modes),
+            Self::List(list) => Some(list.lines),
+            _ => None,
+        }
+    }
+
+    /// Whether it cannot be played.
+    fn disabled(&self) -> bool {
+        match self {
+            Self::Tool(tool) => tool.disabled,
+            Self::List(list) => list.disabled,
+            Self::Separator => true,
+        }
+    }
 }
 
 /// How a bar lies.
@@ -24,11 +117,28 @@ pub(crate) enum Lay {
     Column,
 }
 
+/// What a bar of tools means; each item by its index in the items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolIntent {
+    /// Nothing to do (the state may have changed: a hover).
+    None,
+    /// The tool at the index is pressed.
+    Pressed(usize),
+    /// The list of the item at the index opened: its surface is to be made.
+    Opened(usize),
+    /// The line of the list of the item at the index is chosen; the list closed.
+    Chosen(usize, usize),
+    /// The line of a submenu of the list of the item: the item, the submenu, the line.
+    ChosenIn(usize, usize, usize),
+    /// The list open closed with no choice.
+    Closed,
+}
+
 /// The state of a bar of tools, kept by the caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Toolbar {
-    /// The state of each item (a rule keeps one unused).
-    states: Vec<ButtonState>,
+    /// The state of each item, its button and its list (a rule keeps one unused).
+    items: Vec<MenuButton>,
     /// Its host: the size of its buttons.
     host: ToolHost,
     /// How it lies.
@@ -39,10 +149,15 @@ impl Toolbar {
     /// A bar of `count` items. Off the images: it allocates their states.
     pub(crate) fn new(count: usize, host: ToolHost, lay: Lay) -> Self {
         Self {
-            states: vec![ButtonState::default(); count],
+            items: vec![MenuButton::default(); count],
             host,
             lay,
         }
+    }
+
+    /// The room between the edge of the bar and its items.
+    fn inset(look: &Look) -> i64 {
+        look.edge + look.menu_padding
     }
 
     /// The length of a rule along the bar, with its spaces.
@@ -50,92 +165,253 @@ impl Toolbar {
         look.gap + look.edge
     }
 
-    /// The rectangle of each item of `items` of a bar from `at`.
+    /// The width of the list `list`: its value as wide as its widest line, so that it keeps its
+    /// width whatever is chosen.
+    fn list_width(text: &Text, look: &Look, host: ToolHost, list: &ToolList<'_>) -> i64 {
+        let style = look.field_style;
+        let widest = list
+            .lines
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(item) | MenuEntry::Submenu(item, _) => {
+                    Some(text.width(style, item.label))
+                }
+                MenuEntry::Heading(_) | MenuEntry::Separator => None,
+            })
+            .fold(text.width(style, list.value), i64::max);
+        let (_, glyph) = ToolButton::sizes(look, host);
+        let icon = list.icon.map_or(0, |_| glyph + look.gap / 2);
+        2 * look.field_padding + icon + widest + look.gap / 2 + look.glyph_small
+    }
+
+    /// The rectangle of each item of `items` of a bar whose frame starts at `at`.
     fn places<'i>(
-        look: &'i Look,
+        (text, look): (&'i Text, &'i Look),
         (host, lay): (ToolHost, Lay),
         at: (i64, i64),
-        items: &'i [ToolItem],
+        items: &'i [ToolItem<'i>],
     ) -> impl Iterator<Item = (usize, Rect)> + 'i {
         let (side, _) = ToolButton::sizes(look, host);
-        let mut along = 0;
+        let inset = Self::inset(look);
+        let mut along = inset;
         items.iter().enumerate().map(move |(index, item)| {
-            let length = match item {
-                ToolItem::Tool(..) => side,
-                ToolItem::Separator => Self::rule(look),
+            let (length, across) = match (item, lay) {
+                (ToolItem::Tool(..), _) => (side, side),
+                (ToolItem::List(list), Lay::Row) => {
+                    (Self::list_width(text, look, host, list), side)
+                }
+                (ToolItem::List(list), Lay::Column) => {
+                    (side, Self::list_width(text, look, host, list))
+                }
+                (ToolItem::Separator, _) => (Self::rule(look), side),
             };
-            let corner = match lay {
-                Lay::Row => (at.0 + along, at.1),
-                Lay::Column => (at.0, at.1 + along),
+            let rect = match lay {
+                Lay::Row => Rect::new(at.0 + along, at.1 + inset, length, across),
+                Lay::Column => Rect::new(at.0 + inset, at.1 + along, across, length),
             };
-            along += length;
-            let rect = match item {
-                ToolItem::Tool(..) => ToolButton::rect(look, host, corner),
-                ToolItem::Separator => match lay {
-                    Lay::Row => Rect::new(corner.0, corner.1, length, side),
-                    Lay::Column => Rect::new(corner.0, corner.1, side, length),
-                },
-            };
+            along += length + look.menu_gap;
             (index, rect)
         })
     }
 
-    /// The length of the bar of `items`.
-    pub(crate) fn length(&self, look: &Look, items: &[ToolItem]) -> i64 {
-        Self::places(look, (self.host, self.lay), (0, 0), items)
-            .last()
-            .map_or(0, |(_, rect)| match self.lay {
-                Lay::Row => rect.right(),
-                Lay::Column => rect.bottom(),
-            })
+    /// The size of the bar of `items`, its frame counted.
+    pub(crate) fn size(&self, (text, look): (&Text, &Look), items: &[ToolItem<'_>]) -> (i64, i64) {
+        let inset = Self::inset(look);
+        let (side, _) = ToolButton::sizes(look, self.host);
+        let (mut right, mut bottom) = (inset + side, inset + side);
+        for (_, rect) in Self::places((text, look), (self.host, self.lay), (0, 0), items) {
+            right = right.max(rect.right());
+            bottom = bottom.max(rect.bottom());
+        }
+        (right + inset, bottom + inset)
     }
 
-    /// Takes `event` for the bar of `items` from `at`; gives the index of the button pressed.
+    /// The index of the item whose list is open.
+    fn open(&self) -> Option<usize> {
+        self.items.iter().position(MenuButton::is_open)
+    }
+
+    /// Takes `event` for the bar of `items` whose frame starts at `at`.
     pub(crate) fn event(
         &mut self,
         event: Event<'_>,
-        look: &Look,
+        (text, look): (&Text, &Look),
         at: (i64, i64),
-        items: &[ToolItem],
-    ) -> Option<usize> {
-        if !event.is_pointer() {
-            return None;
-        }
-        for (index, rect) in Self::places(look, (self.host, self.lay), at, items) {
-            if let ToolItem::Tool(_, _, disabled) = items[index]
-                && let Some(state) = self.states.get_mut(index)
-            {
-                state.disabled = disabled;
-                if state.event(event, rect) == Intent::Pressed {
-                    return Some(index);
+        items: &[ToolItem<'_>],
+    ) -> ToolIntent {
+        let beside = self.lay == Lay::Column;
+        if let Some(open) = self.open() {
+            if let Event::Move(..) = event {
+                // The other buttons follow the pointer still, so that none stays lit once the
+                // list closes.
+                for (index, rect) in Self::places((text, look), (self.host, self.lay), at, items) {
+                    if let Some(state) = self.items.get_mut(index) {
+                        state.button_mut().event(event, rect);
+                    }
                 }
             }
+            let lines = items.get(open).and_then(ToolItem::lines);
+            let rect = Self::places((text, look), (self.host, self.lay), at, items)
+                .nth(open)
+                .map(|(_, rect)| rect);
+            let (Some(lines), Some(rect)) = (lines, rect) else {
+                return Self::intent(open, self.items[open].close());
+            };
+            return Self::intent(open, self.items[open].event_button(event, rect, lines));
         }
-        None
+        if !event.is_pointer() {
+            return ToolIntent::None;
+        }
+        for (index, rect) in Self::places((text, look), (self.host, self.lay), at, items) {
+            let item = items[index];
+            let Some(state) = self.items.get_mut(index) else {
+                break;
+            };
+            state.button_mut().disabled = item.disabled();
+            let opens_aside = matches!(
+                (item, event),
+                (ToolItem::Tool(tool), Event::Secondary(point, _))
+                    if tool.has_modes() && !tool.disabled && rect.contains(point)
+            );
+            if opens_aside {
+                state.open_from(rect, beside);
+                return ToolIntent::Opened(index);
+            }
+            if state.button_mut().event(event, rect) != Intent::Pressed {
+                continue;
+            }
+            match item {
+                ToolItem::Tool(tool) if !tool.has_modes() || tool.mode_armed => {
+                    return ToolIntent::Pressed(index);
+                }
+                ToolItem::Tool(_) | ToolItem::List(_) => {
+                    state.open_from(rect, beside);
+                    return ToolIntent::Opened(index);
+                }
+                ToolItem::Separator => {}
+            }
+        }
+        ToolIntent::None
     }
 
-    /// Draws the bar of `items` from `at`, the glyph of every button tinted `tone` if given.
+    /// What the intent of the list of the item `item` means for the bar.
+    fn intent(item: usize, intent: Intent) -> ToolIntent {
+        match intent {
+            Intent::Chosen(line) => ToolIntent::Chosen(item, line),
+            Intent::ChosenIn(sub, line) => ToolIntent::ChosenIn(item, sub, line),
+            Intent::Closed => ToolIntent::Closed,
+            _ => ToolIntent::None,
+        }
+    }
+
+    /// What the list open opens over the content (`Level::List`), or its submenu open
+    /// (`Level::Sub`, the list lying at `list`, where its surface was placed), if a list is open.
+    pub(crate) fn surface(
+        &self,
+        (level, list): (Level, Rect),
+        (text, look): (&Text, &Look),
+        items: &[ToolItem<'_>],
+    ) -> Option<Surface> {
+        let open = self.open()?;
+        let lines = items.get(open)?.lines()?;
+        self.items[open].surface((level, list), (text, look), lines)
+    }
+
+    /// Takes `event`, in the pixels of the surface of `level` (`size` large).
+    pub(crate) fn event_surface(
+        &mut self,
+        (level, event): (Level, Event<'_>),
+        look: &Look,
+        items: &[ToolItem<'_>],
+        size: (i64, i64),
+    ) -> ToolIntent {
+        let Some(open) = self.open() else {
+            return ToolIntent::None;
+        };
+        let Some(lines) = items.get(open).and_then(ToolItem::lines) else {
+            return Self::intent(open, self.items[open].close());
+        };
+        let intent = self.items[open].event_surface((level, event), look, lines, size);
+        Self::intent(open, intent)
+    }
+
+    /// Draws the surface of `level` at (0, 0) of its canvas, `size` large.
+    pub(crate) fn draw_surface(
+        &self,
+        (level, canvas): (Level, &mut Canvas),
+        (text, look): (&Text, &Look),
+        items: &[ToolItem<'_>],
+        size: (i64, i64),
+    ) {
+        if let Some(open) = self.open()
+            && let Some(lines) = items.get(open).and_then(ToolItem::lines)
+        {
+            self.items[open].draw_surface((level, canvas), (text, look), lines, size);
+        }
+    }
+
+    /// The item under the pointer, where it lies and the side its tooltip opens at (above a row,
+    /// at the right of a column): the identity of the tool its tooltip names. None while a list
+    /// is open.
+    pub(crate) fn tip(
+        &self,
+        (text, look): (&Text, &Look),
+        at: (i64, i64),
+        items: &[ToolItem<'_>],
+    ) -> Option<(usize, Rect, Placement)> {
+        if self.open().is_some() {
+            return None;
+        }
+        let placement = match self.lay {
+            Lay::Row => Placement::Top,
+            Lay::Column => Placement::Right,
+        };
+        Self::places((text, look), (self.host, self.lay), at, items)
+            .find(|(index, _)| {
+                items[*index] != ToolItem::Separator
+                    && self
+                        .items
+                        .get(*index)
+                        .is_some_and(|item| item.button().over())
+            })
+            .map(|(index, rect)| (index, rect, placement))
+    }
+
+    /// Draws the bar of `items` whose frame starts at `at`: its frame, its items.
     pub(crate) fn draw(
         &self,
         canvas: &mut Canvas,
-        look: &Look,
+        (text, look): (&Text, &Look),
         at: (i64, i64),
-        items: &[ToolItem],
-        tone: Option<Pixel>,
+        items: &[ToolItem<'_>],
     ) {
-        for (index, rect) in Self::places(look, (self.host, self.lay), at, items) {
+        let (w, h) = self.size((text, look), items);
+        let frame = Rect::new(at.0, at.1, w, h);
+        let (shadow, blur, drop) = look.furniture_shadow;
+        paint::shadow(canvas, frame, look.radius_large, blur, drop, shadow);
+        paint::rounded(
+            canvas,
+            frame,
+            look.radius_large,
+            Some(look.surface),
+            Some((look.border, look.edge)),
+        );
+        for (index, rect) in Self::places((text, look), (self.host, self.lay), at, items) {
+            let state = self.items.get(index).copied().unwrap_or_default();
+            let mut button = *state.button();
+            button.disabled = items[index].disabled();
+            let open = state.is_open();
             match items[index] {
-                ToolItem::Tool(icon, on, disabled) => {
-                    let mut state = self.states.get(index).copied().unwrap_or_default();
-                    state.disabled = disabled;
-                    ToolButton::draw(
-                        canvas,
-                        look,
-                        (self.host, icon),
-                        (rect.x, rect.y),
-                        &state,
-                        (on, false, tone),
-                    );
+                ToolItem::Tool(tool) => ToolButton::draw(
+                    canvas,
+                    look,
+                    (self.host, tool.icon),
+                    (rect.x, rect.y),
+                    &button,
+                    (open, tool.on, tool.tone),
+                ),
+                ToolItem::List(list) => {
+                    self.draw_list(canvas, (text, look), rect, &list, (&button, open));
                 }
                 ToolItem::Separator => match self.lay {
                     Lay::Row => canvas.fill(
@@ -155,5 +431,62 @@ impl Toolbar {
                 },
             }
         }
+    }
+
+    /// Draws the list `list` at `rect`: clear at rest, raised under the pointer or open; its glyph,
+    /// its value, its chevron.
+    fn draw_list(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        list: &ToolList<'_>,
+        (button, open): (&ButtonState, bool),
+    ) {
+        let disabled = list.disabled;
+        let raised = open || button.lit();
+        if raised {
+            paint::rounded(
+                canvas,
+                rect,
+                look.radius_middle,
+                Some(look.faded(look.elevated, disabled)),
+                None,
+            );
+        }
+        let glyph_ink = look.faded(if raised { look.text } else { look.muted }, disabled);
+        let (_, glyph) = ToolButton::sizes(look, self.host);
+        let mut x = rect.x + look.field_padding;
+        if let Some(icon) = list.icon {
+            icons::draw(
+                canvas,
+                icon,
+                x,
+                rect.y + (rect.h - glyph) / 2,
+                glyph,
+                glyph_ink,
+            );
+            x += glyph + look.gap / 2;
+        }
+        let side = look.glyph_small;
+        let chevron = rect.right() - look.field_padding - side;
+        let style = look.field_style;
+        text.draw_within(
+            canvas,
+            (x, text.centred(style, rect.y, rect.h)),
+            style,
+            look.faded(look.text, disabled),
+            list.value,
+            (chevron - look.gap / 2 - x).max(0),
+            Cut::End,
+        );
+        icons::draw(
+            canvas,
+            Icon::ChevronDown,
+            chevron,
+            rect.y + (rect.h - side) / 2,
+            side,
+            look.faded(look.muted, disabled),
+        );
     }
 }

@@ -4,7 +4,7 @@
 //! a space of two monitors cannot explain by itself). No padding of its own: two monitors are
 //! parted as two panels are, by the gutter and the handle between them.
 
-use super::{Event, Lay, Look, Rect, ToolHost, ToolItem, Toolbar};
+use super::{Event, Lay, Look, Rect, ToolHost, ToolIntent, ToolItem, Toolbar};
 use crate::canvas::Canvas;
 use crate::text::{Cut, Text};
 
@@ -40,12 +40,11 @@ impl Monitor {
         &self,
         (text, look): (&Text, &Look),
         rect: Rect,
-        tools: &[ToolItem],
+        tools: &[ToolItem<'_>],
     ) -> MonitorParts {
         let role = text.line_height(look.menu_style);
-        let bar = look.control;
+        let (length, bar) = self.bar.size((text, look), tools);
         let surface = (rect.h - bar - role - 2 * look.gap).max(0);
-        let length = self.bar.length(look, tools);
         let bar_y = rect.y + surface + look.gap;
         MonitorParts {
             surface: Rect::new(rect.x, rect.y, rect.w, surface),
@@ -61,10 +60,13 @@ impl Monitor {
         event: Event<'_>,
         (text, look): (&Text, &Look),
         rect: Rect,
-        tools: &[ToolItem],
+        tools: &[ToolItem<'_>],
     ) -> Option<usize> {
         let parts = self.parts((text, look), rect, tools);
-        self.bar.event(event, look, parts.bar, tools)
+        match self.bar.event(event, (text, look), parts.bar, tools) {
+            ToolIntent::Pressed(index) => Some(index),
+            _ => None,
+        }
     }
 
     /// Draws the frame of the monitor at `rect`: the ground of its surface, its bar of `tools`, the
@@ -74,12 +76,12 @@ impl Monitor {
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
-        (tools, role): (&[ToolItem], &str),
+        (tools, role): (&[ToolItem<'_>], &str),
     ) -> Rect {
         let parts = self.parts((text, look), rect, tools);
         let surface = parts.surface;
         canvas.fill(surface.x, surface.y, surface.w, surface.h, look.chassis);
-        self.bar.draw(canvas, look, parts.bar, tools, None);
+        self.bar.draw(canvas, (text, look), parts.bar, tools);
         let style = look.menu_style;
         let fitted = text.fit_cut(style, role, parts.role.w, Cut::End);
         let x = parts.role.x + (parts.role.w - fitted.width()) / 2;

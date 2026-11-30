@@ -1090,35 +1090,248 @@ fn a_trail_opens_a_folder_before_the_last_and_gives_way_at_its_start() {
     );
 }
 
-const TOOLS: [ToolItem; 5] = [
-    ToolItem::Tool(Icon::Select, true, false),
-    ToolItem::Tool(Icon::Move, false, false),
+const TOOLS: [ToolItem<'static>; 5] = [
+    ToolItem::button(Icon::Select, true, false),
+    ToolItem::button(Icon::Move, false, false),
     ToolItem::Separator,
-    ToolItem::Tool(Icon::Magnet, false, true),
-    ToolItem::Tool(Icon::Grid, false, false),
+    ToolItem::button(Icon::Magnet, false, true),
+    ToolItem::button(Icon::Grid, false, false),
 ];
+
+/// The modes of a tool, and the steps of a list of a bar.
+const MODES: [MenuEntry<'static>; 2] = [
+    MenuEntry::Item(MenuItem::new("Glisser")),
+    MenuEntry::Item(MenuItem::new("Tourner")),
+];
+const STEPS: [MenuEntry<'static>; 3] = [
+    MenuEntry::Item(MenuItem::new("5°")),
+    MenuEntry::Item(MenuItem::new("15°")),
+    MenuEntry::Item(MenuItem::new("45°")),
+];
+
+/// A bar with a tool of modes (none armed unless `armed`) and a list of steps.
+fn bar_with_lists(armed: bool) -> [ToolItem<'static>; 3] {
+    [
+        ToolItem::button(Icon::Select, false, false),
+        ToolItem::Tool(Tool {
+            modes: &MODES,
+            mode_armed: armed,
+            ..Tool::new(Icon::Move)
+        }),
+        ToolItem::List(ToolList {
+            icon: Some(Icon::Rotate),
+            value: "15°",
+            lines: &STEPS,
+            disabled: false,
+        }),
+    ]
+}
+
+/// The center of the item `index` of a bar in a column from `at`, each item `side` long, a rule
+/// before the item `rule_before` if any.
+fn item_center(look: &Look, at: (i64, i64), index: i64, rule_before: Option<i64>) -> (f32, f32) {
+    let (side, _) = ToolButton::sizes(look, ToolHost::Bar);
+    let inset = look.edge + look.menu_padding;
+    let rules = rule_before.map_or(0, |rule| {
+        if index >= rule {
+            look.gap + look.edge + look.menu_gap
+        } else {
+            0
+        }
+    });
+    let along = inset + index * (side + look.menu_gap) + rules;
+    (
+        (at.0 + inset + side / 2) as f32,
+        (at.1 + along + side / 2) as f32,
+    )
+}
 
 #[test]
 fn a_bar_of_tools_gives_the_button_pressed_and_never_one_that_cannot_play() {
-    let look = Look::chart(1.0);
+    let (look, text) = (Look::chart(1.0), text(1.0));
     let mut bar = Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Column);
     let (side, _) = ToolButton::sizes(&look, ToolHost::Bar);
+    let at = (10, 0);
+    let mut play = |event| bar.event(event, (&text, &look), at, &TOOLS);
+    let [down, up] = click(item_center(&look, at, 1, Some(2)));
+    play(down);
+    assert_eq!(play(up), ToolIntent::Pressed(1));
+    let [down, up] = click(item_center(&look, at, 2, Some(2)));
+    play(down);
+    assert_eq!(play(up), ToolIntent::None, "the magnet cannot play");
+    let [down, up] = click(item_center(&look, at, 3, Some(2)));
+    play(down);
+    assert_eq!(play(up), ToolIntent::Pressed(4));
+    let inset = look.edge + look.menu_padding;
     let rule = look.gap + look.edge;
-    let at = |offset: i64| (10.0 + side as f32 / 2.0, (offset + side / 2) as f32);
-    let [down, up] = click(at(side));
-    bar.event(down, &look, (10, 0), &TOOLS);
-    assert_eq!(bar.event(up, &look, (10, 0), &TOOLS), Some(1));
-    let [down, up] = click(at(2 * side + rule));
-    bar.event(down, &look, (10, 0), &TOOLS);
     assert_eq!(
-        bar.event(up, &look, (10, 0), &TOOLS),
-        None,
-        "the magnet cannot play"
+        bar.size((&text, &look), &TOOLS),
+        (
+            2 * inset + side,
+            2 * inset + 4 * side + rule + 4 * look.menu_gap
+        )
     );
-    let [down, up] = click(at(3 * side + rule));
-    bar.event(down, &look, (10, 0), &TOOLS);
-    assert_eq!(bar.event(up, &look, (10, 0), &TOOLS), Some(4));
-    assert_eq!(bar.length(&look, &TOOLS), 4 * side + rule);
+}
+
+#[test]
+fn a_bar_of_tools_wears_its_frame_and_its_tool_on_in_the_accent() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let bar = Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Row);
+    let mut canvas = canvas(400, 100);
+    canvas.fill(0, 0, 400, 100, look.panel);
+    let at = (20, 20);
+    bar.draw(&mut canvas, (&text, &look), at, &TOOLS);
+    let (w, h) = bar.size((&text, &look), &TOOLS);
+    let middle = at.1 + h / 2;
+    assert_eq!(
+        canvas.pixel(at.0 + w / 2, at.1),
+        Some(look.border),
+        "its edge"
+    );
+    let inset = look.edge + look.menu_padding;
+    assert_eq!(
+        canvas.pixel(at.0 + look.edge + 1, middle),
+        Some(look.surface),
+        "the room inside its edge, on the surface"
+    );
+    // The first tool is on: the corner of its button, away from its glyph, is in the accent.
+    assert_eq!(
+        canvas.pixel(at.0 + inset + look.radius_middle, at.1 + inset + 1),
+        Some(look.accent),
+        "the tool armed is in the accent"
+    );
+    assert_eq!(
+        canvas
+            .pixel(at.0 + w / 2, at.1 + h + 1)
+            .map(|pixel| pixel == look.panel),
+        Some(false),
+        "its shadow under it"
+    );
+}
+
+#[test]
+fn a_list_of_a_bar_shows_its_value_and_opens_its_lines_in_a_surface_of_its_own() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let items = bar_with_lists(false);
+    let mut bar = Toolbar::new(items.len(), ToolHost::Bar, Lay::Row);
+    let at = (0, 0);
+    let (w, h) = bar.size((&text, &look), &items);
+    let (side, _) = ToolButton::sizes(&look, ToolHost::Bar);
+    let inset = look.edge + look.menu_padding;
+    let list_x = inset + 2 * (side + look.menu_gap);
+    let list = Rect::new(list_x, inset, w - inset - list_x, side);
+    assert!(list.w > side, "a list is wider than a tool: {list:?}");
+    assert_eq!(h, 2 * inset + side);
+    let [down, up] = click(center(list));
+    assert_eq!(
+        bar.event(down, (&text, &look), at, &items),
+        ToolIntent::None
+    );
+    assert_eq!(
+        bar.event(up, (&text, &look), at, &items),
+        ToolIntent::Opened(2)
+    );
+    let Some(surface) = bar.surface((Level::List, Rect::default()), (&text, &look), &items) else {
+        panic!("its lines open over the content");
+    };
+    assert_eq!(surface.anchor, list, "they hang from the list");
+    assert_eq!(surface.side, Side::Below);
+    // Its third line, in the pixels of its surface.
+    let size = surface.size;
+    let line = (
+        (size.0 / 2) as f32,
+        (look.menu_padding + 2 * (look.control + look.menu_gap) + look.control / 2) as f32,
+    );
+    let [down, up] = click(line);
+    bar.event_surface((Level::List, down), &look, &items, size);
+    assert_eq!(
+        bar.event_surface((Level::List, up), &look, &items, size),
+        ToolIntent::Chosen(2, 2)
+    );
+    assert!(
+        bar.surface((Level::List, Rect::default()), (&text, &look), &items)
+            .is_none(),
+        "a choice closes it"
+    );
+    // Drawn, the list shows its value: something of the color of text between its glyph and its
+    // chevron.
+    let mut canvas = canvas(400, 60);
+    canvas.fill(0, 0, 400, 60, look.panel);
+    bar.draw(&mut canvas, (&text, &look), at, &items);
+    let written = (list.x + look.field_padding + look.glyph_bar..list.right())
+        .flat_map(|x| (list.y..list.bottom()).map(move |y| (x, y)))
+        .any(|(x, y)| canvas.pixel(x, y) == Some(look.text));
+    assert!(written, "its value is written");
+}
+
+#[test]
+fn a_tool_with_modes_opens_them_at_its_right_in_a_column_at_a_click_or_at_a_right_click_once_armed()
+{
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let at = (0, 0);
+    let free = bar_with_lists(false);
+    let mut bar = Toolbar::new(free.len(), ToolHost::Bar, Lay::Column);
+    let tool = item_center(&look, at, 1, None);
+    let [down, up] = click(tool);
+    bar.event(down, (&text, &look), at, &free);
+    assert_eq!(
+        bar.event(up, (&text, &look), at, &free),
+        ToolIntent::Opened(1),
+        "no mode armed: a click opens its modes"
+    );
+    let Some(surface) = bar.surface((Level::List, Rect::default()), (&text, &look), &free) else {
+        panic!("its modes open");
+    };
+    assert_eq!(surface.side, Side::Right, "at the right of a column");
+    assert_eq!(
+        bar.event(Event::Key(Key::Escape, NONE), (&text, &look), at, &free),
+        ToolIntent::Closed
+    );
+    let armed = bar_with_lists(true);
+    let [down, up] = click(tool);
+    bar.event(down, (&text, &look), at, &armed);
+    assert_eq!(
+        bar.event(up, (&text, &look), at, &armed),
+        ToolIntent::Pressed(1),
+        "a mode armed: a click acts"
+    );
+    assert_eq!(
+        bar.event(Event::Secondary(tool, NONE), (&text, &look), at, &armed),
+        ToolIntent::Opened(1),
+        "and a right click opens its modes"
+    );
+    assert_eq!(
+        bar.event(Event::Key(Key::Down, NONE), (&text, &look), at, &armed),
+        ToolIntent::None
+    );
+    assert_eq!(
+        bar.event(Event::Key(Key::Enter, NONE), (&text, &look), at, &armed),
+        ToolIntent::Chosen(1, 0),
+        "the keys of its window choose a mode"
+    );
+}
+
+#[test]
+fn the_tool_under_the_pointer_is_named_for_its_tooltip_even_greyed() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let mut bar = Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Column);
+    let at = (0, 0);
+    assert_eq!(bar.tip((&text, &look), at, &TOOLS), None);
+    let magnet = item_center(&look, at, 2, Some(2));
+    bar.event(Event::Move(magnet, NONE), (&text, &look), at, &TOOLS);
+    let Some((index, rect, placement)) = bar.tip((&text, &look), at, &TOOLS) else {
+        panic!("the magnet is under the pointer");
+    };
+    assert_eq!(index, 3, "the magnet, greyed, still says why");
+    assert!(rect.contains(magnet));
+    assert_eq!(placement, Placement::Right, "a column tips at its right");
+    bar.event(
+        Event::Move((500.0, 500.0), NONE),
+        (&text, &look),
+        at,
+        &TOOLS,
+    );
+    assert_eq!(bar.tip((&text, &look), at, &TOOLS), None);
 }
 
 /// The small components drawn: once seen, drawn again with no allocation.
@@ -1205,7 +1418,11 @@ fn draw_small(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut SmallSt
     y += unit + look.gap;
     state
         .toolbar
-        .draw(canvas, look, (unit / 2, y), &TOOLS, None);
+        .draw(canvas, (text, look), (unit / 2, y), &TOOLS);
+    let lists = bar_with_lists(true);
+    state
+        .lists
+        .draw(canvas, (text, look), (8 * unit, y), &lists);
 }
 
 /// The state of the small components drawn.
@@ -1215,6 +1432,7 @@ struct SmallState {
     radio: RadioList,
     crumbs: Crumbs,
     toolbar: Toolbar,
+    lists: Toolbar,
 }
 
 impl SmallState {
@@ -1225,6 +1443,7 @@ impl SmallState {
             radio: RadioList::default(),
             crumbs: Crumbs::default(),
             toolbar: Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Row),
+            lists: Toolbar::new(3, ToolHost::Bar, Lay::Row),
         }
     }
 }
