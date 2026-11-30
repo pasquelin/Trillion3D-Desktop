@@ -443,6 +443,22 @@ impl SettingsRegistry {
             .map(|state| (state.decl, &state.changed, &*state.reference))
     }
 
+    /// The set of rank `rank`, when the last batch changed its common values: its declaration,
+    /// its changed fields and its running values. One read, no walk: what node S3 calls for
+    /// each rank `SettingsService::take_changed_sets` gives.
+    pub fn changed_set(
+        &self,
+        rank: usize,
+    ) -> Option<(&'static SettingSetDecl, &FieldBits, &dyn SettingSetValue)> {
+        let state = self.sets.get(rank)?;
+        (!state.changed.is_clear()).then(|| (state.decl, &state.changed, &*state.reference))
+    }
+
+    /// The number of sets the registry holds: the most ranks a batch may change.
+    pub fn set_count(&self) -> usize {
+        self.sets.len()
+    }
+
     /// Turns the module `module` on or off: a write to its settings while it is off is done,
     /// and says `setting.module_off`.
     pub fn set_module_on(&mut self, module: ModuleName, on: bool) {

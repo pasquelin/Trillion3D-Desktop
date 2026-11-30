@@ -1,0 +1,103 @@
+//! A set changed, read by its rank (docs/design/reglages.md §4): the rank a batch gives names
+//! the set it changed, with its changed fields and its running values; a rank whose set did
+//! not change, or that no set has, reads nothing.
+
+use t3dd_base::{HostKind, HostProfile, ModuleName, Nanos};
+use t3dd_reflect::Reflect;
+use t3dd_settings::{
+    EntryValue, FactSet, SettingSetDecl, SettingTarget, SettingValue, Settings, SettingsBatch,
+    SettingsBuilder, SettingsEntry, SettingsRegistry, Source, VersionOut, WriteRequest,
+};
+
+/// A first set of the test.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "rank.first", version = 1, default)]
+#[settings(domain = "rank", group = none)]
+pub struct FirstSettings {
+    /// A count.
+    #[reflect(range(0..=100), unit = "count(items)")]
+    #[setting(default = 4, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author)]
+    pub count: u32,
+}
+
+/// A second set of the test, of two fields.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "rank.second", version = 1, default)]
+#[settings(domain = "rank", group = "second")]
+pub struct SecondSettings {
+    /// A size.
+    #[reflect(range(0..=100), unit = "count(items)")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author)]
+    pub size: u32,
+
+    /// A depth.
+    #[reflect(range(0..=100), unit = "count(items)")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author)]
+    pub depth: u32,
+}
+
+/// A registry of the two sets.
+fn registry() -> SettingsRegistry {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    for set in [FirstSettings::DECL, SecondSettings::DECL] {
+        if let Err(error) = builder.add_set(ModuleName("rank"), set) {
+            panic!("the set is taken: {error}");
+        }
+    }
+    builder.add_facts(FactSet::new());
+    match builder.freeze() {
+        Ok((registry, _)) => registry,
+        Err(error) => panic!("the registry freezes: {error}"),
+    }
+}
+
+/// Writes `value` to the setting `name`, and gives the ranks of the sets the batch changed.
+fn write(registry: &mut SettingsRegistry, name: &str, value: u64) -> Vec<usize> {
+    let mut batch = SettingsBatch::new();
+    batch.now = Nanos(1);
+    batch.push(
+        1,
+        SettingsEntry::Write(WriteRequest {
+            target: SettingTarget::Name(Box::from(name)),
+            value: EntryValue::Value(SettingValue::Unsigned(value)),
+            source: Source::Session,
+            dry_run: false,
+        }),
+    );
+    let mut out = VersionOut::new();
+    let _ = registry.apply_batch(&mut batch, &mut out);
+    out.changed_sets
+}
+
+#[test]
+fn a_changed_set_is_read_by_its_rank() {
+    let mut registry = registry();
+    let ranks = write(&mut registry, "rank.depth", 9);
+    let [rank] = ranks.as_slice() else {
+        panic!("one set changed: {ranks:?}");
+    };
+    let Some((decl, changed, values)) = registry.changed_set(*rank) else {
+        panic!("the set changed reads by its rank");
+    };
+    assert!(core::ptr::eq(decl, SecondSettings::DECL as &SettingSetDecl));
+    assert!(!changed.is_clear());
+    let Some(second) = t3dd_reflect::value_as::<SecondSettings>(values) else {
+        panic!("the values are those of the second set");
+    };
+    assert_eq!(second.depth, 9);
+    // The same reading the walk of every changed set gives.
+    let walked: Vec<*const SettingSetDecl> = registry
+        .changed_sets()
+        .map(|(decl, _, _)| core::ptr::from_ref(decl))
+        .collect();
+    assert_eq!(walked, [core::ptr::from_ref(decl)]);
+    // Ranks of a set that did not change, and past the last set, read nothing.
+    for other in 0..=registry.set_count() {
+        if other != *rank {
+            assert!(registry.changed_set(other).is_none(), "rank {other}");
+        }
+    }
+}
