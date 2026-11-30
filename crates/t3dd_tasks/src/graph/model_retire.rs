@@ -331,8 +331,9 @@ impl PlaceTaken {
             announce_taken::<Explored>(&self.announced, &self.epoch);
         }
         self.occupied.store(true, Ordering::Release);
+        // Refused, the count stays raised, as `atomic_refcell` leaves it: the release of the
+        // installation writes the word whole.
         if self.borrows.fetch_add(1, Ordering::Acquire) & CELL_HELD != 0 {
-            self.borrows.fetch_sub(1, Ordering::Release);
             return None;
         }
         let graph = self.installed.load(Ordering::Relaxed);

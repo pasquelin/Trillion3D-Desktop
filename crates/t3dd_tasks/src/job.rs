@@ -574,7 +574,10 @@ impl OverflowShelf for EngineShelf<'_> {
 
     fn push_list(&self, token: u64) {
         let kept = self.list.push(token).is_ok();
-        debug_assert!(kept, "a list of resumes holds a place per job and lane");
+        debug_assert!(
+            kept,
+            "a list of resumes holds a place per job and lane, and one for the retirement"
+        );
     }
 
     fn pop_list(&self) -> Option<u64> {
