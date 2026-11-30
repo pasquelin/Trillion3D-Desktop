@@ -221,8 +221,38 @@ pub(crate) enum HostEvent {
     ModuleDropped(usize),
 }
 
-/// A fault posed by the exhaustive test, to show its checks find it. Outside the tests none is
-/// ever posed: each place that names one reads `false` at compile time.
+/// Under the tests, the form `$faulty` when the fault `$fault` is posed on the decider
+/// `$rules`, the form `$right` otherwise — nothing, for a fault that only adds a statement.
+/// Outside the tests, `$right` alone: neither the fault nor its form is compiled, and the right
+/// form is written once.
+#[cfg(test)]
+macro_rules! fault {
+    ($rules:expr, $fault:ident, $faulty:expr, $right:expr) => {
+        if $rules.faulty(RuleFault::$fault) {
+            $faulty
+        } else {
+            $right
+        }
+    };
+    ($rules:expr, $fault:ident, $faulty:expr) => {
+        if $rules.faulty(RuleFault::$fault) {
+            $faulty
+        }
+    };
+}
+
+/// Outside the tests: the right form alone.
+#[cfg(not(test))]
+macro_rules! fault {
+    ($rules:expr, $fault:ident, $faulty:expr, $right:expr) => {
+        $right
+    };
+    ($rules:expr, $fault:ident, $faulty:expr) => {};
+}
+
+/// A fault posed by the exhaustive test, to show its checks find it: only in the tests, each
+/// place that names one going through `fault!`.
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum RuleFault {
     /// RF1: a switch-on undone is left without its answer.
@@ -347,27 +377,6 @@ impl SwitchRules {
         self.fault == Some(fault)
     }
 
-    /// Whether the fault that mutes what the stop of the host publishes is posed, the stop
-    /// decided.
-    #[cfg(test)]
-    fn stop_muted(&self) -> bool {
-        self.host_stopped && self.faulty(RuleFault::StopNotPublished)
-    }
-
-    /// Never, outside the tests.
-    #[cfg(not(test))]
-    #[inline(always)]
-    const fn stop_muted(&self) -> bool {
-        false
-    }
-
-    /// Whether `fault` is posed: never, outside the tests.
-    #[cfg(not(test))]
-    #[inline(always)]
-    const fn faulty(&self, _fault: RuleFault) -> bool {
-        false
-    }
-
     // --- What the host reads.
 
     /// The modules.
@@ -453,10 +462,12 @@ impl SwitchRules {
                     )
             })
         };
-        if self.faulty(RuleFault::StopsInStartOrder) {
-            return (0..self.modules.len()).find(|&at| due(at));
-        }
-        (0..self.modules.len()).rev().find(|&at| due(at))
+        fault!(
+            self,
+            StopsInStartOrder,
+            (0..self.modules.len()).find(|&at| due(at)),
+            (0..self.modules.len()).rev().find(|&at| due(at))
+        )
     }
 
     /// The next start due from `from` on, in the order of the sort: a module asked, off, to
@@ -604,7 +615,7 @@ impl SwitchRules {
             self.answer(place, head, out);
             return;
         }
-        if asked && phase == RulePhase::Blocked && !self.faulty(RuleFault::BlockedJoined) {
+        if asked && phase == RulePhase::Blocked && fault!(self, BlockedJoined, false, true) {
             let by = self.blocked_by(x);
             let mut head = self.failed(kind, self.codes.blocked);
             head.capability = by.capability;
@@ -615,7 +626,7 @@ impl SwitchRules {
             return;
         }
         self.walk_requirements(x);
-        if !admin && !self.faulty(RuleFault::AdminRequirementSwitched) {
+        if !admin && fault!(self, AdminRequirementSwitched, false, true) {
             let needs =
                 (0..self.modules.len()).find(|&at| self.reach[at] && self.modules[at].needs_admin);
             if let Some(module) = needs {
@@ -646,7 +657,7 @@ impl SwitchRules {
             let cancelled = self.codes.stop_cancelled;
             self.undo(module, SwitchKind::Disable, cancelled, out);
         }
-        if self.phase(x) == RulePhase::On && !self.faulty(RuleFault::EnableOfRunningLeft) {
+        if self.phase(x) == RulePhase::On && fault!(self, EnableOfRunningLeft, false, true) {
             let head = self.unchanged(kind, ChangeCause::Command { invocation });
             self.answer(place, head, out);
             return;
@@ -670,7 +681,7 @@ impl SwitchRules {
         }
         self.walk_dependents(x);
         let dependents = (0..self.modules.len()).any(|at| at != x && self.reach[at]);
-        if dependents && !cascade && !self.faulty(RuleFault::DisableUnderDependent) {
+        if dependents && !cascade && fault!(self, DisableUnderDependent, false, true) {
             for at in 0..self.modules.len() {
                 if at != x && self.reach[at] {
                     self.name(place, at);
@@ -686,7 +697,7 @@ impl SwitchRules {
                 *flag = true;
             }
         }
-        if !admin && !self.faulty(RuleFault::CascadeWithoutAdmin) {
+        if !admin && fault!(self, CascadeWithoutAdmin, false, true) {
             let needs = (0..self.modules.len())
                 .find(|&at| self.reach[at] && self.modules[at].needs_admin && (at != x || asked));
             if let Some(module) = needs {
@@ -719,7 +730,7 @@ impl SwitchRules {
             let cancelled = self.codes.start_cancelled;
             self.undo(module, SwitchKind::Enable, cancelled, out);
         }
-        if self.phase(x) == RulePhase::Off && !self.faulty(RuleFault::DisableOfOffLeft) {
+        if self.phase(x) == RulePhase::Off && fault!(self, DisableOfOffLeft, false, true) {
             let head = self.unchanged(kind, ChangeCause::Command { invocation });
             self.answer(place, head, out);
             return;
@@ -734,13 +745,16 @@ impl SwitchRules {
         let Some(it) = self.modules.get(x) else {
             return false;
         };
-        let held = if self.faulty(RuleFault::BoundBothSenses) {
-            it.enables.saturating_add(it.disables)
-        } else if kind == SwitchKind::Enable {
-            it.enables
-        } else {
-            it.disables
-        };
+        let held = fault!(
+            self,
+            BoundBothSenses,
+            it.enables.saturating_add(it.disables),
+            if kind == SwitchKind::Enable {
+                it.enables
+            } else {
+                it.disables
+            }
+        );
         held >= self.bound
     }
 
@@ -750,8 +764,6 @@ impl SwitchRules {
         self.reach.fill(false);
         self.stack.clear();
         self.stack.push(x);
-        let one_level = self.faulty(RuleFault::RequirementsOneLevel);
-        let alone = self.faulty(RuleFault::EnableWithoutRequirements);
         while let Some(at) = self.stack.pop() {
             let Some(it) = self.modules.get(at) else {
                 continue;
@@ -761,9 +773,14 @@ impl SwitchRules {
             {
                 *flag = true;
             }
-            if alone || (one_level && at != x) {
-                continue;
-            }
+            fault!(self, EnableWithoutRequirements, continue);
+            fault!(
+                self,
+                RequirementsOneLevel,
+                if at != x {
+                    continue;
+                }
+            );
             for &required in &it.requires {
                 if !self.reach.get(required).copied().unwrap_or(true) {
                     self.stack.push(required);
@@ -781,20 +798,26 @@ impl SwitchRules {
             *flag = true;
         }
         self.stack.push(x);
-        let one_level = self.faulty(RuleFault::CascadeOneLevel);
-        let running = self.faulty(RuleFault::RefusalCountsRunning);
         while let Some(at) = self.stack.pop() {
-            if one_level && at != x {
-                continue;
-            }
+            fault!(
+                self,
+                CascadeOneLevel,
+                if at != x {
+                    continue;
+                }
+            );
             let Some(it) = self.modules.get(at) else {
                 continue;
             };
             for &dependent in &it.required_by {
-                let counted = self
-                    .modules
-                    .get(dependent)
-                    .is_some_and(|dep| dep.asked || (running && dep.phase == RulePhase::On));
+                let counted = self.modules.get(dependent).is_some_and(|dep| {
+                    fault!(
+                        self,
+                        RefusalCountsRunning,
+                        dep.asked || dep.phase == RulePhase::On,
+                        dep.asked
+                    )
+                });
                 if counted && !self.reach.get(dependent).copied().unwrap_or(true) {
                     if let Some(flag) = self.reach.get_mut(dependent) {
                         *flag = true;
@@ -953,11 +976,14 @@ impl SwitchRules {
         self.reach.fill(false);
         self.stack.clear();
         self.stack.push(x);
-        let one_level = self.faulty(RuleFault::FailureOneLevel);
         while let Some(at) = self.stack.pop() {
-            if one_level && at != x {
-                continue;
-            }
+            fault!(
+                self,
+                FailureOneLevel,
+                if at != x {
+                    continue;
+                }
+            );
             let Some(it) = self.modules.get(at) else {
                 continue;
             };
@@ -1148,10 +1174,10 @@ impl SwitchRules {
             };
             let (its, next) = (decision.kind, decision.next);
             if its.sense() == sense {
-                if !self.faulty(RuleFault::UndoneLeftUnanswered) {
+                fault!(self, UndoneLeftUnanswered, (), {
                     let head = self.failed(its, code);
                     self.answer(at, head, out);
-                }
+                });
             } else {
                 if kept_last == NO_PLACE {
                     kept_first = at;
@@ -1191,17 +1217,14 @@ impl SwitchRules {
         match decision {
             Some(_) => {
                 let mut at = self.modules.get(module).map_or(NO_PLACE, |it| it.first);
-                let mut first = true;
                 while at != NO_PLACE {
                     let Some(place) = self.place(at) else {
                         break;
                     };
                     let (kind, next) = (place.kind, place.next);
                     let head = self.done(kind, cause);
-                    if first || !self.faulty(RuleFault::JoinedAnsweredOnce) {
-                        self.answer(at, head, out);
-                    }
-                    first = false;
+                    self.answer(at, head, out);
+                    fault!(self, JoinedAnsweredOnce, break);
                     at = next;
                 }
                 self.empty_list(module);
@@ -1285,9 +1308,14 @@ impl SwitchRules {
                 && *last != now
             {
                 *last = now;
-                if !self.stop_muted() {
-                    out.changed.push(module);
-                }
+                fault!(
+                    self,
+                    StopNotPublished,
+                    if !self.host_stopped {
+                        out.changed.push(module);
+                    },
+                    out.changed.push(module)
+                );
             }
         }
         debug_assert!(
