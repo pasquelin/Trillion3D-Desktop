@@ -183,6 +183,9 @@ Détail : `docs/regles/07-conventions-rust.md`.
   `unsafe` n'y est admis que si l'on ne peut pas faire autrement, justifié par écrit,
   après une recherche sur le web d'une solution qui s'en passe (DEC-083). Un gain de
   vitesse ne le justifie qu'en dernier recours, mesure à l'appui (DEC-086).
+- L'interface s'écrit en composants (DEC-265) : chaque sorte de champ de saisie, de bouton, de
+  liste ou de ligne n'a qu'une écriture, que tous les panneaux emploient ; un panneau ne dessine
+  jamais un champ à la main, et un composant qui manque se demande, il ne se réécrit pas sur place.
 - Code, identifiants et commentaires en anglais. Documentation de développement en
   français, provisoire ; documentation d'utilisation en anglais, dans `docs/manual/`.
 
@@ -210,6 +213,9 @@ commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
   des crates-frontière de `gpu.md`, qui part dès ce design validé (DEC-242). Et les lots du
   chemin de la première fenêtre partent avant la porte de P1 (DEC-258) : leur liste est dans
   `docs/plan/P2-lots.md`.
+- Coder quoi que ce soit, même un aperçu provisoire hors de `crates/`, sans la spec, l'étude et le
+  design de son sujet dans la consigne (DEC-260) : les specs se respectent ; le compte rendu dit
+  section par section ce qui est suivi et ce qui ne l'est pas encore.
 - Remplir un bloc « Validation ».
 - Dévier d'un design validé sans amendement.
 - Faire pareil qu'Unreal, ou donner à quoi que ce soit un nom d'Unreal ; reprendre par
