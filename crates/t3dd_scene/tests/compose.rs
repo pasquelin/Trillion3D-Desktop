@@ -4,7 +4,8 @@
 //! source is orphaned, kept, and applies again when the target comes back; a composition that
 //! contains itself, or nested too deep, is refused with its chain; the catalog grows past its
 //! room, said, and refuses past its bound; a deferred subtree opens no source until it is
-//! projected; a detachment copies an instance, overrides applied, under new identities.
+//! projected; a detachment copies an instance, overrides applied, under new identities; a
+//! link finds its document by identity when the file is renamed or moved.
 
 #![cfg(feature = "engine")]
 
@@ -27,6 +28,7 @@ use t3dd_scene::format::syntax::LoadMode;
 use t3dd_scene::format::{EntityIds, ReadReport, RecordReader};
 use t3dd_scene::identity::derived_id;
 use t3dd_scene::index::codes as index_codes;
+use t3dd_scene::index::{DocumentFiles, DocumentIndex, header_key};
 use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::state::SceneCatalog;
 
@@ -1049,6 +1051,209 @@ order = "a0"
             Some("scenes/terrain.scene.toml".to_owned())
         ))
     );
+    Ok(())
+}
+
+// ---- links held by identity: a file renamed or moved breaks none ----
+
+/// The files of a project, in memory: a path and its text.
+struct ProjectFiles(Vec<(&'static str, String)>);
+
+impl ProjectFiles {
+    /// The text of the file `path`.
+    fn text(&self, path: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(name, _)| *name == path)
+            .map(|(_, text)| text.as_str())
+    }
+}
+
+impl DocumentFiles for ProjectFiles {
+    fn list(&mut self, root: &str, found: &mut dyn FnMut(&str)) {
+        for (path, _) in &self.0 {
+            if path
+                .strip_prefix(root)
+                .is_some_and(|rest| rest.starts_with('/'))
+            {
+                found(path);
+            }
+        }
+    }
+
+    fn read_head(&mut self, path: &str, out: &mut String) -> bool {
+        out.clear();
+        match self.text(path) {
+            Some(text) => {
+                out.push_str(text);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// A level that includes the terrain and holds an instance of the crate, both named by their
+/// identity, with the paths their files had when the level was written.
+const LINKED_LEVEL: &str = r#"format = "t3dd.scene.v1"
+id = "5555000000000000-0000000000000001"
+
+[[include]]
+document = "3333000000000000-0000000000000001"
+path = "scenes/terrain.scene.toml"
+
+[[object]]
+id = "5555000000000000-0000000000000010"
+name = "Copy"
+order = "a0"
+instance_of = { document = "eeee000000000000-0000000000000001", path = "scenes/props/crate.scene.toml" }
+
+[[object.override]]
+target = "eeee000000000000-0000000000000010"
+component = "test.crate@2"
+field = "label"
+value = "kept"
+"#;
+
+/// The terrain the level includes.
+const LINKED_TERRAIN: &str = r#"format = "t3dd.scene.v1"
+id = "3333000000000000-0000000000000001"
+
+[[object]]
+id = "3333000000000000-0000000000000010"
+name = "Ground"
+order = "a0"
+"#;
+
+/// The source of the instance, once its crate is renamed and moved under a new pallet.
+const CRATE_RENAMED_AND_MOVED: &str = r#"format = "t3dd.scene.v1"
+id = "eeee000000000000-0000000000000001"
+
+[[object]]
+id = "eeee000000000000-0000000000000020"
+name = "Pallet"
+order = "a0"
+
+[[object]]
+id = "eeee000000000000-0000000000000010"
+name = "Box"
+parent = "eeee000000000000-0000000000000020"
+order = "a0"
+
+[object."test.crate@2"]
+label = "base"
+mass = 1.0
+"#;
+
+/// Another document, written later at the path the crate's file had: the hint of the level
+/// now names it.
+const AT_THE_OLD_PATH: &str = r#"format = "t3dd.scene.v1"
+id = "6666000000000000-0000000000000001"
+
+[[object]]
+id = "6666000000000000-0000000000000010"
+name = "Crate"
+order = "a0"
+
+[object."test.crate@2"]
+label = "another"
+mass = 7.0
+"#;
+
+/// The identity of the document written at the crate's old path.
+const AT_THE_OLD_PATH_KEY: DocumentKey =
+    DocumentKey(StableId::from_parts(0x6666_0000_0000_0000, 1));
+
+/// Opens the level of `files`, finds the file of each of its links through the index of the
+/// documents under `scenes`, checks that the file carries the identity the link names, and
+/// opens it: the documents open, the level's key, and the path found for each link.
+fn open_linked_level(
+    files: &mut ProjectFiles,
+) -> Result<(Open, DocumentKey, Vec<String>), Box<dyn std::error::Error>> {
+    let mut index = DocumentIndex::new();
+    let report = index.build(&["scenes"], files);
+    assert!(report.unreadable.is_empty(), "{:?}", report.unreadable);
+    let mut open = Open::new()?;
+    let level = open.open(files.text(LEVEL_PATH).ok_or("the level")?)?;
+    let mut links = Vec::new();
+    each_link(open.document(level).ok_or("the level")?, &mut |link| {
+        links.push((link.document, link.hint.map(str::to_owned)));
+    });
+    let mut found = Vec::new();
+    for (document, hint) in links {
+        let path = index.resolve(document, hint.as_deref(), files)?.to_owned();
+        let text = files.text(&path).ok_or("the file found")?.to_owned();
+        assert_eq!(header_key(&text)?, Some(document), "{path}");
+        open.open(&text)?;
+        found.push(path);
+    }
+    Ok((open, level, found))
+}
+
+/// The path of the level, which does not move.
+const LEVEL_PATH: &str = "scenes/levels/level.scene.toml";
+
+#[test]
+fn rename_keeps_links() -> Outcome {
+    let copy = id(0x5555_0000_0000_0000, 0x10);
+    let crate_of_copy = derived_id(&[copy], base_crate());
+    // Before: each file at the path the level names.
+    let mut before = ProjectFiles(vec![
+        (LEVEL_PATH, LINKED_LEVEL.to_owned()),
+        ("scenes/terrain.scene.toml", LINKED_TERRAIN.to_owned()),
+        ("scenes/props/crate.scene.toml", BASE.to_owned()),
+    ]);
+    let (open, level, found) = open_linked_level(&mut before)?;
+    assert_eq!(
+        found,
+        vec!["scenes/terrain.scene.toml", "scenes/props/crate.scene.toml"]
+    );
+    let resolution = open.resolve(level)?;
+    let crate_before = open
+        .crate_of(&resolution, crate_of_copy, &mut Handles::default())?
+        .ok_or("the crate of the copy")?;
+    assert_eq!(crate_before.label, "kept");
+    // After: both files renamed and moved, the crate renamed and moved inside its file, and
+    // another document written at the crate's old path. The level is not touched.
+    let mut after = ProjectFiles(vec![
+        (LEVEL_PATH, LINKED_LEVEL.to_owned()),
+        (
+            "scenes/ground/terrain v2.scene.toml",
+            LINKED_TERRAIN.to_owned(),
+        ),
+        (
+            "scenes/archive/old crate.scene.toml",
+            CRATE_RENAMED_AND_MOVED.to_owned(),
+        ),
+        ("scenes/props/crate.scene.toml", AT_THE_OLD_PATH.to_owned()),
+    ]);
+    let (open, level, found) = open_linked_level(&mut after)?;
+    assert_eq!(
+        found,
+        vec![
+            "scenes/ground/terrain v2.scene.toml",
+            "scenes/archive/old crate.scene.toml"
+        ],
+        "each link finds the file of its identity, not the file at its old path"
+    );
+    let resolution = open.resolve(level)?;
+    assert_eq!(resolution.missing().count(), 0);
+    assert!(
+        !resolution.documents().contains(&AT_THE_OLD_PATH_KEY),
+        "the document at the old path is no part of the level"
+    );
+    assert!(
+        resolution.find(id(0x3333_0000_0000_0000, 0x10)).is_some(),
+        "the ground of the terrain moved is included"
+    );
+    // The override aims at the crate by its identity: renamed and moved under a pallet, the
+    // crate is the same object, and the instance gives it the same identity and value.
+    let states: Vec<OverrideState> = resolution.overrides().map(|view| view.state).collect();
+    assert_eq!(states, vec![OverrideState::Applied]);
+    let crate_after = open
+        .crate_of(&resolution, crate_of_copy, &mut Handles::default())?
+        .ok_or("the crate of the copy, after the renaming")?;
+    assert_eq!(crate_after, crate_before);
     Ok(())
 }
 
