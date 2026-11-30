@@ -216,10 +216,13 @@ enum Drag {
     Edge(Edge, (f64, f64)),
 }
 
+/// What the properties show of the actor chosen: its position, its colour, whether it shows.
+type ChosenShown = ([f32; 3], swarm::Tint, bool);
+
 /// What the panels show of the session, compared before and after a boundary.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct PanelsShown {
-    chosen: (Option<EntityHandle>, Option<([f32; 3], swarm::Tint, bool)>),
+    chosen: (Option<EntityHandle>, Option<ChosenShown>),
     panels: [bool; 5],
     moving: bool,
     tree: usize,
