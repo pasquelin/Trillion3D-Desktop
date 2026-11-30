@@ -55,6 +55,8 @@ mod settings {
     pub(crate) mod memory;
 }
 mod system;
+#[cfg(test)]
+mod test_support;
 
 pub use backend::{
     BackendOptions, CreateRequest, DeviceBackend, DeviceOptions, Footprint, GpuBackend,

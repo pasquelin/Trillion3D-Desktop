@@ -14,9 +14,9 @@ use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use crate::backend::objects::MemoryReading;
 use crate::device::GpuDevice;
-#[cfg(test)]
-use crate::memory::heap::OnceStep;
 use crate::settings::memory::{GpuMemorySettings, PERMILLE};
+#[cfg(test)]
+use crate::test_support::OnceStep;
 
 /// Fixed (format): the bytes in use while the system has not said them.
 const UNREAD: u64 = u64::MAX;

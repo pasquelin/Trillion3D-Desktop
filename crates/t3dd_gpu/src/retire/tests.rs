@@ -1854,9 +1854,14 @@ fn send_within(ranges: &mut RangeBuffer, budget: u64, received: &mut [u8]) -> Ve
     handed
 }
 
-/// Whether `handed` took bytes of `range`.
+/// Whether the bytes at `offset` of the buffer are of `range`.
+fn within(range: RangeId, offset: u64) -> bool {
+    (range.offset()..range.offset() + range.bytes()).contains(&offset)
+}
+
+/// Whether `handed` took bytes of `range`, in any piece of it.
 fn took_of(handed: &[(u64, u64)], range: RangeId) -> bool {
-    handed.iter().any(|&(offset, _)| offset == range.offset())
+    handed.iter().any(|&(offset, _)| within(range, offset))
 }
 
 /// The bytes of `range` in `received`.
@@ -1967,8 +1972,7 @@ fn a_range_rewritten_every_image_arrives_whole() {
             break;
         }
         for (offset, taken) in send_within(&mut ranges, REGION_BYTES, &mut received) {
-            let of_large = (large.offset()..large.offset() + large.bytes()).contains(&offset);
-            sent[usize::from(!of_large)] += taken;
+            sent[usize::from(!within(large, offset))] += taken;
         }
     }
     assert_eq!(ranges.pending_bytes(), 0);

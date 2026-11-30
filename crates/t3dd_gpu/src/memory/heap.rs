@@ -37,39 +37,12 @@ use crate::model::handles::{BufferId, HeapId, TextureId};
 use crate::module::GPU_CHANNEL;
 use crate::retire::{Backing, HeapInfo, ObjectSlots, ResourceInfo, RetiredKind, widen};
 use crate::settings::memory::ObjectSizes;
+#[cfg(test)]
+use crate::test_support::OnceStep;
 
 /// Fixed (format): the account of the blocks a device makes itself, and the name each block
 /// carries.
 const BLOCK_ACCOUNT: &str = "gpu.blocks";
-
-/// For the tests: what a step does to a `T`.
-#[cfg(test)]
-pub(crate) type Step<T> = Box<dyn FnOnce(&T) + Send>;
-
-/// For the tests: a step a test sets, run once on a `T` in the middle of a call.
-#[cfg(test)]
-pub(crate) struct OnceStep<T: 'static>(Mutex<Option<Step<T>>>);
-
-#[cfg(test)]
-impl<T> OnceStep<T> {
-    /// No step set.
-    pub(crate) fn new() -> Self {
-        Self(Mutex::new(None))
-    }
-
-    /// Sets `step`, for the next `run`.
-    pub(crate) fn set(&self, step: Step<T>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(step);
-    }
-
-    /// Runs the step set on `on`, once, outside the lock: a step may call what runs it.
-    pub(crate) fn run(&self, on: &T) {
-        let step = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(step) = step {
-            step(on);
-        }
-    }
-}
 
 /// The blocks a device makes itself, and their ranges: behind one lock, taken off the frame
 /// only, at a creation or at the service point.
