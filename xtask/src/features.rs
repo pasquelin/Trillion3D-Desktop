@@ -1078,11 +1078,21 @@ mod tests {
     /// The text that names an option of the crate in a condition, whitespace left out.
     const OPTION_CONDITION: &str = "feature=\"";
 
-    /// What, just before [`OPTION_CONDITION`], makes the option one that must be off.
-    const NEGATED_CONDITION: &str = "not(";
+    /// The word that, before an opening parenthesis, makes all it holds a condition that must be
+    /// false: an option named inside is one that must be off.
+    const NEGATION: &str = "not";
 
-    /// What opens a condition of compilation on the whole file it starts, whitespace left out.
-    const INNER_CONDITION: &str = "#![cfg(";
+    /// What opens an inner attribute, which applies to the whole file it starts.
+    const INNER_ATTRIBUTE: &str = "#![";
+
+    /// The keyword that declares a module.
+    const MODULE_KEYWORD: &str = "mod";
+
+    /// What opens a comment to the end of its line.
+    const LINE_COMMENT: &str = "//";
+
+    /// What opens a comment, and what closes it.
+    const BLOCK_COMMENT: (&str, &str) = ("/*", "*/");
 
     /// The files whose module is the folder that holds them, or the root of their crate: no
     /// declaration `mod <name>` names them.
@@ -1109,11 +1119,24 @@ mod tests {
     }
 
     /// The options a condition text turns on: each name after [`OPTION_CONDITION`], but those
-    /// under [`NEGATED_CONDITION`], which must be off.
+    /// inside a parenthesis opened by [`NEGATION`], at any depth (`not(any(feature = …))`
+    /// among them), which must be off. Whitespace is left out first.
     fn options_named(condition: &str) -> Vec<String> {
+        let condition = without_whitespace(condition);
         let mut options = Vec::new();
         for (at, _) in condition.match_indices(OPTION_CONDITION) {
-            if condition[..at].ends_with(NEGATED_CONDITION) {
+            // The parentheses open before the option, each marked when it is a negation.
+            let mut open: Vec<bool> = Vec::new();
+            for (index, character) in condition[..at].char_indices() {
+                match character {
+                    '(' => open.push(condition[..index].ends_with(NEGATION)),
+                    ')' => {
+                        open.pop();
+                    }
+                    _ => {}
+                }
+            }
+            if open.contains(&true) {
                 continue;
             }
             let name = &condition[at + OPTION_CONDITION.len()..];
@@ -1124,17 +1147,62 @@ mod tests {
         options
     }
 
+    /// The inner attributes at the head of `text`, after its comments: those that apply to the
+    /// whole file. An inner attribute further down belongs to a module written inside.
+    fn head_attributes(text: &str) -> Vec<&str> {
+        let mut attributes = Vec::new();
+        let mut rest = text.trim_start();
+        loop {
+            if rest.starts_with(LINE_COMMENT) {
+                rest = rest.find('\n').map_or("", |end| &rest[end..]);
+            } else if let Some(comment) = rest.strip_prefix(BLOCK_COMMENT.0) {
+                rest = comment
+                    .find(BLOCK_COMMENT.1)
+                    .map_or("", |end| &comment[end + BLOCK_COMMENT.1.len()..]);
+            } else if rest.starts_with(INNER_ATTRIBUTE) {
+                let end = rest.find(']').map_or(rest.len(), |end| end + 1);
+                attributes.push(&rest[..end]);
+                rest = &rest[end..];
+            } else {
+                break;
+            }
+            rest = rest.trim_start();
+        }
+        attributes
+    }
+
+    /// Where `text` declares the module `module`: the start of each `mod <module>` that is a
+    /// whole word, followed by `;` or `{`.
+    fn module_declarations(text: &str, module: &str) -> Vec<usize> {
+        let is_word = |character: char| character.is_alphanumeric() || character == '_';
+        text.match_indices(MODULE_KEYWORD)
+            .map(|(at, _)| at)
+            .filter(|&at| {
+                if text[..at].chars().next_back().is_some_and(is_word) {
+                    return false;
+                }
+                let after = &text[at + MODULE_KEYWORD.len()..];
+                let name = after.trim_start();
+                if name.len() == after.len() {
+                    return false;
+                }
+                let end = name
+                    .find(|character| !is_word(character))
+                    .unwrap_or(name.len());
+                name[..end] == *module && name[end..].trim_start().starts_with([';', '{'])
+            })
+            .collect()
+    }
+
     /// The options that gate the module of the Rust file `relative` (to its crate's folder),
-    /// whose text is `bare`, among `texts`, the files of its crate, all whitespace left out:
-    /// the conditions of an inner `#![cfg(…)]` of the file, and those written before each
-    /// declaration `mod <name>` of its module or of a module that holds it, back to the end of
-    /// the item before. A condition elsewhere in a file is not read.
-    fn gating_options(relative: &Path, bare: &str, texts: &[String]) -> Vec<String> {
+    /// whose text is `text`, among `texts`, the files of its crate: the conditions of the inner
+    /// attributes at the head of the file, and those written before each declaration
+    /// `mod <name>` of its module or of a module that holds it, back to the end of the item
+    /// before. A condition elsewhere in a file is not read.
+    fn gating_options(relative: &Path, text: &str, texts: &[String]) -> Vec<String> {
         let mut options = Vec::new();
-        for (at, _) in bare.match_indices(INNER_CONDITION) {
-            let condition = &bare[at..];
-            let end = condition.find(']').unwrap_or(condition.len());
-            options.extend(options_named(&condition[..end]));
+        for attribute in head_attributes(text) {
+            options.extend(options_named(attribute));
         }
         // The first folder (`src`, `tests`…) holds the roots of the crate's targets.
         let modules = relative
@@ -1144,13 +1212,11 @@ mod tests {
             .filter_map(|stem| stem.to_str())
             .filter(|stem| !MODULE_ROOT_FILES.contains(stem));
         for module in modules {
-            for declaration in [format!("mod{module};"), format!("mod{module}{{")] {
-                for text in texts {
-                    for (at, _) in text.match_indices(declaration.as_str()) {
-                        let before = &text[..at];
-                        let start = before.rfind([';', '}', '{']).map_or(0, |end| end + 1);
-                        options.extend(options_named(&before[start..]));
-                    }
+            for text in texts {
+                for at in module_declarations(text, module) {
+                    let before = &text[..at];
+                    let start = before.rfind([';', '}', '{']).map_or(0, |end| end + 1);
+                    options.extend(options_named(&before[start..]));
                 }
             }
         }
@@ -1215,9 +1281,10 @@ mod tests {
             for path in &sources {
                 let text = std::fs::read_to_string(path).map_err(Error::io("read", path))?;
                 guard.files_read += 1;
-                texts.push(without_whitespace(&text));
+                texts.push(text);
             }
-            for (path, bare) in sources.iter().zip(&texts) {
+            for (path, text) in sources.iter().zip(&texts) {
+                let bare = without_whitespace(text);
                 if !APPLE_MOBILE_MARKS.iter().any(|mark| bare.contains(mark)) {
                     continue;
                 }
@@ -1226,7 +1293,7 @@ mod tests {
                     continue;
                 };
                 let relative = path.strip_prefix(folder).unwrap_or(path);
-                for option in gating_options(relative, bare, &texts) {
+                for option in gating_options(relative, text, &texts) {
                     if !listing.options.contains(&option.as_str()) {
                         guard
                             .behind_options
@@ -1394,6 +1461,86 @@ mod tests {
         // Two files for each of the nine crates of the engine, two more for each crate with
         // options: the tool is not read.
         assert_eq!(guard.files_read, 22);
+        Ok(())
+    }
+
+    /// How the guard reads the options that gate a module, on a workspace written for the test,
+    /// every crate listed without options: an inner condition at the head of a file gates it,
+    /// and so does the condition of a module that holds it; an option under `not(…)`, at any
+    /// depth, must be off and gates nothing; an inner condition of a module written inside a
+    /// file gates that module, not the file; the condition of `mod big_sink` says nothing of
+    /// `mod sink`.
+    #[test]
+    fn the_apple_mobile_guard_reads_the_options_of_a_module() -> Result<()> {
+        let directory = TemporaryDirectory::create("apple-mobile-options")?;
+        directory.write(
+            "Cargo.toml",
+            "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
+        )?;
+        let phone = "#[cfg(target_os = \"ios\")]\npub fn phone() {}\n";
+        let headed = format!("//! Phone.\n#![cfg(feature = \"phone\")]\n{phone}");
+        let inline = format!(
+            "mod inner {{\n    #![cfg(feature = \"phone\")]\n    pub fn inner() {{}}\n}}\n{phone}"
+        );
+        let crates: [(&str, &[(&str, &str)]); 5] = [
+            (
+                "headed",
+                &[("lib.rs", "mod phone;\n"), ("phone.rs", &headed)],
+            ),
+            (
+                "nested",
+                &[
+                    ("lib.rs", "#[cfg(feature = \"phone\")]\nmod outer;\n"),
+                    ("outer.rs", "mod inner;\n"),
+                    ("outer/inner.rs", phone),
+                ],
+            ),
+            (
+                "negated",
+                &[
+                    (
+                        "lib.rs",
+                        "#[cfg(not(any(feature = \"phone\", all(test, feature = \"desk\"))))]\n\
+                         mod phone;\n",
+                    ),
+                    ("phone.rs", phone),
+                ],
+            ),
+            ("inline", &[("lib.rs", &inline)]),
+            (
+                "bounded",
+                &[
+                    (
+                        "lib.rs",
+                        "#[cfg(feature = \"phone\")]\nmod big_sink;\nmod sink;\n",
+                    ),
+                    ("big_sink.rs", ""),
+                    ("sink.rs", phone),
+                ],
+            ),
+        ];
+        for (name, files) in crates {
+            directory.write(
+                &format!("{ENGINE_DIRECTORY}/{name}/Cargo.toml"),
+                &package_manifest(name, "[features]\nphone = []\ndesk = []\n"),
+            )?;
+            for (file, text) in files {
+                directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/{file}"), text)?;
+            }
+        }
+        let listed = crates.map(|(name, _)| AppleMobileCrate::plain(name));
+        let guard = apple_mobile_guard(directory.path(), &listed)?;
+        let mut behind = guard.behind_options.clone();
+        behind.sort_unstable();
+        assert_eq!(
+            behind,
+            [
+                "crates/headed/src/phone.rs: phone",
+                "crates/nested/src/outer/inner.rs: phone"
+            ]
+        );
+        assert!(guard.unlisted.is_empty(), "{guard:?}");
+        assert!(guard.unmarked.is_empty(), "{guard:?}");
         Ok(())
     }
 
