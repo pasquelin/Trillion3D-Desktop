@@ -1406,9 +1406,41 @@ impl Registry {
             prepared.clear_staged();
         }
         let mut warnings = Warnings::default();
-        let outcome = self.run_step(&mut task, args.as_ref(), result.as_mut(), &mut warnings);
+        // The handler under the catch of a panic (§3.7.1): the job is lent to it, never moved
+        // into the catch, so that a panic leaves it here, to close in failure and answer its
+        // call. Nothing allocated and no lock when nothing panics.
+        let caught = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            self.run_step(&mut task, args.as_ref(), result.as_mut(), &mut warnings)
+        }));
         task.envelope.args = Some(args);
         task.envelope.result = Some(result);
+        let outcome = match caught {
+            Ok(outcome) => outcome,
+            Err(payload) => {
+                // A defect of the engine, answered `internal` (§3.5.3), off every frame: once
+                // per job. The way of an error the handler gave, but the step is never run
+                // again, even with an operation of storage in flight: `close_job` settles it.
+                let panic = payload
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or("a panic without a message");
+                task.envelope.fail(built(
+                    codes::INTERNAL,
+                    format!(
+                        "a defect of the engine: the handler of the command {} panicked: {panic}",
+                        task.decl.name
+                    ),
+                ));
+                if let Some(prepared) = task.envelope.prepared.as_mut() {
+                    prepared.clear_staged();
+                }
+                for code in warnings.codes() {
+                    task.envelope.warnings.push(*code);
+                }
+                return self.close_job(slot, task, JobState::Failed);
+            }
+        };
         if task.control.storage.is_waiting() {
             // An operation of storage answers later: the step runs again from its start
             // once it has; its warnings come with that run.
