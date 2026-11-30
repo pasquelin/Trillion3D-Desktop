@@ -884,6 +884,11 @@ impl SelfTest {
                 Gesture::InWindow(WindowKind::NewDocument, Part::Kind(2)),
                 Expect::Kind(2),
             ),
+            // The button over the kinds shows the page of a new project, past the kinds.
+            step(
+                Gesture::InWindow(WindowKind::NewDocument, Part::Project),
+                Expect::Kind(crate::sample_data::NEW_KIND_COUNT),
+            ),
             step(
                 Gesture::InWindow(WindowKind::NewDocument, Part::Cancel),
                 Expect::Window(WindowKind::NewDocument, false),
@@ -896,8 +901,15 @@ impl SelfTest {
                 Gesture::CloseWindowBySystem(WindowKind::Licences),
                 Expect::Window(WindowKind::Licences, false),
             ),
-            step(Gesture::SystemMenu(Row::Pause), Expect::Paused(true)),
-            step(Gesture::SystemMenu(Row::Pause), Expect::Paused(false)),
+            // Window › a panel closed at the opening: the row opens it, then closes it again.
+            step(
+                Gesture::SystemMenu(Row::Panel(PanelId::History)),
+                Expect::Panel(PanelId::History, true),
+            ),
+            step(
+                Gesture::SystemMenu(Row::Panel(PanelId::History)),
+                Expect::Panel(PanelId::History, false),
+            ),
             // The language applied changes the window, and « System » gives the first back.
             step(
                 Gesture::Setting("general.language", Some("2")),

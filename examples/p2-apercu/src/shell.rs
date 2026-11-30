@@ -15,142 +15,342 @@ use crate::ui::{Hit, Paint, Rect, Tool};
 use crate::widgets::WindowHead;
 use crate::widgets::{MenuEntry, MenuItem, ToolHost};
 
-/// A row of a menu.
+/// What a row of a menu does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Row {
     /// Plays an action.
     Act(Action),
     /// Opens or closes a panel; ticked while open.
     Panel(PanelId),
-    /// The window fills the screen, or not; ticked while it does.
-    Fullscreen,
-    /// The tool that chooses, or the one that moves; ticked while armed.
-    Tool(bool),
-    /// The world paused or playing; ticked while paused.
-    Pause,
     /// The window of settings opened on the page of the shortcuts.
     Shortcuts,
     /// The system's box to choose files to import.
     Import,
     /// The system's box to choose where to save the scene.
     SaveAs,
-    /// Not in the engine yet: dim, it does nothing.
-    Inert(Label),
-    /// The heading of a group of rows: dim, never played.
-    Heading(Label),
+    /// The system's box that tells what the editor is.
+    About,
+    /// Not in the engine yet: greyed, as the editor of the style greys a row it cannot play.
+    Inert,
+    /// A switch not in the engine yet: greyed, ticked as the editor of the style ticks it at the
+    /// opening.
+    Switch(bool),
+    /// The heading of a group of rows: greyed, never played.
+    Heading,
     /// A rule between two groups.
     Separator,
+    /// A row whose rows hang to its right.
+    Sub(&'static [Line]),
 }
 
-/// The menus, in the order of the bar (§7.1): their titles and their rows.
-pub(crate) const MENUS: [(Label, &[Row]); 7] = [
+/// A row of a menu: what it does, its words and its keys, as the editor of the style has them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Line {
+    pub(crate) row: Row,
+    pub(crate) words: Label,
+    /// The digit its words hold (`{}`), for a row of a bookmark.
+    pub(crate) digit: Option<u8>,
+    /// Its keys, written as the editor of the style writes them (`Shift+Meta+KeyS`); empty when
+    /// it has none.
+    pub(crate) keys: &'static str,
+}
+
+/// A row that does `row`.
+const fn does(row: Row, words: Label, keys: &'static str) -> Line {
+    Line {
+        row,
+        words,
+        digit: None,
+        keys,
+    }
+}
+
+/// A row that plays `action`.
+const fn act(action: Action, words: Label, keys: &'static str) -> Line {
+    does(Row::Act(action), words, keys)
+}
+
+/// A row the engine cannot play yet.
+const fn inert(words: Label, keys: &'static str) -> Line {
+    does(Row::Inert, words, keys)
+}
+
+/// A switch the engine cannot play yet, ticked when `on`.
+const fn switch(words: Label, on: bool, keys: &'static str) -> Line {
+    does(Row::Switch(on), words, keys)
+}
+
+/// The heading of a group of rows.
+const fn heading(words: Label) -> Line {
+    does(Row::Heading, words, "")
+}
+
+/// The row that opens or closes `panel`, by its title.
+const fn panel(panel: PanelId) -> Line {
+    does(Row::Panel(panel), command::panel_title(panel), "")
+}
+
+/// A row whose `lines` hang to its right.
+const fn sub(words: Label, lines: &'static [Line]) -> Line {
+    does(Row::Sub(lines), words, "")
+}
+
+/// A row of a bookmark: its words hold `digit`.
+const fn mark(words: Label, digit: u8, keys: &'static str) -> Line {
+    Line {
+        row: Row::Inert,
+        words,
+        digit: Some(digit),
+        keys,
+    }
+}
+
+/// A rule between two groups.
+const RULE: Line = does(Row::Separator, Label::Brand, "");
+
+/// File › New file: the kinds of document, in the order of the editor of the style.
+const NEW_FILE: &[Line] = &[
+    inert(Label::SceneRoot, ""),
+    inert(Label::DocumentInterface, ""),
+    inert(Label::KindInputMap, ""),
+    inert(Label::KindAnimationGraph, ""),
+    inert(Label::DocumentSequence, ""),
+    inert(Label::KindFoliageType, ""),
+    inert(Label::FieldSky, ""),
+    inert(Label::DocumentImage, ""),
+    inert(Label::DocumentMaterial, ""),
+    inert(Label::KindParticleSystem, ""),
+    inert(Label::KindDataTable, ""),
+    inert(Label::KindDistantLayer, ""),
+    inert(Label::GmAvatar, ""),
+    inert(Label::DocumentScript, ""),
+];
+
+/// Window › Show: the game view, the immersive view, then what the view draws.
+const SHOW: &[Line] = &[
+    switch(Label::MenuGameView, false, "Shift+KeyG"),
+    switch(Label::MenuImmersive, false, "Ctrl+F11"),
+    switch(Label::MenuMaximize, false, "Shift+Space"),
+    switch(Label::MenuGrid, true, ""),
+    switch(Label::RowStats, false, ""),
+    switch(Label::ViewIcons, true, ""),
+    switch(Label::GroupVolumes, true, ""),
+    switch(Label::MenuFlagBounds, false, ""),
+    switch(Label::MenuFlagFog, true, ""),
+    switch(Label::QualityImageEffects, true, ""),
+    switch(Label::MenuFlagAxes, true, ""),
+];
+
+/// Window › Set bookmark: Control and a digit.
+const MARK_SET: &[Line] = &[
+    mark(Label::MenuBookmarkSetDigit, 1, "Ctrl+Digit1"),
+    mark(Label::MenuBookmarkSetDigit, 2, "Ctrl+Digit2"),
+    mark(Label::MenuBookmarkSetDigit, 3, "Ctrl+Digit3"),
+    mark(Label::MenuBookmarkSetDigit, 4, "Ctrl+Digit4"),
+    mark(Label::MenuBookmarkSetDigit, 5, "Ctrl+Digit5"),
+    mark(Label::MenuBookmarkSetDigit, 6, "Ctrl+Digit6"),
+    mark(Label::MenuBookmarkSetDigit, 7, "Ctrl+Digit7"),
+    mark(Label::MenuBookmarkSetDigit, 8, "Ctrl+Digit8"),
+    mark(Label::MenuBookmarkSetDigit, 9, "Ctrl+Digit9"),
+    mark(Label::MenuBookmarkSetDigit, 0, "Ctrl+Digit0"),
+];
+
+/// Window › Jump to bookmark: the digit alone, then the row that clears them all.
+const MARK_JUMP: &[Line] = &[
+    mark(Label::MenuBookmarkJumpDigit, 1, "Digit1"),
+    mark(Label::MenuBookmarkJumpDigit, 2, "Digit2"),
+    mark(Label::MenuBookmarkJumpDigit, 3, "Digit3"),
+    mark(Label::MenuBookmarkJumpDigit, 4, "Digit4"),
+    mark(Label::MenuBookmarkJumpDigit, 5, "Digit5"),
+    mark(Label::MenuBookmarkJumpDigit, 6, "Digit6"),
+    mark(Label::MenuBookmarkJumpDigit, 7, "Digit7"),
+    mark(Label::MenuBookmarkJumpDigit, 8, "Digit8"),
+    mark(Label::MenuBookmarkJumpDigit, 9, "Digit9"),
+    mark(Label::MenuBookmarkJumpDigit, 0, "Digit0"),
+    inert(Label::MenuBookmarkClear, ""),
+];
+
+/// The count of the menus of the bar, the menu of the application first.
+pub(crate) const MENU_COUNT: usize = 8;
+
+/// The menus, in the order of the bar, as the editor of the style has them with the scene in
+/// front: their titles and their rows. The first is the menu of the application, to which the
+/// system adds the row that quits, where it keeps it.
+pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
+    (
+        Label::Brand,
+        &[
+            does(Row::About, Label::MenuAbout, ""),
+            RULE,
+            does(Row::Shortcuts, Label::MenuShortcuts, ""),
+            RULE,
+            act(Action::Quit, Label::Quit, "Meta+KeyQ"),
+        ],
+    ),
     (
         Label::MenuFile,
         &[
-            Row::Act(Action::Window(WindowKind::NewDocument, true)),
-            Row::Inert(Label::OpenProject),
-            Row::Separator,
-            Row::Inert(Label::Save),
-            Row::SaveAs,
-            Row::Import,
-            Row::Inert(Label::ExportGame),
-            Row::Separator,
-            Row::Act(Action::Settings(true)),
-            Row::Separator,
-            Row::Act(Action::Quit),
+            act(
+                Action::Window(WindowKind::NewDocument, true),
+                Label::MenuNewDocument,
+                "",
+            ),
+            inert(Label::ProjectNew, "Alt+Meta+KeyN"),
+            sub(Label::MenuNewFile, NEW_FILE),
+            RULE,
+            inert(Label::OpenProject, "Meta+KeyO"),
+            inert(Label::ProjectOpenFolder, ""),
+            inert(Label::MenuImportProject, ""),
+            RULE,
+            inert(Label::Save, "Meta+KeyS"),
+            does(Row::SaveAs, Label::SaveSceneAs, "Shift+Meta+KeyS"),
+            RULE,
+            does(Row::Import, Label::ImportFiles, "Meta+KeyI"),
+            RULE,
+            act(Action::Settings(true), Label::SetTitle, "Meta+Comma"),
+            inert(Label::ProjectClose, ""),
         ],
     ),
     (
         Label::MenuEdit,
         &[
-            Row::Act(Action::Undo),
-            Row::Act(Action::Redo),
-            Row::Separator,
-            Row::Act(Action::Remove),
-            Row::Act(Action::ChooseNone),
-            Row::Separator,
-            Row::Act(Action::Window(WindowKind::Modules, true)),
+            act(Action::Undo, Label::Undo, "Meta+KeyZ"),
+            act(Action::Redo, Label::Redo, "Shift+Meta+KeyZ"),
+            RULE,
+            inert(Label::MenuCut, "Meta+KeyX"),
+            inert(Label::McpCopy, "Meta+KeyC"),
+            inert(Label::MenuPaste, "Meta+KeyV"),
+            inert(Label::MenuDuplicate, "Meta+KeyD"),
+            inert(Label::MenuGroup, "Meta+KeyG"),
+            inert(Label::MenuUngroup, "Shift+Meta+KeyG"),
+            inert(Label::MenuSeparate, ""),
+            inert(Label::MenuAttach, "Alt+KeyB"),
+            inert(Label::MenuSnapToFloor, "End"),
+            inert(Label::MenuSnapToView, ""),
+            inert(Label::MenuLockMovement, ""),
+            act(Action::Remove, Label::Delete, "Delete"),
+            RULE,
+            inert(Label::MenuSelectAll, "Meta+KeyA"),
+            inert(Label::MenuSelectChildren, "Ctrl+Alt+KeyD"),
+            inert(Label::MenuSelectDescendants, "Shift+Meta+KeyD"),
+            inert(Label::MenuSelectSameKind, "Shift+Meta+KeyA"),
+            act(Action::ChooseNone, Label::MenuDeselect, "Escape"),
+            inert(Label::MenuFindInFiles, "Meta+KeyB"),
+            RULE,
+            act(
+                Action::Window(WindowKind::Modules, true),
+                Label::MenuModules,
+                "",
+            ),
         ],
     ),
-    // As the editor of the style: a heading per family, then what it places; what the engine
-    // does not place yet is greyed.
+    // A heading per family, then what it places.
     (
         Label::MenuActor,
         &[
-            Row::Heading(Label::GroupShapes),
-            Row::Act(Action::CreateBox),
-            Row::Inert(Label::PlaceSphere),
-            Row::Inert(Label::PlaceCylinder),
-            Row::Inert(Label::PlaceCone),
-            Row::Inert(Label::PlaceTorus),
-            Row::Inert(Label::PlacePlane),
-            Row::Inert(Label::PlaceShapeCapsule),
-            Row::Heading(Label::GroupLights),
-            Row::Inert(Label::PlaceSun),
-            Row::Inert(Label::PlacePoint),
-            Row::Inert(Label::PlaceSpot),
-            Row::Inert(Label::LightRect),
-            Row::Inert(Label::LightAmbient),
-            Row::Inert(Label::LightSky),
-            Row::Heading(Label::GroupGameplay),
-            Row::Inert(Label::PlaceStart),
-            Row::Inert(Label::PlaceTrigger),
-            Row::Inert(Label::PlaceCamera),
-            Row::Inert(Label::PlaceGroup),
-            Row::Heading(Label::GroupVisualEffects),
-            Row::Inert(Label::PlaceParticles),
-            Row::Heading(Label::GroupAudio),
-            Row::Inert(Label::PlaceAmbientSound),
-            Row::Inert(Label::PlaceAudioVolume),
-            Row::Heading(Label::GroupCinematic),
-            Row::Inert(Label::PlaceSequencePlayer),
-            Row::Inert(Label::PlaceCameraRail),
-            Row::Inert(Label::PlaceCameraCrane),
+            heading(Label::GroupShapes),
+            act(Action::CreateBox, Label::NewCube, ""),
+            inert(Label::PlaceSphere, ""),
+            inert(Label::PlaceCylinder, ""),
+            inert(Label::PlaceCone, ""),
+            inert(Label::PlaceTorus, ""),
+            inert(Label::PlacePlane, ""),
+            inert(Label::PlaceShapeCapsule, ""),
+            heading(Label::GroupLights),
+            inert(Label::PlaceSun, ""),
+            inert(Label::PlacePoint, ""),
+            inert(Label::PlaceSpot, ""),
+            inert(Label::LightRect, ""),
+            inert(Label::LightAmbient, ""),
+            inert(Label::LightSky, ""),
+            heading(Label::GroupGameplay),
+            inert(Label::PlaceStart, ""),
+            inert(Label::PlaceTrigger, ""),
+            inert(Label::PlaceCamera, ""),
+            inert(Label::PlaceGroup, ""),
+            heading(Label::GroupVisualEffects),
+            inert(Label::PlaceParticles, ""),
+            heading(Label::GroupAudio),
+            inert(Label::PlaceAmbientSound, ""),
+            inert(Label::PlaceAudioVolume, ""),
+            heading(Label::GroupCinematic),
+            inert(Label::PlaceSequencePlayer, ""),
+            inert(Label::PlaceCameraRail, ""),
+            inert(Label::PlaceCameraCrane, ""),
         ],
     ),
+    // The panels the scene uses, then the view and its tools.
     (
         Label::MenuWindow,
         &[
-            Row::Panel(PanelId::Palette),
-            Row::Panel(PanelId::SceneTree),
-            Row::Panel(PanelId::Properties),
-            Row::Panel(PanelId::Files),
-            Row::Panel(PanelId::Log),
-            Row::Separator,
-            Row::Panel(PanelId::Generation),
-            Row::Panel(PanelId::Library),
-            Row::Panel(PanelId::Quality),
-            Row::Panel(PanelId::GameMode),
-            Row::Panel(PanelId::Problems),
-            Row::Panel(PanelId::History),
-            Row::Separator,
-            Row::Fullscreen,
+            panel(PanelId::Palette),
+            panel(PanelId::Properties),
+            panel(PanelId::Generation),
+            panel(PanelId::SceneTree),
+            panel(PanelId::Quality),
+            panel(PanelId::GameMode),
+            panel(PanelId::Files),
+            panel(PanelId::Library),
+            panel(PanelId::Log),
+            panel(PanelId::Problems),
+            panel(PanelId::History),
+            RULE,
+            inert(Label::MenuFrame, "KeyF"),
+            switch(Label::MenuFollow, false, "Shift+KeyF"),
+            inert(Label::MenuPilot, "Shift+Meta+KeyP"),
+            switch(Label::MenuProjection, false, "KeyO"),
+            inert(Label::MenuIsolate, "Slash"),
+            inert(Label::MenuHide, "KeyH"),
+            inert(Label::MenuShowAll, "Alt+KeyH"),
+            act(Action::ToolSelect, Label::ToolSelect, "KeyV"),
+            act(Action::ToolMove, Label::ToolMove, "KeyG"),
+            inert(Label::ToolRotate, "KeyR"),
+            inert(Label::FieldScale, "KeyS"),
+            switch(Label::MenuLocalSpace, false, "KeyL"),
+            switch(Label::MenuSnapping, false, "KeyM"),
+            switch(Label::MenuRealtimeAudio, false, ""),
+            switch(Label::MenuRealtime, false, ""),
+            sub(Label::MenuShow, SHOW),
+            sub(Label::MenuBookmarkSet, MARK_SET),
+            sub(Label::MenuBookmarkJump, MARK_JUMP),
+            RULE,
+            inert(Label::MenuResetLayout, ""),
         ],
     ),
     (
         Label::MenuTools,
         &[
-            Row::Tool(false),
-            Row::Tool(true),
-            Row::Inert(Label::ToolRotate),
-            Row::Inert(Label::ToolScale),
-            Row::Separator,
-            Row::Act(Action::CameraBack),
-            Row::Pause,
+            inert(Label::MenuPlay, "Meta+Enter"),
+            inert(Label::MenuStop, ""),
+            inert(Label::CheckScripts, ""),
+            RULE,
+            inert(Label::MenuMcp, ""),
+            inert(Label::MenuListActions, ""),
         ],
     ),
     (
         Label::MenuBuild,
         &[
-            Row::Inert(Label::CheckScripts),
-            Row::Inert(Label::ExportGame),
+            inert(Label::MenuExportGame, "Shift+Meta+KeyE"),
+            inert(Label::MenuExportGameFolder, ""),
+            inert(Label::MenuExportProject, ""),
         ],
     ),
     (
         Label::MenuHelp,
         &[
-            Row::Shortcuts,
-            Row::Act(Action::Window(WindowKind::Licences, true)),
+            inert(Label::MenuLearn, ""),
+            inert(Label::MenuApi, ""),
+            inert(Label::MenuExamples, ""),
+            inert(Label::MenuSandbox, ""),
+            RULE,
+            does(Row::Shortcuts, Label::MenuShortcuts, ""),
+            RULE,
+            act(
+                Action::Window(WindowKind::Licences, true),
+                Label::Licences,
+                "",
+            ),
         ],
     ),
 ];
@@ -161,45 +361,39 @@ impl Row {
         match self {
             Self::Act(action) => Some(action),
             Self::Panel(panel) => Some(Action::Panel(panel, !editor.open(panel))),
-            Self::Fullscreen => Some(Action::Fullscreen(!editor.fullscreen)),
-            Self::Tool(false) => Some(Action::ToolSelect),
-            Self::Tool(true) => Some(Action::ToolMove),
-            Self::Pause => Some(Action::TogglePause),
             // The window of settings, whose page the menu chooses first.
             Self::Shortcuts => Some(Action::Settings(true)),
             // A box of the system, which the menu asks.
-            Self::Import | Self::SaveAs | Self::Inert(_) | Self::Heading(_) | Self::Separator => {
-                None
-            }
-        }
-    }
-
-    /// Its words.
-    pub(crate) fn label(self) -> Label {
-        match self {
-            Self::Act(action) => action.label(),
-            Self::Panel(panel) => command::panel_title(panel),
-            Self::Fullscreen => Label::Fullscreen,
-            Self::Tool(false) => Label::ToolSelect,
-            Self::Tool(true) => Label::ToolMove,
-            Self::Pause => Label::PauseWorld,
-            Self::Shortcuts => Label::Shortcuts,
-            Self::Import => Label::ImportFiles,
-            Self::SaveAs => Label::SaveSceneAs,
-            Self::Inert(label) | Self::Heading(label) => label,
-            Self::Separator => Label::Brand,
+            Self::Import
+            | Self::SaveAs
+            | Self::About
+            | Self::Inert
+            | Self::Switch(_)
+            | Self::Heading
+            | Self::Separator
+            | Self::Sub(_) => None,
         }
     }
 
     /// Whether it is ticked, if it can be.
-    pub(crate) fn ticked(self, editor: &Editor, paused: bool) -> Option<bool> {
+    pub(crate) fn ticked(self, editor: &Editor) -> Option<bool> {
         match self {
             Self::Panel(panel) => Some(editor.open(panel)),
-            Self::Fullscreen => Some(editor.fullscreen),
-            Self::Tool(moving) => Some(editor.moving == moving),
-            Self::Pause => Some(paused),
             _ => None,
         }
+    }
+}
+
+impl Line {
+    /// Its words in `language`, its digit in them.
+    pub(crate) fn text(&self, language: Language) -> String {
+        let words = self.words.text(language);
+        let mut out = String::with_capacity(words.len());
+        match self.digit {
+            Some(digit) => crate::labels::fill(&mut out, words, &[&digit.to_string()]),
+            None => out.push_str(words),
+        }
+        out
     }
 }
 
@@ -679,44 +873,55 @@ mod tests {
             Err(error) => panic!("the registry: {error}"),
         };
         let mut played = 0;
-        for (menu, (_, rows)) in MENUS.iter().enumerate() {
-            for (place, row) in rows.iter().enumerate() {
-                let Some(action) = row.action(&session.editor) else {
-                    // A box of the system is asked, not a command played.
-                    assert!(
-                        matches!(
-                            row,
-                            Row::Inert(_)
-                                | Row::Heading(_)
-                                | Row::Separator
-                                | Row::Import
-                                | Row::SaveAs
-                        ),
-                        "the row {place} of the menu {menu} plays nothing"
-                    );
-                    continue;
-                };
-                // Closing the editor and filling the screen ask the window: named, not played.
-                if matches!(action, Action::Quit | Action::Fullscreen(_)) {
-                    continue;
-                }
-                let was_open = matches!(row, Row::Panel(panel) if session.editor.open(*panel));
-                let (name, args) = action.request(session.swarm.paused());
-                if let Some(refused) = host.call(name, args) {
-                    panic!("{name}, refused at once: {:?}", refused.status);
-                }
-                assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
-                let answer = host.answer().unwrap_or_else(|| panic!("{name} answers"));
-                assert_eq!(host.name_of(&answer), name);
-                if let Row::Panel(panel) = row {
-                    assert_ne!(
-                        session.editor.open(*panel),
-                        was_open,
-                        "{name} turns its panel"
-                    );
-                }
-                played += 1;
+        let rows = MENUS.iter().enumerate().flat_map(|(menu, (_, lines))| {
+            lines
+                .iter()
+                .enumerate()
+                .flat_map(move |(place, line)| match line.row {
+                    Row::Sub(hung) => hung.iter().map(|one| (menu, place, one.row)).collect(),
+                    row => vec![(menu, place, row)],
+                })
+        });
+        for (menu, place, row) in rows {
+            let row = &row;
+            let Some(action) = row.action(&session.editor) else {
+                // A box of the system is asked, not a command played.
+                assert!(
+                    matches!(
+                        row,
+                        Row::Inert
+                            | Row::Switch(_)
+                            | Row::Heading
+                            | Row::Separator
+                            | Row::Import
+                            | Row::SaveAs
+                            | Row::About
+                            | Row::Sub(_)
+                    ),
+                    "the row {place} of the menu {menu} plays nothing"
+                );
+                continue;
+            };
+            // Closing the editor and filling the screen ask the window: named, not played.
+            if matches!(action, Action::Quit | Action::Fullscreen(_)) {
+                continue;
             }
+            let was_open = matches!(row, Row::Panel(panel) if session.editor.open(*panel));
+            let (name, args) = action.request(session.swarm.paused());
+            if let Some(refused) = host.call(name, args) {
+                panic!("{name}, refused at once: {:?}", refused.status);
+            }
+            assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
+            let answer = host.answer().unwrap_or_else(|| panic!("{name} answers"));
+            assert_eq!(host.name_of(&answer), name);
+            if let Row::Panel(panel) = row {
+                assert_ne!(
+                    session.editor.open(*panel),
+                    was_open,
+                    "{name} turns its panel"
+                );
+            }
+            played += 1;
         }
         assert!(played >= 10, "{played} rows played");
     }

@@ -90,6 +90,17 @@ pub(crate) const TINT_CAMERA: Pixel = rgb(0xe0, 0x5a, 0x4f);
 pub(crate) const TINT_PLAYER: Pixel = rgb(0x5b, 0x8d, 0xef);
 pub(crate) const TINT_TRIGGER: Pixel = rgb(0x3f, 0xb9, 0x8a);
 pub(crate) const TINT_GROUP: Pixel = rgb(0xa0, 0xa4, 0xab);
+/// The tints of the kinds of document beside those above, as the editor of the style inks their
+/// icons: an interface, a sequence, a type of foliage, a sky, an image, a material, a layer of
+/// distant scenery, a script.
+pub(crate) const TINT_INTERFACE: Pixel = rgb(111, 236, 250);
+pub(crate) const TINT_SEQUENCE: Pixel = rgb(212, 180, 253);
+pub(crate) const TINT_FOLIAGE: Pixel = rgb(66, 219, 177);
+pub(crate) const TINT_SKY: Pixel = rgb(54, 185, 152);
+pub(crate) const TINT_IMAGE: Pixel = rgb(222, 140, 187);
+pub(crate) const TINT_MATERIAL: Pixel = rgb(203, 143, 222);
+pub(crate) const TINT_DISTANT: Pixel = rgb(255, 183, 118);
+pub(crate) const TINT_CODE: Pixel = rgb(136, 179, 52);
 /// The tile under the icon of a row of the palette: the tint at this share over the panel (15 %).
 pub(crate) const TILE_SHARE: u8 = 38;
 
@@ -186,7 +197,11 @@ pub(crate) const LICENCES_WINDOW: ((f64, f64), (f64, f64)) = ((720.0, 600.0), (4
 /// The columns of the table of the licences after the name: the version, the licence.
 pub(crate) const LICENCE_COLUMNS: [f64; 2] = [90.0, 200.0];
 /// The side of a tile of a template of a new document.
-pub(crate) const TEMPLATE_TILE: f64 = 112.0;
+pub(crate) const TEMPLATE_TILE: f64 = 96.0;
+/// The window of a new document: the space above the button that makes a project and the margin
+/// under it, the space under the title of a page, between a caption and its field, and between
+/// two fields (the browser of folders takes what is left over the foot).
+pub(crate) const NEW_DOCUMENT_GAPS: (f64, f64, f64, f64, f64) = (16.0, 20.0, 16.0, 6.0, 12.0);
 /// The library: the column of its kinds (its share of the panel, at least and at most, in
 /// points), the side of a tile of a template, the column of what is chosen, in points.
 pub(crate) const LIBRARY_KINDS: (f64, f64, f64) = (0.22, 144.0, 224.0);
@@ -217,7 +232,7 @@ pub(crate) fn px(points: f64, scale: f64) -> i64 {
     (points * scale).round().max(1.0) as i64
 }
 
-// The lines of the lists, the head of a panel, the cards and the colours of the kinds of documents,
+// The lines of the lists, the head of a panel, the cards, the fields and the lines of a window,
 // as measured in the web editor (its stylesheets, its components), in points.
 
 /// A line with a tile (a picture, a title, a sentence): its height (`--sc-row-media`).
@@ -257,14 +272,3 @@ pub(crate) const INPUT_PADDING: f64 = 12.0;
 pub(crate) const FIELD_EDGE: (Pixel, u8) = (rgb(0xe1, 0xe1, 0xe6), 51);
 /// A column of folders (`--sc-folder-column`), and the least height of their frame.
 pub(crate) const FOLDER_COLUMNS: (f64, f64) = (160.0, 192.0);
-/// The colours of the kinds of documents (`--color-domain-*`): images, videos, code, skies,
-/// materials, models, interfaces, foliage, sequences.
-pub(crate) const TINT_IMAGE: Pixel = rgb(0xde, 0x8c, 0xbb);
-pub(crate) const TINT_VIDEO: Pixel = rgb(0xde, 0x92, 0x8a);
-pub(crate) const TINT_CODE: Pixel = rgb(0x88, 0xb3, 0x34);
-pub(crate) const TINT_SKYBOX: Pixel = rgb(0x36, 0xb9, 0x98);
-pub(crate) const TINT_MATERIAL: Pixel = rgb(0xcb, 0x8f, 0xde);
-pub(crate) const TINT_MODEL: Pixel = rgb(0xff, 0xb7, 0x76);
-pub(crate) const TINT_GUI: Pixel = rgb(0x6f, 0xec, 0xfa);
-pub(crate) const TINT_FOLIAGE: Pixel = rgb(0x42, 0xdb, 0xb1);
-pub(crate) const TINT_SEQUENCE: Pixel = rgb(0xd4, 0xb4, 0xfd);
