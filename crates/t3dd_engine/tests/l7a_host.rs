@@ -22,7 +22,7 @@ use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings, JobSe
 use t3dd_engine::settings::foundation::FOUNDATION_SETS;
 use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RATE};
 use t3dd_engine::settings::memory::{MEMORY_SETS, MemoryPressureSettings};
-use t3dd_engine::{BootStep, RunningHost, ServiceOnlyLoop, StopReport, start};
+use t3dd_engine::{BootStep, HostState, RunningHost, ServiceOnlyLoop, StopReport, start};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
 use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
@@ -724,28 +724,35 @@ fn write_from_a_new_ring() {
     assert!(writer.join().is_ok(), "the writer ends");
 }
 
+/// Once the loop of `state` rests, raises `flag` and gives the loop, which runs on the thread
+/// that calls this, a return of its park with nothing to do, as the system may give one: the
+/// loop leaves its park without a lot, the wake of the journal still armed. The loop runs on
+/// the thread of the test, which lives on once the loop ends: the end of a thread that wrote a
+/// record takes the armed wake of the journal, and would hide one left armed. The thread
+/// returned says whether the loop came to rest.
+fn at_rest_raise_and_return_from_park(
+    state: &Arc<HostState>,
+    flag: &Arc<AtomicBool>,
+) -> std::thread::JoinHandle<bool> {
+    let (state, flag) = (Arc::clone(state), Arc::clone(flag));
+    let loop_thread = std::thread::current();
+    std::thread::spawn(move || {
+        let rested = look_for(|| RestLook::of(&state).at_rest().then_some(())).is_some();
+        flag.store(true, Ordering::Release);
+        loop_thread.unpark();
+        rested
+    })
+}
+
 #[test]
 fn a_loop_that_ends_at_rest_leaves_the_wake_disarmed() {
     let _alone = alone();
     let project = Project::new(None);
     let arguments = ["--set", "memory.pressure.poll_interval_ms=0"];
     let mut first = project.launch(&arguments, &[]);
-    let state = Arc::clone(first.state());
     let done = Arc::new(AtomicBool::new(false));
-    // The loop runs on this thread, which lives on once the loop ends: the end of a thread that
-    // wrote a record takes the armed wake of the journal, and would hide one left armed.
-    let loop_thread = std::thread::current();
-    let ending = {
-        let done = Arc::clone(&done);
-        std::thread::spawn(move || {
-            let rested = look_for(|| RestLook::of(&state).at_rest().then_some(())).is_some();
-            // The end asked, then a return of the park with nothing to do, as the system may
-            // give one: the loop leaves from its rest, without a lot.
-            done.store(true, Ordering::Release);
-            loop_thread.unpark();
-            rested
-        })
-    };
+    // The end asked at rest: the loop leaves from its rest, without a lot.
+    let ending = at_rest_raise_and_return_from_park(first.state(), &done);
     first
         .service_loop()
         .run_until(&|_| done.load(Ordering::Acquire));
@@ -770,6 +777,37 @@ fn a_loop_that_ends_at_rest_leaves_the_wake_disarmed() {
     let next = Served::start(next);
     let _rested = counts_at_rest(&next.state, "the first rest of the next host");
     drop(next.end());
+}
+
+#[test]
+fn a_loop_that_panics_at_rest_leaves_the_wake_disarmed() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let arguments = ["--set", "memory.pressure.poll_interval_ms=0"];
+    let mut host = project.launch(&arguments, &[]);
+    let panics = Arc::new(AtomicBool::new(false));
+    // At rest, the question of the end panics at the return of the park: the loop unwinds from
+    // its rest, without a lot.
+    let panicking = at_rest_raise_and_return_from_park(host.state(), &panics);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host.service_loop().run_until(&|_| {
+            assert!(
+                !panics.load(Ordering::Acquire),
+                "the end of the loop panics at rest"
+            );
+            false
+        });
+    }));
+    assert!(
+        matches!(panicking.join(), Ok(true)),
+        "the host came to rest"
+    );
+    assert!(unwound.is_err(), "the loop unwound");
+    assert!(
+        !t3dd_journal::idle_wake_armed(),
+        "a loop that panicked at rest leaves the wake of the journal armed"
+    );
+    drop(host);
 }
 
 #[test]
