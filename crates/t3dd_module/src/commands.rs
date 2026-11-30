@@ -266,24 +266,18 @@ pub(crate) fn outcome_of(
 ) -> SwitchOutcomeEntry {
     let modules = board.entries.len();
     let mut named = vec![0_u64; modules.div_ceil(u64::BITS as usize)];
-    let name_at = |at: u32| -> String {
-        usize::try_from(at)
-            .ok()
-            .and_then(|at| board.entries.get(at))
-            .map_or_else(String::new, |entry| entry.name.0.to_owned())
-    };
     let (module, held) = match board.find_switch(invocation, &mut named) {
         SwitchFound::NotApplied { module } => {
             return SwitchOutcomeEntry {
                 status: "not_applied".to_owned(),
-                module: name_at(module),
+                module: module_named(board, module),
                 ..SwitchOutcomeEntry::default()
             };
         }
         SwitchFound::Waiting { module } => {
             return SwitchOutcomeEntry {
                 status: "waiting".to_owned(),
-                module: name_at(module),
+                module: module_named(board, module),
                 ..SwitchOutcomeEntry::default()
             };
         }
@@ -331,10 +325,7 @@ fn outcome_entry(
         .collect();
     let mut entry = SwitchOutcomeEntry {
         sense: if off { "off" } else { "on" }.to_owned(),
-        module: usize::try_from(named_module)
-            .ok()
-            .and_then(|at| board.entries.get(at))
-            .map_or_else(String::new, |entry| entry.name.0.to_owned()),
+        module: module_named(board, named_module),
         ..SwitchOutcomeEntry::default()
     };
     match head.decision {
@@ -359,11 +350,16 @@ fn outcome_entry(
             let first = names.first().cloned().unwrap_or_default();
             let error = if code == crate::codes::REQUIRED.as_str() {
                 let by: Vec<&str> = names.iter().map(String::as_str).collect();
-                entry.required_by = names.clone();
-                Some(crate::host::required_refused(&entry.module, &by))
+                let refused = crate::host::required_refused(&entry.module, &by);
+                entry.required_by = names;
+                Some(refused)
             } else if code == crate::codes::BLOCKED.as_str() {
                 entry.capability_head = head.capability;
-                entry.capability = capability_named(board, head.capability).to_owned();
+                entry.capability = board
+                    .reasons
+                    .capability(head.capability)
+                    .unwrap_or_default()
+                    .to_owned();
                 entry.reason_kept = !head.reason_not_kept;
                 entry.reason = board
                     .reasons
@@ -385,10 +381,12 @@ fn outcome_entry(
     entry
 }
 
-/// The name of the capability the head of whose name is `head`, as the host kept it when a
-/// module said it blocked; empty when it could not be kept.
-fn capability_named(board: &ModuleBoard, head: u64) -> &'static str {
-    board.reasons.capability(head).unwrap_or_default()
+/// The name of the module at `place` on `board`; empty for a place no module holds.
+fn module_named(board: &ModuleBoard, place: u32) -> String {
+    usize::try_from(place)
+        .ok()
+        .and_then(|at| board.entries.get(at))
+        .map_or_else(String::new, |entry| entry.name.0.to_owned())
 }
 
 /// Says what a module left after its stop, kind by kind: `module.stop_left_over`.
@@ -772,9 +770,10 @@ mod set {
         })
     }
 
-    /// What a switch answers: the modules switched, in the order they were, and the state of
-    /// each read again; and the number of the invocation, which `module.get_switch_outcome`
-    /// takes.
+    /// What a switch answers: the number of the invocation, which `module.get_switch_outcome`
+    /// takes; and, once the answer waits for the host, the modules switched, in the order they
+    /// were, and the state of each read again — empty while the command answers at the
+    /// deposit.
     #[t3dd_command::command_result]
     #[reflect(name = "module.switched", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -939,7 +938,7 @@ mod set {
         /// what the ring of the outcomes keeps, or unknown.
         #[reflect(trusted)]
         pub status: String,
-        /// `on` or `off`, for a request found.
+        /// `on` or `off`, for a request answered.
         #[reflect(trusted)]
         pub sense: String,
         /// The module the request waits on, or names when it is not applied yet; for a
@@ -1106,23 +1105,25 @@ mod set {
         pub words: Vec<u64>,
     }
 
-    /// A module was installed and runs.
+    /// A module was installed and runs, or a switch-on of a module running ended.
     ///
     /// Its place, the head of the hash of its name, the number of the command that asked it
     /// (0 for the start of the host), the instant; then the kind of the cause in the low byte
     /// (0 `host_start`, 1 `command`, 2 `failure`, 3 `host_stop`), with bit 8 set when the
-    /// state did not change (a switch-off undone: it was running); then 0.
+    /// state did not change (a switch-on with nothing to do, a switch-off undone: it was
+    /// running); then 0.
     #[event_topic(name = "module.started")]
     pub type Started = ModuleEventWords;
 
-    /// A module stopped.
+    /// A module stopped, or a switch-off of a module off ended.
     ///
     /// Its place, the head of the hash of its name, the number of the command that asked it
     /// (0 for none), the instant; then the kind of the cause in the low byte (0 `host_start`,
     /// 1 `command`, 2 `failure`, 3 `host_stop`), with bit 8 set when the state did not change
-    /// (a switch-on undone or failed: it had not run); then the head of the hash of the code
-    /// of the stop (`module.panicked`, `module.requirement_failed`, `module.start_cancelled`,
-    /// the code of a failed switch-on), 0 for none.
+    /// (a switch-off with nothing to do, a switch-on undone or failed: it had not run); then
+    /// the head of the hash of the code of the stop (`module.panicked`,
+    /// `module.requirement_failed`, `module.start_cancelled`, the code of a failed switch-on),
+    /// 0 for none.
     #[event_topic(name = "module.stopped")]
     pub type Stopped = ModuleEventWords;
 

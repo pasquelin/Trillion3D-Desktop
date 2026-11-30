@@ -831,19 +831,8 @@ impl ModuleBoard {
     /// there yet), `module.host_stopped` (the host stopped, or was dropped),
     /// `module.switches_busy` (every place of the reserve is held).
     pub fn request(&self, name: &str, switch: Switch) -> Result<SwitchDeposit<'_>, EngineError> {
-        let place = self.present_place(name)?;
+        let place = self.checked_place(name, switch)?;
         let kind = switch.sense.kind();
-        if kind == SwitchKind::Reopen {
-            return Err(reopen_unavailable(name));
-        }
-        if !switch.admin
-            && self
-                .entries
-                .get(place)
-                .is_some_and(|entry| entry.present.switch_needs_admin)
-        {
-            return Err(admin_refused(name));
-        }
         let (Some(switches), Ok(module)) = (&self.switches, u32::try_from(place)) else {
             return Err(self.not_present(name));
         };
@@ -873,6 +862,25 @@ impl ModuleBoard {
         }
     }
 
+    /// The place of the module `name`, once what does not depend on the state is checked for
+    /// `switch`: the module present, a reopening refused until it is there, the module refused
+    /// when it needs the scope `admin` and the switch does not hold it.
+    fn checked_place(&self, name: &str, switch: Switch) -> Result<usize, EngineError> {
+        let place = self.present_place(name)?;
+        if switch.sense.kind() == SwitchKind::Reopen {
+            return Err(reopen_unavailable(name));
+        }
+        if !switch.admin
+            && self
+                .entries
+                .get(place)
+                .is_some_and(|entry| entry.present.switch_needs_admin)
+        {
+            return Err(admin_refused(name));
+        }
+        Ok(place)
+    }
+
     /// The wait of the request whose receipt was handed as `noted` ended: the place is given
     /// back when the host answered it, or by the host when it answers. Once per request; a
     /// word no request holds changes nothing.
@@ -899,18 +907,7 @@ impl ModuleBoard {
     /// is not asked: the error names them), `command.permission_denied` (a module whose demand
     /// would change needs the scope `admin`, and the switch does not hold it).
     pub fn plan(&self, name: &str, switch: Switch) -> Result<Vec<ModuleName>, EngineError> {
-        let place = self.present_place(name)?;
-        if switch.sense.kind() == SwitchKind::Reopen {
-            return Err(reopen_unavailable(name));
-        }
-        if !switch.admin
-            && self
-                .entries
-                .get(place)
-                .is_some_and(|entry| entry.present.switch_needs_admin)
-        {
-            return Err(admin_refused(name));
-        }
+        let place = self.checked_place(name, switch)?;
         let places = match switch.sense {
             SwitchSense::On | SwitchSense::Reopen => self.plan_on(place, switch.admin)?,
             SwitchSense::Off { cascade } => self.plan_off(place, cascade, switch.admin)?,
@@ -1006,12 +1003,7 @@ impl ModuleBoard {
                 .collect();
             return Err(required_refused(entry.name.0, &names));
         }
-        if !cascade {
-            reached.fill(false);
-            if let Some(flag) = reached.get_mut(place) {
-                *flag = true;
-            }
-        }
+        // Past the refusal, a switch-off without `cascade` reached its module alone.
         if !admin
             && let Some(needs) = (0..self.entries.len()).find(|&at| {
                 reached[at]
@@ -1035,9 +1027,9 @@ impl ModuleBoard {
             .collect())
     }
 
-    /// The places reached from `place` by the links `next` gives, the walk going on only
-    /// through the places where `kept` holds, each marked where `kept` holds — `place` too:
-    /// one flag per place.
+    /// The places reached from `place` by the links `next` gives, the walk starting from
+    /// `place` whatever it is and going on only through the places where `kept` holds, each
+    /// marked where `kept` holds — `place` too: one flag per place.
     fn reach(
         &self,
         place: usize,
@@ -1055,16 +1047,11 @@ impl ModuleBoard {
             let Some(entry) = self.entries.get(at) else {
                 continue;
             };
-            if at == place || kept(entry) {
-                reached[at] = true;
+            let marked = kept(entry);
+            reached[at] = marked;
+            if marked || at == place {
                 stack.extend(next(entry).iter().copied());
             }
-        }
-        if let Some(entry) = self.entries.get(place)
-            && !kept(entry)
-            && let Some(flag) = reached.get_mut(place)
-        {
-            *flag = false;
         }
         reached
     }
@@ -1230,7 +1217,8 @@ pub(crate) enum SwitchFound {
     /// Applied, waiting on the module at that place.
     Waiting { module: u32 },
     /// Answered: the four words of its outcome, its bits written into the buffer given; the
-    /// module it names, `u32::MAX` when read from the ring.
+    /// module it names, read from its place or from the head kept in the ring — `u32::MAX`
+    /// when that head does not read back.
     Answered {
         module: u32,
         held: [u64; super::switch_queue::HELD_OUTCOME_WORDS],
@@ -1279,7 +1267,7 @@ fn reserve_busy(name: &str, places: usize) -> EngineError {
     EngineError::new(
         codes::SWITCHES_BUSY,
         t3dd_base::message!(
-            "the switch of the module {module} is refused: the {places} places the commands take for the switches are all held by switches not answered yet",
+            "the switch of the module {module} is refused: the {places} places the commands take for the switches are all held by switches not answered yet, or whose answer is not read yet",
             module = name,
             places = places;
             hint = "try again once the modules switching have finished"

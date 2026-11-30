@@ -94,8 +94,10 @@ have finished). Everything else is decided by the host and comes with the answer
 
 A switch undone by the next one — on then off, or off then on — leaves the module as it was:
 the first is said `module.start_failed` with `module.start_cancelled`, or `module.stop_cancelled`,
-and the second is done, its state unchanged. Two switch-ons of a module that is starting both
-end when it is installed, the second naming no module; the same for two switch-offs. Every
+and the second is answered `done`, or `unchanged` when the host decides it before anything of
+the first began; either way the state did not change, which its event says by its bit 8. Two
+switch-ons of a module that is starting both end when it is installed, the second naming no
+module; the same for two switch-offs. Every
 switch-on that fails — its preparation, its installation, its graphs, a module it requires — is
 said by `module.start_failed`, with the number of the command that asked it (0 at the launch)
 and its code; the modules that require it go off with it (`module.requirement_failed`).
@@ -104,37 +106,43 @@ and its code; the modules that require it go off with it (`module.requirement_fa
 the request is deposited, with the number of their invocation (`invocation`): the end is read
 by `module.get_switch_outcome {invocation}`, which says `not_applied` while the host has not
 taken the request, `waiting` with the module it waits on, then the answer — `done`, `unchanged`
-or `failed`, with the code and its message, the modules switched in order with the state of
-each, the modules that require it for `module.required`, the capability and the reason for
+or `failed`, with the code (and its message for `module.required`, `module.blocked`,
+`command.permission_denied` and `module.switches_busy`), the modules switched in order with the
+state of each, the modules that require it for `module.required`, the capability and the reason for
 `module.blocked`, the module that needs `admin` —, or `not_found` with the records lost once
 the ring of the outcomes no longer holds it. The events that end a switch say it too:
 `module.started`, `module.stopped`, `module.start_failed` (whose fifth word is the head of the
 capability of a block) and `module.stop_cancelled`, each with the invocation. A request shows
 in `module.list`, in `module.status` and in the dry run of a switch only once the host has
 taken it, at its next service point: until then they show the modules as the host last
-decided them.
+decided them. The dry run reads only those published states: a module starting or stopping may
+be named by it and not by the answer, which the host decides on what each module is doing.
 
 **The stop of the host.** The host closes its queue, applies every request already deposited,
 then stops every module, in the reverse order of the start; every request waiting gets its
-answer: a switch-off is done, a switch-on is cancelled. A switch sent during the stop is
-refused `module.host_stopped`, even a switch-off of a module that ends off anyway. A host
-dropped without its stop refuses every request it holds, `module.host_stopped`, and every
-switch sent after it at once.
+answer: a switch-off is done, a switch-on is cancelled. A switch deposited before the host
+takes its queue for the last time is applied, then ended by the stop (`module.start_failed`
+with `module.start_cancelled`); one deposited after is refused `module.host_stopped`, even a
+switch-off of a module that ends off anyway. A host
+dropped without its stop refuses, `module.host_stopped`, every request deposited and every
+switch-on waiting, answers `done` every switch-off waiting, and refuses at once every switch
+sent after it.
 
 **The settings of the switches**, read when the host is born; a change takes effect at the
 next launch:
 
-- `module.switch_requests_per_module` (4): the switches of one sense that may wait on one
-  module. The commands have twice this value per module present of places for their
+- `module.switch_requests_per_module` (4, from 2 to 64): the switches of one sense that may
+  wait on one module. The commands have twice this value per module present of places for their
   requests; the reserve keeps one more place per module apart, for the reopening of that
   module, which no command takes. A value that would make the reserve larger than 65 536
   places is refused when the host is born (`module.reserve_too_large`), the message giving the
   largest value admitted.
-- `module.switch_outcomes_kept` (1 024): the records the ring of the outcomes keeps for
-  `module.get_switch_outcome`; an outcome takes one record, plus one per 192 modules present.
-  The ring always holds at least two whole outcomes.
-- `module.blocked_reasons_kept` (1 024): the distinct reasons of a block kept whole for the
-  life of the process. Past it, a new reason is not kept: the answer says so
+- `module.switch_outcomes_kept` (1 024, from 64 to 1 048 576): the records the ring of the
+  outcomes keeps for `module.get_switch_outcome`; an outcome takes one record, plus one for
+  each slice of 192 modules present begun (two records up to 192 modules). The ring always
+  holds at least two whole outcomes.
+- `module.blocked_reasons_kept` (1 024, from 16 to 65 536): the distinct reasons of a block
+  kept whole for the life of the process. Past it, a new reason is not kept: the answer says so
   (`reason_kept: false`) and the reason is in the journal; `module.status` counts them
   (`blocked_reasons_not_kept`).
 
@@ -142,8 +150,8 @@ next launch:
 the module, the head of the hash of its name, the number of the command that asked it, the
 instant, then a word whose low byte is the kind of the cause (0 the start of the host, 1 a
 command, 2 a failure, 3 the stop of the host) and whose bit 8 says the state did not change —
-a switch undone, a switch-on that ended before the module ran —, then the head of the hash
-of the code of the change (`module.panicked`, `module.requirement_failed`,
+a switch with nothing to do, a switch undone, a switch-on that ended before the module ran —,
+then the head of the hash of the code of the change (`module.panicked`, `module.requirement_failed`,
 `module.start_cancelled`, the code of a failed switch-on), 0 for none. A module that waits,
 blocked, for a capability the machine does not offer is said by `module.blocked`, with the
 head of the hash of the capability; the journal names it and says why; `module.unblocked`
