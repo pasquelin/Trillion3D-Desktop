@@ -4,8 +4,8 @@
 //! `task.system.resume`, `task.counter.clear` and `task.topology.reread`.
 
 pub(crate) use set::{
-    BATCH_OVERRAN, CLASS_REFUSED, GRAPH_INSTALLED, OVERFLOWED, RUN_FAILED, STEP_OVERRAN,
-    SYSTEM_SUSPENDED, TOPOLOGY_CHANGED, WORKERS_CHANGED,
+    BATCH_OVERRAN, CLASS_REFUSED, GRAPH_INSTALLED, OVERFLOWED, PRIMING_FAILED, PRIMING_PLAYED,
+    RUN_FAILED, STEP_OVERRAN, SYSTEM_SUSPENDED, TOPOLOGY_CHANGED, WORKERS_CHANGED,
 };
 pub use set::{SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED};
 
@@ -31,6 +31,7 @@ mod set {
     use crate::graph::codes::{GRAPH_BUSY, SYSTEM_NOT_SUSPENDED, UNKNOWN_GRAPH};
     use crate::participant::Family;
     use crate::participant::codes::STOPPING;
+    use crate::priming::{PrimingList, primings_of};
     use crate::probe::{ProbeStatus, probe_status};
 
     /// State of the scheduler: workers, counters, reserves, jobs, timers, suspended systems.
@@ -511,6 +512,30 @@ mod set {
         Ok(timers_of(&scheduler))
     }
 
+    /// Priming tasks enlisted: module, task, number, state, threads that played, fault, longest.
+    ///
+    /// Answers, by enlistment in the order of their numbers, the module and the task, whether
+    /// it is `pending`, `played` by every thread counted, or `failed` and withdrawn, the threads
+    /// that played it and those awaited, its fault with its participant and whether it was a
+    /// panic, and its longest play with its participant. An enlistment is made and withdrawn by
+    /// the code of a module only: turning the module on or off stands for it (`module.*`).
+    #[command(
+        name = "task.priming.list",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(STOPPING),
+        example(args = "{}"),
+    )]
+    fn task_priming_list(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<PrimingList, CommandError> {
+        let scheduler = scheduler_of(ctx.registry())?;
+        Ok(primings_of(&scheduler))
+    }
+
     /// Set the counters of every participant back to zero.
     ///
     /// The participants keep counting from zero; nothing else changes.
@@ -625,6 +650,20 @@ mod set {
     /// The tokens refused so far; at most one per `task.overflow_report_interval_ms`.
     #[event_topic(name = "task.overflowed")]
     pub type Overflowed = TaskEventWords;
+
+    /// A priming task was played by every thread counted.
+    ///
+    /// The heads of the hashes of its module and of its task, its number, and the threads that
+    /// played it.
+    #[event_topic(name = "task.priming.played")]
+    pub type PrimingPlayed = TaskEventWords;
+
+    /// A priming task gave a fault or panicked, and was withdrawn.
+    ///
+    /// The heads of the hashes of its module, of its task and of its fault, its number, its
+    /// participant, and 1 for a panic.
+    #[event_topic(name = "task.priming.failed")]
+    pub type PrimingFailed = TaskEventWords;
 
     /// A step of a job passed its budget.
     ///

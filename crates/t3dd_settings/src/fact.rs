@@ -26,6 +26,16 @@ pub struct CpuLevel {
     pub cores_per_l2: u32,
 }
 
+impl CpuLevel {
+    /// The units of the level the process may use: the least of those available and those of
+    /// the level, a system that says more available than there are counting no more. The one
+    /// test of a level in use: none when it is 0.
+    #[inline]
+    pub fn units_in_use(&self) -> u32 {
+        self.available.min(self.max)
+    }
+}
+
 /// The value of a fact.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub enum FactValue {
@@ -612,6 +622,14 @@ mod tests {
             l2_bytes: 4_194_304,
             cores_per_l2: 4,
         }
+    }
+
+    #[test]
+    fn units_in_use_is_the_least_of_available_and_max() {
+        assert_eq!(level("quota", 3, 8).units_in_use(), 3);
+        assert_eq!(level("whole", 8, 8).units_in_use(), 8);
+        assert_eq!(level("over", 12, 8).units_in_use(), 8);
+        assert_eq!(level("barred", 0, 8).units_in_use(), 0);
     }
 
     #[test]

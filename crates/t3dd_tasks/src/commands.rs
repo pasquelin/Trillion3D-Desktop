@@ -17,18 +17,18 @@ pub use settings::{
     TASK_MODULE, TASK_SETS, TaskBackgroundSettings, TaskDedicatedClassSettings,
     TaskDedicatedStackSettings, TaskEditorSettings, TaskFixedTaskSlotsSettings,
     TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings, TaskNoiseSettings, TaskPanicSettings,
-    TaskPerfHintSettings, TaskPortsSettings, TaskRuleSettings, TaskServiceSettings,
-    TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings, TaskSpinRatioSettings,
-    TaskSpinSettings, TaskStackSettings, TaskStealSettings, TaskTestSettings, TaskThreadsSettings,
-    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, WakeChoice, declare_sets,
-    service_class_rule,
+    TaskPerfHintSettings, TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings,
+    TaskServiceSettings, TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings,
+    TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings, TaskStealSettings,
+    TaskTestSettings, TaskThreadsSettings, TaskThrottleSettings, TaskTimerSettings,
+    TaskTopologySettings, WakeChoice, declare_sets, service_class_rule,
 };
 pub(crate) use settings::{
-    JOB_SLOTS_MOST, REREAD_INTERVAL_LEAST_MS, blocking_within, calibration_runs_valid,
-    factors_valid, frame_workers_valid, frame_workers_within, host_plays_images, interrupt_valid,
-    iterations_valid, local_queue_valid, participants_within, reread_interval_valid,
-    reserve_participants, rules_in, service_class_of_host, service_helps_on, service_spin_ratio,
-    service_workers_within, wake_fill_valid, workers_valid,
+    JOB_SLOTS_MOST, MOST_PARTICIPANT_PLACES, REREAD_INTERVAL_LEAST_MS, blocking_within,
+    calibration_runs_valid, factors_valid, frame_workers_valid, frame_workers_within,
+    host_plays_images, interrupt_valid, iterations_valid, local_queue_valid, participants_within,
+    reread_interval_valid, reserve_participants, rules_in, service_class_of_host, service_helps_on,
+    service_spin_ratio, service_workers_within, wake_fill_valid, workers_valid,
 };
 pub use topics::{TaskEventWords, TaskEvents, ThrottleEvents};
 
