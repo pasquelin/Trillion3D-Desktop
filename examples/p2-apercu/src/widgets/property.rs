@@ -203,6 +203,65 @@ pub(crate) fn draw_alert(
     draw_under(canvas, text, look, (at, width), (words, look.danger));
 }
 
+/// A line of alert with a button at its end that acts on what it says (a combination another
+/// command holds, and the button that takes it all the same): its words from the start of its row
+/// in the color of danger, cut with an ellipsis before the button; the button, as wide as its
+/// words, ends with the row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AlertLine {
+    /// The press of its button.
+    button: ButtonState,
+}
+
+impl AlertLine {
+    /// The words and the button of the line at `row`, `action` the words of its button.
+    pub(crate) fn parts(text: &Text, look: &Look, row: Rect, action: &str) -> (Rect, Rect) {
+        let width = super::Button::width(text, look, action).min(row.w);
+        let button = Rect::new(row.right() - width, row.y, width, row.h);
+        let words = Rect::new(row.x, row.y, (button.x - look.gap - row.x).max(0), row.h);
+        (words, button)
+    }
+
+    /// Takes `event` for the line at `row`: [`Intent::Pressed`] when its button (of `action`) is
+    /// pressed.
+    pub(crate) fn event(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        row: Rect,
+        action: &str,
+    ) -> Intent {
+        let (_, button) = Self::parts(text, look, row, action);
+        self.button.event(event, button)
+    }
+
+    /// What the pointer looks like over its button.
+    pub(crate) fn cursor(&self) -> Cursor {
+        self.button.cursor()
+    }
+
+    /// Draws the line at `row`: `words` in the color of danger, the button of `action`.
+    pub(crate) fn draw(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        row: Rect,
+        (words, action): (&str, &str),
+    ) {
+        let (room, button) = Self::parts(text, look, row, action);
+        let top = text.centred(look.menu_style, room.y, room.h);
+        draw_alert(canvas, text, look, (room.x, top), room.w, words);
+        super::Button::draw(
+            canvas,
+            text,
+            look,
+            button,
+            (action, super::ButtonKind::Neutral),
+            &self.button,
+        );
+    }
+}
+
 /// Draws a readout ending at `right` in the middle of `row`: muted, digits of one width, within the
 /// width of a readout.
 pub(crate) fn draw_readout(

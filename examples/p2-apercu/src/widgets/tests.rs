@@ -6,6 +6,104 @@ use super::*;
 use crate::canvas::Canvas;
 use crate::text::{Style, Text};
 
+#[test]
+fn a_chip_cuts_its_word_within_its_rectangle_and_fades_its_ground_when_it_cannot_play() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 40, look.control);
+    let mut canvas = canvas(200, look.control as u32);
+    let ground = canvas.pixel(0, 0);
+    let mut state = ButtonState::default();
+    state.disabled = true;
+    Chip::draw(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        ("Matériaux et textures", true),
+        &state,
+    );
+    let past = (rect.right()..200).all(|x| (0..rect.h).all(|y| canvas.pixel(x, y) == ground));
+    assert!(past, "nothing past its rectangle");
+    let middle = canvas.pixel(rect.x + look.radius_small, rect.h - 2);
+    assert_eq!(
+        middle,
+        Some(look.faded(look.elevated, true)),
+        "its ground faded"
+    );
+}
+
+#[test]
+fn a_field_of_values_that_differ_or_of_none_starts_its_typing_empty() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(1.0, 0);
+    let rect = Rect::new(10, 10, 120, look.control);
+    for shown in [Shown::Mixed, Shown::Unset] {
+        let mut field = NumberField::new(42.0);
+        field.shown = shown;
+        for event in click(center(rect)) {
+            field.event(event, rect, &spec, &look, &text);
+        }
+        assert!(field.is_editing(), "{shown:?}");
+        assert_eq!(
+            field.event(Event::Text("5"), rect, &spec, &look, &text),
+            Intent::Changed(5.0),
+            "{shown:?}: typed alone, never into a value unseen"
+        );
+    }
+}
+
+#[test]
+fn a_field_of_an_axis_that_cannot_play_fades_beside_its_band_too() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(1.0, 0).axis(look.axes[0]);
+    let rect = Rect::new(0, 0, 120, look.control);
+    let mut canvas = canvas(120, look.control as u32);
+    let mut field = NumberField::new(4.0);
+    field.disabled = true;
+    field.draw(&mut canvas, &text, &look, &spec, rect);
+    let beside = canvas.pixel(look.axis_band + look.edge, rect.h / 2);
+    assert_eq!(beside, Some(look.faded(look.surface, true)));
+}
+
+#[test]
+fn the_controls_pressed_or_dragged_show_the_one_hand_or_not_allowed() {
+    let mut slider = Slider::default();
+    let mut toggle = Toggle::new();
+    let mut select = Select::default();
+    let mut color = ColorField::new(crate::canvas::rgb(1, 2, 3), None);
+    for disabled in [false, true] {
+        (
+            slider.disabled,
+            toggle.disabled,
+            select.disabled,
+            color.disabled,
+        ) = (disabled, disabled, disabled, disabled);
+        let wanted = Cursor::hand(disabled);
+        assert_eq!(
+            [
+                slider.cursor(),
+                toggle.cursor(),
+                select.cursor(),
+                color.cursor()
+            ],
+            [wanted; 4]
+        );
+    }
+    assert_eq!(Cursor::hand(true), Cursor::NotAllowed);
+    assert_eq!(Cursor::hand(false), Cursor::Pointer);
+}
+
+#[test]
+fn the_keys_held_are_added_one_by_one_and_taken_away_the_same() {
+    let all = Mods::NONE
+        .with_shift(true)
+        .with_command(true)
+        .with_alt(true);
+    assert!(all.shift && all.command && all.alt);
+    let none = all.with_shift(false).with_command(false).with_alt(false);
+    assert_eq!(none, Mods::NONE);
+    assert_eq!(Mods::NONE, Mods::default());
+}
+
 /// Plays `events` on the field of a number; gives the intents that are not `None`.
 fn play_number(
     field: &mut NumberField,
@@ -1139,6 +1237,43 @@ fn a_bar_scrolls_by_the_wheel_and_by_its_thumb_within_the_content() {
         bar.event(Event::Wheel((50.0, 50.0), 30.0), &look, view, (80.0, 0.0)),
         Intent::None
     );
+}
+
+#[test]
+fn a_bar_shows_always_or_only_while_scrolling_as_the_computer_is_set() {
+    let view = Rect::new(0, 0, 200, 100);
+    let content = (400.0, 0.0);
+    let drawn = |bar: &ScrollBar, look: &Look| {
+        let mut canvas = canvas(200, 100);
+        let empty = canvas.bytes().to_vec();
+        bar.draw(&mut canvas, look, view, content);
+        canvas.bytes() != empty.as_slice()
+    };
+    let always = Look::chart(1.0);
+    let mut bar = ScrollBar::default();
+    assert!(drawn(&bar, &always), "always: shown at rest");
+    assert_eq!(bar.due(&always), None);
+    let look = Look {
+        scroll_shown: ScrollShown::WhileScrolling,
+        ..always
+    };
+    assert!(!drawn(&bar, &look), "only while scrolling: hidden at rest");
+    bar.event(Event::Tick(5_000), &look, view, content);
+    bar.event(Event::Wheel((50.0, 50.0), 30.0), &look, view, content);
+    assert!(drawn(&bar, &look), "shown as it scrolls");
+    assert_eq!(bar.due(&look), Some(5_000 + look.scroll_linger));
+    bar.event(
+        Event::Tick(5_000 + look.scroll_linger),
+        &look,
+        view,
+        content,
+    );
+    assert!(!drawn(&bar, &look), "hidden a moment after");
+    assert_eq!(bar.due(&look), None);
+    // Under the pointer, it shows.
+    let x = (200 - look.scroll_inset - look.scroll_thumb.0 / 2) as f32;
+    bar.event(Event::Move((x, 50.0), NONE), &look, view, content);
+    assert!(drawn(&bar, &look), "shown under the pointer");
 }
 
 #[test]

@@ -754,6 +754,44 @@ fn a_line_of_setting_holds_its_name_its_control_and_its_reset_in_order() {
     assert!(line.help.y >= line.label.bottom());
 }
 
+#[test]
+fn a_line_of_alert_under_a_setting_says_it_in_danger_and_its_button_ends_under_the_control() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let explained = SettingLine::height(&text, &look, true);
+    let line = SettingLine::at(&text, &look, Rect::new(0, 0, 600, explained));
+    let under = Rect::new(0, explained, 600, look.control + look.setting_padding);
+    let row = SettingLine::alert_row(&text, &look, under);
+    assert_eq!((row.x, row.y, row.h), (line.label.x, under.y, look.control));
+    assert_eq!(
+        row.right(),
+        line.control.right(),
+        "under the end of the control"
+    );
+    const WORDS: (&str, &str) = ("Déjà pris par Pause", "Remplacer");
+    let (room, button) = AlertLine::parts(&text, &look, row, WORDS.1);
+    assert_eq!(button.right(), row.right());
+    assert!(room.right() + look.gap <= button.x);
+    let mut alert = AlertLine::default();
+    let mut canvas = canvas(600, 200);
+    alert.draw(&mut canvas, (&text, &look), row, WORDS);
+    let danger = (room.y..room.bottom())
+        .any(|y| (room.x..room.right()).any(|x| canvas.pixel(x, y) == Some(look.danger)));
+    assert!(danger, "its words in the color of danger");
+    let pressed: Vec<Intent> = click(center(button))
+        .into_iter()
+        .map(|event| alert.event(event, (&text, &look), row, WORDS.1))
+        .collect();
+    assert_eq!(pressed, [Intent::None, Intent::Pressed]);
+    let away: Vec<Intent> = click(center(room))
+        .into_iter()
+        .map(|event| alert.event(event, (&text, &look), row, WORDS.1))
+        .collect();
+    assert_eq!(away, [Intent::None, Intent::None], "its words do nothing");
+    let counted =
+        allocation_counter::measure(|| alert.draw(&mut canvas, (&text, &look), row, WORDS));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
 /// The cells of a table of files.
 struct Files;
 
@@ -968,6 +1006,31 @@ const ROW: TreeSpec<'static> = TreeSpec {
     chosen: true,
     shown: Some(true),
 };
+
+#[test]
+fn a_narrow_tree_row_leaves_out_its_suffix_rather_than_draw_it_over_its_glyph() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = TreeSpec {
+        suffix: ".gltf-binaire",
+        ..ROW
+    };
+    let row = TreeRow::default();
+    let narrow = Rect::new(0, 0, 90, look.control);
+    let parts = TreeRow::parts(&look, narrow, (&spec, None));
+    let mut with = canvas(90, look.control as u32);
+    row.draw(&mut with, (&text, &look), narrow, &spec, None);
+    let mut without = canvas(90, look.control as u32);
+    row.draw(
+        &mut without,
+        (&text, &look),
+        narrow,
+        &TreeSpec { suffix: "", ..spec },
+        None,
+    );
+    let glyph_same = (parts.glyph.x..parts.glyph.right())
+        .all(|x| (0..narrow.h).all(|y| with.pixel(x, y) == without.pixel(x, y)));
+    assert!(glyph_same, "the glyph is not drawn over");
+}
 
 #[test]
 fn a_tree_row_with_a_button_at_its_end_presses_it_without_choosing_the_row() {
@@ -1225,7 +1288,9 @@ fn draw_panels(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut PanelS
         ("Densité", "L'espace entre les lignes"),
         true,
     );
-    state.reset.draw(canvas, look, line.reset, true);
+    state
+        .reset
+        .draw_kept(canvas, (text, look), line.reset, true);
     let table = Rect::new(left, row.bottom() + unit / 2, 14 * unit, 4 * unit);
     let columns = columns_for(look);
     state

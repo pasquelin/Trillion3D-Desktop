@@ -6,10 +6,12 @@
 //!
 //! A click on the field opens its list under it, in a surface of its own: a search at its head,
 //! which takes what is typed, and the files whose name holds the words searched, in the one
-//! floating list of the widgets; the arrows, Enter and Escape act on the list.
+//! floating list of the widgets; the arrows, Enter and Escape act on the list. At its foot, when
+//! the host gives its words, a line that asks the box of files of the system: the search never
+//! hides it.
 
 use super::combo::{Finds, Found};
-use super::menu::Menu;
+use super::menu::{Lines, Menu, MenuEntry, MenuItem};
 use super::pointer::Pointer;
 use super::surface::Surface;
 use super::{
@@ -56,6 +58,49 @@ pub(crate) enum AssetIntent {
     Show,
     /// Open the file in a tab.
     Open,
+    /// The line at the foot of the list was chosen: the host asks the box of files of the system
+    /// (the field opens nothing itself).
+    Browse,
+}
+
+/// The files found, and the line at their foot that asks the box of files of the system, if the
+/// host gave its words: the search never hides it, the keys reach it as a line.
+struct Footed<'a> {
+    /// The files found.
+    found: Found<'a>,
+    /// The words of the line at the foot.
+    foot: Option<&'a str>,
+}
+
+impl<'a> Footed<'a> {
+    /// The files of `files` found by `finds` for the search `query`, and the line `foot`.
+    fn of(
+        finds: &'a Finds,
+        (files, query): (&'a [&'a str], &'a str),
+        foot: Option<&'a str>,
+    ) -> Self {
+        Self {
+            found: finds.of(files, query),
+            foot,
+        }
+    }
+}
+
+impl Lines for Footed<'_> {
+    fn count(&self) -> usize {
+        self.found.count() + usize::from(self.foot.is_some())
+    }
+
+    fn entry(&self, index: usize) -> MenuEntry<'_> {
+        match self.foot {
+            Some(foot) if index == self.found.count() => MenuEntry::Item(MenuItem::new(foot)),
+            _ => self.found.entry(index),
+        }
+    }
+
+    fn plain(&self) -> bool {
+        self.found.plain()
+    }
 }
 
 /// The state of the field of a file, kept by the caller.
@@ -71,6 +116,9 @@ pub(crate) struct AssetField {
     search: TextField,
     /// The files found for the search.
     finds: Finds,
+    /// The words of the line at the foot of the list that asks the box of files of the system;
+    /// none, no such line.
+    browse: Option<&'static str>,
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
 }
@@ -87,8 +135,16 @@ impl AssetField {
             list: Menu::default(),
             search: TextField::new(FieldKind::Search, "", SEARCH_BYTES),
             finds: Finds::default(),
+            browse: None,
             disabled: false,
         }
+    }
+
+    /// Gives the words of the line at the foot of its list that asks the box of files of the
+    /// system (in the language of the window: given again when it changes); none takes the line
+    /// away.
+    pub(crate) fn set_browse(&mut self, words: Option<&'static str>) {
+        self.browse = words;
     }
 
     /// Whether its list is open.
@@ -127,11 +183,12 @@ impl AssetField {
         )
     }
 
-    /// What `intent` of the list of `found` means.
-    fn meant(intent: Intent, found: &Found<'_>) -> AssetIntent {
+    /// What `intent` of the list of `lines` means.
+    fn meant(intent: Intent, lines: &Footed<'_>) -> AssetIntent {
         match intent {
-            Intent::Chosen(index) => match found.source(index) {
+            Intent::Chosen(index) => match lines.found.source(index) {
                 Some(file) => AssetIntent::Chosen(file),
+                None if lines.foot.is_some() && index == lines.found.count() => AssetIntent::Browse,
                 None => AssetIntent::Closed,
             },
             Intent::Closed => AssetIntent::Closed,
@@ -169,7 +226,7 @@ impl AssetField {
             self.search.event(event, search, look, text);
             return AssetIntent::None;
         }
-        let found = self.finds.of(files, self.search.text());
+        let found = Footed::of(&self.finds, (files, self.search.text()), self.browse);
         let intent = self.list.event_opener(event, &found);
         Self::meant(intent, &found)
     }
@@ -182,7 +239,7 @@ impl AssetField {
         rect: Rect,
         files: &[&str],
     ) -> Option<Surface> {
-        let found = self.finds.of(files, self.search.text());
+        let found = Footed::of(&self.finds, (files, self.search.text()), self.browse);
         let list = self.list.surface((text, look), &found)?;
         let (field, _) = Self::parts(look, rect);
         let head = look.control + look.menu_gap;
@@ -220,7 +277,7 @@ impl AssetField {
             self.search.event(event, search, look, text);
             return AssetIntent::None;
         }
-        let found = self.finds.of(files, self.search.text());
+        let found = Footed::of(&self.finds, (files, self.search.text()), self.browse);
         let intent = match event {
             Event::Key(..) | Event::FocusLost => self.list.event_opener(event, &found),
             _ => self.list.event_framed(event, look, &found, list),
@@ -243,7 +300,7 @@ impl AssetField {
         let (search, list) = Self::surface_parts(look, size);
         paint::surface_frame(canvas, look, Rect::new(0, 0, size.0, size.1));
         self.search.draw(canvas, text, look, search, "");
-        let found = self.finds.of(files, self.search.text());
+        let found = Footed::of(&self.finds, (files, self.search.text()), self.browse);
         self.list.draw_framed(canvas, (text, look), &found, list);
     }
 

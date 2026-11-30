@@ -5,6 +5,7 @@
 //! a color), and the button that puts back its default at the end of the line. Nothing of its
 //! own: every part is a control written elsewhere. Only the lines in view are played and drawn.
 
+use super::color::PickerWords;
 use super::paint;
 use super::scroll::Rows;
 use super::surface::Surface;
@@ -97,6 +98,8 @@ pub(crate) struct Form {
     resets: Vec<ResetButton>,
     /// The field that takes the keys: the one pressed last.
     focus: Option<usize>,
+    /// The field of a color whose picker is open, in a window of its own: one at a time.
+    picker: Option<usize>,
 }
 
 /// The value of `value` as a number, or zero.
@@ -168,6 +171,7 @@ impl Form {
             controls,
             resets: vec![ResetButton::default(); fields.len()],
             focus: None,
+            picker: None,
         }
     }
 
@@ -224,31 +228,27 @@ impl Form {
         (slider, number)
     }
 
-    /// What the list or the picker of the field with the focus opens over the content, if one is
-    /// open: its anchor the control of its line in the form at `rect` scrolled by `offset`.
+    /// What the list of the field with the focus opens over the content, if one is open.
     pub(crate) fn surface(
         &self,
         (text, look): (&Text, &Look),
-        (rect, offset): (Rect, i64),
         fields: &[FormField<'_>],
     ) -> Option<Surface> {
         let index = self.focus?;
-        let rows = self.rows(look, (rect, offset), fields);
-        let line = Self::line(look, &rows, index);
         match (self.controls.get(index)?, fields.get(index)?.kind) {
             (Control::Choice(select, chosen), FormKind::Choice(options)) => {
                 select.surface((text, look), (options, *chosen))
             }
-            (Control::Color(color), _) => color.surface(look, line.control),
             _ => None,
         }
     }
 
-    /// Takes `event`, in the pixels of the surface of the field with the focus (`size` large).
+    /// Takes `event`, in the pixels of the surface of the list of the field with the focus
+    /// (`size` large).
     pub(crate) fn event_surface(
         &mut self,
         event: Event<'_>,
-        (text, look): (&Text, &Look),
+        look: &Look,
         fields: &[FormField<'_>],
         size: (i64, i64),
     ) -> FormIntent {
@@ -256,31 +256,19 @@ impl Form {
             return FormIntent::None;
         };
         let kind = fields.get(index).map(|field| field.kind);
-        let intent = match (self.controls.get_mut(index), kind) {
-            (Some(Control::Choice(select, chosen)), Some(FormKind::Choice(options))) => {
-                match select.event_surface(event, look, (options, *chosen), size) {
-                    Intent::Chosen(value) => {
-                        *chosen = value;
-                        Intent::Committed(0.0)
-                    }
-                    _ => Intent::None,
-                }
-            }
-            (Some(Control::Color(color)), _) => {
-                match color.event_surface(event, (text, look), size) {
-                    ColorIntent::Changed(_) => Intent::Changed(0.0),
-                    ColorIntent::Cancelled(_) => Intent::Cancelled(0.0),
-                    ColorIntent::Committed(_) => Intent::Committed(0.0),
-                    _ => Intent::None,
-                }
-            }
-            _ => Intent::None,
-        };
-        Self::meant(index, intent)
+        if let (Some(Control::Choice(select, chosen)), Some(FormKind::Choice(options))) =
+            (self.controls.get_mut(index), kind)
+            && let Intent::Chosen(value) =
+                select.event_surface(event, look, (options, *chosen), size)
+        {
+            *chosen = value;
+            return FormIntent::Committed(index);
+        }
+        FormIntent::None
     }
 
-    /// Draws the list or the picker of the field with the focus at (0, 0) of the canvas of its
-    /// surface, `size` large.
+    /// Draws the list of the field with the focus at (0, 0) of the canvas of its surface, `size`
+    /// large.
     pub(crate) fn draw_surface(
         &mut self,
         canvas: &mut Canvas,
@@ -292,12 +280,85 @@ impl Form {
             return;
         };
         let kind = fields.get(index).map(|field| field.kind);
-        match (self.controls.get_mut(index), kind) {
-            (Some(Control::Choice(select, chosen)), Some(FormKind::Choice(options))) => {
-                select.draw_surface(canvas, (text, look), (options, *chosen), size);
-            }
-            (Some(Control::Color(color)), _) => color.draw_surface(canvas, (text, look), size),
-            _ => {}
+        if let (Some(Control::Choice(select, chosen)), Some(FormKind::Choice(options))) =
+            (self.controls.get_mut(index), kind)
+        {
+            select.draw_surface(canvas, (text, look), (options, *chosen), size);
+        }
+    }
+
+    /// The field of a color whose picker is open: the host shows it in a window of the editor of
+    /// its own ([`ColorField::window_size`]), titled with the name of the field.
+    pub(crate) fn picker(&self) -> Option<usize> {
+        self.picker
+    }
+
+    /// The field of a color whose picker is open, and the field itself.
+    fn picker_field(&mut self) -> Option<(usize, &mut ColorField)> {
+        let index = self.picker?;
+        match self.controls.get_mut(index)? {
+            Control::Color(field) => Some((index, field)),
+            _ => None,
+        }
+    }
+
+    /// What `intent` of the field of a color at `index` means for the form.
+    fn color_meant(index: usize, intent: ColorIntent) -> FormIntent {
+        match intent {
+            ColorIntent::Changed(_) => FormIntent::Changed(index),
+            ColorIntent::Committed(_) => FormIntent::Committed(index),
+            ColorIntent::Cancelled(_) => FormIntent::Cancelled(index),
+            ColorIntent::None | ColorIntent::Opened | ColorIntent::Closed => FormIntent::None,
+        }
+    }
+
+    /// What `intent` of the picker of the field at `index` means for the form; the picker closed,
+    /// the form has none open.
+    fn picked(&mut self, index: usize, intent: ColorIntent) -> FormIntent {
+        if matches!(
+            intent,
+            ColorIntent::Committed(_) | ColorIntent::Cancelled(_) | ColorIntent::Closed
+        ) {
+            self.picker = None;
+        }
+        Self::color_meant(index, intent)
+    }
+
+    /// Takes `event`, in the pixels of the content of the window of the picker open (`size`
+    /// large, `words` the words of its buttons).
+    pub(crate) fn event_picker(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        window: ((i64, i64), PickerWords<'_>),
+    ) -> FormIntent {
+        let Some((index, field)) = self.picker_field() else {
+            return FormIntent::None;
+        };
+        let intent = field.event_window(event, (text, look), window);
+        self.picked(index, intent)
+    }
+
+    /// Closes the picker open keeping its color (its window closed by the system, the form gone):
+    /// [`FormIntent::Committed`] when the color changed while it was open.
+    pub(crate) fn close_picker(&mut self) -> FormIntent {
+        let Some((index, field)) = self.picker_field() else {
+            return FormIntent::None;
+        };
+        let intent = field.close_window();
+        self.picked(index, intent)
+    }
+
+    /// Draws the content of the window of the picker open at (0, 0) of its canvas, `size` large,
+    /// `words` the words of its buttons.
+    pub(crate) fn draw_picker(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        window: ((i64, i64), PickerWords<'_>),
+    ) {
+        if let Some((_, field)) = self.picker_field() {
+            field.draw_window(canvas, (text, look), window);
         }
     }
 
@@ -334,8 +395,8 @@ impl Form {
     }
 
     /// Takes `event` once the focus is where it goes: the keys to the field with the focus, the
-    /// pointer to the field whose list or picker is open first (a press away closes it), then to
-    /// the lines in view.
+    /// pointer to the field whose list is open first (a press away closes it), then to the lines
+    /// in view.
     fn take_focused(
         &mut self,
         event: Event<'_>,
@@ -364,13 +425,10 @@ impl Form {
         found
     }
 
-    /// Whether the field at `index` has a list or a picker open.
+    /// Whether the field at `index` has a list open (the picker of a color, in a window of its
+    /// own, leaves the form playable).
     fn floats(&self, index: usize) -> bool {
-        match self.controls.get(index) {
-            Some(Control::Choice(select, _)) => select.is_open(),
-            Some(Control::Color(field)) => field.is_open(),
-            _ => false,
-        }
+        matches!(self.controls.get(index), Some(Control::Choice(select, _)) if select.is_open())
     }
 
     /// Plays `event` on the field at `index`.
@@ -439,15 +497,27 @@ impl Form {
                     other => other,
                 }
             }
-            (Control::Color(color), _) => match color.event_field(event, rect, look, text) {
-                ColorIntent::Changed(_) => Intent::Changed(0.0),
-                ColorIntent::Cancelled(_) => Intent::Cancelled(0.0),
-                ColorIntent::Committed(_) => Intent::Committed(0.0),
-                _ => Intent::None,
-            },
+            (Control::Color(color), _) => {
+                let intent = color.event_field(event, rect, look, text);
+                return self.color_played(index, intent);
+            }
             _ => Intent::None,
         };
         Self::meant(index, intent)
+    }
+
+    /// What `intent` of the field of a color at `index` means for the form: its picker opened
+    /// closes the one of another field first, keeping its color (one open at a time).
+    fn color_played(&mut self, index: usize, intent: ColorIntent) -> FormIntent {
+        if intent != ColorIntent::Opened {
+            return Self::color_meant(index, intent);
+        }
+        let closed = match self.picker {
+            Some(other) if other != index => self.close_picker(),
+            _ => FormIntent::None,
+        };
+        self.picker = Some(index);
+        closed
     }
 
     /// What `intent` of the control of the field at `index` means for the form.

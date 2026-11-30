@@ -102,13 +102,33 @@ impl NumberSpec {
         if self.exact_typing || !value.is_finite() {
             return value;
         }
-        let stepped = if self.step > 0.0 {
-            (value / self.step).round() * self.step
-        } else {
-            value
-        };
-        self.constrain(stepped)
+        self.constrain(on_step(value, self.step, self.min))
     }
+}
+
+/// `value` on the nearest step of `step` counted from `low` (from zero when `low` is not a
+/// number), its error of rounding taken away: the one landing on a step of a number typed and of a
+/// slider. No step (zero) leaves it as it is.
+pub(super) fn on_step(value: f64, step: f64, low: f64) -> f64 {
+    if step <= 0.0 || !value.is_finite() {
+        return value;
+    }
+    let origin = if low.is_finite() { low } else { 0.0 };
+    let stepped = origin + ((value - origin) / step).round() * step;
+    round_to(stepped, step_decimals(step).max(step_decimals(origin)))
+}
+
+/// Fixed (format): the most decimals a value of a double holds exactly enough to be told apart.
+const MOST_DECIMALS: usize = 15;
+
+/// The decimals `value` is written with, at most [`MOST_DECIMALS`]: 0.25 has two.
+fn step_decimals(value: f64) -> usize {
+    (0..MOST_DECIMALS)
+        .find(|decimals| {
+            let scaled = value * 10f64.powi(i32::try_from(*decimals).unwrap_or(0));
+            (scaled - scaled.round()).abs() < f64::EPSILON * scaled.abs().max(1.0) * 8.0
+        })
+        .unwrap_or(MOST_DECIMALS)
 }
 
 /// Fixed (format): what may be typed in a field of a number besides the digits and the decimal
@@ -124,7 +144,7 @@ fn in_a_number(typed: char, sign: char) -> bool {
 
 /// `value` rounded to `decimals`.
 fn round_to(value: f64, decimals: usize) -> f64 {
-    let power = 10f64.powi(i32::try_from(decimals).unwrap_or(i32::MAX).min(15));
+    let power = 10f64.powi(i32::try_from(decimals.min(MOST_DECIMALS)).unwrap_or(0));
     let rounded = (value * power).round() / power;
     if rounded.is_finite() { rounded } else { value }
 }
@@ -294,8 +314,13 @@ impl NumberField {
                     return Intent::Committed(self.value);
                 }
                 // A click: the field is edited, the caret where it was clicked.
+                // Values that differ, or none: the typing starts empty, never on a value unseen.
                 let formatted = format(self.value, spec, look);
-                self.field.set(formatted.as_str());
+                let shown = match self.shown {
+                    Shown::Value | Shown::Follows => formatted.as_str(),
+                    Shown::Mixed | Shown::Unset => "",
+                };
+                self.field.set(shown);
                 let room = value_room(rect, spec, look, text);
                 self.field.start(room, look, text, point.0);
                 Intent::None
@@ -374,13 +399,13 @@ impl NumberField {
         self.field.set_style(look.value_style);
         paint::field_frame(canvas, look, rect, disabled, None);
         if let Some(axis) = spec.axis {
-            draw_axis_band(canvas, look, rect, look.faded(axis, disabled));
+            draw_axis_band(canvas, look, rect, (axis, disabled));
         }
         let inner = inner(rect, spec, look);
         let style = look.value_style;
         if !spec.letter.is_empty() {
-            let slot = look.gap;
-            let letter_x = inner.x - look.gap / 4 - slot;
+            let (slot, space) = look.letter_slot;
+            let letter_x = inner.x - space - slot;
             let width = text.width(style, spec.letter);
             text.draw(
                 canvas,
@@ -453,7 +478,7 @@ fn inner(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
     let letter = if spec.letter.is_empty() {
         0
     } else {
-        look.gap + look.gap / 4
+        look.letter_slot.0 + look.letter_slot.1
     };
     Rect::new(
         rect.x + look.field_padding + band + letter,
@@ -463,11 +488,18 @@ fn inner(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
     )
 }
 
-/// The band of an axis on the start edge of the field at `rect`, following its rounded corners.
-pub(crate) fn draw_axis_band(canvas: &mut Canvas, look: &Look, rect: Rect, color: Pixel) {
+/// The band of an axis of `color` on the start edge of the field at `rect`, following its rounded
+/// corners; both faded when the field cannot be played.
+fn draw_axis_band(canvas: &mut Canvas, look: &Look, rect: Rect, (color, disabled): (Pixel, bool)) {
     let radius = look.radius_small;
     let corner = Rect::new(rect.x, rect.y, 2 * radius + look.axis_band, rect.h);
-    paint::rounded(canvas, corner, radius, Some(color), None);
+    paint::rounded(
+        canvas,
+        corner,
+        radius,
+        Some(look.faded(color, disabled)),
+        None,
+    );
     let inside = Rect::new(
         rect.x + look.axis_band,
         rect.y + look.edge,
@@ -478,7 +510,7 @@ pub(crate) fn draw_axis_band(canvas: &mut Canvas, look: &Look, rect: Rect, color
         canvas,
         inside,
         (radius - look.axis_band).max(0),
-        Some(look.surface),
+        Some(look.faded(look.surface, disabled)),
         None,
     );
 }

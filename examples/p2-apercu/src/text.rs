@@ -469,8 +469,8 @@ impl Text {
         }
     }
 
-    /// The text, its cache of icons holding at most `icons` icons and `bytes` bytes of coverage
-    /// (the settings of the host; [`CACHE_ICONS`] and [`CACHE_ICON_BYTES`] by default).
+    /// The text, each of the two generations of its cache of icons holding at most `icons` icons
+    /// and `bytes` bytes of coverage (the settings of the host; [`CACHE_ICONS`] and [`CACHE_ICON_BYTES`] by default).
     pub(crate) fn with_icon_bounds(mut self, (icons, bytes): (usize, usize)) -> Self {
         self.icons = RefCell::new(IconCache::new(icons, bytes));
         self

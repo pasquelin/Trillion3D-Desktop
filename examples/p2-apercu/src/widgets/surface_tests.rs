@@ -9,7 +9,8 @@ use super::{
     ColorField, ColorIntent, Combo, ComboIntent, Dialog, DialogIntent, DialogKind, DialogWords,
     Event, FieldKind, Form, FormField, FormIntent, FormKind, FormValue, Grip, Intent, Key, Level,
     Look, MenuButton, MenuEntry, MenuItem, Placement, PropertyLine, Rect, SYSTEM_BUTTONS,
-    SYSTEM_TIPS, Select, SurfaceKeys, Tip, Tooltip, WindowButton, WindowHead, WindowPart,
+    SYSTEM_TIPS, Select, StatusFlyout, StatusLine, SurfaceKeys, Tip, Tooltip, WindowButton,
+    WindowHead, WindowPart, draw_status_task, status_task_width,
 };
 use super::{ModelChoice, ModelIntent, Models, TileSpec};
 use crate::canvas::Canvas;
@@ -851,6 +852,62 @@ fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
 }
 
 #[test]
+fn a_field_of_a_file_ends_its_list_with_a_line_that_asks_the_box_of_files_of_the_system() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let rect = Rect::new(20, 20, 260, look.control);
+    let mut asset = AssetField::new();
+    asset.set_browse(Some("Parcourir…"));
+    let play = |asset: &mut AssetField, event| {
+        asset.event_field(event, (&text, &look), (rect, &FILE), &FILES)
+    };
+    let field = Rect::new(rect.x, rect.y, 100, rect.h);
+    for event in click(center(field)) {
+        play(&mut asset, event);
+    }
+    let head = look.control + look.menu_gap;
+    let height = |count: i64| {
+        head + count * look.control + (count - 1) * look.menu_gap + 2 * look.menu_padding
+    };
+    let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
+        panic!("open");
+    };
+    assert_eq!(
+        surface.size.1,
+        height(5),
+        "its four files and the line at their foot"
+    );
+    // The search keeps it: one file found, and the line.
+    play(&mut asset, Event::Text("sa"));
+    let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
+        panic!("open");
+    };
+    assert_eq!(surface.size.1, height(2));
+    // Reached by the keys as a line: Down twice, then Enter.
+    play(&mut asset, Event::Key(Key::Down, NONE));
+    play(&mut asset, Event::Key(Key::Down, NONE));
+    assert_eq!(
+        play(&mut asset, Event::Key(Key::Enter, NONE)),
+        AssetIntent::Browse
+    );
+    // Pressed in its own pixels.
+    for event in click(center(field)) {
+        play(&mut asset, event);
+    }
+    let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
+        panic!("open");
+    };
+    let placed = surface.place(WORK);
+    let size = (placed.w, placed.h);
+    let (x, y) = line_middle(&look, 4);
+    let [down, up] = click((x, y + head as f32));
+    asset.event_surface(down, (&text, &look), &FILES, size);
+    assert_eq!(
+        asset.event_surface(up, (&text, &look), &FILES, size),
+        AssetIntent::Browse
+    );
+}
+
+#[test]
 fn a_list_of_files_opened_again_allocates_nothing() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     let rect = Rect::new(20, 20, 260, look.control);
@@ -886,7 +943,7 @@ fn a_list_of_files_opened_again_allocates_nothing() {
 
 const GRADES: [&str; 3] = ["Basse", "Moyenne", "Haute"];
 
-const FORM: [FormField<'static>; 2] = [
+const FORM: [FormField<'static>; 3] = [
     FormField {
         name: "Qualité",
         kind: FormKind::Choice(&GRADES),
@@ -899,10 +956,19 @@ const FORM: [FormField<'static>; 2] = [
         required: false,
         default: FormValue::Color([40, 80, 160, 255]),
     },
+    FormField {
+        name: "Lueur",
+        kind: FormKind::Color,
+        required: false,
+        default: FormValue::Color([200, 180, 20, 255]),
+    },
 ];
 
+/// The words of the two buttons of the window of a picker.
+const PICKER: (&str, &str) = ("Valider", "Annuler");
+
 #[test]
-fn a_form_opens_the_list_or_the_picker_of_a_field_in_a_surface_of_its_own() {
+fn a_form_opens_its_list_in_a_surface_and_its_picker_in_a_window_one_at_a_time() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     let place = (Rect::new(0, 0, 360, 200), 0);
     let line = |index: i64| {
@@ -921,42 +987,61 @@ fn a_form_opens_the_list_or_the_picker_of_a_field_in_a_surface_of_its_own() {
         window.bytes() == closed.bytes(),
         "nothing of its list in its window"
     );
-    let Some(surface) = form.surface((&text, &look), place, &FORM) else {
+    let Some(surface) = form.surface((&text, &look), &FORM) else {
         panic!("the list of the choice is open");
     };
     let placed = surface.place(WORK);
     assert_eq!(placed.y, line(0).bottom() + look.menu_gap);
     let size = (placed.w, placed.h);
     let [down, up] = click(line_middle(&look, 2));
-    form.event_surface(down, (&text, &look), &FORM, size);
+    form.event_surface(down, &look, &FORM, size);
     assert_eq!(
-        form.event_surface(up, (&text, &look), &FORM, size),
+        form.event_surface(up, &look, &FORM, size),
         FormIntent::Committed(0)
     );
     assert_eq!(form.value(0), Some(FormValue::Choice(2)));
-    assert!(
-        form.surface((&text, &look), place, &FORM).is_none(),
-        "closed"
-    );
-    // The swatch of the color opens its picker, which takes the keys.
-    let swatch = Rect::new(line(1).x, line(1).y, look.swatch.0, look.control);
-    for event in click(center(swatch)) {
+    assert!(form.surface((&text, &look), &FORM).is_none(), "closed");
+    // The swatch of a color opens its picker in a window of its own: no surface; a press
+    // elsewhere in the form leaves it open.
+    let swatch = |index: i64| Rect::new(line(index).x, line(index).y, look.swatch.0, look.control);
+    for event in click(center(swatch(1))) {
         form.event_form(event, (&text, &look), place, &FORM);
     }
-    let Some(picker) = form.surface((&text, &look), place, &FORM) else {
-        panic!("the picker is open");
-    };
-    assert_eq!(picker.keys, SurfaceKeys::Takes);
+    assert_eq!(form.picker(), Some(1));
+    assert!(form.surface((&text, &look), &FORM).is_none());
     form.event_form(
         Event::Down((390.0, 390.0), NONE),
         (&text, &look),
         place,
         &FORM,
     );
-    assert!(
-        form.surface((&text, &look), place, &FORM).is_some(),
-        "a press elsewhere leaves the picker of a color open"
-    );
+    assert_eq!(form.picker(), Some(1), "a press elsewhere leaves it open");
+    // A drag in its square, in the pixels of its window, changes the color as it goes.
+    let window = (ColorField::window_size(&look), PICKER);
+    let corner = ((look.gap + 200) as f32, (look.gap + 1) as f32);
+    let intents: Vec<FormIntent> = drag(center(Rect::new(0, 0, 100, 100)), corner, NONE)
+        .into_iter()
+        .map(|event| form.event_picker(event, (&text, &look), window))
+        .collect();
+    assert!(intents.contains(&FormIntent::Changed(1)), "{intents:?}");
+    let Some(FormValue::Color(changed)) = form.value(1) else {
+        panic!("a color");
+    };
+    // The picker of another field closes the first, keeping its color in one step.
+    let mut opened = FormIntent::None;
+    for event in click(center(swatch(2))) {
+        let intent = form.event_form(event, (&text, &look), place, &FORM);
+        if intent != FormIntent::None {
+            opened = intent;
+        }
+    }
+    assert_eq!(opened, FormIntent::Committed(1));
+    assert_eq!(form.value(1), Some(FormValue::Color(changed)));
+    assert_ne!(changed, [40, 80, 160, 255], "the drag changed it");
+    assert_eq!(form.picker(), Some(2), "one picker open at a time");
+    // Its window closed by the system: closed, nothing changed, no step.
+    assert_eq!(form.close_picker(), FormIntent::None);
+    assert_eq!(form.picker(), None);
 }
 
 /// Three models to choose from, the last refused.
@@ -1089,4 +1174,72 @@ fn a_list_of_models_opened_again_allocates_nothing() {
     open_draw_close(&mut choice);
     let counted = allocation_counter::measure(|| open_draw_close(&mut choice));
     assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+/// The generations under way, as a flyout of the status bar lists them.
+const GENERATIONS: [StatusLine<'static>; 2] = [("Rocher", Some(0.4)), ("Ciel du soir", None)];
+
+#[test]
+fn a_face_of_the_status_bar_opens_its_flyout_above_it_in_a_surface_of_its_own() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    // The face of a task: its bar the width of the status bar, its words muted.
+    let words = "1 génération";
+    let width = status_task_width(&text, &look, words);
+    let face = Rect::new(400 - width - 10, 380, width, 20);
+    let mut window = canvas(400, 400);
+    draw_status_task(&mut window, (&text, &look), face, (words, 0.4));
+    let accent = (face.x..face.right())
+        .filter(|x| (face.y..face.bottom()).any(|y| window.pixel(*x, y) == Some(look.accent)))
+        .map(|_| 1)
+        .sum::<i64>();
+    assert!(accent > 0 && accent <= look.status_progress, "{accent}");
+    let mut flyout = StatusFlyout::default();
+    let before = window.bytes().to_vec();
+    let [down, up] = click(center(face));
+    assert_eq!(flyout.event_face(down, face), Intent::Opened);
+    assert_eq!(flyout.event_face(up, face), Intent::None);
+    assert!(
+        window.bytes() == before.as_slice(),
+        "nothing drawn in the window"
+    );
+    let Some(surface) = flyout.surface(&look, &GENERATIONS) else {
+        panic!("open");
+    };
+    assert_eq!(surface.size.0, look.flyout_width);
+    let placed = surface.place(WORK);
+    assert!(placed.bottom() <= face.y, "over its face");
+    let size = (placed.w, placed.h);
+    let mut own = canvas(size.0 as u32, size.1 as u32);
+    flyout.draw_surface(&mut own, (&text, &look), &GENERATIONS, size);
+    assert!(holds(&own, look.accent), "the bar of the task in it");
+    let [down, _] = click(line_middle(&look, 1));
+    assert_eq!(
+        flyout.event_surface(down, &look, &GENERATIONS, size),
+        Intent::Chosen(1)
+    );
+    // A press on its face again closes it; Escape too.
+    assert_eq!(flyout.event_face(down_at(face), face), Intent::Closed);
+    assert!(flyout.surface(&look, &GENERATIONS).is_none());
+    flyout.event_face(down_at(face), face);
+    assert_eq!(
+        flyout.event_surface(Event::Key(Key::Escape, NONE), &look, &GENERATIONS, size),
+        Intent::Closed
+    );
+    // Opened and drawn again: nothing allocated.
+    let mut open_draw_close = |flyout: &mut StatusFlyout| {
+        flyout.event_face(down_at(face), face);
+        flyout.event_surface(Event::Move((30.0, 20.0), NONE), &look, &GENERATIONS, size);
+        flyout.draw_surface(&mut own, (&text, &look), &GENERATIONS, size);
+        draw_status_task(&mut window, (&text, &look), face, (words, 0.4));
+        flyout.close();
+    };
+    open_draw_close(&mut flyout);
+    let counted = allocation_counter::measure(|| open_draw_close(&mut flyout));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+/// A press at the middle of `rect`.
+fn down_at(rect: Rect) -> Event<'static> {
+    let [down, _] = click(center(rect));
+    down
 }

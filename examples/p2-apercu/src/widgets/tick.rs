@@ -57,11 +57,7 @@ impl Toggle {
 
     /// What the pointer looks like over it.
     pub(crate) fn cursor(&self) -> Cursor {
-        if self.disabled {
-            Cursor::NotAllowed
-        } else {
-            Cursor::Pointer
-        }
+        Cursor::hand(self.disabled)
     }
 
     /// The rectangle of a switch set at the end of `row`, centered across it.
@@ -122,11 +118,7 @@ impl Checkbox {
 
     /// What the pointer looks like over it.
     pub(crate) fn cursor(&self) -> Cursor {
-        if self.disabled {
-            Cursor::NotAllowed
-        } else {
-            Cursor::Pointer
-        }
+        Cursor::hand(self.disabled)
     }
 
     /// Draws the box of side `look.tick` at the top left `x`, `y`, its mark from the cache of

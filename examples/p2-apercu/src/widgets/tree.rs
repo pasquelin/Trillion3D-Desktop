@@ -258,8 +258,10 @@ impl TreeRow {
             );
         }
         let mut name_end = parts.name.right();
-        if !spec.suffix.is_empty() {
-            let width = text.width(Style::Readout, spec.suffix);
+        let width = text.width(Style::Readout, spec.suffix);
+        // A suffix that does not hold in the room of the name is left out, never drawn over the
+        // glyph and the chevron.
+        if !spec.suffix.is_empty() && width <= parts.name.w {
             let top = text.centred(Style::Readout, rect.y, rect.h);
             text.draw(
                 canvas,

@@ -36,7 +36,7 @@
 //! | `Slider` | a value on a rail; a span, two thumbs on it | `event` → `Changed`, `Committed`; `event_span` → `SpanIntent` |
 //! | `Select` | a list to choose from | `event_field` → `Opened`, `Chosen`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Menu` | the list of a menu, a submenu (`Level`) | `open_under`, `open_beside`; `event_opener`; `surface`, `sub_surface`, `event_surface` → `Chosen`, `ChosenIn` |
-//! | `ColorField` | a swatch, its value, its picker | `event_field` → `ColorIntent`; `draw`; its picker: `surface`, `event_surface`, `draw_surface` |
+//! | `ColorField` | a swatch, its value, its picker | `event_field` → `ColorIntent`; `draw`; its picker, in a window of its own, one open at a time: `window_size`, `event_window`, `draw_window`, `close_window` |
 //! | `AssetField` | a file of the project | `event_field` → `AssetIntent`; `draw`; its search and list: `surface`, `event_surface`, `draw_surface` |
 //! | `Button`, `ToolButton`, `ButtonState` | a button with words, with a glyph | `ButtonState::event` → `Pressed` |
 //! | `Toggle`, `Checkbox` | on or off | `event` → `Toggled` |
@@ -50,9 +50,10 @@
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
 //! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed | `event` → `CaptureIntent`; `draw_combination` |
 //! | `Chip`, `Link`, `draw_tag`, `draw_keys` | a filter, a link, a tag, the keys of a shortcut | `ButtonState` for the first two |
-//! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event_form` → `FormIntent`; `value`; `draw`; its list or picker: `surface`, `event_surface`, `draw_surface` |
+//! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event_form` → `FormIntent`; `value`; `draw`; its list: `surface`, `event_surface`, `draw_surface`; its picker, in a window of its own: `picker`, `event_picker`, `draw_picker`, `close_picker` |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
 //! | `SettingLine` | a line of a window of settings | `SettingLine::at`, then its control and reset |
+//! | `AlertLine` | a line of alert with a button that acts on it (a shortcut held: replace it) | under a setting at `SettingLine::alert_row`; `event` → `Pressed`; `draw`; `parts` |
 //! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
 //! | `TabStrip`, `NavList` | tabs; the categories of a window, two levels, scrolling | `event` → `TabIntent`; `Chosen`; `event_pages` → `NavIntent` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
@@ -69,6 +70,8 @@
 //! | `Monitor` | the frame of a monitor: its surface, its bar, which it is | `event` → the tool pressed; `draw` gives the surface |
 //! | `draw_document_name`, `draw_unsaved_mark` | a document's name and the mark of a file not saved | drawn only |
 //! | `EmptyState`, `draw_progress`, `draw_task`, `draw_spinner` | waiting and empty | drawn only |
+//! | `draw_status_task`, `status_task_width` | the face of a task under way in the status bar | drawn only |
+//! | `StatusFlyout` (with `StatusLine`) | the flyout a face of the status bar opens: tasks, activity | `event_face` → `Opened`, `Closed`; `surface`, `event_surface` → `Chosen`, `Closed`; `draw_surface` |
 //! | `draw_readout`, `draw_help`, `draw_alert`, `draw_block` | words of a line | drawn only |
 //! | `draw_legend`, `legend_height` | the legend of a page, wrapped on its lines | drawn only |
 //!
@@ -116,6 +119,7 @@ mod section;
 mod select;
 mod setting;
 mod slider;
+mod status;
 mod surface;
 mod table;
 mod tabs;
@@ -150,17 +154,20 @@ pub(crate) use monitor::{Monitor, MonitorParts};
 pub(crate) use name::{draw_document_name, draw_unsaved_mark};
 pub(crate) use number::{NumberField, NumberSpec, Shown};
 pub(crate) use palette::Palette;
-pub(crate) use progress::{draw_progress, draw_spinner, draw_task};
+pub(crate) use progress::{
+    draw_progress, draw_spinner, draw_status_task, draw_task, status_task_width,
+};
 pub(crate) use property::{
-    PropertyLine, ResetButton, draw_alert, draw_block, draw_help, draw_legend, draw_readout,
-    legend_height,
+    AlertLine, PropertyLine, ResetButton, draw_alert, draw_block, draw_help, draw_legend,
+    draw_readout, legend_height,
 };
 pub(crate) use sash::{Sash, SashAxis, SashSpec};
-pub(crate) use scroll::ScrollBar;
+pub(crate) use scroll::{ScrollBar, ScrollShown};
 pub(crate) use section::{SectionHead, SectionSpec};
 pub(crate) use select::Select;
 pub(crate) use setting::SettingLine;
 pub(crate) use slider::{Slider, SliderSpec, Span, SpanIntent};
+pub(crate) use status::{StatusFlyout, StatusLine};
 pub(crate) use surface::{Closes, Side, Surface, SurfaceKeys};
 pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabStrip};
@@ -237,6 +244,37 @@ pub(crate) struct Mods {
     pub(crate) command: bool,
     /// Option on a Mac, Alt elsewhere.
     pub(crate) alt: bool,
+}
+
+impl Mods {
+    /// No key held. The keys are added one by one (`Mods::NONE.with_shift(…)`), so that a key
+    /// told apart later (Control from Command on a Mac) changes no caller.
+    pub(crate) const NONE: Self = Self {
+        shift: false,
+        command: false,
+        alt: false,
+    };
+
+    /// The same, Shift held when `held`.
+    pub(crate) const fn with_shift(self, held: bool) -> Self {
+        Self {
+            shift: held,
+            ..self
+        }
+    }
+
+    /// The same, Command (Control where there is no Command key) held when `held`.
+    pub(crate) const fn with_command(self, held: bool) -> Self {
+        Self {
+            command: held,
+            ..self
+        }
+    }
+
+    /// The same, Option (Alt where there is no Option key) held when `held`.
+    pub(crate) const fn with_alt(self, held: bool) -> Self {
+        Self { alt: held, ..self }
+    }
 }
 
 /// A key pressed, as a control reads it.
@@ -369,6 +407,18 @@ pub(crate) enum Cursor {
     NotAllowed,
 }
 
+impl Cursor {
+    /// Over a control that is pressed or dragged: the hand, or not allowed when it cannot be
+    /// played. The one writing for every such control.
+    pub(crate) const fn hand(disabled: bool) -> Self {
+        if disabled {
+            Self::NotAllowed
+        } else {
+            Self::Pointer
+        }
+    }
+}
+
 /// The look of the controls: colors and measures, in pixels at one density. The caller fills it
 /// from its settings; [`Look::chart`] gives the values of the chart of the interface.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -437,6 +487,8 @@ pub(crate) struct Look {
     pub(crate) glyph_small: i64,
     /// The band of an axis at the start of a field.
     pub(crate) axis_band: i64,
+    /// The slot of the letter of an axis before a value, and the space between it and the value.
+    pub(crate) letter_slot: (i64, i64),
     /// The height of the rail of a slider.
     pub(crate) slider_rail: i64,
     /// The diameter of the thumb of a slider.
@@ -453,6 +505,11 @@ pub(crate) struct Look {
     pub(crate) scroll_rest_opacity: u8,
     /// The room a list that scrolls keeps at its end, for the bar drawn over it.
     pub(crate) scroll_room: i64,
+    /// When the bars of scrolling show: the setting of the computer, given by the host after
+    /// [`Look::chart`].
+    pub(crate) scroll_shown: ScrollShown,
+    /// The milliseconds a bar that shows only while scrolling stays after the last scroll.
+    pub(crate) scroll_linger: u64,
     /// The pixels the pointer moves before a press on a number becomes a drag.
     pub(crate) drag_threshold: f32,
     /// How much Shift multiplies a step.
@@ -511,8 +568,14 @@ pub(crate) struct Look {
     pub(crate) readout_width: i64,
     /// The width of the swatch of a color, and the space inside it.
     pub(crate) swatch: (i64, i64),
+    /// The picker of a color: its width, the height of its square, the height of its band of hues.
+    pub(crate) picker: (i64, i64, i64),
     /// The height of a bar of progress, and its width in an empty panel.
     pub(crate) progress: (i64, i64),
+    /// The width of the bar of a task in the status bar.
+    pub(crate) status_progress: i64,
+    /// The width of a flyout of the status bar (its height is at most `flyout_height`).
+    pub(crate) flyout_width: i64,
     /// The glyph of an empty panel, and its opacity out of 255.
     pub(crate) empty_glyph: (i64, u8),
     /// The widest a sentence of an empty panel runs.
@@ -536,8 +599,16 @@ pub(crate) struct Look {
     pub(crate) modified_mark: i64,
     /// The space at each end of a chip.
     pub(crate) chip_padding: i64,
-    /// The space across and down inside a tag, and inside a key of a shortcut.
+    /// The space across and down inside a tag.
     pub(crate) tag_padding: (i64, i64),
+    /// The space across inside a key of a shortcut, and between two keys.
+    pub(crate) key_padding: (i64, i64),
+    /// The style of the word of a chip.
+    pub(crate) chip_style: Style,
+    /// The style of the word of a tag.
+    pub(crate) tag_style: Style,
+    /// The style of a key of a shortcut.
+    pub(crate) key_style: Style,
     /// The danger under the pointer.
     pub(crate) danger_hover: Pixel,
     /// The widest the legend of a page runs before it wraps.
@@ -582,6 +653,9 @@ const ACCENT_HOVER: Pixel = rgb(0x2a, 0x58, 0xc2);
 const DISABLED_OPACITY: u8 = 102;
 /// Default (setting): the raised surface under a flat button of the title bar, 60 %.
 const GHOST_HOVER: u8 = 153;
+/// Default (setting): the milliseconds a bar of scrolling that shows only while scrolling stays
+/// after the last scroll (the chart does not say it).
+const SCROLL_LINGER: u64 = 1000;
 
 impl Look {
     /// The values of the chart (comfortable density, dark theme) at `scale` pixels to the point.
@@ -620,6 +694,7 @@ impl Look {
             glyph_row: px(theme::ICON_SMALL),
             glyph_small: px(theme::ICON_TINY),
             axis_band: px(theme::AXIS_BAND),
+            letter_slot: (px(theme::GAP), px(theme::GAP / 4.0)),
             slider_rail: px(4.0),
             slider_thumb: px(14.0),
             slider_keyboard_steps: 100.0,
@@ -628,6 +703,8 @@ impl Look {
             scroll_inset: px(2.0),
             scroll_rest_opacity: 128,
             scroll_room: px(8.0),
+            scroll_shown: ScrollShown::Always,
+            scroll_linger: SCROLL_LINGER,
             drag_threshold: (4.0 * scale) as f32,
             shift_factor: 10.0,
             decimal: ',',
@@ -656,7 +733,10 @@ impl Look {
             line_actions: 2,
             readout_width: px(56.0),
             swatch: (px(32.0), px(2.0)),
+            picker: (px(224.0), px(140.0), px(12.0)),
             progress: (px(4.0), px(160.0)),
+            status_progress: px(48.0),
+            flyout_width: px(320.0),
             empty_glyph: (px(theme::ICON_EMPTY), 102),
             empty_width: px(224.0),
             sash_step: px(8.0),
@@ -669,6 +749,10 @@ impl Look {
             modified_mark: px(6.0),
             chip_padding: px(8.0),
             tag_padding: (px(8.0), px(4.0)),
+            key_padding: (px(4.0), px(theme::GAP / 2.0)),
+            chip_style: Style::Row,
+            tag_style: Style::Label,
+            key_style: Style::Readout,
             danger_hover: DANGER_HOVER,
             legend_width: px(512.0),
             dialog_width: px(420.0),

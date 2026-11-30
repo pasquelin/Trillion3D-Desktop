@@ -104,6 +104,59 @@ fn a_span_takes_the_nearer_thumb_and_its_thumbs_meet_without_crossing() {
         play(&mut slider, Event::Move(on_rail(50.0), NONE), top),
         SpanIntent::Changed(Span::new(50.0, 100.0))
     );
+    play(
+        &mut slider,
+        Event::Up(on_rail(50.0), NONE),
+        Span::new(50.0, 100.0),
+    );
+    // Met in the middle, the first move chooses: to the left, the start parts.
+    let middle = Span::new(40.0, 40.0);
+    play(&mut slider, Event::Down(on_rail(40.0), NONE), middle);
+    assert_eq!(
+        play(&mut slider, Event::Move(on_rail(35.0), NONE), middle),
+        SpanIntent::Changed(Span::new(35.0, 40.0)),
+        "the start parts to the left"
+    );
+    play(
+        &mut slider,
+        Event::Up(on_rail(35.0), NONE),
+        Span::new(35.0, 40.0),
+    );
+    play(&mut slider, Event::Down(on_rail(40.0), NONE), middle);
+    assert_eq!(
+        play(&mut slider, Event::Move(on_rail(45.0), NONE), middle),
+        SpanIntent::Changed(Span::new(40.0, 45.0)),
+        "the end parts to the right"
+    );
+    play(
+        &mut slider,
+        Event::Up(on_rail(45.0), NONE),
+        Span::new(40.0, 45.0),
+    );
+    // A key against the other thumb, or at the end, moves nothing: no step of undo.
+    assert_eq!(
+        play(&mut slider, Event::Key(Key::Left, NONE), middle),
+        SpanIntent::None
+    );
+    let mut single = Slider::default();
+    assert_eq!(
+        single.event(Event::Key(Key::Right, NONE), rect, &look, &PERCENT, 100.0),
+        Intent::None,
+        "at its end"
+    );
+    // A step counted from the start, its error of rounding away.
+    let tenths = SliderSpec {
+        min: 0.05,
+        max: 1.0,
+        step: 0.1,
+    };
+    let Intent::Committed(stepped) =
+        single.event(Event::Key(Key::Right, NONE), rect, &look, &tenths, 0.25)
+    else {
+        panic!("a step");
+    };
+    assert_eq!(stepped, 0.35);
+    assert_eq!(NumberSpec::new(0.1, 2).within(0.05, 1.0).snap(0.21), 0.25);
     slider.disabled = true;
     assert_eq!(
         play(&mut slider, Event::Down(on_rail(30.0), NONE), span),
@@ -606,6 +659,69 @@ fn a_thing_greyed_is_never_lit_nor_taken_and_the_arrows_step_over_it_but_it_is_n
 }
 
 #[test]
+fn a_panel_follows_its_catalog_as_it_changes_and_its_pointer_as_it_scrolls() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, body) = panel_rect(&look);
+    // A catalog of one category of many, then of three: the new heads fold.
+    let many = shelf(40);
+    let mut panel = Shelves::new(1, 64);
+    let line = |index: i64| {
+        (
+            150.0,
+            (body + look.control + index * look.tile_row + 2) as f32,
+        )
+    };
+    panel.event(Event::Down(line(30), NONE), (&text, &look), rect, &many);
+    panel.event(Event::Wheel(line(0), 0.0), (&text, &look), rect, &many);
+    // Scrolled under a pointer that stays: the line under it is the one seen there now.
+    panel.event(Event::Move(line(1), NONE), (&text, &look), rect, &many);
+    assert_eq!(panel.hovered(), Some((0, 1)));
+    let rows = look.tile_row as f32 * 3.0;
+    panel.event(Event::Wheel(line(1), rows), (&text, &look), rect, &many);
+    assert_eq!(panel.hovered(), Some((0, 4)), "three lines on");
+    // Lit, then gone from the catalog: let go, Enter takes nothing.
+    panel.event(Event::Down(line(1), NONE), (&text, &look), rect, &many);
+    assert_eq!(panel.lit(), Some((0, 4)));
+    let few = shelf(2);
+    assert_eq!(
+        panel.event(Event::Key(Key::Enter, NONE), (&text, &look), rect, &few),
+        ShelfIntent::Changed,
+        "nothing taken; the light let go is seen"
+    );
+    assert_eq!(panel.lit(), None);
+    // Three categories now: the head of the third folds and unfolds.
+    let three = shelf(0);
+    let mut grown = Shelves::new(1, 64);
+    grown.event(Event::Move((0.0, 0.0), NONE), (&text, &look), rect, &three);
+    let mut sizes = Vec::new();
+    let Some(third) = grown.part_rect(&look, (rect, false), &three, ShelfPart::Head(2)) else {
+        panic!("the third head is seen");
+    };
+    let head = center(third);
+    for _ in 0..2 {
+        for event in click(head) {
+            grown.event(event, (&text, &look), rect, &three);
+        }
+        let mut canvas = canvas(300, 600);
+        grown.draw(&mut canvas, (&text, &look), rect, &three, "");
+        sizes.push(canvas.bytes().to_vec());
+    }
+    assert!(sizes[0] != sizes[1], "the third head folds and unfolds");
+    // The focus lost lets go of the head pressed: a release then folds nothing.
+    let before = {
+        let mut canvas = canvas(300, 600);
+        grown.draw(&mut canvas, (&text, &look), rect, &three, "");
+        canvas.bytes().to_vec()
+    };
+    grown.event(Event::Down(head, NONE), (&text, &look), rect, &three);
+    grown.event(Event::FocusLost, (&text, &look), rect, &three);
+    grown.event(Event::Up(head, NONE), (&text, &look), rect, &three);
+    let mut canvas = canvas(300, 600);
+    grown.draw(&mut canvas, (&text, &look), rect, &three, "");
+    assert!(canvas.bytes() == before.as_slice(), "nothing folded");
+}
+
+#[test]
 fn a_panel_says_when_what_is_seen_changed_and_only_then() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let (rect, body) = panel_rect(&look);
@@ -1006,6 +1122,24 @@ const HEADS: [Column<'static>; 3] = [
         numeric: false,
     },
 ];
+
+#[test]
+fn a_head_of_columns_kept_wider_than_its_room_writes_nothing_past_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let kept = |title| Column {
+        title,
+        width: 120,
+        drops: 0,
+        numeric: false,
+    };
+    let columns = [kept("Nom du fichier"), kept("Taille"), kept("Modifié le")];
+    let rect = Rect::new(0, 0, 150, look.control);
+    let mut canvas = canvas(400, look.control as u32);
+    let ground = canvas.pixel(399, 0);
+    ColumnHead::default().draw(&mut canvas, &text, &look, rect, &columns);
+    let past = (rect.right()..400).all(|x| (0..rect.h).all(|y| canvas.pixel(x, y) == ground));
+    assert!(past, "nothing past its head");
+}
 
 #[test]
 fn a_head_of_columns_sorts_only_on_the_title_released_and_gives_the_room_of_each_column() {
@@ -2047,16 +2181,7 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
     // A key of one letter (as the move, turn and scale tools have) comes as the text it types.
     for (typed, wanted) in [
         ("g", (Key::Letter('g'), NONE)),
-        (
-            "G",
-            (
-                Key::Letter('g'),
-                Mods {
-                    shift: true,
-                    ..NONE
-                },
-            ),
-        ),
+        ("G", (Key::Letter('g'), SHIFT)),
         ("5", (Key::Letter('5'), NONE)),
     ] {
         capture.event(down, rect);
@@ -2107,10 +2232,7 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
     let mut other = canvas(400, 60);
     let mut canvas = canvas(400, 60);
     let row = Rect::new(0, 0, 400, 40);
-    let shift_k = Mods {
-        shift: true,
-        ..COMMAND
-    };
+    let shift_k = COMMAND.with_shift(true);
     let end = draw_combination(
         &mut canvas,
         (&text, &look),
