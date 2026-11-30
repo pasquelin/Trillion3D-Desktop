@@ -23,6 +23,9 @@ use t3dd_module::{
 };
 use t3dd_tasks::{Band, DedicatedThread, LaneSpec, TaskError};
 
+/// The fifth word of an event of a change for the cause of a failure, the state changed.
+const CAUSE_FAILURE: u64 = 2;
+
 /// Where a fragile module panics.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PanicsIn {
@@ -217,6 +220,11 @@ fn a_panicking_serve_turns_its_module_off() -> Outcome {
         return Err(format!("one stop said: {said:?}").into());
     };
     assert_eq!(words[..2], [u64::from(place_word), head_of("fragile")]);
+    // The cause of a failure, the state changed, and the code of the panic.
+    assert_eq!(
+        words[4..],
+        [CAUSE_FAILURE, head_of(codes::PANICKED.as_str())]
+    );
     assert!(SERVE_LOG.of(Step::Stop).is_empty());
     assert_eq!(host.board().state_of("steady"), Some(ModuleState::On));
     let mut trimmed = TrimReport::new();

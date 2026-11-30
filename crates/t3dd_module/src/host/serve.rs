@@ -27,6 +27,7 @@ use super::recipe::GraphRecipe;
 use super::waiting::{Waiting, millis, sweep};
 use super::{ModuleHost, Phase, step_failed};
 use crate::codes;
+use crate::commands::ChangeSaid;
 use crate::contract::ServiceContext;
 use crate::declarations::ModuleDeclarations;
 use crate::offer::OfferPlace;
@@ -475,7 +476,9 @@ impl ModuleHost {
                         return false;
                     }
                     let cause = cause_of(entry.take_stop());
-                    if let Some(left) = self.stop_one(place, ctx, settings.as_deref_mut(), cause) {
+                    if let Some(left) =
+                        self.stop_one(place, ctx, settings.as_deref_mut(), (cause, None))
+                    {
                         report.stopped += 1;
                         report.left_over = report.left_over.with(left);
                     }
@@ -500,7 +503,12 @@ impl ModuleHost {
                     entry.set_byte(StateByte::Off);
                     self.modules[place].starting = false;
                     self.say_start_failed(place, started, codes::START_CANCELLED);
-                    self.say_without_record(place, RecordedState::Off, stopped);
+                    self.say_without_record(
+                        place,
+                        RecordedState::Off,
+                        stopped,
+                        Some(codes::START_CANCELLED),
+                    );
                 }
                 Phase::On(_) if asked_on && entry.stop_pending() => {
                     // Asked off, then on, before this pass: the switch-off is said cancelled,
@@ -509,7 +517,7 @@ impl ModuleHost {
                     let started = entry.take_start();
                     entry.set_byte(StateByte::On);
                     self.say_stop_cancelled(place, stopped);
-                    self.say_without_record(place, RecordedState::On, started);
+                    self.say_without_record(place, RecordedState::On, started, None);
                 }
                 _ => {}
             }
@@ -889,7 +897,7 @@ impl ModuleHost {
             match self.modules[place].phase {
                 Phase::On(_) => {
                     self.ask(place, false);
-                    if let Some(left) = self.stop_one(place, ctx, None, cause) {
+                    if let Some(left) = self.stop_one(place, ctx, None, (cause, None)) {
                         left_over = left_over.with(left);
                     }
                 }
@@ -1249,7 +1257,12 @@ impl ModuleHost {
                 self.say_start_failed(at, invocation, code);
             }
             if !preparing {
-                self.record_change(at, RecordedState::Off, cause);
+                // It had not run: the state did not change.
+                let said = ChangeSaid {
+                    unchanged: true,
+                    code: Some(code),
+                };
+                self.record_change(at, RecordedState::Off, cause, said);
             }
             if let Some(entry) = self.board.entries.get(at) {
                 for &dependent in &entry.required_by {
@@ -1301,7 +1314,12 @@ impl ModuleHost {
                     name.0
                 );
                 self.ask(dependent, false);
-                self.stop_one(dependent, ctx, None, ChangeCause::Failure);
+                self.stop_one(
+                    dependent,
+                    ctx,
+                    None,
+                    (ChangeCause::Failure, Some(codes::REQUIREMENT_FAILED)),
+                );
             } else if self
                 .board
                 .entries
@@ -1328,7 +1346,11 @@ impl ModuleHost {
         // Switched off in the registry of the settings by the end of this pass.
         self.settings_owed = true;
         self.board.raise_wanted();
-        self.record_change(place, RecordedState::Off, ChangeCause::Failure);
+        let said = ChangeSaid {
+            unchanged: false,
+            code: Some(codes::PANICKED),
+        };
+        self.record_change(place, RecordedState::Off, ChangeCause::Failure, said);
     }
 
     /// Whether the module at `dependent` requires the module at `place`, at any depth.
@@ -1432,7 +1454,12 @@ impl ModuleHost {
             .get(place)
             .filter(|entry| entry.stop_pending())
             .map(BoardEntry::take_stop);
-        self.record_change(place, RecordedState::On, cause_of(started));
+        self.record_change(
+            place,
+            RecordedState::On,
+            cause_of(started),
+            ChangeSaid::default(),
+        );
         if let Some(stopped) = cancelled_stop {
             self.say_stop_cancelled(place, stopped);
         }
@@ -1502,15 +1529,16 @@ impl ModuleHost {
         }
     }
 
-    /// Stops the module at `place`: its flag set absent first, then its `stop`, then what it
-    /// left removed by the host and said, its life ended and its threads still running
-    /// watched. What a running module left, `None` for a module that was not running.
+    /// Stops the module at `place`, for `cause` and the code of the stop, when it has one: its
+    /// flag set absent first, then its `stop`, then what it left removed by the host and said,
+    /// its life ended and its threads still running watched. What a running module left,
+    /// `None` for a module that was not running.
     fn stop_one(
         &mut self,
         place: usize,
         ctx: &mut ServiceContext<'_>,
         settings: Option<&mut SettingsService>,
-        cause: ChangeCause,
+        (cause, code): (ChangeCause, Option<ErrorCode>),
     ) -> Option<LeftOver> {
         let module = &mut self.modules[place];
         let name = module.present.name;
@@ -1547,12 +1575,16 @@ impl ModuleHost {
         if let Some(commands) = &self.commands {
             crate::commands::say_left_over(commands, place, name, left);
         }
-        let cause = if panicked {
-            ChangeCause::Failure
+        let (cause, code) = if panicked {
+            (ChangeCause::Failure, Some(codes::PANICKED))
         } else {
-            cause
+            (cause, code)
         };
-        self.record_change(place, RecordedState::Off, cause);
+        let said = ChangeSaid {
+            unchanged: false,
+            code,
+        };
+        self.record_change(place, RecordedState::Off, cause, said);
         Some(left)
     }
 }
@@ -1822,9 +1854,15 @@ impl ModuleHost {
         }
     }
 
-    /// Says `state` of the module at `place` for `invocation` without a change recorded: the
-    /// end of a switch undone, the module as it was.
-    fn say_without_record(&self, place: usize, state: RecordedState, invocation: u64) {
+    /// Says `state` of the module at `place` for `invocation`, with `code`, without a change
+    /// recorded: the end of a switch undone, the module as it was, its state unchanged.
+    fn say_without_record(
+        &self,
+        place: usize,
+        state: RecordedState,
+        invocation: u64,
+        code: Option<ErrorCode>,
+    ) {
         if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
             let change = ModuleChange {
                 place: u32::try_from(place).unwrap_or(u32::MAX),
@@ -1832,7 +1870,11 @@ impl ModuleHost {
                 cause: cause_of(invocation),
                 at: self.clock.now(),
             };
-            crate::commands::say_change(commands, module.present.name, &change);
+            let said = ChangeSaid {
+                unchanged: true,
+                code,
+            };
+            crate::commands::say_change(commands, module.present.name, &change, said);
         }
     }
 }

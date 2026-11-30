@@ -35,6 +35,12 @@ impl ChangeCause {
         }
     }
 
+    /// The number of the kind of the cause: its place in the order `host_start`, `command`,
+    /// `failure`, `host_stop`, as a record and the events of the changes carry it.
+    pub(crate) const fn kind_number(self) -> u64 {
+        self.kind() as u64
+    }
+
     /// The kind of the cause, as a record holds it.
     const fn kind(self) -> CauseKind {
         match self {

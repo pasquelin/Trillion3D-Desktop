@@ -421,8 +421,14 @@ impl ModuleHost {
     }
 
     /// Writes a change of state of the module at `place` in the history, at the instant read
-    /// now: off the steady state, only when a state changes.
-    fn record_change(&mut self, place: usize, state: RecordedState, cause: ChangeCause) {
+    /// now, and says it with what `said` adds: off the steady state, only when a state changes.
+    fn record_change(
+        &mut self,
+        place: usize,
+        state: RecordedState,
+        cause: ChangeCause,
+        said: crate::commands::ChangeSaid,
+    ) {
         let byte = match state {
             RecordedState::Off => StateByte::Off,
             RecordedState::On => StateByte::On,
@@ -438,7 +444,7 @@ impl ModuleHost {
         };
         self.history.push(change);
         if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
-            crate::commands::say_change(commands, module.present.name, &change);
+            crate::commands::say_change(commands, module.present.name, &change, said);
         }
     }
 }

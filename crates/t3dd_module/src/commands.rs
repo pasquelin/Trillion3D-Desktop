@@ -82,19 +82,45 @@ fn emit_words(registry: &Registry, topic: &str, given: &[u64]) {
     }
 }
 
+/// Fixed (format): the bit of the fifth word of `module.started` and `module.stopped` that says
+/// the state did not change — a switch undone, a switch-on that ended before the module ran —,
+/// above the byte of the kind of the cause.
+const UNCHANGED_BIT: u64 = 1 << u8::BITS;
+
+/// What the event of a change says beyond the history: whether the state did not change, and
+/// the code of the change, when it has one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct ChangeSaid {
+    pub(crate) unchanged: bool,
+    pub(crate) code: Option<t3dd_base::ErrorCode>,
+}
+
 /// Says a change of state of the module `name` at `place`: `module.started` or
-/// `module.stopped`, with the invocation that asked it.
-pub(crate) fn say_change(registry: &Registry, name: ModuleName, change: &ModuleChange) {
+/// `module.stopped`, with the invocation that asked it, the instant, the kind of its cause
+/// with the bit « unchanged », and the head of the hash of its code, 0 for none.
+pub(crate) fn say_change(
+    registry: &Registry,
+    name: ModuleName,
+    change: &ModuleChange,
+    said: ChangeSaid,
+) {
     let topic = match change.state {
         RecordedState::On => STARTED.name,
         RecordedState::Off => STOPPED.name,
     };
-    emit(
+    let unchanged = if said.unchanged { UNCHANGED_BIT } else { 0 };
+    let code = said.code.map_or(0, |code| name_head(code.as_str()));
+    emit_words(
         registry,
         topic,
-        u64::from(change.place),
-        name,
-        (invocation_of(change.cause), change.at.0),
+        &[
+            u64::from(change.place),
+            name_head(name.0),
+            invocation_of(change.cause),
+            change.at.0,
+            change.cause.kind_number() | unchanged,
+            code,
+        ],
     );
 }
 
@@ -792,14 +818,20 @@ mod set {
     /// A module was installed and runs.
     ///
     /// Its place, the head of the hash of its name, the number of the command that asked it
-    /// (0 for the start of the host) and the instant.
+    /// (0 for the start of the host), the instant; then the kind of the cause in the low byte
+    /// (0 `host_start`, 1 `command`, 2 `failure`, 3 `host_stop`), with bit 8 set when the
+    /// state did not change (a switch-off undone: it was running); then 0.
     #[event_topic(name = "module.started")]
     pub type Started = ModuleEventWords;
 
     /// A module stopped.
     ///
     /// Its place, the head of the hash of its name, the number of the command that asked it
-    /// (0 for none) and the instant.
+    /// (0 for none), the instant; then the kind of the cause in the low byte (0 `host_start`,
+    /// 1 `command`, 2 `failure`, 3 `host_stop`), with bit 8 set when the state did not change
+    /// (a switch-on undone or failed: it had not run); then the head of the hash of the code
+    /// of the stop (`module.panicked`, `module.requirement_failed`, `module.start_cancelled`,
+    /// the code of a failed switch-on), 0 for none.
     #[event_topic(name = "module.stopped")]
     pub type Stopped = ModuleEventWords;
 

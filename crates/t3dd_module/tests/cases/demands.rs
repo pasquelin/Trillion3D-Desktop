@@ -119,6 +119,11 @@ static CROSSED: Gated = Gated {
 };
 static P_CROSSED: PresentModule = present("crossed", &[], &CROSSED);
 
+/// The kind of the cause « command » in the fifth word of an event of a change, and the bit
+/// that says the state did not change.
+const CAUSE_COMMAND: u64 = 1;
+const UNCHANGED: u64 = 1 << 8;
+
 /// The invocations that ask the crossed module on, then off.
 const CROSSED_ON: u64 = 32;
 const CROSSED_OFF: u64 = 33;
@@ -168,6 +173,20 @@ fn disable_during_preparation_says_both() -> Outcome {
         ]
     );
     assert_eq!(stopped[..3], [0, head, CROSSED_OFF]);
+    let words = heard
+        .said(&commands)
+        .iter()
+        .find(|(topic, _)| *topic == 1)
+        .map(|(_, words)| [words[4], words[5]])
+        .ok_or("the stop")?;
+    // A command, the state unchanged: it had not run; the code of the switch-on cancelled.
+    assert_eq!(
+        words,
+        [
+            CAUSE_COMMAND | UNCHANGED,
+            head_of(codes::START_CANCELLED.as_str())
+        ]
+    );
     assert_eq!(CROSSED_GATE.prepared(), 1);
     scheduler.stop();
     Ok(())
@@ -365,6 +384,62 @@ fn graph_recipe_compiles_without_the_host() -> Outcome {
         .graph
         .node_count();
     assert_eq!(nodes, alone + 2, "node S3 and the trim of the modules");
+    scheduler.stop();
+    Ok(())
+}
+
+static UNDONE_LOG: Log = Log::new();
+static UNDONE_ON: Witness = witness("undone_on", &UNDONE_LOG);
+static UNDONE_OFF: Witness = witness("undone_off", &UNDONE_LOG);
+static P_UNDONE_ON: PresentModule = present("undone_on", &[], &UNDONE_ON);
+static P_UNDONE_OFF: PresentModule = present("undone_off", &[], &UNDONE_OFF);
+
+/// A request undone before node S3 ends the waits of both: a module running, asked off then on,
+/// is said started, its state unchanged — it was running —; a module off, asked on then off, is
+/// said stopped, its state unchanged — it had not run —, with the code of the switch-on
+/// cancelled.
+#[test]
+fn an_undone_request_ends_its_waits() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_UNDONE_ON, &P_UNDONE_OFF], false, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "undone_on", true, 71)?;
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        host.board().state_of("undone_on") == Some(ModuleState::On)
+    }));
+    let mut heard = Heard::of(&commands, &["module.started", "module.stopped"])?;
+    ask(&host, "undone_on", false, 72)?;
+    ask(&host, "undone_on", true, 73)?;
+    ask(&host, "undone_off", true, 74)?;
+    ask(&host, "undone_off", false, 75)?;
+    serve(&mut host, &mut ctx);
+    let mut said: Vec<(usize, [u64; 3])> = heard
+        .said(&commands)
+        .iter()
+        .map(|(topic, words)| (*topic, [words[2], words[4], words[5]]))
+        .collect();
+    said.sort_unstable_by_key(|(topic, _)| *topic);
+    assert_eq!(
+        said,
+        [
+            (0, [73, CAUSE_COMMAND | UNCHANGED, 0]),
+            (
+                1,
+                [
+                    75,
+                    CAUSE_COMMAND | UNCHANGED,
+                    head_of(codes::START_CANCELLED.as_str())
+                ]
+            ),
+        ]
+    );
+    assert_eq!(host.board().state_of("undone_on"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("undone_off"), Some(ModuleState::Off));
     scheduler.stop();
     Ok(())
 }
