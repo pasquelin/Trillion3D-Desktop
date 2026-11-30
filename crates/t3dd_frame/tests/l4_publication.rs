@@ -42,7 +42,7 @@ use t3dd_frame::publish::{
     SlotSettings, TransformRecord, copy_saturation_threads, flags,
 };
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
-use t3dd_frame::settings::{FrameCadenceSettings, FramePublishProbeSettings};
+use t3dd_frame::settings::{FrameCadenceSettings, FramePublishProbeSettings, FramePublishSettings};
 use t3dd_frame::step::{STEP_RESOURCES, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{FieldIndex, PublishTarget, SettingValue};
@@ -358,6 +358,10 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
     types.declare_resources(&STEP_RESOURCES);
     let mut world = l2_common::world_of(&types, &l2_common::facts::test_rules());
     assert!(world.keep_hierarchy().is_ok());
+    // A world that publishes holds the copy of `frame.publish`, as a host gives it.
+    let copies =
+        TrialSettings::of(&[("frame", FramePublishSettings::DECL)]).track_born(TRACK, "l4_views");
+    assert!(world.install_settings(copies).is_ok());
     for at in 0..DRIFTERS {
         let placed = Placement {
             position: WorldPosition::from_array([f64::from(at), 0.0, 0.0]),

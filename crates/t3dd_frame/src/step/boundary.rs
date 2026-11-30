@@ -169,7 +169,7 @@ impl ExclusiveTask for BoundaryNode {
         }
         // The settings of the publication of this step, read again only when the copies moved.
         if let Some(publication) = &self.publication {
-            publication.follow(&lot.world, lot.plan.ticks);
+            publication.follow(&lot.world, lot.plan.ticks)?;
         }
         // The pause is decided before the step opens: no step is left to play, the world
         // stays out of a step and the run ends, once the reads that wait are played.

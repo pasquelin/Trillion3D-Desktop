@@ -187,8 +187,19 @@ struct Bench {
 
 impl Bench {
     /// The graph of `template` with `systems` in `world`, its copies of the settings `copies`
-    /// installed first.
+    /// installed first, those of a track born with the defaults when none are given.
     fn new(
+        world: World,
+        template: StepTemplate,
+        systems: &[StepSystem],
+        copies: Option<PublishedCopies>,
+    ) -> Outcome<Self> {
+        let copies = copies.unwrap_or_else(|| registry().track_born(TRACK, "publish_world"));
+        Self::with_copies(world, template, systems, Some(copies))
+    }
+
+    /// The graph of `template` with `systems` in `world`, `copies` installed first if any.
+    fn with_copies(
         mut world: World,
         template: StepTemplate,
         systems: &[StepSystem],
@@ -224,12 +235,12 @@ impl Bench {
         lot_in(&mut **self.input.as_mut().ok_or("the lot is home")?)
     }
 
-    /// Plays a lot of `ticks` steps, `before` given the lot first: what each step published.
-    fn play(
+    /// Plays a lot of `ticks` steps, `before` given the lot first: how it ended.
+    fn launch(
         &mut self,
         ticks: u32,
         before: impl FnOnce(&mut TrackLot) -> Outcome,
-    ) -> Outcome<Vec<Seen>> {
+    ) -> Outcome<RunOutcome> {
         let first = TickIndex(self.next);
         let lot = self.lot()?;
         arm(lot, first, ticks);
@@ -237,11 +248,21 @@ impl Bench {
         let input = self.input.take().ok_or("the lot is home")?;
         let (_, me, port, keep) = &mut self.test;
         let back = play(me, *port, keep, self.graph, self.base, input)?;
-        if !matches!(back.outcome, RunOutcome::Done) {
-            return Err(format!("the lot ended in {:?}", back.outcome).into());
-        }
         self.base = back.report.version_base_end;
         self.input = Some(back.input);
+        Ok(back.outcome)
+    }
+
+    /// Plays a lot of `ticks` steps, `before` given the lot first: what each step published.
+    fn play(
+        &mut self,
+        ticks: u32,
+        before: impl FnOnce(&mut TrackLot) -> Outcome,
+    ) -> Outcome<Vec<Seen>> {
+        let outcome = self.launch(ticks, before)?;
+        if !matches!(outcome, RunOutcome::Done) {
+            return Err(format!("the lot ended in {outcome:?}").into());
+        }
         self.next += u64::from(ticks);
         let slot = self.lot()?.slot.as_ref().ok_or("the slot of the lot")?;
         Ok(slot
@@ -867,7 +888,7 @@ fn publish_reads_its_settings_at_the_first_step() -> Outcome {
     let _ = row_of(&mut world, ENTITIES)?;
     let child = sheared_pair(&mut world, 1.001)?;
     let blocks = blocks_of(&world)?;
-    let mut bench = Bench::new(world, cased(2), &[], None)?;
+    let mut bench = Bench::with_copies(world, cased(2), &[], None)?;
     // Its very first step publishes under them: two parts, the child not sheared.
     let first = bench.step(|_| Ok(()))?;
     assert!(blocks >= 2);
@@ -883,6 +904,40 @@ fn publish_reads_its_settings_at_the_first_step() -> Outcome {
     let first = bench.step(|_| Ok(()))?;
     assert!(first.of(child).ok_or("the child")?.has(flags::SHEARED));
     assert_eq!(bench.sheared()?, 1);
+    Ok(())
+}
+
+#[test]
+fn a_world_without_publish_settings_fails_its_first_step() -> Outcome {
+    let mut world = world(SMALL_L1D)?;
+    let _ = row_of(&mut world, ENTITIES)?;
+    // The copies of the tolerance of the shear alone: none of `frame.publish`.
+    let copies = TrialSettings::of(&[("ecs", EcsSpatialSettings::DECL)]).track_born(TRACK, "bare");
+    let mut bench = Bench::with_copies(world, StepTemplate::ordinary(), &[], Some(copies))?;
+    // Its first step fails by its code, at node 1, and every one after: nothing is ever noted
+    // read, nothing published.
+    for _ in 0..2 {
+        let outcome = bench.launch(1, |_| Ok(()))?;
+        let RunOutcome::Failed { code, .. } = outcome else {
+            return Err(format!("the step ended in {outcome:?}").into());
+        };
+        assert_eq!(code, crate::publish::codes::PUBLISH_SETTINGS_MISSING);
+        assert_eq!(bench.feed.generation(), 0);
+        assert_eq!(bench.feed.cursor(), PublishCursor::NEVER);
+        let slot = bench.lot()?.slot.as_ref().ok_or("the slot")?;
+        assert_eq!(slot.ticks(), 0);
+    }
+    // A world without the display sets publishes nothing: no publication in its graph.
+    let mut types = TypeRegistry::new();
+    types.declare(&SPATIAL_TYPES);
+    types.declare_resources(&SPATIAL_RESOURCES);
+    types.declare_resources(&STEP_RESOURCES);
+    let world = World::new(
+        &types.freeze()?,
+        &EcsRules::with_rules(facts::test_facts_with_l1d(SMALL_L1D)),
+    )?;
+    let graph = StepTemplate::ordinary().assemble(&StepTarget::of(&world), &[])?;
+    assert!(graph.publication().is_none());
     Ok(())
 }
 

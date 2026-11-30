@@ -42,4 +42,14 @@ pub mod codes {
         /// said once in the journal.
         pub PUBLISH_CASES_SHORT = "frame.publish_cases_short"
     );
+    t3dd_base::error_code!(
+        /// A world without the placement or the display sets: its graph of steps holds no
+        /// publication. Information, said once in the journal at the assembly.
+        pub PUBLISH_ABSENT = "frame.publish_absent"
+    );
+    t3dd_base::error_code!(
+        /// A world that publishes holds no copy of `frame.publish`, a fault of its
+        /// construction: its first step fails, never published under a value made up.
+        pub PUBLISH_SETTINGS_MISSING = "frame.publish_settings_missing"
+    );
 }

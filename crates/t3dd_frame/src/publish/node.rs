@@ -219,6 +219,8 @@ impl PublishFeed {
             policy,
             generation: AtomicU64::new(0),
             tolerance: AtomicU64::new(SpatialRules::default().shear_tolerance.to_bits()),
+            // Never published under: node 1 reads the copy before the first plan, or the step
+            // fails.
             threads: AtomicU32::new(publish_threads(None, None, None)),
             last_of_lot: AtomicBool::new(false),
             read_at: AtomicU64::new(0),
@@ -265,33 +267,43 @@ impl PublishFeed {
     /// `PublishPolicy::LastOfLot` only), then reads the tolerance of the shear and the threads
     /// in the copies of `world` when they changed since its last read, or when it never read
     /// them, and posts them. A step where nothing changed costs one atomic read.
+    ///
+    /// # Errors
+    ///
+    /// `frame.publish_settings_missing`: the world holds no copy of `frame.publish`, a fault of
+    /// its construction; nothing is posted, nor noted read, and the step fails.
     #[inline]
-    pub(crate) fn follow(&self, world: &World, ticks_left: u32) {
+    pub(crate) fn follow(&self, world: &World, ticks_left: u32) -> Result<(), TaskFault> {
         if self.policy == PublishPolicy::LastOfLot {
             self.last_of_lot.store(ticks_left == 1, Ordering::Relaxed);
         }
         let changed = world.settings_changed_at().0;
         if self.read.load(Ordering::Relaxed) && changed <= self.read_at.load(Ordering::Relaxed) {
-            return;
+            return Ok(());
         }
-        self.read_settings(world, changed);
+        self.read_settings(world, changed)
     }
 
-    /// The cold path of `follow`: the two settings read in the copies of `world`, posted.
+    /// The cold path of `follow`: the two settings read in the copies of `world`, posted. The
+    /// default of the threads is derived from facts the world does not hold: without its copy,
+    /// a fault, never a value made up; the tolerance of the shear keeps its fixed default.
     #[cold]
     #[inline(never)]
-    fn read_settings(&self, world: &World, changed: u64) {
+    fn read_settings(&self, world: &World, changed: u64) -> Result<(), TaskFault> {
         // An exclusive node holds the world: its copies are never borrowed elsewhere.
         let tolerance = world.spatial_rules().unwrap_or_default().shear_tolerance;
         let threads = read_copy(world, FramePublishSettings::DECL, |copy| {
             t3dd_reflect::value_as::<FramePublishSettings>(copy).map(|values| values.threads)
         })
-        .unwrap_or_else(|| publish_threads(None, None, None));
+        .ok_or(TaskFault {
+            code: super::codes::PUBLISH_SETTINGS_MISSING,
+        })?;
         self.tolerance.store(tolerance.to_bits(), Ordering::Relaxed);
         self.threads.store(threads, Ordering::Relaxed);
         self.read_at.store(changed, Ordering::Relaxed);
         self.read.store(true, Ordering::Relaxed);
         self.generation.fetch_add(1, Ordering::Release);
+        Ok(())
     }
 
     /// Node 10 of the step whose versions are `step`: exchanges the cases node 9 wrote at this
@@ -696,17 +708,20 @@ impl Publication {
         policy: PublishPolicy,
         cases: NonZeroU32,
     ) -> Result<Option<Self>, EcsError> {
-        let watched = [
+        let (Some(global), Some(late), Some(cpu), Some(_)) = (
             types.key_of::<GlobalPlacement>(),
             types.key_of::<LatePresented>(),
             types.key_of::<CpuInterpolated>(),
-        ];
-        let [Some(global), Some(late), Some(cpu)] = watched else {
+            types.key_of::<Placement>(),
+        ) else {
+            t3dd_journal::journal!(
+                info,
+                "frame",
+                "{}: a world without the placement or the display sets publishes nothing: its graph of steps holds no publication",
+                super::codes::PUBLISH_ABSENT.as_str()
+            );
             return Ok(None);
         };
-        if types.key_of::<Placement>().is_none() {
-            return Ok(None);
-        }
         let refused = |error: &EcsError| {
             t3dd_journal::journal!(
                 error,
