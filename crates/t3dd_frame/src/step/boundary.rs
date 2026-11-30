@@ -167,18 +167,19 @@ impl ExclusiveTask for BoundaryNode {
         if clock_moved {
             lot.boundary.read_clock(&lot.world);
         }
-        // The settings of the publication of this step, read again only when the copies moved.
-        if let Some(publication) = &self.publication {
-            publication.follow(&lot.world, lot.plan.ticks)?;
-        }
         // The pause is decided before the step opens: no step is left to play, the world
-        // stays out of a step and the run ends, once the reads that wait are played.
+        // stays out of a step and the run ends, once the reads that wait are played. A lot
+        // without a step publishes nothing: the settings of the publication wait for a step.
         if !opens_step {
             if let (Some(on), Some((keys, deadline))) = (&self.commands, reads_here) {
                 lot.boundary
                     .play_reads(&on.registry, &lot.world, keys, deadline);
             }
             return Ok(ExclusiveOutcome::EndRun);
+        }
+        // The settings of the publication of this step, read again only when the copies moved.
+        if let Some(publication) = &self.publication {
+            publication.follow(&lot.world, lot.plan.ticks)?;
         }
         // The version of the world at this boundary, after step 1c: what the families compare
         // their copies at.

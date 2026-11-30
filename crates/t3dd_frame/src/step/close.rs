@@ -10,9 +10,9 @@
 use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, TickIndex};
+use t3dd_ecs::ResourceKey;
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::change::WorldVersion;
-use t3dd_ecs::{EcsError, ResourceKey};
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, RunOutcome, TaskContext, TaskFault};
 
 use super::boundary::fault;
@@ -31,7 +31,7 @@ pub(crate) struct ClosingNode {
     /// What the publication of the step wrote, for a world that publishes.
     pub(crate) publication: Option<Arc<PublishFeed>>,
     /// The key of the clock of the step in the world, found once by the template: none for a
-    /// world without it.
+    /// world without it, whose steps close under the clock of the plan.
     pub(crate) clock: Option<ResourceKey>,
 }
 
@@ -42,18 +42,33 @@ impl ExclusiveTask for ClosingNode {
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let lot = lot_of(input)?;
+        // The step of the track closes first. Its clock is read and the room of the index of the
+        // slot checked before anything is handed over: a refusal hands nothing over, leaves the
+        // cursor of the publication where it was, and the world in the step, which the hook of
+        // end leaves.
+        let clock = match &lot.slot {
+            Some(slot) if slot.segment_ends().len() >= slot.capacity() => {
+                return Err(TaskFault {
+                    code: codes::SEGMENT_INDEX_FULL,
+                });
+            }
+            Some(_) => Some(match self.clock {
+                Some(key) => *lot.world.resource_at::<SimClock>(key).map_err(fault)?,
+                // A world without the clock of the step: the clock the plan gives, as node 1
+                // takes it.
+                None => lot.plan.clock(0),
+            }),
+            None => None,
+        };
         // What node 9 wrote, exchanged against the lanes of the slot, in the order of its parts.
         if let Some(publication) = &self.publication {
             publication
                 .hand_over(lot.slot.as_mut(), lot.world.step())
                 .map_err(|error| TaskFault { code: error.code() })?;
         }
-        // The step of the track closes first: a refusal leaves the world in the step, which the
-        // hook of end leaves (amendment 13 point 81 (c)).
-        if let Some(slot) = lot.slot.as_mut() {
-            // The end of the step's segment in the lanes the publication filled.
-            let key = self.clock.ok_or_else(|| fault(EcsError::UnknownType))?;
-            let clock = *lot.world.resource_at::<SimClock>(key).map_err(fault)?;
+        // The end of the step's segment in the lanes the publication filled: the room was
+        // checked above.
+        if let (Some(slot), Some(clock)) = (lot.slot.as_mut(), clock) {
             slot.close_tick(clock).map_err(|_| TaskFault {
                 code: codes::SEGMENT_INDEX_FULL,
             })?;

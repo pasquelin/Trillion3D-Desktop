@@ -59,12 +59,19 @@ const ENTITIES: u32 = 600;
 /// A world of the placement, the display sets, the drift and the resources of the step, whose
 /// blocks are sized for a cache of `l1d` bytes, that keeps its hierarchy, at its first version.
 fn world(l1d: u32) -> Outcome<World> {
+    world_with(l1d, true)
+}
+
+/// The same, with the resources of the step (its clock among them) only when `step` says so.
+fn world_with(l1d: u32, step: bool) -> Outcome<World> {
     let mut types = TypeRegistry::new();
     types.declare(&SPATIAL_TYPES);
     types.declare_resources(&SPATIAL_RESOURCES);
     types.declare(&DISPLAY_SET_TYPES);
     types.declare(&DRIFT_TYPES);
-    types.declare_resources(&STEP_RESOURCES);
+    if step {
+        types.declare_resources(&STEP_RESOURCES);
+    }
     let types = types.freeze()?;
     let mut world = World::new(
         &types,
@@ -1032,6 +1039,13 @@ fn a_world_without_publish_settings_fails_its_first_step() -> Outcome {
     // The copies of the tolerance of the shear alone: none of `frame.publish`.
     let copies = TrialSettings::of(&[("ecs", EcsSpatialSettings::DECL)]).track_born(TRACK, "bare");
     let mut bench = Bench::with_copies(world, StepTemplate::ordinary(), &[], Some(copies))?;
+    // A lot without a step, a pause, publishes nothing: it does not fail for the copy.
+    let paused = bench.launch(0, |_| Ok(()))?;
+    assert!(
+        !matches!(paused, RunOutcome::Failed { .. }),
+        "the pause ended in {paused:?}"
+    );
+    assert_eq!(bench.feed.generation(), 0);
     // Its first step fails by its code, at node 1, and every one after: nothing is ever noted
     // read, nothing published.
     for _ in 0..2 {
@@ -1056,6 +1070,49 @@ fn a_world_without_publish_settings_fails_its_first_step() -> Outcome {
     )?;
     let graph = StepTemplate::ordinary().assemble(&StepTarget::of(&world), &[])?;
     assert!(graph.publication().is_none());
+    Ok(())
+}
+
+#[test]
+fn a_full_index_hands_nothing_over() -> Outcome {
+    let mut world = world(SMALL_L1D)?;
+    let _ = row_of(&mut world, ENTITIES)?;
+    let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], None)?;
+    // A slot whose index has no room left: node 10 refuses the step before it hands the
+    // publication over, so the cursor stays and the next publication gives those rows again.
+    let outcome = bench.launch(1, |lot| {
+        let mut full = crate::ring::FrameSlot::new(TRACK, 1);
+        full.restart(TickIndex(0));
+        full.close_tick(crate::clock::SimClock::default())
+            .map_err(|_| "a slot of one step")?;
+        lot.slot = Some(full);
+        Ok(())
+    })?;
+    let RunOutcome::Failed { code, .. } = outcome else {
+        return Err(format!("the step ended in {outcome:?}").into());
+    };
+    assert_eq!(code, crate::step::codes::SEGMENT_INDEX_FULL);
+    assert_eq!(bench.feed.cursor(), PublishCursor::NEVER);
+    let slot = bench.lot()?.slot.as_ref().ok_or("the slot")?;
+    assert_eq!(
+        slot.publication().transforms().used(),
+        0,
+        "nothing handed over"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_world_without_the_clock_of_the_step_closes_its_steps() -> Outcome {
+    let mut world = world_with(SMALL_L1D, false)?;
+    let entities = row_of(&mut world, 40)?;
+    let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], None)?;
+    // Its steps close under the clock of the plan, as node 1 takes it, and publish.
+    let first = bench.step(|_| Ok(()))?;
+    assert_eq!(first.transforms.len(), entities.len());
+    let slot = bench.lot()?.slot.as_ref().ok_or("the slot")?;
+    let clocks: Vec<TickIndex> = slot.steps().map(|step| step.clock.tick).collect();
+    assert_eq!(clocks, [TickIndex(0)]);
     Ok(())
 }
 
