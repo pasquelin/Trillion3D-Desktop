@@ -90,6 +90,21 @@ impl ApiFamily {
         Self::WebGpu,
     ];
 
+    /// The column the realizations of the target this crate is built for take: Metal on the
+    /// systems of Apple, Direct3D 12 on Windows, WebGPU on the web, Vulkan on every other
+    /// target. The target chooses the realizations a binary holds, so it chooses their column
+    /// too: no fact is read, and the reference backend simulates this column. A console's own
+    /// crate of module makes its reference backend on the column of consoles itself.
+    pub const PLATFORM: Self = if cfg!(target_vendor = "apple") {
+        Self::Metal
+    } else if cfg!(target_os = "windows") {
+        Self::D3d12
+    } else if cfg!(target_family = "wasm") {
+        Self::WebGpu
+    } else {
+        Self::Vulkan
+    };
+
     /// Its rank among the columns.
     pub(crate) const fn column(self) -> usize {
         self as usize
@@ -208,6 +223,19 @@ pub struct GpuAdapterInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_platform_column_is_that_of_the_target() {
+        #[cfg(target_vendor = "apple")]
+        let expected = ApiFamily::Metal;
+        #[cfg(target_os = "windows")]
+        let expected = ApiFamily::D3d12;
+        #[cfg(target_family = "wasm")]
+        let expected = ApiFamily::WebGpu;
+        #[cfg(not(any(target_vendor = "apple", target_os = "windows", target_family = "wasm")))]
+        let expected = ApiFamily::Vulkan;
+        assert_eq!(ApiFamily::PLATFORM, expected);
+    }
 
     #[test]
     fn a_newer_system_packs_to_a_larger_number() {

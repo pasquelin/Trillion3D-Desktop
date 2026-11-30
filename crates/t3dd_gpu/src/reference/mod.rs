@@ -9,7 +9,7 @@ use core::any::Any;
 
 use t3dd_collections::{NameError, intern};
 
-use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
+use crate::backend::{BackendOptions, DeviceBackend, DeviceOptions, GpuBackend, Realization};
 use crate::model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
@@ -17,6 +17,7 @@ use crate::model::identity::{
     AdapterKind, ApiFamily, DriverIdentity, FloorVerdict, GpuAdapterInfo, GpuApiLevel,
 };
 use crate::model::path::{LinkSet, Technique};
+use crate::settings::base::BackendChoice;
 
 pub use open::ReferenceDevice;
 
@@ -50,6 +51,38 @@ impl GpuBackend for ReferenceBackend {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+/// The reference backend as a realization of the module, named by `gpu.backend = reference`:
+/// it lists one simulated adapter (`REFERENCE_ADAPTER`) that runs on the processor, meets the
+/// floor, and carries every link of the column the platform takes (`ApiFamily::PLATFORM`).
+/// `gpu.adapter.allow_software` must be true for the rule of `auto` to choose it. A test that
+/// wants another column or another profile makes its `ReferenceBackend` itself.
+pub const REFERENCE_REALIZATION: Realization = Realization {
+    backend: BackendChoice::Reference,
+    make: make_reference,
+};
+
+/// Fixed (format): the identifier of the one adapter of `REFERENCE_REALIZATION`.
+pub(crate) const REFERENCE_ADAPTER: AdapterId = AdapterId(0);
+
+/// Fixed (format): what the reference backend could not make when the table of interned names
+/// is full.
+const ADAPTER_NAME_OBJECT: &str = "the name of the simulated adapter";
+
+/// Makes the backend of `REFERENCE_REALIZATION`. Off the frame, at the preparation of the
+/// module; it reads nothing of `_options`.
+fn make_reference(_options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    let adapter = simulated_adapter(
+        REFERENCE_ADAPTER,
+        AdapterKind::Software,
+        FloorVerdict::Meets,
+        simulated_profile(ApiFamily::PLATFORM, ALL_LINKS),
+    )
+    .map_err(|_| GpuError::NativeRefused {
+        object: ADAPTER_NAME_OBJECT,
+    })?;
+    Ok(Box::new(ReferenceBackend::new(vec![adapter])))
 }
 
 /// Fixed (format): the name of every simulated adapter, and its family.
@@ -116,4 +149,27 @@ pub fn simulated_adapter(
         displays: Box::default(),
         profile,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_adapter_takes_the_target_column() {
+        assert_eq!(REFERENCE_REALIZATION.backend, BackendChoice::Reference);
+        let mut backend = (REFERENCE_REALIZATION.make)(&BackendOptions::default())
+            .unwrap_or_else(|error| panic!("the reference backend is made: {error}"));
+        let listed = backend
+            .adapters()
+            .unwrap_or_else(|error| panic!("its adapters are listed: {error}"));
+        let [adapter] = listed.as_slice() else {
+            panic!("one adapter, listed {}", listed.len());
+        };
+        assert_eq!(adapter.id, REFERENCE_ADAPTER);
+        assert_eq!(adapter.kind, AdapterKind::Software);
+        assert_eq!(adapter.floor, FloorVerdict::Meets);
+        assert_eq!(adapter.profile.column, ApiFamily::PLATFORM);
+        assert_eq!(adapter.profile.links, ALL_LINKS);
+    }
 }

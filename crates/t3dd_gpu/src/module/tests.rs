@@ -37,7 +37,10 @@ use crate::commands::status::{
 };
 use crate::model::capability::GpuCapabilities;
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
-use crate::reference::{ALL_LINKS, ReferenceBackend, simulated_adapter, simulated_profile};
+use crate::reference::{
+    ALL_LINKS, REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceBackend, simulated_adapter,
+    simulated_profile,
+};
 use crate::settings::base::HeadlessChoice;
 
 /// What a test gives back: a failure is said by its message.
@@ -501,13 +504,7 @@ fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
 
 static EMPTY: GpuModule = GpuModule::new(&[], None);
 static P_EMPTY: PresentModule = present(&EMPTY);
-static REFERENCE_ONLY: GpuModule = GpuModule::new(
-    &[],
-    Some(Realization {
-        backend: BackendChoice::Reference,
-        make: card_and_old_card,
-    }),
-);
+static REFERENCE_ONLY: GpuModule = GpuModule::new(&[], Some(REFERENCE_REALIZATION));
 static P_REFERENCE_ONLY: PresentModule = present(&REFERENCE_ONLY);
 
 #[test]
@@ -551,8 +548,8 @@ fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
             "the realization metal is not in this binary; choose auto, or a binary of its platform; this binary holds: reference"
         )
     );
-    // The one it holds opens.
-    let start = Start::on(vec![asking(BackendChoice::Reference)]);
+    // The one it holds opens, on its one adapter, which runs on the processor.
+    let start = Start::on(vec![asking(BackendChoice::Reference), choosing("auto")]);
     let mut host = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands)?;
     let mut world = new_world()?;
     let mut ctx = ServiceContext {
@@ -560,7 +557,38 @@ fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
         world: &mut world,
     };
     host.install_all(&mut ctx)?;
-    assert_eq!(status(ctx.world)?.realization, "reference");
+    let said = status(ctx.world)?;
+    assert_eq!(said.realization, "reference");
+    assert_eq!(said.adapter, REFERENCE_ADAPTER.to_string());
+    let listed = ctx.world.resource::<GpuState>()?.adapters.adapters.clone();
+    let kinds: Vec<(&str, &str)> = listed
+        .iter()
+        .map(|entry| (entry.kind.as_str(), entry.floor.as_str()))
+        .collect();
+    assert_eq!(kinds, [("software", "meets")]);
+    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    // The adapters on the processor refused, the rule of `auto` finds none: blocked by its
+    // name.
+    let start = Start::on(vec![
+        asking(BackendChoice::Reference),
+        Box::new(GpuAdapterSettings {
+            choice: String::from("auto"),
+            allow_software: false,
+        }),
+    ]);
+    let mut host = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands)?;
+    let mut world = new_world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    assert_eq!(
+        host.state_of("gpu"),
+        Some(ModuleState::Blocked {
+            capability: "gpu.adapter"
+        })
+    );
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     scheduler.stop();
     Ok(())

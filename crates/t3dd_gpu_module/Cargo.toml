@@ -27,6 +27,12 @@ requires = []
 active-by-default = true
 initial-state = { development = "on", shipped = "on" }
 
+[features]
+# The reference backend, named by `gpu.backend = reference`: it runs on the processor and
+# serves the tests and the integration on a machine without a graphics card; a shipped game
+# never takes it, and without this option it is not in the binary.
+reference-backend = ["t3dd_gpu/reference-backend"]
+
 # The realization of each platform enters under its target (`cfg(target_os)`), one line each,
 # written by the lot of that realization; until then the list of a platform is empty and
 # `gpu.backend` says so by its name.
