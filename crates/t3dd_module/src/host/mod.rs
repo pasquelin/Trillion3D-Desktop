@@ -114,19 +114,25 @@ struct Hosted {
     trim_panicked: bool,
     /// The number of its current or last life: 0 before its first switch-on.
     instance: u32,
-    /// The places of the offers its living life made, held from the outcome of its
-    /// preparation until the life ends.
-    offered: Vec<(&'static str, Arc<OfferPlace>)>,
+    /// The places of the offers its living life made, each at the rank of its offer in
+    /// `ModuleDeclarations::offered`, held from the outcome of its preparation until the life
+    /// ends.
+    offered: Vec<Option<Arc<OfferPlace>>>,
     /// Whether its living life was blocked: its next success is said unblocked.
     was_blocked: bool,
     /// The cause and the code its switch-on was failed with by the host while it prepared:
     /// what the outcome of that preparation records when it comes.
     cancelled: Option<(ChangeCause, t3dd_base::ErrorCode)>,
-    /// The place of the module that makes each offer it takes, in the order of
-    /// `ModuleDeclarations::taken`, resolved at the declaration: node S3 reads it without a
-    /// search. `usize::MAX` for none, which the check of the offers refuses.
-    suppliers: Vec<usize>,
+    /// The module that makes each offer it takes, and the rank of that offer among those it
+    /// declares, in the order of `ModuleDeclarations::taken`, resolved at the declaration:
+    /// node S3 reads them without a search. `usize::MAX` for none, which the check of the
+    /// offers refuses.
+    suppliers: Vec<SupplierOffer>,
 }
+
+/// An offer a module takes: the place of the module that makes it, and the rank of the offer
+/// among those that module declares.
+type SupplierOffer = (usize, usize);
 
 /// Which module declares the set of one rank of the registry of the settings.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -161,7 +167,8 @@ pub struct ModuleHost {
     /// The recipe node S3 fills next, when it is home; the target recipes are built for, given
     /// at the launch; the generation of the last recipe built, its set and its mode; the set of
     /// the graphs in force; whether a recipe is due while none is home; whether the types of
-    /// the main world changed.
+    /// the main world changed; the generation of the recipe in flight — built, and neither in
+    /// force nor refused yet.
     spare: Option<GraphRecipe>,
     base: Option<OwnedStepTarget>,
     built: u64,
@@ -169,6 +176,7 @@ pub struct ModuleHost {
     built_authority: Option<AuthorityCheck>,
     in_force_set: Vec<bool>,
     recipe_due: bool,
+    in_flight: Option<u64>,
     /// The generation whose refusal without a module was said, so that it is said once.
     failed_said: u64,
     /// The application of the settings of the core.
@@ -190,6 +198,9 @@ pub struct ModuleHost {
     /// reserved at the declaration.
     dependents: Vec<bool>,
     to_visit: Vec<usize>,
+    /// The switch-ons still to fail after one failed, each with its code: one place per module,
+    /// reserved at the declaration.
+    failing: Vec<(usize, t3dd_base::ErrorCode)>,
     /// `module.thread_stop_grace_ms` in force.
     grace: NanoDuration,
     /// Where the trim of the modules goes on: the place of the next module to trim.
@@ -208,6 +219,14 @@ impl core::fmt::Debug for ModuleHost {
             .field("board", &self.board)
             .field("values", &self.values)
             .finish_non_exhaustive()
+    }
+}
+
+impl Drop for ModuleHost {
+    /// The recipes of the graphs the board holds drop with the host: each holds the board, which
+    /// would otherwise hold itself alive.
+    fn drop(&mut self) {
+        self.board.close_recipes();
     }
 }
 
@@ -234,8 +253,8 @@ impl ModuleHost {
                 .module
                 .declare()
                 .map_err(|error| step_failed("declare", module.present.name, &error))?;
-            // One place per offer it declares, reserved here.
-            let offered = Vec::with_capacity(declarations.offered().len());
+            // One place per offer it declares, made here.
+            let offered = vec![None; declarations.offered().len()];
             modules.push(Hosted {
                 present: module.present,
                 declarations,
@@ -256,18 +275,25 @@ impl ModuleHost {
         }
         check_names(&modules)?;
         check_offers(&modules)?;
-        let suppliers: Vec<Vec<usize>> = modules
+        let suppliers: Vec<Vec<SupplierOffer>> = modules
             .iter()
             .map(|module| {
                 module
                     .declarations
                     .taken()
                     .iter()
-                    .map(|&(from, _)| {
-                        modules
+                    .map(|&(from, name)| {
+                        let supplier = modules
                             .iter()
-                            .position(|supplier| supplier.present.name.0 == from)
-                            .unwrap_or(usize::MAX)
+                            .position(|supplier| supplier.present.name.0 == from);
+                        let rank = supplier.and_then(|at| {
+                            modules[at]
+                                .declarations
+                                .offered()
+                                .iter()
+                                .position(|offered| *offered == name)
+                        });
+                        (supplier.unwrap_or(usize::MAX), rank.unwrap_or(usize::MAX))
                     })
                     .collect()
             })
@@ -345,6 +371,7 @@ impl ModuleHost {
             built_authority: None,
             in_force_set: vec![false; count],
             recipe_due: false,
+            in_flight: None,
             failed_said: 0,
             sink: None,
             ranks: Vec::new(),
@@ -354,6 +381,7 @@ impl ModuleHost {
             still_running: Vec::with_capacity(values.max_dedicated_threads),
             dependents: vec![false; count],
             to_visit: Vec::with_capacity(count.saturating_add(1)),
+            failing: Vec::with_capacity(count),
             grace: waiting::millis(u64::from(grace)),
             trim_cursor: 0,
             lent_once: false,
@@ -477,6 +505,7 @@ impl ModuleHost {
         };
         if let Some(entry) = self.board.entries.get(place) {
             entry.set_byte(byte);
+            entry.note_cause(cause);
         }
         let change = ModuleChange {
             place: u32::try_from(place).unwrap_or(u32::MAX),

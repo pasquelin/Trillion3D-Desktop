@@ -17,7 +17,7 @@ use t3dd_collections::{BoundedQueue, NameId, RingReader};
 use t3dd_ecs::AuthorityCheck;
 use t3dd_settings::commands::SettingsService;
 
-use super::history::ModuleChange;
+use super::history::{ChangeCause, ModuleChange};
 use super::recipe::GraphRecipe;
 use crate::codes;
 use crate::contract::PresentModule;
@@ -55,7 +55,7 @@ impl StateByte {
     }
 
     /// As a state of a module, blocked by `capability`.
-    fn state(self, capability: &'static str) -> ModuleState {
+    pub(crate) fn state(self, capability: &'static str) -> ModuleState {
         match self {
             Self::Off => ModuleState::Off,
             Self::Starting => ModuleState::Starting,
@@ -138,12 +138,14 @@ pub(crate) struct BoardEntry {
     /// as it posts again the preparation of a module blocked; and at the end of a life and the
     /// beginning of the next, so that no life is served for the one before.
     service: AtomicBool,
-    /// What it misses while it waits blocked, without a lock: the number of the interned name
-    /// of the capability, plus one — 0 for none, or for a name the table of names refused —,
-    /// and the head of the hash of that name, which its preparation computed. Written by node
-    /// S3, read by the commands.
-    blocked_name: AtomicU64,
-    blocked_head: AtomicU64,
+    /// What it misses while it waits blocked, a pair kept without a lock: the number of the
+    /// interned name of the capability, plus one — 0 for none, or for a name the table of
+    /// names refused —, and the head of the hash of that name, which its preparation computed.
+    /// Written by node S3 alone, read by the commands.
+    blocked: SequencedPair,
+    /// The kind of the cause of its last change of state written in the history, plus one — 0
+    /// for none —: what `module.describe` says without a walk of the history.
+    last_cause: AtomicU8,
 }
 
 /// What a module waiting blocked misses, as the commands read it.
@@ -183,50 +185,76 @@ impl BoardEntry {
             mark: AtomicU64::new(0),
             alive: AtomicU32::new(0),
             service: AtomicBool::new(false),
-            blocked_name: AtomicU64::new(0),
-            blocked_head: AtomicU64::new(0),
+            blocked: SequencedPair::new(),
+            last_cause: AtomicU8::new(0),
+        }
+    }
+
+    /// Notes `cause` as the cause of its last change of state: one atomic store, as the change
+    /// is written in the history.
+    pub(crate) fn note_cause(&self, cause: ChangeCause) {
+        let kind = u8::try_from(cause.kind_number()).unwrap_or(u8::MAX);
+        self.last_cause
+            .store(kind.saturating_add(1), Ordering::Release);
+    }
+
+    /// The cause of its last change of state, as the commands write it; empty before its first
+    /// change. One atomic load.
+    pub(crate) fn last_cause(&self) -> &'static str {
+        match self.last_cause.load(Ordering::Acquire) {
+            0 => "",
+            kind => ChangeCause::of_number(u64::from(kind - 1), 0).as_str(),
         }
     }
 
     /// Sets it blocked by the capability interned as `name` — `None` when the table of names
-    /// refused it —, the head of whose hash is `head`: two atomic stores, then its state.
+    /// refused it —, the head of whose hash is `head`: the pair first, then its state, so that
+    /// a reader that sees it blocked sees what it misses.
     pub(crate) fn set_blocked(&self, name: Option<NameId>, head: u64) {
         let word = name.map_or(0, |name| u64::from(name.raw()).saturating_add(1));
-        self.blocked_head.store(head, Ordering::Release);
-        self.blocked_name.store(word, Ordering::Release);
+        self.blocked.write(word, head);
         self.set_byte(StateByte::Blocked);
     }
 
-    /// Forgets what it missed: at its unblocking, or at the end of its life.
+    /// Forgets what it missed: at its unblocking, or at the end of its life, once its state no
+    /// longer says blocked.
     pub(crate) fn clear_blocked(&self) {
-        self.blocked_name.store(0, Ordering::Release);
-        self.blocked_head.store(0, Ordering::Release);
+        self.blocked.write(0, 0);
     }
 
-    /// What it misses, when its state says blocked: three atomic loads, no lock.
-    pub(crate) fn blocked_by(&self) -> Option<BlockedBy> {
-        if self.byte() != StateByte::Blocked {
-            return None;
+    /// Its state, read once, with what it misses when it is blocked: the state, the pair, then
+    /// the state again, read anew while the state moved between — a reader never mixes the
+    /// state of one moment with the capability of another. A few atomic loads, no lock.
+    pub(crate) fn snapshot(&self) -> (StateByte, Option<BlockedBy>) {
+        loop {
+            let byte = self.byte();
+            if byte != StateByte::Blocked {
+                return (byte, None);
+            }
+            let (word, head) = self.blocked.read();
+            if self.byte() != StateByte::Blocked {
+                core::hint::spin_loop();
+                continue;
+            }
+            let capability = word
+                .checked_sub(1)
+                .and_then(|raw| u32::try_from(raw).ok())
+                .and_then(NameId::from_raw)
+                .map(NameId::text);
+            return (byte, Some(BlockedBy { capability, head }));
         }
-        let word = self.blocked_name.load(Ordering::Acquire);
-        let capability = word
-            .checked_sub(1)
-            .and_then(|raw| u32::try_from(raw).ok())
-            .and_then(NameId::from_raw)
-            .map(NameId::text);
-        Some(BlockedBy {
-            capability,
-            head: self.blocked_head.load(Ordering::Acquire),
-        })
     }
 
-    /// Its state, with what it misses when it is blocked: empty when the name is unknown.
+    /// What it misses, when its state says blocked.
+    pub(crate) fn blocked_by(&self) -> Option<BlockedBy> {
+        self.snapshot().1
+    }
+
+    /// Its state, with what it misses when it is blocked — empty when the name is unknown —,
+    /// read once.
     pub(crate) fn state(&self) -> ModuleState {
-        let capability = self
-            .blocked_by()
-            .and_then(|by| by.capability)
-            .unwrap_or_default();
-        self.byte().state(capability)
+        let (byte, blocked) = self.snapshot();
+        byte.state(blocked.and_then(|by| by.capability).unwrap_or_default())
     }
 
     /// Whether its service was asked: one atomic load.
@@ -389,60 +417,103 @@ pub(crate) struct HostCounts {
     /// The generation of the last recipe built.
     pub(crate) recipe_generation: AtomicU64,
     /// The last graphs refused: their generation, 0 for none, and the head of the hash of the
-    /// code of the refusal, a pair kept without a lock by a word of sequence, odd while the
-    /// one writer — the host, at a refusal — writes it (`write_refusal`, `refusal`).
-    refused_sequence: AtomicU64,
-    refused_generation: AtomicU64,
-    refused_head: AtomicU64,
+    /// code of the refusal, a pair kept without a lock; the one writer is the host, at a
+    /// refusal (`write_refusal`, `refusal`).
+    refused: SequencedPair,
     /// The mode of authority the main world waits for, as a byte (`authority_byte`); 0: none.
     pub(crate) authority_waited: AtomicU8,
     /// Whether the last compilation the facade made while a mode was waited was refused.
     pub(crate) authority_refused: AtomicBool,
-    /// The track whose graphs came back with the mode waited, carried again by the facade, and
-    /// the lots it carried them over: written at each carry (`ModuleBoard::authority_carried`).
-    pub(crate) authority_track: AtomicU32,
-    pub(crate) authority_lots: AtomicU32,
+    /// The track whose graphs came back with the mode waited, carried again by the facade, in
+    /// the high half, and the lots it carried them over, in the low half: one word, written at
+    /// each carry (`ModuleBoard::authority_carried`), so that a reader never mixes two carries.
+    authority_carried: AtomicU64,
 }
 
-/// Fixed (structure): the bit of the word of sequence of the last refusal that says it is being
-/// written; the writer adds it as it begins and as it ends.
+/// Fixed (structure): the bit of the word of sequence of a pair that says it is being written;
+/// the writer adds it as it begins and as it ends.
 const WRITING_BIT: u64 = 1;
 
-impl HostCounts {
-    /// Writes the last refusal: the graphs of `generation`, refused with the code the head of
-    /// whose hash is `head`. Four atomic stores and a fence, at a refusal only; the host is the
-    /// one writer (`ModuleHost::graphs_refused`, which takes it mutably).
-    pub(crate) fn write_refusal(&self, generation: u64, head: u64) {
+/// Fixed (structure): where the track carried stands in the word of a carry of the mode of
+/// authority, above the lots.
+const CARRIED_TRACK_SHIFT: u32 = u32::BITS;
+
+/// Two words kept together without a lock, for one writer at a time: a word of sequence, odd
+/// while the writer writes, that a reader reads around the pair and reads again while it is odd
+/// or moved.
+#[derive(Debug, Default)]
+pub(crate) struct SequencedPair {
+    sequence: AtomicU64,
+    first: AtomicU64,
+    second: AtomicU64,
+}
+
+impl SequencedPair {
+    /// A pair of two zeros.
+    pub(crate) const fn new() -> Self {
+        Self {
+            sequence: AtomicU64::new(0),
+            first: AtomicU64::new(0),
+            second: AtomicU64::new(0),
+        }
+    }
+
+    /// Writes `first` and `second` together: four atomic stores and a fence. One writer at a
+    /// time.
+    pub(crate) fn write(&self, first: u64, second: u64) {
         let begun = self
-            .refused_sequence
+            .sequence
             .load(Ordering::Relaxed)
             .wrapping_add(WRITING_BIT);
-        self.refused_sequence.store(begun, Ordering::Relaxed);
-        // Paired with the fence of `refusal`: a reader that sees a word of the pair being
-        // written sees the sequence odd, or changed, and reads again.
+        self.sequence.store(begun, Ordering::Relaxed);
+        // Paired with the fence of `read`: a reader that sees a word of the pair being written
+        // sees the sequence odd, or changed, and reads again.
         fence(Ordering::Release);
-        self.refused_head.store(head, Ordering::Relaxed);
-        self.refused_generation.store(generation, Ordering::Relaxed);
-        self.refused_sequence
+        self.first.store(first, Ordering::Relaxed);
+        self.second.store(second, Ordering::Relaxed);
+        self.sequence
             .store(begun.wrapping_add(WRITING_BIT), Ordering::Release);
     }
 
-    /// The last refusal: its generation, 0 for none, and the head of the hash of its code,
-    /// always a pair written together. A few atomic loads, read again only while the one
+    /// The two words, always written together. A few atomic loads, read again only while the
     /// writer is between its stores; never a lock.
-    pub(crate) fn refusal(&self) -> (u64, u64) {
+    pub(crate) fn read(&self) -> (u64, u64) {
         loop {
-            let before = self.refused_sequence.load(Ordering::Acquire);
+            let before = self.sequence.load(Ordering::Acquire);
             if before & WRITING_BIT == 0 {
-                let head = self.refused_head.load(Ordering::Relaxed);
-                let generation = self.refused_generation.load(Ordering::Relaxed);
+                let first = self.first.load(Ordering::Relaxed);
+                let second = self.second.load(Ordering::Relaxed);
                 fence(Ordering::Acquire);
-                if self.refused_sequence.load(Ordering::Relaxed) == before {
-                    return (generation, head);
+                if self.sequence.load(Ordering::Relaxed) == before {
+                    return (first, second);
                 }
             }
             core::hint::spin_loop();
         }
+    }
+}
+
+impl HostCounts {
+    /// Writes the last refusal: the graphs of `generation`, refused with the code the head of
+    /// whose hash is `head`. At a refusal only; the host is the one writer
+    /// (`ModuleHost::graphs_refused`, which takes it mutably).
+    pub(crate) fn write_refusal(&self, generation: u64, head: u64) {
+        self.refused.write(generation, head);
+    }
+
+    /// The last refusal: its generation, 0 for none, and the head of the hash of its code,
+    /// always a pair written together.
+    pub(crate) fn refusal(&self) -> (u64, u64) {
+        self.refused.read()
+    }
+
+    /// The track the graphs of the mode of authority waited are carried on, and the lots they
+    /// were carried over: 0 and 0 for none. One atomic load.
+    pub(crate) fn authority_carried(&self) -> (u32, u32) {
+        let word = self.authority_carried.load(Ordering::Acquire);
+        let track = u32::try_from(word >> CARRIED_TRACK_SHIFT).unwrap_or(u32::MAX);
+        let lots = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+        (track, lots)
     }
 }
 
@@ -486,9 +557,15 @@ pub struct ModuleBoard {
     wanted: AtomicU64,
     in_force: AtomicU64,
     /// The recipe node S3 built for the facade, and those the facade gives back: one place for
-    /// the first, one per recipe the host makes for the others, reserved with the board.
+    /// the first, one per recipe the host makes for the others, reserved with the board. A
+    /// recipe holds the board for the node of the modules it compiles: once the host is
+    /// dropped (`recipes_closed`), the board keeps none, so that nothing holds itself alive.
     recipe_ready: BoundedQueue<GraphRecipe>,
     recipe_back: BoundedQueue<GraphRecipe>,
+    recipes_closed: AtomicBool,
+    /// Whether node S3 waits for a recipe given back, both being out: only then does a recipe
+    /// given back wake it.
+    recipe_awaited: AtomicBool,
     pub(crate) counts: HostCounts,
 }
 
@@ -510,6 +587,8 @@ impl ModuleBoard {
             in_force: AtomicU64::new(0),
             recipe_ready: BoundedQueue::new(NonZeroUsize::MIN),
             recipe_back: BoundedQueue::new(RECIPES_MADE),
+            recipes_closed: AtomicBool::new(false),
+            recipe_awaited: AtomicBool::new(false),
             counts: HostCounts::default(),
         }
     }
@@ -577,18 +656,61 @@ impl ModuleBoard {
         self.recipe_ready.pop()
     }
 
-    /// Gives back a recipe once compiled, for node S3 to fill again; node S3 is told, so that a
-    /// recipe due while none was free is built at its next pass.
+    /// Gives back a recipe once compiled, for node S3 to fill again; node S3 is woken when it
+    /// waits for it (`await_recipe`), so that a recipe due while none was free is built at its
+    /// next pass. Once the host is dropped, the recipe drops here. A push, a fence and two
+    /// atomic operations, at each compilation, off the frame.
     pub fn give_recipe_back(&self, recipe: GraphRecipe) {
         // One place per recipe the host makes: both may come back before node S3 takes one.
         if self.recipe_back.push(recipe).is_err() {
             t3dd_journal::journal!(
                 error,
                 "module",
-                "a recipe of graphs given back found no place: the host made only two"
+                "a recipe of graphs given back found no place: the host made only {}",
+                RECIPES_MADE.get()
             );
         }
-        self.wake();
+        // Paired with the fences of `close_recipes` and `await_recipe`: either the drop of the
+        // host, or node S3 waiting, sees this recipe in its place, or this sees the host
+        // dropped, or node S3 waiting.
+        fence(Ordering::SeqCst);
+        if self.recipes_closed.load(Ordering::Relaxed) {
+            self.drop_recipes();
+            return;
+        }
+        if self.recipe_awaited.swap(false, Ordering::Relaxed) {
+            self.wake();
+        }
+    }
+
+    /// Node S3 found no recipe home: it waits for the next given back, which wakes it. A recipe
+    /// given back meanwhile, seen here, is taken at once.
+    pub(crate) fn await_recipe(&self) -> Option<GraphRecipe> {
+        self.recipe_awaited.store(true, Ordering::Relaxed);
+        fence(Ordering::SeqCst);
+        let back = self.recipe_back.pop();
+        if back.is_some() {
+            self.recipe_awaited.store(false, Ordering::Relaxed);
+        }
+        back
+    }
+
+    /// The host is dropped: the recipes the board holds drop, and those given back from now
+    /// on drop as they come.
+    pub(crate) fn close_recipes(&self) {
+        self.recipes_closed.store(true, Ordering::Relaxed);
+        fence(Ordering::SeqCst);
+        self.drop_recipes();
+    }
+
+    /// Drops every recipe the board holds.
+    fn drop_recipes(&self) {
+        while let Some(recipe) = self.recipe_ready.pop() {
+            drop(recipe);
+        }
+        while let Some(recipe) = self.recipe_back.pop() {
+            drop(recipe);
+        }
     }
 
     /// The main world waits for the mode of authority `mode`: node S3 builds a recipe for it
@@ -608,17 +730,14 @@ impl ModuleBoard {
     /// facade carries them again: on `track`, over `lots` lots so far. What `module.status`
     /// says of the mode waited. Two atomic stores, at each carry.
     pub fn authority_carried(&self, track: TrackId, lots: u32) {
-        self.counts
-            .authority_track
-            .store(u32::from(track.to_raw()), Ordering::Release);
-        self.counts.authority_lots.store(lots, Ordering::Release);
+        let word = (u64::from(track.to_raw()) << CARRIED_TRACK_SHIFT) | u64::from(lots);
+        self.counts.authority_carried.store(word, Ordering::Release);
     }
 
     /// Forgets the carry of the graphs of a mode of authority: a new mode waited, or the mode
     /// reached.
     fn forget_carried(&self) {
-        self.counts.authority_track.store(0, Ordering::Release);
-        self.counts.authority_lots.store(0, Ordering::Release);
+        self.counts.authority_carried.store(0, Ordering::Release);
     }
 
     /// The main world has the mode of authority it waited for: the graphs built for it are in
@@ -1070,6 +1189,52 @@ mod tests {
             .collect();
         marked.sort_unstable();
         assert_eq!(marked, ["diamond_bottom", "diamond_left", "diamond_right"]);
+        Ok(())
+    }
+
+    /// A switch-on that fails fails, once each, every module that requires it and waits — both
+    /// sides of a diamond and its bottom, never a module aside — in room the declaration
+    /// reserved: nothing allocated, as at a panic.
+    #[test]
+    fn a_failed_start_fails_its_dependents_without_allocation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut host = crate::host::ModuleHost::declare(
+            &[
+                &DIAMOND_TOP,
+                &DIAMOND_LEFT,
+                &DIAMOND_RIGHT,
+                &DIAMOND_BOTTOM,
+                &DIAMOND_ASIDE,
+            ],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
+        for entry in &host.board.entries {
+            entry.ask(true);
+        }
+        let top = host
+            .board
+            .place_of("diamond_top")
+            .ok_or("the top is present")?;
+        let counted = allocation_counter::measure(|| {
+            host.fail_start(
+                top,
+                crate::host::ChangeCause::Failure,
+                crate::codes::REQUIREMENT_FAILED,
+                None,
+            );
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        let mut still_asked: Vec<&str> = host
+            .board
+            .entries
+            .iter()
+            .filter(|entry| entry.asked_on())
+            .map(|entry| entry.name.0)
+            .collect();
+        still_asked.sort_unstable();
+        assert_eq!(still_asked, ["diamond_aside"]);
         Ok(())
     }
 

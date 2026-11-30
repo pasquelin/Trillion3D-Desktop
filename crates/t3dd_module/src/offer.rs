@@ -12,8 +12,9 @@
 //! orphan place, and both fall with the lease.
 //!
 //! The place is a queue of one, without a lock. Offering costs a box and an `Arc`, in a
-//! preparation; taking, one pop; giving back, one push, one atomic write and a wake. Nothing
-//! on a step, nothing on a service lot.
+//! preparation; taking, one pop; giving back, one push, the rise of a weak hold, one atomic
+//! or, and a wake only when the word of demand was empty. Nothing on a step, nothing on a
+//! service lot.
 
 use core::any::Any;
 use core::cell::Cell;
@@ -95,8 +96,8 @@ impl Drop for OfferLease {
         let value = core::mem::replace(&mut self.value, Box::new(()));
         // The place held nothing while the lease did: the push never fails.
         let _ = self.place.value.push(value);
-        // The flag of work wakes the conductor when nothing was asked yet; asked already, the
-        // conductor has the lot that serves it coming.
+        // The flag of work wakes the conductor only when the word of demand was empty; any bit
+        // up already, the conductor has the lot that serves it coming.
         if let Some(board) = self.place.board.upgrade() {
             board.wake();
         }

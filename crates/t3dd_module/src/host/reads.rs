@@ -5,11 +5,20 @@
 //! with as many places as the module that reads the most. All of it is made at the
 //! declaration; a comparison of the generation of the facts is what a lot pays while no fact
 //! changes, and a change allocates nothing.
+//!
+//! A fingerprint is the fast hash of the tables of the engine (`FastHash`), 64 bits: a few
+//! nanoseconds for a text, where a cryptographic hash would build and finish a state of its
+//! own for each fact read. The facts come from the machine and the modules, never from an
+//! attacker; two values that differ give the same fingerprint about once in 2^64, and their
+//! module would then not be told of that one change.
 
-use core::hash::{Hash, Hasher};
+use core::hash::{BuildHasher, Hash, Hasher};
 
-use t3dd_collections::{ContentHash, ContentHasher};
+use t3dd_collections::FastHash;
 use t3dd_settings::{FactSet, FactValue};
+
+/// The hasher of the fingerprints of the facts.
+type FactHasher = <FastHash as BuildHasher>::Hasher;
 
 /// What the host last saw of one fact or family read.
 #[derive(Clone, PartialEq, Debug)]
@@ -18,9 +27,9 @@ enum Seen {
     Fact(FactValue),
     /// A fact whose value is a text or levels, by the fingerprint of that value: a copy of it
     /// would allocate.
-    Hashed(ContentHash),
+    Hashed(u64),
     /// A family, by the fingerprint of its members.
-    Family(ContentHash),
+    Family(u64),
 }
 
 /// One fact or family a module reads.
@@ -125,9 +134,9 @@ fn seen_in(facts: &FactSet, name: &'static str) -> Seen {
 fn fact_seen(value: &FactValue) -> Seen {
     match value {
         FactValue::Text(_) | FactValue::Levels(_) => {
-            let mut hasher = Fingerprint(ContentHasher::new());
+            let mut hasher = FastHash::default().build_hasher();
             hash_value(value, &mut hasher);
-            Seen::Hashed(hasher.0.finish())
+            Seen::Hashed(hasher.finish())
         }
         FactValue::Absent | FactValue::Bool(_) | FactValue::Unsigned(_) | FactValue::Float(_) => {
             Seen::Fact(value.clone())
@@ -137,19 +146,19 @@ fn fact_seen(value: &FactValue) -> Seen {
 
 /// The fingerprint of the names and values of the members of the family `name` in `facts`:
 /// a walk of their sorted range, their bytes given to the hasher, nothing allocated.
-fn family_hash(facts: &FactSet, name: &'static str) -> ContentHash {
-    let mut hasher = Fingerprint(ContentHasher::new());
+fn family_hash(facts: &FactSet, name: &'static str) -> u64 {
+    let mut hasher = FastHash::default().build_hasher();
     for (member, value) in facts.members(name) {
         member.hash(&mut hasher);
         hash_value(value, &mut hasher);
     }
-    hasher.0.finish()
+    hasher.finish()
 }
 
 /// Gives `hasher` the kind of `value` and its bytes: two values of different kinds, or of the
 /// same kind and different bytes, give different bytes — a text and a list of levels carry
 /// their length.
-fn hash_value(value: &FactValue, hasher: &mut Fingerprint) {
+fn hash_value(value: &FactValue, hasher: &mut FactHasher) {
     core::mem::discriminant(value).hash(hasher);
     match value {
         FactValue::Absent => {}
@@ -158,26 +167,5 @@ fn hash_value(value: &FactValue, hasher: &mut Fingerprint) {
         FactValue::Float(real) => real.to_bits().hash(hasher),
         FactValue::Text(text) => text.hash(hasher),
         FactValue::Levels(levels) => levels.hash(hasher),
-    }
-}
-
-/// A hasher of the fingerprints of the facts, fed by the hashing of the standard library.
-struct Fingerprint(ContentHasher);
-
-impl Hasher for Fingerprint {
-    fn write(&mut self, bytes: &[u8]) {
-        self.0.update(bytes);
-    }
-
-    /// The head of the fingerprint of the bytes so far, which the trait asks for: the host
-    /// reads the whole fingerprint, by `ContentHasher::finish`.
-    fn finish(&self) -> u64 {
-        self.0
-            .clone()
-            .finish()
-            .0
-            .first_chunk::<{ size_of::<u64>() }>()
-            .copied()
-            .map_or(0, u64::from_le_bytes)
     }
 }

@@ -284,7 +284,7 @@ pub struct ServiceRequester {
 impl ServiceRequester {
     /// Asks the service of the module, as `ModuleOpener::request_service`: nothing, without
     /// error, once the life it was made for ended. Anywhere, a step included: one atomic load,
-    /// one atomic store, one atomic or, and a wake only when no work was asked yet.
+    /// one atomic store, one atomic or, and a wake only when the word of demand was empty.
     pub fn request(&self) {
         self.board.request_service(self.place, self.instance);
     }

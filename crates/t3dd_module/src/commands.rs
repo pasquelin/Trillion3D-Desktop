@@ -171,8 +171,9 @@ pub(crate) fn say_stop_cancelled(
 }
 
 /// The code the head of whose hash is `head`, among the codes the registry knows: those of the
-/// domain `module`, then those each command declares it answers. A walk of lists, at a command
-/// only; `None` for 0 or a code none of them holds.
+/// domain `module`, then those each command declares it answers, then those of the graphs and
+/// of the participants of the scheduler, where a refusal of graphs most often comes from. A
+/// walk of lists, at a command only; `None` for 0 or a code none of them holds.
 fn code_named(registry: &Registry, head: u64) -> Option<&'static str> {
     if head == 0 {
         return None;
@@ -184,6 +185,8 @@ fn code_named(registry: &Registry, head: u64) -> Option<&'static str> {
         .iter()
         .copied()
         .chain(declared)
+        .chain(t3dd_tasks::graph_codes::ALL.iter().copied())
+        .chain(t3dd_tasks::codes::ALL.iter().copied())
         .map(|code| code.as_str())
         .find(|code| name_head(code) == head)
 }
@@ -196,6 +199,7 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
     let in_force = board.generation_in_force();
     let recipe = counts.recipe_generation.load(Acquire);
     let (refused, refused_head) = counts.refusal();
+    let (authority_track, authority_lots) = counts.authority_carried();
     let blocked = board
         .entries
         .iter()
@@ -223,8 +227,8 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
             .map_or("", crate::host::authority_name)
             .to_owned(),
         authority_refused: counts.authority_refused.load(Acquire),
-        authority_track: counts.authority_track.load(Acquire),
-        authority_lots: counts.authority_lots.load(Acquire),
+        authority_track,
+        authority_lots,
         host_not_lent: counts.not_lent.load(Acquire),
         settings_missed: counts.missed_lots.load(Acquire),
         service_overran: counts.overran.load(Acquire),
@@ -325,17 +329,18 @@ mod set {
     )]
     fn module_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<ModuleList, CommandError> {
         let board = board_of(ctx.registry())?;
-        let present = board.entries.iter().map(|entry| ModuleEntry {
-            name: entry.name.0.to_owned(),
-            state: entry.state().as_str().to_owned(),
-            domains: domains_of(entry.present.name.0, entry.present.extra_domains),
-            requires: texts(entry.present.requires),
-            needs: texts(entry.present.needs),
-            capability: entry
-                .blocked_by()
-                .and_then(|by| by.capability)
-                .unwrap_or_default()
-                .to_owned(),
+        let present = board.entries.iter().map(|entry| {
+            // The state and the capability read once, together.
+            let (byte, blocked) = entry.snapshot();
+            let capability = blocked.and_then(|by| by.capability).unwrap_or_default();
+            ModuleEntry {
+                name: entry.name.0.to_owned(),
+                state: byte.state(capability).as_str().to_owned(),
+                domains: domains_of(entry.present.name.0, entry.present.extra_domains),
+                requires: texts(entry.present.requires),
+                needs: texts(entry.present.needs),
+                capability: capability.to_owned(),
+            }
         });
         let absent = board
             .directory()
@@ -398,8 +403,9 @@ mod set {
         /// Its state.
         #[reflect(trusted)]
         pub state: String,
-        /// The cause of its last change of state the history holds — `host_start`, `command`,
-        /// `failure`, `host_stop` —, empty for none.
+        /// The cause of its last change of state recorded — `host_start`, `command`,
+        /// `failure`, `host_stop` —, kept even once the history lost that change; empty before
+        /// its first.
         #[reflect(trusted)]
         pub last_cause: String,
         /// Its place in the order of the start.
@@ -472,18 +478,11 @@ mod set {
                 .collect()
         };
         let fingerprint = entry.present.fingerprint;
-        let mut last_cause = "";
-        let at = u32::try_from(place).unwrap_or(u32::MAX);
-        board.history().read_after(0, |_, change| {
-            if change.place == at {
-                last_cause = change.cause.as_str();
-            }
-        });
         Ok(ModuleDescription {
             name: entry.name.0.to_owned(),
             state: entry.state().as_str().to_owned(),
-            last_cause: last_cause.to_owned(),
-            place: at,
+            last_cause: entry.last_cause().to_owned(),
+            place: u32::try_from(place).unwrap_or(u32::MAX),
             rank: entry.rank,
             domains: domains_of(entry.present.name.0, entry.present.extra_domains),
             requires: names(&entry.requires),

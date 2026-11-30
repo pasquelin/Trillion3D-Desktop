@@ -13,7 +13,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, ErrorCode, ModuleName, NanoDuration, Nanos};
+use t3dd_base::{EngineError, ErrorCode, ModuleName, MonotonicClock, NanoDuration, Nanos};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::OwnedStepTarget;
 use t3dd_settings::commands::SettingsService;
@@ -25,7 +25,7 @@ use super::history::{ChangeCause, ModuleChange, RecordedState};
 use super::prepare_job::{Outcome, PrepareJob};
 use super::recipe::GraphRecipe;
 use super::waiting::{Waiting, millis, sweep};
-use super::{ModuleHost, Phase, SetOwner, step_failed};
+use super::{ModuleHost, Phase, SetOwner, SupplierOffer, step_failed};
 use crate::codes;
 use crate::commands::ChangeSaid;
 use crate::contract::ServiceContext;
@@ -79,6 +79,10 @@ struct Share {
     unit: Option<NanoDuration>,
     /// Whether a unit was done: at least one is, at each pass.
     done_one: bool,
+    /// The last instant read: the entry of the pass, then the end of each unit.
+    last: Nanos,
+    /// Whether work the units do not measure ran since `last`.
+    stale: bool,
 }
 
 impl Share {
@@ -90,6 +94,8 @@ impl Share {
                 deadline: None,
                 unit: None,
                 done_one: false,
+                last: now,
+                stale: false,
             };
         };
         let part = t3dd_base::noise::whole_of(t3dd_base::noise::real(budget.duration.0) * fraction);
@@ -98,6 +104,8 @@ impl Share {
             deadline: Some(own.min(budget.end())),
             unit: Some(NanoDuration(part)),
             done_one: false,
+            last: now,
+            stale: false,
         }
     }
 
@@ -105,6 +113,32 @@ impl Share {
     fn may_go(&self, now: Nanos) -> bool {
         !self.done_one || self.deadline.is_none_or(|deadline| now <= deadline)
     }
+
+    /// The instant the next unit begins at: the end of the unit before, or the entry of the
+    /// pass, without a reading of the clock; read again only after work the units do not
+    /// measure.
+    fn unit_start(&mut self, clock: &MonotonicClock) -> Nanos {
+        if core::mem::take(&mut self.stale) {
+            self.last = clock.now();
+        }
+        self.last
+    }
+
+    /// Work the units do not measure ran — a module told, a value dropped, a preparation
+    /// posted —: the next unit reads the clock as it begins.
+    fn moved_on(&mut self) {
+        self.stale = true;
+    }
+}
+
+/// What a preparation waits for among the offers its module takes.
+enum OfferWait {
+    /// Nothing: every module that makes one is prepared, every value home.
+    Nothing,
+    /// A module that makes one is not prepared yet.
+    Supplier,
+    /// A lease of an earlier life still holds a value.
+    Lease,
 }
 
 /// Calls `call`, catching a panic: `None` when it panicked. Without a panic, a call.
@@ -163,21 +197,28 @@ impl ModuleHost {
                     entry.set_mark(generation);
                 }
                 if let Err(error) = self.post(place, inputs(name), false) {
-                    // Refused, it goes back off; those of its rank posted are awaited first.
+                    // Refused, it goes back off with the code of the refusal; those of its rank
+                    // posted are awaited first.
                     self.fail_start(place, ChangeCause::Failure, error.code, None);
-                    failure = Some(error);
+                    failure = Some(step_failed("prepare", name, &error));
                     break;
                 }
                 posted += 1;
             }
+            // Only the outcome of a preparation under way counts: the « interrupted » a job
+            // the scheduler refused gives as it drops is not one.
             while posted > 0 {
                 let Some(outcome) = self.outcomes.results.pop() else {
                     std::thread::park();
                     continue;
                 };
-                posted -= 1;
-                if let Err(error) = self.take_outcome(outcome, None) {
-                    failure.get_or_insert(error);
+                match self.take_outcome(outcome, None) {
+                    Ok(false) => {}
+                    Ok(true) => posted -= 1,
+                    Err(error) => {
+                        posted -= 1;
+                        failure.get_or_insert(error);
+                    }
                 }
             }
             if let Some(error) = failure {
@@ -254,13 +295,15 @@ impl ModuleHost {
     }
 
     /// The graph of steps of generation `generation` is installed on the main track: the
-    /// generation in force rises to it, never lower, and node S3 is told when a switch marked
-    /// at most `generation` waits for it. When they are the graphs of the last recipe built,
+    /// generation in force rises to it, never lower, and node S3 is told when a module prepared
+    /// whose switch is marked at most `generation` waits for it — one still in its preparation
+    /// is woken by its outcome. When they are the graphs of the last recipe built,
     /// for a mode of authority waited, that mode is no longer waited. Called by the facade when
     /// the conductor says a graph of steps installed (`ServiceSource::step_graph_installed`),
     /// or when the main track is born with these graphs bound.
     pub fn graphs_in_force(&mut self, generation: u64) {
         let before = self.board.raise_in_force(generation);
+        self.land(generation);
         if generation == self.built {
             self.in_force_set.copy_from_slice(&self.built_set);
             // The graphs built for the mode of authority waited are in force: the world has
@@ -275,8 +318,20 @@ impl ModuleHost {
         if generation <= before {
             return;
         }
-        if (0..self.modules.len()).any(|place| self.waits_for_graphs(place, generation)) {
+        let installable = (0..self.modules.len()).any(|place| {
+            matches!(self.modules[place].phase, Phase::Prepared(_))
+                && self.waits_for_graphs(place, generation)
+        });
+        if installable {
             self.board.wake();
+        }
+    }
+
+    /// The graphs of `generation` came in force or were refused: the recipe in flight, when it
+    /// is that one or an older one, is in flight no more.
+    fn land(&mut self, generation: u64) {
+        if self.in_flight.is_some_and(|flying| flying <= generation) {
+            self.in_flight = None;
         }
     }
 
@@ -298,6 +353,7 @@ impl ModuleHost {
     /// set wanted. With no switch-on to fail, the refusal is said once for the generation and
     /// kept for `module.status`; the graphs in force stay.
     pub fn graphs_refused(&mut self, generation: u64, code: ErrorCode) {
+        self.land(generation);
         let counts = &self.board.counts;
         counts.write_refusal(generation, crate::commands::name_head(code.as_str()));
         if self.board.authority_waited().is_some() {
@@ -368,8 +424,9 @@ impl ModuleHost {
         if !(had_work || sets_changed || facts_moved || threads_wait) {
             return report;
         }
-        // The one reading of the clock of a pass that has something to do: the share counts
-        // from it, and the watch of the threads judges by it.
+        // The reading of the clock at the entry of a pass that has something to do: the share
+        // counts from it, the first unit begins at it, the watch of the threads and the waits
+        // judge by it. Each unit then reads the clock once, as it ends.
         let now = self.clock.now();
         let mut share = Share::begin(now, budget, self.values.install_budget_fraction);
         self.keep_room();
@@ -379,6 +436,7 @@ impl ModuleHost {
                     let registry = settings.as_deref().map(SettingsService::registry);
                     self.fail_running(place, ctx, registry, "trim");
                     report.failed += 1;
+                    share.moved_on();
                 }
             }
             while let Some(outcome) = self.outcomes.results.pop() {
@@ -386,6 +444,7 @@ impl ModuleHost {
                 if self.take_outcome(outcome, facts).is_err() {
                     report.failed += 1;
                 }
+                share.moved_on();
             }
             if !self.switch_off(ctx, &mut settings, &mut share, &mut report)
                 || !self.build_recipe(settings.as_deref(), &mut share, &mut report)
@@ -397,9 +456,11 @@ impl ModuleHost {
         }
         if sets_changed && let Some(service) = settings.as_deref_mut() {
             self.tell_sets(ctx, service.registry(), missed, &mut report);
+            share.moved_on();
         }
         if facts_moved && let Some(service) = settings.as_deref() {
             self.tell_facts(ctx, service.registry(), &mut report);
+            share.moved_on();
         }
         let registry = settings.as_deref().map(SettingsService::registry);
         if had_work
@@ -444,11 +505,14 @@ impl ModuleHost {
         }
     }
 
-    /// Measures the unit begun at `began` of the module at `place`: past the share of one
-    /// unit, it is said and counted.
+    /// Measures the unit begun at `began` of the module at `place`, by one reading of the
+    /// clock, where the next unit begins: past the share of one unit, it is said and counted.
     fn unit_done(&self, began: Nanos, who: &str, step: &str, share: &mut Share) -> bool {
         share.done_one = true;
-        let took = self.clock.now().saturating_since(began);
+        let ended = self.clock.now();
+        share.last = ended;
+        share.stale = false;
+        let took = ended.saturating_since(began);
         let over = share.unit.is_some_and(|unit| took > unit);
         if over {
             self.board.counts.overran.fetch_add(1, Ordering::Relaxed);
@@ -480,7 +544,7 @@ impl ModuleHost {
             let asked_on = entry.asked_on();
             match self.modules[place].phase {
                 Phase::On(_) if !asked_on => {
-                    let began = self.clock.now();
+                    let began = share.unit_start(&self.clock);
                     if !share.may_go(began) {
                         return false;
                     }
@@ -503,6 +567,7 @@ impl ModuleHost {
                     }
                     let facts = facts_of(settings.as_deref());
                     self.fail_start(place, cause, codes::START_CANCELLED, facts);
+                    share.moved_on();
                 }
                 Phase::Off if !asked_on && (entry.start_pending() || entry.stop_pending()) => {
                     // Asked on, then off, before this pass: the switch-on is said cancelled,
@@ -559,16 +624,20 @@ impl ModuleHost {
             match self.modules[place].phase {
                 Phase::Off => {
                     let facts = facts_of(settings.as_deref());
-                    match self.waits_to_start(place) {
+                    match self.waits_to_start(place, share.last) {
                         Some(Ok(awake)) => keep_awake |= awake,
                         Some(Err(code)) => {
                             self.fail_start(place, ChangeCause::Failure, code, facts);
                             report.failed += 1;
+                            share.moved_on();
                         }
                         None => {
-                            let posted = self
-                                .inputs_now(place, ctx, facts)
-                                .and_then(|inputs| self.post(place, inputs, false));
+                            share.moved_on();
+                            let posted = self.inputs_now(place, ctx, facts).and_then(|inputs| {
+                                let name = self.modules[place].present.name;
+                                self.post(place, inputs, false)
+                                    .map_err(|error| step_failed("prepare", name, &error))
+                            });
                             if let Err(error) = posted {
                                 t3dd_journal::journal!(
                                     warn,
@@ -585,7 +654,7 @@ impl ModuleHost {
                     }
                 }
                 Phase::Prepared(_) if self.requirements_run(place) && in_force >= mark => {
-                    let began = self.clock.now();
+                    let began = share.unit_start(&self.clock);
                     if !share.may_go(began) {
                         return false;
                     }
@@ -599,6 +668,7 @@ impl ModuleHost {
                     }
                 }
                 Phase::Blocked(_) if self.take_service(place) => {
+                    share.moved_on();
                     let facts = facts_of(settings.as_deref());
                     if let Err(error) = self.prepare_again(place, ctx, facts) {
                         t3dd_journal::journal!(
@@ -631,19 +701,18 @@ impl ModuleHost {
     /// nothing holds it. A wait for the outcome of the module that makes an offer keeps
     /// nothing at work: that outcome, its unblocking or its failure wakes node S3. A wait for
     /// a thread does, since its end wakes nobody; so does a wait for a lease, the one that
-    /// never comes back — a lease forgotten — failing past its time. One atomic load per
-    /// thread or lease watched.
-    fn waits_to_start(&mut self, place: usize) -> Option<Result<bool, ErrorCode>> {
+    /// never comes back — a lease forgotten — failing past its time. Judged at `now`, an
+    /// instant of this pass: no reading of the clock. One atomic load per thread or lease
+    /// watched.
+    fn waits_to_start(&mut self, place: usize, now: Nanos) -> Option<Result<bool, ErrorCode>> {
         let mut thread_alive = false;
         let mut past = false;
-        let mut now = None;
         for waiting in self.waiting.iter().filter(|waiting| waiting.place == place) {
             if waiting.watch.is_finished() {
                 continue;
             }
             thread_alive = true;
-            let at = *now.get_or_insert_with(|| self.clock.now());
-            past |= waiting.outlived(at);
+            past |= waiting.outlived(now);
         }
         if thread_alive {
             return Some(if past {
@@ -652,23 +721,23 @@ impl ModuleHost {
                 Ok(true)
             });
         }
-        if !self.offers_wait(place) {
-            self.modules[place].held_since = None;
-            return None;
-        }
-        if !self.lease_held(place) {
+        match self.offer_wait(place) {
+            OfferWait::Nothing => {
+                self.modules[place].held_since = None;
+                return None;
+            }
             // The module that makes an offer it takes is not prepared yet: the outcome of its
             // preparation wakes node S3.
-            return Some(Ok(false));
+            OfferWait::Supplier => return Some(Ok(false)),
+            OfferWait::Lease => {}
         }
-        let at = self.clock.now();
         let module = &mut self.modules[place];
-        let since = *module.held_since.get_or_insert(at);
+        let since = *module.held_since.get_or_insert(now);
         let limit = since
             .0
             .saturating_add(module.stop_wait.0)
             .saturating_add(self.grace.0);
-        Some(if at.0 > limit {
+        Some(if now.0 > limit {
             module.held_since = None;
             Err(codes::OFFER_HELD)
         } else {
@@ -697,7 +766,7 @@ impl ModuleHost {
             if !asked {
                 continue;
             }
-            let began = self.clock.now();
+            let began = share.unit_start(&self.clock);
             if !share.may_go(began) {
                 return false;
             }
@@ -1064,11 +1133,15 @@ impl ModuleHost {
         };
         let mut inputs = self.inputs_now(place, ctx, facts)?;
         inputs.kept = kept;
+        let name = self.modules[place].present.name;
         self.post(place, inputs, true)
+            .map_err(|error| step_failed("prepare", name, &error))
     }
 
     /// Posts the preparation of the module at `place`, with `inputs`: for a new life, or
-    /// `again` for its living one, blocked. What it reads of the facts is noted as seen.
+    /// `again` for its living one, blocked. What it reads of the facts is noted as seen. A
+    /// refusal is the error with its own code — the code of the scheduler for a job refused —:
+    /// at the launch, the switch-on fails with it, whatever the length of its message.
     fn post(
         &mut self,
         place: usize,
@@ -1080,7 +1153,7 @@ impl ModuleHost {
             // A new life of the module: its handles carry its number, never given before.
             let Some(next) = next_life(self.lives) else {
                 self.modules[place].starting = true;
-                return Err(step_failed("prepare", name, &lives_exhausted(name)));
+                return Err(lives_exhausted(name));
             };
             self.lives = next;
             self.modules[place].instance = next;
@@ -1088,13 +1161,9 @@ impl ModuleHost {
         }
         let instance = self.modules[place].instance;
         let (Some(spawner), Some(opener)) = (&self.spawner, &self.opener) else {
-            return Err(step_failed(
-                "prepare",
-                name,
-                &EngineError::new(
-                    t3dd_tasks::codes::STOPPING,
-                    t3dd_base::message!("no scheduler is given to the host of the modules"),
-                ),
+            return Err(EngineError::new(
+                t3dd_tasks::codes::STOPPING,
+                t3dd_base::message!("no scheduler is given to the host of the modules"),
             ));
         };
         if !again && let Some(entry) = self.board.entries.get(place) {
@@ -1132,11 +1201,12 @@ impl ModuleHost {
             self.end_life(place, None);
         }
         spawned.map_err(|error| {
-            let code = t3dd_base::HasErrorCode::code(&error);
-            step_failed(
-                "prepare",
-                name,
-                &EngineError::new(code, t3dd_base::message!("the job was refused")),
+            EngineError::new(
+                t3dd_base::HasErrorCode::code(&error),
+                t3dd_base::message!(
+                    "the job of the preparation of the module {module} was refused",
+                    module = name.0
+                ),
             )
         })?;
         let module = &mut self.modules[place];
@@ -1149,12 +1219,14 @@ impl ModuleHost {
     /// preparation said, a failure said and recorded; the outcome of a module asked off since
     /// is dropped, its switch-on said cancelled. An outcome that is not the one of the
     /// preparation under way — a job the scheduler refused, which gives « interrupted » as it
-    /// drops, or one of a life that ended — drops without a word: one comparison.
+    /// drops, or one of a life that ended — drops without a word: one comparison. Whether it
+    /// was the outcome of the preparation under way; a failure of that preparation is the
+    /// error.
     fn take_outcome(
         &mut self,
         outcome: Outcome,
         facts: Option<&FactSet>,
-    ) -> Result<(), EngineError> {
+    ) -> Result<bool, EngineError> {
         let Outcome {
             place,
             instance,
@@ -1164,11 +1236,11 @@ impl ModuleHost {
             blocked,
         } = outcome;
         let Some(module) = self.modules.get_mut(place) else {
-            return Ok(());
+            return Ok(false);
         };
         if !matches!(module.phase, Phase::Preparing) || module.instance != instance {
             drop((prepared, offered, blocked));
-            return Ok(());
+            return Ok(false);
         }
         let name = module.present.name;
         if took > self.values.prepare_warn {
@@ -1201,23 +1273,35 @@ impl ModuleHost {
                 .take()
                 .unwrap_or((cause_of(stopped), codes::START_CANCELLED));
             self.fail_start(place, cause, code, facts);
-            return Ok(());
+            return Ok(true);
         }
         match prepared {
             Ok(prepared) => {
                 module.phase = Phase::Prepared(prepared);
-                module.offered.clear();
-                module.offered.extend(offered);
+                // Each place at the rank of its offer among those the module declares: a search
+                // of the names, once per preparation.
+                module.offered.fill(None);
+                for (name, value) in offered {
+                    let rank = module
+                        .declarations
+                        .offered()
+                        .iter()
+                        .position(|declared| *declared == name);
+                    if let Some(slot) = rank.and_then(|rank| module.offered.get_mut(rank)) {
+                        *slot = Some(value);
+                    }
+                }
                 if core::mem::take(&mut module.was_blocked) {
+                    // The state first, then the pair: a reader never sees it blocked by nothing.
                     if let Some(entry) = self.board.entries.get(place) {
-                        entry.clear_blocked();
                         entry.set_byte(StateByte::Starting);
+                        entry.clear_blocked();
                     }
                     if let Some(commands) = &self.commands {
                         crate::commands::say_unblocked(commands, place);
                     }
                 }
-                Ok(())
+                Ok(true)
             }
             Err(_) if let Some(blocked) = blocked => {
                 // Its life stays: its handles, its outbox and its threads live on.
@@ -1241,7 +1325,7 @@ impl ModuleHost {
                 if let Some(commands) = &self.commands {
                     crate::commands::say_blocked(commands, place, blocked.head);
                 }
-                Ok(())
+                Ok(true)
             }
             Err(error) => {
                 module.phase = Phase::Off;
@@ -1264,14 +1348,20 @@ impl ModuleHost {
     /// its facts go absent —, it goes back off with `cause`, never left starting; its
     /// switch-on is said failed (`module.start_failed`) unless already said; and the modules
     /// that require it and wait go off with it (`module.requirement_failed`).
-    fn fail_start(
+    pub(super) fn fail_start(
         &mut self,
         place: usize,
         cause: ChangeCause,
         code: ErrorCode,
         facts: Option<&FactSet>,
     ) {
-        let mut stack = vec![(place, code)];
+        // The modules still to fail, in the room the declaration reserved: nothing allocated, at
+        // a panic too. Each is there once at most: the dependents of a module come after it in
+        // the order of the start and are pushed in that order, so the last pushed, taken first,
+        // is never a requirement of one still waiting below it.
+        let mut stack = core::mem::take(&mut self.failing);
+        stack.clear();
+        stack.push((place, code));
         while let Some((at, code)) = stack.pop() {
             let Some(module) = self.modules.get_mut(at) else {
                 continue;
@@ -1301,11 +1391,13 @@ impl ModuleHost {
                     .is_some_and(BoardEntry::start_pending);
             self.ask(at, false);
             if !preparing {
-                if alive {
-                    self.end_life(at, facts);
-                }
+                // Off before its life ends, which forgets what a blocked module missed: a
+                // reader never sees it blocked by nothing.
                 if let Some(entry) = self.board.entries.get(at) {
                     entry.set_byte(StateByte::Off);
+                }
+                if alive {
+                    self.end_life(at, facts);
                 }
             }
             if said {
@@ -1334,6 +1426,7 @@ impl ModuleHost {
                 }
             }
         }
+        self.failing = stack;
     }
 
     /// The code of a module running at `place` panicked in `step`: the modules running that
@@ -1465,9 +1558,10 @@ impl ModuleHost {
     }
 
     /// Installs the module at `place`, prepared, in the world of `ctx`: what it registers is
-    /// kept; it is told of each of its sets with every field marked, and of the facts it reads
-    /// that changed since its preparation was posted; its flag set present, it is switched on
-    /// in the registry of the settings.
+    /// kept; it is told of each of its sets with every field marked — the values the registry
+    /// of `settings` holds for the track of the world, the copy of the world when it is not
+    /// lent —, and of the facts it reads that changed since its preparation was posted; its
+    /// flag set present, it is switched on in the registry of the settings.
     fn install_one(
         &mut self,
         place: usize,
@@ -1546,14 +1640,26 @@ impl ModuleHost {
         let sets = self.modules[place].declarations.setting_sets().len();
         for set_at in 0..sets {
             let set = self.modules[place].declarations.setting_sets()[set_at];
-            let Ok(Some(copy)) = copy_of(ctx, set) else {
-                continue;
+            // The values the registry holds for the track of the world: a pass may have changed
+            // them since the world copied them, and no pass tells them again. The copy of the
+            // world only when the registry is not lent, or does not hold the set.
+            let copy;
+            let values = match registry.and_then(|registry| registry.current(set, Some(ctx.track)))
+            {
+                Some(values) => values,
+                None => {
+                    let Ok(Some(held)) = copy_of(ctx, set) else {
+                        continue;
+                    };
+                    copy = held;
+                    &*copy
+                }
             };
             let every = FieldBits::all(set.settings.len());
             let Phase::On(running) = &mut self.modules[place].phase else {
                 return Ok(());
             };
-            if caught(|| running.settings_changed(set, &every, &*copy, ctx)).is_none() {
+            if caught(|| running.settings_changed(set, &every, values, ctx)).is_none() {
                 self.fail_running(place, ctx, registry, "settings_changed");
                 return Err(step_failed("settings_changed", name, &panicked(name)));
             }
@@ -1711,6 +1817,7 @@ impl ModuleHost {
                 .extend_from_slice(&base.settings.counts);
         }
         self.built = generation;
+        self.in_flight = Some(generation);
         self.built_set.copy_from_slice(&recipe.included);
         self.built_authority = recipe.authority;
         self.recipe_due = false;
@@ -1752,9 +1859,10 @@ impl ModuleHost {
         if !(wanted > self.built || authority != self.built_authority || self.recipe_due) {
             return true;
         }
-        // A recipe still in flight — built and not yet in force — may carry another set: the
-        // graphs it brings would come in force after the shortcut, so the shortcut waits.
-        let nothing_in_flight = self.board.generation_in_force() >= self.built;
+        // A recipe still in flight — built, neither in force nor refused yet — may carry another
+        // set: the graphs it brings would come in force after the shortcut, so the shortcut
+        // waits.
+        let nothing_in_flight = self.in_flight.is_none();
         let same =
             (0..self.modules.len()).all(|place| self.in_set(place) == self.in_force_set[place]);
         if nothing_in_flight && same && !self.recipe_due && authority == self.built_authority {
@@ -1765,15 +1873,21 @@ impl ModuleHost {
                 .counts
                 .recipe_generation
                 .store(wanted, Ordering::Release);
+            // No wake: `switch_on`, next in this pass, reads the generation in force raised
+            // here; a module still prepared is woken by its outcome.
             self.board.raise_in_force(wanted);
-            self.board.wake();
             return true;
         }
-        let began = self.clock.now();
+        let began = share.unit_start(&self.clock);
         if !share.may_go(began) {
             return false;
         }
-        let Some(mut recipe) = self.spare.take().or_else(|| self.board.recipe_back()) else {
+        let Some(mut recipe) = self
+            .spare
+            .take()
+            .or_else(|| self.board.recipe_back())
+            .or_else(|| self.board.await_recipe())
+        else {
             // Both recipes are out: the one given back wakes node S3.
             return true;
         };
@@ -1797,57 +1911,40 @@ impl ModuleHost {
             .taken()
             .iter()
             .zip(&module.suppliers)
-            .map(|(&(from, name), &supplier)| OfferToTake {
+            .map(|(&(from, name), &offer)| OfferToTake {
                 from,
                 name,
-                place: self.offer_place(supplier, name).cloned(),
+                place: self.offer_place(offer).cloned(),
             })
             .collect()
     }
 
-    /// The place of the offer `name` of the module at `supplier`, when its living life made it.
-    fn offer_place(&self, supplier: usize, name: &str) -> Option<&Arc<OfferPlace>> {
-        self.modules
-            .get(supplier)?
-            .offered
-            .iter()
-            .find(|(offered, _)| *offered == name)
-            .map(|(_, place)| place)
+    /// The place of the offer `offer` — the module that makes it, and its rank among the offers
+    /// that module declares —, when its living life made it: two indexings.
+    fn offer_place(&self, (supplier, rank): SupplierOffer) -> Option<&Arc<OfferPlace>> {
+        self.modules.get(supplier)?.offered.get(rank)?.as_ref()
     }
 
-    /// Whether the preparation of the module at `place` waits for an offer it takes: the module
-    /// that makes it is not prepared yet, or a lease of an earlier life still holds the value.
-    fn offers_wait(&self, place: usize) -> bool {
-        let module = &self.modules[place];
-        module
-            .declarations
-            .taken()
-            .iter()
-            .zip(&module.suppliers)
-            .any(|(&(_, name), &supplier)| {
-                let ready = self.modules.get(supplier).is_some_and(|supplier| {
-                    matches!(supplier.phase, Phase::Prepared(_) | Phase::On(_))
-                });
-                !ready || self.held_out(supplier, name)
-            })
-    }
-
-    /// Whether a lease of an earlier life holds the value of an offer the module at `place`
-    /// takes.
-    fn lease_held(&self, place: usize) -> bool {
-        let module = &self.modules[place];
-        module
-            .declarations
-            .taken()
-            .iter()
-            .zip(&module.suppliers)
-            .any(|(&(_, name), &supplier)| self.held_out(supplier, name))
-    }
-
-    /// Whether the value of the offer `name` of the module at `supplier` is out of its place.
-    fn held_out(&self, supplier: usize, name: &str) -> bool {
-        self.offer_place(supplier, name)
-            .is_some_and(|place| !place.is_home())
+    /// What the preparation of the module at `place` waits for among the offers it takes, in
+    /// one walk: a lease of an earlier life that still holds a value, or else a module that
+    /// makes one and is not prepared yet. Two indexings and an atomic load per offer.
+    fn offer_wait(&self, place: usize) -> OfferWait {
+        let mut wait = OfferWait::Nothing;
+        for &offer in &self.modules[place].suppliers {
+            if self
+                .offer_place(offer)
+                .is_some_and(|value| !value.is_home())
+            {
+                return OfferWait::Lease;
+            }
+            let ready = self.modules.get(offer.0).is_some_and(|supplier| {
+                matches!(supplier.phase, Phase::Prepared(_) | Phase::On(_))
+            });
+            if !ready {
+                wait = OfferWait::Supplier;
+            }
+        }
+        wait
     }
 
     /// Ends the life of the module at `place`, after its stop or when its prepared value is
@@ -1872,7 +1969,7 @@ impl ModuleHost {
         // The places of its offers go: a lease still out keeps its own, until it drops. The next
         // life starts as never blocked.
         if let Some(module) = self.modules.get_mut(place) {
-            module.offered.clear();
+            module.offered.fill(None);
             module.was_blocked = false;
         }
         if let (Some(opener), Some(module)) = (&self.opener, self.modules.get(place)) {
