@@ -1779,8 +1779,8 @@ fn threads_of(scheduler: &Scheduler) -> (u32, usize, usize) {
 
 /// TSK-F5 (§3.10): no thread is made to stand for one that waits. Under a load that makes
 /// everyone wait — every worker held, one by a blocking task, blocking tasks past their places
-/// and tasks of every band queued behind them, two attached threads asleep in a wait — the
-/// threads are those of the start, plus the two the test attached; and so after the load.
+/// and tasks of the service bands queued behind them, two attached threads asleep in a wait —
+/// the threads are those of the start, plus the two the test attached; and so after the load.
 #[test]
 fn thread_count_constant_under_load() {
     within(|| {
@@ -1818,7 +1818,8 @@ fn thread_count_constant_under_load() {
         for band in [Band::Frame, Band::Frame, Band::Service] {
             posted.push(hold(&scheduler, band, &release)?);
         }
-        // Blocking tasks wait for their place; tasks of every band wait for a worker.
+        // Blocking tasks wait for their place; tasks of the service bands wait for a worker.
+        // None of a frame: the attached threads below would run them, not sleep.
         for _ in 0..4 {
             posted.push(scheduler.spawn_boxed(Band::Service, blocking, Box::new(|_| {}))?);
         }
