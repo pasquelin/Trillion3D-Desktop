@@ -194,6 +194,7 @@ impl GpuDevice {
                 block,
             },
         );
+        // A heap takes its size: the footprint the API gives for it.
         objects.budget.take(desc.bytes);
         Ok((HeapId::from_raw(handle), native))
     }
@@ -222,10 +223,8 @@ impl GpuDevice {
             }
         });
         match made {
-            Ok((native, backing)) => {
-                if backing == Backing::Own {
-                    objects.budget.take(desc.bytes);
-                }
+            Ok((native, backing, taken)) => {
+                objects.budget.take(taken);
                 let handle = objects.buffers.publish(
                     index,
                     native,
@@ -235,7 +234,7 @@ impl GpuDevice {
                         account: desc.account,
                         name: desc.name,
                         backing,
-                        texture: None,
+                        taken,
                     },
                 );
                 Ok(BufferId::from_raw(handle))
@@ -264,10 +263,8 @@ impl GpuDevice {
             CreateRequest::Texture { desc, at }
         });
         match made {
-            Ok((native, backing)) => {
-                if backing == Backing::Own {
-                    objects.budget.take(desc.packed_bytes());
-                }
+            Ok((native, backing, taken)) => {
+                objects.budget.take(taken);
                 let handle = objects.textures.publish(
                     index,
                     native,
@@ -277,7 +274,7 @@ impl GpuDevice {
                         account: desc.account,
                         name: desc.name,
                         backing,
-                        texture: Some(*desc),
+                        taken,
                     },
                 );
                 Ok(TextureId::from_raw(handle))
@@ -293,14 +290,15 @@ impl GpuDevice {
     /// own allocation from `gpu.heap.dedicated_min_bytes` on, sub-allocated in a block below.
     /// A placed resource takes its dependant on its heap before it is made; the native calls
     /// are made outside the lock of the blocks, so that a service point never waits behind
-    /// one.
+    /// one. With what the engine took for it: the footprint of an allocation of its own, nothing
+    /// in a heap.
     fn place<'d>(
         &self,
         resource: ResourceDesc<'_>,
         kind: MemoryKind,
         at: Option<Placement>,
         request: impl Fn(Option<NativePlacement>) -> CreateRequest<'d>,
-    ) -> Result<(NativeSlot, Backing), GpuError> {
+    ) -> Result<(NativeSlot, Backing, u64), GpuError> {
         let backend = self.backend_ref();
         let objects = &self.objects;
         if let Some(at) = at {
@@ -315,6 +313,7 @@ impl GpuDevice {
                         heap: at.heap,
                         offset: at.offset,
                     },
+                    0,
                 )),
                 Err(error) => {
                     objects.dependant_left(RetiredKind::Heap, at.heap.raw());
@@ -326,14 +325,18 @@ impl GpuDevice {
         if footprint.bytes >= objects.dedicated_min_bytes()
             || footprint.bytes > objects.blocks.block_bytes()
         {
-            return Ok((backend.create(&request(None))?, Backing::Own));
+            return Ok((
+                backend.create(&request(None))?,
+                Backing::Own,
+                footprint.bytes,
+            ));
         }
         let (range, block) = self.block_range(kind, footprint)?;
         match backend.create(&request(Some(NativePlacement {
             heap: block.native,
             offset: range.offset,
         }))) {
-            Ok(slot) => Ok((slot, Backing::Block(range))),
+            Ok(slot) => Ok((slot, Backing::Block(range), 0)),
             Err(error) => {
                 objects.blocks.lock().ranges.give(range);
                 objects.dependant_left(RetiredKind::Heap, block.heap.raw());
@@ -433,7 +436,7 @@ impl GpuDevice {
         let objects = &self.objects;
         let heap = match info.backing {
             Backing::Own => {
-                objects.budget.give(info.bytes);
+                objects.budget.give(info.taken);
                 return;
             }
             Backing::Placed { heap, .. } => heap,

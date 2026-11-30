@@ -616,13 +616,20 @@ fn placed_resources_follow_the_footprint() {
     assert_eq!(device.memory_report().block_taken_bytes, footprints);
 }
 
+/// The footprint the probe gives a buffer of `bytes`.
+fn own_desc_bytes(bytes: u64) -> u64 {
+    bytes.next_multiple_of(PROBE_ALIGN)
+}
+
 #[test]
 fn budget_unread_is_said_unread() {
-    let device = probe_device(1, true);
+    // Footprints padded by the API: the engine counts them, never the descriptions.
+    let device = probe_device(PROBE_ALIGN, true);
     assert_eq!(device.memory_status().used_bytes, None);
-    let own_bytes = 8 << 20;
+    let own_desc = (8 << 20) + 1;
+    let own_bytes = own_desc_bytes(own_desc);
     let own = device
-        .create_buffer(&buffer_desc(own_bytes), None)
+        .create_buffer(&buffer_desc(own_desc), None)
         .unwrap_or_else(|error| panic!("a buffer of its own: {error}"));
     device
         .create_buffer(&buffer_desc(4_096), None)

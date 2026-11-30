@@ -42,7 +42,7 @@ use crate::binding::{SamplerDesc, ViewResource};
 use crate::device::GpuDevice;
 use crate::memory::budget::{BudgetChange, MemoryBudget, MemoryPressure};
 use crate::memory::heap::{HeapBlocks, TrimReport, account_and_name};
-use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind, TextureDesc};
+use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind};
 use crate::memory::suballoc::Range;
 use crate::memory::upload_ring::UploadRing;
 use crate::model::capability::GpuCapabilities;
@@ -109,8 +109,9 @@ pub(crate) struct ResourceInfo {
     pub(crate) name: NameId,
     /// Where its memory is.
     pub(crate) backing: Backing,
-    /// Its description, for a texture.
-    pub(crate) texture: Option<TextureDesc>,
+    /// What the engine took for it: the footprint the API gives for an allocation of its own,
+    /// nothing for a resource in a heap (the heap counts). Its release gives back the same.
+    pub(crate) taken: u64,
 }
 
 /// What a table keeps of a heap.
@@ -551,7 +552,7 @@ impl DeviceObjects {
             capabilities.profile().memory.budget_bytes,
             &options.objects.memory,
         );
-        budget.take(upload.bytes());
+        budget.take(upload.taken());
         Ok(Self {
             queues: QueueMap::of(capabilities),
             buffers: ObjectSlots::new("buffers", "gpu.objects.max_buffers", sizes.max_buffers),
@@ -725,7 +726,11 @@ impl GpuDevice {
                 }
             }
         }
-        objects.places.fetch_sub(report.released, Ordering::AcqRel);
+        if report.released != 0 {
+            // Release: the steps of the queues done for these requests happen before a
+            // destruction that takes one of their places (acquire).
+            objects.places.fetch_sub(report.released, Ordering::AcqRel);
+        }
         let waiting = objects.retiring.len() + objects.aside.len() + usize::from(held.is_some());
         report.waiting = u32::try_from(waiting).unwrap_or(u32::MAX);
         report

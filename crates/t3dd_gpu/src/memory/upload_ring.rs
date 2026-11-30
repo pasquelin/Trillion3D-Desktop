@@ -19,7 +19,7 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use crate::backend::DeviceBackend;
-use crate::backend::objects::{CreateRequest, NativeSlot, NativeWait, RegionOutcome};
+use crate::backend::objects::{CreateRequest, NativeSlot, NativeWait, RegionOutcome, ResourceDesc};
 use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, BufferUsage, MemoryKind};
 use crate::model::error::GpuError;
@@ -54,6 +54,8 @@ struct Region {
 pub struct UploadRing {
     native: NativeSlot,
     region_bytes: u64,
+    /// What the engine took for it: the footprint the API gives for its buffer.
+    taken: u64,
     regions: Box<[Region]>,
     /// The chunks refused for want of room.
     refused: AtomicU64,
@@ -77,6 +79,7 @@ impl UploadRing {
             usage: BufferUsage::COPY_SOURCE.with(BufferUsage::SHADER_READ),
             ..desc
         };
+        let taken = backend.footprint(ResourceDesc::Buffer(&desc))?.bytes;
         let native = backend.create(&CreateRequest::Buffer {
             desc: &desc,
             at: None,
@@ -85,6 +88,7 @@ impl UploadRing {
         Ok(Self {
             native,
             region_bytes: sizes.upload_bytes_per_image,
+            taken,
             regions: (0..images)
                 .map(|_| Region {
                     state: AtomicU8::new(IDLE),
@@ -110,9 +114,9 @@ impl UploadRing {
         self.region_bytes
     }
 
-    /// The bytes of the whole ring, every region.
-    pub(crate) fn bytes(&self) -> u64 {
-        self.region_bytes.saturating_mul(u64::from(self.regions()))
+    /// What the engine took for the ring: the footprint of its buffer.
+    pub(crate) fn taken(&self) -> u64 {
+        self.taken
     }
 
     /// The chunks refused for want of room since the opening.

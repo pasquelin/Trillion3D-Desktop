@@ -15,9 +15,9 @@ const PERMILLE: u64 = 1_000;
 
 /// Setting bound (gpu.images_in_flight_capacity): two images in flight at least, the one the
 /// GPU runs and the one recorded.
-pub const IMAGES_IN_FLIGHT_LOWEST: u32 = 2;
+pub(crate) const IMAGES_IN_FLIGHT_LOWEST: u32 = 2;
 /// Setting bound (gpu.images_in_flight_capacity): at most four.
-pub const IMAGES_IN_FLIGHT_HIGHEST: u32 = 4;
+pub(crate) const IMAGES_IN_FLIGHT_HIGHEST: u32 = 4;
 
 /// The setting `gpu.images_in_flight_capacity`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -34,17 +34,17 @@ pub struct GpuFlightSettings {
 }
 
 /// Setting bound (gpu.table.resource_slots): the fewest cases of the resource table.
-pub const RESOURCE_SLOTS_LOWEST: u32 = 1_024;
+pub(crate) const RESOURCE_SLOTS_LOWEST: u32 = 1_024;
 /// Setting bound (gpu.table.resource_slots): the most cases of the resource table.
-pub const RESOURCE_SLOTS_HIGHEST: u32 = 16_777_216;
+pub(crate) const RESOURCE_SLOTS_HIGHEST: u32 = 16_777_216;
 /// Setting bound (gpu.table.sampler_slots): the fewest cases of the sampler table.
-pub const SAMPLER_SLOTS_LOWEST: u32 = 16;
+pub(crate) const SAMPLER_SLOTS_LOWEST: u32 = 16;
 /// Setting bound (gpu.table.sampler_slots): the most cases of the sampler table.
-pub const SAMPLER_SLOTS_HIGHEST: u32 = 1_048_576;
+pub(crate) const SAMPLER_SLOTS_HIGHEST: u32 = 1_048_576;
 /// Setting bound (gpu.table.memory_permille): the least share of the budget.
-pub const TABLE_PERMILLE_LOWEST: u32 = 1;
+pub(crate) const TABLE_PERMILLE_LOWEST: u32 = 1;
 /// Setting bound (gpu.table.memory_permille): the most share of the budget.
-pub const TABLE_PERMILLE_HIGHEST: u32 = 200;
+pub(crate) const TABLE_PERMILLE_HIGHEST: u32 = 200;
 
 /// The settings `gpu.table.*`: the sizes of the two tables a shader reads by index.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -80,20 +80,20 @@ pub struct GpuTableSettings {
 }
 
 /// Setting bound (gpu.heap.block_bytes): the smallest block of a heap, 4 MiB.
-pub const BLOCK_BYTES_LOWEST: u64 = 4 << 20;
+pub(crate) const BLOCK_BYTES_LOWEST: u64 = 4 << 20;
 /// Setting bound (gpu.heap.block_bytes): the largest block of a heap, 1 GiB.
-pub const BLOCK_BYTES_HIGHEST: u64 = 1 << 30;
+pub(crate) const BLOCK_BYTES_HIGHEST: u64 = 1 << 30;
 /// Setting bound (gpu.heap.blocks_per_budget): the fewest blocks the budget is cut in.
-pub const BLOCKS_PER_BUDGET_LOWEST: u32 = 8;
+pub(crate) const BLOCKS_PER_BUDGET_LOWEST: u32 = 8;
 /// Setting bound (gpu.heap.blocks_per_budget): the most blocks the budget is cut in.
-pub const BLOCKS_PER_BUDGET_HIGHEST: u32 = 4_096;
+pub(crate) const BLOCKS_PER_BUDGET_HIGHEST: u32 = 4_096;
 /// Setting default (gpu.heap.blocks_per_budget): the budget cut in 64 blocks.
 pub const BLOCKS_PER_BUDGET_DEFAULT: u32 = 64;
 /// Setting bound (gpu.heap.dedicated_min_bytes): the smallest size of an allocation of its
 /// own, 64 KiB.
-pub const DEDICATED_MIN_LOWEST: u64 = 64 << 10;
+pub(crate) const DEDICATED_MIN_LOWEST: u64 = 64 << 10;
 /// Setting bound (gpu.heap.dedicated_min_bytes): the largest, 1 GiB.
-pub const DEDICATED_MIN_HIGHEST: u64 = 1 << 30;
+pub(crate) const DEDICATED_MIN_HIGHEST: u64 = 1 << 30;
 /// Setting default (gpu.heap.dedicated_min_bytes): the rule takes the block divided by this.
 pub const DEDICATED_SHARE_OF_BLOCK: u64 = 2;
 
@@ -129,13 +129,13 @@ pub struct GpuHeapSettings {
 }
 
 /// Setting bound (gpu.upload.bytes_per_image): the smallest region of the upload ring, 1 MiB.
-pub const UPLOAD_BYTES_LOWEST: u64 = 1 << 20;
+pub(crate) const UPLOAD_BYTES_LOWEST: u64 = 1 << 20;
 /// Setting bound (gpu.upload.bytes_per_image): the largest, 1 GiB.
-pub const UPLOAD_BYTES_HIGHEST: u64 = 1 << 30;
+pub(crate) const UPLOAD_BYTES_HIGHEST: u64 = 1 << 30;
 /// Setting bound (gpu.upload.memory_permille): the least share of the budget.
-pub const UPLOAD_PERMILLE_LOWEST: u32 = 1;
+pub(crate) const UPLOAD_PERMILLE_LOWEST: u32 = 1;
 /// Setting bound (gpu.upload.memory_permille): the most share of the budget.
-pub const UPLOAD_PERMILLE_HIGHEST: u32 = 200;
+pub(crate) const UPLOAD_PERMILLE_HIGHEST: u32 = 200;
 
 /// The settings `gpu.upload.*`: the ring the processor writes small data through.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -161,9 +161,9 @@ pub struct GpuUploadSettings {
 }
 
 /// Setting bound (gpu.retire.capacity): the fewest requests the queue of retirements holds.
-pub const RETIRE_CAPACITY_LOWEST: u32 = 1_024;
+pub(crate) const RETIRE_CAPACITY_LOWEST: u32 = 1_024;
 /// Setting bound (gpu.retire.capacity): the most.
-pub const RETIRE_CAPACITY_HIGHEST: u32 = 16_777_216;
+pub(crate) const RETIRE_CAPACITY_HIGHEST: u32 = 16_777_216;
 
 /// The setting `gpu.retire.capacity`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -181,12 +181,12 @@ pub struct GpuRetireSettings {
 
 /// Setting bound (gpu.bind.neutral_buffer_bytes): the smallest neutral buffer, one
 /// multiple of its step.
-pub const NEUTRAL_BUFFER_LOWEST: u32 = 16;
+pub(crate) const NEUTRAL_BUFFER_LOWEST: u32 = 16;
 /// Setting bound (gpu.bind.neutral_buffer_bytes): the largest.
-pub const NEUTRAL_BUFFER_HIGHEST: u32 = 16_777_216;
+pub(crate) const NEUTRAL_BUFFER_HIGHEST: u32 = 16_777_216;
 /// Setting bound (gpu.bind.neutral_buffer_bytes): its size is a multiple of this, the
 /// alignment of a constant read by a shader.
-pub const NEUTRAL_BUFFER_STEP: u32 = 16;
+pub(crate) const NEUTRAL_BUFFER_STEP: u32 = 16;
 
 /// The setting `gpu.bind.neutral_buffer_bytes`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -222,9 +222,9 @@ fn neutral_buffer_valid(set: &dyn SettingSetValue) -> Result<(), CombinationErro
 }
 
 /// Setting bound (gpu.memory.*): the least share of the budget a threshold sits at.
-pub const PRESSURE_PERMILLE_LOWEST: u32 = 100;
+pub(crate) const PRESSURE_PERMILLE_LOWEST: u32 = 100;
 /// Setting bound (gpu.memory.*): the whole budget.
-pub const PRESSURE_PERMILLE_HIGHEST: u32 = 1_000;
+pub(crate) const PRESSURE_PERMILLE_HIGHEST: u32 = 1_000;
 
 /// The settings `gpu.memory.*`: the two thresholds of the pressure.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -271,9 +271,9 @@ fn thresholds_ordered(set: &dyn SettingSetValue) -> Result<(), CombinationError>
 }
 
 /// Setting bound (gpu.objects.*): the fewest objects of one kind.
-pub const OBJECTS_LOWEST: u32 = 64;
+pub(crate) const OBJECTS_LOWEST: u32 = 64;
 /// Setting bound (gpu.objects.*): the most objects of one kind.
-pub const OBJECTS_HIGHEST: u32 = 16_777_216;
+pub(crate) const OBJECTS_HIGHEST: u32 = 16_777_216;
 /// Setting default (gpu.objects.*): the pipelines and the acceleration structures; a whole
 /// game counts a few thousands of each.
 pub const OBJECTS_PIPELINES_AND_ACCELS: u32 = 65_536;
@@ -299,21 +299,21 @@ pub struct GpuHandleSettings {
               takes_effect = reload(module, reason = "the tables of handles are reserved at the opening"))]
     pub max_textures: Option<u32>,
 
-    /// The pipelines. Empty: the rule, 65 536.
+    /// The pipelines.
     #[reflect(range(OBJECTS_LOWEST..=OBJECTS_HIGHEST), unit = "count(objects)")]
-    #[setting(default = None, machine = none,
+    #[setting(default = OBJECTS_PIPELINES_AND_ACCELS, machine = none,
               origin = "to_measure: in P3; a whole game counts a few thousands",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the tables of handles are reserved at the opening"))]
-    pub max_pipelines: Option<u32>,
+    pub max_pipelines: u32,
 
-    /// The acceleration structures. Empty: the rule, 65 536.
+    /// The acceleration structures.
     #[reflect(range(OBJECTS_LOWEST..=OBJECTS_HIGHEST), unit = "count(objects)")]
-    #[setting(default = None, machine = none,
+    #[setting(default = OBJECTS_PIPELINES_AND_ACCELS, machine = none,
               origin = "to_measure: in P3; a whole game counts a few thousands",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the tables of handles are reserved at the opening"))]
-    pub max_accels: Option<u32>,
+    pub max_accels: u32,
 
     /// The heaps, the blocks of the device's own heaps included. Empty: the rule, the budget ÷
     /// `gpu.heap.block_bytes`.
@@ -451,8 +451,14 @@ impl ObjectOptions {
                 .clamp(NEUTRAL_BUFFER_LOWEST, NEUTRAL_BUFFER_HIGHEST),
             max_buffers: objects(self.objects.max_buffers, resource_slots),
             max_textures: objects(self.objects.max_textures, resource_slots),
-            max_pipelines: objects(self.objects.max_pipelines, OBJECTS_PIPELINES_AND_ACCELS),
-            max_accels: objects(self.objects.max_accels, OBJECTS_PIPELINES_AND_ACCELS),
+            max_pipelines: self
+                .objects
+                .max_pipelines
+                .clamp(OBJECTS_LOWEST, OBJECTS_HIGHEST),
+            max_accels: self
+                .objects
+                .max_accels
+                .clamp(OBJECTS_LOWEST, OBJECTS_HIGHEST),
             max_heaps: objects(self.objects.max_heaps, heaps_rule),
         }
     }
