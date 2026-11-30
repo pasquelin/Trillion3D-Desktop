@@ -435,3 +435,38 @@ fn a_quick_off_then_on_keeps_the_module_systems() -> Outcome {
     scheduler.stop();
     Ok(())
 }
+
+static SPARED_LOG: Log = Log::new();
+static SPARED: Witness = witness("spared", &SPARED_LOG);
+static SPARED_OTHER: Witness = witness("spared_other", &SPARED_LOG);
+static P_SPARED: PresentModule = present("spared", &[], &SPARED);
+static P_SPARED_OTHER: PresentModule = present("spared_other", &[], &SPARED_OTHER);
+
+/// A module prepared whose graphs are in force, not yet installed, is not failed by the
+/// refusal of the graphs of a later switch-on of another module: only that one fails.
+#[test]
+fn a_refusal_spares_a_module_whose_graphs_are_in_force() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_SPARED, &P_SPARED_OTHER], false, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "spared", true, 31)?;
+    assert!(serve_until_prepared(&mut host, &mut ctx, &SPARED_LOG, 1));
+    // Its graphs come in force; node S3 has not installed it yet.
+    host.graphs_in_force(host.board().wanted_generation());
+    ask(&host, "spared_other", true, 32)?;
+    host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
+    assert_eq!(
+        host.board().state_of("spared_other"),
+        Some(ModuleState::Off)
+    );
+    assert_eq!(host.board().state_of("spared"), Some(ModuleState::Starting));
+    assert_eq!(serve_only(&mut host, &mut ctx).installed, 1);
+    assert_eq!(host.board().state_of("spared"), Some(ModuleState::On));
+    scheduler.stop();
+    Ok(())
+}

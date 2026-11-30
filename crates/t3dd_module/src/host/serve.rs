@@ -276,7 +276,8 @@ impl ModuleHost {
 
     /// The graphs of generation `generation` were refused with `code` — their compilation
     /// failed, their binding was refused twice, their installation was refused: each switch-on
-    /// marked at most `generation` that waits fails (`module.start_failed`, code
+    /// marked above the generation in force and at most `generation`, which waits for graphs,
+    /// fails (`module.start_failed`, code
     /// `module.graphs_refused`), and the generation wanted rises, since those modules leave the
     /// set wanted. With no switch-on to fail, the refusal is said once for the generation and
     /// kept for `module.status`; the graphs in force stay.
@@ -286,9 +287,17 @@ impl ModuleHost {
         if self.board.authority_waited().is_some() {
             counts.authority_refused.store(true, Ordering::Release);
         }
+        // Only a switch-on that waits for graphs fails: one whose graphs are in force already
+        // goes on, the refusal of the graphs of another set changes nothing for it.
+        let in_force = self.board.generation_in_force();
         let mut failed = false;
         for place in 0..self.modules.len() {
-            if self.waits_for_graphs(place, generation) {
+            let above = self
+                .board
+                .entries
+                .get(place)
+                .is_some_and(|entry| entry.mark() > in_force);
+            if above && self.waits_for_graphs(place, generation) {
                 failed = true;
                 self.fail_start(place, ChangeCause::Failure, codes::GRAPHS_REFUSED, None);
             }
