@@ -5,8 +5,8 @@
 
 use super::test_kit::{NONE, canvas, center, click, drag, text};
 use super::{
-    ColorField, ColorIntent, Event, Intent, Key, Level, Look, MenuButton, MenuEntry, MenuItem,
-    Placement, Rect, Select, SurfaceKeys, Tip, Tooltip,
+    ColorField, ColorIntent, Combo, ComboIntent, Event, FieldKind, Intent, Key, Level, Look,
+    MenuButton, MenuEntry, MenuItem, Placement, Rect, Select, SurfaceKeys, Tip, Tooltip,
 };
 use crate::canvas::Canvas;
 
@@ -410,4 +410,63 @@ fn a_picker_opened_again_allocates_nothing() {
     open_draw_close(&mut field);
     let counted = allocation_counter::measure(|| open_draw_close(&mut field));
     assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+const NAMES: [&str; 4] = ["Bois clair", "Bois sombre", "Pierre", "Bois flotté"];
+
+#[test]
+fn a_field_that_proposes_opens_its_list_in_a_surface_and_keeps_the_text_typed() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let rect = Rect::new(20, 20, 200, look.control);
+    let mut combo = Combo::new(FieldKind::Text, "", 64);
+    let typing = |combo: &mut Combo, event| combo.event_field(event, (&text, &look), rect, &NAMES);
+    for event in click(center(rect)) {
+        typing(&mut combo, event);
+    }
+    assert_eq!(typing(&mut combo, Event::Text("bois")), ComboIntent::Edited);
+    let Some(surface) = combo.surface((&text, &look), &NAMES) else {
+        panic!("open as it is typed");
+    };
+    let lines = 3 * look.control + 2 * look.menu_gap + 2 * look.menu_padding;
+    assert_eq!(surface.size.1, lines, "the three lines found");
+    assert_eq!(
+        surface.keys,
+        SurfaceKeys::Shares,
+        "the text stays in the field"
+    );
+    // The wheel of its window closes it.
+    assert_eq!(
+        typing(&mut combo, Event::Wheel(center(rect), 10.0)),
+        ComboIntent::None
+    );
+    assert!(combo.surface((&text, &look), &NAMES).is_none());
+    // A line lit, then a letter more: no line lit any more, Enter keeps what is typed.
+    typing(&mut combo, Event::Text(" "));
+    typing(&mut combo, Event::Key(Key::Down, NONE));
+    typing(&mut combo, Event::Text("s"));
+    assert_eq!(
+        typing(&mut combo, Event::Key(Key::Enter, NONE)),
+        ComboIntent::Submitted
+    );
+    // A line chosen in its own pixels fills the field.
+    for event in click(center(rect)) {
+        typing(&mut combo, event);
+    }
+    typing(
+        &mut combo,
+        Event::Key(Key::Letter('a'), super::test_kit::COMMAND),
+    );
+    typing(&mut combo, Event::Text("flo"));
+    let Some(surface) = combo.surface((&text, &look), &NAMES) else {
+        panic!("open");
+    };
+    let placed = surface.place(WORK);
+    let size = (placed.w, placed.h);
+    let [down, up] = click(line_middle(&look, 0));
+    combo.event_surface(down, (&text, &look), (rect, &NAMES), size);
+    assert_eq!(
+        combo.event_surface(up, (&text, &look), (rect, &NAMES), size),
+        ComboIntent::Chosen(3)
+    );
+    assert_eq!(combo.text(), "Bois flotté");
 }
