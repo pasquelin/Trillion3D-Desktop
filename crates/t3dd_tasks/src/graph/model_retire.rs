@@ -14,12 +14,26 @@
 //!
 //! The play: the body of installation 1 is listed and its task posted; two participants
 //! behind it rest, one installation lists the body of installation 2, and the task runs, all
-//! at once. Then, as the engine does, each participant still behind rests (woken by the task,
+//! at once; the thread of the second rest then tries once to take a token waiting and plays
+//! its task, so that two tasks may run at once, the second during a turn that comes again of
+//! the first. Then, as the engine does, each participant still behind rests (woken by the task,
 //! or at its next work), and every task posted runs. Every participant is then clean of every
-//! installation: no body may be left in the list. What the play takes as given, and does not
-//! check: every participant behind rests again (the wakes of the task are not played), the
-//! participants keep their places, every post is taken, and the tasks posted during the play
-//! run after it, one at a time.
+//! installation: no body may be left in the list, and no two tokens ever wait at once. What
+//! the play takes as given, and does not check: every participant behind rests again (the
+//! wakes of the task are not played), every post is taken, and the tasks posted during the
+//! play but the one taken run after it, one at a time. A second play takes a place again: a
+//! newcomer announces the last installation (`announce_taken`) before it borrows a cell, and
+//! the task never frees the graph it read there.
+//!
+//! What it proves, and what it does not. The checker joins to each `SeqCst` fence the whole
+//! causality of the fences before it: stronger than the rule of the language. A play that
+//! passes thus proves, alone, nothing that rests on the fences of the protocol — the rest that
+//! announces against the task that puts a body back: for that, the proof written by hand with
+//! the rules of the language alone, in the account of the lot, is what holds. It proves what
+//! does not rest on that strength: the exchanges of the flag, the count of the tokens and
+//! their bound, the turn that comes again, the place taken, which needs no fence. And every
+//! interleaving it plays is one the language allows: a fault it finds is real, and each rule
+//! taken out is found at fault.
 
 use loom::sync::Arc;
 use loom::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
