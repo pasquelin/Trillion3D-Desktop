@@ -2,7 +2,7 @@
 
 use t3dd_command::{command_args, command_result, command_set};
 
-use crate::features::{RefusedCall, TargetReport};
+use crate::features::{RefusedCall, Selection, TargetReport};
 
 /// The arguments of `dev.features.list`.
 #[command_args]
@@ -38,8 +38,22 @@ pub enum TargetSelection {
     #[default]
     #[reflect(rename = "socle")]
     Foundation,
+    /// The crates beyond the foundation that carry code of Apple's phone and tablet systems,
+    /// with their tests, for `aarch64-apple-ios`, then analysed.
+    AppleMobile,
     /// The crates marked `web-target = true`, for `wasm32-unknown-unknown`, then analysed.
     Web,
+}
+
+impl TargetSelection {
+    /// The selection the tool compiles.
+    fn to_selection(self) -> Selection {
+        match self {
+            Self::Foundation => Selection::Foundation,
+            Self::AppleMobile => Selection::AppleMobile,
+            Self::Web => Selection::Web,
+        }
+    }
 }
 
 /// The arguments of `dev.target.check`.
@@ -47,7 +61,7 @@ pub enum TargetSelection {
 #[reflect(name = "dev.target_check_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TargetCheckArgs {
-    /// The selection: `socle` or `web`; required.
+    /// The selection: `socle`, `apple_mobile` or `web`; required.
     pub selection: Option<TargetSelection>,
 }
 
@@ -208,7 +222,10 @@ pub mod commands {
     ///
     /// `socle`: the crates of `kind = "socle"` for an iOS and an Android target, without
     /// linking (the C compiler and archiver of the Android kit named by
-    /// `CC_aarch64_linux_android` and `AR_aarch64_linux_android`). `web`: the crates marked
+    /// `CC_aarch64_linux_android` and `AR_aarch64_linux_android`). `apple_mobile`: the crates
+    /// beyond the foundation that carry code of Apple's phone and tablet systems (the Metal
+    /// layer, the external entry point), every target of each, for `aarch64-apple-ios`, then
+    /// analysed with the workspace's lints. `web`: the crates marked
     /// `web-target = true` for `wasm32-unknown-unknown`, then analysed with
     /// `tools/clippy-web/clippy.toml`. A target not installed is refused (`unavailable`,
     /// `details.reason` = `target_missing`), as a missing compiler of the kit
@@ -222,9 +239,9 @@ pub mod commands {
         result: &mut TargetCheckReport,
         _ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let web = selection_of(args)? == TargetSelection::Web;
+        let selection = selection_of(args)?.to_selection();
         let start = start_directory()?;
-        let report = check_targets(&start, web, &mut io::stderr())
+        let report = check_targets(&start, selection, &mut io::stderr())
             .map_err(|error| command_error(&error, STEP_FAILED))?;
         let failed = report.failed();
         *result = TargetCheckReport::of(report);
@@ -243,7 +260,9 @@ pub mod commands {
     fn selection_of(args: &TargetCheckArgs) -> Result<TargetSelection, CommandError> {
         args.selection.ok_or_else(|| {
             command_error(
-                &Error::Usage("`selection` is `socle` or `web`, and must be given".to_owned()),
+                &Error::Usage(
+                    "`selection` is `socle`, `apple_mobile` or `web`, and must be given".to_owned(),
+                ),
                 STEP_FAILED,
             )
         })
@@ -254,6 +273,10 @@ pub mod commands {
     pub fn check_plan(args: &TargetCheckArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let (selection, analysis) = match selection_of(args)? {
             TargetSelection::Web => ("web", ", then analyses it with `cargo clippy`"),
+            TargetSelection::AppleMobile => (
+                "apple_mobile",
+                ", with every target of each crate, then analyses it with `cargo clippy`",
+            ),
             TargetSelection::Foundation => ("socle", ""),
         };
         Ok(Plan {

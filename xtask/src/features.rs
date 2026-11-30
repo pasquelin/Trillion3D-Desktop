@@ -4,9 +4,11 @@
 //!   Cargo takes with `--workspace`. Every feature, but those tied to other systems (DEC-117)
 //!   and those that turn such a feature on. The steps of `tools/check.sh` that built with
 //!   `--all-features` pass this list instead.
-//! - `dev.target.check`, selection `socle` or `web`: the crates of the foundation compiled for
-//!   the phone targets, and the crates the web target compiles, compiled and analysed for it
-//!   (DEC-142, DEC-211). The targets are not installed by the tooling; only the continuous
+//! - `dev.target.check`, selection `socle`, `apple_mobile` or `web`: the crates of the
+//!   foundation compiled for the phone targets; the crates beyond the foundation that carry code
+//!   of Apple's phone and tablet systems compiled, with their tests, and analysed for iOS; and the
+//!   crates the web target compiles, compiled and analysed for it (DEC-142, DEC-211). The
+//!   targets are not installed by the tooling; only the continuous
 //!   integration installs them. A target that is missing is refused, before anything is
 //!   compiled, and so is a phone target whose C compiler is not named
 //!   ([`KIT_COMPILER_TARGETS`]). A step that fails says which, with the crates it refused and,
@@ -35,7 +37,29 @@ const FEATURE_SEPARATOR: &str = ",";
 /// compiles C: `t3dd_collections` depends on `t3dd_alloc`, whose allocator, mimalloc, is
 /// written in C. For iOS, the compiler of Apple's kit serves; for Android, the compiler of
 /// the Android kit, named by its variables ([`KIT_COMPILER_TARGETS`]).
-pub const PHONE_TARGETS: &[&str] = &["aarch64-apple-ios", "aarch64-linux-android"];
+pub const PHONE_TARGETS: &[&str] = &[IOS_TARGET, "aarch64-linux-android"];
+
+/// The target of iOS and iPadOS (DEC-148): the first of [`PHONE_TARGETS`], and the one of
+/// [`APPLE_MOBILE_TARGETS`].
+const IOS_TARGET: &str = "aarch64-apple-ios";
+
+/// The targets the selection `apple_mobile` compiles for: iOS and iPadOS, one target. tvOS and
+/// visionOS wait for an interface to try them on (DEC-256).
+pub const APPLE_MOBILE_TARGETS: &[&str] = &[IOS_TARGET];
+
+/// The crates beyond the foundation that carry code of Apple's phone and tablet systems, which
+/// the selection `socle` does not reach: compiled, with their tests, and analysed for
+/// [`APPLE_MOBILE_TARGETS`] by the selection `apple_mobile` (DEC-142: a path that does not run
+/// on the machine is compiled at each check). The Metal layer, whose surface takes a view of
+/// UIKit there (docs/design/gpu.md §12, "le chemin UIKit compilé"), and the external entry
+/// point of a host, which reads its system's limits through `sysctl` there. A crate of the
+/// engine that names one of those systems joins this list, or the foundation: a test of the
+/// tool checks it.
+pub const APPLE_MOBILE_CRATES: &[&str] = &["t3dd_link", "t3dd_metal_bridge"];
+
+/// The option of Cargo that compiles every target of a package: its library, its tests, its
+/// examples and its benchmarks.
+const EVERY_TARGET_OPTION: &str = "--all-targets";
 
 /// The targets whose C compiler and archiver are those of the target's own kit, which the
 /// build scripts do not find by themselves: each must be named by its variables
@@ -117,7 +141,8 @@ const REFUSING_LEVELS: &[&str] = &["error", "warning"];
 pub enum TargetStep {
     /// The compilation for the targets.
     Check,
-    /// The analysis for the web.
+    /// The analysis: for the web, with its configuration; for Apple's phones and tablets, with
+    /// the configuration the workspace's own analysis takes.
     Analysis,
 }
 
@@ -128,6 +153,48 @@ impl TargetStep {
             Self::Check => "check",
             Self::Analysis => "clippy",
         }
+    }
+}
+
+/// A selection of `dev.target.check`: which crates, for which targets, and how.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    /// The crates of `kind = "socle"`, their libraries, for [`PHONE_TARGETS`].
+    Foundation,
+    /// The crates of [`APPLE_MOBILE_CRATES`], every target of each (their tests among them),
+    /// for [`APPLE_MOBILE_TARGETS`], then analysed.
+    AppleMobile,
+    /// The crates marked `web-target = true`, their libraries, for [`WEB_TARGET`], then
+    /// analysed for the web.
+    Web,
+}
+
+impl Selection {
+    /// The targets it compiles for, in order.
+    fn targets(self) -> &'static [&'static str] {
+        match self {
+            Self::Foundation => PHONE_TARGETS,
+            Self::AppleMobile => APPLE_MOBILE_TARGETS,
+            Self::Web => &[WEB_TARGET],
+        }
+    }
+
+    /// The names of the members it takes; `apple_mobile` names those of
+    /// [`Selection::AppleMobile`]: [`APPLE_MOBILE_CRATES`], or a witness in a test.
+    fn crates(self, members: &[Package], apple_mobile: &[&str]) -> Vec<String> {
+        match self {
+            Self::Foundation => selected(members, |member| member.is_kind(KIND_SOCLE)),
+            Self::AppleMobile => selected(members, |member| {
+                apple_mobile.contains(&member.name.as_str())
+            }),
+            Self::Web => selected(members, |member| member.web_target),
+        }
+    }
+
+    /// Whether it compiles every target of its crates, their tests among them: code written
+    /// under `cfg(test)` for a system the machine is not would otherwise never be compiled.
+    fn every_target(self) -> bool {
+        self == Self::AppleMobile
     }
 }
 
@@ -216,31 +283,29 @@ pub fn features_argument(permitted: &[String]) -> String {
     }
 }
 
-/// Compiles a selection of the workspace that contains `directory` for its targets: the
-/// crates of the web target when `web`, the crates of the foundation otherwise. What the
-/// compiler says is written on `echo` as it comes.
-pub fn check_targets(directory: &Path, web: bool, echo: &mut dyn Write) -> Result<TargetReport> {
-    let (workspace, members) = manifest::read_workspace(directory)?;
-    target_check(&workspace.root, &members, web, echo)
-}
-
-/// Compiles the selection of `dev.target.check` for each of its targets, then, for the web,
-/// analyses it. A selection that holds no crate passes, with nothing compiled. One compilation
-/// per target: what a message refuses belongs to the target it was compiled for.
-fn target_check(
-    root: &Path,
-    members: &[Package],
-    web: bool,
+/// Compiles `selection` of the workspace that contains `directory` for its targets, and
+/// analyses it when it is analysed. What the compiler says is written on `echo` as it comes.
+pub fn check_targets(
+    directory: &Path,
+    selection: Selection,
     echo: &mut dyn Write,
 ) -> Result<TargetReport> {
-    let (crates, targets): (_, &[&'static str]) = if web {
-        (selected(members, |member| member.web_target), &[WEB_TARGET])
-    } else {
-        (
-            selected(members, |member| member.is_kind(KIND_SOCLE)),
-            PHONE_TARGETS,
-        )
-    };
+    let (workspace, members) = manifest::read_workspace(directory)?;
+    let crates = selection.crates(&members, APPLE_MOBILE_CRATES);
+    target_check(&workspace.root, selection, crates, echo)
+}
+
+/// Compiles `crates`, the crates of `selection`, for each of its targets, then, for the web and
+/// for Apple's phones and tablets, analyses them. A selection that holds no crate passes, with
+/// nothing compiled. One compilation per target: what a message refuses belongs to the target
+/// it was compiled for.
+fn target_check(
+    root: &Path,
+    selection: Selection,
+    crates: Vec<String>,
+    echo: &mut dyn Write,
+) -> Result<TargetReport> {
+    let targets = selection.targets();
     let mut report = TargetReport {
         crates,
         targets: Vec::new(),
@@ -252,23 +317,41 @@ fn target_check(
         std::env::var_os(name).is_some_and(|value| !value.is_empty())
     })?;
     require_targets(root, targets)?;
-    let selection: Vec<&str> = report
+    let mut chosen: Vec<&str> = report
         .crates
         .iter()
         .flat_map(|name| ["--package", name.as_str()])
         .collect();
+    if selection.every_target() {
+        chosen.push(EVERY_TARGET_OPTION);
+    }
     for target in targets {
         let mut outcome = TargetOutcome::new(target);
         let mut check = cargo_for_target(root, TargetStep::Check, target);
-        check.args(&selection);
+        check.args(&chosen);
         run_step(TargetStep::Check, &mut check, &mut outcome, echo)?;
-        if web && outcome.failed_step.is_none() {
-            let mut analysis = web_analysis(root, target, &selection);
+        let analysis = match selection {
+            Selection::Foundation => None,
+            Selection::AppleMobile => Some(ordinary_analysis(root, target, &chosen)),
+            Selection::Web => Some(web_analysis(root, target, &chosen)),
+        };
+        if let Some(mut analysis) = analysis
+            && outcome.failed_step.is_none()
+        {
             run_step(TargetStep::Analysis, &mut analysis, &mut outcome, echo)?;
         }
         report.targets.push(outcome);
     }
     Ok(report)
+}
+
+/// The Cargo command of the analysis of the crates of `chosen` (`--package` and a name, in
+/// turn, then the options of the selection), run at `root` for `target`, with the configuration
+/// the workspace's own analysis takes: its lints, none of the web's.
+fn ordinary_analysis(root: &Path, target: &str, chosen: &[&str]) -> process::Command {
+    let mut analysis = cargo_for_target(root, TargetStep::Analysis, target);
+    analysis.arg("--no-deps").args(chosen);
+    analysis
 }
 
 /// The Cargo command of the analysis for the web of the crates of `selection` (`--package`
@@ -544,12 +627,16 @@ mod tests {
         Ok(())
     }
 
-    /// Runs `dev.target.check` on a workspace of one crate, `witness`, whose manifest carries
-    /// `metadata` and whose library is `source`: what it reports. Any error, a missing target
-    /// among them, is the test's.
+    /// The name of the one crate of the workspace [`target_check_of`] writes.
+    const WITNESS: &str = "witness";
+
+    /// Runs `dev.target.check` with `selection` on a workspace of one crate, [`WITNESS`],
+    /// whose manifest carries `metadata` and whose library is `source`: what it reports. The
+    /// selection `apple_mobile` names the witness. Any error, a missing target among them, is
+    /// the test's.
     fn target_check_of(
         label: &str,
-        web: bool,
+        selection: Selection,
         metadata: &str,
         source: &str,
     ) -> Result<TargetReport> {
@@ -560,7 +647,7 @@ mod tests {
         )?;
         directory.write(
             "witness/Cargo.toml",
-            &package_manifest("witness", &format!("[package.metadata.t3dd]\n{metadata}\n")),
+            &package_manifest(WITNESS, &format!("[package.metadata.t3dd]\n{metadata}\n")),
         )?;
         directory.write("witness/src/lib.rs", &format!("//! A witness.\n{source}"))?;
         // The configuration of the analysis for the web, as the repository writes it.
@@ -576,7 +663,9 @@ mod tests {
                 .args(["generate-lockfile", "--offline"])
                 .current_dir(directory.path()),
         )?;
-        check_targets(directory.path(), web, &mut std::io::stderr())
+        let (workspace, members) = manifest::read_workspace(directory.path())?;
+        let crates = selection.crates(&members, &[WITNESS]);
+        target_check(&workspace.root, selection, crates, &mut std::io::stderr())
     }
 
     /// The analysis for the web sets its condition of compilation among the options it gives
@@ -686,13 +775,13 @@ mod tests {
             "/// Now.\n{expectation}\n\
              pub fn now() -> std::time::Instant {{\n    std::time::Instant::now()\n}}\n"
         );
-        let stated = target_check_of("web-expected", true, &declared, &expected)?;
+        let stated = target_check_of("web-expected", Selection::Web, &declared, &expected)?;
         assert!(!stated.failed(), "{stated:?}");
         // The same expectation, on a function that calls nothing the lists refuse.
         let unmet = format!(
             "/// Twice.\n{expectation}\npub fn twice(value: u32) -> u32 {{\n    value * 2\n}}\n"
         );
-        let report = target_check_of("web-unmet", true, &declared, &unmet)?;
+        let report = target_check_of("web-unmet", Selection::Web, &declared, &unmet)?;
         let [refused] = report.targets.as_slice() else {
             panic!("one target, not {report:?}");
         };
@@ -708,13 +797,13 @@ mod tests {
                      std::time::Instant::now()\n}\n";
         let file = "/// Read.\npub fn read() -> Vec<u8> {\n    \
                     std::fs::read(\"a\").unwrap_or_default()\n}\n";
-        let passed = target_check_of("web-clean", true, &declared, clean)?;
+        let passed = target_check_of("web-clean", Selection::Web, &declared, clean)?;
         assert!(!passed.failed(), "{passed:?}");
         assert_eq!(passed.crates, ["witness"]);
         assert_eq!(passed.targets.len(), 1);
         // Both compile for the web: the analysis refuses them, at the line of the call.
         for (label, source) in [("web-clock", clock), ("web-file", file)] {
-            let report = target_check_of(label, true, &declared, source)?;
+            let report = target_check_of(label, Selection::Web, &declared, source)?;
             let [refused] = report.targets.as_slice() else {
                 panic!("{label}: one target, not {report:?}");
             };
@@ -742,9 +831,9 @@ mod tests {
         let clean = "/// Twice.\npub fn twice(value: u32) -> u32 {\n    value * 2\n}\n";
         let unguarded = "/// What macOS adds to a file's metadata.\n\
                          pub use std::os::macos::fs::MetadataExt;\n";
-        let passed = target_check_of("phone-clean", false, socle, clean)?;
+        let passed = target_check_of("phone-clean", Selection::Foundation, socle, clean)?;
         assert!(!passed.failed(), "{passed:?}");
-        let report = target_check_of("phone-unguarded", false, socle, unguarded)?;
+        let report = target_check_of("phone-unguarded", Selection::Foundation, socle, unguarded)?;
         let targets: Vec<&str> = report
             .targets
             .iter()
@@ -756,6 +845,149 @@ mod tests {
             assert_eq!(refused.failed_step, Some(TargetStep::Check), "{refused:?}");
             assert_eq!(refused.refused_crates, ["witness"], "{refused:?}");
         }
+        Ok(())
+    }
+
+    /// Run by the `mobile-targets` step, where the continuous integration installs the
+    /// targets: a crate of the selection `apple_mobile` that calls what macOS only has,
+    /// unguarded, is refused at the compilation, in its library as in its tests; one that the
+    /// analysis warns of is refused at the analysis; a clean one passes both.
+    #[test]
+    #[ignore = "run by the mobile-targets step: needs the aarch64-apple-ios target"]
+    fn apple_mobile_target_refuses_an_unguarded_system_call() -> Result<()> {
+        let clean = "/// Twice.\npub fn twice(value: u32) -> u32 {\n    value * 2\n}\n";
+        let passed = target_check_of("apple-clean", Selection::AppleMobile, "", clean)?;
+        assert!(!passed.failed(), "{passed:?}");
+        assert_eq!(passed.crates, [WITNESS]);
+        let targets: Vec<&str> = passed
+            .targets
+            .iter()
+            .map(|outcome| outcome.target)
+            .collect();
+        assert_eq!(targets, APPLE_MOBILE_TARGETS);
+        let unguarded = "/// What macOS adds to a file's metadata.\n\
+                         pub use std::os::macos::fs::MetadataExt;\n";
+        // The same call in the tests only: refused because the selection compiles them too.
+        let in_tests = format!(
+            "{clean}#[cfg(test)]\nmod tests {{\n    use std::os::macos::fs::MetadataExt as _;\n}}\n"
+        );
+        // A `return` the analysis finds needless: the compilation passes, the analysis warns.
+        let needless = "/// Twice.\npub fn twice(value: u32) -> u32 {\n    return value * 2;\n}\n";
+        for (label, source, step) in [
+            ("apple-unguarded", unguarded, TargetStep::Check),
+            ("apple-in-tests", in_tests.as_str(), TargetStep::Check),
+            ("apple-analysis", needless, TargetStep::Analysis),
+        ] {
+            let report = target_check_of(label, Selection::AppleMobile, "", source)?;
+            let [refused] = report.targets.as_slice() else {
+                panic!("{label}: one target, not {report:?}");
+            };
+            assert_eq!(refused.failed_step, Some(step), "{label}: {refused:?}");
+            assert_eq!(refused.refused_crates, [WITNESS], "{label}: {refused:?}");
+        }
+        Ok(())
+    }
+
+    /// On the real workspace, the selection `apple_mobile` holds every crate of its list, the
+    /// Metal layer among them, compiled with their tests for the target of iOS and iPadOS: a
+    /// crate of the list renamed or removed would otherwise leave the step passing with less
+    /// compiled.
+    #[test]
+    fn apple_mobile_selection_holds_the_metal_layer() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (_, members) = manifest::read_workspace(root)?;
+        let mut crates = Selection::AppleMobile.crates(&members, APPLE_MOBILE_CRATES);
+        crates.sort_unstable();
+        let mut listed = APPLE_MOBILE_CRATES.to_vec();
+        listed.sort_unstable();
+        assert_eq!(crates, listed);
+        assert!(
+            crates.iter().any(|name| name == "t3dd_metal_bridge"),
+            "{crates:?}"
+        );
+        assert_eq!(Selection::AppleMobile.targets(), ["aarch64-apple-ios"]);
+        assert!(Selection::AppleMobile.every_target());
+        Ok(())
+    }
+
+    /// Every crate of the engine whose manifest or Rust sources name a condition true on iOS and
+    /// iPadOS (one of `marks`) is compiled for them by the step `mobile-targets`: of the
+    /// foundation or a dependency of one (selection `socle`), or in [`APPLE_MOBILE_CRATES`]
+    /// (selection `apple_mobile`). The crates of the tools, never in a program a host runs, are
+    /// left out. A crate that gains code for those systems and is reached by neither selection
+    /// fails here: add it to the list. The marks are read as `rustfmt` writes a condition.
+    #[test]
+    fn every_engine_crate_with_code_of_apple_mobile_systems_is_compiled_for_them() -> Result<()> {
+        // The folder, under the root, of the crates of the engine (`crates/*` in the manifest of
+        // the workspace).
+        const ENGINE_FOLDER: &str = "crates";
+        let marks = ["target_os = \"ios\"", "target_vendor = \"apple\""];
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (workspace, members) = manifest::read_workspace(root)?;
+        let is_member = |name: &str| members.iter().any(|member| member.name == name);
+        // The foundation and what its libraries depend on, in the workspace.
+        let mut reached: Vec<&str> = members
+            .iter()
+            .filter(|member| member.is_kind(KIND_SOCLE))
+            .map(|member| member.name.as_str())
+            .collect();
+        let mut next = 0;
+        while let Some(name) = reached.get(next).copied() {
+            next += 1;
+            let Some(member) = members.iter().find(|member| member.name == name) else {
+                continue;
+            };
+            for dependency in &member.dependencies {
+                if dependency.kind == crate::workspace::DependencyKind::Normal
+                    && is_member(&dependency.name)
+                    && !reached.contains(&dependency.name.as_str())
+                {
+                    reached.push(dependency.name.as_str());
+                }
+            }
+        }
+        let engine = workspace.root.join(ENGINE_FOLDER);
+        let mut missing = Vec::new();
+        for member in &members {
+            let name = member.name.as_str();
+            if !member.manifest.starts_with(&engine)
+                || member.is_kind(manifest::KIND_TOOL)
+                || reached.contains(&name)
+                || APPLE_MOBILE_CRATES.contains(&name)
+            {
+                continue;
+            }
+            let mut read = vec![member.manifest.clone()];
+            let mut folders: Vec<std::path::PathBuf> = member
+                .manifest
+                .parent()
+                .into_iter()
+                .map(Path::to_path_buf)
+                .collect();
+            while let Some(folder) = folders.pop() {
+                for entry in std::fs::read_dir(&folder).map_err(Error::io("read", &folder))? {
+                    let path = entry.map_err(Error::io("read", &folder))?.path();
+                    if path.is_dir() {
+                        folders.push(path);
+                    } else if path
+                        .extension()
+                        .is_some_and(|extension| extension == crate::math_api::RUST_EXTENSION)
+                    {
+                        read.push(path);
+                    }
+                }
+            }
+            for path in read {
+                let text = std::fs::read_to_string(&path).map_err(Error::io("read", &path))?;
+                if marks.iter().any(|mark| text.contains(mark)) {
+                    missing.push(path);
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "code of iOS and iPadOS that mobile-targets never compiles: {missing:?}"
+        );
         Ok(())
     }
 
