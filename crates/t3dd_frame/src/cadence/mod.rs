@@ -191,9 +191,10 @@ impl OutputCadence {
                 let offset = blend.offset_ns.unwrap_or(0) * left / i128::from(blend.span_ns);
                 let placed = (i128::from(rule.0) + offset).max(0);
                 let placed = SimInstant(u64::try_from(placed).unwrap_or(u64::MAX));
-                // Never past the end of the newest step, unless the image extrapolates: the
-                // offset taken back in a straight line would pass the steps, which come by
-                // whole steps, and the image would show none.
+                // Never past the end of the newest step, unless the image extrapolates or the
+                // image before already was (the hold below keeps it): the offset taken back in
+                // a straight line would pass the steps, which come by whole steps, and the
+                // image would show none.
                 let placed = if mode == InterpolationMode::Extrapolate {
                     placed
                 } else {
