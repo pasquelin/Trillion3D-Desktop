@@ -9,8 +9,9 @@
 //! timer; it wakes for a connection, a message, the waker the frame calls when envelopes wait
 //! (`OutboundWaker`), the nearest deadline of a wait of a connection, the deadline of an
 //! answer a client leaves unread, the deadline of a greeting not come yet — the one
-//! deadline a connection bears before it greets, gone once it greeted —, or the nearest
-//! expiry of a call waiting for a person, while one waits.
+//! deadline a connection bears before it greets, gone once it greeted —, the nearest
+//! expiry of a call waiting for a person, while one waits, or the deadline of a socket that
+//! drains after a refusal, so that its client reads the refusal on any socket.
 //!
 //! A connection is checked before any exchange: on a socket of the Unix domain, its peer must
 //! be our user (`getpeereid`, `SO_PEERCRED`); then its first message, bounded by
@@ -50,6 +51,14 @@ const LISTENER: Token = Token(0);
 const WAKE: Token = Token(1);
 /// Fixed (structure): the token of the first connection; the others follow it.
 const FIRST_CONNECTION: usize = 2;
+/// Fixed (structure): the token of the first socket that drains after a refusal: the high half
+/// of the tokens, apart from those of the connections, which a place numbers from below.
+const FIRST_DRAINING: usize = 1 << (usize::BITS - 1);
+/// Fixed (structure): the tokens of draining sockets, numbered in turn from `FIRST_DRAINING`:
+/// the high half but its last token, which the loop of the system may keep for itself.
+const DRAINS_APART: usize = FIRST_DRAINING - 1;
+/// Fixed (structure): the room, on the stack, a draining socket is read into and thrown away.
+const DRAIN_ROOM: usize = 4096;
 
 /// What a host says of itself in its announcement.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,6 +285,16 @@ impl Stream {
             #[cfg(unix)]
             Self::Unix(stream) => system::send_buffer_bytes(stream),
             Self::Tcp(stream) => system::send_buffer_bytes(stream),
+        }
+    }
+
+    /// Closes its side of writing: its peer reads the end of the stream after what was written.
+    /// The same call on every system, a socket of TCP included.
+    fn end_writing(&self) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.shutdown(std::net::Shutdown::Write),
+            Self::Tcp(stream) => stream.shutdown(std::net::Shutdown::Write),
         }
     }
 
@@ -533,6 +552,11 @@ pub struct Endpoint {
     connections: Vec<Option<Connection>>,
     /// The sources of connections gone, kept for their keys of request, the oldest first.
     retired: VecDeque<Retired>,
+    /// The sockets closed after a refusal, draining until their client reads it, the nearest
+    /// deadline first; at most `link.max_connections`.
+    draining: VecDeque<Draining>,
+    /// The number of the last socket that started to drain, in turn below `DRAINS_APART`.
+    drains_started: usize,
     /// The acceptances a test has the system refuse, the connections left in its queue.
     #[cfg(all(test, unix))]
     accepts_to_refuse: u32,
@@ -630,6 +654,8 @@ impl Endpoint {
             accept_again: false,
             connections: Vec::new(),
             retired: VecDeque::new(),
+            draining: VecDeque::new(),
+            drains_started: 0,
             #[cfg(all(test, unix))]
             accepts_to_refuse: 0,
             _files: made,
@@ -686,6 +712,7 @@ impl Endpoint {
             match event.token() {
                 LISTENER => arrivals = true,
                 WAKE => {}
+                token if token.0 >= FIRST_DRAINING => self.drain(token),
                 Token(token) => {
                     let slot = token - FIRST_CONNECTION;
                     let read = event.is_writable() && self.write_then_read(slot, now);
@@ -712,6 +739,7 @@ impl Endpoint {
         self.route_outbound();
         self.serve_waits();
         self.flush_all(now);
+        self.close_drained_past(now);
     }
 
     /// One turn of the loop driven by a test: its wait bounded by `wait`, its time `now` the
@@ -778,11 +806,15 @@ impl Endpoint {
     }
 
     /// How long the loop may sleep: until the nearest deadline of a wait of a source, of an
-    /// answer left unread, of a greeting not come yet, or of a call waiting for a person; for
-    /// ever when none is.
+    /// answer left unread, of a greeting not come yet, of a call waiting for a person, or of a
+    /// socket that drains after a refusal; for ever when none is.
     pub(crate) fn next_timeout(&self, now: Instant) -> Option<Duration> {
         let unread = Duration::from_millis(u64::from(self.settings.write_timeout_ms()));
         let confirmation = self.registry.confirmations_time_left();
+        let drained = self
+            .draining
+            .front()
+            .map(|draining| draining.due.saturating_duration_since(now));
         self.connections
             .iter()
             .flatten()
@@ -801,6 +833,7 @@ impl Endpoint {
                 [wait, write, greeting].into_iter().flatten().min()
             })
             .chain(confirmation)
+            .chain(drained)
             .min()
     }
 
@@ -916,6 +949,7 @@ impl Endpoint {
                     // A new socket takes a few tens of bytes at once; whatever it does not take
                     // is lost with the connection, which a client reads as a refusal anyway.
                     let _written = stream.write(&refusal);
+                    self.drain_after_refusal(stream, now);
                     return;
                 }
             }
@@ -986,6 +1020,12 @@ impl Endpoint {
             })
             .min()
             .map(|(_, slot)| slot)
+    }
+
+    /// The sockets draining after a refusal, for the tests that close them.
+    #[cfg(all(test, unix))]
+    pub(crate) fn draining(&self) -> usize {
+        self.draining.len()
     }
 
     /// The most calls waiting for their envelope on one connection, for the tests that look at
@@ -1581,7 +1621,11 @@ impl Endpoint {
                     self.settings.greeting_timeout_ms()
                 );
             }
-            if connection.gone || done || slow || late {
+            // A refusal that ended it, written whole: its socket drains so that it is read.
+            let refused = done && connection.closing && !connection.gone && !slow;
+            if refused {
+                self.close_after_refusal(slot, now);
+            } else if connection.gone || done || slow || late {
                 self.close(slot);
             }
         }
@@ -1590,11 +1634,24 @@ impl Endpoint {
     /// Closes the connection in `slot`: its source gives back its subscriptions and its waits,
     /// and is kept for its keys of request, among the last `link.max_connections` gone.
     fn close(&mut self, slot: usize) {
-        let Some(mut connection) = self.connections.get_mut(slot).and_then(Option::take) else {
-            return;
-        };
-        // A socket that cannot leave the loop leaves it when it closes, now.
-        let _left = self.poll.registry().deregister(&mut connection.stream);
+        if let Some(mut stream) = self.take_out(slot) {
+            // A socket that cannot leave the loop leaves it when it closes, now.
+            let _left = self.poll.registry().deregister(&mut stream);
+        }
+    }
+
+    /// Closes the connection in `slot`, its refusal written, as [`Endpoint::close`] does: its
+    /// socket drains, at `now`, so that its client reads the refusal on any socket.
+    fn close_after_refusal(&mut self, slot: usize, now: Instant) {
+        if let Some(stream) = self.take_out(slot) {
+            self.drain_after_refusal(stream, now);
+        }
+    }
+
+    /// Takes the connection in `slot` out of its place: its source given back and kept, its
+    /// socket given to the caller.
+    fn take_out(&mut self, slot: usize) -> Option<Stream> {
+        let mut connection = self.connections.get_mut(slot).and_then(Option::take)?;
         self.shared.counters.open.fetch_sub(1, Ordering::Relaxed);
         if let Some(mut source) = connection.source.take() {
             self.registry.end_source(&mut source);
@@ -1603,6 +1660,101 @@ impl Endpoint {
                 terminal: connection.terminal,
             });
             self.forget_past_the_places();
+        }
+        Some(connection.stream)
+    }
+
+    /// Drains `stream`, whose refusal is written, from `now`: its side of writing closed, which
+    /// sends the end of the stream after the refusal; then what its client sends is read without
+    /// waiting and thrown away, and it is closed at the end of the stream, past
+    /// `link.greeting_max_bytes` thrown away, or at its deadline, `link.greeting_timeout_ms`
+    /// after the refusal. A socket closed with bytes unread is cut on some systems (TCP), and its
+    /// client would read the cut before the refusal. At most `link.max_connections` drain: past
+    /// them, the oldest is closed now. The thread of the link never waits for one.
+    fn drain_after_refusal(&mut self, mut stream: Stream, now: Instant) {
+        let registry = self.poll.registry();
+        let _left = registry.deregister(&mut stream);
+        // A socket that refuses to end its writing is closed now: its client reads what came.
+        if stream.end_writing().is_err() || self.places() == 0 {
+            return;
+        }
+        while self.draining.len() >= self.places() {
+            if let Some(mut oldest) = self.draining.pop_front() {
+                let _left = registry.deregister(&mut oldest.stream);
+            }
+        }
+        self.drains_started = self.drains_started.wrapping_add(1) % DRAINS_APART;
+        let token = Token(FIRST_DRAINING + self.drains_started);
+        if registry
+            .register(&mut stream, token, Interest::READABLE)
+            .is_err()
+        {
+            return;
+        }
+        let due = now + Duration::from_millis(u64::from(self.settings.greeting_timeout_ms()));
+        // Kept by deadline, the nearest first: a deadline set shorter since comes earlier.
+        let at = self
+            .draining
+            .iter()
+            .rposition(|draining| draining.due <= due)
+            .map_or(0, |before| before + 1);
+        self.draining.insert(
+            at,
+            Draining {
+                stream,
+                token,
+                due,
+                drained: 0,
+            },
+        );
+        // What its client sent already is read now: the loop says only what comes after.
+        self.drain(token);
+    }
+
+    /// Reads and throws away what the draining socket of `token` holds, without waiting; closes
+    /// it at the end of its stream, past `link.greeting_max_bytes` thrown away, or on a failure.
+    fn drain(&mut self, token: Token) {
+        let Some(at) = self
+            .draining
+            .iter()
+            .position(|draining| draining.token == token)
+        else {
+            return;
+        };
+        let most = self.settings.greeting_max_bytes();
+        let mut thrown = [0_u8; DRAIN_ROOM];
+        let draining = &mut self.draining[at];
+        let over = loop {
+            match draining.stream.read(&mut thrown) {
+                Ok(0) => break true,
+                Ok(read) => {
+                    draining.drained = draining
+                        .drained
+                        .saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+                    if draining.drained >= most {
+                        break true;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break false,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break true,
+            }
+        };
+        if over && let Some(mut ended) = self.draining.remove(at) {
+            let _left = self.poll.registry().deregister(&mut ended.stream);
+        }
+    }
+
+    /// Closes the draining sockets whose deadline `now` reached: the nearest are first.
+    fn close_drained_past(&mut self, now: Instant) {
+        while self
+            .draining
+            .front()
+            .is_some_and(|draining| draining.due <= now)
+        {
+            if let Some(mut past) = self.draining.pop_front() {
+                let _left = self.poll.registry().deregister(&mut past.stream);
+            }
         }
     }
 
@@ -1621,8 +1773,22 @@ impl Endpoint {
         for slot in 0..self.connections.len() {
             self.close(slot);
         }
+        for mut draining in self.draining.drain(..) {
+            let _left = self.poll.registry().deregister(&mut draining.stream);
+        }
         self.retired.clear();
     }
+}
+
+/// A socket closed after a refusal, draining until its client reads it.
+struct Draining {
+    stream: Stream,
+    /// Its token in the loop, among those of the draining sockets.
+    token: Token,
+    /// When it is closed, read to its end or not.
+    due: Instant,
+    /// The bytes read and thrown away.
+    drained: u64,
 }
 
 /// The source of a connection gone, kept for its keys of request until a client of the same

@@ -762,8 +762,7 @@ fn connections_past_the_bound_are_busy() -> Outcome {
     send_raw(&mut first, &hello(&stepped.token))?;
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     // Every place taken by a connection that greeted: the next one is refused at once, then
-    // closed. It sends nothing: a host that closes a socket with bytes left unread makes some
-    // systems cut it instead of ending it.
+    // its writing ended, and it drains until its client goes.
     let mut second = stepped.raw()?;
     stepped.turn_until(start, |endpoint| {
         endpoint.handle().status().busy_refused == 1
@@ -773,6 +772,8 @@ fn connections_past_the_bound_are_busy() -> Outcome {
         ToClient::Refused { code, .. } if code == "command.busy"
     ));
     assert!(ended(&mut second)?);
+    second.shutdown(std::net::Shutdown::Write)?;
+    stepped.turn_until(start, |endpoint| endpoint.draining() == 0)?;
     // Its place given back, the next connection is taken.
     drop(first);
     stepped.turn_until(start, |endpoint| endpoint.handle().status().open == 0)?;
@@ -780,6 +781,63 @@ fn connections_past_the_bound_are_busy() -> Outcome {
     send_raw(&mut next, &hello(&stepped.token))?;
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     assert!(welcomed(&mut next).is_ok());
+    Ok(())
+}
+
+/// An endpoint of one place, taken by a connection that greeted: its socket, and the instant
+/// its test turns at.
+fn one_place_taken() -> Result<(Stepped, UnixStream, Instant), Box<dyn Error>> {
+    let settings = LinkSettings {
+        max_connections: 1,
+        ..LinkSettings::default()
+    };
+    let mut stepped = Stepped::open(settings)?;
+    let start = Instant::now();
+    let mut first = stepped.raw()?;
+    send_raw(&mut first, &hello(&stepped.token))?;
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    Ok((stepped, first, start))
+}
+
+#[test]
+fn a_draining_connection_closes_at_its_deadline() -> Outcome {
+    let (mut stepped, _first, start) = one_place_taken()?;
+    // Refused, its client never ends its stream: it drains from the refusal on, until the
+    // deadline of a greeting, reached by the clock of the test.
+    let mut second = stepped.raw()?;
+    stepped.turn_until(start, |endpoint| {
+        endpoint.handle().status().busy_refused == 1
+    })?;
+    assert_eq!(stepped.endpoint.draining(), 1);
+    let due = Duration::from_millis(u64::from(LinkSettings::default().greeting_timeout_ms));
+    assert_eq!(stepped.endpoint.next_timeout(start), Some(due));
+    stepped.turn_now(start + due)?;
+    assert_eq!(stepped.endpoint.draining(), 0);
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut second)?)?,
+        ToClient::Refused { code, .. } if code == "command.busy"
+    ));
+    assert!(ended(&mut second)?);
+    Ok(())
+}
+
+#[test]
+fn draining_connections_stay_within_the_places() -> Outcome {
+    let (mut stepped, _first, start) = one_place_taken()?;
+    // Refused one after the other, none ending its stream: the oldest that drains is closed when
+    // the next one comes, past the places.
+    let mut refused = Vec::new();
+    for count in 1..=3 {
+        refused.push(stepped.raw()?);
+        stepped.turn_until(start, |endpoint| {
+            endpoint.handle().status().busy_refused == count
+        })?;
+        assert_eq!(stepped.endpoint.draining(), 1);
+    }
+    for stream in &mut refused {
+        read_raw(stream)?;
+        assert!(ended(stream)?);
+    }
     Ok(())
 }
 

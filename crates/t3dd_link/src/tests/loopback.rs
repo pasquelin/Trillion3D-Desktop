@@ -55,6 +55,43 @@ fn the_loopback_listens_on_127_0_0_1_only() -> Outcome {
 }
 
 #[test]
+fn a_busy_refusal_reaches_a_tcp_client_that_greeted() -> Outcome {
+    let settings = LinkSettings {
+        max_connections: 1,
+        ..loopback()
+    };
+    let mut stepped = Stepped::open(settings)?;
+    let address = stepped
+        .endpoint
+        .loopback_address()
+        .ok_or("the endpoint listens on the loopback")?;
+    let start = Instant::now();
+    let first = std::net::TcpStream::connect(address)?;
+    send_raw(&mut &first, &hello(&stepped.token))?;
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    // Every place taken: the next client greets, then reads. Its greeting is never read: the
+    // host writes the refusal, ends its writing and drains the socket, never closing it with
+    // bytes unread, which a socket of TCP would cut, the refusal maybe lost.
+    let mut second = std::net::TcpStream::connect(address)?;
+    second.set_read_timeout(Some(READ_GUARD))?;
+    send_raw(&mut second, &hello(&stepped.token))?;
+    stepped.turn_until(start, |endpoint| {
+        endpoint.handle().status().busy_refused == 1
+    })?;
+    assert_eq!(stepped.endpoint.draining(), 1);
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut second)?)?,
+        ToClient::Refused { code, .. } if code == "command.busy"
+    ));
+    assert!(ended(&mut second)?);
+    // Its client gone, the socket is read to its end and closed.
+    second.shutdown(std::net::Shutdown::Write)?;
+    stepped.turn_until(start, |endpoint| endpoint.draining() == 0)?;
+    drop(first);
+    Ok(())
+}
+
+#[test]
 fn the_loopback_writes_without_delay() -> Outcome {
     let mut stepped = Stepped::open(loopback())?;
     let announcement = stepped.endpoint.announcement().clone();
