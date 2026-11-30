@@ -1308,16 +1308,16 @@ fn a_head_of_columns_kept_wider_than_its_room_writes_nothing_past_it() {
     };
     let columns = [kept("Nom du fichier"), kept("Taille"), kept("Modifié le")];
     let rect = Rect::new(0, 0, 150, look.control);
-    let mut canvas = canvas(400, look.control as u32);
-    let ground = canvas.pixel(399, 0);
-    ColumnHead::default().draw(&mut canvas, &text, &look, rect, &columns);
-    let past = (rect.right()..400).all(|x| (0..rect.h).all(|y| canvas.pixel(x, y) == ground));
+    let mut drawn = canvas(400, look.control as u32);
+    let ground = drawn.pixel(399, 0);
+    ColumnHead::default().draw(&mut drawn, &text, &look, rect, &columns);
+    let past = (rect.right()..400).all(|x| (0..rect.h).all(|y| drawn.pixel(x, y) == ground));
     assert!(past, "nothing past its head");
     // Laid out once by the caller for the head and its rows, it draws the same.
     let mut laid = canvas(400, look.control as u32);
     let spans = ColumnHead::spans(&columns, rect);
     ColumnHead::default().draw_spans(&mut laid, (&text, &look), rect, (&columns, &spans));
-    assert!(laid.bytes() == canvas.bytes(), "the same head");
+    assert!(laid.bytes() == drawn.bytes(), "the same head");
 }
 
 #[test]
