@@ -326,7 +326,9 @@ impl RangeBuffer {
         pending.fresh.end = pending.fresh.end.max(span.end);
     }
 
-    /// The bytes marked to send.
+    /// The bytes marked to send: those of the two spans of every range listed, the one leaving
+    /// and the fresh one, which may overlap (a part written again while it leaves counts
+    /// twice, at most twice the bytes of its range).
     pub fn pending_bytes(&self) -> u64 {
         self.marked
             .iter()
