@@ -505,13 +505,15 @@ fn refusal<T>(compiled: Result<T, GraphError>) -> Option<&'static str> {
 }
 
 /// The handle compiles on another thread what the scheduler compiles, refuses what it refuses,
-/// and reads the same places of participants and the same clock.
+/// and reads the same places of participants and the same clock. It is copied, so it holds
+/// nothing of the shared state of the scheduler: past the stop, it still compiles and reads
+/// the same places.
 #[test]
 fn graph_compiler_compiles_like_the_scheduler() {
     within(|| -> Result<(), TaskError> {
         let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
         let compiler = scheduler.graph_compiler();
-        let held = compiler.clone();
+        let held = compiler;
         let by_handle = std::thread::scope(|scope| {
             scope
                 .spawn(move || held.compile_graph(two_nodes(false)))
@@ -533,7 +535,13 @@ fn graph_compiler_compiles_like_the_scheduler() {
             before <= read && read <= after,
             "the handle reads another clock"
         );
+        let slots = scheduler.participant_slots();
         let _ = scheduler.stop();
+        assert_eq!(compiler.participant_slots(), slots);
+        assert!(
+            compiler.compile_graph(two_nodes(false)).is_ok(),
+            "the handle no longer compiles past the stop"
+        );
         Ok(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
