@@ -272,20 +272,15 @@ fn placeable_row(paint: &mut Paint<'_>, line: Rect, entry: &Placeable) {
     );
     let ground = mix(theme::PANEL, entry.tint, theme::TILE_SHARE);
     paint.round(tile_rect, theme::RADIUS_MIDDLE, ground);
-    let ink = if entry.places {
-        entry.tint
-    } else {
-        mix(ground, entry.tint, theme::DIM_SHARE * 2)
-    };
+    if !entry.places {
+        paint.note_inert(line);
+    }
+    let ink = entry.tint;
     paint.icon_in(entry.icon, tile_rect, theme::ICON_BAR, ink);
     let x = tile_rect.right() + inset + paint.p(4.0);
     let room = line.right() - x;
     let half = line.height / 2;
-    let title_ink = if entry.places {
-        theme::TEXT
-    } else {
-        theme::MUTED
-    };
+    let title_ink = theme::TEXT;
     let title = paint.word(entry.title);
     paint.write(
         (x, line.y + paint.p(4.0), half - paint.p(2.0)),
@@ -295,11 +290,7 @@ fn placeable_row(paint: &mut Paint<'_>, line: Rect, entry: &Placeable) {
         room,
     );
     let help = paint.word(entry.help);
-    let help_ink = if entry.places {
-        theme::MUTED
-    } else {
-        paint.dim(theme::MUTED, line)
-    };
+    let help_ink = theme::MUTED;
     paint.write(
         (x, line.y + half, half - paint.p(6.0)),
         Style::Mini,
@@ -780,11 +771,11 @@ impl Lines<'_> {
         let Some(row) = self.next(paint, name) else {
             return;
         };
-        let ink = if inert {
-            paint.dim(theme::TEXT, row)
-        } else {
-            theme::TEXT
-        };
+        // A value the engine cannot change yet is still read in the colour of the text.
+        if inert {
+            paint.note_inert(row);
+        }
+        let ink = theme::TEXT;
         // A path is cut at its start: the name of the file stays (§2.6).
         let top = paint.text.centred(Style::Label, row.y, row.height);
         let cut = if value.contains('/') {
@@ -833,11 +824,10 @@ impl Lines<'_> {
             row.height - paint.p(4.0),
         );
         paint.edged(swatch, theme::RADIUS_SMALL, colour, theme::BORDER);
-        let ink = if inert {
-            paint.dim(theme::MUTED, row)
-        } else {
-            theme::MUTED
-        };
+        if inert {
+            paint.note_inert(row);
+        }
+        let ink = theme::MUTED;
         paint.write(
             (swatch.right() + self.gap, row.y, row.height),
             Style::Readout,
@@ -1101,7 +1091,8 @@ pub(crate) fn files(
     ];
     for (icon, label) in tree_rows {
         let line = Rect::new(folders.x, row_y, folders.width - inset, control);
-        let ink = paint.dim(theme::TEXT, line);
+        paint.note_inert(line);
+        let ink = theme::TEXT;
         paint.icon(
             icon,
             (line.x + inset * 2, line.y + (control - small) / 2),

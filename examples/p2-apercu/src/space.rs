@@ -699,12 +699,12 @@ impl Scene {
         }
         let bottom = self.viewport.bottom() - to_pixels(CORNER_MARGIN_POINTS, scale) / 2;
         let right = (origin.x - half) as i64;
-        let top = bottom - text.line_height(Style::Mini);
+        let top = bottom - text.line_height(Style::Readout);
         if top > self.viewport.top {
             text.draw_right(
                 target.canvas,
                 (right, top),
-                Style::Mini,
+                Style::Readout,
                 theme::TEXT,
                 readout,
             );

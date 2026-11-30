@@ -64,6 +64,9 @@ const WHEEL_LINES: f32 = 2.0;
 /// The row of the tree the test clicks: the box of the scene, under the floor.
 const TREE_ROW: usize = 1;
 
+/// The row of the menu of the right button that hides its actor.
+const CONTEXT_HIDE: usize = 1;
+
 /// The boxes of the swarm the key + makes.
 const SWARM: u64 = crate::swarm::BASE_ENTITIES;
 
@@ -110,6 +113,11 @@ pub(crate) enum Gesture {
     Field(u8, &'static str),
     /// Clicks the search of this place, chooses all its words, types these instead.
     Search(u8, &'static str),
+    /// Clicks with the right button the row of this rank in the tree: its actor is to be chosen
+    /// and its menu to open.
+    Context(usize),
+    /// Clicks the row of this place in the menu open.
+    MenuRow(usize),
 }
 
 /// A place the mouse is moved to.
@@ -345,6 +353,11 @@ impl SelfTest {
             step(command(KeyCode::KeyZ), Expect::ViewBack),
             step(Gesture::Search(1, "Light"), Expect::Rows(2)),
             step(Gesture::Search(1, ""), Expect::Rows(entities as usize)),
+            // The menu of the right button: the box hidden from it, then shown again by undo.
+            step(key(KeyCode::KeyC), Expect::ViewNoted),
+            step(Gesture::Context(TREE_ROW), Expect::Chosen),
+            step(Gesture::MenuRow(CONTEXT_HIDE), Expect::ViewChanged),
+            step(command(KeyCode::KeyZ), Expect::ViewBack),
             step(command(KeyCode::KeyQ), Expect::Quit),
         ]);
         Self {

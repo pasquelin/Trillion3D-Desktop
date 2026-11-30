@@ -72,6 +72,9 @@ const WHEEL_POINTS_PER_STEP: f64 = 40.0;
 /// of the view across and down.
 const AWAY_SHARE: (f64, f64) = (0.3, 0.8);
 
+/// The rows of the menu of a click of the right button on an actor.
+const CONTEXT_ROWS: usize = 5;
+
 /// The room of a text of the frame, in bytes.
 const TEXT_BYTES: usize = 128;
 
@@ -257,6 +260,8 @@ struct Running {
     gesture: Option<(EntityHandle, Vec3, Vec3)>,
     /// Whether the main button of the mouse is down.
     button_down: bool,
+    /// The menu of a click of the right button, if one is open: where, and its rows.
+    context: Option<((i64, i64), [shell::Row; CONTEXT_ROWS])>,
     /// Whether the window was last asked to fill the screen by the command.
     fullscreen_asked: bool,
     /// The tooltip of the window (§4.14), the instant the clock of its delay counts from, and
@@ -940,6 +945,18 @@ impl App {
                 self.options.height_points,
             ))
             .with_resizable(true)
+            .with_min_inner_size(LogicalSize::new(
+                if self.options.self_test {
+                    1.0
+                } else {
+                    crate::theme::WINDOW_LEAST.0
+                },
+                if self.options.self_test {
+                    1.0
+                } else {
+                    crate::theme::WINDOW_LEAST.1
+                },
+            ))
             .with_titlebar_transparent(title_bar)
             .with_title_hidden(title_bar)
             .with_fullsize_content_view(title_bar);
@@ -999,6 +1016,7 @@ impl App {
             gesture: None,
             button_down: false,
             fullscreen_asked: false,
+            context: None,
             tooltip: widgets::Tooltip::default(),
             origin: Instant::now(),
             hovered_since: None,
@@ -1124,6 +1142,20 @@ impl App {
                 open_menu: running.open_menu,
             };
             shell::menu(&mut paint, menu, &state);
+        }
+        if let Some((at, rows)) = running.context {
+            let state = FrameState {
+                editor: &running.session.editor,
+                paused: running.session.swarm.paused(),
+                readout: "",
+                project: "",
+                scene: "",
+                counts: "",
+                menus_in_window: running.menus_in_window,
+                title_bar: running.title_bar,
+                open_menu: None,
+            };
+            shell::rows_at(&mut paint, at, (&rows, Hit::Menu(usize::MAX - 1)), &state);
         }
         let now_ms = running.millis(Instant::now());
         running
@@ -1370,7 +1402,7 @@ impl App {
                     running.layer_stale = true;
                     return;
                 }
-                if running.open_menu.take().is_some() {
+                if running.open_menu.take().is_some() || running.context.take().is_some() {
                     running.layer_stale = true;
                     return;
                 }
@@ -1422,6 +1454,46 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The right button of the mouse went down (§3.4, §4.10): on an actor (a row of the tree, a
+    /// box in the view) it is chosen and its menu opens, with the same commands as the menus;
+    /// elsewhere an open menu closes.
+    fn right_button(&mut self) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        running.woken = true;
+        running.layer_stale = true;
+        running.open_menu = None;
+        let Some(at) = running.cursor else {
+            return;
+        };
+        let entity = match running.ui.at(at) {
+            Some(Hit::Row(entity)) => Some(entity),
+            None if running.zones.viewport().contains(at) => running.pick(at),
+            _ => None,
+        };
+        let Some(entity) = entity else {
+            running.context = None;
+            return;
+        };
+        let shown = running
+            .session
+            .swarm
+            .read(entity)
+            .is_none_or(|values| values.visibility.shown);
+        running.call(Action::Choose(entity), Source::Mouse);
+        running.context = Some((
+            (at.0 as i64, at.1 as i64),
+            [
+                shell::Row::Act(Action::NextColour),
+                shell::Row::Act(Action::Show(entity, !shown)),
+                shell::Row::Separator,
+                shell::Row::Act(Action::CreateBox),
+                shell::Row::Act(Action::Remove),
+            ],
+        ));
     }
 
     /// Draws at once, and ends the preview on a failure.
@@ -1521,6 +1593,34 @@ impl App {
                 Ok(())
             }
             Gesture::DragAxis => self.drag_axis(),
+            Gesture::Context(rank) => {
+                let row = self.running.as_ref().and_then(|running| {
+                    running
+                        .ui
+                        .rect_of_row(rank)
+                        .map(|(rect, entity)| (rect.middle(), entity))
+                });
+                let (point, entity) = row.ok_or_else(|| format!("no row {rank} in the tree"))?;
+                self.cursor_moved(Some(point));
+                self.right_button();
+                if let Some(test) = self.self_test.as_mut() {
+                    test.clicked_entity(swarm::number(entity));
+                }
+                Ok(())
+            }
+            Gesture::MenuRow(row) => {
+                // The menu is drawn over the view at the next image: its rows are known then.
+                let point = self
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.ui.rect_of(Hit::MenuRow(row)))
+                    .map(|rect| rect.middle())
+                    .ok_or_else(|| format!("no row {row} in a menu open"))?;
+                self.cursor_moved(Some(point));
+                self.left_button(ElementState::Pressed);
+                self.left_button(ElementState::Released);
+                Ok(())
+            }
             Gesture::Field(axis, words) => self.type_into(Hit::Field(axis), words, true),
             Gesture::Search(index, words) => self.type_into(Hit::Search(index), words, true),
             Gesture::ChooseNearest => {
@@ -1770,11 +1870,15 @@ fn play(running: &mut Running, hit: Hit) {
         }
         Hit::Menu(_) | Hit::Edge(_) | Hit::Field(_) | Hit::Search(_) | Hit::Inert(_) => {}
         Hit::MenuRow(row) => {
-            let action = running
-                .open_menu
-                .and_then(|menu| MENUS.get(menu))
-                .and_then(|(_, rows)| rows.get(row))
-                .and_then(|row| row.action(&running.session.editor));
+            let action = match running.context.take() {
+                Some((_, rows)) => rows.get(row).copied(),
+                None => running
+                    .open_menu
+                    .and_then(|menu| MENUS.get(menu))
+                    .and_then(|(_, rows)| rows.get(row))
+                    .copied(),
+            }
+            .and_then(|row| row.action(&running.session.editor));
             running.open_menu = None;
             if let Some(action) = action {
                 running.call(action, Source::Menu);
@@ -1899,6 +2003,11 @@ impl ApplicationHandler<Wake> for App {
                 button: MouseButton::Left,
                 ..
             } => self.left_button(state),
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => self.right_button(),
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::RedrawRequested => self.draw_or_fail(event_loop),
             // Drawn at once at the new size: while the system resizes the window by hand, it

@@ -444,11 +444,6 @@ impl Paint<'_> {
         if let Some(ground) = ground {
             self.round(rect, theme::RADIUS_MIDDLE, ground);
         }
-        let ink = if state.inert {
-            self.dim(ink, rect)
-        } else {
-            ink
-        };
         self.icon_in(icon, rect, size, ink);
     }
 
@@ -579,16 +574,12 @@ impl Paint<'_> {
         self.edged(rect, theme::RADIUS_SMALL, theme::SURFACE, theme::BORDER);
         let pad = self.p(theme::INSET) + self.p(2.0);
         let chevron = self.p(theme::ICON_TINY);
-        let ink = if inert {
-            self.dim(theme::TEXT, rect)
-        } else {
-            theme::TEXT
-        };
-        let muted = if inert {
-            self.dim(theme::MUTED, rect)
-        } else {
-            theme::MUTED
-        };
+        // A list the engine cannot change yet reads as the others (its value in the colour of
+        // the text); it does nothing, and its tooltip says why.
+        if inert {
+            self.note_inert(rect);
+        }
+        let (ink, muted) = (theme::TEXT, theme::MUTED);
         self.write(
             (rect.x + pad, rect.y, rect.height),
             Style::Label,
@@ -658,26 +649,10 @@ impl Paint<'_> {
 
     /// A switch at `rect`, on or off, dim when not in the engine yet (it does nothing then).
     pub(crate) fn toggle(&mut self, rect: Rect, on: bool, inert: bool) {
-        let radius = rect.height as f64 / 2.0 / self.scale;
-        let ground = if on { theme::TEXT } else { theme::ELEVATED };
-        let ground = if inert {
-            self.dim(ground, rect)
-        } else {
-            ground
-        };
-        self.edged(rect, radius, ground, theme::BORDER);
-        let knob = rect.height - 2 * self.p(3.0);
-        let x = if on {
-            rect.right() - self.p(3.0) - knob
-        } else {
-            rect.x + self.p(3.0)
-        };
-        let ink = if on { theme::PANEL } else { theme::MUTED };
-        self.round(
-            Rect::new(x, rect.y + self.p(3.0), knob, knob),
-            knob as f64 / 2.0 / self.scale,
-            ink,
-        );
+        if inert {
+            self.note_inert(rect);
+        }
+        widgets::Toggle::default().draw(self.canvas, &self.inputs.look, rect.control(), on);
     }
 
     /// A line of property (§3.3) at `rect`: its name in `muted` in a column of 30 % (200 points

@@ -257,7 +257,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         false,
     );
     right -= gap * 2;
-    let ink = paint.dim(theme::MUTED, row);
+    let ink = theme::MUTED;
     right = labelled(paint, (right, row), Icon::Folder, state.project, ink, true);
     right -= gap * 2;
     paint.write_right(
@@ -468,12 +468,12 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         small,
         small,
     );
-    let dim = paint.dim(theme::MUTED, rect);
+    paint.note_inert(history);
     paint.icon(
         Icon::History,
         (history.x, history.y),
         theme::ICON_SMALL,
-        dim,
+        theme::MUTED,
     );
     right = history.x - pad * 2;
     let bridge = paint.word(Label::BridgeOff);
@@ -511,6 +511,18 @@ pub(crate) fn menu(paint: &mut Paint<'_>, index: usize, state: &FrameState<'_>) 
     let Some((_, rows)) = MENUS.get(index) else {
         return;
     };
+    let at = (title.x, title.bottom() + paint.p(4.0));
+    rows_at(paint, at, (rows, Hit::Menu(index)), state);
+}
+
+/// Paints the rows `rows` of a menu from `at` (its top left), noted as `surface` (§4.10): the
+/// menu of the bar, or a menu of a click of the right button.
+pub(crate) fn rows_at(
+    paint: &mut Paint<'_>,
+    at: (i64, i64),
+    (rows, surface_hit): (&[Row], Hit),
+    state: &FrameState<'_>,
+) {
     let row_height = paint.p(theme::CONTROL);
     let pad = paint.p(theme::MENU_PADDING);
     let inset = paint.p(theme::INSET);
@@ -539,8 +551,8 @@ pub(crate) fn menu(paint: &mut Paint<'_>, index: usize, state: &FrameState<'_>) 
         })
         .sum::<i64>()
         + 2 * pad;
-    let surface = Rect::new(title.x, title.bottom() + paint.p(4.0), width, height);
-    paint.note(surface, Hit::Menu(index));
+    let surface = Rect::new(at.0, at.1, width, height);
+    paint.note(surface, surface_hit);
     paint.edged(surface, theme::RADIUS_LARGE, theme::SURFACE, theme::BORDER);
     let mut y = surface.y + pad;
     for (rank, row) in rows.iter().enumerate() {

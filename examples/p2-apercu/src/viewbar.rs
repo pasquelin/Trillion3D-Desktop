@@ -42,7 +42,7 @@ pub(crate) fn tabs(paint: &mut Paint<'_>, document: Rect, view: Rect, scene: &st
         scene,
         tab.width,
     );
-    let ink = paint.dim(theme::MUTED, tab);
+    let ink = theme::MUTED;
     paint.icon(
         Icon::Close,
         (after + pad, tab.y + (tab.height - close) / 2),
@@ -211,12 +211,12 @@ pub(crate) fn bars<'a>(paint: &mut Paint<'_>, view: Rect, state: &BarState<'a>) 
                 } else {
                     theme::MUTED
                 };
-                let ink = paint.dim(ground, rect);
-                paint.icon_in(icon, rect, theme::ICON_BAR, ink);
+                paint.note_inert(rect);
+                paint.icon_in(icon, rect, theme::ICON_BAR, ground);
             }
             Item::Choice(icon, words) => {
-                let ink = paint.dim(theme::TEXT, rect);
-                let muted = paint.dim(theme::MUTED, rect);
+                paint.note_inert(rect);
+                let (ink, muted) = (theme::TEXT, theme::MUTED);
                 paint.icon(
                     icon,
                     (x + pad, rect.y + (button - small) / 2),
