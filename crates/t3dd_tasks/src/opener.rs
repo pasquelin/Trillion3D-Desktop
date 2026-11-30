@@ -75,7 +75,8 @@ impl TaskOpener {
     ///
     /// # Errors
     ///
-    /// `task.too_many_threads` past `task.max_dedicated_threads`; `task.thread_spawn_failed`.
+    /// `task.too_many_threads` past `task.max_dedicated_threads`; `task.thread_spawn_failed`;
+    /// `task.stopping`.
     pub fn spawn_dedicated(
         &self,
         spec: DedicatedSpec,
@@ -98,7 +99,7 @@ impl TaskOpener {
         spec: DedicatedSpec,
         body: Box<dyn FnOnce(&DedicatedContext) + Send>,
     ) -> Result<DedicatedThread, TaskError> {
-        crate::threads::spawn_dedicated_for(&self.shared()?, (Some(owner), None), spec, body)
+        crate::threads::spawn_dedicated_for(&self.shared()?, Some(owner), None, spec, body)
     }
 
     /// Starts one of several dedicated threads of the same spec — one per window, per output
@@ -115,7 +116,7 @@ impl TaskOpener {
         index: u32,
         body: Box<dyn FnOnce(&DedicatedContext) + Send>,
     ) -> Result<DedicatedThread, TaskError> {
-        crate::threads::spawn_dedicated_for(&self.shared()?, (Some(owner), Some(index)), spec, body)
+        crate::threads::spawn_dedicated_for(&self.shared()?, Some(owner), Some(index), spec, body)
     }
 
     /// The threads of the module `module` still running that a life before `before_instance`
@@ -203,33 +204,15 @@ impl TaskOpener {
 mod tests {
     use core::num::NonZeroU32;
     use core::sync::atomic::{AtomicBool, Ordering};
-    use core::time::Duration;
     use std::sync::mpsc;
-    use std::time::Instant;
 
     use t3dd_base::{ModuleName, NanoDuration, Nanos};
 
-    use crate::participant::given_machine;
+    use crate::participant::{given_machine, until};
     use crate::{
         Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec, LaneSpec, Scheduler,
         SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, ThreadKind, TimerSpec,
     };
-
-    /// The bound of a wait for something that must come: past it, the test fails instead of
-    /// hanging. Only a hang reaches it; a slow machine does not change the result.
-    const WAIT_LIMIT: Duration = Duration::from_secs(60);
-
-    /// Waits until `done`, at most `WAIT_LIMIT`: whether it came.
-    fn until(mut done: impl FnMut() -> bool) -> bool {
-        let start = Instant::now();
-        while !done() {
-            if start.elapsed() > WAIT_LIMIT {
-                return false;
-            }
-            std::thread::yield_now();
-        }
-        true
-    }
 
     /// Whether the fixed task the opener posted ran.
     static FIXED_RAN: AtomicBool = AtomicBool::new(false);
@@ -344,6 +327,23 @@ mod tests {
         assert!(matches!(by_opener, Err(TaskError::TimerPeriodInvalid)));
 
         let _ = scheduler.stop();
+        let owner = crate::TaskOwner {
+            module: ModuleName("test"),
+            instance: 1,
+        };
+        // The handle of the thread above still holds the shared state: only the stop refuses.
+        let thread_after = opener.spawn_dedicated_for(
+            owner,
+            DedicatedSpec {
+                name: "test-opener-late",
+                role: DedicatedRole::Service,
+                class: None,
+                stack_bytes: None,
+                occupancy: CoreOccupancy::Sleeping,
+            },
+            Box::new(|_context| {}),
+        );
+        assert!(matches!(thread_after, Err(TaskError::Stopping)));
         let lane_after = opener.open_lane(LaneSpec {
             name: "test.opener.late",
             max_concurrent: NonZeroU32::MIN,
@@ -356,10 +356,6 @@ mod tests {
         let fixed_after = opener.spawn_fixed(&MARK_FIXED, TaskPayload([0; 4]), Band::Deferred);
         assert!(matches!(fixed_after, Err(TaskError::Stopping)));
         let mut report = crate::OwnedReport::default();
-        let owner = crate::TaskOwner {
-            module: ModuleName("test"),
-            instance: 1,
-        };
         opener.close_owned(owner, &mut report);
         assert_eq!((report.timers_disarmed, report.threads_asked), (0, 0));
         Ok(())
