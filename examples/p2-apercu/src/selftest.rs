@@ -9,7 +9,7 @@
 //! the tree and by the view; the camera put back and the view noted, turned by a key and by a
 //! drag, brought closer by the wheel, taken farther by a key, put back (the view as noted); the
 //! box chosen moved along an axis and coloured, each undone (the view as noted); the tools taken in
-//! turn; at last Cmd+Q. Every action goes through the engine's registry of commands: the log says
+//! turn; the window of settings opened by Cmd+, and by the gear, closed by Escape; at last Cmd+Q. Every action goes through the engine's registry of commands: the log says
 //! each command and its answer, and the step checks it.
 //!
 //! It fails, and the preview ends with a code other than 0, when: an image is composed or presented
@@ -163,6 +163,8 @@ pub(crate) struct Seen {
     pub(crate) chosen: Option<u32>,
     /// The rows the tree of the scene shows.
     pub(crate) rows: usize,
+    /// Whether the window of settings is open.
+    pub(crate) settings: bool,
 }
 
 /// What a step waits for once its order is given.
@@ -189,6 +191,8 @@ enum Expect {
     Refused,
     /// Images where the tree shows this many rows.
     Rows(usize),
+    /// Images where the window of settings is open, or not.
+    Settings(bool),
     /// Images of the view, the world still, all the same: the view is noted.
     ViewNoted,
     /// Images of the view other than the last before the order.
@@ -363,6 +367,15 @@ impl SelfTest {
             step(Gesture::Context(TREE_ROW), Expect::Chosen),
             step(Gesture::MenuRow(CONTEXT_HIDE), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
+            // The window of settings: opened by Cmd+, and by the gear of the header, closed by
+            // Escape.
+            step(command(KeyCode::Comma), Expect::Settings(true)),
+            step(key(KeyCode::Escape), Expect::Settings(false)),
+            step(
+                Gesture::Click(Action::Settings(true)),
+                Expect::Settings(true),
+            ),
+            step(key(KeyCode::Escape), Expect::Settings(false)),
             step(command(KeyCode::KeyQ), Expect::Quit),
         ]);
         Self {
@@ -569,6 +582,7 @@ impl SelfTest {
             }
             Expect::Refused => refused_last && !seen.making,
             Expect::Rows(rows) => seen.rows == rows,
+            Expect::Settings(open) => seen.settings == open,
             Expect::ViewNoted => {
                 let Some(view) = seen.view.filter(|_| !seen.moving) else {
                     return;
@@ -655,6 +669,7 @@ mod tests {
             tool_moves: true,
             chosen: None,
             rows: 5,
+            settings: false,
         }
     }
 

@@ -19,7 +19,9 @@ use t3dd_ecs::EntityHandle;
 use t3dd_reflect::Reflect;
 
 use crate::command;
+use crate::engine_settings::EngineSettings;
 use crate::history::History;
+use crate::sample_data::Samples;
 use crate::space::Camera;
 use crate::swarm::Swarm;
 
@@ -116,6 +118,8 @@ pub(crate) struct Editor {
     pub(crate) grid_step: f32,
     /// The words each search keeps, by the place of its panel among the searches.
     pub(crate) filters: [String; 4],
+    /// Whether the window of settings is open.
+    pub(crate) settings_open: bool,
 }
 
 /// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
@@ -147,6 +151,7 @@ impl Editor {
             making: None,
             grid_step: GRID_STEP,
             filters: std::array::from_fn(|_| String::with_capacity(FILTER_BYTES)),
+            settings_open: false,
         }
     }
 
@@ -161,9 +166,34 @@ impl Editor {
 pub(crate) struct Session {
     pub(crate) swarm: Swarm,
     pub(crate) editor: Editor,
+    /// The engine's settings, in their registry.
+    pub(crate) settings: EngineSettings,
+    /// The values of the lines of example of the window of settings.
+    pub(crate) samples: Samples,
     reads: BoundaryReads,
     players: PlayerTable,
     documents: OpenDocuments,
+}
+
+impl Session {
+    /// Gives the setting `name` the value `words`: a line of example, or a setting of the
+    /// engine read as its kind holds it.
+    pub(crate) fn set_setting(&mut self, name: &str, words: &str) -> Result<(), String> {
+        if let Some(rank) = Samples::rank(name) {
+            return self.samples.set(rank, words);
+        }
+        let value = self.settings.parse(name, words)?;
+        self.settings.write(name, value)
+    }
+
+    /// Puts the setting `name` back to its default.
+    pub(crate) fn reset_setting(&mut self, name: &str) -> Result<(), String> {
+        if let Some(rank) = Samples::rank(name) {
+            self.samples.reset(rank);
+            return Ok(());
+        }
+        self.settings.reset(name)
+    }
 }
 
 impl WorldRead for Session {
@@ -264,6 +294,8 @@ impl Host {
         let session = Session {
             swarm,
             editor: Editor::new(depth),
+            settings: EngineSettings::open()?,
+            samples: Samples::new(),
             reads: BoundaryReads::new(&track),
             players,
             documents: OpenDocuments::default(),

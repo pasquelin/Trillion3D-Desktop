@@ -31,11 +31,13 @@ use t3dd_math::Vec3;
 use crate::args::{self, Options, Parsed};
 use crate::canvas::{Canvas, pixel_count};
 use crate::command::{self, Action, Log, Source};
+use crate::config::{Config, ConfigIntent};
 use crate::editor::{self, Sizes, Zones};
 use crate::input;
 use crate::labels::{self, Label, Language};
 use crate::panels::{self, DetailTexts, Folds, Project, TreeRows};
 use crate::presenter::{self, Presenter, Shown};
+use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
 use crate::session::{Host, PanelId, Session};
 use crate::shell::{self, FrameState, MENUS};
@@ -292,6 +294,9 @@ struct Running {
     /// The tooltip of the window (§4.14), the instant the clock of its delay counts from, and
     /// when the piece under the mouse started to be.
     tooltip: widgets::Tooltip,
+    /// The window of settings, while it is open, and the page it opens on.
+    config: Option<Config>,
+    config_page: Option<PageId>,
     origin: Instant,
     hovered_since: Option<Instant>,
     folds: Folds,
@@ -409,8 +414,85 @@ impl Running {
         if let Some(asked) = editor.asked_world.take() {
             self.make_world(asked);
         }
+        self.follow_settings();
         if let Some(menu) = &self.system_menu {
             menu.follow(&self.session.editor, self.session.swarm.paused());
+        }
+    }
+
+    /// Opens the window of settings when a command asked it, closes it when one asked that, and
+    /// shows in it the values the commands just wrote.
+    fn follow_settings(&mut self) {
+        let open = self.session.editor.settings_open;
+        match (&mut self.config, open) {
+            (None, true) => {
+                let bounds = self.bounds();
+                self.inputs.look = widgets::Look::chart(self.scale());
+                let page = self.config_page.take();
+                self.config = Some(Config::open(
+                    &self.session,
+                    (self.language, &self.inputs.look, &self.text),
+                    bounds,
+                    page,
+                ));
+            }
+            (Some(_), false) => self.config = None,
+            (Some(config), true) => config.sync(&self.session),
+            (None, false) => {}
+        }
+    }
+
+    /// The whole image, in pixels: the window's size (the image takes it at the next image).
+    fn bounds(&self) -> widgets::Rect {
+        let size = self.window.inner_size();
+        widgets::Rect::new(0, 0, i64::from(size.width), i64::from(size.height))
+    }
+
+    /// Gives `event` to the window of settings, if it is open, and plays what it asks; whether it
+    /// took it (an open window takes every event: it is modal).
+    fn give_settings(&mut self, event: widgets::Event<'_>) -> bool {
+        let bounds = self.bounds();
+        let Some(config) = self.config.as_mut() else {
+            return false;
+        };
+        let intent = config.event(
+            event,
+            (&self.text, &self.inputs.look),
+            bounds,
+            &self.session,
+        );
+        self.woken = true;
+        match intent {
+            ConfigIntent::None => {}
+            ConfigIntent::Close => self.call(Action::Settings(false), Source::Button),
+            ConfigIntent::Calls(calls, close) => {
+                for (name, value) in calls {
+                    self.call_setting(name, value);
+                }
+                if close {
+                    self.call(Action::Settings(false), Source::Button);
+                }
+            }
+        }
+        true
+    }
+
+    /// Calls the command that gives the setting `name` the value `value` (in words), or puts it
+    /// back to its default (`None`).
+    fn call_setting(&mut self, name: String, value: Option<String>) {
+        let (command, args): (&str, Box<dyn t3dd_reflect::Reflect>) = match value {
+            Some(value) => (
+                "preview.setting.set",
+                Box::new(command::SettingArgs { name, value }),
+            ),
+            None => (
+                "preview.setting.clear",
+                Box::new(command::SettingNameArgs { name }),
+            ),
+        };
+        self.log.called(Source::Button);
+        if let Some(envelope) = self.host.call(command, args) {
+            self.log.answered(command, &envelope, self.language);
         }
     }
 
@@ -606,6 +688,11 @@ impl Running {
     /// why it cannot.
     fn tip_of(&self, hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
         Some(match hit {
+            Hit::Act(action @ Action::Settings(true)) => (
+                action.label(),
+                command::shortcut(action),
+                Some(Label::SetHelp),
+            ),
             Hit::Act(action) => (action.label(), command::shortcut(action), None),
             Hit::Inert(_) => (Label::NotYet, None, None),
             Hit::Search(_) => (Label::Search, None, None),
@@ -1129,6 +1216,8 @@ impl App {
             cursor: None,
             modifiers: ModifiersState::empty(),
             occluded: false,
+            config: None,
+            config_page: self.options.settings,
             proxy: self.proxy.clone(),
         })
     }
@@ -1270,6 +1359,14 @@ impl App {
                 bounds.control(),
             );
         }
+        if let Some(config) = running.config.as_mut() {
+            let bounds = Rect::new(0, 0, i64::from(extent.width), i64::from(extent.height));
+            config.draw(
+                &mut running.frame,
+                (&running.text, &running.inputs.look),
+                bounds.control(),
+            );
+        }
         running.composed += 1;
         let fingerprint = self
             .self_test
@@ -1325,6 +1422,7 @@ impl App {
                         tool_moves: running.session.editor.moving,
                         chosen: running.session.editor.chosen.map(swarm::number),
                         rows: running.ui.rows(),
+                        settings: running.config.is_some(),
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -1347,6 +1445,24 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        if running.config.is_some() {
+            let mods = mods_of(running.modifiers);
+            match control_key(logical, mods) {
+                Some(key) => {
+                    running.give_settings(widgets::Event::Key(key, mods));
+                }
+                None => {
+                    if let Some(text) = typed.filter(|text| !mods.command && !text.is_empty()) {
+                        running.give_settings(widgets::Event::Text(text));
+                    } else if let Some(action @ Action::Quit) =
+                        command::key_action(logical, physical, running.modifiers)
+                    {
+                        running.call(action, Source::Key);
+                    }
+                }
+            }
+            return;
+        }
         if running.focus.is_some() {
             let mods = mods_of(running.modifiers);
             let taken = match control_key(logical, mods) {
@@ -1391,6 +1507,13 @@ impl App {
             return;
         };
         running.cursor = cursor;
+        if running.config.is_some() {
+            if let Some(at) = cursor {
+                let mods = mods_of(running.modifiers);
+                running.give_settings(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+            }
+            return;
+        }
         match (running.drag, cursor) {
             (Some(Drag::Camera(from)), Some(at)) => {
                 let (across, up) = space::drag_turn(from, at, running.scale());
@@ -1447,6 +1570,19 @@ impl App {
         let Some(cursor) = running.cursor else {
             return;
         };
+        if running.config.is_some() {
+            let down = match delta {
+                MouseScrollDelta::LineDelta(_, lines) => {
+                    -lines * running.inputs.look.control as f32
+                }
+                MouseScrollDelta::PixelDelta(position) => {
+                    -(position.y * running.window.scale_factor()) as f32
+                }
+            };
+            let at = (cursor.0 as f32, cursor.1 as f32);
+            running.give_settings(widgets::Event::Wheel(at, down));
+            return;
+        }
         let lines = match delta {
             MouseScrollDelta::LineDelta(_, lines) => lines,
             MouseScrollDelta::PixelDelta(position) => {
@@ -1473,6 +1609,17 @@ impl App {
             return;
         };
         running.woken = true;
+        if running.config.is_some() {
+            if let Some(at) = running.cursor {
+                let point = (at.0 as f32, at.1 as f32);
+                let mods = mods_of(running.modifiers);
+                running.give_settings(match state {
+                    ElementState::Pressed => widgets::Event::Down(point, mods),
+                    ElementState::Released => widgets::Event::Up(point, mods),
+                });
+            }
+            return;
+        }
         match state {
             ElementState::Pressed => {
                 let Some(at) = running.cursor else {
@@ -1564,6 +1711,9 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        if running.config.is_some() {
+            return;
+        }
         running.woken = true;
         running.layer_stale = true;
         running.open_menu = None;
@@ -1738,11 +1888,13 @@ impl App {
                         ModifiersState::empty()
                     };
                 }
-                self.key(
-                    &Key::Unidentified(NativeKey::Unidentified),
-                    PhysicalKey::Code(code),
-                    None,
-                );
+                // Escape is read by its meaning, as a control reads it; the others by their place.
+                let logical = if code == winit::keyboard::KeyCode::Escape {
+                    Key::Named(winit::keyboard::NamedKey::Escape)
+                } else {
+                    Key::Unidentified(NativeKey::Unidentified)
+                };
+                self.key(&logical, PhysicalKey::Code(code), None);
                 if let Some(running) = self.running.as_mut() {
                     running.modifiers = ModifiersState::empty();
                 }
@@ -1891,7 +2043,7 @@ impl App {
                      released off it doing nothing, a box made, undone (a second undo refused), made and removed, an \
                      entity chosen by the tree and by the view, the camera turned, brought closer \
                      and put back, the box moved along an axis, coloured, and moved by typing in \
-                     the field of its position, each undone, the tree searched, every command \
+                     the field of its position, each undone, the tree searched, the window of settings opened by Cmd+, and by the gear and closed, every command \
                      through the registry; back to {}x{} pixels, closed by Cmd+Q",
                     test.sizes_reached(),
                     test.start_size().width,
@@ -2056,6 +2208,12 @@ impl ApplicationHandler<Wake> for App {
                     self.self_test = Some(SelfTest::new(size, scale, entities, now));
                 }
                 self.running = Some(running);
+                // `--settings`: the window of settings open at the opening, on its page.
+                if self.options.settings.is_some()
+                    && let Some(running) = self.running.as_mut()
+                {
+                    running.call(Action::Settings(true), Source::Menu);
+                }
             }
             Err(message) => self.fail(event_loop, message),
         }

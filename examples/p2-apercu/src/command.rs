@@ -129,6 +129,24 @@ pub struct FilterArgs {
     pub words: String,
 }
 
+/// A setting, by its name, and its new value, in words (`true`, `0.5`, the rank of a choice, a
+/// text, a color `#rrggbb`).
+#[t3dd_command::command_args]
+#[reflect(name = "preview.setting_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingArgs {
+    pub name: String,
+    pub value: String,
+}
+
+/// A setting, by its name.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.setting_name_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingNameArgs {
+    pub name: String,
+}
+
 /// The codes the commands of the preview refuse with.
 pub(crate) mod codes {
     t3dd_base::error_code!(
@@ -159,6 +177,11 @@ pub(crate) mod codes {
         pub NO_SHAPE = "preview.no_shape"
     );
 
+    t3dd_base::error_code!(
+        /// The setting named is unknown, or the value does not fit it.
+        pub SETTING_REFUSED = "preview.setting_refused"
+    );
+
     /// Every code of the preview.
     pub(crate) static ALL: &[&t3dd_base::ErrorCode] = &[
         &AT_BOUND,
@@ -168,6 +191,7 @@ pub(crate) mod codes {
         &NOTHING_TO_REDO,
         &GONE,
         &NO_SHAPE,
+        &SETTING_REFUSED,
     ];
 }
 
@@ -180,7 +204,7 @@ pub mod preview {
 
     use super::{
         CameraArgs, ColourArgs, EntityArgs, FilterArgs, MoveArgs, PanelArgs, PlaceArgs, RowArgs,
-        ScrollArgs, ShowArgs, SwitchArgs, codes,
+        ScrollArgs, SettingArgs, SettingNameArgs, ShowArgs, SwitchArgs, codes,
     };
     use crate::history::Edit;
     use crate::session::{PanelId, Session};
@@ -701,6 +725,75 @@ pub mod preview {
         nothing(args)
     }
 
+    /// Open the window of settings.
+    #[command(name = "preview.settings.open", effect = control, example(args = "{}"))]
+    fn settings_open(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.settings_open = true;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn settings_open_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Close the window of settings.
+    #[command(name = "preview.settings.close", effect = control, example(args = "{}"))]
+    fn settings_close(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.settings_open = false;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn settings_close_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Give a setting a value.
+    ///
+    /// A setting of the engine is written in its registry, in the source of the session; a line
+    /// of example of the window of settings, in the values of example.
+    #[command(name = "preview.setting.set", effect = control,
+              example(args = r#"{"name": "history.max_steps", "value": "128"}"#))]
+    fn setting_set(args: &SettingArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?
+            .set_setting(&args.name, &args.value)
+            .map_err(|_| {
+                refuse(
+                    &codes::SETTING_REFUSED,
+                    t3dd_base::message!("the setting refused the value"),
+                )
+            })?;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn setting_set_plan(args: &SettingArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Put a setting back to its default.
+    ///
+    /// What the session wrote to it is cleared.
+    #[command(name = "preview.setting.clear", effect = control,
+              example(args = r#"{"name": "history.max_steps"}"#))]
+    fn setting_reset(
+        args: &SettingNameArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        session(ctx)?.reset_setting(&args.name).map_err(|_| {
+            refuse(
+                &codes::SETTING_REFUSED,
+                t3dd_base::message!("the setting is unknown"),
+            )
+        })?;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn setting_reset_plan(
+        args: &SettingNameArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
     /// Plays `edit` backwards (`undo`) or again: the edit as it now stands (an entity made
     /// again has a new handle). The entity chosen follows what is played.
     fn play_back(session: &mut Session, edit: Edit, undo: bool) -> Result<Edit, CommandError> {
@@ -809,6 +902,8 @@ pub(crate) enum Action {
     Sort(bool),
     /// The window filling the screen, or not.
     Fullscreen(bool),
+    /// The window of settings opened, or closed.
+    Settings(bool),
 }
 
 /// The arguments of `entity`.
@@ -885,6 +980,8 @@ impl Action {
             Self::Folder(row) => ("preview.folder.set", Box::new(RowArgs { row })),
             Self::Sort(on) => ("preview.sort.set", switch(on)),
             Self::Fullscreen(on) => ("preview.fullscreen.set", switch(on)),
+            Self::Settings(true) => ("preview.settings.open", none()),
+            Self::Settings(false) => ("preview.settings.close", none()),
         }
     }
 
@@ -918,6 +1015,7 @@ impl Action {
             Self::Folder(_) => Label::ChooseFolder,
             Self::Sort(_) => Label::SortFolders,
             Self::Fullscreen(_) => Label::Fullscreen,
+            Self::Settings(_) => Label::SetTitle,
         }
     }
 }
@@ -968,8 +1066,12 @@ impl KeyMatch {
 
 /// The keys and their actions, read in this order (charte §5.4: Escape chooses nothing, Cmd+Q
 /// closes, Cmd+Z and Cmd+Shift+Z undo and redo, Delete removes).
-const KEYS: [(KeyMatch, Action); 25] = [
+const KEYS: [(KeyMatch, Action); 26] = [
     (KeyMatch::CommandPlace(KeyCode::KeyQ), Action::Quit),
+    (
+        KeyMatch::CommandPlace(KeyCode::Comma),
+        Action::Settings(true),
+    ),
     (KeyMatch::CommandShiftPlace(KeyCode::KeyZ), Action::Redo),
     (KeyMatch::CommandPlace(KeyCode::KeyZ), Action::Undo),
     (KeyMatch::Named(NamedKey::Escape), Action::ChooseNone),
@@ -1017,6 +1119,49 @@ const KEYS: [(KeyMatch, Action); 25] = [
 /// The key `K` gives the next colour; kept apart so that [`KEYS`] reads as the chart's list.
 const COLOUR_KEY: (KeyMatch, Action) = (KeyMatch::Place(KeyCode::KeyK), Action::NextColour);
 
+impl KeyMatch {
+    /// The keys pressed together, as a list of shortcuts writes them (`⌘`, `Z`).
+    fn keys(self) -> Vec<String> {
+        let place = |code: KeyCode| {
+            let name = format!("{code:?}");
+            ["Key", "Digit", "Numpad"]
+                .iter()
+                .find_map(|prefix| name.strip_prefix(prefix).map(str::to_owned))
+                .unwrap_or(name)
+        };
+        let named = |name: NamedKey| match name {
+            NamedKey::Escape => "Esc".to_owned(),
+            NamedKey::Delete => "⌦".to_owned(),
+            NamedKey::Backspace => "⌫".to_owned(),
+            NamedKey::Home => "↖".to_owned(),
+            other => format!("{other:?}"),
+        };
+        match self {
+            Self::Named(name) => vec![named(name)],
+            Self::Sign(sign) => vec![sign.to_owned()],
+            Self::Place(code) => vec![place(code)],
+            Self::CommandPlace(KeyCode::Comma) => vec!["⌘".to_owned(), ",".to_owned()],
+            Self::CommandPlace(code) => vec!["⌘".to_owned(), place(code)],
+            Self::CommandShiftPlace(code) => {
+                vec!["⇧".to_owned(), "⌘".to_owned(), place(code)]
+            }
+        }
+    }
+}
+
+/// Every action a key plays, once each, with the first of its keys (`⌘`, `Z`), in the order of
+/// the list of keys: what the page of the shortcuts of the window of settings shows. Read once,
+/// when the window opens.
+pub(crate) fn bindings() -> Vec<(Action, Vec<String>)> {
+    let mut bound: Vec<(Action, Vec<String>)> = Vec::new();
+    for (key, action) in KEYS.iter().chain(std::iter::once(&COLOUR_KEY)) {
+        if !bound.iter().any(|(known, _)| known == action) {
+            bound.push((*action, key.keys()));
+        }
+    }
+    bound
+}
+
 /// The action of the key `logical` (its meaning under the layout of the keyboard), `physical` (its
 /// place on the keyboard), pressed with `modifiers`, if one has that key.
 pub(crate) fn key_action(
@@ -1046,6 +1191,7 @@ pub(crate) fn shortcut(action: Action) -> Option<&'static str> {
         Action::ToolSelect => "V",
         Action::ToolMove => "M",
         Action::NextColour => "K",
+        Action::Settings(true) => "⌘,",
         _ => return None,
     })
 }
@@ -1160,7 +1306,7 @@ impl Log {
 }
 
 /// The words of each code of [`codes::ALL`], in its order.
-const REFUSALS: [Label; 7] = [
+const REFUSALS: [Label; 8] = [
     Label::RefusedMost,
     Label::RefusedMaking,
     Label::RefusedNoneChosen,
@@ -1168,6 +1314,7 @@ const REFUSALS: [Label; 7] = [
     Label::RefusedNothingToRedo,
     Label::RefusedGone,
     Label::RefusedNotMovable,
+    Label::RefusedSetting,
 ];
 
 #[cfg(test)]
@@ -1234,6 +1381,8 @@ mod tests {
             Action::Folder(0),
             Action::Sort(true),
             Action::Fullscreen(true),
+            Action::Settings(true),
+            Action::Settings(false),
         ] {
             for paused in [false, true] {
                 let (name, _) = action.request(paused);

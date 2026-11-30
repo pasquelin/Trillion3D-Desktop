@@ -43,6 +43,8 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
             Row::Inert(Label::Save),
             Row::Inert(Label::ExportGame),
             Row::Separator,
+            Row::Act(Action::Settings(true)),
+            Row::Separator,
             Row::Act(Action::Quit),
         ],
     ),
@@ -239,13 +241,10 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
     );
     paint.tool(
         settings,
-        Hit::Menu(usize::MAX),
+        Hit::Act(Action::Settings(true)),
         Icon::Settings,
         theme::ICON_BAR,
-        Tool {
-            inert: true,
-            ..Tool::default()
-        },
+        Tool::default(),
     );
     let mut right = settings.x - gap;
     right = labelled(

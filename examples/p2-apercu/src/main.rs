@@ -16,7 +16,12 @@ mod canvas;
 #[cfg(target_os = "macos")]
 mod command;
 #[cfg(target_os = "macos")]
+mod config;
+#[cfg(target_os = "macos")]
 mod editor;
+// The engine's settings the window of settings reads and writes.
+#[cfg(target_os = "macos")]
+mod engine_settings;
 #[cfg(target_os = "macos")]
 mod font;
 #[cfg(target_os = "macos")]
@@ -31,6 +36,8 @@ mod labels;
 mod panels;
 #[cfg(target_os = "macos")]
 mod presenter;
+#[cfg(target_os = "macos")]
+mod sample_data;
 #[cfg(target_os = "macos")]
 mod selftest;
 #[cfg(target_os = "macos")]

@@ -55,6 +55,9 @@ Options:
   --history <n>      the edits undo keeps (default 64)
   --spin <radians>   turn the camera by that much at every image (a measure of the images while
                      the view moves; the end line gives the time of each part of an image)
+  --settings <page>  open the window of settings at the opening, on the page: general,
+                     appearance, keys, project, quality, rendering, rendering-1 to rendering-9,
+                     world, physics, audio, debug, compiler, view, devices, shortcuts or mcp
   --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored
@@ -103,6 +106,8 @@ pub(crate) struct Options {
     /// A turn of the camera at every image, in radians, for a measure of the images while it
     /// turns.
     pub(crate) spin: Option<f64>,
+    /// The page the window of settings opens on at the opening, if it opens.
+    pub(crate) settings: Option<crate::sample_data::PageId>,
 }
 
 /// What the command line asks.
@@ -135,6 +140,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         project: PathBuf::from(DEFAULT_PROJECT),
         history: crate::history::DEPTH,
         spin: None,
+        settings: None,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -159,6 +165,16 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 options.history = value as usize;
             }
             "--zoom" => options.zoom = positive(&name, arguments.next())?,
+            "--settings" => {
+                let page = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a page"))?;
+                let page = page.to_string_lossy();
+                options.settings = Some(
+                    crate::config::page_named(&page)
+                        .ok_or_else(|| format!("{name}: no page {page}"))?,
+                );
+            }
             "--spin" => options.spin = Some(positive(&name, arguments.next())?),
             "--language" => {
                 let code = arguments

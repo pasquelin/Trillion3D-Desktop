@@ -35,6 +35,7 @@ pub(crate) fn place_of(event: &MenuEvent) -> Option<(usize, usize)> {
 fn accelerator(row: Row) -> Option<Accelerator> {
     let keys = match row {
         Row::Act(Action::Quit) => "CmdOrCtrl+KeyQ",
+        Row::Act(Action::Settings(true)) => "CmdOrCtrl+Comma",
         Row::Act(Action::Undo) => "CmdOrCtrl+KeyZ",
         Row::Act(Action::Redo) => "CmdOrCtrl+Shift+KeyZ",
         // The shortcut of the system for the full screen.
@@ -63,6 +64,21 @@ impl SystemMenu {
         brand
             .append(&PredefinedMenuItem::separator())
             .map_err(failed)?;
+        // The settings, where the system keeps them: in the menu of the application (⌘,).
+        let settings = Row::Act(Action::Settings(true));
+        if let Some(place) = MENUS[0].1.iter().position(|row| *row == settings) {
+            brand
+                .append(&MenuItem::with_id(
+                    id_of(0, place),
+                    format!("{}…", Label::SetTitle.text(language)),
+                    true,
+                    accelerator(settings),
+                ))
+                .map_err(failed)?;
+            brand
+                .append(&PredefinedMenuItem::separator())
+                .map_err(failed)?;
+        }
         brand
             .append(&MenuItem::with_id(
                 id_of(0, MENUS[0].1.len() - 1),
@@ -76,8 +92,9 @@ impl SystemMenu {
         for (menu, (title, rows)) in MENUS.iter().enumerate() {
             let submenu = Submenu::new(title.text(language), true);
             for (place, row) in rows.iter().enumerate() {
-                // Quit is in the menu of the application, where the system keeps it.
-                if *row == Row::Act(Action::Quit) {
+                // Quit and the settings are in the menu of the application, where the system
+                // keeps them.
+                if matches!(*row, Row::Act(Action::Quit | Action::Settings(true))) {
                     continue;
                 }
                 let words = row.label().text(language);
