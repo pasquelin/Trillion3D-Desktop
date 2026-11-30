@@ -502,16 +502,17 @@ fn an_image_request_in_play_wakes_nothing() {
         );
         let played_before = Arc::new(AtomicU64::new(0));
         let before = Arc::clone(&played_before);
-        rig.run_until(INNER_LIMIT, move || {
-            if !asked.load(Ordering::Acquire) && playing.count_of(track) >= 2 {
-                before.store(
-                    u64::try_from(playing.count_of(track)).unwrap_or(u64::MAX),
-                    Ordering::Release,
-                );
+        let steps = move || u64::try_from(playing.count_of(track)).unwrap_or(u64::MAX);
+        // Until the image is drawn and the track has played a step more since the request.
+        rig.run_until(INNER_LIMIT / 2, move || {
+            if !asked.load(Ordering::Acquire) && steps() >= 2 {
+                before.store(steps(), Ordering::Release);
                 requests.request(window);
                 asked.store(true, Ordering::Release);
             }
-            asked.load(Ordering::Acquire) && watched.done.load(Ordering::Acquire) >= 1
+            asked.load(Ordering::Acquire)
+                && watched.done.load(Ordering::Acquire) >= 1
+                && steps() > before.load(Ordering::Acquire)
         });
         // Served by a cycle the play brought, without a wake of its own.
         assert_eq!(shown.count(), 1, "the image was drawn");
@@ -523,8 +524,8 @@ fn an_image_request_in_play_wakes_nothing() {
         );
         let played = u64::try_from(probe.count_of(track)).unwrap_or(u64::MAX);
         assert!(
-            played >= played_before.load(Ordering::Acquire),
-            "the track played on"
+            played > played_before.load(Ordering::Acquire),
+            "the track played on after the request"
         );
     });
 }
