@@ -289,7 +289,6 @@ mod tests {
     fn its_room_follows_its_cases() {
         use t3dd_alloc::CacheAligned;
         let line = core::mem::size_of::<CacheAligned<super::Case<u64>>>();
-        assert!(line >= core::mem::align_of::<CacheAligned<super::Case<u64>>>());
         let mut output = BlockOutput::with_capacity(3, || 0_u64);
         assert_eq!(output.room(), 3 * line);
         output.grow(5, || 0);
