@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use super::common::{
     CAUSE_COMMAND, Fault, Heard, Latch, Latched, Log, Outcome, TRACK, UNCHANGED, Witness, ask,
-    behind, closed, commands, head_of, history, launch_target, prepared_host, present, said_host,
-    scheduler, serve, serve_only, serve_until, until, witness, world,
+    behind, closed, commands, head_of, history, launch_target, prepared_host, present, rest,
+    said_host, scheduler, serve, serve_only, serve_until, until, witness, world,
 };
 use t3dd_base::{ModuleName, MonotonicClock};
 use t3dd_frame::service::{CompiledService, ServicePlace, ServiceTemplate};
@@ -102,10 +102,7 @@ fn disable_during_preparation_says_both() -> Outcome {
         heard.said(&commands).len() >= 2
     }));
     // Nothing more is said once node S3 has nothing left to do.
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        !host.board().pending()
-    }));
+    assert!(rest(&mut host, &mut ctx));
     assert_eq!(host.board().state_of("crossed"), Some(ModuleState::Off));
     let head = head_of("crossed");
     let cancelled = head_of(codes::START_CANCELLED.as_str());
@@ -380,8 +377,8 @@ static P_UNDONE_OFF: PresentModule = present("undone_off", &[], &UNDONE_OFF);
 
 /// A request undone before node S3 ends the waits of both: a module running, asked off then on,
 /// is said started, its state unchanged — it was running —; a module off, asked on then off, is
-/// said stopped, its state unchanged — it had not run —; the switch-on it undid is said
-/// cancelled by `module.start_failed`, which carries that code.
+/// said stopped, its state unchanged — it had not run —; the switch-off and the switch-on each
+/// undid are said by `module.stop_cancelled` and `module.start_failed`, with their codes.
 #[test]
 fn an_undone_request_ends_its_waits() -> Outcome {
     let scheduler = scheduler()?;
@@ -398,23 +395,34 @@ fn an_undone_request_ends_its_waits() -> Outcome {
         "undone_on",
         ModuleState::On
     ));
-    let mut heard = Heard::of(&commands, &["module.started", "module.stopped"])?;
+    let mut heard = Heard::of(
+        &commands,
+        &[
+            "module.started",
+            "module.stopped",
+            "module.start_failed",
+            "module.stop_cancelled",
+        ],
+    )?;
     ask(&host, "undone_on", false, 72)?;
     ask(&host, "undone_on", true, 73)?;
     ask(&host, "undone_off", true, 74)?;
     ask(&host, "undone_off", false, 75)?;
     serve(&mut host, &mut ctx);
-    let mut said: Vec<(usize, [u64; 3])> = heard
-        .said(&commands)
+    // One event of each topic: their order across topics is not kept, and need not be.
+    let mut said: Vec<(usize, u64, u64, u64)> = heard
+        .switches(&commands)
         .iter()
-        .map(|(topic, words)| (*topic, [words[2], words[4], words[5]]))
+        .map(|said| (said.topic, said.invocation, said.cause, said.code))
         .collect();
-    said.sort_unstable_by_key(|(topic, _)| *topic);
+    said.sort_unstable();
     assert_eq!(
         said,
         [
-            (0, [73, CAUSE_COMMAND | UNCHANGED, 0]),
-            (1, [75, CAUSE_COMMAND | UNCHANGED, 0]),
+            (0, 73, CAUSE_COMMAND | UNCHANGED, 0),
+            (1, 75, CAUSE_COMMAND | UNCHANGED, 0),
+            (2, 74, 0, head_of(codes::START_CANCELLED.as_str())),
+            (3, 72, 0, head_of(codes::STOP_CANCELLED.as_str())),
         ]
     );
     assert_eq!(host.board().state_of("undone_on"), Some(ModuleState::On));

@@ -6,13 +6,13 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::common::{
-    CAUSE_HOST_STOP, Held, HeldStep, Inert, KeptOpener, Latch, LatchHeld, Latched, Outcome,
-    StepHold, TRACK, ask, closed, head_of, present, result, said_host, scheduler, serve,
-    serve_until, switch_of, switch_when_entered, until, world,
+    CAUSE_COMMAND, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener, Latch, LatchHeld,
+    Latched, Outcome, StepHold, TRACK, UNCHANGED, ask, closed, head_of, place, present, rest,
+    result, said_host, scheduler, serve, serve_until, switch_of, switch_when_entered, until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
-use t3dd_command::{EVENT_PAYLOAD_WORDS, Registry};
+use t3dd_command::Registry;
 use t3dd_module::commands::SwitchOutcomeEntry;
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
@@ -20,21 +20,21 @@ use t3dd_module::{
 };
 
 /// The switch `on` of the module, by `invocation`, without the cascade.
-pub(super) fn switch(on: bool, invocation: u64) -> Switch {
+fn switch(on: bool, invocation: u64) -> Switch {
     switch_of(on, false, invocation)
 }
 
 /// Deposits the switch `sent` of `name` from another thread while node S3 runs the step held
 /// by `entered` and `released`, in one pass.
-pub(super) fn send_during_a_pass(
+fn send_during_a_pass(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
-    (entered, released): (&'static Latch, LatchHeld),
+    held: (&'static Latch, LatchHeld),
     name: &'static str,
     sent: Switch,
 ) -> Outcome {
     let taken = std::thread::scope(|scope| {
-        let sender = switch_when_entered(scope, host.board(), (entered, released), name, sent);
+        let sender = switch_when_entered(scope, host.board(), held, name, vec![sent]);
         serve(host, ctx);
         sender.join()
     });
@@ -49,53 +49,23 @@ const TOPICS: [&str; 4] = [
     "module.stop_cancelled",
 ];
 /// The rank of `module.start_failed` among `TOPICS`.
-const START_FAILED: u64 = 0;
+const START_FAILED: usize = 0;
 /// The rank of `module.started`.
-const STARTED: u64 = 1;
+const STARTED: usize = 1;
 /// The rank of `module.stopped`.
-const STOPPED: u64 = 2;
+const STOPPED: usize = 2;
 /// The rank of `module.stop_cancelled`.
-const STOP_CANCELLED: u64 = 3;
+const STOP_CANCELLED: usize = 3;
 
-/// The events of `TOPICS` heard from now on.
-struct Heard {
-    inner: super::common::Heard,
-}
-
-impl Heard {
-    fn of(commands: &Registry) -> Outcome<Self> {
-        Ok(Self {
-            inner: super::common::Heard::of(commands, &TOPICS)?,
-        })
-    }
-
-    /// Every event heard so far: the rank of its topic, the place of the module, the
-    /// invocation, the fourth word (the code of a switch-on failed) and the fifth (the cause of
-    /// a change).
-    fn rows(&mut self, commands: &Registry) -> Vec<[u64; 5]> {
-        self.inner
-            .said(commands)
-            .iter()
-            .map(|(topic, words): &(usize, [u64; EVENT_PAYLOAD_WORDS])| {
-                [
-                    u64::try_from(*topic).unwrap_or(u64::MAX),
-                    words[0],
-                    words[2],
-                    words[3],
-                    words[4],
-                ]
-            })
-            .collect()
-    }
-
-    /// The invocations said on the topic of rank `topic` for the module at `place`, in order.
-    fn invocations(&mut self, commands: &Registry, topic: u64, place: u64) -> Vec<u64> {
-        self.rows(commands)
-            .iter()
-            .filter(|row| row[0] == topic && row[1] == place)
-            .map(|row| row[2])
-            .collect()
-    }
+/// The invocations said on the topic of rank `topic` among `TOPICS` for the module at `place`,
+/// in order.
+fn invocations(heard: &mut Heard, commands: &Registry, topic: usize, place: u64) -> Vec<u64> {
+    heard
+        .switches(commands)
+        .iter()
+        .filter(|said| said.topic == topic && said.place == place)
+        .map(|said| said.invocation)
+        .collect()
 }
 
 /// What `module.get_switch_outcome` says of `invocation`.
@@ -105,21 +75,6 @@ fn outcome(commands: &Registry, invocation: u64) -> Outcome<SwitchOutcomeEntry> 
         "module.get_switch_outcome",
         &format!("{{\"invocation\":\"{invocation}\"}}"),
     )
-}
-
-/// The place of `name` on the board of `host`.
-fn place(host: &ModuleHost, name: &str) -> Outcome<u64> {
-    Ok(u64::try_from(
-        host.board().place_of(name).ok_or("a module of the test")?,
-    )?)
-}
-
-/// Serves until nothing is pending: the rest of the host.
-fn rest(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> bool {
-    until(|| {
-        serve(host, ctx);
-        !host.board().pending()
-    })
 }
 
 /// A module whose preparation says it blocked while `blocked` holds, keeping its opener in
@@ -197,7 +152,7 @@ fn enable_while_a_command_stops_a_module_keeps_its_invocation() -> Outcome {
         world: &mut world,
     };
     assert!(serve_until(&mut host, &mut ctx, name, ModuleState::On));
-    let mut heard = Heard::of(&commands)?;
+    let mut heard = Heard::of(&commands, &TOPICS)?;
     let at = place(&host, name)?;
     ask(&host, name, false, 71)?;
     send_during_a_pass(
@@ -210,8 +165,8 @@ fn enable_while_a_command_stops_a_module_keeps_its_invocation() -> Outcome {
     assert_eq!(host.board().state_of(name), Some(ModuleState::Off));
     ask(&host, name, true, 73)?;
     assert!(serve_until(&mut host, &mut ctx, name, ModuleState::On));
-    assert_eq!(heard.invocations(&commands, STOPPED, at), [71]);
-    assert_eq!(heard.invocations(&commands, STARTED, at), [72, 73]);
+    assert_eq!(invocations(&mut heard, &commands, STOPPED, at), [71]);
+    assert_eq!(invocations(&mut heard, &commands, STARTED, at), [72, 73]);
     for invocation in [71, 72, 73] {
         assert_eq!(
             outcome(&commands, invocation)?.status,
@@ -243,31 +198,21 @@ static P_INSTALL_HELD: PresentModule = present("install_held", &[], &INSTALL_HEL
 fn send_during_the_install(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
-    (entered, released): (&'static Latch, LatchHeld),
+    held: (&'static Latch, LatchHeld),
     name: &'static str,
     sent: &[Switch],
 ) -> Outcome {
-    let board = host.board();
-    let sent: Vec<Switch> = sent.to_vec();
-    std::thread::scope(|scope| -> Outcome {
-        let sender = scope.spawn(move || {
-            let deposited = entered
-                .pass()
-                .map_err(|error| error.to_string())
-                .and_then(|()| {
-                    sent.iter().try_for_each(|&switch| {
-                        board
-                            .request(name, switch)
-                            .map(drop)
-                            .map_err(|error| error.to_string())
-                    })
-                });
-            released.open();
-            deposited
-        });
-        assert!(serve_until(host, ctx, name, ModuleState::On));
-        Ok(sender.join().map_err(|_| "the sender panicked")??)
-    })
+    let (installed, taken) = std::thread::scope(|scope| {
+        let sender = switch_when_entered(scope, host.board(), held, name, sent.to_vec());
+        let installed = serve_until(host, ctx, name, ModuleState::On);
+        (installed, sender.join())
+    });
+    taken.map_err(|_| "the sender panicked")??;
+    if installed {
+        Ok(())
+    } else {
+        Err(format!("{name} was never installed").into())
+    }
 }
 
 /// A switch-off (81) deposited while the module installs: it is installed, then stopped at the
@@ -284,7 +229,7 @@ fn disable_while_a_module_installs_keeps_its_invocation() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    let mut heard = Heard::of(&commands)?;
+    let mut heard = Heard::of(&commands, &TOPICS)?;
     let at = place(&host, name)?;
     ask(&host, name, true, 80)?;
     send_during_the_install(
@@ -296,8 +241,8 @@ fn disable_while_a_module_installs_keeps_its_invocation() -> Outcome {
     )?;
     ask(&host, name, false, 82)?;
     assert!(serve_until(&mut host, &mut ctx, name, ModuleState::Off));
-    assert_eq!(heard.invocations(&commands, STARTED, at), [80]);
-    assert_eq!(heard.invocations(&commands, STOPPED, at), [81, 82]);
+    assert_eq!(invocations(&mut heard, &commands, STARTED, at), [80]);
+    assert_eq!(invocations(&mut heard, &commands, STOPPED, at), [81, 82]);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);
@@ -330,7 +275,7 @@ fn disable_then_enable_while_a_module_installs_answers_both() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    let mut heard = Heard::of(&commands)?;
+    let mut heard = Heard::of(&commands, &TOPICS)?;
     let at = place(&host, name)?;
     ask(&host, name, true, 85)?;
     send_during_the_install(
@@ -348,8 +293,8 @@ fn disable_then_enable_while_a_module_installs_answers_both() -> Outcome {
         ("failed", codes::STOP_CANCELLED.as_str())
     );
     assert_eq!(outcome(&commands, 84)?.status, "unchanged");
-    assert_eq!(heard.invocations(&commands, STOP_CANCELLED, at), [83]);
-    assert_eq!(heard.invocations(&commands, STARTED, at), [85, 84]);
+    assert_eq!(invocations(&mut heard, &commands, STOP_CANCELLED, at), [83]);
+    assert_eq!(invocations(&mut heard, &commands, STARTED, at), [85, 84]);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);
@@ -478,7 +423,7 @@ fn disable_under_an_asked_dependent_is_refused_at_its_pass() -> Outcome {
         "refused_above",
         ModuleState::On
     ));
-    let mut heard = Heard::of(&commands)?;
+    let mut heard = Heard::of(&commands, &TOPICS)?;
     ask(&host, "refused_base", false, 101)?;
     serve(&mut host, &mut ctx);
     let refused = outcome(&commands, 101)?;
@@ -489,7 +434,10 @@ fn disable_under_an_asked_dependent_is_refused_at_its_pass() -> Outcome {
     assert_eq!(refused.required_by, ["refused_above"]);
     assert!(refused.message.contains("refused_above"), "{refused:?}");
     let at = place(&host, "refused_base")?;
-    assert_eq!(heard.invocations(&commands, STOP_CANCELLED, at), [101]);
+    assert_eq!(
+        invocations(&mut heard, &commands, STOP_CANCELLED, at),
+        [101]
+    );
     for name in ["refused_base", "refused_above"] {
         assert_eq!(host.board().state_of(name), Some(ModuleState::On), "{name}");
     }
@@ -540,7 +488,7 @@ fn the_stop_of_the_host_answers_every_switch_asked() -> Outcome {
         ModuleState::On
     ));
     assert!(rest(&mut host, &mut ctx));
-    let mut heard = Heard::of(&commands)?;
+    let mut heard = Heard::of(&commands, &TOPICS)?;
     ask(&host, "asked_on_unplayed", true, 61)?;
     ask(&host, "asked_off_unplayed", false, 62)?;
     ask(&host, "asked_on_off_unplayed", true, 63)?;
@@ -548,61 +496,79 @@ fn the_stop_of_the_host_answers_every_switch_asked() -> Outcome {
     ask(&host, "asked_off_on_unplayed", false, 65)?;
     ask(&host, "asked_off_on_unplayed", true, 66)?;
     host.stop_all(&mut ctx, ChangeCause::HostStop);
-    let rows = heard.rows(&commands);
-    let off_on = place(&host, "asked_off_on_unplayed")?;
-    assert!(
-        rows.iter()
-            .any(|row| [row[0], row[1], row[2], row[4]] == [STOPPED, off_on, 0, CAUSE_HOST_STOP]),
-        "the stop of the host says its cause: {rows:?}"
-    );
-    // The code of a switch-on failed is compared; the fourth word of the other events is not.
-    let mut said: Vec<[u64; 4]> = rows
+    // Each event with the kind of its cause and the bit « unchanged »; the code of a switch
+    // failed or cancelled is compared, that of a change is not.
+    let mut said: Vec<(usize, u64, u64, u64, u64)> = heard
+        .switches(&commands)
         .iter()
-        .map(|row| {
-            let code = if row[0] == START_FAILED { row[3] } else { 0 };
-            [row[0], row[1], row[2], code]
+        .map(|said| {
+            let code = if said.topic == START_FAILED || said.topic == STOP_CANCELLED {
+                said.code
+            } else {
+                0
+            };
+            (said.topic, said.place, said.invocation, said.cause, code)
         })
         .collect();
     said.sort_unstable();
     let cancelled = head_of(codes::START_CANCELLED.as_str());
-    let mut expected = vec![
-        [
+    let off_on = place(&host, "asked_off_on_unplayed")?;
+    let mut expected: Vec<(usize, u64, u64, u64, u64)> = vec![
+        (
             START_FAILED,
             place(&host, "asked_on_unplayed")?,
             61,
+            0,
             cancelled,
-        ],
-        [STOPPED, place(&host, "asked_off_unplayed")?, 62, 0],
-        [
+        ),
+        (
+            STOPPED,
+            place(&host, "asked_off_unplayed")?,
+            62,
+            CAUSE_COMMAND,
+            0,
+        ),
+        (
             START_FAILED,
             place(&host, "asked_on_off_unplayed")?,
             63,
+            0,
             cancelled,
-        ],
-        [STOPPED, place(&host, "asked_on_off_unplayed")?, 64, 0],
-        [
+        ),
+        (
+            STOPPED,
+            place(&host, "asked_on_off_unplayed")?,
+            64,
+            CAUSE_COMMAND | UNCHANGED,
+            0,
+        ),
+        (
             STOP_CANCELLED,
-            place(&host, "asked_off_on_unplayed")?,
+            off_on,
             65,
             0,
-        ],
-        [STARTED, place(&host, "asked_off_on_unplayed")?, 66, 0],
-        [STOPPED, place(&host, "asked_off_on_unplayed")?, 0, 0],
+            head_of(codes::STOP_CANCELLED.as_str()),
+        ),
+        (STARTED, off_on, 66, CAUSE_COMMAND | UNCHANGED, 0),
+        (STOPPED, off_on, 0, CAUSE_HOST_STOP, 0),
     ];
     expected.sort_unstable();
     assert_eq!(said, expected);
-    let unchanged: Vec<&str> = [63, 64, 65, 66]
-        .iter()
-        .map(|&invocation| outcome(&commands, invocation))
-        .collect::<Outcome<Vec<_>>>()?
-        .iter()
-        .map(|entry| match entry.status.as_str() {
-            "failed" => "failed",
-            "unchanged" => "unchanged",
-            _ => "other",
-        })
-        .collect();
-    assert_eq!(unchanged, ["failed", "unchanged", "failed", "unchanged"]);
+    // Each invocation read again by `module.get_switch_outcome`: answered, none left waiting.
+    let statuses = (61..=66)
+        .map(|invocation| Ok(outcome(&commands, invocation)?.status))
+        .collect::<Outcome<Vec<String>>>()?;
+    assert_eq!(
+        statuses,
+        [
+            "failed",
+            "done",
+            "failed",
+            "unchanged",
+            "failed",
+            "unchanged"
+        ]
+    );
     for name in [
         "asked_on_unplayed",
         "asked_off_unplayed",
@@ -617,7 +583,7 @@ fn the_stop_of_the_host_answers_every_switch_asked() -> Outcome {
     }
     serve(&mut host, &mut ctx);
     assert_eq!(
-        heard.rows(&commands).len(),
+        heard.switches(&commands).len(),
         said.len(),
         "a switch said twice"
     );
@@ -650,9 +616,9 @@ fn disable_while_a_dependent_stops_already_is_done() -> Outcome {
     ));
     let first = place(&host, "stops_first")?;
     let above = place(&host, "stops_above")?;
-    let mut heard = Heard::of(&commands)?;
+    let mut heard = Heard::of(&commands, &TOPICS)?;
     for (dependent_off, module_off, pass_between) in [(111, 112, false), (114, 115, true)] {
-        let before = heard.rows(&commands).len();
+        let before = heard.switches(&commands).len();
         ask(&host, "stops_above", false, dependent_off)?;
         if pass_between {
             serve(&mut host, &mut ctx);
@@ -669,11 +635,11 @@ fn disable_while_a_dependent_stops_already_is_done() -> Outcome {
         }
         assert_eq!(host.board().state_of("stops_first"), Some(ModuleState::Off));
         let stops: Vec<u64> = heard
-            .rows(&commands)
+            .switches(&commands)
             .iter()
             .skip(before)
-            .filter(|row| row[0] == STOPPED)
-            .map(|row| row[1])
+            .filter(|said| said.topic == STOPPED)
+            .map(|said| said.place)
             .collect();
         assert_eq!(stops, [above, first]);
         ask(&host, "stops_above", true, module_off + 100)?;
@@ -1121,8 +1087,8 @@ static P_GUARDED: PresentModule = PresentModule {
 };
 
 /// A switch-off with the cascade from a session without `admin` never stops a dependent that
-/// needs it: refused `command.permission_denied` by the answer, which names the dependent; both
-/// run on.
+/// needs it: refused `command.permission_denied` by its dry run and by the answer, both naming
+/// the dependent; both run on.
 #[test]
 fn a_cascade_without_admin_never_stops_an_admin_dependent() -> Outcome {
     let scheduler = scheduler()?;
@@ -1143,6 +1109,17 @@ fn a_cascade_without_admin_never_stops_an_admin_dependent() -> Outcome {
         admin: false,
         invocation: 181,
     };
+    // Its dry run, on the state the host published, refuses as the host will.
+    let planned = host
+        .board()
+        .plan("cascaded_base", cascade)
+        .err()
+        .ok_or("the dry run of a cascade without admin stops an admin dependent")?;
+    assert_eq!(planned.code, t3dd_command::codes::PERMISSION_DENIED);
+    assert!(
+        planned.to_string().contains("guarded_dependent"),
+        "{planned}"
+    );
     drop(host.board().request("cascaded_base", cascade)?);
     assert!(rest(&mut host, &mut ctx));
     let refused = outcome(&commands, 181)?;
@@ -1210,7 +1187,14 @@ fn a_host_dropped_without_its_stop_answers_every_switch() -> Outcome {
     assert_eq!(after, Some(codes::HOST_STOPPED));
     latch.open();
     scheduler.stop();
+    // Nothing of the host dropped holds its board once the test lets it go: neither the
+    // preparation in flight at the drop nor a place answered.
+    let left = std::sync::Arc::downgrade(&board);
     drop((board, commands));
+    assert!(
+        until(|| left.upgrade().is_none()),
+        "the dropped host kept its board"
+    );
     Ok(())
 }
 

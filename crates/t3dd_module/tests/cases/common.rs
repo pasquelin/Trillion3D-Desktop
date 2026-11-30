@@ -534,23 +534,27 @@ impl RunningModule for Held {
     }
 }
 
-/// Deposits, from a thread of `scope`, the switch `switch` of the module `name` on `board` once
-/// `entered` opens, then lets `released` go — at once if the wait or the deposit fails, so that
-/// the step held never outlives the test —: whether the request was deposited.
+/// Deposits, from a thread of `scope`, the switches `sent` of the module `name` on `board`, in
+/// order, once `entered` opens, then lets `released` go — at once if the wait or a deposit
+/// fails, so that the step held never outlives the test —: whether every request was
+/// deposited.
 pub fn switch_when_entered<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     board: Arc<ModuleBoard>,
     (entered, released): (&'static Latch, LatchHeld),
     name: &'static str,
-    switch: Switch,
+    sent: Vec<Switch>,
 ) -> std::thread::ScopedJoinHandle<'scope, Result<(), String>> {
     scope.spawn(move || {
-        let taken = entered
+        let deposited = entered
             .pass()
-            .and_then(|()| board.request(name, switch).map(drop))
+            .and_then(|()| {
+                sent.into_iter()
+                    .try_for_each(|switch| board.request(name, switch).map(drop))
+            })
             .map_err(|error| error.to_string());
         released.open();
-        taken
+        deposited
     })
 }
 
@@ -862,6 +866,21 @@ pub fn ask(host: &ModuleHost, name: &str, on: bool, invocation: u64) -> Outcome 
     Ok(())
 }
 
+/// The place of `name` on the board of `host`, as an event carries it.
+pub fn place(host: &ModuleHost, name: &str) -> Outcome<u64> {
+    Ok(u64::try_from(
+        host.board().place_of(name).ok_or("a module of the test")?,
+    )?)
+}
+
+/// Serves until nothing is pending: the rest of the host. Whether it came.
+pub fn rest(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> bool {
+    until(|| {
+        serve(host, ctx);
+        !host.board().pending()
+    })
+}
+
 /// Serves until `name` is in `state`: whether it came.
 pub fn serve_until(
     host: &mut ModuleHost,
@@ -967,12 +986,12 @@ pub fn history(host: &ModuleHost) -> Vec<(u32, ChangeCause)> {
 /// Fixed (structure): the events a test reads at most at once, far more than any test says.
 const EVENTS_READ_AT_MOST: usize = 64;
 
-/// The topic whose words say a switch-on failed: the place, the head of the name, the
-/// invocation, the head of the code — no cause.
-const START_FAILED_TOPIC: &str = "module.start_failed";
+/// The topics whose words say a switch failed or cancelled: the place, the head of the name,
+/// the invocation, the head of the code — no cause.
+const CODE_FOURTH_TOPICS: [&str; 2] = ["module.start_failed", "module.stop_cancelled"];
 
-/// One event of a switch heard, its words named: `module.start_failed`, or a change
-/// (`module.started`, `module.stopped`).
+/// One event of a switch heard, its words named: `module.start_failed`,
+/// `module.stop_cancelled`, or a change (`module.started`, `module.stopped`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SwitchSaid {
     /// The rank of its topic among the names heard.
@@ -981,8 +1000,8 @@ pub struct SwitchSaid {
     pub place: u64,
     /// The invocation it answers, 0 for none.
     pub invocation: u64,
-    /// The kind of the cause, with the bit `UNCHANGED`: 0 for `module.start_failed`, which says
-    /// none.
+    /// The kind of the cause, with the bit `UNCHANGED`: 0 for `module.start_failed` and
+    /// `module.stop_cancelled`, which say none.
     pub cause: u64,
     /// The head of its code, 0 for none.
     pub code: u64,
@@ -991,8 +1010,8 @@ pub struct SwitchSaid {
 /// The events of some topics of a registry, heard from the moment of `Heard::of`.
 pub struct Heard {
     topics: Vec<TopicId>,
-    /// Whether the topic of each rank is `module.start_failed`, whose words say no cause.
-    start_failed: Vec<bool>,
+    /// Whether the topic of each rank says its code in its fourth word, and no cause.
+    code_fourth: Vec<bool>,
     sorter: EventSorter,
 }
 
@@ -1011,24 +1030,24 @@ impl Heard {
             .subscribe(SourceId::live(1), &topics)
             .ok_or("the subscription was refused")?;
         let sorter = commands.event_sorter().ok_or("the sorter was taken")?;
-        let start_failed = names
+        let code_fourth = names
             .iter()
-            .map(|name| *name == START_FAILED_TOPIC)
+            .map(|name| CODE_FOURTH_TOPICS.contains(name))
             .collect();
         Ok(Self {
             topics,
-            start_failed,
+            code_fourth,
             sorter,
         })
     }
 
     /// Every event of a switch heard so far, in order, its words named: the topics heard are
-    /// `module.start_failed`, `module.started` or `module.stopped`.
+    /// `module.start_failed`, `module.stop_cancelled`, `module.started` or `module.stopped`.
     pub fn switches(&mut self, commands: &Registry) -> Vec<SwitchSaid> {
         self.said(commands)
             .iter()
             .map(|&(topic, words)| {
-                let (cause, code) = if self.start_failed.get(topic).copied().unwrap_or(false) {
+                let (cause, code) = if self.code_fourth.get(topic).copied().unwrap_or(false) {
                     (0, words[3])
                 } else {
                     (words[4], words[5])

@@ -8,9 +8,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::common::{
     CAUSE_COMMAND, CAUSE_FAILURE, Heard, Inert, KeptOpener, Log, Outcome, Step, TRACK, Witness,
-    ask, closed, commands, head_of, history, install_launch, open_thread, prepared_host, present,
-    present_now, remove_nothing, said_host, scheduler, serve, serve_with, settings_service, until,
-    witness, world,
+    ask, closed, commands, head_of, history, install_launch, open_thread, place, prepared_host,
+    present, present_now, remove_nothing, said_host, scheduler, serve, serve_with,
+    settings_service, until, witness, world,
 };
 use super::threads::LingerSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -536,7 +536,8 @@ const TRIM_CHILD_OFF: u64 = 23;
 /// requires it and panics in the same trim, asked off just before, is torn down for its own
 /// panic with it, never stopped: two failures counted, one change recorded each with the code
 /// of a panic, each resource removed by the host, no switch-on said failed; the switch-off
-/// asked is said done, the state unchanged, without a code.
+/// asked is said done by its own `module.stopped`, without a code and without the bit
+/// « unchanged »: the child ran, and it is off.
 #[test]
 fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
     let scheduler = scheduler()?;
@@ -574,8 +575,8 @@ fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
     assert_eq!(history(&host).len(), before + 2, "{:?}", history(&host));
     let said = heard.said(&commands);
     assert!(said.iter().all(|(topic, _)| *topic == 1), "{said:?}");
-    let child = u64::try_from(host.board().place_of("child").ok_or("the child")?)?;
-    let fragile = u64::try_from(host.board().place_of("fragile").ok_or("the fragile")?)?;
+    let child = place(&host, "child")?;
+    let fragile = place(&host, "fragile")?;
     let asked: Vec<[u64; 3]> = said
         .iter()
         .filter(|(_, words)| words[0] == child && words[2] == TRIM_CHILD_OFF)
