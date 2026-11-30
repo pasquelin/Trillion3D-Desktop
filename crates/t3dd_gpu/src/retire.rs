@@ -456,7 +456,8 @@ pub struct ServiceReport {
     pub waiting: u32,
     /// What the reading of the budget changed.
     pub budget: BudgetChange,
-    /// The bytes of the empty blocks given back under a critical pressure.
+    /// The bytes of the empty blocks given back under a critical pressure. No event says it
+    /// yet (`gpu.memory.trimmed` waits until a running module may emit one): it is read here.
     pub trimmed_bytes: u64,
 }
 

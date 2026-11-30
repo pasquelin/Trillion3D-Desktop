@@ -93,13 +93,14 @@ pub mod codes {
     );
     t3dd_base::error_code!(
         /// A region of the upload ring written again after its image was submitted: the GPU
-        /// may read it already. What to do: write it before the submission, or in the region
-        /// of the next image.
+        /// may read it already, nothing is written. What to do: write into the region of the
+        /// image in progress.
         pub REGION_SUBMITTED = "gpu.region_submitted"
     );
     t3dd_base::error_code!(
-        /// The queue of retirements is full: the destruction was refused, nothing marked. What
-        /// to do: destroy it again after the next service point, or raise
+        /// The queue of retirements, or its second queue, is full: every place of
+        /// `gpu.retire.capacity` is taken, the destruction was refused, nothing marked. What to
+        /// do: destroy it again after the next service point, or raise
         /// `gpu.retire.capacity`.
         pub RETIRE_FULL = "gpu.retire_full"
     );
@@ -216,7 +217,7 @@ pub enum GpuError {
     /// `gpu.region_submitted`: a region of the upload ring written again after its image was
     /// submitted.
     RegionSubmitted,
-    /// `gpu.retire_full`: the queue of retirements is full.
+    /// `gpu.retire_full`: every place of the queue of retirements is taken.
     RetireFull {
         /// Its size, `gpu.retire.capacity`.
         capacity: u32,
@@ -308,7 +309,7 @@ impl fmt::Display for GpuError {
             ),
             Self::RegionSubmitted => write!(
                 f,
-                "{code}: the region was submitted already; write it before the submission"
+                "{code}: the region was submitted already, nothing written; write into the region of the image in progress"
             ),
             Self::RetireFull { capacity } => write!(
                 f,

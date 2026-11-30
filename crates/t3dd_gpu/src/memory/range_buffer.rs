@@ -4,7 +4,9 @@
 //! so that a write compares before it marks anything: a range unchanged sends nothing.
 //!
 //! What a write pays: a comparison of the bytes written with those kept, and their copy where
-//! they differ; no allocation (the copy and the spans are reserved at its creation).
+//! they differ; no allocation (the copy and the spans are reserved at its creation). What it
+//! costs to hold: its own size again in processor memory, the copy kept so that the comparison
+//! is exact.
 
 use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind};
