@@ -170,14 +170,20 @@ impl ModuleHost {
                 }
                 posted += 1;
             }
+            // Only the outcome of a preparation under way counts: the « interrupted » a job
+            // the scheduler refused gives as it drops is not one.
             while posted > 0 {
                 let Some(outcome) = self.outcomes.results.pop() else {
                     std::thread::park();
                     continue;
                 };
-                posted -= 1;
-                if let Err(error) = self.take_outcome(outcome, None) {
-                    failure.get_or_insert(error);
+                match self.take_outcome(outcome, None) {
+                    Ok(false) => {}
+                    Ok(true) => posted -= 1,
+                    Err(error) => {
+                        posted -= 1;
+                        failure.get_or_insert(error);
+                    }
                 }
             }
             if let Some(error) = failure {
@@ -1149,12 +1155,14 @@ impl ModuleHost {
     /// preparation said, a failure said and recorded; the outcome of a module asked off since
     /// is dropped, its switch-on said cancelled. An outcome that is not the one of the
     /// preparation under way — a job the scheduler refused, which gives « interrupted » as it
-    /// drops, or one of a life that ended — drops without a word: one comparison.
+    /// drops, or one of a life that ended — drops without a word: one comparison. Whether it
+    /// was the outcome of the preparation under way; a failure of that preparation is the
+    /// error.
     fn take_outcome(
         &mut self,
         outcome: Outcome,
         facts: Option<&FactSet>,
-    ) -> Result<(), EngineError> {
+    ) -> Result<bool, EngineError> {
         let Outcome {
             place,
             instance,
@@ -1164,11 +1172,11 @@ impl ModuleHost {
             blocked,
         } = outcome;
         let Some(module) = self.modules.get_mut(place) else {
-            return Ok(());
+            return Ok(false);
         };
         if !matches!(module.phase, Phase::Preparing) || module.instance != instance {
             drop((prepared, offered, blocked));
-            return Ok(());
+            return Ok(false);
         }
         let name = module.present.name;
         if took > self.values.prepare_warn {
@@ -1201,7 +1209,7 @@ impl ModuleHost {
                 .take()
                 .unwrap_or((cause_of(stopped), codes::START_CANCELLED));
             self.fail_start(place, cause, code, facts);
-            return Ok(());
+            return Ok(true);
         }
         match prepared {
             Ok(prepared) => {
@@ -1217,7 +1225,7 @@ impl ModuleHost {
                         crate::commands::say_unblocked(commands, place);
                     }
                 }
-                Ok(())
+                Ok(true)
             }
             Err(_) if let Some(blocked) = blocked => {
                 // Its life stays: its handles, its outbox and its threads live on.
@@ -1241,7 +1249,7 @@ impl ModuleHost {
                 if let Some(commands) = &self.commands {
                     crate::commands::say_blocked(commands, place, blocked.head);
                 }
-                Ok(())
+                Ok(true)
             }
             Err(error) => {
                 module.phase = Phase::Off;
