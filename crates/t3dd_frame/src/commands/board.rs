@@ -20,7 +20,7 @@ use t3dd_collections::{BitSet, FixedRecord, RingRead, RingReader, SequencedRing}
 use crate::clock::{ClockMode, Due, StepMode, tick_start};
 use crate::clock_source::ClockSourceKind;
 use crate::conductor::{
-    FrameConductor, LatenessReader, LotKind, OutputId, WaitMethod, WaitPrecision,
+    FrameConductor, LatenessReader, LotKind, MainServiceLoad, OutputId, WaitMethod, WaitPrecision,
 };
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
 
@@ -550,11 +550,31 @@ pub struct ConductorRecord {
     pub swaps_failed: u64,
     /// The swaps whose pause or photo passed its cap.
     pub swaps_overran: u64,
+    /// The lots of service of the main track whose node S2 ended past the budget of the lot.
+    pub overran: u64,
+    /// What the last lot of service of the main track took up to the end of node S2, in
+    /// nanoseconds.
+    pub s2_ns: u64,
+    /// The times node S1 read the budget of the lot again in the copies of the main track.
+    pub budget_reads: u64,
+    /// The tracks born at node S2 and added.
+    pub births: u64,
+    /// The births refused: by the table, by node S2, or when added.
+    pub births_refused: u64,
+    /// The graphs of steps a lot of service bound that the scheduler refused to install.
+    pub step_graphs_refused: u64,
+    /// The reloads of the clock of a track put in place.
+    pub clock_reloads: u64,
+    /// The reloads of the clock of a track its world refused, waiting for its next lot of
+    /// service.
+    pub clock_reloads_refused: u64,
+    /// The cycles that found an image asked by the system.
+    pub system_image_requests: u64,
 }
 
 impl FixedRecord for ConductorRecord {
     /// Fixed (format): the words of the record of the conductor, one per field.
-    const WORDS: usize = 27;
+    const WORDS: usize = 36;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
@@ -587,6 +607,15 @@ impl FixedRecord for ConductorRecord {
         out.put(self.swaps);
         out.put(self.swaps_failed);
         out.put(self.swaps_overran);
+        out.put(self.overran);
+        out.put(self.s2_ns);
+        out.put(self.budget_reads);
+        out.put(self.births);
+        out.put(self.births_refused);
+        out.put(self.step_graphs_refused);
+        out.put(self.clock_reloads);
+        out.put(self.clock_reloads_refused);
+        out.put(self.system_image_requests);
     }
 
     fn from_words(words: &[u64]) -> Self {
@@ -625,6 +654,15 @@ impl FixedRecord for ConductorRecord {
             swaps: words.take(),
             swaps_failed: words.take(),
             swaps_overran: words.take(),
+            overran: words.take(),
+            s2_ns: words.take(),
+            budget_reads: words.take(),
+            births: words.take(),
+            births_refused: words.take(),
+            step_graphs_refused: words.take(),
+            clock_reloads: words.take(),
+            clock_reloads_refused: words.take(),
+            system_image_requests: words.take(),
         }
     }
 }
@@ -878,10 +916,10 @@ impl StatusBoard {
         now: Nanos,
         deadline: Option<Nanos>,
     ) {
-        let previous = self.conductor_swaps();
-        let swaps = conductor.main_service_load().map_or(previous, |load| {
-            (load.swaps, load.swaps_failed, load.swaps_overran)
-        });
+        let previous = self.service_counts();
+        let service = conductor
+            .main_service_load()
+            .map_or(previous, |load| ServiceCounts::of(load));
         let conductor = &*conductor;
         self.shared
             .cycle
@@ -910,7 +948,7 @@ impl StatusBoard {
         }
         #[cfg(debug_assertions)]
         self.guard(conductor);
-        let record = conductor_record(conductor, swaps, self.wait_method);
+        let record = conductor_record(conductor, service, self.wait_method);
         if self.conductor_last != Some(record) {
             self.conductor.push(record);
             self.conductor_last = Some(record);
@@ -975,12 +1013,18 @@ impl StatusBoard {
         }
     }
 
-    /// The counts of swaps the board wrote last: the main track's state is not at home while
-    /// its lot of service runs, and its counts are kept until it comes back.
-    fn conductor_swaps(&self) -> (u64, u64, u64) {
-        self.conductor_last.map_or((0, 0, 0), |record| {
-            (record.swaps, record.swaps_failed, record.swaps_overran)
-        })
+    /// The counts of the main service the board wrote last: the main track's state is not at
+    /// home while its lot of service runs, and its counts are kept until it comes back.
+    fn service_counts(&self) -> ServiceCounts {
+        self.conductor_last
+            .map_or_else(ServiceCounts::default, |record| ServiceCounts {
+                swaps: record.swaps,
+                swaps_failed: record.swaps_failed,
+                swaps_overran: record.swaps_overran,
+                overran: record.overran,
+                s2_ns: record.s2_ns,
+                budget_reads: record.budget_reads,
+            })
     }
 
     /// Writes once, for the track numbered `at` that the board saw and the table no longer
@@ -1130,11 +1174,37 @@ fn cycle_counts(conductor: &FrameConductor, now: Nanos, deadline: Option<Nanos>)
     }
 }
 
-/// The record of `conductor`, with the counts of the swaps of the game code `swaps`, which
-/// waits by `wait_method`.
+/// What the record of the conductor reads in the state of the main service, held by the main
+/// track: kept as written last while that state is out in a lot of service.
+#[derive(Clone, Copy, Default)]
+struct ServiceCounts {
+    swaps: u64,
+    swaps_failed: u64,
+    swaps_overran: u64,
+    overran: u64,
+    s2_ns: u64,
+    budget_reads: u64,
+}
+
+impl ServiceCounts {
+    /// The counts `load` holds.
+    fn of(load: &MainServiceLoad) -> Self {
+        Self {
+            swaps: load.swaps,
+            swaps_failed: load.swaps_failed,
+            swaps_overran: load.swaps_overran,
+            overran: load.overran,
+            s2_ns: load.s2_ns,
+            budget_reads: load.budget_reads,
+        }
+    }
+}
+
+/// The record of `conductor`, with the counts of its main service `service`, which waits by
+/// `wait_method`.
 fn conductor_record(
     conductor: &FrameConductor,
-    (swaps, swaps_failed, swaps_overran): (u64, u64, u64),
+    service: ServiceCounts,
     wait_method: WaitMethod,
 ) -> ConductorRecord {
     let status = conductor.status();
@@ -1161,9 +1231,18 @@ fn conductor_record(
         source_losses: source.map_or(0, |state| state.losses),
         source_restorations: source.map_or(0, |state| state.restorations),
         drains_refused: crate::idle::drains_refused(),
-        swaps,
-        swaps_failed,
-        swaps_overran,
+        swaps: service.swaps,
+        swaps_failed: service.swaps_failed,
+        swaps_overran: service.swaps_overran,
+        overran: service.overran,
+        s2_ns: service.s2_ns,
+        budget_reads: service.budget_reads,
+        births: status.births,
+        births_refused: status.births_refused,
+        step_graphs_refused: status.step_graphs_refused,
+        clock_reloads: status.clock_reloads,
+        clock_reloads_refused: status.clock_reloads_refused,
+        system_image_requests: status.system_image_requests,
     }
 }
 

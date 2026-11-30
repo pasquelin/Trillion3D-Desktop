@@ -345,6 +345,31 @@ mod set {
         pub swaps_failed: u64,
         /// The swaps whose pause or photo passed its cap (`frame.reload_overran`).
         pub swaps_overran: u64,
+        /// The lots of service of the main track whose node S2 ended past the budget of the
+        /// lot.
+        pub overran: u64,
+        /// What the last lot of service of the main track took up to the end of node S2, in
+        /// nanoseconds.
+        pub s2_ns: u64,
+        /// The times node S1 read the budget of the lot again in the copies of the main track:
+        /// at its first lot, then only after a version was applied to them.
+        pub budget_reads: u64,
+        /// The tracks born at node S2 and added.
+        pub births: u64,
+        /// The births refused: by the table, by node S2, or when added.
+        pub births_refused: u64,
+        /// The graphs of steps a lot of service bound that the scheduler refused to install:
+        /// the graph before stays.
+        pub step_graphs_refused: u64,
+        /// The reloads of the clock of a track put in place: its bounds, its steps per image
+        /// and the ring they ask, back with its lot of service.
+        pub clock_reloads: u64,
+        /// The reloads of the clock of a track its world refused, waiting for its next lot of
+        /// service.
+        pub clock_reloads_refused: u64,
+        /// The cycles that found an image asked by the system: a request, an image asked again
+        /// after the scheduler refused it, or an empty pass. Never a cycle without a request.
+        pub system_image_requests: u64,
     }
 
     impl ConductorEntry {
@@ -390,6 +415,15 @@ mod set {
                 swaps: record.swaps,
                 swaps_failed: record.swaps_failed,
                 swaps_overran: record.swaps_overran,
+                overran: record.overran,
+                s2_ns: record.s2_ns,
+                budget_reads: record.budget_reads,
+                births: record.births,
+                births_refused: record.births_refused,
+                step_graphs_refused: record.step_graphs_refused,
+                clock_reloads: record.clock_reloads,
+                clock_reloads_refused: record.clock_reloads_refused,
+                system_image_requests: record.system_image_requests,
             }
         }
     }

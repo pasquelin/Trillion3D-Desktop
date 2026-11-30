@@ -352,6 +352,49 @@ fn status_board_allocates_nothing_once_warm() {
     });
 }
 
+/// The counts of the conductor that a cycle seldom changes, as `frame.status` says them: an
+/// image asked by the system is counted once its cycle found it, and every count equals the
+/// conductor's own.
+#[test]
+fn status_says_the_counts_of_the_conductor() {
+    within(|| {
+        let mut scene = Scene::new();
+        let registry = registry(Some(scene.reader.clone()));
+        let now = scene.play(STEPS);
+        let images = Arc::new(ImageProbe::default());
+        let graph = scene
+            .rig
+            .install(image_graph(&scene.rig.scheduler, &images));
+        let stage = scene
+            .rig
+            .add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, now));
+        scene.rig.settle(now);
+        let asked = scene.rig.conductor.status().system_image_requests;
+        scene.rig.conductor.image_requests().request(stage);
+        scene.rig.settle(now);
+        let status = scene.rig.conductor.status();
+        assert_eq!(status.system_image_requests, asked + 1, "the request found");
+        let said: FrameStatus = result(&registry, "frame.status", "{}");
+        let said = &said.conductor;
+        assert_eq!(said.system_image_requests, status.system_image_requests);
+        assert_eq!(said.births, status.births);
+        assert_eq!(said.births_refused, status.births_refused);
+        assert_eq!(said.step_graphs_refused, status.step_graphs_refused);
+        assert_eq!(said.clock_reloads, status.clock_reloads);
+        assert_eq!(said.clock_reloads_refused, status.clock_reloads_refused);
+        let load = scene
+            .rig
+            .conductor
+            .main_service_load()
+            .map(|load| (load.overran, load.s2_ns, load.budget_reads));
+        assert_eq!(
+            Some((said.overran, said.s2_ns, said.budget_reads)),
+            load,
+            "the counts of the main service, at home"
+        );
+    });
+}
+
 /// `frame.status`, read now, says of each track and each stage what the conductor holds:
 /// what the cycles changed `after` is seen, and nothing that did not change is said stale.
 fn says_what_the_conductor_holds(

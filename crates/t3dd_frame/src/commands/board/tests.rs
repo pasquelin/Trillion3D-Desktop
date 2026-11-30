@@ -376,6 +376,15 @@ fn records_read_back_as_written() {
         swaps: 31,
         swaps_failed: 32,
         swaps_overran: 33,
+        overran: 34,
+        s2_ns: 35,
+        budget_reads: 36,
+        births: 37,
+        births_refused: 38,
+        step_graphs_refused: 39,
+        clock_reloads: 40,
+        clock_reloads_refused: 41,
+        system_image_requests: 42,
     };
     assert_eq!(again(&conductor), conductor);
     // Absent values read back absent.
