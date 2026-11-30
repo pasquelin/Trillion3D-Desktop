@@ -352,6 +352,9 @@ impl DeviceTable {
         if state != DeviceState::Detached || !same_compact_generation(generation, compact) {
             return None;
         }
+        // Cleared while the slot is still detached, which only the boundary changes: once it is
+        // free, a producer may take it, detach it and set the mark again.
+        slot.detach_lost.store(false, Ordering::Release);
         slot.word
             .compare_exchange(
                 word,
@@ -360,7 +363,6 @@ impl DeviceTable {
                 Ordering::Relaxed,
             )
             .ok()?;
-        slot.detach_lost.store(false, Ordering::Release);
         let index = u32::try_from(at).unwrap_or(u32::MAX);
         Some(InputDeviceId::from_raw(RawHandle::new(index, generation)))
     }
