@@ -4382,20 +4382,29 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
     ont besoin ?**
 
     **Ce dont il s'agit.** Des bibliothèques libres, toutes prises sur le dépôt public des
-    bibliothèques de Rust (crates.io). **Leurs licences sont lues sur leur fiche** (MIT ou Apache, que
-    vous admettez déjà) ; **celles de ce qu'elles tirent à leur tour ne sont pas encore vues** :
+    bibliothèques de Rust (crates.io). **Leurs licences sont lues sur leur fiche** : MIT ou Apache,
+    et la licence d'Unicode pour les pluriels, toutes de celles que vous admettez déjà (une seule,
+    `self_cell`, laisse le choix entre une licence admise et une autre : c'est l'admise qui est
+    prise) ; **celles de ce qu'elles tirent à leur tour ne sont pas encore vues** :
     l'outil des licences les contrôle avant que rien n'entre, et s'arrête s'il en trouve une que vous
     n'admettez pas. Les tailles sont celles du téléchargement de chaque bibliothèque seule :
     - déjà sur la machine : `muda` 0.21.2 (les menus, 141 Ko), `rfd` 0.18.0 (les alertes et les
       boîtes « ouvrir / enregistrer », 64 Ko), `x11rb` 0.13.2 (l'ancien système d'affichage de
-      Linux, 220 Ko environ) ;
+      Linux, 220 Ko environ), et `parley` 0.13.0 (le texte : former les lettres et couper les
+      lignes), déjà employé par l'aperçu, qui **entre maintenant dans le moteur** ;
     - à télécharger, pour le Mac : `objc2-user-notifications` 0.3.2 (les notifications, 12 Ko) ;
       pour Windows et le Mac : `drag` 2.1.1 (glisser un fichier de l'éditeur vers le bureau, 50 Ko),
       `arboard` 3.7.0 (le presse-papiers, 55 Ko) ; pour Windows : `windows-registry` 0.100.0
       (l'inscription pour les notifications, 14 Ko) et peut-être `winsafe` 0.0.29 (des lectures de
       Windows sans code délicat ; taille non relevée) ; pour Linux : `zbus` 6.5.0 (parler au bureau,
       550 Ko) et `ashpd` 0.14.3 (les boîtes de fichiers et notifications du bureau, 136 Ko), et
-      `accesskit_unix` 0.24.1 (l'accessibilité, demandée par l'interface ; taille non relevée) ;
+      `accesskit_unix` 0.24.1 (les lecteurs d'écran sous Linux ; taille non relevée) ;
+      pour l'interface, sur tous les systèmes : `taffy` 0.16.1 (placer les éléments à l'écran),
+      `accesskit` 0.25.2 et `accesskit_winit` 0.34.2 (ce que lisent les lecteurs d'écran, et son
+      lien avec chaque fenêtre ; ce dernier tire une petite pièce par système, dont
+      `accesskit_unix` ci-dessus), `fluent-bundle` 0.16 et ce qui l'accompagne (`fluent-syntax`,
+      `unic-langid`, `intl-memoizer`, `self_cell` : les traductions de l'interface), `icu_plurals`
+      série 2 (les pluriels dans les traductions) ; tailles non relevées ;
       peut-être `muda` 0.22.0 (143 Ko) à la place de 0.21.2 ;
     - **ce qu'elles tirent** (`zbus` et `ashpd` surtout) : taille inconnue aujourd'hui, peut-être
       plusieurs mégaoctets ; elle vous sera dite au départ du premier lot qui les prend.
@@ -4403,12 +4412,15 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
     **Les choix.**
     (a) **Recommandé** : oui, au départ de chaque lot qui en a besoin, chacune contrôlée avant
     d'entrer, la taille de ce qu'elle tire dite à ce moment. *Ce que cela change pour vous* : les
-    fenêtres du système sur les trois systèmes.
-    (b) Seulement ce qui sert au Mac pour l'instant (`objc2-user-notifications`, `drag`, `arboard`),
-    Windows et Linux plus tard. *Ce que cela change* : moins de téléchargement aujourd'hui ; Windows et
-    Linux attendent.
+    fenêtres du système sur les trois systèmes, et une interface qui place ses éléments, se traduit
+    et se lit par les lecteurs d'écran.
+    (b) Seulement ce qui sert au Mac pour l'instant (`objc2-user-notifications`, `drag`, `arboard`,
+    et pour l'interface `taffy`, `accesskit`, `accesskit_winit`, `fluent-bundle` et ce qui
+    l'accompagne, `icu_plurals`), ce qui ne sert qu'à Windows ou à Linux plus tard. *Ce que cela
+    change* : moins de téléchargement aujourd'hui ; Windows et Linux attendent.
     (c) Rien pour l'instant. *Ce que cela change* : seuls les menus, les alertes et les boîtes de
-    fichiers du Mac, déjà sur la machine, sont possibles.
+    fichiers du Mac, et le texte, déjà sur la machine, sont possibles ; l'interface ne peut ni placer
+    ses éléments par le moteur, ni se traduire, ni être lue par un lecteur d'écran.
 
 18. **(Amendement 14, repris après sa conformité ; ouverte.) Ces fenêtres du système passent-elles
     devant le reste, comme la première fenêtre ?**
@@ -5190,9 +5202,23 @@ pub struct FileDialogRequest { /* demand 24 of interface-de-jeu.md, unchanged */
 pub struct SystemDragRequest { pub window: WindowId, pub image: DragImageRef, pub operations: DragOperations, pub token: u64, pub paths: TextRef }
 pub struct DisplayIdentity { pub name_hash: u64, pub native_size_px: PxSize, pub serial: Option<u64> } // kept across sessions; DisplayKey stays the session key
 pub enum SystemUiAnswer { MenuRowChosen { request: RequestId, row: MenuRowId }, MenuDismissed { request: RequestId }, AlertAnswered { request: RequestId, button: u8 }, FilesChosen { request: RequestId }, FileDialogCancelled { request: RequestId }, NotificationActivated { request: RequestId, action: bool }, NotificationRefused { request: RequestId, reason: RefusalReason }, DragEvent { request: RequestId, kind: DragEventKind }, RaisedPlaced { placed: RaisedWindowPlaced }, RaisedClosed { window: WindowId, cause: CloseCause } }
+pub enum CloseCause {
+    Escape,            // the Escape key, routed by the interface to the top of its stack
+    ClickOutside,      // a click in one of our windows outside the chain (seen by system_ui)
+    AppDeactivated,    // no window of ours has the focus any more (system_ui)
+    OwnerChanged,      // the owner moved, resized, minimized or closed (window notices, system_ui)
+    Wheel,             // the wheel outside the chain, if system_ui.popup.close_on_outside_wheel
+    SystemBoxOpened,   // an alert or a file dialog of the system opened (system_ui)
+    CompositorDismissed, // Wayland only: the compositor closed its popup
+    Command,           // system_ui.popup.destroy, under the calling session
+    Reclaimed,         // the reserve took the window back: hidden longer than keep_ms, or pool_bytes reached (system_ui)
+    WindowLost,        // the system destroyed the window, or the window module stopped
+}
 // t3dd_system_ui — serves them
 pub trait ShellBackend: Send { /* cold calls, main thread only; one per platform and per console kit */ }
 ```
+
+**`CloseCause`** (demande 26 (a) de `interface-de-jeu.md`) : chaque fermeture d'une fenêtre de la réserve porte sa cause, et son auteur est celui que dit le commentaire ; une fenêtre fermée par `Escape`, `ClickOutside`, `AppDeactivated`, `OwnerChanged`, `Wheel`, `SystemBoxOpened`, `CompositorDismissed` ou `Command` retourne cachée à la réserve ; **`Reclaimed`** est émis quand la réserve **reprend** une fenêtre que l'interface nomme encore (cachée depuis plus de `system_ui.popup.keep_ms`, ou la borne `system_ui.popup.pool_bytes` atteinte : sa surface est rendue) ; **`WindowLost`** quand la fenêtre elle-même disparaît. Après `Reclaimed` ou `WindowLost`, l'interface lâche la racine qu'elle tenait dans cette fenêtre et redemande une fenêtre par `system_ui.popup.create` à la prochaine ouverture : sa racine vit et meurt avec sa fenêtre de la réserve. Essai `reclaimed_window_is_said_to_the_interface`.
 
 Chaque réponse du système (`SystemUiAnswer`) s'écrit comme un enregistrement dans **l'anneau de l'interface du fil principal** (demande 1 de `interface-de-jeu.md`), avec l'origine `Person` quand elle vient d'un geste d'une personne sur ce que le système montre, les chemins et textes dans son anneau de texte : l'interface les lit comme une touche, rien n'est traité sur le fil principal. `TextRef`, `AlertButtons`, `MenuRowId`, `DragImageRef` sont des valeurs bornées (réglages au point 7), jamais un type de l'interface. **`DisplayKey` ne change pas de sens** (M17) : il reste l'identifiant de l'écran pendant la session (§4) ; l'identité gardée d'une session à l'autre est le type à part `DisplayIdentity`, lu par plateforme : le nom que winit donne à l'écran (toutes), sa taille native (toutes), son numéro de série là où il se lit sans `unsafe` (X11 : la description de l'écran par `x11rb`, extension RandR ; macOS : `[à vérifier]` dans `objc2-core-graphics` ; Windows : demanderait un appel du système, **dit absent** plutôt qu'ajouté à la frontière ; Wayland : absent).
 
@@ -5280,7 +5306,7 @@ Essais `modal_alert_keeps_the_simulation_running` (des pas comptés pendant qu'u
 |---------------------|-----------|----------|-------|:---:|------------|
 | `window.create` (complétée) | + `role`, `key?`, `header?`, `owner?` | inchangé ; refus `window.role_refused` (un rôle sans son ouvreuse) | `control` | non | `window.created` |
 | `window.set` (complétée) | + `header`, `owner`, `modal_for` | inchangé | `control` | oui, comme au §9 (amendement 13) | `window.changed` |
-| `system_ui.header.get` | `id` | les zones que `part_at` rend en une grille de points donnée (lecture pour un agent), le rectangle des boutons du système, la capacité `[window_menu]`, le compte des lectures déchirées | `observe` | non | — |
+| `system_ui.header.get` | `id` | la carte publiée (ses zones, son nombre de publications), **la borne `system_ui.header.zones_max`** (demande 27 de `interface-de-jeu.md` : l'interface refuse une carte trop longue avant de la publier), le rectangle des boutons du système, la capacité `[window_menu]` | `observe` | non | — |
 | `system_ui.popup.create` | `owner`, `anchor_px`, `sides`, `align`, `may_flip`, `may_slide`, `size_px`, `passes_pointer` (la forme de `RaisedWindowRequest`) | `RaisedWindowPlaced`, fenêtre prise de la réserve ou neuve | `control` | non | `system_ui.popup.opened` |
 | `system_ui.popup.set` | `id`, `anchor_px?`, `size_px?` | le placement neuf | `control` | non (l'ancien placement est rendu) | `system_ui.popup.moved` |
 | `system_ui.popup.destroy` | `id` | fermée (rendue à la réserve) ; sa cause | `control` | non : rien n'est perdu, `system_ui.popup.create` la rouvre | `system_ui.popup.closed` (cause : Échap, clic dehors, perte d'activation, molette, propriétaire changée, commande) |
@@ -5426,6 +5452,12 @@ Comptes de cet amendement, recomptés à la reprise : 4 réglages `window.*` neu
 | `winsafe` | 0.0.29, crates.io (si elle tient les trois lectures de FW14 et FW15) | MIT | `[inconnue : fiche non relue pour la taille]` | **non** | `user` (et celle de la zone de travail, à lire) ; Windows seulement |
 | `accesskit_unix` | 0.24.1, crates.io (demandée par `interface-de-jeu.md`, portée à cette liste unique) | MIT OR Apache-2.0 (d'après sa fiche, lue par l'interface) | `[inconnue]` | **non** | elle tire `zbus` : **la même version** que celle de ce design (une seule pour le dépôt) |
 | `muda` 0.22.0 (seulement si elle est prise à la place de 0.21.2) | crates.io | Apache-2.0 OR MIT | 142 713 octets | **non** | — |
+| `taffy` (demande 28 de `interface-de-jeu.md` : placer les éléments de l'interface à l'écran) | 0.16.1 (2026-11-30), crates.io | MIT (fiche lue par `interface-de-jeu.md` §10) | taille non relevée | **non** | `default-features = false` ; `std`, `flexbox`, `grid`, `block_layout`, `content_size` ; **jamais** `parse` ni `parse_faster` (elles tirent `cssparser`, MPL-2.0, refusée) ; pas `taffy_tree` |
+| `accesskit` (demande 28 : l'arbre que lisent les lecteurs d'écran) | 0.25.2 (2026-10-25), crates.io | MIT OR Apache-2.0 | taille non relevée | **non** | par défaut |
+| `accesskit_winit` (demande 28 : relier cet arbre à chaque fenêtre) | 0.34.2 (2026-10-25), crates.io | Apache-2.0 | taille non relevée | **non** | `rwh_06` ; elle tire les adaptateurs par système (`accesskit_windows` 0.35.2, `accesskit_macos` 0.27.2, `accesskit_unix` 0.24.1 ci-dessus, `accesskit_android` 0.9.1, `accesskit_ios` 0.2.2) ; demande `winit` ^0.30.5, compatible avec 0.30.13 |
+| `fluent-bundle`, avec `fluent-syntax`, `unic-langid`, `intl-memoizer`, `self_cell` (demande 28 : les traductions de l'interface) | 0.16 (`[à vérifier]` : la dernière version), crates.io | Apache-2.0 OR MIT ; `self_cell` : Apache-2.0 OR GPL-2.0, admise par sa branche permissive | taille non relevée | **non** | par défaut ; le reste de la chaîne `[à vérifier]` |
+| `icu_plurals` (demande 28 : les pluriels des traductions) | série 2, la même que les `icu_*` déjà tirées par `parley`, crates.io | Unicode-3.0 (liste blanche) | taille non relevée | **non** (le seul paquet neuf de cette série) | données compilées |
+| `parley` (demande 28 : formage et mise en lignes du texte) | 0.13.0 (2026-11-12) | Apache-2.0 OR MIT | — | **oui, déjà sur la machine** (DEC-262) ; il **entre dans le moteur** (aujourd'hui seulement dans l'aperçu) | celles de l'aperçu ; il tire `fontique`, `harfrust`, `skrifa`, les `icu_*` 2.x (Unicode-3.0), déjà sur la machine |
 
 **Ce que tirent ces bibliothèques, et ce qui n'est pas encore vu** (M13) : seules les fiches de tête sont lues ; ce qu'elles tirent (la pile d'attentes de `zbus` et d'`ashpd`, peut-être `async-io` ou `tokio` ; une seconde génération des crates communes de `windows` par `drag` et `windows-registry` 0.100 contre `windows` 0.62.2 dans `Cargo.lock`, `[à vérifier]`) a une taille **inconnue** et des licences **non encore contrôlées** : l'outil des licences (`cargo deny`) les contrôle au départ de chaque lot, avant que rien n'entre ; une licence hors de la liste blanche arrête le lot et revient au mainteneur. **Une seule liste pour les deux designs** (désaccord 20) : celle-ci ; `interface-de-jeu.md` y renvoie.
 
@@ -5496,7 +5528,7 @@ Bibliothèques du système, hors de `deny.toml` : aucune neuve sous Windows et m
 
 **Les questions des deux designs, un seul questionnaire** (le tri que la conformité de l'interface propose, et le même pour ce design). **Vont au mainteneur** : de ce design, 12 (les boutons de fenêtre), 13 (le menu sous Windows et Linux ; ses 3 et 10 fondues), 15 (les notifications refusées et le paquet de développement), 16 (Wayland), 17 (les téléchargements des deux designs ; sa 2 fondue), 18 (la priorité), 19 (la boîte à outils de Linux) ; de l'interface, ses 4, 5, 12, 13, 14. **Défauts pris et dits, sans question** : de l'interface, ses 1, 6, 7, 8, 11, 15, 16, 17, 18 (ses défauts recommandés) ; sa 9 plus tard ; de ce design, aucune question n'est remplacée par un défaut : chacune touche une décision du mainteneur (DEC-272, DEC-275, DEC-266, DEC-251) ou sa machine ; **en attendant ses réponses**, les défauts provisoires écrits au point 14.8 (`system_ui.app_menu.layout = window_menu`, `system_ui.notification.dev_bundle = false`, `window.linux_backend = wayland`) et, pour la question 12, la voie B, servent au code de macOS, qui n'en dépend pas.
 
-**14.17 Les reprises après la conformité, écart par écart.** B1 : question 13 réécrite (chaque option dit ce qu'elle fait de DEC-272 et DEC-275 ; l'option « le menu du système ouvert par le menu de la fenêtre » ajoutée en (a) et recommandée ; les titres dessinés passés en (d), non recommandés, dits contre DEC-272 ; « comme dans l'éditeur web » retiré), 14.4. B2 : la phrase fausse retirée ; voie A (les vrais boutons de Windows à travers une zone transparente) écrite avec son coût et sa demande à `gpu.md` ; le corps rendu neutre « selon la question 12 » (14.3, FW15, `win32-pont-L2`, 14.13, 14.16 (4)). M1 : 14.16. M2 : domaine `system_ui.*` (14.8). M3 : la carte par référence échangée atomiquement, un seul écrivain, essai `window_part_map_never_reads_torn` (14.3). M4 : `sauf src/shell/**` aux lignes de `win32-pont-L1` et `apple-pont-L1` (§14) ; signatures de frontière sans type du moteur (14.10) ; cercle rompu, fichiers nommés, dépendances et essais ajoutés (14.12). M5 : la règle de fusion reprise (14.12). M6 : `t3dd-os-dialog` en exception écrite et en ligne du §3.6 ; le fil de `zbus` au §13.1 et au §6 ; deux lignes de plus au 14.7 ; le futur sondé sur son seul réveil. M7 : réserve par processus, garde, borne en octets, `window.max` recompté, B11 qui mesure mémoire et fils (14.5, 14.8). M8 : FW13 retirée (`set_enable`), FW14 et FW15 sous réserve de `winsafe`, le crochet de messages écarté avec sa raison, les requêtes de FA5, FA6, FW12, FA9 écrites (14.10, DS19 à DS22). M9 : 14.6. M10 : 14.6. M11 : question 19, et la voie de la boîte à outils dite au 14.3, 14.4, 14.6. M12 : 14.5 et question 16. M13 : 14.11 et question 17. M14 : question 18. M15 : question 15, lot `fenetre-alertes-notifications`, `system_ui.notification.clear`, D10. M16 : 14.1. M17 : `DisplayIdentity` (14.1, 14.2). m1 : 14.9. m2 : 14.5. m3 : 14.6. m4 : 14.3. m5 : 14.8. m6 : 14.8. m7 : 14.8. m8 : 14.2. m9 : 14.2. m10 : 14.6 et question 14 retirée. m11 : 14.2. m12 : les questions. m13 : 14.7. m14 : FW11. m15 : 14.2. m16 : 14.3. m17 : 14.2. m18 : 14.5 et 14.9.
+**14.17 Les reprises après la conformité, écart par écart.** B1 : question 13 réécrite (chaque option dit ce qu'elle fait de DEC-272 et DEC-275 ; l'option « le menu du système ouvert par le menu de la fenêtre » ajoutée en (a) et recommandée ; les titres dessinés passés en (d), non recommandés, dits contre DEC-272 ; « comme dans l'éditeur web » retiré), 14.4. B2 : la phrase fausse retirée ; voie A (les vrais boutons de Windows à travers une zone transparente) écrite avec son coût et sa demande à `gpu.md` ; le corps rendu neutre « selon la question 12 » (14.3, FW15, `win32-pont-L2`, 14.13, 14.16 (4)). M1 : 14.16. M2 : domaine `system_ui.*` (14.8). M3 : la carte par référence échangée atomiquement, un seul écrivain, essai `window_part_map_never_reads_torn` (14.3). M4 : `sauf src/shell/**` aux lignes de `win32-pont-L1` et `apple-pont-L1` (§14) ; signatures de frontière sans type du moteur (14.10) ; cercle rompu, fichiers nommés, dépendances et essais ajoutés (14.12). M5 : la règle de fusion reprise (14.12). M6 : `t3dd-os-dialog` en exception écrite et en ligne du §3.6 ; le fil de `zbus` au §13.1 et au §6 ; deux lignes de plus au 14.7 ; le futur sondé sur son seul réveil. M7 : réserve par processus, garde, borne en octets, `window.max` recompté, B11 qui mesure mémoire et fils (14.5, 14.8). M8 : FW13 retirée (`set_enable`), FW14 et FW15 sous réserve de `winsafe`, le crochet de messages écarté avec sa raison, les requêtes de FA5, FA6, FW12, FA9 écrites (14.10, DS19 à DS22). M9 : 14.6. M10 : 14.6. M11 : question 19, et la voie de la boîte à outils dite au 14.3, 14.4, 14.6. M12 : 14.5 et question 16. M13 : 14.11 et question 17. M14 : question 18. M15 : question 15, lot `fenetre-alertes-notifications`, `system_ui.notification.clear`, D10. M16 : 14.1. M17 : `DisplayIdentity` (14.1, 14.2). m1 : 14.9. m2 : 14.5. m3 : 14.6. m4 : 14.3. m5 : 14.8. m6 : 14.8. m7 : 14.8. m8 : 14.2. m9 : 14.2. m10 : 14.6 et question 14 retirée. m11 : 14.2. m12 : les questions. m13 : 14.7. m14 : FW11. m15 : 14.2. m16 : 14.3. m17 : 14.2. m18 : 14.5 et 14.9. **Accords demandés par l'interface après la reprise** (ses demandes 26 (a), 27 et 28) : `CloseCause` détaillé, cause `Reclaimed` comprise (14.1) ; la borne `system_ui.header.zones_max` lue par `system_ui.header.get` (14.8) ; ses six bibliothèques (`taffy`, `accesskit`, `accesskit_winit`, `fluent-bundle` et sa chaîne, `icu_plurals`, et `parley` qui entre dans le moteur) portées à la liste unique (14.11) et à la question 17.
 
 ## 16. Validation
 
