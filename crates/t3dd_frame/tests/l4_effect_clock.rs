@@ -59,7 +59,11 @@ fn effect_clock_has_no_drift() {
     assert_eq!(counted.count_total, 0, "nothing allocated");
     assert_eq!(run, truth(shown), "every step once");
     assert_eq!(clock.given_up(), 0);
-    assert_eq!(clock.now(), steps(i64::try_from(run).unwrap_or(i64::MAX)));
+    // The effect time is the start of the step under way, to the nanosecond.
+    assert_eq!(
+        u128::try_from(clock.now().value).ok(),
+        Some(EFFECTS.instant_ns(run))
+    );
 
     // Paused, by itself or with the game: no effect time passes, then it goes on exactly.
     let mut clock = EffectClock::new(rules(64));

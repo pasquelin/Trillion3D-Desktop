@@ -7,15 +7,16 @@
 use t3dd_math::{AXES, QUAT_PARTS, Quat, Vec3, WorldPosition};
 
 /// The flags of a record: what the consumer does differently with it. Each is a bit of the
-/// format the graphics card reads (P3) and the processor too: a place fixed by the format, never
-/// a choice.
+/// format the graphics card reads (in the preparation of the render) and the processor too: a
+/// place fixed by the format, never a choice.
 pub mod flags {
     /// Fixed (format): the entity jumped (a respawn, a load): the consumer does not slide it from its former
     /// place.
     pub const TELEPORT: u32 = 1 << 0;
     /// Fixed (format): its placement is sheared: the record holds the nearest decomposition, counted.
     pub const SHEARED: u32 = 1 << 1;
-    /// Fixed (format): the entity is published for the first time.
+    /// Fixed (format): reserved; the publication never sets it: a record of an instance the
+    /// consumer does not hold is an entry.
     pub const APPEARED: u32 = 1 << 2;
     /// Fixed (format): the entity is gone, or lost its placement: the consumer forgets it.
     pub const VANISHED: u32 = 1 << 3;

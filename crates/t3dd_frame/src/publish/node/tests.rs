@@ -841,7 +841,7 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
     use crate::ring::FrameSlot;
     use t3dd_ecs::change::VersionRange;
     let mut world = world(SMALL_L1D)?;
-    let _ = row_of(&mut world, ENTITIES)?;
+    let rows = row_of(&mut world, ENTITIES)?;
     let jumper = spawn(&mut world, placed(300.0, [1.0; 3], 0.0), None, false, false)?;
     let jumpers = BTreeSet::from([jumper]);
     let (node, feed) = bound_node(&world, 1)?;
@@ -916,6 +916,24 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
     shift_in::<GlobalPlacement>(&mut world, &jumpers, 1.0, |global| &mut global.position)?;
     assert_eq!(publish(&mut world, 10, None)?, None);
     assert!(!teleports(publish(&mut world, 11, Some(0))?)?);
+    // A jump whose step fails, then every row gone: the next plan throws the round and closes
+    // it, so that no node 10 walks its cases again, and moves the cursor itself.
+    jump(&mut world)?;
+    assert_eq!(publish(&mut world, 12, None)?, None);
+    for row in rows {
+        world.destroy_now(row)?;
+    }
+    world.destroy_now(jumper)?;
+    let cursor = feed.cursor();
+    assert_eq!(publish(&mut world, 13, None)?, None);
+    assert_eq!(feed.output.cases(), 0, "the round thrown is closed");
+    assert_ne!(feed.cursor(), cursor, "the cursor moved without work");
+    // The jump of the row gone is forgotten with it: another entity, born at its index, whose
+    // step fails without a jump, is published after without one.
+    let other = spawn(&mut world, placed(400.0, [1.0; 3], 0.0), None, false, false)?;
+    assert_eq!(other.raw().index(), jumper.raw().index());
+    assert_eq!(publish(&mut world, 14, None)?, None);
+    assert!(!teleports(publish(&mut world, 15, Some(0))?)?);
     Ok(())
 }
 
@@ -1099,6 +1117,13 @@ fn a_full_index_hands_nothing_over() -> Outcome {
         0,
         "nothing handed over"
     );
+    // The failed step left as the hook of end of the runs leaves it; the next step, its slot
+    // emptied when the lot is armed, gives those rows again, still a complete publication: the
+    // run was never opened.
+    bench.lot()?.world.abandon_step();
+    let next = bench.step(|_| Ok(()))?;
+    assert!(next.complete);
+    assert_eq!(next.transforms.len(), ENTITIES as usize);
     Ok(())
 }
 
@@ -1107,12 +1132,14 @@ fn a_world_without_the_clock_of_the_step_closes_its_steps() -> Outcome {
     let mut world = world_with(SMALL_L1D, false)?;
     let entities = row_of(&mut world, 40)?;
     let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], None)?;
-    // Its steps close under the clock of the plan, as node 1 takes it, and publish.
-    let first = bench.step(|_| Ok(()))?;
-    assert_eq!(first.transforms.len(), entities.len());
+    // Its steps close under the clock of the plan, as node 1 takes it, and publish: the two
+    // steps of a lot at two numbers that follow each other, the first with every entity.
+    let seen = bench.play(2, |_| Ok(()))?;
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].transforms.len(), entities.len());
     let slot = bench.lot()?.slot.as_ref().ok_or("the slot")?;
     let clocks: Vec<TickIndex> = slot.steps().map(|step| step.clock.tick).collect();
-    assert_eq!(clocks, [TickIndex(0)]);
+    assert_eq!(clocks, [TickIndex(0), TickIndex(1)]);
     Ok(())
 }
 

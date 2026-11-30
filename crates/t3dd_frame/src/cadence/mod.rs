@@ -27,6 +27,11 @@ use crate::ring::FrameSlot;
 use crate::settings::{FrameCadenceSettings, FrameInterpolationSettings};
 use crate::track::FrameError;
 
+/// Fixed (structure): the shortest length of a step, in nanoseconds, that the cadence and the
+/// interpolation divide by: a step without length, which no rate gives, still divides. Not a
+/// behaviour, so not a setting.
+pub(crate) const LEAST_STEP_NS: u64 = 1;
+
 /// The blend under way from the instants of a former case to those of the new one: what the
 /// former rule placed ahead of the new one when the case changed, taken back evenly over the
 /// span.
@@ -100,7 +105,8 @@ impl OutputCadence {
 
     /// Chooses the case again from `inputs`, at the real instant `now`: a case that changes
     /// is counted, and the instants pass from the former rule to the new one in `blend_ticks`
-    /// steps of the measure of D (`frame.interpolation.blend_ticks`, a count of steps).
+    /// steps of the measure of D (`frame.interpolation.blend_ticks`, a count of steps); before
+    /// the very first image, nothing shown is to be kept continuous, and no blend starts.
     ///
     /// # Errors
     ///
@@ -121,11 +127,13 @@ impl OutputCadence {
         }
         if choice != self.choice {
             self.changes += 1;
-            self.blend = Some(Blend {
-                offset_ns: None,
-                from: now,
-                span_ns: self.meter.step_ns().saturating_mul(u64::from(blend_ticks)),
-            });
+            if self.last.is_some() {
+                self.blend = Some(Blend {
+                    offset_ns: None,
+                    from: now,
+                    span_ns: self.meter.step_ns().saturating_mul(u64::from(blend_ticks)),
+                });
+            }
         }
         self.choice = choice;
         Ok(choice)
@@ -135,9 +143,9 @@ impl OutputCadence {
     /// `taken`: from the instant each was due, under the real anchor of the lot that played it,
     /// to `taken`. A step without an anchor measures nothing. One record per step.
     pub fn take_slot(&mut self, slot: &FrameSlot, taken: Nanos) {
-        for step in slot.segment_ends() {
+        for step in slot.step_index() {
             if let Some(real) = step.real {
-                let due = due_at(real, step.clock.start);
+                let due = real.real_at(step.clock.start);
                 self.meter.record(taken.0.saturating_sub(due.0));
             }
         }
@@ -163,7 +171,7 @@ impl OutputCadence {
             newest.end
         } else {
             let delay = self.meter.image(starved).unwrap_or(0);
-            sim_at(real, Nanos(start.0.saturating_sub(delay)))
+            real.sim_at(Nanos(start.0.saturating_sub(delay)))
         };
         // The offset of a blend just begun: where the former rule, carried on from the image
         // placed last, would have placed this image, against the new one.
@@ -176,7 +184,7 @@ impl OutputCadence {
                     sim: tau,
                     ..real
                 };
-                sim_at(from, start)
+                from.sim_at(start)
             });
             blend.offset_ns =
                 Some(former.map_or(0, |former| i128::from(former.0) - i128::from(rule.0)));
@@ -188,6 +196,15 @@ impl OutputCadence {
                 let offset = blend.offset_ns.unwrap_or(0) * left / i128::from(blend.span_ns);
                 let placed = (i128::from(rule.0) + offset).max(0);
                 let placed = SimInstant(u64::try_from(placed).unwrap_or(u64::MAX));
+                // Never past the end of the newest step, unless the image extrapolates or the
+                // image before already was (the hold below keeps it): the offset taken back in
+                // a straight line would pass the steps, which come by whole steps, and the
+                // image would show none.
+                let placed = if mode == InterpolationMode::Extrapolate {
+                    placed
+                } else {
+                    placed.min(newest.end)
+                };
                 // Never older than the image before: a lead is taken back by holding the
                 // instant, never by playing the scene backwards; the blend ends once the new
                 // rule has caught up.
@@ -234,33 +251,23 @@ const fn interpolating(mode: InterpolationMode) -> InterpolationMode {
     }
 }
 
-/// The real instant a step that starts at `start` is due at under `real`.
-#[inline]
-fn due_at(real: RealAnchor, start: SimInstant) -> Nanos {
-    let span = start.0.saturating_sub(real.sim.0);
-    Nanos(real.real.0.saturating_add(real.speed.real_span(span)))
-}
-
-/// The simulated instant reached at the real instant `at` under `real`: the anchor's own
-/// before it.
-#[inline]
-fn sim_at(real: RealAnchor, at: Nanos) -> SimInstant {
-    let elapsed = at.0.saturating_sub(real.real.0);
-    SimInstant(real.sim.0.saturating_add(real.speed.sim_span(elapsed)))
-}
-
 /// Where `tau` falls in the steps that end with `newest`, from 0 at the start of the step
 /// that holds it to just under 1 at its end, every step taken of the length of `newest`: the
 /// fraction between the two states that bound the step holding `tau`. 1 at or past the end of
 /// `newest`.
 #[inline]
 fn fraction_in(newest: SimClock, tau: SimInstant) -> f32 {
-    let span = newest.end.0.saturating_sub(newest.start.0).max(1);
+    let span = newest
+        .end
+        .0
+        .saturating_sub(newest.start.0)
+        .max(LEAST_STEP_NS);
     if tau >= newest.end {
         return 1.0;
     }
-    let before = newest.end.0 - tau.0;
-    let into = (span - before % span) % span;
+    // One division: a rest of 0 is the start of a step.
+    let rest = (newest.end.0 - tau.0) % span;
+    let into = if rest == 0 { 0 } else { span - rest };
     // A fraction of one step: an `f32` keeps it.
     (into as f64 / span as f64) as f32
 }

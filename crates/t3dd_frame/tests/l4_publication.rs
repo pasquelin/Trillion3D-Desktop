@@ -21,6 +21,11 @@ mod drift;
     reason = "the helpers of the conductor's tests, shared whole: this program uses their worlds, their stages and their registry of settings only"
 )]
 mod l2_common;
+#[expect(
+    dead_code,
+    reason = "the helpers of the programs of the publication, the interpolation and the cadence, shared whole: this program closes no step of the display sets by them"
+)]
+mod l4_common;
 /// The worlds, systems and tracks of the tests of the graph of a step, shared whole.
 #[expect(
     dead_code,
@@ -31,12 +36,12 @@ mod trial;
 
 use std::sync::{Arc, Mutex};
 
-use t3dd_alloc::{FrameBuffer, declare_account};
-use t3dd_base::{Nanos, Rate, RateAnchor, TickIndex, TrackId};
+use t3dd_alloc::FrameBuffer;
+use t3dd_base::{Nanos, Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{Component, ReflectedValues, TypeRegistry};
-use t3dd_frame::clock::{RealAnchor, SimClock, SimInstant};
+use t3dd_frame::clock::RealAnchor;
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::publish::{
     ChannelDecls, CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, SettingsExtraction,
@@ -58,22 +63,15 @@ use t3dd_tasks::ExclusiveOutcome;
 use drift::{DRIFT, DRIFT_TYPES, Drift};
 use l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, TrialSettings, key};
 use l2_common::{MS, Rig, TestStage, graph_of, locked, within};
+use l4_common::{TRACK, account};
 
-/// The track of the tests.
-const TRACK: TrackId = TrackId::from_raw(0);
-
-/// The clock of step `tick`, of ten nanoseconds.
-fn step_of_ten_ns(tick: u64) -> SimClock {
-    SimClock {
-        tick: TickIndex(tick),
-        start: SimInstant(tick * 10),
-        end: SimInstant(tick * 10 + 10),
-    }
-}
+/// The length of a step of the tests of a slot alone, in nanoseconds: ten, the steps no
+/// clock reads.
+const STEP_NS: u64 = 10;
 
 #[test]
 fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
-    let account = declare_account("test.frame.l4.lanes").unwrap_or_else(|_| panic!("an account"));
+    let account = account();
     let mut slot = FrameSlot::new(TRACK, 4);
     let mut case = FrameBuffer::new(account, 0);
     let fill = |slot: &mut FrameSlot, case: &mut FrameBuffer<TransformRecord>, first: u64| {
@@ -92,7 +90,10 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
                 }
                 slot.publication_mut().transforms_mut().exchange(case);
             }
-            assert!(slot.close_tick(step_of_ten_ns(first + step)).is_ok());
+            assert!(
+                slot.close_tick(l4_common::step_clock(first + step, STEP_NS))
+                    .is_ok()
+            );
         }
     };
     // The first lots make the lanes and their capacity.
@@ -109,7 +110,8 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
     });
     assert_eq!(alloc.count_total, 0);
     assert_eq!(slot.publication().transforms().grown(), grown);
-    // The steps of the last lot, in the order of their blocks.
+    // The steps of the last lot, in the order of their blocks, counted exactly.
+    assert_eq!(slot.steps().len(), 2);
     let steps: Vec<usize> = slot
         .steps()
         .map(|step| step.transforms.iter().map(|lane| lane.len()).sum())
@@ -127,16 +129,26 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
     assert_eq!(slot.steps().len(), 0);
     fill(&mut slot, &mut case, 1_000);
     assert_eq!(slot.publication().transforms().grown(), grown);
-    // A lane made past the highest mark is made with the room of the case it takes: the case
-    // gets that room back in the exchange.
+    // A lane made past the highest mark is made with the room of the case it takes, not with
+    // the records it holds then: the case gets that room back in the exchange.
     let mut fresh = FrameSlot::new(TRACK, 4);
     fresh.restart(TickIndex(0));
-    let mut roomy = FrameBuffer::new(account, 100);
+    let mut roomy = FrameBuffer::new(account, 1_000);
+    for row in 0..100_u32 {
+        roomy.push(TransformRecord::new(
+            row,
+            flags::APPEARED,
+            WorldPosition::ORIGIN,
+            Quat::IDENTITY,
+            Vec3::ONE,
+        ));
+    }
     fresh
         .publication_mut()
         .transforms_mut()
         .exchange(&mut roomy);
-    assert!(roomy.capacity() >= 100);
+    assert!(roomy.is_empty());
+    assert!(roomy.capacity() >= 1_000);
 }
 
 /// The value of the set of the tests in a copy.
@@ -233,8 +245,7 @@ fn display_sets_are_switches_of_the_world() {
 
 #[test]
 fn a_channel_reads_each_step_apart() {
-    let account =
-        declare_account("test.frame.l4.channels").unwrap_or_else(|_| panic!("an account"));
+    let account = account();
     let mut decls = ChannelDecls::new();
     let (Ok(lights), Ok(bones)) = (decls.declare::<u32>(account), decls.declare::<u64>(account))
     else {
@@ -250,13 +261,13 @@ fn a_channel_reads_each_step_apart() {
     };
     // Three steps in one slot, the second writing nothing; a channel made at the third.
     write(&mut slot, &[1, 2]);
-    assert!(slot.close_tick(step_of_ten_ns(0)).is_ok());
-    assert!(slot.close_tick(step_of_ten_ns(1)).is_ok());
+    assert!(slot.close_tick(l4_common::step_clock(0, STEP_NS)).is_ok());
+    assert!(slot.close_tick(l4_common::step_clock(1, STEP_NS)).is_ok());
     write(&mut slot, &[3]);
     if let Some(lane) = slot.publication_mut().channels_mut().lane_mut(bones) {
         lane.push(9);
     }
-    assert!(slot.close_tick(step_of_ten_ns(2)).is_ok());
+    assert!(slot.close_tick(l4_common::step_clock(2, STEP_NS)).is_ok());
     let channels = slot.publication().channels();
     let by_step: Vec<(Vec<u32>, Vec<u64>)> = slot
         .steps()
@@ -277,7 +288,7 @@ fn a_channel_reads_each_step_apart() {
     let alloc = allocation_counter::measure(|| {
         for round in 0..1_000_u32 {
             write(&mut slot, &[round]);
-            assert!(slot.close_tick(step_of_ten_ns(3)).is_ok());
+            assert!(slot.close_tick(l4_common::step_clock(3, STEP_NS)).is_ok());
             assert_eq!(slot.publication().channels().of_step(lights, 0), [round]);
             slot.restart(TickIndex(3));
         }
@@ -303,7 +314,10 @@ fn a_skipped_slot_still_gives_its_settings() {
         };
         let copied = extraction.extract(&world, slot.publication_mut().settings_mut());
         assert_eq!(copied, usize::from(first == 0));
-        assert!(slot.close_tick(step_of_ten_ns(first)).is_ok());
+        assert!(
+            slot.close_tick(l4_common::step_clock(first, STEP_NS))
+                .is_ok()
+        );
         ring.publish(slot);
     }
     // The master reads both; the stage that skips takes the newest only.
@@ -333,7 +347,8 @@ fn copy_saturation_is_the_first_count_without_gain() {
     let probe = FramePublishProbeSettings::default();
     let gain = probe.min_gain_permille;
     // The throughputs of the part D of the measure: rising to five threads, flat to seven,
-    // falling at eleven and twelve.
+    // falling at eleven and twelve. The declared threshold comes from this measure: under it,
+    // the measure saturates at five.
     let measured = [10, 19, 27, 34, 40, 41, 41, 40, 39, 38, 30, 22];
     assert_eq!(copy_saturation_threads(&measured, gain), Some(5));
     // A gain just at the threshold counts; just under, it does not.

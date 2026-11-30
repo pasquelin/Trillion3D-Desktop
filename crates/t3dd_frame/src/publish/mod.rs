@@ -10,9 +10,10 @@
 //!   entities of the display sets (what the processor reads), so that the processor's cost
 //!   follows those sets and never the world.
 //! - **Both kinds of memory**: a lane is a buffer the slot owns. Where the processor and the
-//!   graphics card share their memory, the buffers are those the card sees (P2 allocates
-//!   them) and nothing is copied; where the card has its own, the lanes are copied once per
-//!   step, never per image (P2). Nothing here supposes either.
+//!   graphics card share their memory, the buffers are those the card sees (the graphics
+//!   layer allocates them) and nothing is copied; where the card has its own, the lanes are
+//!   copied once per step, never per image, by the preparation of the render. Nothing here
+//!   supposes either.
 //! - **Settings at extraction**: the sets the preparation of the render declares are copied
 //!   into the slot when their version advanced, and only then.
 
@@ -25,7 +26,7 @@ mod sets;
 mod settings_copy;
 
 pub use channel::{ChannelDecls, ChannelsFull, PublishChannel, SlotChannels};
-pub use lanes::{Lanes, PublishedStep, SegmentEnds, SlotPublication};
+pub use lanes::{Lanes, PublishedStep, PublishedSteps, SegmentEnds, SlotPublication};
 pub(crate) use node::{Publication, PublishFeed, say_cases_short};
 pub use record::{
     TRANSFORM_RECORD_ALIGN, TRANSFORM_RECORD_BYTES, TransformRecord, flags, split_position,

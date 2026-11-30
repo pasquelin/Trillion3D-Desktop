@@ -16,28 +16,30 @@ mod commands;
     reason = "the helpers of the conductor's tests, shared whole: this program uses their registry of settings only"
 )]
 mod l2_common;
+mod l4_common;
 
 use core::num::NonZeroU32;
 
-use t3dd_alloc::{FrameBuffer, declare_account};
-use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_alloc::FrameBuffer;
+use t3dd_base::{Nanos, Rate, TickIndex};
 use t3dd_frame::cadence::{
     CadenceCase, CadenceInputs, CadenceLock, DelayMeter, DelayRules, OutputCadence, StageRules,
     choose_cadence,
 };
 use t3dd_frame::clock::{RealAnchor, SimClock, SimInstant, SimSpeed};
-use t3dd_frame::interp::{InterpolationMode, codes};
+use t3dd_frame::interp::{CpuInterpolation, InterpolatedTransform, InterpolationMode, codes};
 use t3dd_frame::pacing::DisplayCadence;
-use t3dd_frame::publish::{TransformRecord, flags};
+use t3dd_frame::publish::TransformRecord;
 use t3dd_frame::ring::FrameSlot;
 use t3dd_frame::settings::{FrameCadenceSettings, FrameInterpolationSettings};
-use t3dd_math::{Quat, Vec3, WorldPosition};
+use t3dd_math::Quat;
 use t3dd_settings::{
     PublishTarget, PublishedCopies, SettingValue, SettingsPublisher, SettingsVersion,
 };
 
 use l2_common::facts::session_write;
 use l2_common::settings::{TrialSettings, key};
+use l4_common::{TRACK, account, close_step, member_record};
 
 /// The period of a display at `hz` images per second, in nanoseconds, rounded.
 fn period(hz: f64) -> u64 {
@@ -293,6 +295,20 @@ fn interpolation_delay_refuses_rules_out_of_their_range() {
     assert_eq!(meter.rules(), rules(64));
 }
 
+/// How long after it was due a step is taken by an image, in the tests that publish steps.
+const TAKEN_NS: u64 = 1_500_000;
+
+/// The slot of the one step `tick`, under the real anchor of the tests, holding the record of
+/// one entity of the set the processor interpolates, written in `case`.
+fn slot_of_step(tick: u64, case: &mut FrameBuffer<TransformRecord>) -> FrameSlot {
+    let mut slot = FrameSlot::new(TRACK, 4);
+    slot.restart(TickIndex(tick));
+    slot.publication_mut().set_real_anchor(anchor());
+    let record = member_record(0, 0, [0.0; 3], Quat::IDENTITY);
+    close_step(&mut slot, case, step_clock(tick), [record]);
+    slot
+}
+
 /// The real anchor of the tests: step 0 due at the real instant 0, at normal speed.
 fn anchor() -> RealAnchor {
     RealAnchor {
@@ -311,24 +327,10 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
     assert_eq!(cadence.choice().case, CadenceCase::Measured);
     // Slots taken 1.5 ms after their steps were due: D is that delay, rounded up in its
     // class, plus the margin.
-    let account = declare_account("test.frame.l4.cadence").unwrap_or_else(|_| panic!("an account"));
-    let mut case = FrameBuffer::new(account, 1);
+    let mut case = FrameBuffer::new(account(), 1);
     for first in 0..16_u64 {
-        let mut slot = FrameSlot::new(TrackId::from_raw(0), 4);
-        slot.restart(TickIndex(first));
-        let publication = slot.publication_mut();
-        publication.set_real_anchor(anchor());
-        case.recycle();
-        case.push(TransformRecord::new(
-            0,
-            flags::CPU_MEMBER,
-            WorldPosition::ORIGIN,
-            Quat::IDENTITY,
-            Vec3::ONE,
-        ));
-        publication.sets_mut().exchange(&mut case);
-        assert!(slot.close_tick(step_clock(first)).is_ok());
-        cadence.take_slot(&slot, Nanos(first * step + 1_500_000));
+        let slot = slot_of_step(first, &mut case);
+        cadence.take_slot(&slot, Nanos(first * step + TAKEN_NS));
     }
     let Some(target) = cadence.meter().target() else {
         panic!("a delay measured");
@@ -399,11 +401,147 @@ fn interpolation_blend_never_plays_backwards() {
             ended = Some(at);
         }
     }
-    assert!(
-        ended.is_some(),
-        "the blend ends once the rule has caught up"
-    );
-    assert_eq!(cadence.mode(), InterpolationMode::Interpolate);
+    assert!(ended.is_some(), "the instant is held no longer");
+    // The blend has ended once the rule has caught up: the image after shows the start less
+    // D, taken whole at the return to the measure, nothing of the former rule left.
+    let target = cadence.meter().target().unwrap_or(0);
+    let after = Nanos(start.0 + 13 * image);
+    let tau = cadence.instant(after, anchor(), step_clock(99), false).tau;
+    assert_eq!(tau, SimInstant(after.0 - target));
+}
+
+/// An output stage that shows the images of a track whose steps are taken `TAKEN_NS` after
+/// they were due, locked at first on a display at 120 Hz: its cadence, and the processor
+/// interpolation that counts the images starved.
+struct Stage {
+    cadence: OutputCadence,
+    interpolation: CpuInterpolation,
+    case: FrameBuffer<TransformRecord>,
+    out: FrameBuffer<InterpolatedTransform>,
+    /// The first step not taken yet.
+    next: u64,
+    /// The instant of the image placed last, and the newest step it was placed with.
+    last: Option<(SimInstant, u64)>,
+}
+
+impl Stage {
+    /// A stage locked at 120 Hz, D measured from steps taken `TAKEN_NS` after they were due,
+    /// that has shown the images of the steps 90 to 100, the last at the start of step 100:
+    /// each shows the step just published, which ends at its start.
+    fn locked() -> Self {
+        let mut cadence = cadence_of(&inputs(120.0, InterpolationMode::Auto), rules(16));
+        for _ in 0..16 {
+            cadence.meter_mut().record(TAKEN_NS);
+        }
+        let mut stage = Self {
+            cadence,
+            interpolation: CpuInterpolation::new(TRACK, account(), 1, 4),
+            case: FrameBuffer::new(account(), 1),
+            out: FrameBuffer::new(account(), 1),
+            next: 0,
+            last: None,
+        };
+        for tick in 90..=100_u64 {
+            let tau = stage.show(tick * STEP_NS, "locked");
+            assert_eq!(tau, step_clock(tick - 1).end);
+        }
+        stage
+    }
+
+    /// The display changes to `hz` at the real instant `now`.
+    fn display(&mut self, hz: f64, now: u64) {
+        assert!(
+            self.cadence
+                .choose(&inputs(hz, InterpolationMode::Auto), 8, Nanos(now))
+                .is_ok()
+        );
+    }
+
+    /// The image that starts at `start`: the steps taken by then applied, its instant placed
+    /// and sampled in the mode the cadence draws it in. It is never starved, never older than
+    /// the image before, and later than it when a step was taken between them.
+    fn show(&mut self, start: u64, what: &str) -> SimInstant {
+        let newest = (start - TAKEN_NS) / STEP_NS;
+        for tick in self.next..=newest {
+            self.interpolation
+                .apply(&slot_of_step(tick, &mut self.case));
+        }
+        self.next = newest + 1;
+        let at = self
+            .cadence
+            .instant(Nanos(start), anchor(), step_clock(newest), false);
+        self.interpolation
+            .sample(at, self.cadence.mode(), &mut self.out);
+        assert_eq!(self.interpolation.starved(), 0, "{what}: starved");
+        if let Some((before, seen)) = self.last {
+            assert!(at.tau >= before, "{what}: {} after {}", at.tau.0, before.0);
+            assert!(newest == seen || at.tau > before, "{what}: repeated");
+        }
+        self.last = Some((at.tau, newest));
+        at.tau
+    }
+}
+
+#[test]
+fn interpolation_blend_from_a_locked_display_starves_no_image() {
+    let image = period(144.0);
+    // The phase of the first image at 144 Hz, from the last image at 120 Hz, swept over a whole
+    // step by a tenth of the delay the steps are taken after: before the step is taken, and
+    // after it.
+    let sweep = TAKEN_NS / 10;
+    for phase in (sweep..=STEP_NS).step_by(sweep as usize) {
+        let mut stage = Stage::locked();
+        // To 144 Hz: no image starved, none going back nor repeated, the blend ended.
+        let first = 100 * STEP_NS + phase;
+        stage.display(144.0, first);
+        let what = format!("phase {phase}");
+        let mut shown = SimInstant(0);
+        for at in 0..24_u64 {
+            shown = stage.show(first + at * image, &what);
+        }
+        assert_eq!(stage.cadence.mode(), InterpolationMode::Interpolate);
+        // The blend ended: the last image shows the rule alone, its start less D, taken whole
+        // at the return to the measure.
+        let target = stage.cadence.meter().target().unwrap_or(0);
+        assert_eq!(shown, SimInstant(first + 23 * image - target), "{what}");
+        // Locked again, then left before its blend ended: the image before showed an instant
+        // of the blend, not the step just published, so the former rule goes on from it.
+        let locked = first + 24 * image;
+        stage.display(120.0, locked);
+        let before = stage.show(locked, &what);
+        stage.display(144.0, locked + image);
+        assert_eq!(
+            stage.show(locked + image, &what),
+            SimInstant(before.0 + image)
+        );
+        // A second change of display during the blend from a locked one, to 100 Hz: the
+        // blend that follows takes over from the image the first one placed.
+        let mut stage = Stage::locked();
+        stage.display(144.0, first);
+        for at in 0..3_u64 {
+            let _ = stage.show(first + at * image, &what);
+        }
+        let other = period(100.0);
+        let second = first + 2 * image + other;
+        stage.display(100.0, second);
+        assert_eq!(stage.cadence.choice().case, CadenceCase::Measured);
+        for at in 0..24_u64 {
+            let _ = stage.show(second + at * other, &what);
+        }
+    }
+}
+
+#[test]
+fn a_case_chosen_before_the_first_image_starts_no_blend() {
+    // Born locked, then measured before its first image, D not measured yet: that image is
+    // the start itself, even past the newest step, never bounded by a blend.
+    let mut cadence = cadence_of(&inputs(120.0, InterpolationMode::Auto), rules(16));
+    let start = Nanos(16 * STEP_NS + STEP_NS / 2);
+    let measured = inputs(144.0, InterpolationMode::Auto);
+    assert!(cadence.choose(&measured, 8, Nanos(16 * STEP_NS)).is_ok());
+    assert_eq!(cadence.changes(), 1);
+    let shown = cadence.instant(start, anchor(), step_clock(15), false);
+    assert_eq!(shown.tau, SimInstant(start.0));
 }
 
 #[test]
@@ -452,16 +590,12 @@ fn interpolation_delay_is_taken_again_after_the_latest_is_shown() {
 
 /// The clock of step `tick` at 120 steps a second.
 fn step_clock(tick: u64) -> SimClock {
-    SimClock {
-        tick: TickIndex(tick),
-        start: SimInstant(tick * STEP_NS),
-        end: SimInstant((tick + 1) * STEP_NS),
-    }
+    l4_common::step_clock(tick, STEP_NS)
 }
 
 #[test]
 fn each_step_keeps_the_anchor_of_its_lot() {
-    let mut slot = FrameSlot::new(TrackId::from_raw(0), 4);
+    let mut slot = FrameSlot::new(TRACK, 4);
     slot.restart(TickIndex(0));
     // A lot of one step under one anchor; a second lot adds its step under another.
     let first = anchor();
@@ -504,7 +638,7 @@ fn cadence_allocates_nothing_once_warm() {
     let mut version = project(&mut registry, &[quantile]);
     assert!(image_start(&mut changed, &mut version, "wall"));
     let stage = StageRules::default();
-    let mut slot = FrameSlot::new(TrackId::from_raw(0), 4);
+    let mut slot = FrameSlot::new(TRACK, 4);
     let displays = [
         inputs(120.0, InterpolationMode::Auto),
         inputs(144.0, InterpolationMode::Auto),

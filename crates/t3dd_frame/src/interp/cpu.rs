@@ -20,6 +20,7 @@ use t3dd_settings::SettingSetValue;
 
 use super::errors;
 use super::mode::{DisplayInstant, InterpolationMode};
+use crate::cadence::LEAST_STEP_NS;
 use crate::clock::{SimClock, SimInstant};
 use crate::publish::{TransformRecord, flags};
 use crate::ring::FrameSlot;
@@ -354,6 +355,7 @@ impl CpuInterpolation {
     /// Applies the steps queued whose start the instant `until` has reached; every step when
     /// `until` is `None`.
     fn advance(&mut self, until: Option<SimInstant>) {
+        let mut applied = false;
         while let Some(&step) = self.queued.front() {
             if until.is_some_and(|until| step.clock.start > until) {
                 break;
@@ -368,8 +370,13 @@ impl CpuInterpolation {
                 }
             }
             self.shown = Some(step.clock);
+            applied = true;
         }
-        self.recount();
+        // Only a record taken grows the table or the free places: an image that applies no
+        // step reads no capacity.
+        if applied {
+            self.recount();
+        }
     }
 
     /// Forgets every entity followed, the columns and the table kept with their capacity: a
@@ -498,7 +505,7 @@ const PAIR: usize = 2;
 /// steps past it; none at or past its end when nothing goes past it: the last state itself.
 #[inline]
 fn fraction_of(step: SimClock, tau: SimInstant, ahead: u32) -> Option<f64> {
-    let span = step.end.0.saturating_sub(step.start.0).max(1);
+    let span = step.end.0.saturating_sub(step.start.0).max(LEAST_STEP_NS);
     let since = tau.0.saturating_sub(step.start.0);
     if ahead == 0 && since >= span {
         return None;

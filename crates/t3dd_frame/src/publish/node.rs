@@ -324,7 +324,8 @@ impl PublishFeed {
     ///
     /// # Errors
     ///
-    /// `task.output_busy`: a case still borrowed, a fault of construction.
+    /// `task.output_busy`: a case, or the jumps carried, still borrowed, a fault of
+    /// construction.
     #[inline]
     pub(crate) fn hand_over(
         &self,
@@ -339,7 +340,6 @@ impl PublishFeed {
         let Some(slot) = slot.filter(|_| step.is_some_and(|step| step.contains(planned))) else {
             // Nothing given, the cursor where it was; the round closed.
             self.throw_round(parts)?;
-            self.output.begin(0)?;
             return Ok(0);
         };
         let round = self.round.load(Ordering::Relaxed);
@@ -380,8 +380,9 @@ impl PublishFeed {
     }
 
     /// Throws the first `parts` cases of a round never handed over: their records dropped,
-    /// their capacity kept, and the jumps they published carried, since the walk cleared their
-    /// bit. Whether a jump is carried. After a fault only.
+    /// their capacity kept, the jumps they published carried, since the walk cleared their bit,
+    /// and the round closed, so that node 10 walks no empty case after it. Whether a jump is
+    /// carried. After a fault only.
     ///
     /// # Errors
     ///
@@ -390,10 +391,7 @@ impl PublishFeed {
     #[cold]
     #[inline(never)]
     fn throw_round(&self, parts: u32) -> Result<bool, OutputError> {
-        let mut carried = self
-            .carried
-            .try_borrow_mut()
-            .map_err(|_| OutputError::Busy)?;
+        let mut carried = self.carried_mut()?;
         for part in 0..parts {
             self.output.write(part, |case| {
                 for record in case.transforms.iter() {
@@ -404,6 +402,7 @@ impl PublishFeed {
                 case.restart();
             })?;
         }
+        self.output.begin(0)?;
         Ok(!carried.is_empty())
     }
 
@@ -412,10 +411,7 @@ impl PublishFeed {
     #[cold]
     #[inline(never)]
     fn forget_carried(&self) -> Result<(), OutputError> {
-        self.carried
-            .try_borrow_mut()
-            .map_err(|_| OutputError::Busy)?
-            .recycle();
+        self.carried_mut()?.recycle();
         Ok(())
     }
 
@@ -424,12 +420,16 @@ impl PublishFeed {
     #[cold]
     #[inline(never)]
     fn sorted_carried(&self) -> Result<AtomicRefMut<'_, FrameBuffer<u32>>, OutputError> {
-        let mut carried = self
-            .carried
-            .try_borrow_mut()
-            .map_err(|_| OutputError::Busy)?;
+        let mut carried = self.carried_mut()?;
         carried.sort_unstable();
         Ok(carried)
+    }
+
+    /// The jumps carried, borrowed alone: `task.output_busy` when they still are, a fault of
+    /// construction, never a wait.
+    #[inline]
+    fn carried_mut(&self) -> Result<AtomicRefMut<'_, FrameBuffer<u32>>, OutputError> {
+        self.carried.try_borrow_mut().map_err(|_| OutputError::Busy)
     }
 
     /// The generation of the settings node 1 posted: what the tests count the reads by.

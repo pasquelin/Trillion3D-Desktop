@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use t3dd_base::PERMILLE;
 use t3dd_math::transcendental;
 
+use super::LEAST_STEP_NS;
 use crate::conductor::count_out_of_range;
 use crate::settings::FrameInterpolationSettings;
 use crate::track::FrameError;
@@ -124,7 +125,7 @@ impl DelayMeter {
         let window = rules.window_ticks as usize;
         let mut meter = Self {
             rules,
-            step_ns: step_ns.max(1),
+            step_ns: step_ns.max(LEAST_STEP_NS),
             edges: [0; DELAY_CLOSED_CLASSES + 1],
             counts: [0; DELAY_CLOSED_CLASSES + 1],
             ring: vec![0; window],
@@ -195,7 +196,7 @@ impl DelayMeter {
     /// Takes steps of `step_ns` nanoseconds: the classes are placed again and the delays kept
     /// counted in them. Off the steady state, when the rate of the track changes.
     pub fn set_step(&mut self, step_ns: u64) {
-        let step_ns = step_ns.max(1);
+        let step_ns = step_ns.max(LEAST_STEP_NS);
         if step_ns == self.step_ns {
             return;
         }

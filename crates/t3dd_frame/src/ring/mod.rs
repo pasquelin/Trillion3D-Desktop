@@ -35,7 +35,7 @@ use t3dd_base::{TickIndex, TrackId};
 
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
-use crate::publish::{PublishedStep, SegmentEnds, SlotPublication};
+use crate::publish::{PublishedSteps, SegmentEnds, SlotPublication};
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
 
@@ -112,6 +112,12 @@ impl FrameSlot {
         self.capacity
     }
 
+    /// Whether its index has no room for one more step: `close_tick` would refuse it.
+    #[inline]
+    pub(crate) fn is_full(&self) -> bool {
+        self.steps.len() >= self.capacity
+    }
+
     /// The step after the last it holds.
     #[inline]
     pub fn end(&self) -> TickIndex {
@@ -121,29 +127,14 @@ impl FrameSlot {
     /// The index of its steps, in their order: the clock of each, the anchor of its lot, and
     /// the end of its segments in the lanes of the slot.
     #[inline]
-    pub fn segment_ends(&self) -> &[SlotStep] {
+    pub fn step_index(&self) -> &[SlotStep] {
         &self.steps
     }
 
     /// The steps it holds, in order, as their consumers read them: each with its lanes.
-    pub fn steps(&self) -> impl ExactSizeIterator<Item = PublishedStep<'_>> + '_ {
-        let publication = &*self.publication;
-        self.steps.iter().enumerate().map(move |(rank, step)| {
-            let before = rank
-                .checked_sub(1)
-                .and_then(|before| self.steps.get(before))
-                .map_or(SegmentEnds::default(), |before| before.ends);
-            PublishedStep {
-                clock: step.clock,
-                real: step.real,
-                rank,
-                transforms: publication
-                    .transforms()
-                    .segment(before.transforms..step.ends.transforms),
-                sets: publication.sets().segment(before.sets..step.ends.sets),
-                complete: step.complete,
-            }
-        })
+    #[inline]
+    pub fn steps(&self) -> PublishedSteps<'_> {
+        PublishedSteps::new(&self.steps, &self.publication)
     }
 
     /// What its steps published.
@@ -197,7 +188,7 @@ impl FrameSlot {
     /// full, which the back-pressure never lets happen: the index never grows.
     #[inline]
     pub fn close_tick(&mut self, clock: SimClock) -> Result<(), SegmentIndexFull> {
-        if self.steps.len() >= self.capacity {
+        if self.is_full() {
             return Err(SegmentIndexFull);
         }
         let real = self.publication.real_anchor();
