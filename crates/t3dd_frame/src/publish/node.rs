@@ -685,6 +685,12 @@ impl FrameTask for PublishNode {
     }
 }
 
+/// The two queries of the publication in `types`: the walk of the rows changed, and that of a
+/// complete publication.
+fn queries(types: &FrozenTypes) -> Result<(PublishQuery, CompleteQuery), EcsError> {
+    Ok((PublishQuery::new(types)?, CompleteQuery::new(types)?))
+}
+
 /// The publication of a graph of steps, as the template assembles it: node 9, until it is
 /// placed, its accesses, and the feed nodes 1 and 10 are given.
 pub(crate) struct Publication {
@@ -695,18 +701,31 @@ pub(crate) struct Publication {
 
 impl Publication {
     /// The publication of the world `world` of the types `types`, its steps publishing under
-    /// `policy` in at most `cases` parts; none for a world without the types it reads (the placement and the display
-    /// sets): it has nothing to publish. Off the frame: it allocates.
+    /// `policy` in at most `cases` parts; none for a world without the types it reads (the
+    /// placement and the display sets): it has nothing to publish, said in the journal. Off
+    /// the frame: it allocates.
     ///
     /// # Errors
     ///
-    /// The refusal of its query by a world that has its types (said in the journal too);
+    /// The refusal of its queries by a world that has its types (said in the journal too);
     /// `ecs.no_memory_account` when the account of its cases cannot be declared.
     pub(crate) fn of(
         types: &FrozenTypes,
         world: WorldId,
         policy: PublishPolicy,
         cases: NonZeroU32,
+    ) -> Result<Option<Self>, EcsError> {
+        Self::of_queries(types, world, policy, cases, queries)
+    }
+
+    /// `of`, its queries made by `make`: any refusal of theirs refuses the publication, never
+    /// taken for a world that publishes nothing.
+    fn of_queries(
+        types: &FrozenTypes,
+        world: WorldId,
+        policy: PublishPolicy,
+        cases: NonZeroU32,
+        make: fn(&FrozenTypes) -> Result<(PublishQuery, CompleteQuery), EcsError>,
     ) -> Result<Option<Self>, EcsError> {
         let (Some(global), Some(late), Some(cpu), Some(_)) = (
             types.key_of::<GlobalPlacement>(),
@@ -722,16 +741,14 @@ impl Publication {
             );
             return Ok(None);
         };
-        let refused = |error: &EcsError| {
+        let (query, complete) = make(types).inspect_err(|error| {
             t3dd_journal::journal!(
                 error,
                 "frame",
                 "the publication of a world could not be made: its query was refused ({})",
                 error.code().as_str()
             );
-        };
-        let query = PublishQuery::new(types).inspect_err(refused)?;
-        let complete = CompleteQuery::new(types).inspect_err(refused)?;
+        })?;
         let mut accesses = AccessList::new();
         query.accesses(&mut |key, mode| accesses.push(AccessKey::Component(key), mode));
         let account = declare_account(PUBLISH_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;

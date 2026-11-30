@@ -942,6 +942,36 @@ fn a_world_without_publish_settings_fails_its_first_step() -> Outcome {
 }
 
 #[test]
+fn publication_refuses_a_query_error() -> Outcome {
+    let world = world(SMALL_L1D)?;
+    let types = world.types();
+    // A world of every type the publication reads, whose query is refused: the publication is
+    // refused by that code, never taken for a world that publishes nothing.
+    let refusal = EcsError::QueryTooManyData { most: 1 };
+    let made = Publication::of_queries(
+        types,
+        world.id(),
+        PublishPolicy::EveryStep,
+        core::num::NonZeroU32::MIN,
+        |_| Err(EcsError::QueryTooManyData { most: 1 }),
+    );
+    assert_eq!(
+        made.err()
+            .map(|error| t3dd_base::HasErrorCode::code(&error)),
+        Some(t3dd_base::HasErrorCode::code(&refusal))
+    );
+    // Its own queries are made.
+    let made = Publication::of(
+        types,
+        world.id(),
+        PublishPolicy::EveryStep,
+        core::num::NonZeroU32::MIN,
+    )?;
+    assert!(made.is_some());
+    Ok(())
+}
+
+#[test]
 fn publish_settings_read_once_per_change() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let entities = row_of(&mut world, ENTITIES)?;
