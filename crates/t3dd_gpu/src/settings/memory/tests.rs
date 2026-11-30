@@ -137,7 +137,11 @@ fn the_default_rule_of_the_slots_is_not_a_limit_of_the_card() {
 fn the_rules_of_the_sizes_read_the_profile() {
     let mut profile = profile();
     let options = ObjectOptions::default();
-    let budget = profile.memory.budget_bytes;
+    // A budget on which no rule falls on a bound or on a power of two: a rule wrong by its
+    // rounding or by its bounds shows.
+    profile.memory.budget_bytes = ODD_BUDGET_BYTES;
+    let budget = ODD_BUDGET_BYTES;
+    let strictly_inside = |value: u64, lowest: u64, highest: u64| lowest < value && value < highest;
     // The resource table: the smaller of the limit and the share of the budget, within its
     // bounds.
     let descriptor = 64;
@@ -146,32 +150,43 @@ fn the_rules_of_the_sizes_read_the_profile() {
     let share =
         budget / PERMILLE * u64::from(options.table.memory_permille) / u64::from(descriptor);
     let bounds = GpuTableSettings::RESOURCE_SLOTS_RANGE;
-    let expected = u32::try_from(share)
-        .unwrap_or(u32::MAX)
-        .clamp(*bounds.start(), *bounds.end());
+    assert!(strictly_inside(
+        share,
+        u64::from(*bounds.start()),
+        u64::from(*bounds.end())
+    ));
     let sizes = sizes_of(&options, &profile);
-    assert_eq!(sizes.resource_slots, expected);
+    assert_eq!(u64::from(sizes.resource_slots), share);
     // A buffer, a texture: as many as the cases of the resource table.
     assert_eq!(sizes.max_buffers, sizes.resource_slots);
     assert_eq!(sizes.max_textures, sizes.resource_slots);
     // The block: the budget ÷ the blocks per budget, rounded down to a power of two.
     let share = budget / u64::from(options.heap.blocks_per_budget);
     let block = GpuHeapSettings::BLOCK_BYTES_RANGE;
+    assert!(!share.is_power_of_two());
     let power = 1 << share.ilog2();
-    assert_eq!(sizes.block_bytes, power.clamp(*block.start(), *block.end()));
-    assert!(sizes.block_bytes.is_power_of_two());
+    assert!(strictly_inside(power, *block.start(), *block.end()));
+    assert_eq!(sizes.block_bytes, power);
     // The region of the upload ring: the share of the budget ÷ the images in flight.
     let per_image = budget / PERMILLE * u64::from(options.upload.memory_permille)
         / u64::from(options.flight.images_in_flight_capacity);
     let upload = GpuUploadSettings::BYTES_PER_IMAGE_RANGE;
-    assert_eq!(
-        sizes.upload_bytes_per_image,
-        per_image.clamp(*upload.start(), *upload.end())
-    );
+    assert!(strictly_inside(per_image, *upload.start(), *upload.end()));
+    assert_eq!(sizes.upload_bytes_per_image, per_image);
     // The heaps: the budget ÷ the block.
     let heaps = GpuHandleSettings::MAX_HEAPS_RANGE;
-    let rule = u32::try_from(budget / sizes.block_bytes).unwrap_or(u32::MAX);
-    assert_eq!(sizes.max_heaps, rule.clamp(*heaps.start(), *heaps.end()));
+    let rule = budget / sizes.block_bytes;
+    assert!(strictly_inside(
+        rule,
+        u64::from(*heaps.start()),
+        u64::from(*heaps.end())
+    ));
+    assert_eq!(u64::from(sizes.max_heaps), rule);
+    // The threshold of an allocation of its own: its share of the block.
+    assert_eq!(
+        sizes.dedicated_min_bytes,
+        sizes.block_bytes * u64::from(options.heap.dedicated_min_permille) / PERMILLE
+    );
     // A value set is kept as it is, the rule left aside.
     let mut options = options;
     let set = *block.start() + 1;
