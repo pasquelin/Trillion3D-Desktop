@@ -67,9 +67,10 @@ densité, jetons de design, règles de panneau, comportement des composants. L'�
 **On ne réinvente pas l'interface (DEC-081).** L'éditeur reprend les panneaux, la
 disposition et les composants de l'éditeur web de Trillion3D, tels qu'ils sont le jour du
 design. `editeur.md` part de l'éditeur web lancé et de son source, pas de l'étude seule,
-et ne propose un panneau ou une disposition à lui que là où le natif l'exige. Seule la
-fenêtre change d'un système à l'autre : sous macOS, les menus vont dans la barre du
-système ; sous Windows et Linux, ils restent dans la ligne haute de la fenêtre.
+et ne propose un panneau ou une disposition à lui que là où le natif l'exige. Les menus sont ceux du système, sur chaque système (DEC-272) : sous macOS, la barre de menus
+du système ; sous Windows, la barre de menus native de la fenêtre ; sous Linux, le menu natif du
+bureau. L'en-tête de la fenêtre ne dessine jamais de menu, et ce que la fenêtre du système offre
+déjà (plein écran, boutons de fenêtre) ne se redessine pas.
 
 Les **identifiants du code** restent à nous (DEC-018). L'étude signale ce que l'éditeur
 web tenait d'Unreal dans sa disposition et ses libellés ; le mainteneur le renomme dans
