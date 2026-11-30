@@ -246,8 +246,8 @@ pub struct InputStateBoard {
     /// The value and the time of each axis, side by side: a write of an axis dirties the line
     /// of the header and one line of its axes.
     axes: SlotLines,
-    /// The reads of each slot that gave the previous reading back: written by the readers
-    /// only, away from the lines the writers write.
+    /// The reads of each slot that gave the previous reading back: counted by the readers,
+    /// reset when the slot is readied for a device, away from the lines the writers write.
     stale_reads: Box<[AtomicU64]>,
     native_kinds: AtomicU32,
 }

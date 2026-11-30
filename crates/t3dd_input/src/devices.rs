@@ -423,10 +423,12 @@ impl DeviceTable {
     /// Whether `id` is attached at its whole generation: the check of a producer before it
     /// writes for a device, one load of the word of the slot. A detached device is refused,
     /// unlike `holds_compact`, which the boundary keeps for the records still in a ring.
+    /// Relaxed: the producer wrote the word itself when it attached and detached the device,
+    /// and reads nothing that the word publishes.
     #[inline]
     pub(crate) fn is_attached(&self, id: InputDeviceId) -> bool {
         self.slots.get(id.slot()).is_some_and(|slot| {
-            slot.word.load(Ordering::Acquire)
+            slot.word.load(Ordering::Relaxed)
                 == slot_word(DeviceState::Attached, id.raw().generation())
         })
     }

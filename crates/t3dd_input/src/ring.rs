@@ -409,10 +409,6 @@ impl InputShared {
         }
     }
 
-    pub(crate) fn counters(&self, kind: ProducerKind) -> &ProducerCounters {
-        &self.producers[kind.index()]
-    }
-
     /// Readies the board slot of a device just attached and returns it.
     pub(crate) fn attach_device(
         &self,
@@ -1111,6 +1107,8 @@ struct Feed {
     kind: ProducerKind,
     records: SpscConsumer<InputRecord>,
     ends: Arc<FingerEnds>,
+    /// The counts of its producer, reached without an index.
+    counters: Arc<CacheAligned<ProducerCounters>>,
     overflow_seen: u64,
     consumed: u64,
     consumed_said: u64,
@@ -1267,14 +1265,12 @@ impl InputRings {
     /// that producer's ring is open already, for the injection, which has its queue, and for
     /// a producer of the kit whose counts the module did not reserve.
     pub fn open_producer(&mut self, kind: ProducerKind) -> Option<ProducerRing> {
-        if kind == ProducerKind::Injection
-            || kind.index() >= self.shared.producer_count()
-            || self.feeds.iter().any(|feed| feed.kind == kind)
-        {
+        if kind == ProducerKind::Injection || self.feeds.iter().any(|feed| feed.kind == kind) {
             return None;
         }
-        let (records, consumer) = SpscRing::new(self.sizes.records);
+        // `None` past the producers whose counts are kept, before anything is reserved.
         let counters = Arc::clone(self.shared.producers.get(kind.index())?);
+        let (records, consumer) = SpscRing::new(self.sizes.records);
         counters.open.store(true, Ordering::Relaxed);
         counters
             .capacity
@@ -1287,6 +1283,7 @@ impl InputRings {
             kind,
             records: consumer,
             ends: Arc::clone(&ends),
+            counters: Arc::clone(&counters),
             overflow_seen: overflowed,
             consumed,
             consumed_said: consumed,
@@ -1345,10 +1342,7 @@ impl InputRings {
         for feed in &mut self.feeds {
             if feed.consumed != feed.consumed_said {
                 feed.consumed_said = feed.consumed;
-                self.shared
-                    .counters(feed.kind)
-                    .consumed
-                    .store(feed.consumed, Ordering::Relaxed);
+                feed.counters.consumed.store(feed.consumed, Ordering::Relaxed);
             }
         }
         report
@@ -1534,11 +1528,7 @@ impl InputRings {
     ) {
         for at in 0..self.feeds.len() {
             let kind = self.feeds[at].kind;
-            let overflowed = self
-                .shared
-                .counters(kind)
-                .overflowed
-                .load(Ordering::Acquire);
+            let overflowed = self.feeds[at].counters.overflowed.load(Ordering::Acquire);
             if overflowed == self.feeds[at].overflow_seen {
                 continue;
             }
