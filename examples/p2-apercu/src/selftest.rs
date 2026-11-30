@@ -316,7 +316,7 @@ pub(crate) struct Seen {
     /// What the capture of the shortcut [`SelfTest::watched_capture`] names shows.
     pub(crate) capture: Option<CaptureSeen>,
     /// The sizes of the zones the edges bound, by the rank of their edge.
-    pub(crate) zone_sizes: [f64; 4],
+    pub(crate) zone_sizes: [f64; Edge::ALL.len()],
     /// The page the window of settings shows, while it is open.
     pub(crate) page: Option<PageId>,
     /// Whose picker of a colour is open in its window, if one is.
@@ -1665,7 +1665,7 @@ mod tests {
             recent: None,
             document: (Some(crate::documents::SCENE), 1),
             capture: None,
-            zone_sizes: [0.0; 4],
+            zone_sizes: [0.0; Edge::ALL.len()],
             page: None,
             picker: None,
             undo_steps: 0,

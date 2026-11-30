@@ -23,14 +23,16 @@ pub(crate) const MIN_DOCUMENT_POINTS: f64 = 320.0;
 /// The least and the most share of the right column its first half takes.
 pub(crate) const SPLIT_RANGE: (f64, f64) = (0.1, 0.9);
 
-/// The sizes of the zones, in points: the left column, the right column, the low zone, and the
-/// share of the right column its top half takes. A drag on an edge changes them.
+/// The sizes of the zones, in points: the left column, the right column, the low zone, the share
+/// of the right column its top half takes, and the share of the low band its start takes when it
+/// runs in two halves. A drag on an edge changes them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Sizes {
     pub(crate) left: f64,
     pub(crate) right: f64,
     pub(crate) low: f64,
     pub(crate) split: f64,
+    pub(crate) low_split: f64,
 }
 
 impl Sizes {
@@ -40,6 +42,7 @@ impl Sizes {
         right: theme::RIGHT_COLUMN,
         low: theme::LOW_ZONE,
         split: theme::RIGHT_SPLIT,
+        low_split: theme::LOW_SPLIT,
     };
 }
 
@@ -208,7 +211,8 @@ pub(crate) fn arrange(
     });
     let (low, log) = match band {
         Some(band) if start_open && end_open => {
-            let half = ((band.width - gutter) as f64 * theme::LOW_SPLIT) as i64;
+            let share = sizes.low_split.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1);
+            let half = ((band.width - gutter) as f64 * share) as i64;
             (
                 Some(Rect::new(band.x, band.y, half, band.height)),
                 Some(Rect::new(
@@ -349,5 +353,16 @@ mod tests {
             low.y,
             "the right column stops above the band"
         );
+        // The handle between the two halves moved: the files take the share it left them.
+        let sizes = Sizes {
+            low_split: 0.3,
+            ..Sizes::OPENING
+        };
+        let zones = arrange((1440, 900), 1.0, &editor, sizes);
+        let (Some(low), Some(log)) = (zones.low, zones.log) else {
+            panic!("the files and the problems");
+        };
+        assert_eq!(low.width, ((1392 - 48 - 6) as f64 * 0.3) as i64);
+        assert_eq!((log.x - low.right(), log.right()), (6, 1392));
     }
 }

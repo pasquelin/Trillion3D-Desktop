@@ -200,11 +200,19 @@ pub(crate) enum Edge {
     Low,
     /// The edge between the two halves of the right column.
     Split,
+    /// The edge between the two halves of the low band, when it runs the whole width.
+    LowSplit,
 }
 
 impl Edge {
     /// Every edge, in the order of their ranks.
-    pub(crate) const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Low, Self::Split];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Left,
+        Self::Right,
+        Self::Low,
+        Self::Split,
+        Self::LowSplit,
+    ];
 
     /// Its rank among [`Self::ALL`].
     pub(crate) fn rank(self) -> usize {
@@ -213,6 +221,7 @@ impl Edge {
             Self::Right => 1,
             Self::Low => 2,
             Self::Split => 3,
+            Self::LowSplit => 4,
         }
     }
 }

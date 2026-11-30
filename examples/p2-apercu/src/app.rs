@@ -327,7 +327,7 @@ struct Running {
     zones: Zones,
     sizes: Sizes,
     /// The handles between the zones, by the rank of their edge.
-    sashes: [widgets::Sash; 4],
+    sashes: [widgets::Sash; Edge::ALL.len()],
     ui: Ui,
     /// The controls that take the keys, the one that has the focus, and the gesture of a field of
     /// the position under way: the actor, where it was, where it is now.
@@ -571,6 +571,17 @@ impl Running {
                     band.y - gutter,
                 )
             }
+            // The gutter between the files and the log, the problems or the history.
+            Edge::LowSplit => {
+                let (low, log) = (zones.low?, zones.log?);
+                place(
+                    Rect::new(low.right(), low.y, gutter, low.height),
+                    SashAxis::Columns,
+                    (low.x, log.right()),
+                    (column, gutter + column),
+                    low.right(),
+                )
+            }
         }
     }
 
@@ -608,6 +619,13 @@ impl Running {
                 }
             }
             Edge::Low => self.sizes.low = points(zones.status.y as f64 - now - gutter),
+            Edge::LowSplit => {
+                if let (Some(low), Some(log)) = (zones.low, zones.log) {
+                    let whole = (log.right() - low.x) as f64 - gutter;
+                    self.sizes.low_split = ((now - low.x as f64) / whole.max(1.0))
+                        .clamp(editor::SPLIT_RANGE.0, editor::SPLIT_RANGE.1);
+                }
+            }
         }
         self.sizes.left = self.sizes.left.max(theme::COLUMN_LEAST);
         self.sizes.right = self.sizes.right.max(theme::COLUMN_LEAST);
@@ -3191,7 +3209,7 @@ impl App {
             space: Space::new(largest_pixels),
             zones: Zones::default(),
             sizes: Sizes::OPENING,
-            sashes: [widgets::Sash::default(); 4],
+            sashes: [widgets::Sash::default(); Edge::ALL.len()],
             ui: Ui::new(),
             inputs: Inputs::new(),
             focus: None,
@@ -3459,6 +3477,7 @@ impl App {
                             running.sizes.right,
                             running.sizes.low,
                             running.sizes.split,
+                            running.sizes.low_split,
                         ],
                         page: running.config.as_ref().and_then(Config::page_id),
                         picker: running.picker.as_ref().map(|picker| picker.owner.seen()),
