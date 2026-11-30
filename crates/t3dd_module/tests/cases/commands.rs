@@ -4,7 +4,7 @@
 
 use super::common::{
     Gate, Log, Outcome, TRACK, Witness, ask, board_registry, call, present, result, said_host,
-    scheduler, serve, until, values, witness, world,
+    scheduler, serve, serve_until, values, witness, world,
 };
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
 use t3dd_command::{CallRequest, Registry};
@@ -353,10 +353,7 @@ fn module_describe_says_the_last_cause() -> Outcome {
     serve(&mut host, &mut ctx);
     assert_eq!(cause(&commands)?, "host_start");
     ask(&host, "caused_part", false, 81)?;
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        host.board().state_of("caused_part") == Some(ModuleState::Off)
-    }));
+    assert!(serve_until(&mut host, &mut ctx, "caused_part", ModuleState::Off));
     assert_eq!(cause(&commands)?, "command");
     scheduler.stop();
     Ok(())

@@ -8,8 +8,8 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Inert, Outcome, TRACK, ask, commands, install_launch, prepared_host, present,
-    scheduler, serve, switch_and_serve, until, values, world,
+    DIRECTORY, Inert, Outcome, SERVICE_POINTS_AT_REST, TRACK, ask, commands, install_launch,
+    prepared_host, present, scheduler, serve, serve_until, switch_and_serve, until, values, world,
 };
 use super::opener::open_thread;
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -438,10 +438,7 @@ fn an_offer_dies_with_its_offerer() -> Outcome {
         invocation: 3,
     };
     host.board().request("dies_ring", off)?;
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        host.board().state_of("dies_ring") == Some(ModuleState::Off)
-    }));
+    assert!(serve_until(&mut host, &mut ctx, "dies_ring", ModuleState::Off));
     assert_eq!(host.board().state_of("dies_window"), Some(ModuleState::Off));
     // The job of a preparation that took the offer may still hold its place a moment, until
     // its worker drops it: the value drops then.
@@ -529,8 +526,6 @@ static STUCK_TAKER: Taker = Taker {
 static P_STUCK_OFFERER: PresentModule = present("stuck_ring", &[], &STUCK_OFFERER);
 static P_STUCK_TAKER: PresentModule = present("stuck_window", &["stuck_ring"], &STUCK_TAKER);
 
-/// The service points a test looks at, at rest.
-const SERVICE_POINTS_AT_REST: usize = 100;
 /// The service points a test gives the host to settle, before it looks at the rest.
 const SERVICE_POINTS_TO_SETTLE: usize = 8;
 

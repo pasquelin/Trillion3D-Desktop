@@ -646,15 +646,20 @@ impl Heard {
     }
 }
 
-/// Makes `request` as a person granted every class; the envelope, at once.
-pub fn call(registry: &Registry, request: CallRequest<'_>) -> Outcome<Box<Envelope>> {
-    let mut source = CallSource::new(
+/// The source of the calls of the tests: a person granted every class.
+fn person_source() -> CallSource {
+    CallSource::new(
         1,
         CallOrigin::Local,
         Grants::NONE.grant_all(),
         (AuthorKind::Person, 0),
         true,
-    );
+    )
+}
+
+/// Makes `request` as a person granted every class; the envelope, at once.
+pub fn call(registry: &Registry, request: CallRequest<'_>) -> Outcome<Box<Envelope>> {
+    let mut source = person_source();
     let name = request.name.to_owned();
     registry
         .call(&mut source, request)
@@ -771,13 +776,7 @@ impl Gate {
     /// Makes `request` as a person granted every class, then plays service lots until it is
     /// answered: its envelope.
     pub fn answer(&mut self, request: CallRequest<'_>) -> Outcome<Box<Envelope>> {
-        let mut source = CallSource::new(
-            1,
-            CallOrigin::Local,
-            Grants::NONE.grant_all(),
-            (AuthorKind::Person, 0),
-            true,
-        );
+        let mut source = person_source();
         let invocation = match self.registry.call(&mut source, request) {
             CallTicket::Ready(envelope) => return Ok(envelope),
             CallTicket::Queued(invocation) => invocation,
@@ -968,6 +967,18 @@ pub fn install_launch(
 
 /// The track of the tests.
 pub const TRACK: TrackId = TrackId::from_raw(0);
+
+/// Fixed (format): the kind of the cause « command » in the fifth word of an event of a change.
+pub const CAUSE_COMMAND: u64 = 1;
+/// Fixed (format): the kind of the cause « failure » in the fifth word of an event of a change.
+pub const CAUSE_FAILURE: u64 = 2;
+/// Fixed (format): the bit of the fifth word of an event of a change that says the state did
+/// not change.
+pub const UNCHANGED: u64 = 1 << 8;
+
+/// Fixed (structure): the service points a test of the rest looks at, far more than any work
+/// left would take.
+pub const SERVICE_POINTS_AT_REST: usize = 100;
 
 /// A job of the background that says it ran.
 struct Behind {

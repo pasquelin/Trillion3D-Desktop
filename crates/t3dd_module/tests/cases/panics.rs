@@ -8,9 +8,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    Heard, Inert, Log, Outcome, Step, TRACK, Witness, ask, commands, head_of, history,
-    install_launch, prepared_host, present, present_now, said_host, scheduler, serve, serve_with,
-    settings_service, until, witness, world,
+    CAUSE_COMMAND, CAUSE_FAILURE, Heard, Inert, Log, Outcome, Step, TRACK, UNCHANGED, Witness, ask,
+    commands, head_of, history, install_launch, prepared_host, present, present_now, said_host,
+    scheduler, serve, serve_with, settings_service, until, witness, world,
 };
 use super::opener::open_thread;
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -23,12 +23,6 @@ use t3dd_module::{
 };
 use t3dd_settings::{FactSet, FactValue, fact_names};
 use t3dd_tasks::{Band, DedicatedThread, LaneSpec, TaskError};
-
-/// The fifth word of an event of a change for the cause of a failure, the state changed; that
-/// of a command, and the bit that says the state did not change.
-const CAUSE_FAILURE: u64 = 2;
-const CAUSE_COMMAND: u64 = 1;
-const UNCHANGED: u64 = 1 << 8;
 
 /// Where a fragile module panics.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
