@@ -139,7 +139,8 @@ static RUNNING: Emits = Emits {
 static P_RUNNING: PresentModule = present("emits", &[], &RUNNING);
 
 /// A module running emits its topic through the emitter its preparation made: the event is
-/// heard, on the main track, at step 0 and for no invocation, with its payload.
+/// heard, on the main track, at step 0 and for no invocation, with its payload. An emission
+/// heard allocates nothing: the queue of the topic is made when it is listened to.
 #[test]
 fn a_running_module_emits_its_topic() -> Outcome {
     let scheduler = scheduler()?;
@@ -154,10 +155,15 @@ fn a_running_module_emits_its_topic() -> Outcome {
     let mut heard = Heard::of(&commands, &[PLUGGED.name])?;
     let emitter = emitter_of(&RUNNING_KEPT, 0)?;
     shared(&emitter);
-    assert!(emitter.emit(payload(7)));
-    assert!(emitter.clone().emit(payload(8)));
+    let clone = emitter.clone();
+    let mut recorded = (false, false);
+    let counted = allocation_counter::measure(|| {
+        recorded = (emitter.emit(payload(7)), clone.emit(payload(8)));
+    });
+    assert_eq!(recorded, (true, true));
+    assert_eq!(counted.count_total, 0, "an emission heard allocated");
     assert_eq!(plugged(&mut heard, &commands)?, [7, 8]);
-    drop(emitter);
+    drop((emitter, clone));
     clear(&RUNNING_KEPT);
     scheduler.stop();
     drop(commands);
