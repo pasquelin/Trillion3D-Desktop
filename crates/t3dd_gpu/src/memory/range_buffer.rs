@@ -12,10 +12,12 @@
 //! What a send pays: per node listed, at most two spans handed, the one leaving and then the
 //! fresh one; per span, one indirect call and one comparison (the bytes taken against the
 //! span); and, when the span leaving left whole, four comparisons that cut what it sent off
-//! the fresh span, so that no byte leaves twice in one send. A span the image does not hold whole leaves in pieces: its start only moves on, no
-//! mark widens it (marks go to the fresh span), and its place is put last in the list, so that
-//! it never holds back the spans after it. So the end of a range rewritten at every image
-//! leaves too, and no byte leaves twice unless it was marked again.
+//! the fresh span, so that it does not leave twice in one send (unless it lies strictly in the
+//! middle of the fresh span, which is then kept whole). A span the image does not hold whole
+//! leaves in pieces: its start only moves on, no mark widens it (marks go to the fresh span),
+//! and its place is put last in the list, so that it never holds back the spans after it. So
+//! the end of a range rewritten at every image leaves too, and no byte leaves twice unless it
+//! was marked again.
 //!
 //! What it costs to hold, in processor memory: its own size again, the copy kept so that the
 //! comparison is exact; and 72 bytes per range for its send, its two nodes each holding two
