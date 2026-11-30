@@ -426,7 +426,7 @@ static GLOW_OF_NEW_DEFAULTS_TYPES: ComponentSet = ComponentSet {
 };
 
 /// The types of a build that declares `set` alone.
-fn types_of(set: &'static ComponentSet) -> Result<FrozenTypes, t3dd_ecs::EcsError> {
+fn types_of(set: &'static ComponentSet) -> Result<FrozenTypes, EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(set);
     registry.freeze()
@@ -436,7 +436,7 @@ fn types_of(set: &'static ComponentSet) -> Result<FrozenTypes, t3dd_ecs::EcsErro
 fn default_change_does_not_change_documents() -> Outcome {
     let before = types_of(&GLOW_TYPES)?;
     let (mut document, mut ids) = drawn(31)?;
-    // A glow added without a value takes the defaults of the code of the day; an author's
+    // A glow added as the code of the day builds it, every field its default; an author's
     // choice equals them on two fields of three.
     let (added_id, chosen_id) = (ids.next(), ids.next());
     let added = put(&mut document, added_id, None, Some("Added"), "a0")?;

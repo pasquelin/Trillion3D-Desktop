@@ -28,7 +28,7 @@ use t3dd_scene::format::syntax::LoadMode;
 use t3dd_scene::format::{EntityIds, ReadReport, RecordReader};
 use t3dd_scene::identity::derived_id;
 use t3dd_scene::index::codes as index_codes;
-use t3dd_scene::index::{DocumentFiles, DocumentIndex, header_key};
+use t3dd_scene::index::{DocumentFiles, DocumentIndex};
 use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::state::SceneCatalog;
 
@@ -1057,15 +1057,15 @@ order = "a0"
 // ---- links held by identity: a file renamed or moved breaks none ----
 
 /// The files of a project, in memory: a path and its text.
-struct ProjectFiles(Vec<(&'static str, String)>);
+struct ProjectFiles(Vec<(&'static str, &'static str)>);
 
 impl ProjectFiles {
     /// The text of the file `path`.
-    fn text(&self, path: &str) -> Option<&str> {
+    fn text(&self, path: &str) -> Option<&'static str> {
         self.0
             .iter()
             .find(|(name, _)| *name == path)
-            .map(|(_, text)| text.as_str())
+            .map(|&(_, text)| text)
     }
 }
 
@@ -1165,8 +1165,8 @@ const AT_THE_OLD_PATH_KEY: DocumentKey =
     DocumentKey(StableId::from_parts(0x6666_0000_0000_0000, 1));
 
 /// Opens the level of `files`, finds the file of each of its links through the index of the
-/// documents under `scenes`, checks that the file carries the identity the link names, and
-/// opens it: the documents open, the level's key, and the path found for each link.
+/// documents under `scenes`, opens it and checks that it carries the identity the link names:
+/// the documents open, the level's key, and the path found for each link.
 fn open_linked_level(
     files: &mut ProjectFiles,
 ) -> Result<(Open, DocumentKey, Vec<String>), Box<dyn std::error::Error>> {
@@ -1182,9 +1182,8 @@ fn open_linked_level(
     let mut found = Vec::new();
     for (document, hint) in links {
         let path = index.resolve(document, hint.as_deref(), files)?.to_owned();
-        let text = files.text(&path).ok_or("the file found")?.to_owned();
-        assert_eq!(header_key(&text)?, Some(document), "{path}");
-        open.open(&text)?;
+        let text = files.text(&path).ok_or("the file found")?;
+        assert_eq!(open.open(text)?, document, "{path}");
         found.push(path);
     }
     Ok((open, level, found))
@@ -1199,9 +1198,9 @@ fn rename_keeps_links() -> Outcome {
     let crate_of_copy = derived_id(&[copy], base_crate());
     // Before: each file at the path the level names.
     let mut before = ProjectFiles(vec![
-        (LEVEL_PATH, LINKED_LEVEL.to_owned()),
-        ("scenes/terrain.scene.toml", LINKED_TERRAIN.to_owned()),
-        ("scenes/props/crate.scene.toml", BASE.to_owned()),
+        (LEVEL_PATH, LINKED_LEVEL),
+        ("scenes/terrain.scene.toml", LINKED_TERRAIN),
+        ("scenes/props/crate.scene.toml", BASE),
     ]);
     let (open, level, found) = open_linked_level(&mut before)?;
     assert_eq!(
@@ -1216,16 +1215,13 @@ fn rename_keeps_links() -> Outcome {
     // After: both files renamed and moved, the crate renamed and moved inside its file, and
     // another document written at the crate's old path. The level is not touched.
     let mut after = ProjectFiles(vec![
-        (LEVEL_PATH, LINKED_LEVEL.to_owned()),
-        (
-            "scenes/ground/terrain v2.scene.toml",
-            LINKED_TERRAIN.to_owned(),
-        ),
+        (LEVEL_PATH, LINKED_LEVEL),
+        ("scenes/ground/terrain v2.scene.toml", LINKED_TERRAIN),
         (
             "scenes/archive/old crate.scene.toml",
-            CRATE_RENAMED_AND_MOVED.to_owned(),
+            CRATE_RENAMED_AND_MOVED,
         ),
-        ("scenes/props/crate.scene.toml", AT_THE_OLD_PATH.to_owned()),
+        ("scenes/props/crate.scene.toml", AT_THE_OLD_PATH),
     ]);
     let (open, level, found) = open_linked_level(&mut after)?;
     assert_eq!(

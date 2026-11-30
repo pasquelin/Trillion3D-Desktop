@@ -9,7 +9,9 @@
 mod common;
 
 use t3dd_base::StableId;
+use t3dd_ecs::FrozenTypes;
 use t3dd_scene::document::{Document, DocumentLimits, DocumentRead, DocumentWriter, Replaced};
+use t3dd_scene::format::syntax::DocumentFormat;
 use t3dd_scene::format::{KeptReason, ReadReport, RecordReader, SceneError, codes};
 use t3dd_scene::migrate::{
     BlockValue, FixtureProblem, MigrationError, MigrationRegistry, MigrationStep, ObjectValue,
@@ -237,24 +239,25 @@ fn a_value_a_step_writes_is_said_at_its_block() -> Outcome {
     Ok(())
 }
 
-/// The bounds of the readings of the tests: the default of `scene.source_key.max_bytes`.
-const LIMITS: DocumentLimits = DocumentLimits {
-    source_key_max_bytes: 256,
-};
-
-/// Opens `text` into a document, with the test types and their steps.
-fn open_document(text: &str) -> Result<(Document, ReadReport), Box<dyn std::error::Error>> {
-    let types = types()?;
-    let migrations = migrations()?;
+/// Reads `text` into `document` with `types`, the steps of `migrations` and the bounds of the
+/// declared defaults.
+fn read_document(
+    document: &mut Document,
+    text: &str,
+    types: &FrozenTypes,
+    migrations: &MigrationRegistry,
+) -> Result<DocumentFormat, SceneError> {
     let context = DocumentRead {
-        types: &types,
-        migrations: &migrations,
-        limits: LIMITS,
+        types,
+        migrations,
+        limits: DocumentLimits::default(),
     };
-    let mut document = Document::new();
-    let mut report = ReadReport::new();
-    document.read(text, &context, &mut RecordReader::new(), &mut report)?;
-    Ok((document, report))
+    document.read(
+        text,
+        &context,
+        &mut RecordReader::new(),
+        &mut ReadReport::new(),
+    )
 }
 
 #[test]
@@ -289,8 +292,9 @@ fn newer_block_opens_rest() -> Outcome {
         .collect();
     assert_eq!(labels, vec!["current".to_owned()]);
     // And it is edited: the block kept is written back as it is.
-    let (mut document, _) = open_document(&text)?;
     let types = types()?;
+    let mut document = Document::new();
+    read_document(&mut document, &text, &types, &migrations()?)?;
     let other = document
         .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002b")?)
         .ok_or("the other object")?;
@@ -470,19 +474,7 @@ fn format_too_new_is_refused_cleanly() -> Outcome {
     );
     // Nothing opened halfway: the document stays empty, with nothing to write back.
     let mut document = Document::new();
-    let types = types()?;
-    let migrations = migrations()?;
-    let context = DocumentRead {
-        types: &types,
-        migrations: &migrations,
-        limits: LIMITS,
-    };
-    let opened = document.read(
-        newer,
-        &context,
-        &mut RecordReader::new(),
-        &mut ReadReport::new(),
-    );
+    let opened = read_document(&mut document, newer, &types()?, &migrations()?);
     assert_eq!(opened, Err(SceneError::FormatTooNew { read: 2, engine: 1 }));
     assert!(document.is_empty());
     Ok(())
