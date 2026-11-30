@@ -259,8 +259,9 @@ fn fraction_in(newest: SimClock, tau: SimInstant) -> f32 {
     if tau >= newest.end {
         return 1.0;
     }
-    let before = newest.end.0 - tau.0;
-    let into = (span - before % span) % span;
+    // One division: a rest of 0 is the start of a step.
+    let rest = (newest.end.0 - tau.0) % span;
+    let into = if rest == 0 { 0 } else { span - rest };
     // A fraction of one step: an `f32` keeps it.
     (into as f64 / span as f64) as f32
 }

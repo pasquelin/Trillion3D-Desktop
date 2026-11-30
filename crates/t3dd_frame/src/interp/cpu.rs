@@ -354,6 +354,7 @@ impl CpuInterpolation {
     /// Applies the steps queued whose start the instant `until` has reached; every step when
     /// `until` is `None`.
     fn advance(&mut self, until: Option<SimInstant>) {
+        let mut applied = false;
         while let Some(&step) = self.queued.front() {
             if until.is_some_and(|until| step.clock.start > until) {
                 break;
@@ -368,8 +369,13 @@ impl CpuInterpolation {
                 }
             }
             self.shown = Some(step.clock);
+            applied = true;
         }
-        self.recount();
+        // Only a record taken grows the table or the free places: an image that applies no
+        // step reads no capacity.
+        if applied {
+            self.recount();
+        }
     }
 
     /// Forgets every entity followed, the columns and the table kept with their capacity: a
