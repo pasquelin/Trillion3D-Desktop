@@ -431,6 +431,17 @@ impl Envelope {
     /// A copy of the envelope, its result copied through the reflection; the arguments are
     /// not copied. Off the frame.
     pub fn duplicate(&self) -> Envelope {
+        self.duplicate_with_key(self.request_key.clone())
+    }
+
+    /// [`Envelope::duplicate`] without its key of request, never copied: an answer kept under
+    /// a key the table holds.
+    pub(crate) fn duplicate_without_key(&self) -> Envelope {
+        self.duplicate_with_key(None)
+    }
+
+    /// [`Envelope::duplicate`], its key of request `request_key`.
+    fn duplicate_with_key(&self, request_key: Option<String>) -> Envelope {
         let result = self.result.as_deref().and_then(|value| {
             let mut copy = (value.type_desc().default_value?)();
             t3dd_reflect::copy_value(copy.as_mut(), value).ok()?;
@@ -454,7 +465,7 @@ impl Envelope {
             dry_run: self.dry_run,
             warnings: self.warnings.clone(),
             events_after: self.events_after,
-            request_key: self.request_key.clone(),
+            request_key,
             args: None,
             origin: self.origin,
             author: self.author,

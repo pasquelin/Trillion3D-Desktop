@@ -542,10 +542,8 @@ impl CallSource {
             self.request_keys.remove(at);
         } else {
             // One copy of the key, the table's: the answer is kept without it.
-            let mut kept = Box::new(envelope.duplicate());
-            kept.request_key = None;
             entry.state = KeyState::Kept {
-                envelope: kept,
+                envelope: Box::new(envelope.duplicate_without_key()),
                 bytes,
             };
             self.request_keys_held = self.request_keys_held.saturating_add(bytes);
