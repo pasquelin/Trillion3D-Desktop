@@ -1976,8 +1976,8 @@ fn a_refused_range_buffer_destruction_can_be_tried_again() {
     pass_every_queue(&device);
     assert_eq!(device.serve_objects().released, 1);
     assert_eq!(
-        device.buffer_state(ranges.buffer()),
-        ResourceState::AwaitingResidency
+        device.destroy(DeviceObject::Buffer(ranges.buffer())),
+        Err(GpuError::StaleHandle { object: "buffer" })
     );
 }
 

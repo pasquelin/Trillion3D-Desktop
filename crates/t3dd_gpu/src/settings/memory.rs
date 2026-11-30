@@ -7,6 +7,7 @@
 
 use core::ops::RangeInclusive;
 
+use t3dd_base::HasErrorCode;
 use t3dd_journal::journal;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{CombinationError, SettingRef, SettingSetValue, Settings};
@@ -29,7 +30,7 @@ pub(crate) fn carry_memory_setting(device: &GpuDevice, values: &dyn SettingSetVa
                 warn,
                 GPU_CHANNEL,
                 "gpu.heap.dedicated_min_bytes and gpu.heap.dedicated_min_permille refused by the open device ({}): the former threshold is kept",
-                error.to_string()
+                error.code()
             );
         }
     } else if let Some(memory) = value_as::<GpuMemorySettings>(values) {
