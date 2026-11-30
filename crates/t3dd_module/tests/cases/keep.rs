@@ -466,9 +466,17 @@ fn a_prepared_module_holds_the_registry_on_its_thread() -> Outcome {
         .take()
         .ok_or("the thread read no registry")?;
     assert!(Arc::ptr_eq(&held, &commands));
-    drop(held);
+    let topics = commands.topic_decls().count();
     scheduler.stop();
     drop(commands);
     assert!(closed(host), "the host kept its board");
+    // The preparation, the host and the test let it go: the copy of the thread alone holds the
+    // registry, and reads it.
+    assert!(
+        until(|| Arc::strong_count(&held) == 1),
+        "the registry is held by {} copies",
+        Arc::strong_count(&held)
+    );
+    assert_eq!(held.topic_decls().count(), topics);
     Ok(())
 }
