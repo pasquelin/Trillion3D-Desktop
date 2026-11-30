@@ -610,7 +610,8 @@ mod set {
         })
     }
 
-    /// What a switch answers: the modules switched, in the order they will be.
+    /// What a switch answers: the modules switched, in the order they will be, and the state of
+    /// each.
     #[t3dd_command::command_result]
     #[reflect(name = "module.switched", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -618,6 +619,9 @@ mod set {
         /// The modules, in the order of the switch.
         #[reflect(trusted)]
         pub modules: Vec<String>,
+        /// The state of each, at its place: `starting` or `stopping`.
+        #[reflect(trusted)]
+        pub states: Vec<String>,
     }
 
     /// The names of `modules`.
@@ -626,8 +630,14 @@ mod set {
     }
 
     /// Writes in `result` the modules a switch asked: done when there are some.
-    fn answer(modules: &[ModuleName], result: &mut Switched) -> Applied {
+    fn answer(modules: &[ModuleName], on: bool, result: &mut Switched) -> Applied {
         result.modules = texts_of(modules);
+        let state = if on {
+            ModuleState::Starting
+        } else {
+            ModuleState::Stopping
+        };
+        result.states = vec![state.as_str().to_owned(); modules.len()];
         if modules.is_empty() {
             Applied::Unchanged
         } else {
@@ -663,6 +673,7 @@ mod set {
         };
         Ok(answer(
             &board.request_by_command(&args.name, switch)?,
+            switch.on,
             result,
         ))
     }
@@ -727,6 +738,7 @@ mod set {
         };
         Ok(answer(
             &board.request_by_command(&args.name, switch)?,
+            switch.on,
             result,
         ))
     }

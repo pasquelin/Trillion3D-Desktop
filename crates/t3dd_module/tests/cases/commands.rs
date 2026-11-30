@@ -9,7 +9,7 @@ use super::common::{
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
 use t3dd_command::{CallRequest, Registry};
 use t3dd_ecs::AuthorityCheck;
-use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleList};
+use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleList, Switched};
 use t3dd_module::{ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
 
 static LOG: Log = Log::new();
@@ -181,7 +181,7 @@ fn switching_an_admin_module_is_refused_for_now() -> Outcome {
         MonotonicClock::start(),
     )?;
     let mut gate = Gate::open(board_registry(&host, GUARDED_DIRECTORY)?)?;
-    let mut refused = |name: &str, args: &str, dry_run: bool| -> Outcome {
+    let refused = |gate: &mut Gate, name: &str, args: &str, dry_run: bool| -> Outcome {
         let envelope = gate.answer(CallRequest {
             dry_run,
             ..CallRequest::json(name, args)
@@ -201,20 +201,41 @@ fn switching_an_admin_module_is_refused_for_now() -> Outcome {
         Ok(())
     };
     for dry_run in [true, false] {
-        refused("module.enable", r#"{"name":"guard_part"}"#, dry_run)?;
+        refused(
+            &mut gate,
+            "module.enable",
+            r#"{"name":"guard_part"}"#,
+            dry_run,
+        )?;
     }
     assert_eq!(host.board().wanted_generation(), 0, "nothing asked");
+    // A module that needs no scope is switched, the answer saying the state of each.
+    let switched = gate.answer(CallRequest::json(
+        "module.enable",
+        r#"{"name":"core_part"}"#,
+    ))?;
+    let answer = switched
+        .result_as::<Switched>()
+        .ok_or("the answer of a switch")?;
+    assert_eq!(
+        (answer.modules.as_slice(), answer.states.as_slice()),
+        (
+            ["core_part".to_owned()].as_slice(),
+            ["starting".to_owned()].as_slice()
+        )
+    );
     // Asked on by the host itself, as the launch does by its initial state: not refused.
-    ask(&host, "core_part", true, 1)?;
     ask(&host, "guard_part", true, 2)?;
     let asked = host.board().wanted_generation();
     for dry_run in [true, false] {
         refused(
+            &mut gate,
             "module.disable",
             r#"{"name":"guard_part","cascade":false}"#,
             dry_run,
         )?;
         refused(
+            &mut gate,
             "module.disable",
             r#"{"name":"core_part","cascade":true}"#,
             dry_run,
