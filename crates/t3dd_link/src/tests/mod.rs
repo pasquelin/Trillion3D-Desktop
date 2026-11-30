@@ -834,6 +834,40 @@ fn draining_connections_stay_within_the_places() -> Outcome {
 }
 
 #[test]
+fn a_refusal_past_the_bound_of_a_greeted_client_is_read() -> Outcome {
+    let settings = LinkSettings {
+        max_message_bytes: crate::MESSAGE_BYTES_LEAST,
+        ..LinkSettings::default()
+    };
+    let mut stepped = Stepped::open(settings)?;
+    let start = Instant::now();
+    let mut raw = stepped.raw()?;
+    send_raw(&mut raw, &hello(&stepped.token))?;
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    welcomed(&mut raw)?;
+    // A message that says it is one byte past the bound of a message, then as many bytes as that
+    // bound: far past the bound of a greeting, within the one its client read in the
+    // announcement. Every byte is written, never cut, and the refusal is read.
+    let bound = usize::try_from(crate::MESSAGE_BYTES_LEAST)?;
+    let mut message = u32::try_from(bound + 1)?.to_be_bytes().to_vec();
+    message.resize(message.len() + bound, b' ');
+    let (refused, over) = while_turning(&mut stepped, &raw, start, move |raw| {
+        send_raw(raw, &message)?;
+        let refused = read_raw(raw)?;
+        Ok((refused, ended(raw)?))
+    })?;
+    assert!(matches!(
+        wire::read_to_client(&refused)?,
+        ToClient::Refused { code, .. } if code == "command.limit_exceeded"
+    ));
+    assert!(over);
+    // Its client gone, the socket is closed.
+    raw.shutdown(std::net::Shutdown::Write)?;
+    stepped.turn_until(start, |endpoint| endpoint.draining() == 0)?;
+    Ok(())
+}
+
+#[test]
 fn a_long_wait_holds_no_call_behind_it() -> Outcome {
     let served = serve(LinkSettings::default())?;
     // A call that waits, then a quick one, in one write: both read in the same turn, so that

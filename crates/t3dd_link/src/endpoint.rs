@@ -52,14 +52,22 @@ const LISTENER: Token = Token(0);
 const WAKE: Token = Token(1);
 /// Fixed (structure): the token of the first connection; the others follow it.
 const FIRST_CONNECTION: usize = 2;
+/// Fixed (structure): the sockets a place of connection holds in the loop at most: its
+/// connection, and one that drains after a refusal, as many draining as places.
+const SOCKETS_OF_A_PLACE: usize = 2;
 /// Fixed (structure): the token of the first socket that drains after a refusal: the high half
 /// of the tokens, apart from those of the connections, which a place numbers from below.
 const FIRST_DRAINING: usize = 1 << (usize::BITS - 1);
 /// Fixed (structure): the tokens of draining sockets, numbered in turn from `FIRST_DRAINING`:
 /// the high half but its last token, which the loop of the system may keep for itself.
 const DRAINS_APART: usize = FIRST_DRAINING - 1;
-/// Fixed (structure): the room, on the stack, a draining socket is read into and thrown away.
-const DRAIN_ROOM: usize = 4096;
+/// The room, on the stack, a draining socket is read into and thrown away: the least a
+/// connection reads into (`SOCKET_BUFFER_LEAST`), sized when the code is built, since a room on
+/// the stack has its size then. It sets how many reads a drain takes, never how much it reads.
+const DRAIN_ROOM: usize = {
+    assert!(crate::SOCKET_BUFFER_LEAST <= usize::MAX as u64);
+    crate::SOCKET_BUFFER_LEAST as usize
+};
 
 /// What a host says of itself in its announcement.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -684,8 +692,12 @@ impl Endpoint {
     /// closed, every source given back to the registry, every file of the host removed. An
     /// error of the wait of the system ends it the same way, and is given back.
     pub fn serve(mut self) -> Result<(), LinkError> {
-        let capacity = FIRST_CONNECTION + self.places();
-        let mut events = Events::with_capacity(capacity);
+        // Taken once, for the most places the setting admits, whatever is set after: a burst is
+        // read in one turn.
+        let most = usize::try_from(crate::CONNECTIONS_MOST).unwrap_or(usize::MAX);
+        let mut events = Events::with_capacity(
+            FIRST_CONNECTION.saturating_add(most.saturating_mul(SOCKETS_OF_A_PLACE)),
+        );
         let outcome = loop {
             let timeout = self.next_timeout(Instant::now());
             match self.poll.poll(&mut events, timeout) {
@@ -951,7 +963,8 @@ impl Endpoint {
                     // A new socket takes a few tens of bytes at once; whatever it does not take
                     // is lost with the connection, which a client reads as a refusal anyway.
                     let _written = stream.write(&refusal);
-                    self.drain_after_refusal(stream, now);
+                    let most = self.settings.greeting_max_bytes();
+                    self.drain_after_refusal(stream, now, most);
                     return;
                 }
             }
@@ -1661,10 +1674,20 @@ impl Endpoint {
     }
 
     /// Closes the connection in `slot`, its refusal written, as [`Endpoint::close`] does: its
-    /// socket drains, at `now`, so that its client reads the refusal on any socket.
+    /// socket drains, at `now`, up to the bound of its messages at the refusal, so that its
+    /// client reads the refusal on any socket.
     fn close_after_refusal(&mut self, slot: usize, now: Instant) {
+        let bounds = self.message_bounds();
+        let Some(most) = self
+            .connections
+            .get(slot)
+            .and_then(Option::as_ref)
+            .map(|connection| bounds.of(connection))
+        else {
+            return;
+        };
         if let Some(stream) = self.take_out(slot) {
-            self.drain_after_refusal(stream, now);
+            self.drain_after_refusal(stream, now, most);
         }
     }
 
@@ -1686,12 +1709,14 @@ impl Endpoint {
 
     /// Drains `stream`, whose refusal is written, from `now`: its side of writing closed, which
     /// sends the end of the stream after the refusal; then what its client sends is read without
-    /// waiting and thrown away, and it is closed at the end of the stream, past
-    /// `link.greeting_max_bytes` thrown away, or at its deadline, `link.greeting_timeout_ms`
-    /// after the refusal. A socket closed with bytes unread is cut on some systems (TCP), and its
-    /// client would read the cut before the refusal. At most `link.max_connections` drain: past
+    /// waiting and thrown away, and it is closed at the end of the stream, past `most` bytes
+    /// thrown away — the bound of its messages at the refusal, `link.greeting_max_bytes` before
+    /// its greeting, `link.max_message_bytes` after —, or at its deadline,
+    /// `link.greeting_timeout_ms` after the refusal. A socket closed with bytes unread is cut on
+    /// some systems (TCP), and its client would read the cut before the refusal; a client that
+    /// sends past the bound it knew may read the cut. At most `link.max_connections` drain: past
     /// them, the oldest is closed now. The thread of the link never waits for one.
-    fn drain_after_refusal(&mut self, mut stream: Stream, now: Instant) {
+    fn drain_after_refusal(&mut self, mut stream: Stream, now: Instant, most: u64) {
         let registry = self.poll.registry();
         let _left = registry.deregister(&mut stream);
         // A socket that refuses to end its writing is closed now: its client reads what came.
@@ -1699,8 +1724,8 @@ impl Endpoint {
             return;
         }
         while self.draining.len() >= self.places() {
-            if let Some(mut oldest) = self.draining.pop_front() {
-                let _left = registry.deregister(&mut oldest.stream);
+            if let Some(oldest) = self.draining.pop_front() {
+                oldest.close(registry);
             }
         }
         self.drains_started = self.drains_started.wrapping_add(1) % DRAINS_APART;
@@ -1725,6 +1750,7 @@ impl Endpoint {
                 token,
                 due,
                 drained: 0,
+                most,
             },
         );
         // What its client sent already is read now: the loop says only what comes after.
@@ -1732,7 +1758,7 @@ impl Endpoint {
     }
 
     /// Reads and throws away what the draining socket of `token` holds, without waiting; closes
-    /// it at the end of its stream, past `link.greeting_max_bytes` thrown away, or on a failure.
+    /// it at the end of its stream, past the bound of its messages thrown away, or on a failure.
     fn drain(&mut self, token: Token) {
         let Some(at) = self
             .draining
@@ -1741,7 +1767,6 @@ impl Endpoint {
         else {
             return;
         };
-        let most = self.settings.greeting_max_bytes();
         let mut thrown = [0_u8; DRAIN_ROOM];
         let draining = &mut self.draining[at];
         let over = loop {
@@ -1751,7 +1776,7 @@ impl Endpoint {
                     draining.drained = draining
                         .drained
                         .saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
-                    if draining.drained >= most {
+                    if draining.drained >= draining.most {
                         break true;
                     }
                 }
@@ -1760,8 +1785,8 @@ impl Endpoint {
                 Err(_) => break true,
             }
         };
-        if over && let Some(mut ended) = self.draining.remove(at) {
-            let _left = self.poll.registry().deregister(&mut ended.stream);
+        if over && let Some(ended) = self.draining.remove(at) {
+            ended.close(self.poll.registry());
         }
     }
 
@@ -1772,8 +1797,8 @@ impl Endpoint {
             .front()
             .is_some_and(|draining| draining.due <= now)
         {
-            if let Some(mut past) = self.draining.pop_front() {
-                let _left = self.poll.registry().deregister(&mut past.stream);
+            if let Some(past) = self.draining.pop_front() {
+                past.close(self.poll.registry());
             }
         }
     }
@@ -1793,8 +1818,8 @@ impl Endpoint {
         for slot in 0..self.connections.len() {
             self.close(slot);
         }
-        for mut draining in self.draining.drain(..) {
-            let _left = self.poll.registry().deregister(&mut draining.stream);
+        for draining in self.draining.drain(..) {
+            draining.close(self.poll.registry());
         }
         self.retired.clear();
     }
@@ -1809,6 +1834,16 @@ struct Draining {
     due: Instant,
     /// The bytes read and thrown away.
     drained: u64,
+    /// The bytes it is read to at most: the bound of its messages at the refusal.
+    most: u64,
+}
+
+impl Draining {
+    /// Closes it: out of the loop, then its socket closed as it goes. A socket that cannot leave
+    /// the loop leaves it when it closes, now.
+    fn close(mut self, registry: &mio::Registry) {
+        let _left = registry.deregister(&mut self.stream);
+    }
 }
 
 /// The source of a connection gone, kept for its keys of request until a client of the same

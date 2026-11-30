@@ -24,6 +24,10 @@ pub const PATH_BYTES_MOST: u32 = {
     PATH_SETTING_MAX_BYTES as u32
 };
 
+/// Setting bound (link.max_connections): the most connections served at once; the loop of the
+/// endpoint takes its room of events for them once, whatever is set after.
+pub const CONNECTIONS_MOST: u32 = 64;
+
 /// Setting bound (link.socket_buffer_bytes): the least size asked of the system, 0 aside (0
 /// keeps the buffers of the system).
 pub const SOCKET_BUFFER_LEAST: u64 = 4 * KIB;
@@ -229,7 +233,7 @@ pub struct LinkSettings {
 
     /// The connections served at once; past it, a connection is refused `busy`. Takes effect
     /// for the next connections; the open ones keep their places.
-    #[reflect(range(1..=64), unit = "count(connections)")]
+    #[reflect(range(1..=CONNECTIONS_MOST), unit = "count(connections)")]
     #[setting(default = 4, machine = none,
               origin = "reasoning: the tool t3dd, which gathers the agents, and three direct calls",
               sources = "project, user, session", writer = author)]
