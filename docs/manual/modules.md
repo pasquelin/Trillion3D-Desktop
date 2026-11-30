@@ -114,7 +114,12 @@ state of each, the modules that require it for `module.required`, the capability
 `module.blocked`, the module that needs `admin` —, or `not_found` with the records lost once
 the ring of the outcomes no longer holds it. The events that end a switch say it too:
 `module.started`, `module.stopped`, `module.start_failed` (whose fifth word is the head of the
-capability of a block) and `module.stop_cancelled`, each with the invocation. A request shows
+capability of a block) and `module.stop_cancelled`, each with the invocation: one event per
+switch answered, so two switch-ons of a module that starts give two `module.started`, at the
+same instant; to count the changes of a module, read `module.list_changes`. Any connection
+that may observe reads the outcome of any invocation, of its session or another: an
+invocation number is no secret, and the outcome shows nothing the `module.*` topics and the
+journal do not show already. A request shows
 in `module.list`, in `module.status` and in the dry run of a switch only once the host has
 taken it, at its next service point: until then they show the modules as the host last
 decided them. The dry run reads only those published states: a module starting or stopping may

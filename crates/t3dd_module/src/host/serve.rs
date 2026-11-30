@@ -2127,7 +2127,7 @@ impl ModuleHost {
                 (Some(carrier), Some(said)) if carrier == at => {
                     self.say_change(&said, answered.invocation);
                 }
-                _ => self.say_answer(answered),
+                _ => self.say_answer(answered, said.as_ref()),
             }
         }
         // An entry played by an act — the acts of the entry around it taken, their room with
@@ -2208,7 +2208,7 @@ impl ModuleHost {
     /// Says `answered` by the event of its end: `module.started` or `module.stopped` for a
     /// switch done or with nothing to do, `module.start_failed` or `module.stop_cancelled` for
     /// one refused, failed or undone.
-    fn say_answer(&self, answered: Answered) {
+    fn say_answer(&self, answered: Answered, said: Option<&Said>) {
         let module = self.module_of(answered.place);
         let place = usize::try_from(module).unwrap_or(usize::MAX);
         let (Some(commands), Some(hosted)) = (&self.commands, self.modules.get(place)) else {
@@ -2232,19 +2232,24 @@ impl ModuleHost {
                 head.code,
             ),
             (sense, SwitchDecision::Done | SwitchDecision::Unchanged) => {
+                let state = match sense {
+                    Direction::On => RecordedState::On,
+                    Direction::Off => RecordedState::Off,
+                };
+                // The same change of the same module said in the same entry: its instant.
+                let at = said
+                    .filter(|said| said.change.place == module && said.change.state == state)
+                    .map_or_else(|| self.clock.now(), |said| said.change.at);
                 let change = ModuleChange {
                     place: module,
-                    state: match sense {
-                        Direction::On => RecordedState::On,
-                        Direction::Off => RecordedState::Off,
-                    },
+                    state,
                     // The answer of a command says its own command: the cause of the end
                     // that answered it is the change's, said by the change.
                     cause: match answered.invocation {
                         0 => ChangeCause::HostStart,
                         invocation => ChangeCause::Command { invocation },
                     },
-                    at: self.clock.now(),
+                    at,
                 };
                 let said = ChangeSaid {
                     unchanged: head.unchanged,

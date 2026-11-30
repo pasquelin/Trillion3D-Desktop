@@ -1620,6 +1620,64 @@ fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
     Ok(())
 }
 
+static SAME_INSTANT_LATCH: Latch = Latch::new();
+static SAME_INSTANT: Latched = Latched {
+    latch: &SAME_INSTANT_LATCH,
+    shapes_graphs: false,
+};
+static P_SAME_INSTANT: PresentModule = present("same_instant", &[], &SAME_INSTANT);
+
+/// Two switch-ons of a module that is starting (261, 262) each get their `module.started`, at
+/// one instant: the change of the installation, said once in time — the history holds one
+/// change for both.
+#[test]
+fn two_switch_ons_of_a_starting_module_say_the_same_instant() -> Outcome {
+    let scheduler = scheduler()?;
+    let latch = SAME_INSTANT_LATCH.held();
+    let (mut host, commands) = said_host(&[&P_SAME_INSTANT], false, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let mut heard = Heard::of(&commands, &TOPICS)?;
+    let at = place(&host, "same_instant")?;
+    let before = history(&host).len();
+    ask(&host, "same_instant", true, 261)?;
+    serve(&mut host, &mut ctx);
+    assert!(until(|| SAME_INSTANT_LATCH.prepared() == 1));
+    ask(&host, "same_instant", true, 262)?;
+    serve(&mut host, &mut ctx);
+    latch.open();
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "same_instant",
+        ModuleState::On
+    ));
+    let started: Vec<(u64, u64)> = heard
+        .said(&commands)
+        .iter()
+        .filter(|(topic, words)| *topic == STARTED && words[0] == at)
+        .map(|(_, words)| (words[2], words[3]))
+        .collect();
+    assert_eq!(started.len(), 2, "{started:?}");
+    assert_eq!(
+        started
+            .iter()
+            .map(|&(invocation, _)| invocation)
+            .collect::<Vec<_>>(),
+        [261, 262]
+    );
+    assert_eq!(started[0].1, started[1].1, "one change, one instant");
+    assert_eq!(history(&host).len(), before + 1, "one change recorded");
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
 static OTHER_BASE_LATCH: Latch = Latch::new();
 static OTHER_BASE: Latched = Latched {
     latch: &OTHER_BASE_LATCH,
