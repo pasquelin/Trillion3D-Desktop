@@ -126,6 +126,11 @@ impl History {
     }
 
     /// The edits that can be undone, and redone.
+    pub(crate) fn depths(&self) -> (usize, usize) {
+        (self.done.len(), self.undone.len())
+    }
+
+    /// The edits that can be undone, and redone.
     #[cfg(test)]
     pub(crate) fn counts(&self) -> (usize, usize) {
         (self.done.len(), self.undone.len())

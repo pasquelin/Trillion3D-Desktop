@@ -216,6 +216,20 @@ enum Drag {
     Edge(Edge, (f64, f64)),
 }
 
+/// What the panels show of the session, compared before and after a boundary.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PanelsShown {
+    chosen: (Option<EntityHandle>, Option<([f32; 3], swarm::Tint, bool)>),
+    panels: [bool; 5],
+    moving: bool,
+    tree: usize,
+    files: (Option<u32>, bool),
+    filters: usize,
+    world: (u64, bool),
+    history: (usize, usize),
+    fullscreen: bool,
+}
+
 /// A world being made on a thread of its own: its boxes, the handles of the entities it
 /// carries over, and where it comes.
 type Making = (
@@ -262,6 +276,14 @@ struct Running {
     button_down: bool,
     /// The menu of a click of the right button, if one is open: where, and its rows.
     context: Option<((i64, i64), [shell::Row; CONTEXT_ROWS])>,
+    /// The version of the log the layer shows.
+    log_painted: u64,
+    /// The time of each part of an image while images follow one another (the boundary and the
+    /// layer, the copy of the layer, the view, the bars and the presentation), and their count.
+    parts: [Duration; 4],
+    parts_count: u32,
+    /// Whether the readout of the header was written again since the layer was painted.
+    readout_changed: bool,
     /// Whether the window was last asked to fill the screen by the command.
     fullscreen_asked: bool,
     /// The tooltip of the window (§4.14), the instant the clock of its delay counts from, and
@@ -344,6 +366,7 @@ impl Running {
     /// The boundary of the image: the calls waiting are applied on the session; their answers
     /// are written in the log; what the commands asked of the window is done.
     fn boundary(&mut self, event_loop: &ActiveEventLoop) {
+        let before = self.shown_by_panels();
         let applied = self.host.boundary(&mut self.session);
         while let Some(envelope) = self.host.answer() {
             let name = self.host.name_of(&envelope);
@@ -352,7 +375,12 @@ impl Running {
         if applied == 0 {
             return;
         }
-        self.layer_stale = true;
+        // A turn of the camera changes the view alone: the panels are painted again only when
+        // what they show changed.
+        let log_shown = self.session.editor.open(PanelId::Log);
+        if self.shown_by_panels() != before || (log_shown && self.log.version != self.log_painted) {
+            self.layer_stale = true;
+        }
         let editor = &mut self.session.editor;
         if editor.closing {
             event_loop.exit();
@@ -368,6 +396,34 @@ impl Running {
         }
         if let Some(menu) = &self.system_menu {
             menu.follow(&self.session.editor, self.session.swarm.paused());
+        }
+    }
+
+    /// What the panels and the frame show of the session, to know whether a command changed it:
+    /// the choice, the panels, the tool, the tree, the files, the searches, the world, the
+    /// history, the pause, the full screen.
+    fn shown_by_panels(&mut self) -> PanelsShown {
+        let editor = &self.session.editor;
+        let chosen = editor
+            .chosen
+            .and_then(|entity| self.session.swarm.read(entity))
+            .map(|values| {
+                (
+                    values.position.at.to_array(),
+                    values.tint,
+                    values.visibility.shown,
+                )
+            });
+        PanelsShown {
+            chosen: (editor.chosen, chosen),
+            panels: editor.panels,
+            moving: editor.moving,
+            tree: editor.tree_first,
+            files: (editor.folder, editor.descending),
+            filters: editor.filters.iter().map(String::len).sum(),
+            world: (self.session.swarm.entities(), self.session.swarm.paused()),
+            history: editor.history.depths(),
+            fullscreen: editor.fullscreen,
         }
     }
 
@@ -704,6 +760,7 @@ impl Running {
                 );
             }
             self.readout_since = now;
+            self.readout_changed = true;
             self.readout_intervals = 0;
             self.readout_total = Duration::ZERO;
             self.period_ms = screen_period_ms(&self.window);
@@ -885,6 +942,8 @@ impl Running {
         }
         self.texts = Texts { items, ..texts };
         self.layer_stale = false;
+        self.readout_changed = false;
+        self.log_painted = self.log.version;
         result
     }
 }
@@ -1016,6 +1075,10 @@ impl App {
             gesture: None,
             button_down: false,
             fullscreen_asked: false,
+            log_painted: 0,
+            parts: [Duration::ZERO; 4],
+            parts_count: 0,
+            readout_changed: true,
             context: None,
             tooltip: widgets::Tooltip::default(),
             origin: Instant::now(),
@@ -1065,6 +1128,7 @@ impl App {
             return Ok(());
         };
         running.woken = false;
+        let began = Instant::now();
         running.boundary(event_loop);
         running.take_made_world()?;
         if !running.showing() {
@@ -1081,11 +1145,13 @@ impl App {
         let now = Instant::now();
         running.write_texts(now);
         running.place(extent.width, extent.height);
-        // The readout changes twice a second while images follow one another.
-        if running.live_reason().is_some() || running.layer_stale {
+        // The readout of the header changes twice a second while images follow one another.
+        if running.layer_stale || (running.readout_changed && running.live_reason().is_some()) {
             running.paint_layer()?;
         }
+        let painted = Instant::now();
         running.frame.copy_from(&running.layer);
+        let copied = Instant::now();
         let scale = running.scale();
         let view = running.zones.viewport();
         let chosen = running
@@ -1110,6 +1176,7 @@ impl App {
             .session
             .swarm
             .step_and_draw(|swarm| space.draw(frame, view, scale, swarm, &shot))?;
+        let viewed = Instant::now();
         running.ui.begin_over();
         let mut paint = Paint {
             canvas: &mut running.frame,
@@ -1193,6 +1260,16 @@ impl App {
             .is_some()
             .then(|| space::fingerprint(&running.frame, view));
         let shown = running.presenter.present(running.frame.bytes())?;
+        let presented = Instant::now();
+        for (part, time) in running.parts.iter_mut().zip([
+            painted - began,
+            copied - painted,
+            viewed - copied,
+            presented - viewed,
+        ]) {
+            *part += time;
+        }
+        running.parts_count += 1;
         if let Some(test) = self.self_test.as_mut() {
             match shown {
                 Shown::Presented => {
@@ -1850,6 +1927,12 @@ impl App {
             self.stats.no_image,
             running.session.swarm.entities(),
         );
+        let count = running.parts_count.max(1);
+        let [layer, copy, view, rest] = running.parts.map(|part| millis(part / count));
+        println!(
+            "p2-apercu: an image, mean: boundary and panels {layer:.2} ms, copy of the layer \
+             {copy:.2} ms, 3D view {view:.2} ms, bars and presentation {rest:.2} ms"
+        );
         drop(running);
     }
 }
@@ -2045,6 +2128,12 @@ impl ApplicationHandler<Wake> for App {
             return;
         }
         let wake = self.self_test_turn(event_loop, now);
+        // `--spin`: the camera turns at every image, as a drag would turn it.
+        if let (Some(spin), Some(running)) = (self.options.spin, self.running.as_mut())
+            && running.showing()
+        {
+            running.call(Action::Camera(spin as f32, 0.0, 0.0), Source::Mouse);
+        }
         let testing = self.self_test.is_some();
         let Some(running) = &self.running else {
             return;

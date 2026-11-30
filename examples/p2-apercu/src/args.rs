@@ -53,6 +53,8 @@ Options:
   --project <path>   the folder of the project the files show (default: the sample beside the
                      preview)
   --history <n>      the edits undo keeps (default 64)
+  --spin <radians>   turn the camera by that much at every image (a measure of the images while
+                     the view moves; the end line gives the time of each part of an image)
   --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored
@@ -98,6 +100,9 @@ pub(crate) struct Options {
     pub(crate) project: PathBuf,
     /// The edits undo keeps.
     pub(crate) history: usize,
+    /// A turn of the camera at every image, in radians, for a measure of the images while it
+    /// turns.
+    pub(crate) spin: Option<f64>,
 }
 
 /// What the command line asks.
@@ -129,6 +134,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         zoom: DEFAULT_ZOOM,
         project: PathBuf::from(DEFAULT_PROJECT),
         history: crate::history::DEPTH,
+        spin: None,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -153,6 +159,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 options.history = value as usize;
             }
             "--zoom" => options.zoom = positive(&name, arguments.next())?,
+            "--spin" => options.spin = Some(positive(&name, arguments.next())?),
             "--language" => {
                 let code = arguments
                     .next()
