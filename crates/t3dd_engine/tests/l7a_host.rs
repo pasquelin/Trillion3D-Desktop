@@ -8,7 +8,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use t3dd_base::{NS_PER_US, NanoDuration};
@@ -29,6 +29,7 @@ use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
 use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
+use t3dd_tasks::{Band, TaskContext, TaskError, TaskKind, TaskPayload};
 
 use self::common::{Project, text, wait_for, wait_for_line, wait_for_value};
 
@@ -821,6 +822,118 @@ fn a_second_running_host_is_refused() {
     // Once it stops, the next host starts.
     drop(running.end());
     drop(project.launch(&arguments, &[]));
+}
+
+/// Every task that holds a place of the reserve may end.
+static HOLDS_RELEASED: AtomicBool = AtomicBool::new(false);
+
+/// The tasks that held a place of the reserve and ended.
+static HOLDS_ENDED: AtomicUsize = AtomicUsize::new(0);
+
+/// Holds its place in the reserve of tasks of fixed payload until the test lets every place go.
+fn hold_a_place(_: &TaskContext<'_>, _: TaskPayload) {
+    while !HOLDS_RELEASED.load(Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+    HOLDS_ENDED.fetch_add(1, Ordering::AcqRel);
+}
+
+/// The task that holds a place of the reserve.
+static HOLD_A_PLACE: TaskKind = TaskKind {
+    name: "test.hold_a_place",
+    run: hold_a_place,
+};
+
+/// Lets every place of the reserve go when dropped, a test that fails included.
+struct ReleaseHolds;
+
+impl Drop for ReleaseHolds {
+    fn drop(&mut self) {
+        HOLDS_RELEASED.store(true, Ordering::Release);
+    }
+}
+
+/// The line of the journal written once the reserve is free again, from a ring of its own.
+const LINE_AFTER_THE_RELEASE: &str = "a record of a new ring, the reserve free again";
+
+/// A record from a thread of its own: its ring is new and empty, so that the record wakes the
+/// loop when the loop rests armed.
+fn write_from_a_new_ring() {
+    let writer = std::thread::spawn(|| {
+        t3dd_journal::journal!(info, "test.refused", "a record of a new ring");
+    });
+    assert!(writer.join().is_ok(), "the writer ends");
+}
+
+#[test]
+fn a_drain_refused_at_rest_is_posted_at_the_next_wake_of_the_journal() {
+    let _alone = alone();
+    // The reserve of tasks of fixed payload at its fewest places, which the test fills.
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.fixed_task_slots.per_participant\" = 1\n\"task.fixed_task_slots.least\" = 64\n",
+    ));
+    let file = project.root.join("journal.log");
+    let journal = format!("journal.file={}", text(&file));
+    let host = project.launch(
+        &[
+            "--set",
+            &journal,
+            "--set",
+            "memory.pressure.poll_interval_ms=0",
+        ],
+        &[],
+    );
+    let scheduler = Arc::clone(host.scheduler());
+    let served = Served::start(host);
+    let before = counts_at_rest(&served.state, "the rest of the loop");
+    // No drain on its way: one would drain, of itself, what is written while it runs, and no
+    // post would be refused. A drain holds its place of the reserve until it ends.
+    wait_for("no task in the reserve", || {
+        scheduler.status().pool_in_use == 0
+    });
+    HOLDS_RELEASED.store(false, Ordering::Release);
+    HOLDS_ENDED.store(0, Ordering::Release);
+    let release = ReleaseHolds;
+    let capacity = scheduler.status().pool_capacity;
+    let mut held = 0;
+    let refused = (0..=capacity).find_map(|_| {
+        let posted = scheduler.spawn_fixed(&HOLD_A_PLACE, TaskPayload::default(), Band::Deferred);
+        held += usize::from(posted.is_ok());
+        posted.err()
+    });
+    assert_eq!(refused, Some(TaskError::PoolFull), "the reserve is full");
+    // A record at rest: the journal wakes the loop, whose post of the drain is refused. Three
+    // wakes: the third takes an arming the loop made after the try that followed the first.
+    let wakes = served.state.journal_wakes();
+    t3dd_journal::journal!(info, "test.refused", "a record whose drain is refused");
+    wait_for("three wakes of the journal, the reserve full", || {
+        if served.state.journal_wakes() >= wakes + 3 {
+            return true;
+        }
+        if served.state.asleep() {
+            write_from_a_new_ring();
+        }
+        false
+    });
+    // The reserve free again, nothing wakes the loop; a record from a new ring does, or finds
+    // the loop on its way to sleep: either way the drain is posted, and every ring drained.
+    drop(release);
+    wait_for("every place of the reserve let go", || {
+        HOLDS_ENDED.load(Ordering::Acquire) == held
+    });
+    let writer = std::thread::spawn(|| {
+        t3dd_journal::journal!(info, "test.refused", "{}", LINE_AFTER_THE_RELEASE);
+    });
+    assert!(writer.join().is_ok(), "the writer ends");
+    wait_for("every ring drained", || !t3dd_journal::any_ring_pending());
+    wait_for_line(&file, LINE_AFTER_THE_RELEASE, || {});
+    let after = counts_at_rest(&served.state, "the rest after the drain");
+    assert_eq!(
+        (after.lots, after.sleeps),
+        (before.lots, before.sleeps),
+        "the journal runs no lot and counts no sleep: {before:?} then {after:?}"
+    );
+    drop(served.end());
 }
 
 /// The calls a test deposits one after the other while the loop goes to sleep: each one that
