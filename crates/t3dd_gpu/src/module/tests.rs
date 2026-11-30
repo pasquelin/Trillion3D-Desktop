@@ -586,7 +586,73 @@ fn a_host_without_a_window_under_none_withholds_the_gpu() -> Outcome {
     let mut given = Vec::new();
     host.capabilities(&mut given);
     assert!(given.is_empty());
+    // No fact of a device that is not.
+    let mut published = FactSet::new();
+    host.board().take_facts(&mut published);
+    assert_eq!(published.members(facts::GPU_FACTS).count(), 0);
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// Two cards and an adapter on the processor; one card under the floor.
+fn two_cards_and_the_processor(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    backend_of(vec![
+        adapter(0x1f, AdapterKind::Discrete, FloorVerdict::Meets),
+        adapter(0x2a, AdapterKind::Discrete, BELOW),
+        adapter(0x3c, AdapterKind::Software, FloorVerdict::Meets),
+    ])
+}
+
+static PUBLISHES: GpuModule = GpuModule::new(&[realization(two_cards_and_the_processor)], None);
+static P_PUBLISHES: PresentModule = present(&PUBLISHES);
+
+#[test]
+fn the_facts_of_the_device_are_published_once_it_is_open() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    for (allow_software, count) in [(true, 2), (false, 1)] {
+        let start = Start::on(vec![Box::new(GpuAdapterSettings {
+            choice: String::from("auto"),
+            allow_software,
+        })]);
+        let host = host_of(&P_PUBLISHES, &start, &scheduler, &commands)?;
+        let mut published = FactSet::new();
+        host.board().take_facts(&mut published);
+        let names: Vec<&str> = published
+            .members(facts::GPU_FACTS)
+            .map(|(name, _)| name)
+            .collect();
+        // Every fact of the table, named once.
+        assert_eq!(names.len(), 12, "{names:?}");
+        let fact = |name| published.get(name).clone();
+        // The adapters `auto` may take: at the floor, on the processor only where allowed.
+        assert_eq!(
+            fact("gpu.adapter_count"),
+            FactValue::Unsigned(count),
+            "{allow_software}"
+        );
+        // The generation spoken under the reference backend, and its family.
+        assert_eq!(fact("gpu.api"), FactValue::Text("reference".into()));
+        assert_eq!(fact("gpu.family"), FactValue::Text("reference".into()));
+        assert_eq!(fact("gpu.unified_memory"), FactValue::Bool(true));
+        assert_eq!(fact("gpu.tile_based"), FactValue::Bool(false));
+        // Under Direct3D 12 only: published absent.
+        assert_eq!(fact("gpu.render_pass_tier"), FactValue::Absent);
+        // The asynchronous compute is never presumed; mesh and rays take their native paths.
+        assert_eq!(fact("gpu.queue.async_native"), FactValue::Bool(false));
+        assert_eq!(fact("gpu.mesh"), FactValue::Bool(true));
+        assert_eq!(fact("gpu.rays"), FactValue::Bool(true));
+        assert_eq!(fact("gpu.indirect_level"), FactValue::Unsigned(2));
+        assert_eq!(
+            fact("gpu.memory.budget_bytes"),
+            FactValue::Unsigned(u64::MAX)
+        );
+        assert_eq!(
+            fact("gpu.memory.device_bytes"),
+            FactValue::Unsigned(u64::MAX)
+        );
+    }
     scheduler.stop();
     Ok(())
 }

@@ -24,6 +24,7 @@ use t3dd_settings::{DeclaredKey, FactSet, FactValue, SettingSetDecl, SettingSetV
 use crate::backend::{BackendOptions, DeviceOptions, Realization};
 use crate::commands::status::{GpuState, OpenedBy, STATE_RESOURCE};
 use crate::device::GpuDevice;
+use crate::facts;
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::AdapterId;
 use crate::model::identity::OsVersion;
@@ -399,6 +400,7 @@ impl ModuleDefinition for GpuModule {
         declared.error_codes(codes::ALL);
         declared.journal_channel(GPU_CHANNEL, JournalLevel::Info);
         declared.capability(HOST_CAPABILITY);
+        declared.fact(facts::GPU_FACTS);
         Ok(declared)
     }
 
@@ -421,6 +423,12 @@ impl ModuleDefinition for GpuModule {
             .unwrap_or_default();
         match self.open(&values, os_version, kept) {
             Ok(opened) => {
+                facts::publish_device(
+                    context.facts_out(),
+                    &opened.system,
+                    &opened.device,
+                    values.adapter.allow_software,
+                )?;
                 let state = GpuState::open(
                     &opened.system,
                     &opened.device,

@@ -21,6 +21,7 @@
 mod backend;
 mod commands;
 mod device;
+mod facts;
 mod model {
     pub(crate) mod capability;
     pub(crate) mod error;

@@ -372,6 +372,30 @@ pub mod fact_names {
     pub const HOST_CALLER_MAY_WAIT: &str = "host.caller_may_wait";
     /// `device.class`: the class of the device.
     pub const DEVICE_CLASS: &str = "device.class";
+    /// `gpu.adapter_count`: the adapters the module `gpu` may open.
+    pub const GPU_ADAPTER_COUNT: &str = "gpu.adapter_count";
+    /// `gpu.unified_memory`: whether the memory of the adapter open is the processor's.
+    pub const GPU_UNIFIED_MEMORY: &str = "gpu.unified_memory";
+    /// `gpu.memory.device_bytes`: the memory of the adapter open.
+    pub const GPU_MEMORY_DEVICE_BYTES: &str = "gpu.memory.device_bytes";
+    /// `gpu.memory.budget_bytes`: the resident budget the system gives the device.
+    pub const GPU_MEMORY_BUDGET_BYTES: &str = "gpu.memory.budget_bytes";
+    /// `gpu.tile_based`: whether the adapter open renders by tiles.
+    pub const GPU_TILE_BASED: &str = "gpu.tile_based";
+    /// `gpu.render_pass_tier`: the tier of the render passes, under Direct3D 12 only.
+    pub const GPU_RENDER_PASS_TIER: &str = "gpu.render_pass_tier";
+    /// `gpu.api`: the generation of API the device speaks.
+    pub const GPU_API: &str = "gpu.api";
+    /// `gpu.family`: the family of the adapter open.
+    pub const GPU_FAMILY: &str = "gpu.family";
+    /// `gpu.queue.async_native`: whether the asynchronous compute takes its native path.
+    pub const GPU_QUEUE_ASYNC_NATIVE: &str = "gpu.queue.async_native";
+    /// `gpu.indirect_level`: the highest level of driving by the GPU in use.
+    pub const GPU_INDIRECT_LEVEL: &str = "gpu.indirect_level";
+    /// `gpu.mesh`: whether the mesh shaders take their native path.
+    pub const GPU_MESH: &str = "gpu.mesh";
+    /// `gpu.rays`: whether the rays take their native path.
+    pub const GPU_RAYS: &str = "gpu.rays";
 }
 
 /// The facts of P1 (`docs/design/reglages.md` §3.6, §3.18, §3.4): the table a design
@@ -498,6 +522,38 @@ pub const KNOWN_FACTS: &[KnownFact] = &[
     known(fact_names::DEVICE_CLASS, "facade", false, Means::Neutral),
     known("platform.a11y.*", "facade", true, Means::Neutral),
     known("audio.device.*", "audio", true, Means::Neutral),
+    known(fact_names::GPU_ADAPTER_COUNT, "gpu", true, Means::Neutral),
+    known(fact_names::GPU_UNIFIED_MEMORY, "gpu", true, Means::Neutral),
+    known(
+        fact_names::GPU_MEMORY_DEVICE_BYTES,
+        "gpu",
+        true,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::GPU_MEMORY_BUDGET_BYTES,
+        "gpu",
+        true,
+        Means::MoreIsMore,
+    ),
+    known(fact_names::GPU_TILE_BASED, "gpu", true, Means::Neutral),
+    known(
+        fact_names::GPU_RENDER_PASS_TIER,
+        "gpu",
+        true,
+        Means::Neutral,
+    ),
+    known(fact_names::GPU_API, "gpu", true, Means::Neutral),
+    known(fact_names::GPU_FAMILY, "gpu", true, Means::Neutral),
+    known(
+        fact_names::GPU_QUEUE_ASYNC_NATIVE,
+        "gpu",
+        true,
+        Means::Neutral,
+    ),
+    known(fact_names::GPU_INDIRECT_LEVEL, "gpu", true, Means::Neutral),
+    known(fact_names::GPU_MESH, "gpu", true, Means::Neutral),
+    known(fact_names::GPU_RAYS, "gpu", true, Means::Neutral),
 ];
 
 const fn known(
@@ -757,5 +813,30 @@ mod tests {
         let exact: Vec<&str> = facts.members("os").map(|(name, _)| name).collect();
         assert_eq!(exact, ["os"]);
         assert_eq!(facts.members("audio.*").count(), 0);
+    }
+
+    /// Each fact of the module `gpu` has its own line, the module its provider: the budget,
+    /// the one whose growth waits, moves the means; none names a machine.
+    #[test]
+    fn every_gpu_fact_has_its_own_line() {
+        let gpu: Vec<&KnownFact> = KNOWN_FACTS
+            .iter()
+            .filter(|fact| name_matches("gpu.*", fact.name))
+            .collect();
+        assert_eq!(gpu.len(), 12);
+        for fact in gpu {
+            assert_eq!(
+                known_fact(fact.name).map(|known| known.name),
+                Some(fact.name)
+            );
+            assert_eq!(fact.provider, "gpu", "{}", fact.name);
+            assert!(fact.changes && !fact.names_machine, "{}", fact.name);
+            let means = if fact.name == fact_names::GPU_MEMORY_BUDGET_BYTES {
+                Means::MoreIsMore
+            } else {
+                Means::Neutral
+            };
+            assert_eq!(fact.means, means, "{}", fact.name);
+        }
     }
 }
