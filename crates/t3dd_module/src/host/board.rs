@@ -446,6 +446,10 @@ impl HostCounts {
     }
 }
 
+/// Fixed (structure): the recipes of graphs a host makes, the one of the launch and the spare
+/// (`ModuleHost::launch_recipe`): as many as the facade may give back at once.
+const RECIPES_MADE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
+
 /// Fixed (structure): the modes of authority, each at the place its byte names, less one.
 const AUTHORITY_MODES: [AuthorityCheck; 2] = [AuthorityCheck::Off, AuthorityCheck::Remote];
 /// Fixed (format): the name `module.status` gives each mode of `AUTHORITY_MODES`, at its place.
@@ -481,8 +485,8 @@ pub struct ModuleBoard {
     /// The generation of the set of modules wanted, and that of the graphs in force.
     wanted: AtomicU64,
     in_force: AtomicU64,
-    /// The recipe node S3 built for the facade, and the one the facade gives back: one place
-    /// each, reserved with the board.
+    /// The recipe node S3 built for the facade, and those the facade gives back: one place for
+    /// the first, one per recipe the host makes for the others, reserved with the board.
     recipe_ready: BoundedQueue<GraphRecipe>,
     recipe_back: BoundedQueue<GraphRecipe>,
     pub(crate) counts: HostCounts,
@@ -505,7 +509,7 @@ impl ModuleBoard {
             wanted: AtomicU64::new(0),
             in_force: AtomicU64::new(0),
             recipe_ready: BoundedQueue::new(NonZeroUsize::MIN),
-            recipe_back: BoundedQueue::new(NonZeroUsize::MIN),
+            recipe_back: BoundedQueue::new(RECIPES_MADE),
             counts: HostCounts::default(),
         }
     }
@@ -576,8 +580,14 @@ impl ModuleBoard {
     /// Gives back a recipe once compiled, for node S3 to fill again; node S3 is told, so that a
     /// recipe due while none was free is built at its next pass.
     pub fn give_recipe_back(&self, recipe: GraphRecipe) {
-        // The board holds two recipes: one at most comes back while one waits here.
-        drop(self.recipe_back.push(recipe));
+        // One place per recipe the host makes: both may come back before node S3 takes one.
+        if self.recipe_back.push(recipe).is_err() {
+            t3dd_journal::journal!(
+                error,
+                "module",
+                "a recipe of graphs given back found no place: the host made only two"
+            );
+        }
         self.wake();
     }
 

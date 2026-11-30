@@ -658,3 +658,36 @@ fn a_newer_generation_still_installs() -> Outcome {
     scheduler.stop();
     Ok(())
 }
+
+static BACK_LOG: Log = Log::new();
+static BACK: Witness = witness("back", &BACK_LOG);
+static P_BACK: PresentModule = present("back", &[], &BACK);
+
+/// Both recipes the host makes, given back once compiled before node S3 takes either, are kept:
+/// two recipes due after them are built, one in each.
+#[test]
+fn two_recipes_given_back_are_both_kept() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_BACK], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let target = launch_target(&world)?;
+    let launch = host.launch_recipe(target.clone(), 0)?;
+    host.graphs_in_force(launch.generation());
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.types_changed(std::sync::Arc::clone(&target.types));
+    assert!(serve_only(&mut host, &mut ctx).recipe_built);
+    let spare = host.board().take_recipe().ok_or("the spare recipe")?;
+    host.board().give_recipe_back(launch);
+    host.board().give_recipe_back(spare);
+    for round in ["the first given back", "the second given back"] {
+        host.types_changed(std::sync::Arc::clone(&target.types));
+        assert!(serve_only(&mut host, &mut ctx).recipe_built, "{round}");
+        host.board().take_recipe().ok_or(round)?;
+    }
+    scheduler.stop();
+    Ok(())
+}
