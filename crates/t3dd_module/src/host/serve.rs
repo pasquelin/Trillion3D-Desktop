@@ -8,6 +8,7 @@
 //! off — and, first, the modules that require it — never the engine. Without a panic, a call
 //! costs a call.
 
+use core::sync::atomic::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{Address, FactSet, FieldBits, Lookup, SettingValue, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
 
-use super::board::{ModuleBoard, StateByte};
+use super::board::{BoardEntry, ModuleBoard, StateByte};
 use super::history::{ChangeCause, ModuleChange, RecordedState};
 use super::prepare_job::{Outcome, PrepareJob};
 use super::recipe::GraphRecipe;
@@ -258,17 +259,19 @@ impl ModuleHost {
         if generation <= before {
             return;
         }
-        let waits = self.board.entries.iter().enumerate().any(|(place, entry)| {
-            entry.asked_on()
-                && entry.mark() <= generation
-                && !matches!(
-                    self.modules.get(place).map(|m| &m.phase),
-                    Some(Phase::On(_))
-                )
-        });
-        if waits {
+        if (0..self.modules.len()).any(|place| self.waits_for_graphs(place, generation)) {
             self.board.wake();
         }
+    }
+
+    /// Whether the module at `place` is asked on, not running, and marked at most
+    /// `generation`: its switch-on waits for the graphs of that generation.
+    fn waits_for_graphs(&self, place: usize, generation: u64) -> bool {
+        self.board
+            .entries
+            .get(place)
+            .is_some_and(|entry| entry.asked_on() && entry.mark() <= generation)
+            && !matches!(self.modules[place].phase, Phase::On(_))
     }
 
     /// The graphs of generation `generation` were refused with `code` — their compilation
@@ -281,25 +284,17 @@ impl ModuleHost {
         let counts = &self.board.counts;
         counts
             .refused_generation
-            .store(generation, core::sync::atomic::Ordering::Release);
+            .store(generation, Ordering::Release);
         *counts
             .refused_code
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(code);
         if self.board.authority_waited().is_some() {
-            counts
-                .authority_refused
-                .store(true, core::sync::atomic::Ordering::Release);
+            counts.authority_refused.store(true, Ordering::Release);
         }
         let mut failed = false;
         for place in 0..self.modules.len() {
-            let waits = self
-                .board
-                .entries
-                .get(place)
-                .is_some_and(|entry| entry.asked_on() && entry.mark() <= generation)
-                && !matches!(self.modules[place].phase, Phase::On(_));
-            if waits {
+            if self.waits_for_graphs(place, generation) {
                 failed = true;
                 self.fail_start(place, ChangeCause::Failure, codes::GRAPHS_REFUSED, None);
             }
@@ -337,12 +332,8 @@ impl ModuleHost {
             budget,
         } = lent;
         let had_work = self.board.pending() && self.board.take_waiting();
-        let missed = settings.is_some()
-            && self
-                .board
-                .counts
-                .settings_missed
-                .load(core::sync::atomic::Ordering::Acquire);
+        let missed =
+            settings.is_some() && self.board.counts.settings_missed.load(Ordering::Acquire);
         let mut sets_changed = missed;
         let mut facts_moved = false;
         if let Some(service) = settings.as_deref_mut() {
@@ -367,17 +358,13 @@ impl ModuleHost {
         if had_work {
             for place in 0..self.modules.len() {
                 if core::mem::take(&mut self.modules[place].trim_panicked) {
-                    let facts = settings
-                        .as_deref()
-                        .map(|service| service.registry().facts());
+                    let facts = facts_of(settings.as_deref());
                     self.fail_running(place, ctx, facts, "trim");
                     report.failed += 1;
                 }
             }
             while let Some(outcome) = self.outcomes.results.pop() {
-                let facts = settings
-                    .as_deref()
-                    .map(|service| service.registry().facts());
+                let facts = facts_of(settings.as_deref());
                 if self.take_outcome(outcome, facts).is_err() {
                     report.failed += 1;
                 }
@@ -442,10 +429,7 @@ impl ModuleHost {
         let took = self.clock.now().saturating_since(began);
         let over = share.unit.is_some_and(|unit| took > unit);
         if over {
-            self.board
-                .counts
-                .overran
-                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            self.board.counts.overran.fetch_add(1, Ordering::Relaxed);
             t3dd_journal::journal!(
                 warn,
                 "module",
@@ -493,9 +477,7 @@ impl ModuleHost {
                     if let Some(service) = settings.as_deref() {
                         self.read_grace(service.registry());
                     }
-                    let facts = settings
-                        .as_deref()
-                        .map(|service| service.registry().facts());
+                    let facts = facts_of(settings.as_deref());
                     self.fail_start(place, cause, codes::START_CANCELLED, facts);
                 }
                 Phase::Off if !asked_on && (entry.start_pending() || entry.stop_pending()) => {
@@ -544,9 +526,7 @@ impl ModuleHost {
             let mark = entry.mark();
             match self.modules[place].phase {
                 Phase::Off => {
-                    let facts = settings
-                        .as_deref()
-                        .map(|service| service.registry().facts());
+                    let facts = facts_of(settings.as_deref());
                     match self.waits_to_start(place) {
                         Some(Ok(())) => keep_awake = true,
                         Some(Err(code)) => {
@@ -587,9 +567,7 @@ impl ModuleHost {
                     }
                 }
                 Phase::Blocked(_) if self.take_service(place) => {
-                    let facts = settings
-                        .as_deref()
-                        .map(|service| service.registry().facts());
+                    let facts = facts_of(settings.as_deref());
                     if let Err(error) = self.prepare_again(place, ctx, facts) {
                         t3dd_journal::journal!(
                             warn,
@@ -728,7 +706,7 @@ impl ModuleHost {
             self.board
                 .counts
                 .settings_missed
-                .store(false, core::sync::atomic::Ordering::Release);
+                .store(false, Ordering::Release);
             self.tell_every_set(ctx, registry, report);
         } else {
             for &rank in &ranks {
@@ -777,10 +755,8 @@ impl ModuleHost {
         report: &mut ServeReport,
     ) {
         let (set, fields, values) = changed;
-        if core::ptr::eq(set, ModuleStateSettings::DECL)
-            && let Some(own) = t3dd_reflect::value_as::<ModuleStateSettings>(values)
-        {
-            self.grace = millis(u64::from(own.thread_stop_grace_ms));
+        if core::ptr::eq(set, ModuleStateSettings::DECL) {
+            self.take_grace(values);
         }
         let Some(&place) = self.set_owner.get(&core::ptr::from_ref(set).addr()) else {
             return;
@@ -853,10 +829,7 @@ impl ModuleHost {
                 crate::commands::say_left_over(commands, waiting.place, waiting.module, left);
             }
         });
-        self.board.counts.waiting_threads.store(
-            u32::try_from(self.waiting.len()).unwrap_or(u32::MAX),
-            core::sync::atomic::Ordering::Release,
-        );
+        self.count_waiting();
     }
 
     /// Node S5: each module running whose flag says present gives back what it keeps beyond
@@ -1124,7 +1097,7 @@ impl ModuleHost {
             .board
             .entries
             .get(place)
-            .is_some_and(super::board::BoardEntry::asked_on);
+            .is_some_and(BoardEntry::asked_on);
         if !asked_on {
             // Asked off while it was prepared: what it prepared, offered or kept drops here.
             module.phase = Phase::Off;
@@ -1133,7 +1106,7 @@ impl ModuleHost {
                 self.board
                     .entries
                     .get(place)
-                    .map_or(0, super::board::BoardEntry::take_stop),
+                    .map_or(0, BoardEntry::take_stop),
             );
             self.fail_start(place, cause, codes::START_CANCELLED, facts);
             return Ok(());
@@ -1225,7 +1198,7 @@ impl ModuleHost {
                     .board
                     .entries
                     .get(at)
-                    .is_some_and(super::board::BoardEntry::start_pending);
+                    .is_some_and(BoardEntry::start_pending);
             self.ask(at, false);
             if !preparing {
                 if alive {
@@ -1236,11 +1209,7 @@ impl ModuleHost {
                 }
             }
             if said {
-                let invocation = self
-                    .board
-                    .entries
-                    .get(at)
-                    .map_or(0, super::board::BoardEntry::take_start);
+                let invocation = self.board.entries.get(at).map_or(0, BoardEntry::take_start);
                 self.say_start_failed(at, invocation, code);
             }
             if !preparing {
@@ -1252,7 +1221,7 @@ impl ModuleHost {
                         .board
                         .entries
                         .get(dependent)
-                        .is_some_and(super::board::BoardEntry::asked_on)
+                        .is_some_and(BoardEntry::asked_on)
                         && !matches!(self.modules[dependent].phase, Phase::On(_));
                     if waits {
                         stack.push((dependent, codes::REQUIREMENT_FAILED));
@@ -1301,7 +1270,7 @@ impl ModuleHost {
                 .board
                 .entries
                 .get(dependent)
-                .is_some_and(super::board::BoardEntry::asked_on)
+                .is_some_and(BoardEntry::asked_on)
             {
                 self.fail_start(
                     dependent,
@@ -1392,9 +1361,7 @@ impl ModuleHost {
         let running = match installed {
             Ok(running) => running,
             Err(error) => {
-                let facts = settings
-                    .as_deref()
-                    .map(|service| service.registry().facts());
+                let facts = facts_of(settings.as_deref());
                 let _ = output.clear_left_over(ctx.world);
                 let failed = step_failed("install", name, &error);
                 t3dd_journal::journal!(
@@ -1422,13 +1389,13 @@ impl ModuleHost {
             .board
             .entries
             .get(place)
-            .map_or(0, super::board::BoardEntry::take_start);
+            .map_or(0, BoardEntry::take_start);
         let cancelled_stop = self
             .board
             .entries
             .get(place)
             .filter(|entry| entry.stop_pending())
-            .map(super::board::BoardEntry::take_stop);
+            .map(BoardEntry::take_stop);
         self.record_change(place, RecordedState::On, cause_of(started));
         if let Some(stopped) = cancelled_stop {
             self.say_stop_cancelled(place, stopped);
@@ -1436,9 +1403,7 @@ impl ModuleHost {
         if let Some(service) = settings.as_deref() {
             self.read_stop_wait(place, service.registry());
         }
-        let facts = settings
-            .as_deref()
-            .map(|service| service.registry().facts());
+        let facts = facts_of(settings.as_deref());
         let sets = self.modules[place].declarations.setting_sets().len();
         for set_at in 0..sets {
             let set = self.modules[place].declarations.setting_sets()[set_at];
@@ -1470,10 +1435,14 @@ impl ModuleHost {
     /// value the launch gave counts as one a pass changed since, which `tell_set` reads too.
     /// At a stop only, never at rest.
     fn read_grace(&mut self, registry: &SettingsRegistry) {
-        if let Some(own) = registry
-            .current(ModuleStateSettings::DECL, None)
-            .and_then(|values| t3dd_reflect::value_as::<ModuleStateSettings>(values))
-        {
+        if let Some(values) = registry.current(ModuleStateSettings::DECL, None) {
+            self.take_grace(values);
+        }
+    }
+
+    /// Takes `module.thread_stop_grace_ms` from `values`, the set of the settings of the host.
+    fn take_grace(&mut self, values: &dyn t3dd_settings::SettingSetValue) {
+        if let Some(own) = t3dd_reflect::value_as::<ModuleStateSettings>(values) {
             self.grace = millis(u64::from(own.thread_stop_grace_ms));
         }
     }
@@ -1530,9 +1499,7 @@ impl ModuleHost {
             Some(service) => self.read_grace(service.registry()),
             None => self.settings_owed = true,
         }
-        let facts = settings
-            .as_deref()
-            .map(|service| service.registry().facts());
+        let facts = facts_of(settings.as_deref());
         let closed = self.end_life(place, facts);
         left.timers = left
             .timers
@@ -1603,7 +1570,7 @@ impl ModuleHost {
         self.board
             .counts
             .recipe_generation
-            .store(generation, core::sync::atomic::Ordering::Release);
+            .store(generation, Ordering::Release);
     }
 
     /// Whether the module at `place` is in the set wanted and shapes the graphs.
@@ -1611,7 +1578,7 @@ impl ModuleHost {
         self.board
             .entries
             .get(place)
-            .is_some_and(super::board::BoardEntry::asked_on)
+            .is_some_and(BoardEntry::asked_on)
             && self
                 .parts
                 .get(place)
@@ -1771,21 +1738,21 @@ impl ModuleHost {
                     deadline,
                 });
             }
-            self.board.counts.waiting_threads.store(
-                u32::try_from(self.waiting.len()).unwrap_or(u32::MAX),
-                core::sync::atomic::Ordering::Release,
-            );
+            self.count_waiting();
         }
         self.still_running = core::mem::take(&mut report.still_running);
-        self.facts_absent(place, facts);
+        // Its facts go absent: each fact it declared, each name its life published, and each
+        // member `facts` holds of a family it declared, through its box.
+        self.board.publish_absent(place, facts);
         report
     }
 
-    /// The facts the module at `place` gives go absent: each fact it declared, each name its
-    /// life published, and each member `facts` holds of a family it declared. Through the box
-    /// of the module, which the facade takes with the others.
-    fn facts_absent(&self, place: usize, facts: Option<&FactSet>) {
-        self.board.publish_absent(place, facts);
+    /// Says in `module.status` how many threads of stopped modules are still watched.
+    fn count_waiting(&self) {
+        self.board.counts.waiting_threads.store(
+            u32::try_from(self.waiting.len()).unwrap_or(u32::MAX),
+            Ordering::Release,
+        );
     }
 
     /// Says the switch-on of the module at `place`, by `invocation`, failed with `code`:
@@ -1823,6 +1790,11 @@ impl ModuleHost {
             crate::commands::say_change(commands, module.present.name, &change);
         }
     }
+}
+
+/// The facts of the registry of `settings`, when it is lent.
+fn facts_of(settings: Option<&SettingsService>) -> Option<&FactSet> {
+    settings.map(|service| service.registry().facts())
 }
 
 /// The count of passes of the setting `key` in `registry`, its common value.
