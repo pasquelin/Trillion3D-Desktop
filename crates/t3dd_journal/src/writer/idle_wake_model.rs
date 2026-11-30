@@ -9,7 +9,8 @@
 //! acquire-release, and would report that pairing broken when it holds. What these models
 //! prove holds on the word: a rest whose armed mark a writer took is answered by a wake that
 //! comes after the take; the waker is always given back; a wake racing the end of a hold never
-//! keeps the next hold's waker from its place.
+//! keeps the next hold's waker from its place. Two twins, each with one fault, are expected to
+//! fail: a writer that raises no "missed" mark, and a loop that arms by a store.
 
 use core::cell::Cell;
 use std::sync::{Arc as StdArc, PoisonError};
@@ -115,10 +116,10 @@ impl ModelLoop {
         })
     }
 
-    /// A rest begins: the loop looked for the last time, and arms.
-    fn rest(&self, parts: &ModelParts) {
+    /// A rest begins: the loop looked for the last time, and arms, by `arming`.
+    fn rest<P: IdleWakeParts>(&self, parts: &P, arming: fn(&P)) {
         self.rest.fetch_add(1, Ordering::SeqCst);
-        arm(parts);
+        arming(parts);
     }
 
     fn wakes(&self) -> usize {
@@ -139,7 +140,10 @@ impl Wake for ModelLoop {
 }
 
 /// A writer whose record made its ring non-empty, `writes` times: as `publish` does.
-fn writer(parts: &Arc<ModelParts>, writes: usize) -> loom::thread::JoinHandle<()> {
+fn writer<P: IdleWakeParts + Send + Sync + 'static>(
+    parts: &Arc<P>,
+    writes: usize,
+) -> loom::thread::JoinHandle<()> {
     let parts = Arc::clone(parts);
     loom::thread::spawn(move || {
         for _ in 0..writes {
@@ -150,20 +154,20 @@ fn writer(parts: &Arc<ModelParts>, writes: usize) -> loom::thread::JoinHandle<()
     })
 }
 
-/// Two writers and the loop. The loop rests, runs a batch (it disarms), and rests again,
-/// woken or not; the waker of the first writer may be out across the whole batch. At the end,
-/// the last rest is still armed, or a writer took it and a wake came after: never a rest taken
-/// and left asleep. And the waker is back in its place, the word free of a writer.
-#[test]
-fn no_wake_is_lost_while_the_waker_is_out() {
-    checker().check(|| {
-        let parts = Arc::new(ModelParts::new());
+/// Two writers and the loop, on `parts`, the loop arming by `arming`. The loop rests, runs a
+/// batch (it disarms), and rests again, woken or not; the waker of the first writer may be out
+/// across the whole batch. At the end, the last rest is still armed, or a writer took it and a
+/// wake came after: never a rest taken and left asleep. And the waker is back in its place,
+/// the word free of a writer.
+fn no_wake_is_lost_on<P: IdleWakeParts + Send + Sync + 'static>(parts: fn() -> P, arming: fn(&P)) {
+    checker().check(move || {
+        let parts = Arc::new(parts());
         let resting = ModelLoop::new();
         place_waker(&*parts, 0, Waker::from(StdArc::clone(&resting)));
-        resting.rest(&parts);
+        resting.rest(&*parts, arming);
         let writers = [writer(&parts, 1), writer(&parts, 1)];
         disarm(&*parts);
-        resting.rest(&parts);
+        resting.rest(&*parts, arming);
         for writer in writers {
             assert!(writer.join().is_ok());
         }
@@ -184,6 +188,71 @@ fn no_wake_is_lost_while_the_waker_is_out() {
     });
 }
 
+/// The functions of the journal: no wake is lost.
+#[test]
+fn no_wake_is_lost_while_the_waker_is_out() {
+    no_wake_is_lost_on(ModelParts::new, arm);
+}
+
+/// The parts of a writer that finds the waker out and leaves, raising no "missed" mark: the
+/// shape the word of state replaced.
+struct MissedNeverRaised(ModelParts);
+
+impl IdleWakeParts for MissedNeverRaised {
+    fn full_fence(&self) {
+        self.0.full_fence();
+    }
+    fn load_word(&self, order: Ordering) -> u8 {
+        self.0.load_word(order)
+    }
+    fn exchange_word(
+        &self,
+        current: u8,
+        new: u8,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<u8, u8> {
+        self.0
+            .exchange_word(current, new & !WAKE_MISSED, success, failure)
+    }
+    fn generation(&self, order: Ordering) -> u64 {
+        self.0.generation(order)
+    }
+    fn advance_generation(&self, order: Ordering) {
+        self.0.advance_generation(order);
+    }
+    fn take_waker(&self) -> Option<PlacedWaker> {
+        self.0.take_waker()
+    }
+    fn put_waker(&self, placed: PlacedWaker) -> Result<(), PlacedWaker> {
+        self.0.put_waker(placed)
+    }
+}
+
+/// The twin of the model, a writer that finds the waker out raising no "missed" mark: the
+/// checker finds the rest it took left asleep, the interleaving the mark closes.
+#[test]
+#[should_panic(expected = "a rest taken by a writer and never woken")]
+fn a_writer_that_raises_no_missed_mark_loses_a_wake() {
+    no_wake_is_lost_on(|| MissedNeverRaised(ModelParts::new()), arm);
+}
+
+/// An arming that stores the armed mark over the word instead of exchanging it: it wipes the
+/// mark of a writer that holds the waker.
+fn arm_by_a_store(parts: &ModelParts) {
+    parts.word.store(WAKE_ARMED, Ordering::Release);
+    fence(Ordering::SeqCst);
+}
+
+/// The twin of the model, the loop arming by a store: the word no longer changes only by
+/// exchanges, a second writer finds the place empty without knowing the waker is out, and the
+/// checker finds the rest it took left asleep.
+#[test]
+#[should_panic(expected = "a rest taken by a writer and never woken")]
+fn an_arming_by_a_store_loses_a_wake() {
+    no_wake_is_lost_on(ModelParts::new, arm_by_a_store);
+}
+
 /// Two writers that each write twice, over one rest, then over two: the loop is never woken
 /// more often than it rested, so no writer wakes it more than twice in a rest, and none waits
 /// for another.
@@ -194,11 +263,11 @@ fn a_writer_wakes_at_most_twice_per_rest() {
             let parts = Arc::new(ModelParts::new());
             let resting = ModelLoop::new();
             place_waker(&*parts, 0, Waker::from(StdArc::clone(&resting)));
-            resting.rest(&parts);
+            resting.rest(&*parts, arm);
             let writers = [writer(&parts, 2), writer(&parts, 2)];
             for _ in 1..rests {
                 disarm(&*parts);
-                resting.rest(&parts);
+                resting.rest(&*parts, arm);
             }
             for writer in writers {
                 assert!(writer.join().is_ok());
@@ -226,7 +295,7 @@ fn a_wake_racing_the_stop_never_blocks_the_next_host() {
         let first = ModelLoop::new();
         let next = ModelLoop::new();
         place_waker(&*parts, 0, Waker::from(StdArc::clone(&first)));
-        first.rest(&parts);
+        first.rest(&*parts, arm);
         let racing = writer(&parts, 1);
         // The stop of the first host, then the start of the next: its hold, then its waker.
         let_go(&*parts);
@@ -245,7 +314,7 @@ fn a_wake_racing_the_stop_never_blocks_the_next_host() {
             None => panic!("the next hold's waker is not in its place"),
         }
         // The next rest of the next loop: a record wakes it.
-        next.rest(&parts);
+        next.rest(&*parts, arm);
         let wakes = next.wakes();
         assert!(take_wake(&*parts));
         wake_taken(&*parts);
