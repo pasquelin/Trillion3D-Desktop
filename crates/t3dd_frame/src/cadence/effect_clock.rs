@@ -5,7 +5,8 @@
 //!
 //! Exact, without drift: the effect time is a whole count of nanoseconds (with a fixed
 //! fraction for the scale), and the steps due are the steps of the rate whose whole span it
-//! covers, by `Rate::index_at_ns`, never by a sum. On a display driven in `lockstep`, where the
+//! covers, by `Rate::index_at_ns`, never by a sum. It never goes back: when the rate changes,
+//! the effect time reached is kept, and the steps of the new rate count from it. On a display driven in `lockstep`, where the
 //! time shown at image `n` is the instant of image `n` of its rate, the steps due by image `n`
 //! are a function of `n` alone: the same at every launch. Constant work per image, nothing
 //! allocated. Made by the module of the effects, which reads its settings and gives them here:
@@ -24,6 +25,11 @@ const SCALE_ONE: u64 = 1 << SCALE_FRACTION_BITS;
 /// Fixed (format): the highest scale the fixed fraction holds, in it: the effect time of an
 /// image is then at most its time shown times 65 535.
 const SCALE_MOST: u64 = u32::MAX as u64;
+
+/// Fixed (format): the rate the effect time and the ages are given at, one a nanosecond, the
+/// unit of its count: an instant of one rate of the effect steps is never rounded under its
+/// value when the rate changes.
+const EFFECT_TIME_RATE: Rate = Rate::whole(Rate::WHOLE_MAX);
 
 /// What the clock of the effects follows, given by the module of the effects from its settings:
 /// read again at the next image.
@@ -44,10 +50,13 @@ pub struct EffectClock {
     rules: EffectClockRules,
     /// The scale of the time shown, in the fixed fraction.
     scale: u64,
-    /// The effect time since `origin_steps`, in nanoseconds shifted by the fraction of the
+    /// The effect time since `origin_ns`, in nanoseconds shifted by the fraction of the
     /// scale.
     time: u128,
-    /// The steps elapsed when the rate last changed: where `time` counts from.
+    /// The effect time, in nanoseconds, at the start of the step under way when the rate last
+    /// changed: where `time` and the steps of the rate count from.
+    origin_ns: u64,
+    /// The steps elapsed when the rate last changed.
     origin_steps: u64,
     /// The effect steps elapsed: run, skipped, played by a prewarm or given up.
     elapsed: u64,
@@ -64,6 +73,7 @@ impl EffectClock {
             rules,
             scale: SCALE_ONE,
             time: 0,
+            origin_ns: 0,
             origin_steps: 0,
             elapsed: 0,
             given_up: 0,
@@ -78,13 +88,15 @@ impl EffectClock {
         self.rules
     }
 
-    /// Takes `rules`, at the next image. A new rate counts from the step under way: the part
-    /// of it already elapsed is kept, so no time is lost or counted twice.
+    /// Takes `rules`, at the next image. A new rate counts from the start of the step under
+    /// way: the effect time reached there is kept, and so is the part of the step already
+    /// elapsed, so no time is lost or counted twice, and the effect time never goes back.
     pub fn set_rules(&mut self, rules: EffectClockRules) {
         if rules.rate != self.rules.rate {
-            let steps = self.elapsed.saturating_sub(self.origin_steps);
-            let start = self.rules.rate.instant_ns(steps) << SCALE_FRACTION_BITS;
-            self.time = self.time.saturating_sub(start);
+            let start = self.step_start_ns();
+            let into = start.saturating_sub(u128::from(self.origin_ns));
+            self.time = self.time.saturating_sub(into << SCALE_FRACTION_BITS);
+            self.origin_ns = u64::try_from(start).unwrap_or(u64::MAX);
             self.origin_steps = self.elapsed;
         }
         self.rules = rules;
@@ -150,21 +162,30 @@ impl EffectClock {
         u32::try_from(self.catch_up()).unwrap_or(u32::MAX)
     }
 
-    /// The effect time elapsed, in steps of the rate.
+    /// The effect time of the steps elapsed, to the nanosecond: it never goes back, whatever
+    /// the rates the clock had.
     #[inline]
     pub fn now(&self) -> RationalTime {
         RationalTime::new(
-            i64::try_from(self.elapsed).unwrap_or(i64::MAX),
-            self.rules.rate,
+            i64::try_from(self.step_start_ns()).unwrap_or(i64::MAX),
+            EFFECT_TIME_RATE,
         )
     }
 
     /// The age of an effect born at `born`, an effect time of this clock: the effect time
-    /// elapsed since, in steps of the rate.
+    /// elapsed since, to the nanosecond.
     #[inline]
     pub fn age(&self, born: RationalTime) -> RationalTime {
-        let born = born.rescale(self.rules.rate, Rounding::Floor).value;
-        RationalTime::new(self.now().value.saturating_sub(born), self.rules.rate)
+        let born = born.rescale(EFFECT_TIME_RATE, Rounding::Floor).value;
+        RationalTime::new(self.now().value.saturating_sub(born), EFFECT_TIME_RATE)
+    }
+
+    /// The effect time, in nanoseconds, at the start of the step under way: the origin of the
+    /// rate, and the steps elapsed since at that rate.
+    #[inline]
+    fn step_start_ns(&self) -> u128 {
+        let steps = self.elapsed.saturating_sub(self.origin_steps);
+        u128::from(self.origin_ns).saturating_add(self.rules.rate.instant_ns(steps))
     }
 
     /// The effect steps given up past the most per image, since the clock was made.
