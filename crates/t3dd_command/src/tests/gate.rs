@@ -1260,6 +1260,29 @@ fn a_key_longer_than_its_bound_is_refused_before_any_copy() -> Outcome {
 }
 
 #[test]
+fn a_key_in_flight_outlives_a_table_set_to_zero() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = keeping();
+    let args = value_args(4);
+    let set = || CallRequest::json("demo.set", &args).key("zero");
+    let CallTicket::Queued(first) = registry.call(&mut source, set()) else {
+        return Err("queued for the boundary".into());
+    };
+    // No place any more: the key in flight lives on, and a call again joins its call.
+    source.keep_request_keys(0, u64::MAX);
+    assert!(matches!(
+        registry.call(&mut source, set()),
+        CallTicket::Queued(again) if again == first
+    ));
+    assert_eq!(track.step(&registry).applied, 1);
+    // Answered, its place goes, nothing kept: the table is empty.
+    remember_all(&registry, &mut source);
+    assert!(source.request_keys.is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_kept_answer_holds_its_key_once() -> Outcome {
     let registry = registry()?;
     let mut source = keeping();

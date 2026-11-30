@@ -764,6 +764,30 @@ fn a_call_with_two_different_keys_is_refused() -> Outcome {
 }
 
 #[test]
+fn a_read_of_a_source_ended_frees_its_key() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(16);
+    source.keep_request_keys(1, u64::MAX);
+    let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{LONG_WAIT_MS}}}");
+    let call = || CallRequest::json("event.read", &args).key("ended");
+    let first = registry
+        .call(&mut source, call())
+        .ready()
+        .ok_or("at once")?;
+    assert!(first.answer_follows, "{first:?}");
+    source.remember(&first, 0);
+    // No call waits for a person: the key of the read goes with its wait, read in place.
+    registry.end_source(&mut source);
+    assert!(source.request_keys.is_empty());
+    let again = registry
+        .call(&mut source, call())
+        .ready()
+        .ok_or("run anew, at once")?;
+    assert_ne!(again.invocation, first.invocation);
+    Ok(())
+}
+
+#[test]
 fn a_dropped_wait_frees_its_key() -> Outcome {
     let registry = registry()?;
     let mut source = linked_agent(15);

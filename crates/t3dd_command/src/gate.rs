@@ -409,22 +409,27 @@ impl Confirmations {
 
     /// Takes every call of `source` out of the table, approved ones included: its
     /// connection ended, no one is left to take them again nor to be told. The invocations
-    /// dropped, whose keys of request no answer will free.
-    pub(crate) fn drop_source(&self, source: crate::ids::SourceId) -> Vec<InvocationId> {
-        let mut dropped = Vec::new();
+    /// dropped, whose keys of request no answer will free, go in `dropped` when given: only a
+    /// source that holds a key in flight asks for them.
+    pub(crate) fn drop_source(
+        &self,
+        source: crate::ids::SourceId,
+        mut dropped: Option<&mut Vec<InvocationId>>,
+    ) {
         let Ok(mut table) = self.table.lock() else {
-            return dropped;
+            return;
         };
         let mut approved = 0;
         for place in &mut table.places {
             if let Some(parked) = place.take_if(|parked| parked.call.invocation.source == source) {
                 approved += u32::from(parked.approved);
-                dropped.push(parked.call.invocation);
+                if let Some(dropped) = dropped.as_deref_mut() {
+                    dropped.push(parked.call.invocation);
+                }
             }
         }
         self.approved_gone(approved);
         self.set_nearest(&table);
-        dropped
     }
 
     /// Takes the size of `confirmation.max_pending`: the calls past a smaller table are
@@ -750,13 +755,14 @@ impl Registry {
         args: Box<dyn Reflect>,
         confirm: bool,
     ) -> Result<Checked, CommandError> {
-        // 6. The key of request, read here (docs/design/commandes.md §3.5.1).
+        // 6. The key of request, read before the confirmation, the step 5 below
+        // (docs/design/commandes.md §3.5.1): a call again is never asked of a person twice.
         let mut noted = None;
         if let Some(key) = request.request_key
             && !request.dry_run
         {
             match source.look_up_key(key, id) {
-                KeyLookup::Unknown(hash) => noted = Some((hash, key)),
+                KeyLookup::Unknown(hash) => noted = hash.map(|hash| (hash, key)),
                 KeyLookup::Kept(kept) => return Ok(Checked::Kept(kept)),
                 KeyLookup::Running(first) => return Ok(Checked::Joined(first)),
                 KeyLookup::Full => return Err(keys_in_flight()),
@@ -802,7 +808,7 @@ impl Registry {
         if let Some(noted) = noted {
             source.note_running(noted, id, envelope.invocation);
         }
-        // 5. The confirmation.
+        // 5. The confirmation, once the key of request is read.
         if (confirm || new_tool) && !request.dry_run {
             return Err(self.park_for_confirmation(envelope, decl));
         }
@@ -969,8 +975,11 @@ impl Registry {
             .confirmations
             .take_settled(source.id(), self.clock.now().0);
         self.tell_expired(expired);
-        for call in approved {
+        for mut call in approved {
             let Some(decl) = call.command.and_then(|id| self.decl(id)) else {
+                // Never dropped in silence: its caller hears it, and its key keeps the refusal.
+                call.fail(internal());
+                answered.push(call);
                 continue;
             };
             if !source.approved.contains(&decl.name) {

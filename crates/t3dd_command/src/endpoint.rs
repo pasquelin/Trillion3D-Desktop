@@ -208,8 +208,9 @@ pub(crate) enum KeyState {
 
 /// What the table of keys says of the key of a call.
 pub(crate) enum KeyLookup {
-    /// Not held: the call runs, and its key is noted in flight under this hash.
-    Unknown(u64),
+    /// Not held: the call runs, and its key is noted in flight under this hash; with no hash,
+    /// the table has no place, and nothing is noted.
+    Unknown(Option<u64>),
     /// Not held, and every place of the table in flight: the call is refused `busy`.
     Full,
     /// Held for another command: the call is refused.
@@ -371,12 +372,14 @@ impl CallSource {
     }
 
     /// What the table says of `key` for a call of `command`: one hash, then one pass over the
-    /// table that compares a word before a key. With no place, every key is unknown.
+    /// table that compares a word before a key. With no place, a key in flight still joins its
+    /// call, which outlives the bound; every other key is unknown, never noted; with no place and
+    /// nothing held, no hash is made.
     pub(crate) fn look_up_key(&self, key: &str, command: CommandId) -> KeyLookup {
-        let hash = key_hash(key);
-        if self.request_keys_kept == 0 {
-            return KeyLookup::Unknown(hash);
+        if self.request_keys_kept == 0 && self.request_keys.is_empty() {
+            return KeyLookup::Unknown(None);
         }
+        let hash = key_hash(key);
         let mut running = 0;
         for entry in &self.request_keys {
             if entry.hash == hash && *entry.key == *key {
@@ -395,10 +398,12 @@ impl CallSource {
             }
             running += usize::from(matches!(entry.state, KeyState::Running(_)));
         }
-        if running >= self.request_keys_kept {
+        if self.request_keys_kept == 0 {
+            KeyLookup::Unknown(None)
+        } else if running >= self.request_keys_kept {
             KeyLookup::Full
         } else {
-            KeyLookup::Unknown(hash)
+            KeyLookup::Unknown(Some(hash))
         }
     }
 
@@ -461,15 +466,20 @@ impl CallSource {
             .any(|entry| matches!(entry.state, KeyState::Running(_)))
     }
 
-    /// Lets go the keys held in flight by the calls `invocations`, which will never be answered
-    /// (the source ended while they waited for a person or for events): a call again under
-    /// their key runs anew. One pass over the table.
-    pub(crate) fn drop_keys_in_flight(&mut self, invocations: &[InvocationId]) {
-        if invocations.is_empty() {
-            return;
-        }
+    /// Lets go the keys held in flight by the calls that will never be answered, the source
+    /// ending: those of `parked`, which waited for a person, and those whose answer of end only
+    /// a service of the waits gives (events, the report of a job), read in place. A call again
+    /// under their key runs anew. One pass over the table.
+    pub(crate) fn drop_keys_in_flight(&mut self, parked: &[InvocationId]) {
+        let waits = &self.waits;
         self.request_keys.retain(|entry| {
-            !matches!(entry.state, KeyState::Running(first) if invocations.contains(&first))
+            let KeyState::Running(first) = entry.state else {
+                return true;
+            };
+            !parked.contains(&first)
+                && !waits
+                    .iter()
+                    .any(|waiting| waiting.invocation == first && waiting.on.answers_its_end())
         });
     }
 

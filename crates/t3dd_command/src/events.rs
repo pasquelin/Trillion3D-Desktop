@@ -622,22 +622,15 @@ impl Registry {
         // waits that only a service of the waits answers (events, the report of a job). The
         // calls queued for a boundary, its jobs and its prepared calls are answered all the
         // same, through the outbound queue: their keys stay in flight.
-        let mut unanswered = self.confirmations.drop_source(source.id());
-        if !source.request_keys.is_empty() {
-            unanswered.extend(
-                source
-                    .waits
-                    .iter()
-                    .filter(|waiting| {
-                        matches!(
-                            waiting.on,
-                            crate::jobs::WaitOn::Events { .. }
-                                | crate::jobs::WaitOn::Job { report: true, .. }
-                        )
-                    })
-                    .map(|waiting| waiting.invocation),
-            );
-            source.drop_keys_in_flight(&unanswered);
+        // A source with no key in flight builds no list. The keys are let go out of the lock of
+        // the confirmations, which a call of the gate may wait for on another thread.
+        if source.holds_keys_in_flight() {
+            let mut parked = Vec::new();
+            self.confirmations
+                .drop_source(source.id(), Some(&mut parked));
+            source.drop_keys_in_flight(&parked);
+        } else {
+            self.confirmations.drop_source(source.id(), None);
         }
         source.subscriptions.clear();
         source.waits.clear();
