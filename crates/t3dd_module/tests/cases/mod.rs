@@ -7,6 +7,7 @@ pub mod common;
 pub mod demands;
 pub mod describe;
 pub mod drop_panics;
+pub mod fact_room;
 pub mod facts;
 pub mod generations;
 pub mod held;

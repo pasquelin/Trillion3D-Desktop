@@ -96,7 +96,7 @@ impl FactBox {
     /// are dropped; the names it published are kept, for their absence.
     pub(crate) fn empty(&self) {
         let mut held = self.facts.lock().unwrap_or_else(PoisonError::into_inner);
-        held.waiting = FactSet::new();
+        held.waiting.clear();
         self.pending.store(false, Ordering::Release);
     }
 
@@ -138,7 +138,8 @@ impl ModuleBoard {
     /// Moves into `into` the facts every module published and that wait, without waiting for
     /// a box its module writes at this instant: that box stays, with its flag, for the next
     /// call. Off a step: a box taken while `into` is empty moves whole, by a swap; another
-    /// copies its facts, allocating the names new to `into`.
+    /// copies its facts, allocating the names new to `into`, and gets its set back emptied,
+    /// its room kept.
     pub fn take_facts(&self, into: &mut FactSet) {
         if !self.take(ModuleDemand::FACTS) {
             return;
@@ -162,10 +163,18 @@ impl ModuleBoard {
                 core::mem::swap(&mut held.waiting, into);
                 continue;
             }
-            let taken = core::mem::take(&mut held.waiting);
+            let mut taken = core::mem::take(&mut held.waiting);
             drop(held);
             for (name, value) in taken.iter() {
                 into.set(name, value.clone());
+            }
+            // Its room goes back to the box, emptied, unless its module published meanwhile:
+            // a box that publishes again does not grow its set again.
+            taken.clear();
+            if let Ok(mut held) = fact_box.facts.try_lock()
+                && held.waiting.is_empty()
+            {
+                held.waiting = taken;
             }
         }
         if left {

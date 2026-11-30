@@ -118,6 +118,12 @@ impl FactSet {
         Self::default()
     }
 
+    /// Empties the set, keeping the room it reserved: its names and values go, its capacity
+    /// stays. A set has no generation: emptying it changes no fact of a registry.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
     /// Keeps the facts `keep` says to keep, in place and in order: nothing is allocated. What
     /// it lets go it may take out first (`core::mem::take`), to free it elsewhere. A fact it
     /// keeps keeps its name: the set is in the order of the names, which a lookup reads.
