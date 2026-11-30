@@ -1246,6 +1246,22 @@ fn move_keeps_file() -> Outcome {
             .iter()
             .position(|text| ids_in(text).contains(&object))
     };
+    // Every object of a writing lies in the file its identity gives, and in no other.
+    let placed_by_identity = |shards: &[String]| -> Outcome {
+        let mut objects = 0;
+        for (shard, text) in shards.iter().enumerate() {
+            for object in ids_in(text) {
+                assert_eq!(
+                    usize::try_from(shard_of(id(object)?, u32::try_from(SHARDS)?))?,
+                    shard,
+                    "{object}"
+                );
+                objects += 1;
+            }
+        }
+        assert_eq!(objects, MOVED_CRATE, "each object once");
+        Ok(())
+    };
     // The identities prove the rule only if the two shelves lie in two files, and the crate in
     // a third: else a writer that puts a child in the file of its parent would pass.
     let count = u32::try_from(SHARDS)?;
@@ -1254,6 +1270,7 @@ fn move_keeps_file() -> Outcome {
     assert_ne!(shard(MOVED_CRATE), shard(SHELF_A));
     assert_ne!(shard(MOVED_CRATE), shard(SHELF_B));
     let before = shards_of(&shelves("Crate", SHELF_A, None))?;
+    placed_by_identity(&before)?;
     assert!(
         before.iter().filter(|text| !text.is_empty()).count() > 1,
         "the objects lie in several files"
@@ -1261,6 +1278,7 @@ fn move_keeps_file() -> Outcome {
     // The crate renamed and moved to the other shelf: it stays in its file, and no other file
     // moves by a byte.
     let after = shards_of(&shelves("Spare crate", SHELF_B, None))?;
+    placed_by_identity(&after)?;
     let moved = format!("{SHELF_SESSION:016x}-{MOVED_CRATE:016x}");
     let home = holding(&before, &moved).ok_or("the file of the crate")?;
     assert_eq!(u32::try_from(home)?, shard(MOVED_CRATE));
@@ -1278,6 +1296,7 @@ fn move_keeps_file() -> Outcome {
     );
     // A whole shelf moved under the other, its crates with it: every object keeps its file.
     let nested = shards_of(&shelves("Spare crate", SHELF_B, Some(SHELF_B)))?;
+    placed_by_identity(&nested)?;
     for (shard, (old, new)) in before.iter().zip(&nested).enumerate() {
         let mut was = ids_in(old);
         let mut is = ids_in(new);
