@@ -320,6 +320,14 @@ fn a_simple_expression_typed_is_worked_out_and_one_that_is_not_brings_back_the_v
         assert_eq!(read_number("-(1,5+2)*2e1", ',', 3.0), Some(-70.0));
     });
     assert_eq!(counted.count_total, 0, "{counted:?}");
+    // The point is always a decimal sign; nothing parts thousands, a space no more than a comma;
+    // a space around a sign of an expression is still read.
+    assert_eq!(read_number("1.5", ',', 0.0), Some(1.5));
+    assert_eq!(read_number("1.5", '.', 0.0), Some(1.5));
+    for thousands in ["1 000", "1\u{202f}000", "1,000"] {
+        assert_eq!(read_number(thousands, '.', 0.0), None, "{thousands}");
+    }
+    assert_eq!(read_number("2 * 3", '.', 0.0), Some(6.0));
 }
 
 #[test]

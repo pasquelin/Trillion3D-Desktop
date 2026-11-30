@@ -882,15 +882,22 @@ pub(crate) fn write_number(
 pub(crate) fn read_number(text: &str, sign: char, current: f64) -> Option<f64> {
     use std::fmt::Write as _;
     let mut plain = Small::new();
+    // Whether a space came after a figure: a figure after it would part thousands, never read.
+    let mut spaced_figure = false;
     for character in text.chars() {
         let character = match character {
             '\u{2212}' => '-',
             decimal if decimal == sign => '.',
             ',' => return None,
-            space if space.is_whitespace() => continue,
+            space if space.is_whitespace() => {
+                spaced_figure |= plain.as_str().ends_with(|kept: char| kept.is_ascii_digit());
+                continue;
+            }
+            figure if figure.is_ascii_digit() && spaced_figure => return None,
             other if other.is_ascii() => other,
             _ => return None,
         };
+        spaced_figure = false;
         plain.write_char(character).ok()?;
     }
     let bytes = plain.as_str().as_bytes();
