@@ -81,6 +81,8 @@ const CROSSED_OFF: u64 = 33;
 /// module stays off.
 #[test]
 fn disable_during_preparation_says_both() -> Outcome {
+    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
+    let crossed_latch = CROSSED_LATCH.held();
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_CROSSED], false, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
@@ -94,7 +96,7 @@ fn disable_during_preparation_says_both() -> Outcome {
     assert!(until(|| CROSSED_LATCH.prepared() == 1));
     ask(&host, "crossed", false, CROSSED_OFF)?;
     serve(&mut host, &mut ctx);
-    CROSSED_LATCH.open();
+    crossed_latch.open();
     assert!(until(|| {
         serve(&mut host, &mut ctx);
         heard.said(&commands).len() >= 2
@@ -136,6 +138,8 @@ static P_NEXT: PresentModule = present("next_service", &[], &NEXT);
 /// preparation runs until node S3 posts it, then it runs.
 #[test]
 fn preparation_is_posted_at_the_next_service() -> Outcome {
+    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
+    let next_latch = NEXT_LATCH.held();
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host = prepared_host(&[&P_NEXT], false, &scheduler, &commands)?;
@@ -149,7 +153,7 @@ fn preparation_is_posted_at_the_next_service() -> Outcome {
     assert_eq!(NEXT_LATCH.prepared(), 0, "prepared before node S3");
     serve(&mut host, &mut ctx);
     assert!(until(|| NEXT_LATCH.prepared() == 1));
-    NEXT_LATCH.open();
+    next_latch.open();
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -174,6 +178,8 @@ static P_TWICE: PresentModule = present("twice", &[], &TWICE);
 /// starting.)
 #[test]
 fn a_second_enable_posts_no_second_preparation() -> Outcome {
+    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
+    let twice_latch = TWICE_LATCH.held();
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host = prepared_host(&[&P_TWICE], false, &scheduler, &commands)?;
@@ -189,7 +195,7 @@ fn a_second_enable_posts_no_second_preparation() -> Outcome {
     ask(&host, "twice", false, 35)?;
     ask(&host, "twice", true, 36)?;
     serve(&mut host, &mut ctx);
-    TWICE_LATCH.open();
+    twice_latch.open();
     // A job posted after anything this pass posted, as a preparation is: once it ran, any
     // second preparation would have run before it.
     assert!(behind(&scheduler)?);
@@ -229,6 +235,8 @@ const KID_INVOCATION: u64 = 36;
 /// failure.
 #[test]
 fn a_failed_requirement_fails_its_dependents() -> Outcome {
+    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
+    let kid_latch = KID_LATCH.held();
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_PARENT, &P_KID], false, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
@@ -246,7 +254,7 @@ fn a_failed_requirement_fails_its_dependents() -> Outcome {
     // The preparation of the kid runs behind its latch: once open, its outcome comes and one
     // pass takes it.
     assert!(until(|| KID_LATCH.prepared() == 1));
-    KID_LATCH.open();
+    kid_latch.open();
     assert!(until(|| host.board().pending()));
     serve(&mut host, &mut ctx);
     assert!(off(&host, "kid"));

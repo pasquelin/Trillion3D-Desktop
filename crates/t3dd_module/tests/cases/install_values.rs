@@ -105,6 +105,8 @@ static P_HELD: PresentModule = present("tuned", &[], &HELD);
 /// the older copy of its world.
 #[test]
 fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
+    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
+    let held_latch = HELD_LATCH.held();
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut service =
@@ -125,7 +127,7 @@ fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
     // The pass of the change: the module still prepares, nothing is told.
     serve_with(&mut host, &mut ctx, &mut service);
     assert_eq!(host.board().state_of("tuned"), Some(ModuleState::Starting));
-    HELD_LATCH.open();
+    held_latch.open();
     // The preparation ran, its outcome given: the next pass installs it, no set changed.
     assert!(behind(&scheduler)?);
     let report = serve_with(&mut host, &mut ctx, &mut service);
@@ -168,6 +170,8 @@ static P_TRACKWISE: PresentModule = present("trackwise", &[], &TRACKWISE);
 /// pass, the common ones — never the value of its world, then the common one over it.
 #[test]
 fn a_set_per_world_is_told_the_same_at_install_and_by_the_pass() -> Outcome {
+    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
+    let trackwise_latch = TRACKWISE_LATCH.held();
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut service = settings_service(
@@ -190,7 +194,7 @@ fn a_set_per_world_is_told_the_same_at_install_and_by_the_pass() -> Outcome {
     };
     ask(&host, "trackwise", true, 4)?;
     serve_with(&mut host, &mut ctx, &mut service);
-    TRACKWISE_LATCH.open();
+    trackwise_latch.open();
     assert!(behind(&scheduler)?);
     write_setting(
         &mut service,

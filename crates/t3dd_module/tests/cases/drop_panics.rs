@@ -3,18 +3,17 @@
 //! failed —: the panic is caught, the host goes on.
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Fault, Latch, Log, Outcome, TRACK, Witness, ask, closed, commands, prepared_host,
-    present, scheduler, serve, serve_only, serve_until, until, values, witness, world,
+    DIRECTORY, Fault, Latch, Log, Outcome, TRACK, Witness, ask, closed, commands, prepare_every,
+    prepared_host, present, scheduler, serve, serve_only, serve_until, until, values, witness,
+    world,
 };
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, codes,
+    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
+    PresentModule, RunningModule, ServiceContext, StartOutput, codes,
 };
-use t3dd_settings::FactSet;
 
 /// A prepared value whose drop counts itself, then panics.
 struct Bomb {
@@ -79,6 +78,8 @@ static P_LATE: PresentModule = present("fused_late", &[], &LATE);
 /// panics; node S3 goes on, and the module is off.
 #[test]
 fn a_drop_that_panics_at_an_outcome_is_caught() -> Outcome {
+    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
+    let late_gate = LATE_GATE.held();
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host = prepared_host(&[&P_LATE], false, &scheduler, &commands)?;
@@ -92,7 +93,7 @@ fn a_drop_that_panics_at_an_outcome_is_caught() -> Outcome {
     assert!(until(|| LATE_BEGAN.load(Ordering::Acquire)));
     ask(&host, "fused_late", false, 52)?;
     serve(&mut host, &mut ctx);
-    LATE_GATE.open();
+    late_gate.open();
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -163,13 +164,7 @@ fn a_drop_that_panics_at_a_failed_launch_is_caught() -> Outcome {
     let commands = commands()?;
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_FIRST, &P_FAILING], DIRECTORY, values(), clock)?;
-    let launched = host.prepare_all(
-        &scheduler.job_spawner(),
-        &scheduler.task_opener(),
-        &|_| true,
-        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
-        &mut |_| {},
-    );
+    let launched = prepare_every(&mut host, &scheduler, &commands, clock);
     assert_eq!(
         launched.err().map(|error| error.code),
         Some(codes::STEP_FAILED)

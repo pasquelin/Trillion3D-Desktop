@@ -3,16 +3,15 @@
 //! of the launch stays prepared or running; the switch-on refused fails with the code of the
 //! refusal itself.
 
-use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use super::common::{
     DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, closed, commands, head_of,
-    hold_job_places, present, scheduler, scheduler_refusing_preparations, until, values, witness,
+    hold_job_places, prepare_every, present, scheduler, scheduler_refusing_preparations, until,
+    values, witness,
 };
 use t3dd_base::MonotonicClock;
-use t3dd_module::{ModuleHost, ModuleState, PrepareInputs, PresentModule, codes};
-use t3dd_settings::FactSet;
+use t3dd_module::{ModuleHost, ModuleState, PresentModule, codes};
 
 static FIRST_LOG: Log = Log::new();
 static FIRST: Witness = witness("first_of_rank", &FIRST_LOG);
@@ -29,35 +28,30 @@ static P_SECOND: PresentModule = present("second_of_rank", &[], &SECOND);
 fn a_launch_refusal_waits_for_the_preparations_already_posted() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
-    let spawner = scheduler.job_spawner();
-    // Every place of the table of the jobs but one is held: the first preparation takes the
-    // last, behind the holders on the one worker of service; the second is refused.
-    let places = scheduler.status().jobs.stepped_places;
-    let go = hold_job_places(&scheduler, places.saturating_sub(1))?;
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_FIRST, &P_SECOND], DIRECTORY, values(), clock)?;
     let board = host.board();
-    let launched = std::thread::scope(|scope| {
+    // Every place of the table of the jobs but one is held: the first preparation takes the
+    // last, behind the holders on the one worker of service; the second is refused.
+    let places = scheduler.status().jobs.stepped_places;
+    let held = hold_job_places(&scheduler, places.saturating_sub(1))?;
+    let (launched, refusal_recorded) = std::thread::scope(|scope| {
         // Lets the holders go once the refusal of the second is in the history: its outcome
         // « interrupted » is then the first of the queue, whatever the speed of the machine.
-        let watcher = scope.spawn(|| {
-            let _ = until(|| {
+        let history = &board;
+        let watcher = scope.spawn(move || {
+            let recorded = until(|| {
                 let mut recorded = false;
-                board.history().read_after(0, |_, _| recorded = true);
+                history.history().read_after(0, |_, _| recorded = true);
                 recorded
             });
-            go.store(true, Ordering::Release);
+            drop(held);
+            recorded
         });
-        let launched = host.prepare_all(
-            &spawner,
-            &scheduler.task_opener(),
-            &|_| true,
-            &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
-            &mut |_| {},
-        );
-        let _ = watcher.join();
-        launched
+        let launched = prepare_every(&mut host, &scheduler, &commands, clock);
+        (launched, watcher.join().unwrap_or(false))
     });
+    assert!(refusal_recorded, "the refusal never reached the history");
     assert_eq!(
         launched.err().map(|error| error.code),
         Some(codes::STEP_FAILED)
@@ -96,13 +90,7 @@ fn a_launch_refusal_says_the_code_of_the_scheduler() -> Outcome {
     let commands = Arc::new(board_registry(&host, DIRECTORY)?);
     host.attach_commands(Arc::clone(&commands));
     let mut heard = Heard::of(&commands, &["module.stopped"])?;
-    let launched = host.prepare_all(
-        &scheduler.job_spawner(),
-        &scheduler.task_opener(),
-        &|_| true,
-        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
-        &mut |_| {},
-    );
+    let launched = prepare_every(&mut host, &scheduler, &commands, clock);
     assert_eq!(
         launched.err().map(|error| error.code),
         Some(codes::STEP_FAILED)

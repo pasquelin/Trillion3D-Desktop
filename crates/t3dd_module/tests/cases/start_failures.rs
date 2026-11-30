@@ -128,11 +128,11 @@ fn a_refused_preparation_keeps_the_absences_of_the_life_before() -> Outcome {
     host.board().take_facts(&mut before);
     ask(&host, "facade", false, 71)?;
     assert!(serve_until(&mut host, &mut ctx, "facade", ModuleState::Off));
-    // Every place of the table of the jobs held: the next preparation is refused.
-    let go = hold_job_places(&scheduler, scheduler.status().jobs.stepped_places)?;
     ask(&host, "facade", true, 72)?;
+    // Every place of the table of the jobs held: the next preparation is refused.
+    let held = hold_job_places(&scheduler, scheduler.status().jobs.stepped_places)?;
     let report = serve(&mut host, &mut ctx);
-    go.store(true, core::sync::atomic::Ordering::Release);
+    drop(held);
     assert_eq!(report.failed, 1, "{report:?}");
     let mut gathered = FactSet::new();
     host.board().take_facts(&mut gathered);

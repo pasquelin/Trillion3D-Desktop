@@ -2,18 +2,16 @@
 //! cancelled with the rest of the launch, never left blocked and asked on.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Fault, Log, Outcome, Step, Witness, closed, commands, present, scheduler, values,
-    witness,
+    DIRECTORY, Fault, Log, Outcome, Step, Witness, closed, commands, prepare_every, present,
+    scheduler, values, witness,
 };
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
-    PreparedModule, PresentModule, codes,
+    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
+    PresentModule, codes,
 };
-use t3dd_settings::FactSet;
 
 /// What a module blocked at the launch keeps: it counts its drops.
 struct Kept {
@@ -68,13 +66,7 @@ fn a_failed_launch_ends_the_modules_blocked_before() -> Outcome {
     let commands = commands()?;
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_BLOCKED, &P_LATER], DIRECTORY, values(), clock)?;
-    let launched = host.prepare_all(
-        &scheduler.job_spawner(),
-        &scheduler.task_opener(),
-        &|_| true,
-        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
-        &mut |_| {},
-    );
+    let launched = prepare_every(&mut host, &scheduler, &commands, clock);
     assert_eq!(
         launched.err().map(|error| error.code),
         Some(codes::STEP_FAILED)

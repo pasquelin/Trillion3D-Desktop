@@ -530,6 +530,8 @@ fn compile_posted(host: &ModuleHost) -> Outcome<u64> {
 /// without it.
 #[test]
 fn a_request_during_preparation_is_in_the_next_recipe() -> Outcome {
+    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
+    let held_latch = HELD_LATCH.held();
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host = prepared_host(&[&P_HELD, &P_NEXT], false, &scheduler, &commands)?;
@@ -557,7 +559,7 @@ fn a_request_during_preparation_is_in_the_next_recipe() -> Outcome {
     assert!(serve_only(&mut host, &mut ctx).recipe_built);
     let with = compile_posted(&host)?;
     assert!(with > without);
-    HELD_LATCH.open();
+    held_latch.open();
     host.graphs_in_force(without);
     assert!(until(|| {
         serve_only(&mut host, &mut ctx);

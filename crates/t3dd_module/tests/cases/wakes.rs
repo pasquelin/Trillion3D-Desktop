@@ -38,6 +38,8 @@ static P_ORDINARY: PresentModule = present("ordinary", &[], &ORDINARY);
 /// the module cannot be installed before its outcome, which wakes node S3 itself.
 #[test]
 fn an_ordinary_switch_on_runs_two_lots() -> Outcome {
+    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
+    let ordinary_latch = ORDINARY_LATCH.held();
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut host = prepared_host(&[&P_ORDINARY], false, &scheduler, &commands)?;
@@ -62,7 +64,7 @@ fn an_ordinary_switch_on_runs_two_lots() -> Outcome {
     host.graphs_in_force(recipe.generation());
     host.board().give_recipe_back(recipe);
     let between = lot(&mut host, &mut ctx);
-    ORDINARY_LATCH.open();
+    ordinary_latch.open();
     assert!(between.is_none(), "a lot with nothing to do: {between:?}");
     // The preparation ran, its outcome given.
     assert!(behind(&scheduler)?);

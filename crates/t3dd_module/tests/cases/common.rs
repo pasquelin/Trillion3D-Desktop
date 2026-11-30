@@ -402,9 +402,10 @@ impl Latch {
         }
     }
 
-    /// Lets the preparations waiting, and those to come, go.
-    pub fn open(&self) {
-        self.open.store(true, Ordering::Release);
+    /// Holds the latch shut for a test: it opens when the guard is opened or dropped, so that a
+    /// test that fails before it opens it never keeps the worker of service waiting.
+    pub fn held(&'static self) -> LatchHeld {
+        LatchHeld { latch: self }
     }
 
     /// The preparations that began.
@@ -427,6 +428,24 @@ impl Latch {
             SHUT,
             t3dd_base::message!("the latch of the test never opened"),
         ))
+    }
+}
+
+/// A latch held shut by a test: opened as it drops.
+pub struct LatchHeld {
+    latch: &'static Latch,
+}
+
+impl LatchHeld {
+    /// Lets the preparations waiting, and those to come, go.
+    pub fn open(self) {
+        drop(self);
+    }
+}
+
+impl Drop for LatchHeld {
+    fn drop(&mut self) {
+        self.latch.open.store(true, Ordering::Release);
     }
 }
 
@@ -670,15 +689,38 @@ fn prepare_and_attach(
     commands: &Arc<Registry>,
     clock: MonotonicClock,
 ) -> Result<(), EngineError> {
+    prepare_on(host, all_on, scheduler, commands, clock)?;
+    host.attach_commands(Arc::clone(commands));
+    Ok(())
+}
+
+/// Prepares every module of `host` on `scheduler`, each asked on, its inputs reading the clock
+/// of the engine `clock`: what the launch gives back, nothing attached.
+pub fn prepare_every(
+    host: &mut ModuleHost,
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+    clock: MonotonicClock,
+) -> Result<(), EngineError> {
+    prepare_on(host, true, scheduler, commands, clock)
+}
+
+/// Prepares every module of `host` on `scheduler`, each asked on under `all_on`, its inputs
+/// reading the clock of the engine `clock`.
+fn prepare_on(
+    host: &mut ModuleHost,
+    all_on: bool,
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+    clock: MonotonicClock,
+) -> Result<(), EngineError> {
     host.prepare_all(
         &scheduler.job_spawner(),
         &scheduler.task_opener(),
         &|_| all_on,
         &mut |_| PrepareInputs::new(Arc::clone(commands), FactSet::default(), clock),
         &mut |_| {},
-    )?;
-    host.attach_commands(Arc::clone(commands));
-    Ok(())
+    )
 }
 
 /// A frozen registry of the commands of the directory `directory` that holds the set `module.*`,
@@ -1344,10 +1386,27 @@ impl SteppedJob for Holder {
     }
 }
 
+/// Places of the table of the jobs held: let go when the guard drops, so that a test that fails
+/// before it lets them go never keeps the worker of service waiting.
+pub struct HeldPlaces {
+    go: Arc<AtomicBool>,
+}
+
+impl Drop for HeldPlaces {
+    fn drop(&mut self) {
+        self.go.store(true, Ordering::Release);
+    }
+}
+
 /// Holds `places` places of the table of the jobs of `scheduler`, behind the one worker of
-/// service: what lets them go.
-pub fn hold_job_places(scheduler: &Scheduler, places: u32) -> Outcome<Arc<AtomicBool>> {
-    let go = Arc::new(AtomicBool::new(false));
+/// service, once every job before has given its place back: the guard that lets them go.
+pub fn hold_job_places(scheduler: &Scheduler, places: u32) -> Outcome<HeldPlaces> {
+    if !until(|| scheduler.status().jobs.in_use == 0) {
+        return Err("the table of the jobs never emptied".into());
+    }
+    let held = HeldPlaces {
+        go: Arc::new(AtomicBool::new(false)),
+    };
     let spawner = scheduler.job_spawner();
     let traits = JobTraits {
         priority: JobPriority::Normal,
@@ -1356,10 +1415,10 @@ pub fn hold_job_places(scheduler: &Scheduler, places: u32) -> Outcome<Arc<Atomic
     for _ in 0..places {
         spawner.spawn_job(
             Box::new(Holder {
-                go: Arc::clone(&go),
+                go: Arc::clone(&held.go),
             }),
             traits,
         )?;
     }
-    Ok(go)
+    Ok(held)
 }

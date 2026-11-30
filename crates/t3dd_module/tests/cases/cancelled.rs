@@ -19,6 +19,8 @@ static P_STOPPED: PresentModule = present("held_back", &[], &STOPPED);
 /// host.
 #[test]
 fn the_stop_of_the_host_records_the_failure_kept_for_a_preparation() -> Outcome {
+    // Opened by the test, or as it ends: a failure never keeps the worker waiting.
+    let stopped_latch = STOPPED_LATCH.held();
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_STOPPED], false, &scheduler)?;
     let mut world = world()?;
@@ -34,7 +36,7 @@ fn the_stop_of_the_host_records_the_failure_kept_for_a_preparation() -> Outcome 
     host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
     let mut heard = Heard::of(&commands, &["module.stopped"])?;
     host.stop_all(&mut ctx, ChangeCause::HostStop);
-    STOPPED_LATCH.open();
+    stopped_latch.open();
     assert_eq!(history(&host).last(), Some(&(place, ChangeCause::Failure)));
     let said: Vec<[u64; 2]> = heard
         .said(&commands)

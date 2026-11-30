@@ -5,13 +5,12 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Log, Outcome, TRACK, Witness, board_registry, closed, present, result, scheduler,
-    serve, values, witness, world,
+    DIRECTORY, Log, Outcome, TRACK, Witness, board_registry, closed, prepare_every, present,
+    result, scheduler, serve, values, witness, world,
 };
 use t3dd_base::MonotonicClock;
 use t3dd_module::commands::ModuleDescription;
-use t3dd_module::{ModuleHost, ModuleHostValues, PrepareInputs, PresentModule, ServiceContext};
-use t3dd_settings::FactSet;
+use t3dd_module::{ModuleHost, ModuleHostValues, PresentModule, ServiceContext};
 
 static FORGOTTEN_LOG: Log = Log::new();
 static FORGOTTEN: Witness = witness("forgotten_first", &FORGOTTEN_LOG);
@@ -32,13 +31,7 @@ fn the_last_cause_outlives_the_history() -> Outcome {
     };
     let mut host = ModuleHost::declare(&[&P_FORGOTTEN, &P_KEPT], DIRECTORY, one_change, clock)?;
     let commands = Arc::new(board_registry(&host, DIRECTORY)?);
-    host.prepare_all(
-        &scheduler.job_spawner(),
-        &scheduler.task_opener(),
-        &|_| true,
-        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
-        &mut |_| {},
-    )?;
+    prepare_every(&mut host, &scheduler, &commands, clock)?;
     host.attach_commands(Arc::clone(&commands));
     let mut world = world()?;
     let mut ctx = ServiceContext {
