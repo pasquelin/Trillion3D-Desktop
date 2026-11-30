@@ -498,6 +498,14 @@ impl QueueTimelines {
         })
     }
 
+    /// The mark of the place `index` of `queue`, for the tests that hold its block.
+    #[cfg(test)]
+    pub(crate) fn mark(&self, queue: NativeQueue, index: usize) -> Option<&FeedbackMark> {
+        self.queues
+            .get(queue.0)
+            .and_then(|timeline| timeline.marks.get(index))
+    }
+
     /// The commits of Metal 4 made on `queue`, for the tests.
     #[cfg(test)]
     pub(crate) fn commits(&self, queue: NativeQueue) -> u64 {

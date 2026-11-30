@@ -4394,6 +4394,68 @@ mod tests {
         metal4_adapter().map(|adapter| open(adapter, &options(ApiPath::Metal4)).must())
     }
 
+    /// Spins until `done`, the delay bounding a fault alone.
+    fn spin_until(what: &str, mut done: impl FnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed() < FAULT_DELAY, "{what}");
+            std::hint::spin_loop();
+        }
+    }
+
+    /// `metal4_reopen_while_feedback_is_held` (§3.10, P38, P209): a thousand rounds under Metal 4.
+    /// The block of the commit feedback, held by the test, holds the thread Metal calls it on at
+    /// the very instant its mark turns visible; meanwhile the test reopens the parts by
+    /// `open_batch` (the allocator reset, the command buffer begun again) and sends them again,
+    /// which sets the block again on options Metal may still be emptying; then it lets the block
+    /// go, and the feedback of that next commit comes. Every round: the block never let go by the
+    /// bound of a fault (it would be, were it called under the allocator's lock), one set of
+    /// parts, as many calls of the block as settings.
+    #[test]
+    fn metal4_reopen_while_feedback_is_held() {
+        use core::sync::atomic::Ordering::SeqCst;
+        /// The rounds of the test.
+        const ROUNDS: u64 = 1000;
+        let Some(opened) = metal4() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.create_pool(queue).must();
+        let hold = &device
+            .timelines()
+            .mark(queue, pool.place_index().must())
+            .must()
+            .hold;
+        hold.armed.store(true, SeqCst);
+        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        pool.recycle(send(device, batch, &[]).spent).must();
+        for round in 1..=ROUNDS {
+            spin_until("the feedback never came", || {
+                hold.entered.load(SeqCst) >= round
+            });
+            assert_eq!(
+                device.timelines().feedback_counts(queue),
+                (round, round),
+                "the block called once per setting"
+            );
+            // The thread of Metal held in the block: reopened, and sent again.
+            let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            pool.recycle(send(device, batch, &[]).spent).must();
+            hold.reopened.store(round, SeqCst);
+            assert!(!hold.let_go.load(SeqCst), "the block let go, round {round}");
+            assert_eq!(pool.sets_made(), 1, "a second set of parts");
+        }
+        hold.armed.store(false, SeqCst);
+        hold.reopened.store(u64::MAX, SeqCst);
+        spin_until("the last feedback never came", || pool.is_free());
+        assert!(!hold.let_go.load(SeqCst), "the block let go");
+        assert_eq!(
+            device.timelines().feedback_counts(queue),
+            (ROUNDS + 1, ROUNDS + 1)
+        );
+    }
+
     /// `single_commit_per_submission` (F18, §3.11): under Metal 4, the batches of a submission
     /// that presents nothing go to the queue by one commit, more batches than one worker holds;
     /// the value the submission signals is reached.

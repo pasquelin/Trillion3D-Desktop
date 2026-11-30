@@ -657,6 +657,11 @@ impl CommandPool {
     pub(crate) fn sets_made(&self) -> usize {
         self.shared.sets_made.load(Ordering::Relaxed)
     }
+
+    /// Under Metal 4, the index of the pool's place among the marks of its queue.
+    pub(crate) fn place_index(&self) -> Option<usize> {
+        self.shared.place.as_ref().map(PoolPlace::index)
+    }
     /// The address of the set of parts at home, if any, for the tests that follow it home.
     pub(crate) fn parts_address(&self) -> Option<usize> {
         self.spare
