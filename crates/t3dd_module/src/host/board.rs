@@ -735,7 +735,7 @@ impl ModuleBoard {
 
     /// The graphs of the main world came back with the mode of authority waited, and the
     /// facade carries them again: on `track`, over `lots` lots so far. What `module.status`
-    /// says of the mode waited. Two atomic stores, at each carry.
+    /// says of the mode waited. One atomic store of the word of both, at each carry.
     pub fn authority_carried(&self, track: TrackId, lots: u32) {
         let word = (u64::from(track.to_raw()) << CARRIED_TRACK_SHIFT) | u64::from(lots);
         self.counts.authority_carried.store(word, Ordering::Release);
