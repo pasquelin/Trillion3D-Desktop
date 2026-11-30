@@ -211,6 +211,14 @@ impl core::fmt::Debug for ModuleHost {
     }
 }
 
+impl Drop for ModuleHost {
+    /// The recipes of the graphs the board holds drop with the host: each holds the board, which
+    /// would otherwise hold itself alive.
+    fn drop(&mut self) {
+        self.board.close_recipes();
+    }
+}
+
 impl ModuleHost {
     /// The host of the modules `present`: placed in the order of the start, each declared in
     /// that order, with the directory of every module of the engine.

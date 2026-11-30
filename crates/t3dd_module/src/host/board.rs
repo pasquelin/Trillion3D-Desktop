@@ -486,9 +486,12 @@ pub struct ModuleBoard {
     wanted: AtomicU64,
     in_force: AtomicU64,
     /// The recipe node S3 built for the facade, and those the facade gives back: one place for
-    /// the first, one per recipe the host makes for the others, reserved with the board.
+    /// the first, one per recipe the host makes for the others, reserved with the board. A
+    /// recipe holds the board for the node of the modules it compiles: once the host is
+    /// dropped (`recipes_closed`), the board keeps none, so that nothing holds itself alive.
     recipe_ready: BoundedQueue<GraphRecipe>,
     recipe_back: BoundedQueue<GraphRecipe>,
+    recipes_closed: AtomicBool,
     pub(crate) counts: HostCounts,
 }
 
@@ -510,6 +513,7 @@ impl ModuleBoard {
             in_force: AtomicU64::new(0),
             recipe_ready: BoundedQueue::new(NonZeroUsize::MIN),
             recipe_back: BoundedQueue::new(RECIPES_MADE),
+            recipes_closed: AtomicBool::new(false),
             counts: HostCounts::default(),
         }
     }
@@ -578,17 +582,44 @@ impl ModuleBoard {
     }
 
     /// Gives back a recipe once compiled, for node S3 to fill again; node S3 is told, so that a
-    /// recipe due while none was free is built at its next pass.
+    /// recipe due while none was free is built at its next pass. Once the host is dropped, the
+    /// recipe drops here. A push, a fence and a load, at each compilation, off the frame.
     pub fn give_recipe_back(&self, recipe: GraphRecipe) {
         // One place per recipe the host makes: both may come back before node S3 takes one.
         if self.recipe_back.push(recipe).is_err() {
             t3dd_journal::journal!(
                 error,
                 "module",
-                "a recipe of graphs given back found no place: the host made only two"
+                "a recipe of graphs given back found no place: the host made only {}",
+                RECIPES_MADE.get()
             );
         }
+        // Paired with the fence of `close_recipes`: either the drop of the host sees this
+        // recipe in its place, or this sees the host dropped.
+        fence(Ordering::SeqCst);
+        if self.recipes_closed.load(Ordering::Relaxed) {
+            self.drop_recipes();
+            return;
+        }
         self.wake();
+    }
+
+    /// The host is dropped: the recipes the board holds drop, and those given back from now
+    /// on drop as they come.
+    pub(crate) fn close_recipes(&self) {
+        self.recipes_closed.store(true, Ordering::Relaxed);
+        fence(Ordering::SeqCst);
+        self.drop_recipes();
+    }
+
+    /// Drops every recipe the board holds.
+    fn drop_recipes(&self) {
+        while let Some(recipe) = self.recipe_ready.pop() {
+            drop(recipe);
+        }
+        while let Some(recipe) = self.recipe_back.pop() {
+            drop(recipe);
+        }
     }
 
     /// The main world waits for the mode of authority `mode`: node S3 builds a recipe for it

@@ -12,6 +12,7 @@ pub mod launch;
 pub mod offers;
 pub mod opener;
 pub mod panics;
+pub mod release;
 pub mod service_lot;
 pub mod settings;
 pub mod threads;
