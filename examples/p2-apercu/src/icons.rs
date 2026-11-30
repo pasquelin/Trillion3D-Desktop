@@ -1073,8 +1073,9 @@ pub(crate) const CACHE_ICON_BYTES: usize = 1 << 20;
 
 /// The coverage of each icon drawn at each side in pixels, rasterized once and then only mixed:
 /// an icon seen again costs its pixels, never its shapes. Bounded: past its count of icons or its
-/// bytes it forgets them all; it forgets them all too when the density changes. Its room is
-/// reserved when it is made, so that filling it allocates nothing.
+/// bytes it forgets them all; it forgets them all too when the density changes. Its room is taken
+/// as it fills, never past its bounds, and kept when it forgets: once the icons of a screen were
+/// seen, drawing them again allocates nothing.
 pub(crate) struct IconCache {
     /// Where the coverage of each icon at each side starts in `coverage`.
     starts: std::collections::HashMap<(Icon, i64), usize>,
@@ -1087,15 +1088,20 @@ pub(crate) struct IconCache {
 }
 
 impl IconCache {
-    /// A cache of at most `most_icons` icons and `most_bytes` bytes, its room reserved. Off the
-    /// images.
+    /// An empty cache of at most `most_icons` icons and `most_bytes` bytes.
     pub(crate) fn new(most_icons: usize, most_bytes: usize) -> Self {
         Self {
-            starts: std::collections::HashMap::with_capacity(most_icons),
-            coverage: Vec::with_capacity(most_bytes),
+            starts: std::collections::HashMap::new(),
+            coverage: Vec::new(),
             most_icons,
             most_bytes,
         }
+    }
+
+    /// The bytes of coverage it has room for.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> usize {
+        self.coverage.capacity()
     }
 
     /// Forgets every icon, keeping its room.
@@ -1137,6 +1143,13 @@ impl IconCache {
                     self.clear();
                 }
                 let start = self.coverage.len();
+                if self.coverage.capacity() < start + bytes {
+                    // Twice the room, as a vector grows, but never past the bound.
+                    let room = (2 * self.coverage.capacity())
+                        .max(start + bytes)
+                        .min(self.most_bytes);
+                    self.coverage.reserve_exact(room - start);
+                }
                 let raster = Raster::new(icon, size);
                 let rows = (0..size).flat_map(|row| (0..size).map(move |column| (column, row)));
                 self.coverage
@@ -1336,6 +1349,21 @@ mod tests {
         // Larger than all its bytes: drawn, never kept.
         cache.draw(&mut again, Icon::Trash, (0, 0), 60, INK);
         assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn a_cache_of_icons_takes_its_room_as_it_fills_and_never_past_its_bound() {
+        const INK: Pixel = rgb(200, 120, 40);
+        let most = 3 * 32 * 32 + 100;
+        let mut cache = IconCache::new(8, most);
+        assert_eq!(cache.room(), 0);
+        let mut again = canvas(64, 64, rgb(0, 0, 0));
+        cache.draw(&mut again, Icon::Cube, (0, 0), 16, INK);
+        assert!(cache.room() < most);
+        for icon in [Icon::Settings, Icon::Close, Icon::Trash, Icon::Cube] {
+            cache.draw(&mut again, icon, (0, 0), 32, INK);
+            assert!(cache.room() <= most, "{} past {most}", cache.room());
+        }
     }
 
     #[test]
