@@ -317,6 +317,63 @@ fn ten_thousand_calls_again_of_one_key_hold_one_wait() -> Outcome {
     Ok(())
 }
 
+/// Writes after `out` the call `id` of `command.call` naming `probe.text.run`, waiting for its
+/// job, the key of these tests in its arguments, and in its header too when `in_header`.
+fn push_by_name(out: &mut Vec<u8>, id: u64, in_header: bool) {
+    let args = format!(r#"{{"name":"probe.text.run","args":{{"bytes":1}},"request_key":"{KEY}"}}"#);
+    push_call_with(out, id, t3dd_command::CALL_BY_NAME, &args, |call| {
+        call.wait_ms = WAITS_FOR_ITS_JOB_MS;
+        call.request_key = in_header.then_some(KEY);
+    });
+}
+
+/// A call by name under the key of these tests, carried as `in_header` says, called again while
+/// the first waits on its connection: refused `busy` at once, whatever carries its key; the
+/// command runs once, one call waits, and its answer goes once, to the first.
+fn a_call_by_name_again_is_busy(in_header: bool) -> Outcome {
+    let (registry, jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
+    let start = Instant::now();
+    let mut raw = stepped.raw()?;
+    let mut sent = hello(&stepped.token);
+    push_by_name(&mut sent, 1, in_header);
+    send_raw(&mut raw, &sent)?;
+    stepped.turn_until(start, |_| jobs.given() == 1)?;
+    welcomed(&mut raw)?;
+    // Called again, then a quick call: the call again is answered first, refused.
+    let mut again = Vec::new();
+    push_by_name(&mut again, 2, in_header);
+    push_call(&mut again, 3, "command.status", "{}");
+    send_raw(&mut raw, &again)?;
+    stepped.turn_until(start, |_| readable(&raw) || jobs.given() > 1)?;
+    let (id, refused) = answered(&mut raw)?;
+    assert_eq!(id, Some(2), "{refused}");
+    assert!(busy_again(&refused), "{refused}");
+    stepped.turn_until(start, |_| readable(&raw))?;
+    assert_eq!(answered(&mut raw)?.0, Some(3));
+    assert_eq!(stepped.endpoint.most_calls_waiting(), 1);
+    assert_eq!(jobs.given(), 1);
+    // The job ends: its answer goes once, to the first call.
+    finish_then_read(&mut stepped, &registry, &jobs, start, &raw)?;
+    let (id, envelope) = answered(&mut raw)?;
+    assert_eq!(id, Some(1));
+    assert!(envelope.contains("\"status\":\"done\""), "{envelope}");
+    stepped.turn_now(start)?;
+    assert!(!readable(&raw));
+    assert_eq!(jobs.given(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_call_by_name_again_with_its_inner_key_is_busy() -> Outcome {
+    a_call_by_name_again_is_busy(false)
+}
+
+#[test]
+fn a_call_again_with_both_keys_equal_is_busy() -> Outcome {
+    a_call_by_name_again_is_busy(true)
+}
+
 #[test]
 fn a_boundary_call_again_after_a_resume_is_applied_once() -> Outcome {
     let main = MAIN_TRACK.to_raw();

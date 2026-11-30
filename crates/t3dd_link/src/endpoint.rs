@@ -1483,8 +1483,11 @@ impl Endpoint {
         };
         // One call at most waits for an invocation on its connection, which holds every wait of
         // its source: a call again of a key whose call already waits here is refused at once.
-        // Only a call with a key joins another; a call without one pays nothing.
-        if header.request_key.is_some()
+        // The gate alone knows where a key was carried (the header, the arguments of a call by
+        // name); a call that joined another is given an invocation its source did not just draw,
+        // and only such a call is looked for among those that wait.
+        let joined = !source.is_latest_invocation(invocation);
+        if joined
             && connection
                 .pending
                 .iter()

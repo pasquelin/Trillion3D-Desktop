@@ -364,6 +364,15 @@ impl CallSource {
         }
     }
 
+    /// Whether `invocation` is the last number this source drew: the call the gate just took,
+    /// never a first call it joined under a key of request, wherever that key was carried. One
+    /// comparison. A call that started a job draws the number of the job after its own, and is
+    /// not the last: an endpoint then pays one look among its calls that wait, never a refusal.
+    pub fn is_latest_invocation(&self, invocation: InvocationId) -> bool {
+        invocation.source == self.id
+            && u64::from(invocation.seq).saturating_add(1) == self.invocations.peek()
+    }
+
     /// The next number of a game action of this source, set at acceptance.
     pub(crate) fn next_play_seq(&mut self) -> u32 {
         let seq = self.play_seq;
