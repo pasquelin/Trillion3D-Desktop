@@ -1,7 +1,14 @@
-//! The menus in the bar of menus of the system (macOS, DEC-081): built from the one table of
-//! the menus (`shell::MENUS`), as the menus drawn in the window are, through `muda`. A row clicked
-//! gives the place of its menu and of its row; the window plays the same command as the row drawn
-//! in the window would.
+//! The menus of the editor, always the menus of the system: built from the one table of the
+//! menus (`shell::MENUS`) through `muda`, never drawn in the window. A row clicked gives the place
+//! of its menu and of its row; the window plays the command of that row through the registry.
+//!
+//! On each system the bar is the system's own, given to it by [`attach`]: on macOS the bar of
+//! menus at the top of the screen, whose menu of the application holds About, the settings (⌘,)
+//! and Quit. Elsewhere the same table goes to the native bar of the window: on Windows `muda`
+//! attaches it to the handle of the window, a call its authors mark as unsafe, so it belongs to the
+//! boundary crate of the Win32 window and not to this file; on Linux `muda` takes a GTK window,
+//! which the windows of `winit` are not, so the bar goes to the desktop through that same boundary.
+//! The preview runs on macOS alone: only the first is compiled here.
 
 use muda::accelerator::Accelerator;
 use muda::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -30,6 +37,16 @@ pub(crate) fn place_of(event: &MenuEvent) -> Option<(usize, usize)> {
     Some((menu.parse().ok()?, row.parse().ok()?))
 }
 
+/// The event the system gives when `row` of the menus is clicked, if the menus hold it.
+pub(crate) fn event_of(row: Row) -> Option<MenuEvent> {
+    MENUS.iter().enumerate().find_map(|(menu, (_, rows))| {
+        let place = rows.iter().position(|known| *known == row)?;
+        Some(MenuEvent {
+            id: muda::MenuId(id_of(menu, place)),
+        })
+    })
+}
+
 /// The shortcut the bar of the system shows and plays for `row`: those with Command alone,
 /// which the system keeps for its menus.
 fn accelerator(row: Row) -> Option<Accelerator> {
@@ -45,6 +62,11 @@ fn accelerator(row: Row) -> Option<Accelerator> {
     keys.parse().ok()
 }
 
+/// Gives `bar` to the system: on macOS, the bar of menus of the application.
+fn attach(bar: &Menu) {
+    bar.init_for_nsapp();
+}
+
 impl SystemMenu {
     /// Puts the menus in the bar of the system, in `language`, ticked as `editor` stands.
     pub(crate) fn install(
@@ -58,7 +80,11 @@ impl SystemMenu {
         brand
             .append(&PredefinedMenuItem::about(
                 Some(Label::About.text(language)),
-                None,
+                Some(muda::AboutMetadata {
+                    name: Some(Label::Brand.text(language).to_owned()),
+                    version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+                    ..muda::AboutMetadata::default()
+                }),
             ))
             .map_err(failed)?;
         brand
@@ -129,7 +155,7 @@ impl SystemMenu {
             }
             bar.append(&submenu).map_err(failed)?;
         }
-        bar.init_for_nsapp();
+        attach(&bar);
         Ok(Self { _bar: bar, ticks })
     }
 

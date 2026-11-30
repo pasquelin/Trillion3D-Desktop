@@ -125,7 +125,16 @@ impl History {
         before - self.done.len() - self.undone.len()
     }
 
-    /// The edits that can be undone, and redone.
+    /// Every step, the oldest first: those done (true), then those undone that can be redone, the
+    /// next to redo first.
+    pub(crate) fn steps(&self) -> impl Iterator<Item = (&Edit, bool)> {
+        self.done
+            .iter()
+            .map(|edit| (edit, true))
+            .chain(self.undone.iter().rev().map(|edit| (edit, false)))
+    }
+
+    /// The edits to undo and those to redo: how many of each.
     pub(crate) fn depths(&self) -> (usize, usize) {
         (self.done.len(), self.undone.len())
     }

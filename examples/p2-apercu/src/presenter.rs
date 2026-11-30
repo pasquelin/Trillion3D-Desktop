@@ -1,7 +1,7 @@
 //! What presents the images of the preview, through the engine's bridge to Metal
-//! (`t3dd_metal_bridge`): the device, the surface of the window, the output image the surface
-//! copies from, the upload ring the composed image goes through, and one command pool per image
-//! in flight.
+//! (`t3dd_metal_bridge`): the device and its queue, opened once for every window ([`Gpu`]); and
+//! for each window ([`Presenter`]) its surface, the output image the surface copies from, the
+//! upload ring the composed image goes through, and one command pool per image in flight.
 //!
 //! Each image: the composed pixels are written into a region of the upload ring, copied into the
 //! output image, which the batch copies into the image of the surface, then presented. Nothing is
@@ -128,10 +128,59 @@ struct Flight {
     value: u64,
 }
 
-/// What presents the images of one window.
+/// The device every window presents through, opened once: its queue, and the objects the
+/// windows let go, given back once the GPU is done with them. It ends after every [`Presenter`].
+#[derive(Debug)]
+pub(crate) struct Gpu {
+    opened: OpenedDevice,
+    queue: NativeQueue,
+    /// Objects let go, given back once the GPU is done with them.
+    retiring: Vec<NativeSlot>,
+}
+
+impl Gpu {
+    /// The device of `adapter`, on the path [`API`], and its queue. Off the images.
+    pub(crate) fn open(adapter: &AdapterInfo) -> Result<Self, String> {
+        let opened = open_device(adapter)?;
+        let queue = opened
+            .device
+            .queue(0)
+            .map_err(|error| refused("the queue", error))?;
+        Ok(Self {
+            opened,
+            queue,
+            retiring: Vec::with_capacity(MAX_TEXTURES),
+        })
+    }
+
+    /// The path of Metal the device is opened on.
+    pub(crate) fn api(&self) -> ApiPath {
+        self.opened.device.api()
+    }
+
+    /// The service point of the device; what was let go is given back once the GPU is done
+    /// with it.
+    fn service(&mut self) -> Result<(), String> {
+        let OpenedDevice {
+            device, service, ..
+        } = &mut self.opened;
+        service
+            .service(device)
+            .map_err(|error| format!("the service point of the device: {error:?}"))?;
+        self.retiring.retain(|slot| {
+            matches!(
+                service.release(device, *slot),
+                Err(ReleaseRefusal::NotYet(_))
+            )
+        });
+        Ok(())
+    }
+}
+
+/// What presents the images of one window, through the device of [`Gpu`].
 #[derive(Debug)]
 pub(crate) struct Presenter {
-    /// First, so that it ends before the device and the window.
+    /// First, so that it ends before the window.
     surface: BridgeSurface,
     ring: UploadRing,
     output: NativeSlot,
@@ -139,10 +188,6 @@ pub(crate) struct Presenter {
     next: usize,
     batches: Vec<NativeBatch>,
     spent: Vec<SpentBatch>,
-    /// Objects let go, given back once the GPU is done with them.
-    retiring: Vec<NativeSlot>,
-    queue: NativeQueue,
-    opened: OpenedDevice,
 }
 
 /// The adapter the preview opens: one at the floor of the engine that drives a screen, the
@@ -158,7 +203,7 @@ pub(crate) fn choose_adapter() -> Result<AdapterInfo, String> {
 }
 
 /// The device opened on `adapter`, on the path [`API`].
-pub(crate) fn open_device(adapter: &AdapterInfo) -> Result<OpenedDevice, String> {
+fn open_device(adapter: &AdapterInfo) -> Result<OpenedDevice, String> {
     let options = OpenOptions {
         api: API,
         queues: QUEUES,
@@ -194,7 +239,7 @@ impl Presenter {
     /// The presenter of the window `window`, its images of `extent` pixels; its upload ring holds
     /// images of `largest_pixels` pixels without being made again. On the main thread.
     pub(crate) fn new(
-        mut opened: OpenedDevice,
+        gpu: &mut Gpu,
         window: &WindowHandle<'_>,
         extent: LayerExtent,
         largest_pixels: usize,
@@ -204,12 +249,10 @@ impl Presenter {
             history_images: PRESENTED_HISTORY,
             mode: PresentedTimesMode::Keep,
         };
-        let device = &opened.device;
+        let queue = gpu.queue;
+        let device = &gpu.opened.device;
         let surface = create_surface(device, window, &LAYER, extent, times, main)
             .map_err(|error| refused("the surface of the window", error))?;
-        let queue = device
-            .queue(0)
-            .map_err(|error| refused("the queue", error))?;
         let ring = new_ring(
             device,
             largest_pixels.max(image_bytes(extent) / PIXEL_BYTES),
@@ -223,10 +266,7 @@ impl Presenter {
                     .map_err(|error| refused("a command pool", error))
             })
             .collect::<Result<Box<[_]>, _>>()?;
-        opened
-            .service
-            .service(&opened.device)
-            .map_err(|error| format!("the service point of the device: {error:?}"))?;
+        gpu.service()?;
         Ok(Self {
             surface,
             ring,
@@ -235,10 +275,16 @@ impl Presenter {
             next: 0,
             batches: Vec::with_capacity(1),
             spent: Vec::with_capacity(1),
-            retiring: Vec::with_capacity(MAX_TEXTURES),
-            queue,
-            opened,
         })
+    }
+
+    /// Its window closes: its output image and its upload ring are let go, given back by the
+    /// device once the GPU is done with them; its surface ends with it. Off the images.
+    pub(crate) fn close(self, gpu: &mut Gpu) -> Result<(), String> {
+        let device = &gpu.opened.device;
+        retire(device, self.output, &mut gpu.retiring)?;
+        retire(device, self.ring.slot(), &mut gpu.retiring)?;
+        gpu.service()
     }
 
     /// The size of the images of the surface, in pixels.
@@ -246,16 +292,12 @@ impl Presenter {
         self.surface.extent()
     }
 
-    /// The path of Metal the device is opened on.
-    pub(crate) fn api(&self) -> ApiPath {
-        self.opened.device.api()
-    }
-
     /// Sets the images of the surface to `extent` pixels, after a change of the size or of the
     /// density of the window: the layer, the output image, and the upload ring if it is too small.
     /// On the main thread. Off the image: it allocates.
     pub(crate) fn resize(
         &mut self,
+        gpu: &mut Gpu,
         extent: LayerExtent,
         main: MainThreadMarker,
     ) -> Result<(), String> {
@@ -264,40 +306,26 @@ impl Presenter {
             .map_err(|error| refused("the size of the layer", error))?;
         self.surface.recreate();
         let extent = self.surface.extent();
-        let device = &self.opened.device;
+        let device = &gpu.opened.device;
         let output = new_output(device, extent)?;
         let before = core::mem::replace(&mut self.output, output);
-        retire(device, before, &mut self.retiring)?;
+        retire(device, before, &mut gpu.retiring)?;
         if self.ring.region_bytes() < image_bytes(extent) {
             let ring = new_ring(device, image_bytes(extent) / PIXEL_BYTES)?;
             let before = core::mem::replace(&mut self.ring, ring);
-            retire(device, before.slot(), &mut self.retiring)?;
+            retire(device, before.slot(), &mut gpu.retiring)?;
         }
-        self.opened
-            .service
-            .service(&self.opened.device)
-            .map_err(|error| format!("the service point of the device: {error:?}"))?;
-        Ok(())
+        gpu.service()
     }
 
     /// Presents `pixels`, an image of the size of the surface in the layer's format, rows packed.
     ///
     /// Cost: one service point of the device; one copy of the pixels into the upload ring; one
     /// batch of two copies and a presentation. No allocation once the first images are made.
-    pub(crate) fn present(&mut self, pixels: &[u8]) -> Result<Shown, String> {
-        let OpenedDevice {
-            device, service, ..
-        } = &mut self.opened;
-        service
-            .service(device)
-            .map_err(|error| format!("the service point of the device: {error:?}"))?;
-        // What was let go is given back once the GPU is done with it.
-        self.retiring.retain(|slot| {
-            matches!(
-                service.release(device, *slot),
-                Err(ReleaseRefusal::NotYet(_))
-            )
-        });
+    pub(crate) fn present(&mut self, gpu: &mut Gpu, pixels: &[u8]) -> Result<Shown, String> {
+        gpu.service()?;
+        let queue = gpu.queue;
+        let device = &gpu.opened.device;
         let extent = self.surface.extent();
         if pixels.len() != image_bytes(extent) {
             return Err(format!(
@@ -316,7 +344,7 @@ impl Presenter {
         let index = self.next;
         let flight = &mut self.flights[index];
         let after = (flight.value > 0).then_some(NativeWait {
-            queue: self.queue,
+            queue,
             value: flight.value,
         });
         let region = self

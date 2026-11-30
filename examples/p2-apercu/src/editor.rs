@@ -10,7 +10,7 @@
 //! The layout is a pure function of the size, the density, the panels open and the sizes of
 //! the zones, which the tests call without a window.
 
-use crate::session::{Editor, PanelId};
+use crate::session::{Editor, PanelId, PanelZone};
 use crate::space::Viewport;
 use crate::theme::{self, px};
 use crate::ui::Rect;
@@ -50,6 +50,8 @@ pub(crate) struct Zones {
     pub(crate) tree: Option<Rect>,
     pub(crate) properties: Option<Rect>,
     pub(crate) low: Option<Rect>,
+    /// The end of the low band: the log, the problems, the history.
+    pub(crate) log: Option<Rect>,
     /// The document: its band of tabs and the view under it.
     pub(crate) document: Rect,
     pub(crate) view: Rect,
@@ -68,11 +70,12 @@ impl Zones {
 
     /// The zone of `panel`, if shown.
     pub(crate) fn of(&self, panel: PanelId) -> Option<Rect> {
-        match panel {
-            PanelId::Palette => self.palette,
-            PanelId::SceneTree => self.tree,
-            PanelId::Properties => self.properties,
-            PanelId::Files | PanelId::Log => self.low,
+        match panel.zone() {
+            PanelZone::Left => self.palette,
+            PanelZone::RightTop => self.tree,
+            PanelZone::RightBottom => self.properties,
+            PanelZone::LowStart => self.low,
+            PanelZone::LowEnd => self.log,
         }
     }
 
@@ -89,6 +92,7 @@ impl Zones {
             self.tree,
             self.properties,
             self.low,
+            self.log,
             Some(self.document),
         ];
         let shown: Vec<Rect> = zones
@@ -137,20 +141,17 @@ pub(crate) fn arrange(
     let least = p(MIN_DOCUMENT_POINTS);
     let column = |points: f64| p(points.max(theme::COLUMN_LEAST));
     // The right column first, then the left one, each when the document keeps its least width.
-    let right_open = editor.open(PanelId::SceneTree) || editor.open(PanelId::Properties);
+    let open = |zone| editor.open_in(zone).is_some();
+    let right_open = open(PanelZone::RightTop) || open(PanelZone::RightBottom);
     let right_width = column(sizes.right);
     let right_shown = right_open && room >= right_width + gutter + least;
     let right_taken = if right_shown { right_width + gutter } else { 0 };
     let left_width = column(sizes.left);
-    let left_shown =
-        editor.open(PanelId::Palette) && room >= right_taken + left_width + gutter + least;
+    let left_shown = open(PanelZone::Left) && room >= right_taken + left_width + gutter + least;
     let right_x = inner_right - right_width;
     let (tree, properties) = if right_shown {
         let whole = Rect::new(right_x, top, right_width, middle_height);
-        match (
-            editor.open(PanelId::SceneTree),
-            editor.open(PanelId::Properties),
-        ) {
+        match (open(PanelZone::RightTop), open(PanelZone::RightBottom)) {
             (true, true) => {
                 let first = ((middle_height - gutter) as f64 * sizes.split.clamp(0.1, 0.9)) as i64;
                 (
@@ -174,9 +175,11 @@ pub(crate) fn arrange(
     } else {
         inner_right
     };
-    let low_open = editor.open(PanelId::Files) || editor.open(PanelId::Log);
+    // The low band, under the left column and the document: its start (the files, the library)
+    // and its end (the log, the problems, the history) side by side when both are open.
+    let (start_open, end_open) = (open(PanelZone::LowStart), open(PanelZone::LowEnd));
     let low_height = p(sizes.low.max(theme::COLUMN_LEAST)).min(middle_height / 2);
-    let low = low_open.then(|| {
+    let band = (start_open || end_open).then(|| {
         Rect::new(
             inner_left,
             bottom - low_height,
@@ -184,7 +187,24 @@ pub(crate) fn arrange(
             low_height,
         )
     });
-    let upper_bottom = low.map_or(bottom, |low| low.y - gutter);
+    let (low, log) = match band {
+        Some(band) if start_open && end_open => {
+            let half = ((band.width - gutter) as f64 * theme::LOW_SPLIT) as i64;
+            (
+                Some(Rect::new(band.x, band.y, half, band.height)),
+                Some(Rect::new(
+                    band.x + half + gutter,
+                    band.y,
+                    band.width - half - gutter,
+                    band.height,
+                )),
+            )
+        }
+        Some(band) if start_open => (Some(band), None),
+        Some(band) => (None, Some(band)),
+        None => (None, None),
+    };
+    let upper_bottom = band.map_or(bottom, |band| band.y - gutter);
     let upper_height = (upper_bottom - top).max(0);
     let palette = left_shown.then(|| Rect::new(inner_left, top, left_width, upper_height));
     let document_x = palette.map_or(inner_left, |palette| palette.right() + gutter);
@@ -210,6 +230,7 @@ pub(crate) fn arrange(
         tree,
         properties,
         low,
+        log,
         document,
         view,
     }

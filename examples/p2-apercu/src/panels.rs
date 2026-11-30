@@ -9,29 +9,62 @@ use std::fmt::Write as _;
 
 use t3dd_ecs::EntityHandle;
 
-use crate::canvas::{Pixel, mix};
+use crate::canvas::Pixel;
 use crate::command::{Action, Log};
 use crate::icons::Icon;
+use crate::labels::Language;
 use crate::labels::{self, Label};
+use crate::sample_data::{
+    CHARACTER_GROUPS, DOCUMENT_KIND_FIRST, DOCUMENT_KINDS, GENERATION_DONE, GENERATION_FIELDS,
+    KIND_COUNT, MODELS, SampleField, TEMPLATE_COUNT, TEMPLATES,
+};
 use crate::session::{PanelId, Session};
 use crate::swarm::{self, EntityKind, Seen};
 use crate::text::{Cut, Style};
 use crate::theme;
 use crate::ui::{Fold, Hit, Paint, Rect, Tool};
+use crate::widgets::{
+    Answer, BarLay, BarView, BarWords, Button, ButtonKind, ButtonState, Catalog, Column,
+    ColumnHead, FormField, FormKind, FormValue, Models, Order, TileLay, TileSpec, ToolHost,
+    TreeRow, TreeSpec,
+};
 
 /// The sections folded, per panel: a bit per section, set when folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Folds {
-    folded: [u16; 5],
+    folded: [u16; crate::session::PANEL_COUNT],
 }
 
 /// The sections of the properties with no entity chosen that are folded at the opening: those
 /// after the scene and the background.
 const DETAILS_FOLDED: u16 = 0b111_1100;
 
+/// The first section of the panel of the game mode that is a group of the character: after the
+/// project and this scene.
+const GAME_GROUPS_FIRST: u8 = 2;
+
+/// The sections of the panel of the game mode folded at the opening: the groups of the character
+/// a game is not tuned by first.
+const GAME_MODE_FOLDED: u16 = {
+    let mut folded = 0;
+    let mut group = 0;
+    while group < CHARACTER_GROUPS.len() {
+        if !CHARACTER_GROUPS[group].1 {
+            folded |= 1 << (group + GAME_GROUPS_FIRST as usize);
+        }
+        group += 1;
+    }
+    folded
+};
+
 impl Folds {
     pub(crate) const OPENING: Self = Self {
-        folded: [0, 0, DETAILS_FOLDED, 0, 0],
+        folded: {
+            let mut folded = [0; crate::session::PANEL_COUNT];
+            folded[PanelId::Properties as usize] = DETAILS_FOLDED;
+            folded[PanelId::GameMode as usize] = GAME_MODE_FOLDED;
+            folded
+        },
     };
 
     /// Whether the section `section` of `panel` is open.
@@ -71,8 +104,17 @@ const fn placeable(title: Label, help: Label, icon: Icon, tint: Pixel) -> Placea
     }
 }
 
+/// The box, the one thing the engine places now.
+const CUBE: Placeable = Placeable {
+    title: Label::PlaceCube,
+    help: Label::PlaceCubeHelp,
+    icon: Icon::Cube,
+    tint: theme::TINT_SCENE,
+    places: true,
+};
+
 /// The groups of the palette and their rows: the box alone is placed by the engine now.
-const PALETTE: [(Label, &[Placeable]); 2] = [
+const PALETTE: [(Label, &[Placeable]); 7] = [
     (
         Label::GroupBasic,
         &[
@@ -112,13 +154,7 @@ const PALETTE: [(Label, &[Placeable]); 2] = [
                 Icon::Crosshair,
                 theme::TINT_TRIGGER,
             ),
-            Placeable {
-                title: Label::PlaceCube,
-                help: Label::PlaceCubeHelp,
-                icon: Icon::Cube,
-                tint: theme::TINT_SCENE,
-                places: true,
-            },
+            CUBE,
             placeable(
                 Label::PlaceSphere,
                 Label::PlaceSphereHelp,
@@ -162,15 +198,135 @@ const PALETTE: [(Label, &[Placeable]); 2] = [
             ),
         ],
     ),
+    (
+        Label::GroupShapes,
+        &[
+            CUBE,
+            placeable(
+                Label::PlaceSphere,
+                Label::PlaceSphereHelp,
+                Icon::Sphere,
+                theme::TINT_SCENE,
+            ),
+            placeable(
+                Label::PlaceCylinder,
+                Label::PlaceCylinderHelp,
+                Icon::Hexagon,
+                theme::TINT_SCENE,
+            ),
+            placeable(
+                Label::PlaceCone,
+                Label::PlaceConeHelp,
+                Icon::Aperture,
+                theme::TINT_SCENE,
+            ),
+            placeable(
+                Label::PlaceTorus,
+                Label::PlaceTorusHelp,
+                Icon::Aperture,
+                theme::TINT_SCENE,
+            ),
+            placeable(
+                Label::PlacePlane,
+                Label::PlacePlaneHelp,
+                Icon::Ground,
+                theme::TINT_SCENE,
+            ),
+            placeable(
+                Label::PlaceShapeCapsule,
+                Label::PlaceShapeCapsuleHelp,
+                Icon::Capsule,
+                theme::TINT_SCENE,
+            ),
+        ],
+    ),
+    (
+        Label::GroupVolumes,
+        &[
+            placeable(
+                Label::PlaceTrigger,
+                Label::PlaceTriggerHelp,
+                Icon::Crosshair,
+                theme::TINT_TRIGGER,
+            ),
+            placeable(
+                Label::PlaceConstraint,
+                Label::PlaceConstraintHelp,
+                Icon::Anchor,
+                theme::TINT_TRIGGER,
+            ),
+            placeable(
+                Label::PlaceAudioVolume,
+                Label::PlaceAudioVolumeHelp,
+                Icon::Audio,
+                theme::TINT_AUDIO,
+            ),
+        ],
+    ),
+    (
+        Label::GroupVisualEffects,
+        &[placeable(
+            Label::PlaceParticles,
+            Label::PlaceParticlesHelp,
+            Icon::Sparkle,
+            theme::TINT_EFFECTS,
+        )],
+    ),
+    (
+        Label::GroupAudio,
+        &[
+            placeable(
+                Label::PlaceAmbientSound,
+                Label::PlaceAmbientSoundHelp,
+                Icon::Audio,
+                theme::TINT_AUDIO,
+            ),
+            placeable(
+                Label::PlaceAudioVolume,
+                Label::PlaceAudioVolumeHelp,
+                Icon::Audio,
+                theme::TINT_AUDIO,
+            ),
+        ],
+    ),
+    (
+        Label::GroupCinematic,
+        &[
+            placeable(
+                Label::PlaceSequencePlayer,
+                Label::PlaceSequencePlayerHelp,
+                Icon::Play,
+                theme::TINT_ANIMATION,
+            ),
+            placeable(
+                Label::PlaceCamera,
+                Label::PlaceCameraHelp,
+                Icon::Camera,
+                theme::TINT_CAMERA,
+            ),
+            placeable(
+                Label::PlaceCameraRail,
+                Label::PlaceCameraRailHelp,
+                Icon::Camera,
+                theme::TINT_CAMERA,
+            ),
+            placeable(
+                Label::PlaceCameraCrane,
+                Label::PlaceCameraCraneHelp,
+                Icon::Camera,
+                theme::TINT_CAMERA,
+            ),
+        ],
+    ),
 ];
 
-/// The bar of a side panel (§3.1, rule 2): a line under the title, the search growing, then its
-/// lists to choose from; a rule under it. The body under it.
+/// The bar of a side panel (§3.1, rule 2): a line under the title, the search growing, then the
+/// list of place `after` to choose from, `points` wide; a rule under it. The body under it.
 fn bar(
     paint: &mut Paint<'_>,
     (body, panel): (Rect, PanelId),
     before: Option<Icon>,
-    after: &[(&str, f64)],
+    after: Option<(u8, f64)>,
 ) -> Rect {
     let line = paint.p(theme::CONTROL) + 2 * paint.p(theme::INSET);
     let (bar, rest) = body.split_top(line);
@@ -182,9 +338,9 @@ fn bar(
         let rect = Rect::new(x, y, control, control);
         paint.tool(
             rect,
-            Hit::Menu(usize::MAX),
+            Hit::Inert(0),
             icon,
-            theme::ICON_SMALL,
+            ToolHost::Header,
             Tool {
                 inert: true,
                 ..Tool::default()
@@ -193,9 +349,11 @@ fn bar(
         x += control + inset;
     }
     let mut right = bar.right() - inset;
-    for (words, points) in after.iter().rev() {
-        let width = paint.p(*points);
-        paint.select(Rect::new(right - width, y, width, control), words, true);
+    if let Some((place, points)) = after {
+        let width = paint.p(points);
+        let (words, count, chosen) = kept_choices(place, paint.language, &paint.inputs.list_chosen);
+        let shown = words[..count].get(chosen).copied().unwrap_or("");
+        paint.list(Rect::new(right - width, y, width, control), place, shown);
         right -= width + inset;
     }
     if let Some(index) = crate::ui::search_of(panel) {
@@ -205,98 +363,921 @@ fn bar(
     rest
 }
 
-/// Paints the palette of what to place (§3.1 rule 5, `CategoryPanel`) at `rect`.
-pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, filter: &str) {
-    let language = paint.language;
-    let body = paint.panel(rect, (PanelId::Palette, Label::PanelPlace), true, None);
-    let category = paint.word(Label::Category);
-    let body = bar(
-        paint,
-        (body, PanelId::Palette),
-        None,
-        &[(category, theme::CATEGORY_WIDTH)],
+/// Paints the panel `panel` at `rect` titled `title`, holding only its empty state: `icon` and
+/// `sentence` (what fills it, or what it waits for).
+pub(crate) fn empty_panel(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    (panel, title): (PanelId, Label),
+    (icon, sentence): (Icon, Label),
+) {
+    let body = paint.panel(rect, (panel, title), false, None);
+    let look = paint.inputs.look;
+    let words = paint.word(sentence);
+    crate::widgets::EmptyState::draw(
+        paint.canvas,
+        paint.text,
+        &look,
+        body.control(),
+        (icon, words, None),
     );
+}
+
+/// Paints the quality of the rendering at `rect` (§3 « Qualité du rendu »): the preset and the
+/// level of each group, as the settings of example hold them; each list opens in a surface of
+/// its own, and a choice is written by the command of the settings.
+pub(crate) fn quality(paint: &mut Paint<'_>, rect: Rect, samples: &crate::sample_data::Samples) {
+    use crate::sample_data::ROWS;
+    let body = paint.panel(rect, (PanelId::Quality, Label::PanelQuality), false, None);
     let control = paint.p(theme::CONTROL);
-    let row = paint.p(theme::ROW_STACKED);
     let inset = paint.p(theme::INSET);
-    let mut y = body.y + paint.p(4.0);
-    for (section, (title, rows)) in (0..).zip(PALETTE.iter()) {
+    let gap = paint.p(theme::GAP);
+    let mut y = body.y + inset;
+    for place in LIST_QUALITY_FIRST..LIST_QUALITY_END {
+        let Some((rank, _)) = list_setting(place) else {
+            continue;
+        };
         if y + control > body.bottom() {
             return;
         }
-        if section > 0 {
-            paint.rule(body.x + inset, y, body.width - 2 * inset);
-        }
-        let fold = Fold {
-            panel: PanelId::Palette,
-            section,
-        };
-        let open = folds.open(PanelId::Palette, section);
-        paint.section(
-            Rect::new(body.x, y, body.width, control),
-            Hit::Fold(fold),
-            *title,
-            open,
-            None,
-        );
-        y += control;
-        if !open {
+        let Some(title) = ROWS.get(rank).map(|row| row.title) else {
             continue;
-        }
-        for entry in rows
-            .iter()
-            .filter(|entry| holds(entry.title.text(language), filter))
-        {
-            if y + row > body.bottom() - paint.p(theme::RADIUS_LARGE) {
-                return;
-            }
-            let line = Rect::new(body.x + inset, y, body.width - 2 * inset, row);
-            placeable_row(paint, line, entry);
-            y += row;
-        }
+        };
+        let line = Rect::new(body.x + inset, y, body.width - 2 * inset, control);
+        let room = paint.property(line, title);
+        let chosen = &paint.inputs.list_chosen;
+        let (words, count, chosen) = list_choices(place, paint.language, (samples, chosen));
+        let shown = words[..count].get(chosen).copied().unwrap_or("");
+        paint.list(room, place, shown);
+        y += control + gap;
     }
 }
 
-/// A row of the palette: its tile, its title, its line of help.
-fn placeable_row(paint: &mut Paint<'_>, line: Rect, entry: &Placeable) {
-    if entry.places {
-        paint.note(line, Hit::Act(Action::CreateBox));
+/// Paints the steps of undo at `rect` (§3 « Historique d'annulation »): each edit by what it
+/// did, the oldest first, those undone muted; the newest in view.
+pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::history::History) {
+    use crate::history::Edit;
+    let body = paint.panel(rect, (PanelId::History, Label::PanelHistory), false, None);
+    let (done, undone) = history.depths();
+    if done + undone == 0 {
+        let look = paint.inputs.look;
+        let words = paint.word(Label::HistoryEmpty);
+        crate::widgets::EmptyState::draw(
+            paint.canvas,
+            paint.text,
+            &look,
+            body.control(),
+            (Icon::History, words, None),
+        );
+        return;
     }
-    let tile = paint.p(theme::TILE);
+    let row = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
-    let tile_rect = Rect::new(
-        line.x + inset,
-        line.y + (line.height - tile) / 2,
-        tile,
-        tile,
-    );
-    let ground = mix(theme::PANEL, entry.tint, theme::TILE_SHARE);
-    paint.round(tile_rect, theme::RADIUS_MIDDLE, ground);
-    if !entry.places {
-        paint.note_inert(line);
+    let shown = usize::try_from(((body.height - inset) / row).max(0)).unwrap_or(0);
+    let skip = (done + undone).saturating_sub(shown);
+    for (rank, (edit, is_done)) in (0..).zip(history.steps().skip(skip)) {
+        let label = match edit {
+            Edit::Made(..) => Label::NewCube,
+            Edit::Removed(..) => Label::Delete,
+            Edit::Moved(..) => Label::MoveAlong,
+            Edit::Recoloured(..) => Label::FieldColour,
+            Edit::Shown(..) => Label::ToggleShown,
+        };
+        let ink = if is_done { theme::TEXT } else { theme::MUTED };
+        let words = paint.word(label);
+        paint.write(
+            (body.x + 2 * inset, body.y + rank * row, row),
+            Style::Row,
+            ink,
+            words,
+            body.width - 4 * inset,
+        );
     }
-    let ink = entry.tint;
-    paint.icon_in(entry.icon, tile_rect, theme::ICON_BAR, ink);
-    let x = tile_rect.right() + inset + paint.p(4.0);
-    let room = line.right() - x;
-    let half = line.height / 2;
-    let title_ink = theme::TEXT;
-    let title = paint.word(entry.title);
-    paint.write(
-        (x, line.y + paint.p(4.0), half - paint.p(2.0)),
-        Style::Row,
-        title_ink,
-        title,
-        room,
+}
+
+/// The models of example of the panel of generation, as the choice of a model reads them.
+pub(crate) struct SampleModels;
+
+impl Models for SampleModels {
+    fn count(&self) -> usize {
+        MODELS.len()
+    }
+
+    fn model(&self, index: usize) -> TileSpec<'_> {
+        let model = MODELS.get(index);
+        TileSpec {
+            kind: (Icon::Sparkle, theme::TINT_EFFECTS),
+            title: model.map_or("", |model| model.name),
+            sentence: model.map_or("", |model| model.runs_on),
+        }
+    }
+
+    fn refusal(&self, _: usize) -> Option<&str> {
+        None
+    }
+}
+
+/// The place of the list of the background of the scene in [`crate::ui::Inputs::lists`]; those
+/// of the quality of the rendering follow it, a line of the settings of the quality each.
+pub(crate) const LIST_BACKGROUND: u8 = 0;
+const LIST_QUALITY_FIRST: u8 = 1;
+/// The place past the lists of the quality.
+const LIST_QUALITY_END: u8 = 10;
+/// The places of the lists the engine does not hold yet, whose choice the list keeps: the order
+/// of the tree of the scene, the family and the operation of a generation, the view of the game
+/// of the project, then the view and the interface of the scene.
+pub(crate) const LIST_SCENE_ORDER: u8 = 10;
+pub(crate) const LIST_GEN_FAMILY: u8 = 11;
+pub(crate) const LIST_GEN_OPERATION: u8 = 12;
+pub(crate) const LIST_GAME_VIEW: u8 = 13;
+const LIST_SCENE_VIEW: u8 = 14;
+const LIST_SCENE_INTERFACE: u8 = 15;
+
+/// The count of the lists of the panels: the background, the preset and the eight groups of the
+/// quality, then the lists the engine does not hold yet.
+pub(crate) const LISTS: usize = 16;
+
+/// The most choices a list of a panel offers.
+pub(crate) const LIST_CHOICES_MOST: usize = 8;
+
+/// The backgrounds of example of a scene.
+const BACKGROUNDS: [Label; 2] = [Label::PhysicalSky, Label::FieldBackgroundColour];
+
+/// The orders of the tree of the scene.
+const SCENE_ORDERS: [Label; 3] = [
+    Label::SceneOrder,
+    Label::SortAscending,
+    Label::SortDescending,
+];
+
+/// The families of a generation, with what each makes (as the editor of the style names them).
+const GEN_FAMILIES: [(Label, &[Label]); 7] = [
+    (
+        Label::GenFamilyImage,
+        &[
+            Label::GenTextToImage,
+            Label::GenImageToImage,
+            Label::GenInpaint,
+            Label::GenOutpaint,
+            Label::GenGuided,
+            Label::GenReference,
+        ],
+    ),
+    (
+        Label::GenFamilyVideo,
+        &[
+            Label::GenTextToVideo,
+            Label::GenImageToVideo,
+            Label::GenVideoToVideo,
+        ],
+    ),
+    (
+        Label::GenFamily3d,
+        &[
+            Label::GenTextTo3d,
+            Label::GenImageTo3d,
+            Label::Gen3dTo3d,
+            Label::GenRig,
+            Label::GenMotion,
+        ],
+    ),
+    (
+        Label::GenFamilyAudio,
+        &[
+            Label::GenTextToAudio,
+            Label::GenAudioToAudio,
+            Label::GenVideoToAudio,
+        ],
+    ),
+    (
+        Label::GenFamilyTexture,
+        &[
+            Label::GenTextToTexture,
+            Label::GenImageToTexture,
+            Label::GenGuidedTexture,
+            Label::GenReferenceTexture,
+        ],
+    ),
+    (
+        Label::GenFamilySky,
+        &[Label::GenTextToPanorama, Label::GenImageToPanorama],
+    ),
+    (
+        Label::GenFamilyRetouch,
+        &[Label::GenUpscale, Label::GenCutout, Label::GenVectorize],
+    ),
+];
+
+/// The views a game is played in.
+const GAME_VIEWS: [Label; 5] = [
+    Label::GmFirstPerson,
+    Label::GmThirdPerson,
+    Label::GmTopDown,
+    Label::GmVehicle,
+    Label::GmAircraft,
+];
+
+/// The place of the list of a panel named `name` (`--open`): details.background,
+/// quality.<rank>, outliner.order, generation.family, generation.operation, game.view,
+/// scene.view or scene.interface.
+pub(crate) fn list_named(name: &str) -> Option<u8> {
+    Some(match name {
+        "details.background" => LIST_BACKGROUND,
+        "outliner.order" => LIST_SCENE_ORDER,
+        "generation.family" => LIST_GEN_FAMILY,
+        "generation.operation" => LIST_GEN_OPERATION,
+        "game.view" => LIST_GAME_VIEW,
+        "scene.view" => LIST_SCENE_VIEW,
+        "scene.interface" => LIST_SCENE_INTERFACE,
+        _ => {
+            let rank: u8 = name.strip_prefix("quality.")?.parse().ok()?;
+            let place = LIST_QUALITY_FIRST.checked_add(rank)?;
+            return (place < LIST_QUALITY_END).then_some(place);
+        }
+    })
+}
+
+/// The line of the settings of example the list of place `place` sets, if it sets one (a list of
+/// the quality of the rendering), and its rank among the lines.
+pub(crate) fn list_setting(place: u8) -> Option<(usize, &'static str)> {
+    use crate::sample_data::{PageId, ROWS};
+    if place >= LIST_QUALITY_END {
+        return None;
+    }
+    let rank = usize::from(place.checked_sub(LIST_QUALITY_FIRST)?);
+    ROWS.iter()
+        .enumerate()
+        .filter(|(_, row)| row.page == PageId::Quality)
+        .nth(rank)
+        .map(|(index, row)| (index, row.name))
+}
+
+/// The choices of the list of place `place` the list keeps itself (none of the settings), in
+/// `language`, their count, and the one chosen, read in `chosen` (the choices of every list: the
+/// operations follow the family chosen). No list is built for them.
+pub(crate) fn kept_choices(
+    place: u8,
+    language: Language,
+    chosen: &[usize; LISTS],
+) -> ([&'static str; LIST_CHOICES_MOST], usize, usize) {
+    let mut words = [""; LIST_CHOICES_MOST];
+    let family = chosen
+        .get(usize::from(LIST_GEN_FAMILY))
+        .and_then(|family| GEN_FAMILIES.get(*family))
+        .unwrap_or(&GEN_FAMILIES[0]);
+    // A list of the scene offers first to keep what the project chose.
+    let (first, rest): (Option<Label>, &[Label]) = match place {
+        LIST_SCENE_ORDER => (None, &SCENE_ORDERS),
+        LIST_GEN_OPERATION => (None, family.1),
+        LIST_GAME_VIEW => (None, &GAME_VIEWS),
+        LIST_SCENE_VIEW => (Some(Label::GmFromProject), &GAME_VIEWS),
+        LIST_SCENE_INTERFACE => (Some(Label::GmFromProject), &[Label::NoneChosen]),
+        _ => (None, &BACKGROUNDS),
+    };
+    let mut count = 0;
+    let mut put = |label: Label| {
+        if let Some(slot) = words.get_mut(count) {
+            *slot = label.text(language);
+            count += 1;
+        }
+    };
+    if place == LIST_GEN_FAMILY {
+        GEN_FAMILIES.iter().for_each(|(family, _)| put(*family));
+    } else {
+        first.into_iter().chain(rest.iter().copied()).for_each(put);
+    }
+    let chosen = chosen.get(usize::from(place)).copied().unwrap_or(0);
+    (words, count, chosen.min(count.saturating_sub(1)))
+}
+
+/// The choices of the list of place `place` in `language`, their count, and the one chosen:
+/// read from the settings of example `samples` for a line of the quality, else kept by the list
+/// in `chosen`. No list is built for them.
+pub(crate) fn list_choices(
+    place: u8,
+    language: Language,
+    (samples, chosen): (&crate::sample_data::Samples, &[usize; LISTS]),
+) -> ([&'static str; LIST_CHOICES_MOST], usize, usize) {
+    use crate::sample_data::{Choice, Kind, ROWS, Value};
+    let mut words = [""; LIST_CHOICES_MOST];
+    let Some((rank, _)) = list_setting(place) else {
+        return kept_choices(place, language, chosen);
+    };
+    let options = match ROWS.get(rank).map(|row| row.kind) {
+        Some(Kind::Choice(options)) => options,
+        _ => &[],
+    };
+    for (slot, option) in words.iter_mut().zip(options) {
+        *slot = match option {
+            Choice::Word(label) => label.text(language),
+            Choice::Name(name) => name,
+        };
+    }
+    let chosen = match samples.value(rank) {
+        Some(Value::Choice(chosen)) => usize::from(*chosen),
+        _ => 0,
+    };
+    (words, options.len().min(LIST_CHOICES_MOST), chosen)
+}
+
+/// The glyph and tint of the kind of the file of each field of a file, the word it shows when
+/// empty, and the file of example it holds at the opening.
+const ASSET_KINDS: [((Icon, Pixel), Label, Option<usize>); crate::sample_data::ASSET_FIELDS] = [
+    ((Icon::Cloud, theme::TINT_DATA), Label::NoneChosen, None),
+    ((Icon::Scene, theme::TINT_SCENE), Label::NoneChosen, Some(0)),
+    (
+        (Icon::Person, theme::TINT_PLAYER),
+        Label::GmAvatarNone,
+        None,
+    ),
+    (
+        (Icon::Square, theme::TINT_CONTROLS),
+        Label::NoneChosen,
+        None,
+    ),
+    (
+        (Icon::Controls, theme::TINT_CONTROLS),
+        Label::GmBuiltInKeys,
+        None,
+    ),
+];
+
+/// The place of the field of the sky of the scene, then those of the game mode.
+const ASSET_SKY: u8 = 0;
+const ASSET_GAME_FIRST: u8 = 1;
+
+/// What the field of a file of place `place` shows in `language`, `chosen` the file of example it
+/// was given (none: the one of the opening).
+pub(crate) fn asset_spec(
+    place: u8,
+    language: Language,
+    chosen: Option<usize>,
+) -> crate::widgets::AssetSpec<'static> {
+    let (kind, empty, opening) = ASSET_KINDS.get(usize::from(place)).copied().unwrap_or((
+        (Icon::File, theme::TINT_GROUP),
+        Label::NoneChosen,
+        None,
+    ));
+    let files = crate::sample_data::ASSET_FILES
+        .get(usize::from(place))
+        .copied()
+        .unwrap_or(&[]);
+    crate::widgets::AssetSpec {
+        kind,
+        name: chosen
+            .or(opening)
+            .and_then(|index| files.get(index).copied()),
+        missing: false,
+        empty: empty.text(language),
+        missing_word: "",
+        playable: [false; 3],
+    }
+}
+
+/// The most fields a form of example has.
+pub(crate) const FORM_FIELDS_MOST: usize = 8;
+
+/// The place of the form of the panel of generation in [`crate::ui::Inputs::forms`].
+pub(crate) const FORM_GENERATION: u8 = 0;
+
+/// The place of the form of the first group of the character of the panel of the game mode in
+/// [`crate::ui::Inputs::forms`]; the others follow it.
+const FORM_CHARACTER_FIRST: u8 = 1;
+
+/// The fields of the form of example of place `place`, as its schema would declare them.
+pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
+    match place {
+        FORM_GENERATION => &GENERATION_FIELDS,
+        _ => place
+            .checked_sub(FORM_CHARACTER_FIRST)
+            .and_then(|group| CHARACTER_GROUPS.get(usize::from(group)))
+            .map_or(&[], |(_, _, fields)| fields),
+    }
+}
+
+/// The fields of the form of example of place `place`, named in `language`, and their count: no
+/// list is built for them.
+pub(crate) fn form_fields(
+    place: u8,
+    language: Language,
+) -> ([FormField<'static>; FORM_FIELDS_MOST], usize) {
+    let rows = form_rows(place);
+    let fields = std::array::from_fn(|index| {
+        rows.get(index).map_or(
+            FormField {
+                name: "",
+                kind: FormKind::Switch,
+                required: false,
+                default: FormValue::On(false),
+            },
+            |(name, kind, required, default)| FormField {
+                name: name.text(language),
+                kind: *kind,
+                required: *required,
+                default: *default,
+            },
+        )
+    });
+    (fields, rows.len().min(FORM_FIELDS_MOST))
+}
+
+/// The height of the form of place `place`: a line per field.
+fn form_height(paint: &Paint<'_>, place: u8) -> i64 {
+    let count = i64::try_from(form_rows(place).len()).unwrap_or(0);
+    count * (paint.p(theme::CONTROL) + paint.p(theme::GAP))
+}
+
+/// Draws the form of place `place` in `block`, its lines scrolled up by `offset` (those above the
+/// block are not drawn); the block takes the pointer and the keys.
+fn form(paint: &mut Paint<'_>, block: Rect, place: u8, offset: i64) {
+    paint.note(block, Hit::Form(place));
+    let (fields, count) = form_fields(place, paint.language);
+    let look = paint.inputs.look;
+    if let Some(kept) = paint.inputs.form_offsets.get_mut(usize::from(place)) {
+        *kept = offset;
+    }
+    if let Some(form) = paint.inputs.forms.get_mut(usize::from(place)) {
+        form.draw(
+            paint.canvas,
+            (paint.text, &look),
+            (block.control(), offset),
+            &fields[..count],
+        );
+    }
+}
+
+/// Paints the panel of generation at `rect` (§7.6bis « Génération par IA cloud »), as the
+/// editor of the style lays it for a project with a key: the section of the model (what it
+/// makes, the operation, the model in use), the section of the parameters (the form the model's
+/// schema declares, here of example), the generation launched from the panel and how far it has
+/// got; at the foot, the button that generates. The engine generates nothing yet: the lists, the
+/// model and the button do nothing, and their tooltips say so.
+pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
+    let panel = PanelId::Generation;
+    // Without a key in use, what stands in the way is said first, and nothing else is drawn.
+    if !crate::sample_data::ACCOUNTS
+        .iter()
+        .any(|account| account.active)
+    {
+        empty_panel(
+            paint,
+            rect,
+            (panel, Label::PanelGeneration),
+            (Icon::Sparkle, Label::GenerationEmpty),
+        );
+        return;
+    }
+    let body = paint.panel(rect, (panel, Label::PanelGeneration), true, None);
+    let control = paint.p(theme::CONTROL);
+    let inset = paint.p(theme::INSET);
+    let gap = paint.p(theme::GAP);
+    let look = paint.inputs.look;
+    // The foot keeps the button in view under the sections (§3.1, rule 7).
+    let foot_height = control + 2 * inset;
+    let foot = Rect::new(body.x, body.bottom() - foot_height, body.width, foot_height);
+    let area = Rect::new(body.x, body.y, body.width, foot.y - body.y);
+    let mut lines = Lines {
+        panel,
+        area,
+        y: area.y + paint.p(4.0),
+        control,
+        inset,
+        gap,
+        filter: "",
+        title_holds: true,
+        headed: false,
+    };
+    for (section, title) in (0..).zip([Label::GenModel, Label::GenParameters]) {
+        let open = folds.open(panel, section);
+        if !lines.head(paint, (section, title, ""), open, None) {
+            break;
+        }
+        if !open {
+            continue;
+        }
+        if section == 0 {
+            lines.choice(paint, Label::GenFamily, LIST_GEN_FAMILY);
+            lines.choice(paint, Label::GenOperation, LIST_GEN_OPERATION);
+            if let Some(row) = lines.next(paint, Label::GenModel) {
+                // Its list, with its search, opens in a surface of its own.
+                paint.note(row, Hit::Model);
+                let none = paint.word(Label::GenChooseModel);
+                let chosen = paint.inputs.model_chosen;
+                paint.inputs.model.draw(
+                    paint.canvas,
+                    (paint.text, &look),
+                    row.control(),
+                    (&SampleModels, Some(chosen)),
+                    none,
+                );
+            }
+            continue;
+        }
+        lines.form(paint, FORM_GENERATION);
+        // The generation of example launched from the panel, and how far it has got.
+        if let (Some(row), Some(model)) = (lines.block(control), MODELS.first()) {
+            crate::widgets::draw_task(
+                paint.canvas,
+                (paint.text, &look),
+                row.control(),
+                (model.name, GENERATION_DONE),
+            );
+        }
+    }
+    let words = paint.word(Label::Generate);
+    let width = Button::width(paint.text, &look, words);
+    let button = Rect::new(foot.right() - inset - width, foot.y + inset, width, control);
+    paint.note_inert(button);
+    let mut state = ButtonState::default();
+    state.disabled = true;
+    Button::draw(
+        paint.canvas,
+        paint.text,
+        &look,
+        button.control(),
+        (words, ButtonKind::Primary),
+        &state,
     );
-    let help = paint.word(entry.help);
-    let help_ink = theme::MUTED;
+}
+
+/// How far a panel that scrolls is scrolled down, in pixels, and whether its end was in view when
+/// it was last painted (it scrolls no further down).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Scroll {
+    pub(crate) offset: i64,
+    pub(crate) end_seen: bool,
+}
+
+impl Scroll {
+    /// Scrolls by `step` pixels (up when positive), no further down than its end; whether it
+    /// moved.
+    pub(crate) fn by(&mut self, step: i64) -> bool {
+        if step > 0 || !self.end_seen {
+            let offset = (self.offset - step).max(0);
+            let moved = offset != self.offset;
+            self.offset = offset;
+            return moved;
+        }
+        false
+    }
+}
+
+/// Paints the panel of the game mode at `rect` (§7.5): what every scene of the project plays
+/// (the scene it starts on, the avatar played, the view, the interface shown at the start, the
+/// map of keys, the game save), what this scene changes of it, then the settings of the
+/// character by group (walking, jumping and falling, body, view, crouching, swimming and flying,
+/// simulation), each a form of example as the engine's schema would declare it, the groups a game
+/// is not tuned by first folded. The engine plays no game yet: the files and lists do nothing,
+/// and their tooltips say so; the forms keep what is typed. It scrolls by `scroll`.
+pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll: &mut Scroll) {
+    let panel = PanelId::GameMode;
+    let body = paint.panel(rect, (panel, Label::PanelGameMode), true, None);
+    let area = Rect::new(
+        body.x,
+        body.y,
+        body.width,
+        body.height - paint.p(theme::RADIUS_LARGE),
+    );
+    scroll.end_seen = false;
+    let mut lines = Lines {
+        panel,
+        area,
+        y: area.y + paint.p(4.0) - scroll.offset,
+        control: paint.p(theme::CONTROL),
+        inset: paint.p(theme::INSET),
+        gap: paint.p(theme::GAP),
+        filter: "",
+        title_holds: true,
+        headed: false,
+    };
+    if !lines.head(paint, (0, Label::GmProject, ""), folds.open(panel, 0), None) {
+        return;
+    }
+    if folds.open(panel, 0) {
+        lines.asset(paint, Label::GmStartScene, ASSET_GAME_FIRST);
+        lines.asset(paint, Label::GmAvatar, ASSET_GAME_FIRST + 1);
+        lines.choice(paint, Label::GmView, LIST_GAME_VIEW);
+        lines.asset(paint, Label::GmInterface, ASSET_GAME_FIRST + 2);
+        lines.asset(paint, Label::GmControls, ASSET_GAME_FIRST + 3);
+        if let Some(row) = lines.next(paint, Label::GmSave) {
+            // No game has saved anything yet: nothing to clear.
+            let words = paint.word(Label::GmClearSave);
+            let look = paint.inputs.look;
+            let width = Button::width(paint.text, &look, words).min(row.width);
+            let button = Rect::new(row.x, row.y, width, row.height);
+            paint.note_inert(button);
+            let mut state = ButtonState::default();
+            state.disabled = true;
+            Button::draw(
+                paint.canvas,
+                paint.text,
+                &look,
+                button.control(),
+                (words, ButtonKind::Neutral),
+                &state,
+            );
+        }
+    }
+    let open = folds.open(panel, 1);
+    if !lines.head(paint, (1, Label::GmThisScene, SCENE_NAME), open, None) {
+        return;
+    }
+    if open {
+        lines.choice(paint, Label::GmView, LIST_SCENE_VIEW);
+        lines.choice(paint, Label::GmInterface, LIST_SCENE_INTERFACE);
+    }
+    for (group, (title, _, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
+        let section = GAME_GROUPS_FIRST + group;
+        let open = folds.open(panel, section);
+        if !lines.head(paint, (section, *title, ""), open, None) {
+            return;
+        }
+        if open && !lines.form(paint, FORM_CHARACTER_FIRST + group) {
+            return;
+        }
+    }
+    scroll.end_seen = true;
+}
+
+/// The card of a panel of the low band at `rect` and its title `title` (§3.1 rule 2: its bar in
+/// the line of its title): the line of title, the body, and where the bar may start after the
+/// title. Drawn here until a component of a card exists.
+fn band_card(paint: &mut Paint<'_>, rect: Rect, title: Label) -> (Rect, Rect, i64) {
+    paint.round(rect, theme::RADIUS_LARGE, theme::PANEL);
+    let (head, body) = rect.split_top(paint.p(theme::HEADER));
+    let words = paint.word(title);
+    let x = paint.write(
+        (head.x + paint.p(theme::HEADER_START), head.y, head.height),
+        Style::Title,
+        theme::TEXT,
+        words,
+        head.width / 4,
+    ) + paint.p(theme::INSET);
+    (head, body, x)
+}
+
+/// The kinds of document the library offers templates of: those of a new document but the
+/// project.
+pub(crate) const LIBRARY_KIND_COUNT: usize = KIND_COUNT - DOCUMENT_KIND_FIRST;
+
+/// The kinds of the library, a glyph and a name each, in `language`.
+pub(crate) fn library_kinds(language: Language) -> [Answer<'static>; LIBRARY_KIND_COUNT] {
+    std::array::from_fn(|index| {
+        DOCUMENT_KINDS
+            .get(index + DOCUMENT_KIND_FIRST)
+            .map_or((None, ""), |(icon, _, label)| {
+                (Some(*icon), label.text(language))
+            })
+    })
+}
+
+/// The templates of the kind of place `kind` of the library whose name holds `searched`, as
+/// tiles, in `language`, and their count: no list is built for them.
+pub(crate) fn library_templates(
+    kind: usize,
+    searched: &str,
+    language: Language,
+) -> ([TileSpec<'static>; TEMPLATE_COUNT], usize) {
+    let (icon, tint) = DOCUMENT_KINDS
+        .get(kind + DOCUMENT_KIND_FIRST)
+        .map_or((Icon::File, theme::TINT_GROUP), |(icon, tint, _)| {
+            (*icon, *tint)
+        });
+    let mut found = TEMPLATES
+        .iter()
+        .map(|label| label.text(language))
+        .filter(|name| holds(name, searched));
+    let mut count = 0;
+    let specs = std::array::from_fn(|_| {
+        let title = found.next().inspect(|_| count += 1).unwrap_or("");
+        TileSpec {
+            kind: (icon, tint),
+            title,
+            sentence: "",
+        }
+    });
+    (specs, count)
+}
+
+/// Paints the library at `rect` (§7.4): in its head, its title, the search of the templates, the
+/// button that closes; under it, three columns as in the files: the kinds of document, the
+/// templates of the kind chosen as tiles, and the template chosen (its picture, its name, its
+/// kind, the button that creates it, inert while the engine creates no document) or what to do
+/// to see one. The templates are those of a new document, of example.
+pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
+    let (head, body, x) = band_card(paint, rect, Label::PanelLibrary);
+    let control = paint.p(theme::CONTROL);
+    let inset = paint.p(theme::INSET);
+    let y = head.y + (head.height - control) / 2;
+    let close = Rect::new(head.right() - paint.p(6.0) - control, y, control, control);
+    paint.tool(
+        close,
+        Hit::Act(Action::Panel(PanelId::Library, false)),
+        Icon::Close,
+        ToolHost::Header,
+        Tool::default(),
+    );
+    let search = paint.p(theme::HEADER_SEARCH).min(close.x - inset - x);
+    let place = crate::ui::search_of(PanelId::Library);
+    if let Some(place) = place
+        && search >= paint.p(theme::COLUMN_LEAST)
+    {
+        paint.search(Rect::new(x, y, search, control), place);
+    }
+    let area = Rect::new(body.x, body.y, body.width, body.height - inset);
+    let (share, least, most) = theme::LIBRARY_KINDS;
+    let kinds_width = ((area.width as f64 * share) as i64).clamp(paint.p(least), paint.p(most));
+    let look = paint.inputs.look;
+    let language = paint.language;
+    let kinds = library_kinds(language);
+    let kind = paint.inputs.library_kind.min(LIBRARY_KIND_COUNT - 1);
+    let column = Rect::new(area.x, area.y, kinds_width, area.height);
+    paint.note(column, Hit::LibraryKinds);
+    paint.inputs.library_kinds.draw(
+        paint.canvas,
+        paint.text,
+        &look,
+        column.control(),
+        (&kinds, kind),
+    );
+    // The column of what is chosen, at the end, a rule at its start; in a band too narrow for it
+    // and two tiles, it gives way to the tiles.
+    let side = paint.p(theme::LIBRARY_TILE);
+    let preview_width = paint.p(theme::LIBRARY_PREVIEW);
+    let shows_preview = area.right() - preview_width - column.right() >= 2 * side + 4 * inset;
+    let preview = Rect::new(
+        area.right() - if shows_preview { preview_width } else { 0 },
+        area.y,
+        if shows_preview { preview_width } else { 0 },
+        area.height,
+    );
+    if shows_preview {
+        paint.canvas.fill(
+            preview.x,
+            preview.y,
+            theme::EDGE_PIXELS,
+            preview.height,
+            theme::BORDER,
+        );
+    }
+    let searched = place
+        .and_then(|place| session.editor.filters.get(usize::from(place)))
+        .map_or("", String::as_str);
+    let (specs, count) = library_templates(kind, searched, language);
+    let tiles = Rect::new(
+        column.right() + inset,
+        area.y + inset,
+        preview.x - column.right() - 2 * inset,
+        area.height - inset,
+    );
+    if count == 0 {
+        let words = paint.word(Label::LibraryNoMatch);
+        crate::widgets::EmptyState::draw(
+            paint.canvas,
+            paint.text,
+            &look,
+            tiles.control(),
+            (Icon::Search, words, None),
+        );
+    } else {
+        paint.note(tiles, Hit::LibraryTiles);
+        paint.inputs.library_tiles.draw(
+            paint.canvas,
+            (paint.text, &look),
+            (tiles.control(), 0),
+            (TileLay::Grid(side), &specs[..count]),
+            None,
+        );
+    }
+    let chosen = paint
+        .inputs
+        .library_tiles
+        .chosen
+        .and_then(|index| specs[..count].get(index));
+    if !shows_preview {
+        return;
+    }
+    let inner = preview.inset(inset);
+    let Some(chosen) = chosen else {
+        let words = paint.word(Label::LibraryPick);
+        crate::widgets::EmptyState::draw(
+            paint.canvas,
+            paint.text,
+            &look,
+            inner.control(),
+            (Icon::Library, words, None),
+        );
+        return;
+    };
+    // Its picture: the glyph of its kind on a block; its name, its kind; the button that
+    // creates it.
+    // The picture takes what its name, its kind and the button leave.
+    let line = paint.p(theme::CONTROL);
+    let side = (inner.height - 3 * line - 2 * inset).clamp(0, inner.width);
+    let picture = Rect::new(inner.x + (inner.width - side) / 2, inner.y, side, side);
+    crate::widgets::draw_block(paint.canvas, &look, picture.control(), false);
+    paint.icon_in(chosen.kind.0, picture, theme::PREVIEW_GLYPH, chosen.kind.1);
+    let name_y = picture.bottom() + inset;
     paint.write(
-        (x, line.y + half, half - paint.p(6.0)),
-        Style::Mini,
-        help_ink,
-        help,
-        room,
+        (inner.x, name_y, line),
+        Style::Title,
+        theme::TEXT,
+        chosen.title,
+        inner.width,
+    );
+    let kind_name = kinds.get(kind).map_or("", |(_, name)| name);
+    paint.write(
+        (inner.x, name_y + line, line),
+        Style::Row,
+        theme::MUTED,
+        kind_name,
+        inner.width,
+    );
+    let words = paint.word(Label::NewDocumentCreate);
+    let width = Button::width(paint.text, &look, words).min(inner.width);
+    let button = Rect::new(
+        inner.right() - width,
+        inner.bottom() - control,
+        width,
+        control,
+    );
+    if button.y >= name_y + 2 * line {
+        paint.note_inert(button);
+        let mut state = ButtonState::default();
+        state.disabled = true;
+        Button::draw(
+            paint.canvas,
+            paint.text,
+            &look,
+            button.control(),
+            (words, ButtonKind::Primary),
+            &state,
+        );
+    }
+}
+
+/// The things to place, by category, as the panel of categories reads them.
+pub(crate) struct Palette(pub(crate) Language);
+
+impl Catalog for Palette {
+    fn categories(&self) -> usize {
+        PALETTE.len()
+    }
+
+    fn title(&self, category: usize) -> &str {
+        PALETTE
+            .get(category)
+            .map_or("", |(title, _)| title.text(self.0))
+    }
+
+    fn count(&self, category: usize) -> usize {
+        PALETTE.get(category).map_or(0, |(_, rows)| rows.len())
+    }
+
+    fn item(&self, category: usize, index: usize) -> TileSpec<'_> {
+        let entry = PALETTE.get(category).and_then(|(_, rows)| rows.get(index));
+        entry.map_or(
+            TileSpec {
+                kind: (Icon::Cube, theme::TINT_GROUP),
+                title: "",
+                sentence: "",
+            },
+            |entry| TileSpec {
+                kind: (entry.icon, entry.tint),
+                title: entry.title.text(self.0),
+                sentence: entry.help.text(self.0),
+            },
+        )
+    }
+}
+
+/// What taking the thing at `category`, `index` of the palette plays, if the engine places it.
+pub(crate) fn placed(category: usize, index: usize) -> Option<Action> {
+    PALETTE
+        .get(category)
+        .and_then(|(_, rows)| rows.get(index))
+        .filter(|entry| entry.places)
+        .map(|_| Action::CreateBox)
+}
+
+/// The count of the categories of the palette.
+pub(crate) const PALETTE_CATEGORIES: usize = PALETTE.len();
+
+/// Paints the palette of what to place (§3.1 rule 5, `CategoryPanel`) at `rect`: its head, then
+/// the panel of categories (its search, a section per category, a line per thing).
+pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect) {
+    let body = paint.panel(rect, (PanelId::Palette, Label::PanelPlace), true, None);
+    paint.note(body, Hit::Shelves);
+    let look = paint.inputs.look;
+    let placeholder = paint.word(Label::Search);
+    let catalog = Palette(paint.language);
+    let all = paint.word(Label::CategoryAll);
+    paint.inputs.shelves.draw_listed(
+        paint.canvas,
+        (paint.text, &look),
+        body.control(),
+        (&catalog, all),
+        placeholder,
     );
 }
 
@@ -356,47 +1337,39 @@ pub(crate) fn tree(
         true,
         Some(Icon::FolderPlus),
     );
-    let order = paint.word(Label::SceneOrder);
     let body = bar(
         paint,
         (body, PanelId::SceneTree),
         Some(Icon::Filter),
-        &[(order, theme::ORDER_WIDTH)],
+        Some((LIST_SCENE_ORDER, theme::ORDER_WIDTH)),
     );
     let row = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
-    let indent = paint.p(theme::INDENT);
-    let small = paint.p(theme::ICON_SMALL);
-    let tiny = paint.p(theme::ICON_TINY);
     let list = Rect::new(
         body.x + inset,
         body.y + paint.p(4.0),
         body.width - 2 * inset,
         body.height - paint.p(theme::RADIUS_LARGE) - paint.p(4.0),
     );
-    // The root of the tree.
+    // The root of the tree: a row of the component, a branch open.
     let root = Rect::new(list.x, list.y, list.width, row);
     paint.note(root, Hit::RootFold);
-    paint.icon(
-        Icon::ChevronDown,
-        (root.x + paint.p(2.0), root.y + (row - tiny) / 2),
-        theme::ICON_TINY,
-        theme::MUTED,
-    );
-    let icon_x = root.x + paint.p(2.0) + tiny + paint.p(4.0);
-    paint.icon(
-        Icon::Scene,
-        (icon_x, root.y + (row - small) / 2),
-        theme::ICON_SMALL,
-        theme::TEXT,
-    );
     let words = paint.word(Label::SceneRoot);
-    paint.write(
-        (icon_x + small + inset, root.y, row),
-        Style::Row,
-        theme::TEXT,
-        words,
-        list.width,
+    let spec = TreeSpec {
+        depth: 0,
+        branch: Some(true),
+        icon: Some((Icon::Scene, Some(theme::TEXT))),
+        name: words,
+        suffix: "",
+        chosen: false,
+        shown: None,
+    };
+    TreeRow::default().draw(
+        paint.canvas,
+        (paint.text, &paint.inputs.look),
+        root.control(),
+        &spec,
+        None,
     );
     let shown = usize::try_from(((list.bottom() - root.bottom()) / row).max(0))
         .unwrap_or(0)
@@ -427,46 +1400,37 @@ pub(crate) fn tree(
     };
     rows.rows.truncate(count);
     let chosen = session.editor.chosen;
-    let eye = paint.p(theme::CONTROL_INLINE);
     for (rank, (entity, seen)) in (1..).zip(rows.rows.iter()) {
         let line = Rect::new(list.x, list.y + rank * row, list.width, row);
-        if Some(*entity) == chosen {
-            paint.round(line, theme::RADIUS_SMALL, theme::ACCENT_SOFT);
-        }
-        let eye_rect = Rect::new(
-            line.right() - eye - paint.p(4.0),
-            line.y + (row - eye) / 2,
-            eye,
-            eye,
+        let (icon, tint) = kind_icon(seen.kind);
+        write_name(&mut rows.name, seen.naming);
+        let spec = TreeSpec {
+            depth: 1,
+            branch: None,
+            icon: Some((icon, Some(tint))),
+            name: &rows.name,
+            suffix: "",
+            chosen: Some(*entity) == chosen,
+            shown: Some(seen.shown),
+        };
+        // The eye of the row, where the component draws it: after the room of its name.
+        let look = &paint.inputs.look;
+        let name = TreeRow::name_rect(look, line.control(), &spec);
+        let side = look.control_inline;
+        let eye = Rect::new(
+            name.x + name.w + look.gap / 2,
+            line.y + (row - side) / 2,
+            side,
+            side,
         );
         paint.note(line, Hit::Row(*entity));
-        let (icon, tint) = kind_icon(seen.kind);
-        let x = icon_x + indent;
-        paint.icon(
-            icon,
-            (x, line.y + (row - small) / 2),
-            theme::ICON_SMALL,
-            tint,
-        );
-        write_name(&mut rows.name, seen.naming);
-        let ink = if seen.shown {
-            theme::TEXT
-        } else {
-            theme::MUTED
-        };
-        paint.write(
-            (x + small + inset, line.y, row),
-            Style::Row,
-            ink,
-            &rows.name,
-            eye_rect.x - x - small - 2 * inset,
-        );
-        paint.tool(
-            eye_rect,
-            Hit::Act(Action::Show(*entity, !seen.shown)),
-            if seen.shown { Icon::Eye } else { Icon::EyeOff },
-            theme::ICON_SMALL,
-            Tool::default(),
+        paint.note(eye, Hit::Act(Action::Show(*entity, !seen.shown)));
+        TreeRow::default().draw(
+            paint.canvas,
+            (paint.text, &paint.inputs.look),
+            line.control(),
+            &spec,
+            None,
         );
     }
     Ok(())
@@ -488,6 +1452,8 @@ fn empty_seen() -> Seen {
 /// The texts of the properties, written in their rooms when they change.
 pub(crate) struct DetailTexts {
     values: [String; 12],
+    /// How far the properties are scrolled down.
+    pub(crate) scroll: Scroll,
 }
 
 /// The room of a value, in bytes.
@@ -497,6 +1463,10 @@ impl DetailTexts {
     pub(crate) fn new() -> Self {
         Self {
             values: std::array::from_fn(|_| String::with_capacity(VALUE_BYTES)),
+            scroll: Scroll {
+                offset: 0,
+                end_seen: true,
+            },
         }
     }
 }
@@ -511,9 +1481,6 @@ const SCENE_SECTIONS: [(Label, Option<bool>); 7] = [
     (Label::SectionFog, Some(false)),
     (Label::SectionClouds, Some(false)),
 ];
-
-/// The value of the scene's background, as the view draws it.
-const BACKGROUND_HEX: &str = "#33363B";
 
 /// The name of the scene.
 pub(crate) const SCENE_NAME: &str = "Main";
@@ -530,7 +1497,7 @@ pub(crate) fn details(
     texts: &mut DetailTexts,
 ) {
     let body = paint.panel(rect, (PanelId::Properties, Label::PanelDetails), true, None);
-    let body = bar(paint, (body, PanelId::Properties), None, &[]);
+    let body = bar(paint, (body, PanelId::Properties), None, None);
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let gap = paint.p(theme::GAP);
@@ -540,16 +1507,18 @@ pub(crate) fn details(
         body.width,
         body.height - paint.p(theme::RADIUS_LARGE),
     );
+    texts.scroll.end_seen = false;
     let mut lines = Lines {
+        panel: PanelId::Properties,
         area,
-        y: area.y + paint.p(4.0),
+        y: area.y + paint.p(4.0) - texts.scroll.offset,
         control,
         inset,
         gap,
         filter: &session.editor.filters[2],
         title_holds: false,
+        headed: false,
     };
-    let language = paint.language;
     let chosen = session
         .editor
         .chosen
@@ -566,7 +1535,7 @@ pub(crate) fn details(
         }
         for (section, (title, switch)) in (0..).zip(SCENE_SECTIONS) {
             let open = folds.open(PanelId::Properties, section);
-            if !lines.head(paint, section, title, open, switch) {
+            if !lines.head(paint, (section, title, ""), open, switch) {
                 return;
             }
             if !open {
@@ -580,40 +1549,31 @@ pub(crate) fn details(
                     lines.text(paint, Label::FieldLights, &texts.values[1], false);
                 }
                 1 => {
-                    let sky = paint.word(Label::PhysicalSky);
-                    lines.select(paint, Label::FieldBackground, sky);
-                    let none = paint.word(Label::NoneChosen);
-                    lines.select(paint, Label::FieldSky, none);
-                    lines.colour(
-                        paint,
-                        Label::FieldBackgroundColour,
-                        theme::VIEWPORT,
-                        BACKGROUND_HEX,
-                        true,
-                    );
+                    let chosen = paint
+                        .inputs
+                        .list_chosen
+                        .get(usize::from(LIST_BACKGROUND))
+                        .copied()
+                        .unwrap_or(0);
+                    let background = BACKGROUNDS
+                        .get(chosen)
+                        .map_or("", |label| paint.word(*label));
+                    lines.list(paint, Label::FieldBackground, LIST_BACKGROUND, background);
+                    lines.asset(paint, Label::FieldSky, ASSET_SKY);
+                    lines.colour(paint, Label::FieldBackgroundColour, theme::VIEWPORT, 1);
                 }
                 _ => {}
             }
         }
+        texts.scroll.end_seen = true;
         return;
     };
-    let [name, x, y, z, vx, vy, vz, sx, sy, sz, hex, _] = &mut texts.values;
+    let [name, hex, ..] = &mut texts.values;
     write_name(name, values.naming);
     let at = values.position.at;
-    for (text, value) in [(&mut *x, at.x), (&mut *y, at.y), (&mut *z, at.z)] {
-        text.clear();
-        labels::decimal(text, f64::from(value), 2, language);
-    }
     let step = values.velocity.per_step;
-    for (text, value) in [(&mut *vx, step.x), (&mut *vy, step.y), (&mut *vz, step.z)] {
-        text.clear();
-        labels::decimal(text, f64::from(value), 3, language);
-    }
     let half = values.extent.half;
-    for (text, value) in [(&mut *sx, half.x), (&mut *sy, half.y), (&mut *sz, half.z)] {
-        text.clear();
-        labels::decimal(text, f64::from(value * 2.0), 2, language);
-    }
+    let three = |v: t3dd_math::Vec3, by: f32| [v.x, v.y, v.z].map(|value| f64::from(value * by));
     let tint = values.tint;
     hex.clear();
     let _ = write!(hex, "#{:02X}{:02X}{:02X}", tint.red, tint.green, tint.blue);
@@ -627,7 +1587,7 @@ pub(crate) fn details(
     ];
     for (section, title) in (0..).zip(sections) {
         let open = folds.open(PanelId::Properties, section + 8);
-        if !lines.head(paint, section + 8, title, open, None) {
+        if !lines.head(paint, (section + 8, title, ""), open, None) {
             return;
         }
         if !open {
@@ -654,24 +1614,24 @@ pub(crate) fn details(
                 if kind.has_shape() {
                     lines.position(paint, at);
                 } else {
-                    lines.vector(paint, Label::FieldPosition, [x, y, z], true);
+                    lines.vector(paint, (Label::FieldPosition, 0), three(at, 1.0), 2);
                 }
-                lines.vector(paint, Label::FieldRotation, ["0", "0", "0"], true);
-                lines.vector(paint, Label::FieldScale, [sx, sy, sz], true);
+                lines.vector(paint, (Label::FieldRotation, 1), [0.0; 3], 0);
+                lines.vector(paint, (Label::FieldScale, 2), three(half, 2.0), 2);
             }
             2 => {
-                let inert = !kind.has_shape();
-                if let Some(row) = lines.colour(paint, Label::FieldColour, tint.pixel(), hex, inert)
-                    && !inert
-                {
-                    paint.note(row, Hit::Act(Action::NextColour));
+                if kind.has_shape() {
+                    lines.colour(paint, Label::FieldColour, tint.pixel(), 0);
+                } else {
+                    lines.text(paint, Label::FieldColour, hex, true);
                 }
             }
             _ => {
-                lines.vector(paint, Label::FieldVelocity, [vx, vy, vz], true);
+                lines.vector(paint, (Label::FieldVelocity, 3), three(step, 1.0), 3);
             }
         }
     }
+    texts.scroll.end_seen = true;
 }
 
 /// The fields of a position: a step of one centimetre a point dragged (ten with Shift), two
@@ -708,6 +1668,8 @@ fn kind_label(kind: EntityKind) -> Label {
 /// The lines of the properties, laid one under the other; with words searched, a line whose
 /// name does not hold them is not drawn, unless the title of its section does (§3.4).
 struct Lines<'f> {
+    /// The panel whose sections fold.
+    panel: PanelId,
     area: Rect,
     y: i64,
     control: i64,
@@ -715,15 +1677,17 @@ struct Lines<'f> {
     gap: i64,
     filter: &'f str,
     title_holds: bool,
+    /// Whether a head of a section was laid already (a rule goes above the next).
+    headed: bool,
 }
 
 impl Lines<'_> {
-    /// The head of a section, a rule above it but for the first; whether there was room.
+    /// The head of a section, `aside` its short value at its end, a rule above it but for the
+    /// first; whether there was room.
     fn head(
         &mut self,
         paint: &mut Paint<'_>,
-        section: u8,
-        title: Label,
+        (section, title, aside): (u8, Label, &str),
         open: bool,
         switch: Option<bool>,
     ) -> bool {
@@ -731,20 +1695,25 @@ impl Lines<'_> {
             return false;
         }
         self.title_holds = holds(paint.word(title), self.filter);
-        if !section.is_multiple_of(8) {
-            paint.rule(self.area.x, self.y, self.area.width);
+        let first = !self.headed;
+        self.headed = true;
+        // A head scrolled above the top of the panel is passed, not drawn.
+        if self.y >= self.area.y {
+            if !first {
+                paint.rule(self.area.x, self.y, self.area.width);
+            }
+            let fold = Fold {
+                panel: self.panel,
+                section,
+            };
+            paint.section(
+                Rect::new(self.area.x, self.y, self.area.width, self.control),
+                Hit::Fold(fold),
+                (title, aside),
+                open,
+                switch,
+            );
         }
-        let fold = Fold {
-            panel: PanelId::Properties,
-            section,
-        };
-        paint.section(
-            Rect::new(self.area.x, self.y, self.area.width, self.control),
-            Hit::Fold(fold),
-            title,
-            open,
-            switch,
-        );
         self.y += self.control;
         true
     }
@@ -763,7 +1732,84 @@ impl Lines<'_> {
             self.control,
         );
         self.y += self.control + self.gap;
+        // A line scrolled above the top of the panel is passed, not drawn.
+        if line.y < self.area.y {
+            return None;
+        }
         Some(paint.property(line, name))
+    }
+
+    /// The room of a block `height` pixels high, as wide as the lines, if it fits whole; passed
+    /// when scrolled above the top of the panel.
+    fn block(&mut self, height: i64) -> Option<Rect> {
+        if self.y + height > self.area.bottom() {
+            return None;
+        }
+        let block = Rect::new(
+            self.area.x + self.inset,
+            self.y,
+            self.area.width - 2 * self.inset,
+            height,
+        );
+        self.y += height;
+        (block.y >= self.area.y).then_some(block)
+    }
+
+    /// The form of place `place`, a line per field: the part of it within the panel is drawn,
+    /// what is scrolled above its top passed. Whether it ended within the panel.
+    fn form(&mut self, paint: &mut Paint<'_>, place: u8) -> bool {
+        let top = self.y;
+        let bottom = top + form_height(paint, place);
+        self.y = bottom;
+        let shown = (top.max(self.area.y), bottom.min(self.area.bottom()));
+        if shown.1 > shown.0 {
+            let block = Rect::new(
+                self.area.x + self.inset,
+                shown.0,
+                self.area.width - 2 * self.inset,
+                shown.1 - shown.0,
+            );
+            form(paint, block, place, shown.0 - top);
+        }
+        bottom <= self.area.bottom()
+    }
+
+    /// A line whose value is a file of the project: its field, its three buttons; inert while
+    /// the field of place `place` of [`crate::ui::Inputs::assets`]: its list of the files of
+    /// example opens in a surface of its own; its three buttons wait for the browser.
+    fn asset(&mut self, paint: &mut Paint<'_>, name: Label, place: u8) {
+        let Some(row) = self.next(paint, name) else {
+            return;
+        };
+        paint.note(row, Hit::Asset(place));
+        let chosen = paint
+            .inputs
+            .asset_chosen
+            .get(usize::from(place))
+            .copied()
+            .flatten();
+        let spec = asset_spec(place, paint.language, chosen);
+        if let Some(field) = paint.inputs.assets.get_mut(usize::from(place)) {
+            field.draw(
+                paint.canvas,
+                paint.text,
+                &paint.inputs.look,
+                row.control(),
+                &spec,
+            );
+        }
+    }
+
+    /// A line whose value is the list of place `place` of [`crate::ui::Inputs::lists`].
+    fn list(&mut self, paint: &mut Paint<'_>, name: Label, place: u8, value: &str) {
+        if let Some(row) = self.next(paint, name) {
+            let width = (row.width * 2 / 3).max(paint.p(theme::CATEGORY_WIDTH));
+            paint.list(
+                Rect::new(row.x, row.y, width.min(row.width), row.height),
+                place,
+                value,
+            );
+        }
     }
 
     /// A line whose value is a text; dim when not in the engine yet.
@@ -794,48 +1840,30 @@ impl Lines<'_> {
         );
     }
 
-    /// A line whose value is a closed list, not in the engine yet.
-    fn select(&mut self, paint: &mut Paint<'_>, name: Label, value: &str) {
+    /// A line whose value is the list of place `place` the list keeps (the engine does not hold
+    /// it yet), as wide as its room: it opens in a surface of its own.
+    fn choice(&mut self, paint: &mut Paint<'_>, name: Label, place: u8) {
+        let (words, count, chosen) = kept_choices(place, paint.language, &paint.inputs.list_chosen);
+        let shown = words[..count].get(chosen).copied().unwrap_or("");
         if let Some(row) = self.next(paint, name) {
-            let width = (row.width * 2 / 3).max(paint.p(theme::CATEGORY_WIDTH));
-            paint.select(
-                Rect::new(row.x, row.y, width.min(row.width), row.height),
-                value,
-                true,
-            );
+            paint.list(row, place, shown);
         }
     }
 
-    /// A line whose value is a colour: its swatch and its reading in hexadecimal; the room of
-    /// the line.
-    fn colour(
-        &mut self,
-        paint: &mut Paint<'_>,
-        name: Label,
-        colour: Pixel,
-        hex: &str,
-        inert: bool,
-    ) -> Option<Rect> {
-        let row = self.next(paint, name)?;
-        let swatch = Rect::new(
-            row.x,
-            row.y + paint.p(2.0),
-            paint.p(32.0),
-            row.height - paint.p(4.0),
+    /// A line whose value is a colour: the field of the colour `place` of the controls.
+    fn colour(&mut self, paint: &mut Paint<'_>, name: Label, colour: Pixel, place: u8) {
+        let line = Rect::new(
+            self.area.x + self.inset,
+            self.y,
+            self.area.width - 2 * self.inset,
+            self.control,
         );
-        paint.edged(swatch, theme::RADIUS_SMALL, colour, theme::BORDER);
-        if inert {
-            paint.note_inert(row);
+        if let Some(row) = self.next(paint, name) {
+            paint.colour(row, place, colour);
+            // The button that puts back the default, at the end of the line: played only when
+            // the colour is not its default.
+            paint.reset(line, colour != theme::VIEWPORT && place == 1);
         }
-        let ink = theme::MUTED;
-        paint.write(
-            (swatch.right() + self.gap, row.y, row.height),
-            Style::Readout,
-            ink,
-            hex,
-            row.width,
-        );
-        Some(row)
     }
 
     /// The line of the position of the actor chosen: three fields that take a drag, a click and
@@ -864,49 +1892,29 @@ impl Lines<'_> {
         }
     }
 
-    /// A line of three fields, one per axis (§4.3): a band of the axis at its start, its letter,
-    /// its value; dim when the engine cannot change it yet.
-    fn vector(&mut self, paint: &mut Paint<'_>, name: Label, values: [&str; 3], inert: bool) {
+    /// A line of three values, one per axis (§4.3): the component of a vector, its place `place`
+    /// in [`crate::ui::Inputs::vectors`], showing `values` with `decimals`; the engine cannot
+    /// change it yet, so it does nothing and its tooltip says why.
+    fn vector(
+        &mut self,
+        paint: &mut Paint<'_>,
+        (name, place): (Label, usize),
+        values: [f64; 3],
+        decimals: usize,
+    ) {
         let Some(row) = self.next(paint, name) else {
             return;
         };
-        let width = (row.width - 2 * self.gap) / 3;
-        let band = paint.p(theme::AXIS_BAND);
-        let pad = paint.p(4.0);
-        for (axis, (value, (letter, colour))) in values
-            .iter()
-            .zip([
-                ("X", theme::AXIS_X),
-                ("Y", theme::AXIS_Y),
-                ("Z", theme::AXIS_Z),
-            ])
-            .enumerate()
-        {
-            let x = row.x + i64::try_from(axis).unwrap_or_default() * (width + self.gap);
-            let field = Rect::new(x, row.y, width, row.height);
-            paint.edged(field, theme::RADIUS_SMALL, theme::SURFACE, theme::BORDER);
-            paint.fill(Rect::new(x, row.y, band, row.height), colour);
-            let ink = if inert {
-                paint.dim(theme::TEXT, field)
-            } else {
-                theme::TEXT
-            };
-            let after = paint.write(
-                (x + band + pad, row.y, row.height),
-                Style::Label,
-                theme::MUTED,
-                letter,
-                width,
-            );
-            let top = paint.text.centred(Style::Value, row.y, row.height);
-            let room = x + width - after - 2 * pad;
-            let fitted = paint.text.fit(Style::Value, value, room);
-            paint.text.draw_right(
+        paint.note_inert(row);
+        let spec = crate::widgets::NumberSpec::new(theme::POSITION_STEP, decimals);
+        if let Some(field) = paint.inputs.vectors.get_mut(place) {
+            field.set(values);
+            field.draw(
                 paint.canvas,
-                (x + width - pad, top),
-                Style::Value,
-                ink,
-                fitted,
+                paint.text,
+                &paint.inputs.look,
+                &spec,
+                row.control(),
             );
         }
     }
@@ -952,6 +1960,112 @@ fn folder_icon(name: &str) -> (Icon, Pixel) {
     }
 }
 
+/// The line of the collections of the content browser in `language`, open when it holds some.
+pub(crate) fn collections_spec(language: Language, holds: bool) -> TreeSpec<'static> {
+    TreeSpec {
+        depth: 0,
+        branch: holds.then_some(true),
+        icon: Some((Icon::Collections, Some(theme::TEXT))),
+        name: Label::Collections.text(language),
+        suffix: "",
+        chosen: false,
+        shown: None,
+    }
+}
+
+/// The most tiles the content browser shows as icons.
+const FILE_TILES_MOST: usize = 64;
+
+/// Paints the folders of `project` found by `filter` as tiles in `list` (the browser shows icons):
+/// each its glyph and tint, its name, `kind` under it; in the order asked.
+fn files_as_tiles(
+    paint: &mut Paint<'_>,
+    list: Rect,
+    (project, descending): (&Project, bool),
+    (filter, kind): (&str, &str),
+) {
+    let mut specs = [TileSpec {
+        kind: (Icon::Folder, theme::MUTED),
+        title: "",
+        sentence: "",
+    }; FILE_TILES_MOST];
+    let total = project.folders.len();
+    let mut count = 0;
+    for rank in 0..total {
+        let place = if descending { total - 1 - rank } else { rank };
+        let name = &project.folders[place];
+        if !holds(name, filter) {
+            continue;
+        }
+        let Some(slot) = specs.get_mut(count) else {
+            break;
+        };
+        *slot = TileSpec {
+            kind: folder_icon(name),
+            title: name,
+            sentence: kind,
+        };
+        count += 1;
+    }
+    paint.note(list, Hit::FileTiles);
+    let look = paint.inputs.look;
+    let side = paint.inputs.files_tile.unwrap_or(look.tile.0);
+    paint.inputs.files_tiles.draw(
+        paint.canvas,
+        (paint.text, &look),
+        (list.control(), 0),
+        (TileLay::Grid(side), &specs[..count]),
+        None,
+    );
+}
+
+/// How many folders of `project` the content browser shows as tiles when searched by `filter`.
+pub(crate) fn files_shown(project: &Project, filter: &str) -> usize {
+    project
+        .folders
+        .iter()
+        .filter(|name| holds(name, filter))
+        .count()
+        .min(FILE_TILES_MOST)
+}
+
+/// The words of the bar of the content browser in `language`.
+pub(crate) fn browser_words(language: Language) -> BarWords<'static> {
+    BarWords {
+        search: Label::Search.text(language),
+        views: (
+            Label::ViewIcons.text(language),
+            Label::ViewList.text(language),
+        ),
+        sizes: (
+            Label::TilesSmaller.text(language),
+            Label::TilesLarger.text(language),
+        ),
+    }
+}
+
+/// The orders of the content browser in `language`: by name, from A, then from Z.
+pub(crate) fn browser_orders(language: Language) -> [&'static str; 2] {
+    [
+        Label::SortAscending.text(language),
+        Label::SortDescending.text(language),
+    ]
+}
+
+/// What the bar of the content browser shows: its view, the side of its tiles, its order.
+pub(crate) fn browser_view<'a>(
+    inputs: &crate::ui::Inputs,
+    descending: bool,
+    orders: &'a [&'a str; 2],
+) -> BarView<'a> {
+    BarView {
+        grid: inputs.files_grid,
+        tile: inputs.files_tile.unwrap_or(inputs.look.tile.0),
+        orders,
+        order: usize::from(descending),
+    }
+}
+
 /// Paints the files of the project (§7.4) at `rect`: the bar in its line of title, the tree of
 /// the folders on the left, the list of the folder in columns on the right, its count at the
 /// foot.
@@ -962,19 +2076,10 @@ pub(crate) fn files(
     session: &Session,
     count: &mut String,
 ) {
-    paint.round(rect, theme::RADIUS_LARGE, theme::PANEL);
-    let (head, body) = rect.split_top(paint.p(theme::HEADER));
+    let (head, body, mut x) = band_card(paint, rect, Label::PanelFiles);
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let y = head.y + (head.height - control) / 2;
-    let title = paint.word(Label::PanelFiles);
-    let mut x = paint.write(
-        (head.x + paint.p(theme::HEADER_START), head.y, head.height),
-        Style::Title,
-        theme::TEXT,
-        title,
-        head.width / 4,
-    ) + inset;
     let inert = Tool {
         inert: true,
         ..Tool::default()
@@ -982,90 +2087,71 @@ pub(crate) fn files(
     for icon in [Icon::Plus, Icon::Trash] {
         paint.tool(
             Rect::new(x, y, control, control),
-            Hit::Menu(usize::MAX),
+            Hit::Inert(0),
             icon,
-            theme::ICON_SMALL,
+            ToolHost::Header,
             inert,
         );
         x += control;
     }
     x += inset;
-    for icon in [
-        Icon::ArrowLeft,
-        Icon::ArrowRight,
-        Icon::ArrowUp,
-        Icon::Filter,
-    ] {
-        paint.tool(
-            Rect::new(x, y, control, control),
-            Hit::Menu(usize::MAX),
-            icon,
-            theme::ICON_SMALL,
-            inert,
-        );
-        x += control;
-    }
-    x += inset;
-    let search = paint.p(theme::HEADER_SEARCH);
-    paint.search(Rect::new(x, y, search, control), 3);
-    // From the end: close, fold, the list (on), the icons, the order, the folders hidden.
+    // What the end of the head holds, from the end: close, fold; before them the bar of the
+    // collection (its search, its order, the switch between icons and list, the sizes of the
+    // tiles; what does not fit folds into its menu « ⋯ »); before it the folders hidden, then the
+    // steps of the folders, which give way first when the panel is narrow.
     let mut right = head.right() - paint.p(6.0);
     right -= control;
     paint.tool(
         Rect::new(right, y, control, control),
         Hit::Act(Action::Panel(PanelId::Files, false)),
         Icon::Close,
-        theme::ICON_SMALL,
+        ToolHost::Header,
         Tool::default(),
     );
     right -= control;
     paint.tool(
         Rect::new(right, y, control, control),
-        Hit::Menu(usize::MAX),
+        Hit::Inert(0),
         Icon::Collapse,
-        theme::ICON_SMALL,
-        inert,
-    );
-    right -= control + inset;
-    paint.tool(
-        Rect::new(right, y, control, control),
-        Hit::Menu(usize::MAX),
-        Icon::ListView,
-        theme::ICON_SMALL,
-        Tool {
-            accented: true,
-            inert: true,
-            ..Tool::default()
-        },
-    );
-    right -= control;
-    paint.tool(
-        Rect::new(right, y, control, control),
-        Hit::Menu(usize::MAX),
-        Icon::GridView,
-        theme::ICON_SMALL,
+        ToolHost::Header,
         inert,
     );
     right -= inset;
-    let descending = session.editor.descending;
-    let order = paint.word(if descending {
-        Label::SortDescending
-    } else {
-        Label::SortAscending
-    });
-    let width = paint.p(theme::SORT_WIDTH);
-    right -= width;
-    let sort = Rect::new(right, y, width, control);
-    paint.note(sort, Hit::Act(Action::Sort(!descending)));
-    paint.select(sort, order, false);
-    right -= control + inset;
-    paint.tool(
-        Rect::new(right, y, control, control),
-        Hit::Menu(usize::MAX),
+    let least = paint.inputs.look.header_search.1;
+    let steps = [
+        Icon::ArrowLeft,
+        Icon::ArrowRight,
+        Icon::ArrowUp,
+        Icon::Filter,
         Icon::EyeOff,
-        theme::ICON_SMALL,
-        inert,
+    ];
+    let steps_width = 5 * control + inset;
+    if x + steps_width + least <= right {
+        for icon in steps {
+            paint.tool(
+                Rect::new(x, y, control, control),
+                Hit::Inert(0),
+                icon,
+                ToolHost::Header,
+                inert,
+            );
+            x += control;
+        }
+        x += inset;
+    }
+    let bar = Rect::new(x, head.y, (right - x).max(0), head.height);
+    paint.note(bar, Hit::Browser);
+    let words = browser_words(paint.language);
+    let orders = browser_orders(paint.language);
+    let view = browser_view(paint.inputs, session.editor.descending, &orders);
+    let look = paint.inputs.look;
+    paint.inputs.browser.draw(
+        paint.canvas,
+        (paint.text, &look),
+        (bar.control(), BarLay::Header),
+        (&view, &words),
     );
+    let descending = session.editor.descending;
     // The tree of the folders.
     let foot = paint.p(theme::STATUS_BAR);
     let area = Rect::new(body.x, body.y, body.width, body.height - foot);
@@ -1082,179 +2168,169 @@ pub(crate) fn files(
         area.height,
         theme::BORDER,
     );
-    let small = paint.p(theme::ICON_SMALL);
     let mut row_y = folders.y;
     let tree_rows: [(Icon, Label); 3] = [
         (Icon::Cloud, Label::MyLibrary),
         (Icon::Collections, Label::Collections),
         (Icon::Star, Label::Favourites),
     ];
+    let folder_row = |depth, branch, icon, name, chosen| TreeSpec {
+        depth,
+        branch,
+        icon: Some(icon),
+        name,
+        suffix: "",
+        chosen,
+        shown: None,
+    };
     for (icon, label) in tree_rows {
         let line = Rect::new(folders.x, row_y, folders.width - inset, control);
-        paint.note_inert(line);
-        let ink = theme::TEXT;
-        paint.icon(
-            icon,
-            (line.x + inset * 2, line.y + (control - small) / 2),
-            theme::ICON_SMALL,
-            ink,
-        );
-        let words = paint.word(label);
-        paint.write(
-            (line.x + inset * 3 + small, line.y, control),
-            Style::Row,
-            ink,
-            words,
-            line.width,
-        );
         row_y += control;
+        if label != Label::Collections {
+            paint.note_inert(line);
+            let words = paint.word(label);
+            let spec = folder_row(0, None, (icon, Some(theme::TEXT)), words, false);
+            tree_row(paint, line, &spec);
+            continue;
+        }
+        // The collections: its « + » makes one, as the editor of the style names it; those made
+        // under it.
+        paint.note(line, Hit::Collections);
+        let spec = collections_spec(paint.language, !paint.inputs.collections.is_empty());
+        let look = paint.inputs.look;
+        paint.inputs.collections_row.draw_with(
+            paint.canvas,
+            (paint.text, &look),
+            line.control(),
+            (&spec, Some(Icon::Plus)),
+            None,
+        );
+        for made in 0..paint.inputs.collections.len() {
+            if row_y + control > folders.bottom() {
+                break;
+            }
+            let line = Rect::new(folders.x, row_y, folders.width - inset, control);
+            paint.note_inert(line);
+            let spec = TreeSpec {
+                depth: 1,
+                branch: None,
+                icon: Some((Icon::Collections, Some(theme::MUTED))),
+                name: paint.inputs.collections[made].as_str(),
+                suffix: "",
+                chosen: false,
+                shown: None,
+            };
+            TreeRow::default().draw(
+                paint.canvas,
+                (paint.text, &look),
+                line.control(),
+                &spec,
+                None,
+            );
+            row_y += control;
+        }
     }
     let project_line = Rect::new(folders.x, row_y, folders.width - inset, control);
-    paint.round(project_line, theme::RADIUS_SMALL, theme::ACCENT_SOFT);
-    paint.icon(
-        Icon::ChevronDown,
-        (
-            project_line.x + paint.p(2.0),
-            project_line.y + (control - paint.p(theme::ICON_TINY)) / 2,
-        ),
-        theme::ICON_TINY,
-        theme::TEXT,
-    );
-    paint.icon(
-        Icon::Folder,
-        (
-            project_line.x + inset * 2,
-            project_line.y + (control - small) / 2,
-        ),
-        theme::ICON_SMALL,
-        theme::TEXT,
-    );
-    paint.write(
-        (project_line.x + inset * 3 + small, project_line.y, control),
-        Style::Row,
-        theme::TEXT,
+    let spec = folder_row(
+        0,
+        Some(true),
+        (Icon::Folder, Some(theme::TEXT)),
         &project.name,
-        project_line.width - inset * 3 - small,
+        true,
     );
+    tree_row(paint, project_line, &spec);
     row_y += control;
     for name in &project.folders {
         if row_y + control > folders.bottom() {
             break;
         }
         let (icon, tint) = folder_icon(name);
-        let x = folders.x + inset * 2 + paint.p(theme::INDENT);
-        paint.icon(
-            icon,
-            (x, row_y + (control - small) / 2),
-            theme::ICON_SMALL,
-            tint,
-        );
-        paint.write(
-            (x + small + inset, row_y, control),
-            Style::Row,
-            theme::TEXT,
-            name,
-            folders.right() - x - small - inset,
-        );
+        let line = Rect::new(folders.x, row_y, folders.width - inset, control);
+        let spec = folder_row(1, None, (icon, Some(tint)), name, false);
+        tree_row(paint, line, &spec);
         row_y += control;
     }
-    // The list in columns.
+    // The list in columns: the head of the columns, then a row per folder, its name a row of the
+    // tree under the first column.
     let list = Rect::new(
         folders.right() + inset,
         area.y,
         area.right() - folders.right() - 2 * inset,
         area.height,
     );
-    let columns: [i64; 3] = theme::FILE_COLUMNS.map(|points| paint.p(points));
-    let modified_x = list.right() - columns[0];
-    let size_x = modified_x - columns[1];
-    let type_x = (size_x - columns[2]).max(list.x + list.width / 2);
-    let heads = [
-        (list.x + inset * 3, Label::ColumnName),
-        (type_x, Label::ColumnType),
-        (size_x, Label::ColumnSize),
-        (modified_x, Label::ColumnModified),
-    ];
-    for (x, label) in heads {
-        let words = paint.word(label);
-        paint.write(
-            (x, list.y, control),
-            Style::Label,
-            theme::MUTED,
-            words,
-            columns[0],
-        );
-    }
-    let name_width = paint.width(Style::Label, paint.word(Label::ColumnName));
-    paint.icon(
-        if descending {
-            Icon::ChevronDown
-        } else {
-            Icon::ArrowUp
-        },
-        (
-            list.x + inset * 3 + name_width + paint.p(4.0),
-            list.y + (control - paint.p(theme::ICON_TINY)) / 2,
-        ),
-        theme::ICON_TINY,
-        theme::MUTED,
-    );
     let folder_word = paint.word(Label::Folder);
     let chosen = session.editor.folder;
     let filter = &session.editor.filters[3];
     let total = project.folders.len();
-    let mut y = list.y + control;
-    for rank in 0..total {
-        if y + control > list.bottom() {
-            break;
+    if paint.inputs.files_grid {
+        files_as_tiles(paint, list, (project, descending), (filter, folder_word));
+    } else {
+        let widths: [i64; 3] = theme::FILE_COLUMNS.map(|points| paint.p(points));
+        let column = |title, width, drops| Column {
+            title,
+            width,
+            drops,
+            numeric: false,
+        };
+        let columns = [
+            column(paint.word(Label::ColumnName), widths[2], 0),
+            column(paint.word(Label::ColumnType), widths[0] + widths[1], 3),
+            column(paint.word(Label::ColumnSize), widths[1], 1),
+            column(paint.word(Label::ColumnModified), widths[0], 2),
+        ];
+        let mut head = ColumnHead::default();
+        head.sort = Some((0, if descending { Order::Down } else { Order::Up }));
+        let head_rect = Rect::new(list.x, list.y, list.width, control);
+        head.draw(
+            paint.canvas,
+            paint.text,
+            &paint.inputs.look,
+            head_rect.control(),
+            &columns,
+        );
+        let spans = ColumnHead::spans(&columns, head_rect.control());
+        let mut y = list.y + control;
+        for rank in 0..total {
+            if y + control > list.bottom() {
+                break;
+            }
+            let place = if descending { total - 1 - rank } else { rank };
+            let name = &project.folders[place];
+            if !holds(name, filter) {
+                continue;
+            }
+            let line = Rect::new(list.x, y, list.width, control);
+            let row = u32::try_from(place).unwrap_or(u32::MAX);
+            paint.note(line, Hit::Act(Action::Folder(row)));
+            let (icon, tint) = folder_icon(name);
+            let (name_x, name_width) = spans[0].unwrap_or((line.x, line.width));
+            let spec = folder_row(0, None, (icon, Some(tint)), name, chosen == Some(row));
+            if spec.chosen {
+                // The whole line chosen: the row of the tree spans every column.
+                tree_row(paint, line, &TreeSpec { name: "", ..spec });
+            }
+            tree_row(
+                paint,
+                Rect::new(name_x, y, name_width, control),
+                &TreeSpec {
+                    chosen: false,
+                    ..spec
+                },
+            );
+            let pad = paint.inputs.look.field_padding;
+            for (index, words) in [(1, folder_word), (2, "—"), (3, "—")] {
+                if let Some((left, width)) = spans[index] {
+                    paint.write(
+                        (left + pad, y, control),
+                        Style::Label,
+                        theme::MUTED,
+                        words,
+                        width - 2 * pad,
+                    );
+                }
+            }
+            y += control;
         }
-        let place = if descending { total - 1 - rank } else { rank };
-        let name = &project.folders[place];
-        if !holds(name, filter) {
-            continue;
-        }
-        let line = Rect::new(list.x, y, list.width, control);
-        let row = u32::try_from(place).unwrap_or(u32::MAX);
-        paint.note(line, Hit::Act(Action::Folder(row)));
-        if chosen == Some(row) {
-            paint.round(line, theme::RADIUS_SMALL, theme::ACCENT_SOFT);
-        }
-        let (icon, tint) = folder_icon(name);
-        paint.icon(
-            icon,
-            (line.x + inset * 3, y + (control - small) / 2),
-            theme::ICON_SMALL,
-            tint,
-        );
-        paint.write(
-            (line.x + inset * 4 + small, y, control),
-            Style::Row,
-            theme::TEXT,
-            name,
-            type_x - line.x - inset * 5 - small,
-        );
-        paint.write(
-            (type_x, y, control),
-            Style::Label,
-            theme::MUTED,
-            folder_word,
-            size_x - type_x,
-        );
-        paint.write(
-            (size_x, y, control),
-            Style::Label,
-            theme::MUTED,
-            "—",
-            columns[1],
-        );
-        paint.write(
-            (modified_x, y, control),
-            Style::Label,
-            theme::MUTED,
-            "—",
-            columns[0],
-        );
-        y += control;
     }
     // The foot: where the browser is, and how many items.
     let foot_rect = Rect::new(body.x, area.bottom(), body.width, foot);
@@ -1314,28 +2390,73 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log) {
     }
 }
 
+/// A row of a tree at `line` showing `spec`: the component of a row, drawn as it rests.
+fn tree_row(paint: &mut Paint<'_>, line: Rect, spec: &TreeSpec<'_>) {
+    TreeRow::default().draw(
+        paint.canvas,
+        (paint.text, &paint.inputs.look),
+        line.control(),
+        spec,
+        None,
+    );
+}
+
 /// An empty panel (§3.1 rule 6): its icon of 32 points in `muted` at 40 %, its phrase under it.
 fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
-    let side = paint.p(theme::ICON_EMPTY);
-    let middle = area.middle();
-    let ink = paint.dim(theme::MUTED, area);
-    paint.icon(
-        icon,
-        (middle.0 as i64 - side / 2, middle.1 as i64 - side),
-        theme::ICON_EMPTY,
-        ink,
-    );
+    let look = paint.inputs.look;
     let words = paint.word(phrase);
-    let width = paint.width(Style::Row, words).min(area.width);
-    paint.write(
-        (
-            middle.0 as i64 - width / 2,
-            middle.1 as i64 + paint.p(4.0),
-            paint.p(theme::CONTROL),
-        ),
-        Style::Row,
-        theme::MUTED,
-        words,
-        area.width,
+    crate::widgets::EmptyState::draw(
+        paint.canvas,
+        paint.text,
+        &look,
+        area.control(),
+        (icon, words, None),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_folds_of_the_opening_are_those_of_their_panels() {
+        // The table of the opening is written by the order of declaration of the panels.
+        for panel in PanelId::ALL {
+            assert_eq!(panel as usize, panel.index());
+        }
+        let folds = Folds::OPENING;
+        assert!(folds.open(PanelId::GameMode, 0));
+        assert!(folds.open(PanelId::GameMode, 1));
+        for (group, (_, open, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
+            assert_eq!(
+                folds.open(PanelId::GameMode, GAME_GROUPS_FIRST + group),
+                *open
+            );
+        }
+        assert!(!folds.open(PanelId::Properties, 2));
+    }
+
+    #[test]
+    fn a_panel_scrolls_no_higher_than_its_top_and_no_lower_than_its_end() {
+        let mut scroll = Scroll::default();
+        assert!(scroll.by(-30));
+        assert_eq!(scroll.offset, 30);
+        scroll.end_seen = true;
+        assert!(!scroll.by(-30));
+        assert!(scroll.by(100));
+        assert_eq!(scroll.offset, 0);
+        assert!(!scroll.by(10));
+    }
+
+    #[test]
+    fn every_form_has_its_fields_and_room_for_them() {
+        for place in 0..u8::try_from(crate::ui::FORMS).unwrap_or(u8::MAX) {
+            let rows = form_rows(place);
+            assert!(!rows.is_empty(), "form {place}");
+            assert!(rows.len() <= FORM_FIELDS_MOST, "form {place}");
+            let (fields, count) = form_fields(place, Language::French);
+            assert_eq!(count, rows.len());
+            assert!(fields[..count].iter().all(|field| !field.name.is_empty()));
+        }
+    }
 }

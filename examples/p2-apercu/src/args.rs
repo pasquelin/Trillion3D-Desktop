@@ -47,8 +47,6 @@ Options:
                      change them by ten times)
   --language <code>  the language of the window: fr, en, de, es, hi, id, it, ja, ko, pt, ru, tr,
                      vi, zh, ar, or system (default: the language of the system)
-  --menus <where>    system (the bar of menus of the system; the default on macOS) or window
-                     (the menus in the header of the window; the default elsewhere)
   --zoom <factor>    the zoom of the interface (default 1)
   --project <path>   the folder of the project the files show (default: the sample beside the
                      preview)
@@ -58,6 +56,18 @@ Options:
   --settings <page>  open the window of settings at the opening, on the page: general,
                      appearance, keys, project, quality, rendering, world, physics, audio,
                      debug, compiler, view, devices, shortcuts or mcp
+  --open <line>      with --settings, press the control of the line of that name at the opening:
+                     its list or its picker opens in a window of its own (general.theme…);
+                     without, press that control of the main window: view.add, view.light,
+                     view.mode, view.speed, view.field, view.surface, view.grid, view.angle,
+                     view.scale, palette.category, browser.order, project, details.background, quality.<rank>, outliner.order,
+                     generation.family, generation.operation, game.view, scene.view or
+                     scene.interface
+  --window <name>    open a window of the editor at the opening: modules, new-document or
+                     licences
+  --panel <name>     open a panel at the opening (again for another): palette, outliner,
+                     details, files, log, generation, library, quality, game-mode, problems
+                     or history
   --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored
@@ -95,8 +105,6 @@ pub(crate) struct Options {
     pub(crate) font: PathBuf,
     /// The language asked, if not the system's.
     pub(crate) language: Option<Language>,
-    /// Whether the menus are in the window (else in the bar of the system).
-    pub(crate) menus_in_window: bool,
     /// The zoom of the interface.
     pub(crate) zoom: f64,
     /// The folder of the project.
@@ -108,6 +116,12 @@ pub(crate) struct Options {
     pub(crate) spin: Option<f64>,
     /// The page the window of settings opens on at the opening, if it opens.
     pub(crate) settings: Option<crate::sample_data::PageId>,
+    /// The line of the window of settings whose control is pressed at the opening, if one is.
+    pub(crate) open: Option<String>,
+    /// The window of the editor open at the opening, if one is.
+    pub(crate) window: Option<crate::session::WindowKind>,
+    /// The panels opened at the opening (each closes the others of its zone).
+    pub(crate) panels: Vec<crate::session::PanelId>,
 }
 
 /// What the command line asks.
@@ -135,12 +149,14 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         swarm: DEFAULT_SWARM,
         font: PathBuf::from(DEFAULT_FONT),
         language: None,
-        menus_in_window: !cfg!(target_os = "macos"),
         zoom: DEFAULT_ZOOM,
         project: PathBuf::from(DEFAULT_PROJECT),
         history: crate::history::DEPTH,
         spin: None,
         settings: None,
+        open: None,
+        window: None,
+        panels: Vec::new(),
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -175,6 +191,32 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                         .ok_or_else(|| format!("{name}: no page {page}"))?,
                 );
             }
+            "--open" => {
+                let line = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs the name of a line"))?;
+                options.open = Some(line.to_string_lossy().into_owned());
+            }
+            "--window" => {
+                let named = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a window"))?;
+                let named = named.to_string_lossy();
+                options.window = Some(
+                    crate::editor_windows::named(&named)
+                        .ok_or_else(|| format!("{name}: no window {named}"))?,
+                );
+            }
+            "--panel" => {
+                let named = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a panel"))?;
+                let named = named.to_string_lossy();
+                options.panels.push(
+                    crate::session::PanelId::named(&named)
+                        .ok_or_else(|| format!("{name}: no panel {named}"))?,
+                );
+            }
             "--spin" => options.spin = Some(positive(&name, arguments.next())?),
             "--language" => {
                 let code = arguments
@@ -187,16 +229,6 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                         Language::from_code(other)
                             .ok_or_else(|| format!("{name}: no language {other}"))?,
                     ),
-                };
-            }
-            "--menus" => {
-                let place = arguments
-                    .next()
-                    .ok_or_else(|| format!("{name} needs system or window"))?;
-                options.menus_in_window = match place.to_string_lossy().as_ref() {
-                    "window" => true,
-                    "system" => false,
-                    other => return Err(format!("{name}: system or window, not {other}")),
                 };
             }
             "--project" => {
@@ -267,14 +299,13 @@ mod tests {
         };
         assert!(options.self_test);
         assert_eq!(options.swarm, DEFAULT_SWARM);
-        let Ok(Parsed::Run(options)) = parse(words(
-            "--swarm 40000 --language fr --menus window --zoom 0.8",
-        )) else {
+        let Ok(Parsed::Run(options)) = parse(words("--swarm 40000 --language fr --zoom 0.8"))
+        else {
             panic!("the values are read");
         };
         assert_eq!(options.swarm, 40_000);
         assert_eq!(options.language, Some(Language::French));
-        assert!(options.menus_in_window);
+        assert!(parse(words("--menus window")).is_err());
         assert_eq!(options.zoom, 0.8);
         assert!(parse(words("--swarm 1.5")).is_err());
         assert!(parse(words("--language xx")).is_err());

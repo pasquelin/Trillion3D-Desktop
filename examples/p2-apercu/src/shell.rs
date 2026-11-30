@@ -1,17 +1,19 @@
 //! The frame of the editor around its panels (`docs/references/trillion3d-interface.md` §1.3,
-//! §4.10, §7.1): the header (the mark, the bar of menus when the menus are in the window, then
-//! at its end the readout of the engine, the project, the scene, the settings and the full
-//! screen), the two rails of icons, the status bar, and the menus: one table, which feeds the
-//! menus drawn in the window and the bar of menus of the system alike.
+//! §7.1): the header (the mark, then at its end the readout of the engine, the project, the
+//! scene and the settings), the two rails of icons, the status bar, and the table of the menus.
+//! The menus are never drawn in the window: the table feeds the menus of the system
+//! (`sysmenu.rs`), and each of their rows plays a command of the registry.
 
 use crate::canvas::Pixel;
 use crate::command::{self, Action};
 use crate::icons::Icon;
-use crate::labels::Label;
-use crate::session::{Editor, PanelId};
+use crate::labels::{Label, Language};
+use crate::session::{Editor, PanelId, WindowKind};
 use crate::text::Style;
 use crate::theme;
 use crate::ui::{Hit, Paint, Rect, Tool};
+use crate::widgets::WindowHead;
+use crate::widgets::{MenuEntry, MenuItem, Tab, TabKind, TabStrip, ToolHost};
 
 /// A row of a menu.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,7 +39,7 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
     (
         Label::MenuFile,
         &[
-            Row::Inert(Label::NewScene),
+            Row::Act(Action::Window(WindowKind::NewDocument, true)),
             Row::Inert(Label::OpenProject),
             Row::Separator,
             Row::Inert(Label::Save),
@@ -57,7 +59,7 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
             Row::Act(Action::Remove),
             Row::Act(Action::ChooseNone),
             Row::Separator,
-            Row::Act(Action::NextColour),
+            Row::Act(Action::Window(WindowKind::Modules, true)),
         ],
     ),
     (
@@ -80,6 +82,13 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
             Row::Panel(PanelId::Properties),
             Row::Panel(PanelId::Files),
             Row::Panel(PanelId::Log),
+            Row::Separator,
+            Row::Panel(PanelId::Generation),
+            Row::Panel(PanelId::Library),
+            Row::Panel(PanelId::Quality),
+            Row::Panel(PanelId::GameMode),
+            Row::Panel(PanelId::Problems),
+            Row::Panel(PanelId::History),
             Row::Separator,
             Row::Fullscreen,
         ],
@@ -107,8 +116,7 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
         Label::MenuHelp,
         &[
             Row::Inert(Label::Shortcuts),
-            Row::Inert(Label::Licences),
-            Row::Inert(Label::About),
+            Row::Act(Action::Window(WindowKind::Licences, true)),
         ],
     ),
 ];
@@ -151,26 +159,11 @@ impl Row {
             _ => None,
         }
     }
-
-    /// The shortcut written at its end, if any.
-    pub(crate) fn shortcut(self) -> Option<&'static str> {
-        match self {
-            Self::Act(action) => command::shortcut(action),
-            Self::Tool(moving) => command::shortcut(if moving {
-                Action::ToolMove
-            } else {
-                Action::ToolSelect
-            }),
-            Self::Pause => command::shortcut(Action::TogglePause),
-            _ => None,
-        }
-    }
 }
 
 /// What the frame shows of the state of the editor and of the engine.
 pub(crate) struct FrameState<'a> {
     pub(crate) editor: &'a Editor,
-    pub(crate) paused: bool,
     /// The readout of the engine: images a second, time of an image.
     pub(crate) readout: &'a str,
     /// The name of the project, of the scene.
@@ -178,56 +171,121 @@ pub(crate) struct FrameState<'a> {
     pub(crate) scene: &'a str,
     /// The counts of the status bar, written.
     pub(crate) counts: &'a str,
-    /// Whether the menus are drawn in the header (else they are in the bar of the system).
-    pub(crate) menus_in_window: bool,
-    /// Whether the header is the bar of the title of the window, its buttons at its start.
-    pub(crate) title_bar: bool,
-    /// The menu open, if any.
-    pub(crate) open_menu: Option<usize>,
 }
 
-/// Paints the header at `rect` (§1.3): the mark, the titles of the menus when they are in the
-/// window, and at its end the readout, the project, the scene and the settings. What the window
-/// of the system offers (full screen, minimize, close, quit, the bar of menus on macOS) is not
-/// drawn again.
+/// The most folders the chooser of the project keeps among its recent projects, besides the one
+/// open.
+pub(crate) const RECENT_MOST: usize = 5;
+
+/// The most lines of the menu of the chooser of the project.
+const PROJECT_LINES: usize = RECENT_MOST + 8;
+
+/// The lines of the menu of the chooser of the project, and their count: the recent projects
+/// (`project`, the one open, ticked; then the folders chosen by the system's box, `recent`), then
+/// what to do with a project; what the engine does not do yet is greyed.
+pub(crate) fn project_lines<'a>(
+    language: Language,
+    (project, recent): (&'a str, &'a [String]),
+) -> ([MenuEntry<'a>; PROJECT_LINES], usize) {
+    let item = |label: Label, disabled: bool| {
+        MenuEntry::Item(MenuItem {
+            disabled,
+            ..MenuItem::new(label.text(language))
+        })
+    };
+    let folder = |name: &'a str, open: bool| {
+        MenuEntry::Item(MenuItem {
+            tick: Some(open),
+            icon: Some((Icon::Folder, None)),
+            // The engine opens no other project yet.
+            disabled: !open,
+            ..MenuItem::new(name)
+        })
+    };
+    let mut lines = [MenuEntry::Separator; PROJECT_LINES];
+    let mut count = 0;
+    let recents = recent
+        .iter()
+        .take(RECENT_MOST)
+        .map(|name| folder(name, false));
+    let head = [
+        MenuEntry::Heading(Label::ProjectRecent.text(language)),
+        folder(project, true),
+    ];
+    let tail = [
+        MenuEntry::Separator,
+        item(Label::ProjectNew, false),
+        item(Label::OpenProject, false),
+        item(Label::ProjectOpenFolder, false),
+        MenuEntry::Separator,
+        item(Label::ProjectClose, true),
+    ];
+    for (slot, line) in lines
+        .iter_mut()
+        .zip(head.into_iter().chain(recents).chain(tail))
+    {
+        *slot = line;
+        count += 1;
+    }
+    (lines, count)
+}
+
+/// What a line of the menu of the chooser of the project asks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ProjectAsk {
+    /// The command of this action.
+    Play(Action),
+    /// The system's box to choose a folder: a project, or a folder of the disk.
+    Folder,
+}
+
+/// What the line `line` of the menu of the chooser of the project asks, `recent` folders listed
+/// in it, if anything.
+pub(crate) fn project_ask(line: usize, recent: usize) -> Option<ProjectAsk> {
+    // The heading, the project open, the recent folders, the rule: then what to do.
+    let first = 3 + recent.min(RECENT_MOST);
+    match line.checked_sub(first)? {
+        // A new project: the window of a new document.
+        0 => Some(ProjectAsk::Play(Action::Window(
+            WindowKind::NewDocument,
+            true,
+        ))),
+        1 | 2 => Some(ProjectAsk::Folder),
+        _ => None,
+    }
+}
+
+/// Paints the band of tabs of the document at `document` (§4.8): on the panel, the tab of the
+/// scene open, its ground raised, its name and its close; the view under it is the caller's.
+pub(crate) fn document_tabs(paint: &mut Paint<'_>, document: Rect, view: Rect, scene: &str) {
+    paint.round(document, theme::RADIUS_LARGE, theme::PANEL);
+    paint.fill(view, theme::VIEWPORT);
+    let band = Rect::new(document.x, document.y, document.width, view.y - document.y);
+    let tabs = [Tab {
+        label: scene,
+        icon: Some(Icon::Scene),
+        unsaved: false,
+        closable: true,
+    }];
+    TabStrip::default().draw(
+        paint.canvas,
+        paint.text,
+        &paint.inputs.look,
+        (band.control(), TabKind::Documents { focused: true }),
+        (&tabs, 0),
+    );
+}
+
+/// Paints the header at `rect` (§1.3): the mark, and at its end the readout, the project, the
+/// scene and the settings. What the window of the system offers (full screen, minimize, close,
+/// quit, the menus) is not drawn again.
 pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &FrameState<'_>) {
     paint.fill(rect, theme::CHASSIS);
-    let row = Rect::new(rect.x, rect.y, rect.width, paint.p(theme::TITLE_BAR));
-    let start = if state.title_bar {
-        paint.p(theme::WINDOW_BUTTONS)
-    } else {
-        paint.p(theme::INSET)
-    };
+    let look = paint.inputs.look;
+    let row = Rect::new(rect.x, rect.y, rect.width, WindowHead::height(&look));
+    // The head of the window, the same as every window of the editor: the brand for its title.
     let brand = paint.word(Label::Brand);
-    let mut x = paint.write(
-        (row.x + start, row.y, row.height),
-        Style::Title,
-        theme::TEXT,
-        brand,
-        row.width / 4,
-    );
-    x += paint.p(theme::BUTTON_PADDING);
-    if state.menus_in_window {
-        for (index, (title, _)) in MENUS.iter().enumerate() {
-            let words = paint.word(*title);
-            let pad = paint.p(theme::INSET);
-            let width = paint.width(Style::Body, words) + 2 * pad;
-            let cell = Rect::new(x, row.y + paint.p(6.0), width, row.height - paint.p(12.0));
-            let hit = Hit::Menu(index);
-            paint.note(cell, hit);
-            if state.open_menu == Some(index) || paint.ui.hovered == Some(hit) {
-                paint.round(cell, theme::RADIUS_MIDDLE, theme::ELEVATED);
-            }
-            paint.write(
-                (x + pad, row.y, row.height),
-                Style::Body,
-                theme::TEXT,
-                words,
-                width,
-            );
-            x += width;
-        }
-    }
+    WindowHead::WINDOW.draw(paint.canvas, (paint.text, &look), row.width, brand);
     // From the end, in a cell as wide as the rail: the settings; then the scene, the project,
     // the readout. The full screen is the window's own (its green button on macOS, its frame
     // elsewhere): not drawn again here, it stays a command of the menu Fenêtre.
@@ -243,10 +301,18 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         settings,
         Hit::Act(Action::Settings(true)),
         Icon::Settings,
-        theme::ICON_BAR,
+        ToolHost::Bar,
         Tool::default(),
     );
     let mut right = settings.x - gap;
+    // The scene not saved since its last edit: the mark of a document not saved after its name.
+    if state.editor.history.depths().0 > 0 {
+        let look = paint.inputs.look;
+        let mark = look.modified_mark;
+        let center = ((right - mark / 2) as f32, (row.y + row.height / 2) as f32);
+        crate::widgets::draw_unsaved_mark(paint.canvas, &look, center);
+        right -= mark + paint.p(4.0);
+    }
     right = labelled(
         paint,
         (right, row),
@@ -257,7 +323,13 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
     );
     right -= gap * 2;
     let ink = theme::MUTED;
+    let end = right;
     right = labelled(paint, (right, row), Icon::Folder, state.project, ink, true);
+    // The chooser of the project: its menu opens in a window of the system.
+    paint.note(
+        Rect::new(right, row.y, end - right, row.height),
+        Hit::Project,
+    );
     right -= gap * 2;
     paint.write_right(
         (right, row.y, row.height),
@@ -323,14 +395,6 @@ pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: 
             ..Tool::default()
         },
     };
-    let inert = |icon: Icon| RailButton {
-        icon,
-        hit: Hit::Menu(usize::MAX),
-        tool: Tool {
-            inert: true,
-            ..Tool::default()
-        },
-    };
     let button = paint.p(theme::RAIL_BUTTON);
     let create = Rect::new(left.x + (left.width - button) / 2, left.y, button, button);
     paint.note(create, Hit::Act(Action::CreateBox));
@@ -346,14 +410,20 @@ pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: 
         paint,
         left,
         create.bottom() + gap * 2,
-        &[panel(PanelId::Palette, Icon::Create), inert(Icon::Sparkle)],
+        &[
+            panel(PanelId::Palette, Icon::Create),
+            panel(PanelId::Generation, Icon::Sparkle),
+        ],
         false,
     );
     column(
         paint,
         left,
         left.bottom(),
-        &[panel(PanelId::Files, Icon::Files), inert(Icon::Library)],
+        &[
+            panel(PanelId::Files, Icon::Files),
+            panel(PanelId::Library, Icon::Library),
+        ],
         true,
     );
     column(
@@ -363,8 +433,8 @@ pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: 
         &[
             panel(PanelId::SceneTree, Icon::Tree),
             panel(PanelId::Properties, Icon::Properties),
-            inert(Icon::Gauge),
-            inert(Icon::Gamepad),
+            panel(PanelId::Quality, Icon::Gauge),
+            panel(PanelId::GameMode, Icon::Gamepad),
         ],
         false,
     );
@@ -374,8 +444,8 @@ pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: 
         right.bottom(),
         &[
             panel(PanelId::Log, Icon::Log),
-            inert(Icon::Alert),
-            inert(Icon::History),
+            panel(PanelId::Problems, Icon::Alert),
+            panel(PanelId::History, Icon::History),
         ],
         true,
     );
@@ -394,7 +464,7 @@ fn column(paint: &mut Paint<'_>, rail: Rect, y: i64, buttons: &[RailButton], fro
             button,
             button,
         );
-        paint.tool(rect, entry.hit, entry.icon, theme::RAIL_ICON, entry.tool);
+        paint.rail_tool(rect, entry.hit, entry.icon, entry.tool);
     }
 }
 
@@ -492,128 +562,86 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         theme::MUTED,
     );
     right = start - small - pad * 3;
-    paint.write_right(
+    let start = paint.write_right(
         (right, rect.y, rect.height),
         Style::Figures,
         theme::MUTED,
         state.counts,
     );
-}
-
-/// Paints the menu `index` open under its title (§4.10): `surface`, an edge, rounded; its rows
-/// of 28 points with a column for the tick, the label, the shortcut at the end; the row under
-/// the mouse in the accent; a row not in the engine yet dim, saying so.
-pub(crate) fn menu(paint: &mut Paint<'_>, index: usize, state: &FrameState<'_>) {
-    let Some(title) = paint.ui.rect_of(Hit::Menu(index)) else {
-        return;
-    };
-    let Some((_, rows)) = MENUS.get(index) else {
-        return;
-    };
-    let at = (title.x, title.bottom() + paint.p(4.0));
-    rows_at(paint, at, (rows, Hit::Menu(index)), state);
-}
-
-/// Paints the rows `rows` of a menu from `at` (its top left), noted as `surface` (§4.10): the
-/// menu of the bar, or a menu of a click of the right button.
-pub(crate) fn rows_at(
-    paint: &mut Paint<'_>,
-    at: (i64, i64),
-    (rows, surface_hit): (&[Row], Hit),
-    state: &FrameState<'_>,
-) {
-    let row_height = paint.p(theme::CONTROL);
-    let pad = paint.p(theme::MENU_PADDING);
-    let inset = paint.p(theme::INSET);
-    let tick = paint.p(theme::ICON_SMALL);
-    let not_yet = paint.word(Label::NotYet);
-    let mut width = paint.p(theme::MENU_LEAST);
-    for row in rows.iter() {
-        let words = paint.word(row.label());
-        let end = match row {
-            Row::Inert(_) => paint.width(Style::Label, not_yet),
-            _ => row
-                .shortcut()
-                .map_or(0, |keys| paint.width(Style::Label, keys)),
-        };
-        width = width.max(tick + 3 * inset + paint.width(Style::Label, words) + end + 2 * pad);
-    }
-    let separator = paint.p(9.0);
-    let height: i64 = rows
-        .iter()
-        .map(|row| {
-            if *row == Row::Separator {
-                separator
-            } else {
-                row_height
-            }
-        })
-        .sum::<i64>()
-        + 2 * pad;
-    let surface = Rect::new(at.0, at.1, width, height);
-    paint.note(surface, surface_hit);
-    paint.edged(surface, theme::RADIUS_LARGE, theme::SURFACE, theme::BORDER);
-    let mut y = surface.y + pad;
-    for (rank, row) in rows.iter().enumerate() {
-        if *row == Row::Separator {
-            paint.rule(surface.x + width / 10, y + separator / 2, width * 4 / 5);
-            y += separator;
-            continue;
-        }
-        let rect = Rect::new(surface.x + pad, y, width - 2 * pad, row_height);
-        y += row_height;
-        let inert = matches!(row, Row::Inert(_));
-        let hit = Hit::MenuRow(rank);
-        let lit = !inert && paint.ui.hovered == Some(hit);
-        if !inert {
-            paint.note(rect, hit);
-        }
-        if lit {
-            paint.round(rect, theme::RADIUS_MIDDLE, theme::ACCENT);
-        }
-        let ink = if lit {
-            theme::ACCENT_CONTENT
-        } else if inert {
-            paint.dim(theme::TEXT, rect)
-        } else {
-            theme::TEXT
-        };
-        let muted = if lit {
-            theme::ACCENT_CONTENT
-        } else if inert {
-            paint.dim(theme::MUTED, rect)
-        } else {
-            theme::MUTED
-        };
-        if row.ticked(state.editor, state.paused) == Some(true) {
-            let dot = paint.p(theme::TICK_DOT);
-            paint.round(
-                Rect::new(
-                    rect.x + inset + (tick - dot) / 2,
-                    rect.y + (rect.height - dot) / 2,
-                    dot,
-                    dot,
-                ),
-                theme::TICK_DOT / 2.0,
-                ink,
-            );
-        }
-        let words = paint.word(row.label());
-        paint.write(
-            (rect.x + inset * 2 + tick, rect.y, rect.height),
+    // The tasks under way, shown only while one runs (a world being made), as the editor of the
+    // style shows them; their list is a window of its own, to come.
+    if state.editor.making.is_some() {
+        let words = paint.word(Label::TaskOne);
+        let after = paint.write_right(
+            (start - pad * 3, rect.y, rect.height),
             Style::Label,
-            ink,
+            theme::TEXT,
             words,
-            rect.width,
         );
-        let end = if inert { Some(not_yet) } else { row.shortcut() };
-        if let Some(end) = end {
-            paint.write_right(
-                (rect.right() - inset, rect.y, rect.height),
-                Style::Label,
-                muted,
-                end,
-            );
+        let icon = Rect::new(
+            after - paint.p(4.0) - small,
+            rect.y + (rect.height - small) / 2,
+            small,
+            small,
+        );
+        paint.note_inert(icon);
+        paint.icon(
+            Icon::Gauge,
+            (icon.x, icon.y),
+            theme::ICON_SMALL,
+            theme::TEXT,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::Host;
+    use crate::swarm::Swarm;
+
+    #[test]
+    fn every_row_of_the_menus_plays_its_command_of_the_registry() {
+        let swarm = match Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let mut played = 0;
+        for (menu, (_, rows)) in MENUS.iter().enumerate() {
+            for (place, row) in rows.iter().enumerate() {
+                let Some(action) = row.action(&session.editor) else {
+                    assert!(
+                        matches!(row, Row::Inert(_) | Row::Separator),
+                        "the row {place} of the menu {menu} plays nothing"
+                    );
+                    continue;
+                };
+                // Closing the editor and filling the screen ask the window: named, not played.
+                if matches!(action, Action::Quit | Action::Fullscreen(_)) {
+                    continue;
+                }
+                let was_open = matches!(row, Row::Panel(panel) if session.editor.open(*panel));
+                let (name, args) = action.request(session.swarm.paused());
+                if let Some(refused) = host.call(name, args) {
+                    panic!("{name}, refused at once: {:?}", refused.status);
+                }
+                assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
+                let answer = host.answer().unwrap_or_else(|| panic!("{name} answers"));
+                assert_eq!(host.name_of(&answer), name);
+                if let Row::Panel(panel) = row {
+                    assert_ne!(
+                        session.editor.open(*panel),
+                        was_open,
+                        "{name} turns its panel"
+                    );
+                }
+                played += 1;
+            }
         }
+        assert!(played >= 10, "{played} rows played");
     }
 }

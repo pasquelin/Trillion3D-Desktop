@@ -27,16 +27,17 @@ use crate::labels::{self, Label, Language};
 use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
 use crate::text::{Cut, Style, Text};
+use crate::widgets::WindowHead;
 use crate::widgets::{
-    self, Button, ButtonKind, ButtonState, ColorField, ColorIntent, Dialog, DialogIntent,
-    DialogKind, DialogWords, EmptyState, Event, FieldKind, FloatingWindow, Intent, Key, Look,
-    NavList, NumberField, NumberSpec, Rect, ResetButton, ScrollBar, SectionHead, SectionSpec,
-    Select, SettingLine, Slider, SliderSpec, TextField, Toggle, WindowIntent,
+    self, Button, ButtonKind, ButtonState, CaptureIntent, Chip, ColorField, ColorIntent,
+    DialogWords, EmptyState, Event, FieldKind, Intent, Key, KeyCapture, Look, Mods, NavIntent,
+    NavList, NavPage, NumberField, NumberSpec, Rect, ResetButton, ScrollBar, SectionHead,
+    SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
 };
 
-/// The size the window opens at, in points: the editor of the style's width; 60 points taller,
-/// for the list of the pages does not scroll yet.
-const SIZE: (f64, f64) = (760.0, 600.0);
+/// The value of the frame that says where the values of the window go: the whole project, or the
+/// scene open alone.
+const SCOPE: &str = "settings.scope";
 
 /// The room of a text a line edits, and of the search, in bytes.
 const TEXT_BYTES: usize = 256;
@@ -49,6 +50,8 @@ struct PageDecl {
     title: Label,
     about: Option<Label>,
     engine: &'static [&'static str],
+    /// Whether its values are written for the whole project or for this scene only.
+    scoped: bool,
 }
 
 /// The settings of the engine whose domain no page names go to the page of the debug.
@@ -57,21 +60,21 @@ const FALLBACK: PageId = PageId::Debug;
 /// The pages, in the order of the list.
 #[rustfmt::skip]
 const PAGES: [PageDecl; 15] = [
-    PageDecl { id: PageId::General, title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation"] },
-    PageDecl { id: PageId::Appearance, title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &[] },
-    PageDecl { id: PageId::Account, title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[] },
-    PageDecl { id: PageId::Project, title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"] },
-    PageDecl { id: PageId::Quality, title: Label::PageQuality, about: Some(Label::PageQualityAbout), engine: &["task", "memory", "math"] },
-    PageDecl { id: PageId::Rendering, title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &[] },
-    PageDecl { id: PageId::World, title: Label::PageWorld, about: Some(Label::PageWorldAbout), engine: &["ecs", "frame"] },
-    PageDecl { id: PageId::Physics, title: Label::PagePhysics, about: Some(Label::PagePhysicsAbout), engine: &[] },
-    PageDecl { id: PageId::Audio, title: Label::PageAudio, about: Some(Label::PageAudioAbout), engine: &[] },
-    PageDecl { id: PageId::Debug, title: Label::PageDebug, about: Some(Label::PageDebugAbout), engine: &["journal", "profiling", "reflect", "script"] },
-    PageDecl { id: PageId::Compiler, title: Label::PageCompiler, about: Some(Label::PageCompilerAbout), engine: &[] },
-    PageDecl { id: PageId::Three, title: Label::PageThree, about: Some(Label::PageThreeAbout), engine: &[] },
-    PageDecl { id: PageId::Input, title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &[] },
-    PageDecl { id: PageId::Shortcuts, title: Label::PageShortcuts, about: Some(Label::PageShortcutsAbout), engine: &[] },
-    PageDecl { id: PageId::Mcp, title: Label::PageMcp, about: Some(Label::PageMcpAbout), engine: &["command", "event", "job", "session"] },
+    PageDecl { id: PageId::General, title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation"], scoped: false },
+    PageDecl { id: PageId::Appearance, title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Account, title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Project, title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"], scoped: false },
+    PageDecl { id: PageId::Quality, title: Label::PageQuality, about: Some(Label::PageQualityAbout), engine: &["task", "memory", "math"], scoped: true },
+    PageDecl { id: PageId::Rendering, title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::World, title: Label::PageWorld, about: Some(Label::PageWorldAbout), engine: &["ecs", "frame"], scoped: true },
+    PageDecl { id: PageId::Physics, title: Label::PagePhysics, about: Some(Label::PagePhysicsAbout), engine: &[], scoped: true },
+    PageDecl { id: PageId::Audio, title: Label::PageAudio, about: Some(Label::PageAudioAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Debug, title: Label::PageDebug, about: Some(Label::PageDebugAbout), engine: &["journal", "profiling", "reflect", "script"], scoped: false },
+    PageDecl { id: PageId::Compiler, title: Label::PageCompiler, about: Some(Label::PageCompilerAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Three, title: Label::PageThree, about: Some(Label::PageThreeAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Input, title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Shortcuts, title: Label::PageShortcuts, about: Some(Label::PageShortcutsAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Mcp, title: Label::PageMcp, about: Some(Label::PageMcpAbout), engine: &["command", "event", "job", "session"], scoped: false },
 ];
 
 /// A page as the list shows it: its place among [`PAGES`] (or a group of the rendering), its words.
@@ -80,6 +83,9 @@ struct Page {
     id: PageId,
     title: &'static str,
     about: &'static str,
+    scoped: bool,
+    /// The group of the rendering it is, for a page under the page of the rendering.
+    group: Option<usize>,
 }
 
 /// The control of a line, its state, and what it shows.
@@ -98,6 +104,9 @@ enum Control {
     Readout(String),
     /// The keys of a shortcut, written.
     Keys(Vec<String>),
+    /// The capture of a shortcut and the combination it shows: a new one pressed is shown, not
+    /// yet kept (the engine has no table of shortcuts that changes).
+    Capture(KeyCapture, Option<(Key, Mods)>),
     /// Nothing at the end of the line.
     None,
 }
@@ -176,6 +185,9 @@ pub(crate) enum ConfigIntent {
     /// Play these calls: a setting given a value in words (`Some`), or put back to its default
     /// (`None`); then close it if `close`.
     Calls(Vec<(String, Option<String>)>, bool),
+    /// Ask this question in a dialog, a window of the system over this one; its answer comes
+    /// back by [`Config::answer`].
+    Ask(DialogWords<'static>),
 }
 
 /// The parts of the window, in pixels.
@@ -189,17 +201,28 @@ struct Layout {
     footer: Rect,
     /// Cancel, Apply, OK.
     buttons: [Rect; 3],
+    /// The choices of where the values are written, at the end of the head, when the page has
+    /// them.
+    scopes: Option<[Rect; 2]>,
+    /// The head of the window.
+    head: Rect,
 }
 
 /// The window of settings, kept by the editor while it is open.
 pub(crate) struct Config {
-    window: FloatingWindow,
+    /// The whole of its window of the system, in pixels: the system draws its frame and its bar
+    /// of title, so it is all content.
+    room: Rect,
     language: Language,
     search: TextField,
     nav: NavList,
     pages: Vec<Page>,
-    /// The lines of the list of pages.
-    nav_items: Vec<(Option<Icon>, &'static str)>,
+    /// The lines of the list of pages shown (the pages under a folded page left out), and the
+    /// page of each.
+    nav_pages: Vec<NavPage<'static>>,
+    nav_map: Vec<usize>,
+    /// Whether the pages under the page of the rendering are shown.
+    groups_open: bool,
     page: usize,
     rows: Vec<Row>,
     sections: Vec<Section>,
@@ -217,9 +240,24 @@ pub(crate) struct Config {
     words: [&'static str; 5],
     /// The question asked before closing on values not applied, while it is asked, and its
     /// words.
-    dialog: Option<Dialog>,
+    /// The question before closing on values not applied is asked, in its own window: this one
+    /// takes no input meanwhile.
+    asking: bool,
     discard: Discard,
+    /// Where the values are written: the whole project (0) or this scene only (1); its two
+    /// choices, their words and what each does.
+    scope: usize,
+    scope_buttons: [ButtonState; 2],
+    scope_words: [(&'static str, &'static str); 2],
+    /// Why a line the window does not set is greyed.
+    fixed: &'static str,
+    /// What the pointer is over that has a tooltip: its identity and its rectangle.
+    tip: Option<(u64, Rect)>,
 }
+
+/// The identity of the tooltip of a choice of where the values are written; of a line, from it.
+const TIP_SCOPE: u64 = 1;
+const TIP_ROW: u64 = 16;
 
 /// The words of the question asked before closing on values not applied.
 #[derive(Debug, Clone, Copy)]
@@ -231,7 +269,7 @@ struct Discard {
 }
 
 impl Discard {
-    fn dialog(&self) -> DialogWords<'static> {
+    pub(crate) fn dialog(&self) -> DialogWords<'static> {
         DialogWords {
             title: self.title,
             message: self.message,
@@ -309,25 +347,30 @@ impl Config {
         bounds: Rect,
         page: Option<PageId>,
     ) -> Self {
-        let size = |points: f64| (points * look.scale).round() as i64;
-        let (width, height) = (size(SIZE.0).min(bounds.w), size(SIZE.1).min(bounds.h));
-        let window = FloatingWindow::new(Rect::new(
-            bounds.x + (bounds.w - width) / 2,
-            bounds.y + (bounds.h - height) / 2,
-            width,
-            height,
-        ));
         let mut pages = Vec::new();
         for decl in &PAGES {
             pages.push(Page {
                 id: decl.id,
                 title: decl.title.text(language),
                 about: decl.about.map_or("", |about| about.text(language)),
+                scoped: decl.scoped,
+                group: None,
             });
+            // The groups of the rendering, each a page under it.
+            if decl.id == PageId::Rendering {
+                for (group, label) in RENDER_GROUPS.iter().enumerate() {
+                    pages.push(Page {
+                        id: PageId::Rendering,
+                        title: label.text(language),
+                        about: "",
+                        scoped: true,
+                        group: Some(group),
+                    });
+                }
+            }
         }
-        let nav_items = pages.iter().map(|page| (None, page.title)).collect();
         let mut config = Self {
-            window,
+            room: bounds,
             language,
             search: TextField::new(FieldKind::Search, "", SEARCH_BYTES),
             nav: NavList::default(),
@@ -335,7 +378,9 @@ impl Config {
                 .and_then(|id| pages.iter().position(|known| known.id == id))
                 .unwrap_or(0),
             pages,
-            nav_items,
+            nav_pages: Vec::new(),
+            nav_map: Vec::new(),
+            groups_open: false,
             rows: Vec::new(),
             sections: Vec::new(),
             items: Vec::new(),
@@ -352,33 +397,87 @@ impl Config {
                 Label::SetSearch.text(language),
                 Label::SetResults.text(language),
             ],
-            dialog: None,
+            asking: false,
             discard: Discard {
                 title: Label::SetDiscardTitle.text(language),
                 message: Label::SetDiscardBody.text(language),
                 confirm: Label::SetDiscard.text(language),
                 cancel: Label::SetCancel.text(language),
             },
+            scope: 0,
+            scope_buttons: [ButtonState::default(); 2],
+            scope_words: [
+                (
+                    Label::ScopeProject.text(language),
+                    Label::ScopeProjectHint.text(language),
+                ),
+                (
+                    Label::ScopeThisScene.text(language),
+                    Label::ScopeThisSceneHint.text(language),
+                ),
+            ],
+            fixed: Label::SetFixedByProject.text(language),
+            tip: None,
         };
         config.add_samples(&session.samples);
         config.add_specials();
         config.add_engine(&session.settings);
-        config.add_render_groups();
+        config.groups_open = config
+            .pages
+            .get(config.page)
+            .is_some_and(|page| page.group.is_some());
+        config.list_pages();
         config.sync(session);
         config.show(text, look);
         config
     }
 
-    /// The groups of the rendering, each a section of its page, folded; the engine has no
-    /// rendering yet: each says so when unfolded.
-    fn add_render_groups(&mut self) {
-        for group in RENDER_GROUPS {
-            self.sections.push(Section {
-                page: PageId::Rendering,
-                title: Cow::Borrowed(group.text(self.language)),
-                count: String::new(),
-                head: SectionHead::new(false),
+    /// Makes the lines of the list of pages: every page, those under the page of the rendering
+    /// only while it is open.
+    fn list_pages(&mut self) {
+        self.nav_pages.clear();
+        self.nav_map.clear();
+        for (index, page) in self.pages.iter().enumerate() {
+            if page.group.is_some() && !self.groups_open {
+                continue;
+            }
+            let fold =
+                (page.id == PageId::Rendering && page.group.is_none()).then_some(self.groups_open);
+            self.nav_pages.push(NavPage {
+                answer: (None, page.title),
+                depth: usize::from(page.group.is_some()),
+                fold,
             });
+            self.nav_map.push(index);
+        }
+    }
+
+    /// The line of the list that shows the page chosen; none while a search shows its results.
+    fn nav_chosen(&self) -> usize {
+        if self.searching() {
+            return usize::MAX;
+        }
+        self.nav_map
+            .iter()
+            .position(|page| *page == self.page)
+            .unwrap_or(usize::MAX)
+    }
+
+    /// What the list of pages meant: a page chosen, or the pages under one shown or folded.
+    fn nav_intent(&mut self, intent: NavIntent, text: &Text, look: &Look) -> bool {
+        match intent {
+            NavIntent::Chosen(line) => {
+                if let Some(page) = self.nav_map.get(line).copied() {
+                    self.choose(page, text, look);
+                }
+                true
+            }
+            NavIntent::Fold(_, open) => {
+                self.groups_open = open;
+                self.list_pages();
+                true
+            }
+            NavIntent::None => false,
         }
     }
 
@@ -521,7 +620,10 @@ impl Config {
                 PageId::Shortcuts,
                 Cow::Borrowed(action.label().text(language)),
                 scope.text(language),
-                Control::Keys(keys),
+                match command::combination_of(action) {
+                    Some(combination) => Control::Capture(KeyCapture::default(), Some(combination)),
+                    None => Control::Keys(keys),
+                },
             );
         }
     }
@@ -633,6 +735,10 @@ impl Config {
     /// being edited.
     pub(crate) fn sync(&mut self, session: &Session) {
         let language = self.language;
+        let scope = Samples::rank(SCOPE).and_then(|rank| session.samples.value(rank));
+        if let Some(Value::Choice(scope)) = scope {
+            self.scope = usize::from(*scope);
+        }
         for (index, row) in self.rows.iter_mut().enumerate() {
             if row.staged.is_some() || self.focus == Some(Focus::Row(index)) {
                 continue;
@@ -724,7 +830,16 @@ impl Config {
 
     /// Where its parts lie.
     fn layout(&self, text: &Text, look: &Look) -> Layout {
-        let inside = self.window.content(look);
+        // The head of the window, the editor's (`WindowHead`): its title, and the choices of
+        // where the values go at its end; the content under it.
+        let head_height = WindowHead::height(look).min(self.room.h);
+        let head = Rect::new(self.room.x, self.room.y, self.room.w, head_height);
+        let inside = Rect::new(
+            self.room.x,
+            head.bottom(),
+            self.room.w,
+            self.room.h - head_height,
+        );
         let (nav_width, inset) = look.nav;
         let nav = Rect::new(inside.x, inside.y, nav_width.min(inside.w / 2), inside.h);
         let search = Rect::new(
@@ -744,12 +859,17 @@ impl Config {
         let left = nav.right() + across;
         let width = (inside.right() - across - left).max(0);
         let title_height = text.line_height(Style::Title);
+        let scopes = self
+            .scoped()
+            .then(|| self.scope_rects(text, look, (head.right() - across, head.y, head.h)));
         let title = Rect::new(left, inside.y + down, width, title_height);
+        let legend = self.pages.get(self.page).map_or("", |page| page.about);
+        let legend = if self.searching() { "" } else { legend };
         let about = Rect::new(
             left,
             title.bottom() + look.gap / 2,
             width,
-            text.line_height(Style::Label),
+            widgets::legend_height(text, look, width, legend),
         );
         let footer_height = look.control + 2 * look.gap;
         let footer = Rect::new(
@@ -776,7 +896,119 @@ impl Config {
             view,
             footer,
             buttons,
+            scopes,
+            head,
         }
+    }
+
+    /// Whether the choice of where the values are written shows: on a page that has it, and
+    /// over the lines a search finds.
+    fn scoped(&self) -> bool {
+        self.searching() || self.pages.get(self.page).is_some_and(|page| page.scoped)
+    }
+
+    /// The two choices of where the values are written, ending at `right` in the head of the
+    /// window, `top` and `tall`.
+    fn scope_rects(
+        &self,
+        text: &Text,
+        look: &Look,
+        (right, top, tall): (i64, i64, i64),
+    ) -> [Rect; 2] {
+        let height = look.control_inline;
+        let y = top + (tall - height) / 2;
+        let mut right = right;
+        let mut rects = [Rect::default(); 2];
+        for (index, (words, _)) in self.scope_words.iter().enumerate().rev() {
+            let width = Chip::width(text, look, words);
+            right -= width;
+            rects[index] = Rect::new(right, y, width, height);
+            right -= look.gap / 2;
+        }
+        rects
+    }
+
+    /// The page shown, if one is (not the results of a search).
+    pub(crate) fn page_id(&self) -> Option<PageId> {
+        self.pages.get(self.page).map(|page| page.id)
+    }
+
+    /// Where the values are written: the whole project (0) or this scene only (1).
+    #[cfg(test)]
+    pub(crate) fn scope(&self) -> usize {
+        self.scope
+    }
+
+    /// The same window in `language`, at the same place, on the same page, its values read
+    /// again from `session`: what Apply on the line of the language leads to. Off the images.
+    pub(crate) fn in_language(
+        &self,
+        session: &Session,
+        (language, look, text): (Language, &Look, &Text),
+        bounds: Rect,
+    ) -> Self {
+        let mut config = Self::open(session, (language, look, text), bounds, self.page_id());
+        config.scope = self.scope;
+        config.show(text, look);
+        config
+    }
+
+    /// Its window of the system is now `bounds` large: the page is laid out again. Nothing when
+    /// the size did not change.
+    pub(crate) fn resize(&mut self, bounds: Rect, text: &Text, look: &Look) {
+        if bounds != self.room {
+            self.room = bounds;
+            self.show(text, look);
+        }
+    }
+
+    /// The tooltip of what the pointer is over: where it is, and what it says.
+    pub(crate) fn tip(&self) -> Option<(Rect, widgets::Tip<'_>)> {
+        let (id, rect) = self.tip?;
+        let (name, explains) = if id < TIP_ROW {
+            *self
+                .scope_words
+                .get(usize::try_from(id - TIP_SCOPE).ok()?)?
+        } else {
+            let row = self.rows.get(usize::try_from(id - TIP_ROW).ok()?)?;
+            (&*row.title, self.fixed)
+        };
+        Some((
+            rect,
+            widgets::Tip {
+                name,
+                shortcut: "",
+                explains,
+            },
+        ))
+    }
+
+    /// The pointer is at `point`: what it is over that has a tooltip (a choice of where the
+    /// values are written; a line the window shows without setting it).
+    fn follow_tip(&mut self, point: (f32, f32), layout: &Layout, text: &Text, look: &Look) {
+        let scope = layout.scopes.and_then(|rects| {
+            (0u64..)
+                .zip(rects)
+                .find(|(_, rect)| rect.contains(point))
+                .map(|(rank, rect)| (TIP_SCOPE + rank, rect))
+        });
+        self.tip = scope.or_else(|| {
+            if !layout.view.contains(point) {
+                return None;
+            }
+            self.visible.iter().find_map(|(item, rect)| match *item {
+                Item::Row(index)
+                    if rect.contains(point)
+                        && self.rows.get(index).is_some_and(|row| {
+                            !row.settable && matches!(row.source, Source::Engine(_))
+                        }) =>
+                {
+                    let line = SettingLine::at(text, look, *rect);
+                    Some((TIP_ROW + index as u64, line.label))
+                }
+                _ => None,
+            })
+        });
     }
 
     /// Places the items the view shows, whole or in part, in [`Self::visible`], from the top of the view
@@ -820,6 +1052,7 @@ impl Config {
         self.rows.iter().position(|row| match &row.control {
             Control::Choice(select, ..) => select.is_open(),
             Control::Color(field) => field.is_open(),
+            Control::Capture(capture, _) => capture.is_waiting(),
             _ => false,
         })
     }
@@ -850,50 +1083,49 @@ impl Config {
         self.sync(session);
     }
 
-    /// Takes `event` within the editor's `bounds`; what the editor is to do.
+    /// Takes `event` of its window; what the editor is to do. An open list or picker is in a
+    /// surface of its own: this window gives it its keys, and a press here closes it.
     pub(crate) fn event(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
-        bounds: Rect,
         session: &Session,
     ) -> ConfigIntent {
-        // The question asked before closing takes everything first.
-        if let Some(dialog) = self.dialog.as_mut() {
-            let words = self.discard;
-            return match dialog.event(event, (text, look), bounds, &words.dialog()) {
-                DialogIntent::Confirmed => {
-                    self.dialog = None;
-                    self.cancel(session);
-                    ConfigIntent::Close
-                }
-                DialogIntent::Cancelled => {
-                    self.dialog = None;
-                    ConfigIntent::None
-                }
-                DialogIntent::None => ConfigIntent::None,
-            };
+        // While the question before closing is asked, its window alone takes the input.
+        if self.asking {
+            return ConfigIntent::None;
         }
-        // An open list or picker takes everything next.
+        // An open list, picker or capture takes everything next.
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
-        if let Some(index) = self.open_popup()
-            && let Some(rect) = self.control_of(index, text, look)
-        {
-            self.row_event(index, event, rect, (text, look), bounds);
+        if let Some(index) = self.open_popup() {
+            let rect = self.control_of(index, text, look).unwrap_or_default();
+            self.row_event(index, event, rect, (text, look));
             return ConfigIntent::None;
         }
         let keys = !event.is_pointer() && !matches!(event, Event::Tick(_));
         if keys && self.focus.is_none() && matches!(event, Event::Key(Key::Escape, _)) {
-            return self.close((text, look), bounds);
+            return self.close();
         }
         if keys {
-            return self.key_event(event, text, look, bounds);
+            return self.key_event(event, text, look);
         }
-        match self.window.event(event, look, bounds) {
-            WindowIntent::Close => return self.close((text, look), bounds),
-            WindowIntent::Moved => return ConfigIntent::None,
-            WindowIntent::None => {}
+        if let Event::Move(point, _) = event {
+            self.follow_tip(point, &layout, text, look);
+        }
+        // The choices of where the values are written, in the room the bar of title keeps for
+        // them.
+        if let Some(rects) = layout.scopes {
+            for (index, rect) in rects.into_iter().enumerate() {
+                if self.scope_buttons[index].event(event, rect) == Intent::Pressed
+                    && index != self.scope
+                {
+                    // Where the values go is a value of the frame: its command writes it.
+                    self.scope = index;
+                    let call = (SCOPE.to_owned(), Some(index.to_string()));
+                    return ConfigIntent::Calls(vec![call], false);
+                }
+            }
         }
         if let Event::Down(point, _) = event {
             let focus = if layout.search.contains(point) {
@@ -913,7 +1145,7 @@ impl Config {
                 })
             };
             if focus != self.focus {
-                self.lose_focus(text, look, bounds);
+                self.lose_focus(text, look);
                 self.focus = focus;
             }
         }
@@ -923,12 +1155,11 @@ impl Config {
             self.show(text, look);
         }
         // The list of pages.
-        let chosen = self.page;
-        if let Intent::Chosen(page) =
-            self.nav
-                .event(event, look, layout.list, (&self.nav_items, chosen))
-        {
-            self.choose(page, text, look);
+        let chosen = self.nav_chosen();
+        let intent = self
+            .nav
+            .event_pages(event, look, layout.list, (&self.nav_pages, chosen));
+        if self.nav_intent(intent, text, look) {
             return ConfigIntent::None;
         }
         // The bar of scrolling, and the wheel over the page.
@@ -979,7 +1210,7 @@ impl Config {
                     if let Some(call) = self.reset_event(index, event, line.reset) {
                         return ConfigIntent::Calls(vec![call], false);
                     }
-                    self.row_event(index, event, line.control, (text, look), bounds);
+                    self.row_event(index, event, line.control, (text, look));
                 }
                 Item::Empty => {}
             }
@@ -1004,28 +1235,38 @@ impl Config {
 
     /// The window is asked to close: at once when no value waits; else the question first,
     /// whether to drop what was not applied (Cancel first, as the editor of the style asks it).
-    fn close(&mut self, setup: (&Text, &Look), bounds: Rect) -> ConfigIntent {
+    fn close(&mut self) -> ConfigIntent {
         if !self.pending() {
             return ConfigIntent::Close;
         }
-        let words = self.discard;
-        self.dialog = Some(Dialog::new(
-            DialogKind::Confirm { danger: true },
-            setup,
-            bounds,
-            (&words.dialog(), 0),
-        ));
-        ConfigIntent::None
+        self.asking = true;
+        ConfigIntent::Ask(self.discard.dialog())
+    }
+
+    /// The question before closing was answered: `drop` the values not applied and close, or
+    /// keep the window and its values.
+    pub(crate) fn answer(&mut self, drop: bool, session: &Session) -> ConfigIntent {
+        self.asking = false;
+        if drop {
+            self.cancel(session);
+            ConfigIntent::Close
+        } else {
+            ConfigIntent::None
+        }
+    }
+
+    /// Stages `words` as the value of the line named `name`, waiting for Apply, as typed in its
+    /// control; whether there is such a line (the self-test plays it).
+    pub(crate) fn stage(&mut self, name: &str, words: &str) -> bool {
+        let Some(row) = self.rows.iter_mut().find(|row| row.name == name) else {
+            return false;
+        };
+        row.staged = Some(Value::Text(words.to_owned()));
+        true
     }
 
     /// A key or a text, to what has the focus; the arrows move along the pages otherwise.
-    fn key_event(
-        &mut self,
-        event: Event<'_>,
-        text: &Text,
-        look: &Look,
-        bounds: Rect,
-    ) -> ConfigIntent {
+    fn key_event(&mut self, event: Event<'_>, text: &Text, look: &Look) -> ConfigIntent {
         let layout = self.layout(text, look);
         match self.focus {
             Some(Focus::Search) => {
@@ -1041,7 +1282,7 @@ impl Config {
             Some(Focus::Row(index)) => {
                 self.place(&layout, text, look);
                 match self.control_of(index, text, look) {
-                    Some(rect) => self.row_event(index, event, rect, (text, look), bounds),
+                    Some(rect) => self.row_event(index, event, rect, (text, look)),
                     None => self.focus = None,
                 }
                 if matches!(event, Event::Key(Key::Escape | Key::Tab | Key::Enter, _)) {
@@ -1049,20 +1290,18 @@ impl Config {
                 }
             }
             None => {
-                let chosen = self.page;
-                if let Intent::Chosen(page) =
+                let chosen = self.nav_chosen();
+                let intent =
                     self.nav
-                        .event(event, look, layout.list, (&self.nav_items, chosen))
-                {
-                    self.choose(page, text, look);
-                }
+                        .event_pages(event, look, layout.list, (&self.nav_pages, chosen));
+                self.nav_intent(intent, text, look);
             }
         }
         ConfigIntent::None
     }
 
     /// The control that had the focus loses it (what was typed stays, waiting).
-    fn lose_focus(&mut self, text: &Text, look: &Look, bounds: Rect) {
+    fn lose_focus(&mut self, text: &Text, look: &Look) {
         match self.focus.take() {
             Some(Focus::Search) => {
                 let layout = self.layout(text, look);
@@ -1071,7 +1310,7 @@ impl Config {
             }
             Some(Focus::Row(index)) => {
                 let rect = self.control_of(index, text, look).unwrap_or_default();
-                self.row_event(index, Event::FocusLost, rect, (text, look), bounds);
+                self.row_event(index, Event::FocusLost, rect, (text, look));
             }
             None => {}
         }
@@ -1079,7 +1318,12 @@ impl Config {
 
     /// Opens the page of the line `line` of the list.
     fn choose(&mut self, line: usize, text: &Text, look: &Look) {
-        if line < self.pages.len() {
+        if let Some(page) = self.pages.get(line) {
+            // The page of the rendering shows the pages of its groups under it.
+            if page.id == PageId::Rendering && !self.groups_open {
+                self.groups_open = true;
+                self.list_pages();
+            }
             self.page = line;
             self.offset = 0.0;
             self.search.set("");
@@ -1123,7 +1367,6 @@ impl Config {
         event: Event<'_>,
         rect: Rect,
         (text, look): (&Text, &Look),
-        bounds: Rect,
     ) {
         let language = self.language;
         let Some(row) = self.rows.get_mut(index) else {
@@ -1141,7 +1384,7 @@ impl Config {
                 }
             }
             Control::Choice(select, options, chosen) => {
-                match select.event(event, rect, (text, look), (options, *chosen), bounds) {
+                match select.event_field(event, rect, (options, *chosen)) {
                     Intent::Chosen(now) => {
                         *chosen = now;
                         u16::try_from(now).ok().map(Value::Choice)
@@ -1173,12 +1416,18 @@ impl Config {
                 Intent::Edited | Intent::Submitted => Some(Value::Text(field.text().to_owned())),
                 _ => None,
             },
-            Control::Color(field) => match field.event(event, rect, look, text, bounds) {
+            Control::Color(field) => match field.event_field(event, rect, look, text) {
                 ColorIntent::Committed(color) => Some(Value::Color(color)),
                 _ => None,
             },
             Control::Action(state, _) => {
                 let _ = state.event(event, rect);
+                None
+            }
+            Control::Capture(capture, shown) => {
+                if let CaptureIntent::Captured(key, mods) = capture.event(event, rect) {
+                    *shown = Some((key, mods));
+                }
                 None
             }
             Control::Readout(_) | Control::Keys(_) | Control::None => None,
@@ -1188,21 +1437,50 @@ impl Config {
         }
     }
 
-    /// Draws the window over the editor of `bounds`.
-    pub(crate) fn draw(&mut self, canvas: &mut Canvas, (text, look): (&Text, &Look), bounds: Rect) {
+    /// Draws the window, its open list or picker left to its surface.
+    pub(crate) fn draw(&mut self, canvas: &mut Canvas, (text, look): (&Text, &Look)) {
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
-        self.window
-            .draw(canvas, text, look, Label::SetTitle.text(self.language));
+        // The ground of the window (§4.12) and its head, the editor's: the system draws its frame
+        // and its buttons of the window, in the head.
+        canvas.fill(
+            self.room.x,
+            self.room.y,
+            self.room.w,
+            self.room.h,
+            look.chassis,
+        );
+        // The head keeps the room of the choices of where the values go at its end.
+        let mut head = WindowHead::WINDOW;
+        head.tools = layout
+            .scopes
+            .map_or(0, |rects| layout.head.right() - look.gap / 2 - rects[0].x);
+        head.draw(
+            canvas,
+            (text, look),
+            layout.head.w,
+            Label::SetTitle.text(self.language),
+        );
+        if let Some(rects) = layout.scopes {
+            for (index, rect) in rects.into_iter().enumerate() {
+                Chip::draw(
+                    canvas,
+                    (text, look),
+                    rect,
+                    (self.scope_words[index].0, index == self.scope),
+                    &self.scope_buttons[index],
+                );
+            }
+        }
         let placeholder = self.words[3];
         self.search
             .draw(canvas, text, look, layout.search, placeholder);
-        self.nav.draw(
+        self.nav.draw_pages(
             canvas,
             text,
             look,
             layout.list,
-            (&self.nav_items, self.page),
+            (&self.nav_pages, self.nav_chosen()),
         );
         let (title, about) = if self.searching() {
             (self.words[4], "")
@@ -1220,12 +1498,11 @@ impl Config {
             layout.title.w,
             Cut::End,
         );
-        widgets::draw_help(
+        widgets::draw_legend(
             canvas,
             text,
             look,
-            (layout.about.x, layout.about.y),
-            layout.about.w,
+            ((layout.about.x, layout.about.y), layout.about.w),
             about,
         );
         let whole = canvas.clip_to((layout.view.x, layout.view.y, layout.view.w, layout.view.h));
@@ -1281,21 +1558,143 @@ impl Config {
                 &self.footer[index],
             );
         }
-        // What floats, last.
-        if let Some(dialog) = self.dialog.as_mut() {
-            dialog.draw(canvas, (text, look), bounds, &self.discard.dialog());
-        }
-        if let Some(index) = self.open_popup()
-            && let Some(control) = self.control_of(index, text, look)
-        {
-            match &mut self.rows[index].control {
-                Control::Choice(select, options, chosen) => {
-                    select.draw_menu(canvas, text, look, (options, *chosen), bounds);
-                }
-                Control::Color(field) => field.draw_picker(canvas, text, look, control, bounds),
-                _ => {}
+    }
+
+    /// The line whose list or picker is open over the content, if one is.
+    fn open_surface(&self) -> Option<usize> {
+        self.rows.iter().position(|row| match &row.control {
+            Control::Choice(select, ..) => select.is_open(),
+            Control::Color(field) => field.is_open(),
+            _ => false,
+        })
+    }
+
+    /// What the open list or picker of a line opens over the content, in the pixels of the
+    /// window, if one is open: the host opens it in a surface of its own.
+    pub(crate) fn surface(&self, (text, look): (&Text, &Look)) -> Option<widgets::Surface> {
+        let index = self.open_surface()?;
+        match &self.rows.get(index)?.control {
+            Control::Choice(select, options, chosen) => {
+                select.surface((text, look), (options, *chosen))
             }
+            Control::Color(field) => field.surface(look, self.control_of(index, text, look)?),
+            _ => None,
         }
+    }
+
+    /// Takes `event` in the pixels of the surface of the open list or picker (`size` large): a
+    /// value chosen waits for Apply.
+    pub(crate) fn event_surface(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        size: (i64, i64),
+    ) {
+        let Some(index) = self.open_surface() else {
+            return;
+        };
+        let Some(row) = self.rows.get_mut(index) else {
+            return;
+        };
+        let staged = match &mut row.control {
+            Control::Choice(select, options, chosen) => {
+                match select.event_surface(event, look, (options, *chosen), size) {
+                    Intent::Chosen(now) => {
+                        *chosen = now;
+                        u16::try_from(now).ok().map(Value::Choice)
+                    }
+                    _ => None,
+                }
+            }
+            Control::Color(field) => match field.event_surface(event, (text, look), size) {
+                ColorIntent::Committed(color) => Some(Value::Color(color)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if staged.is_some() {
+            row.staged = staged;
+        }
+    }
+
+    /// Draws the open list or picker at (0, 0) of the canvas of its surface, `size` large.
+    pub(crate) fn draw_surface(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        size: (i64, i64),
+    ) {
+        let Some(index) = self.open_surface() else {
+            return;
+        };
+        let Some(row) = self.rows.get_mut(index) else {
+            return;
+        };
+        match &mut row.control {
+            Control::Choice(select, options, chosen) => {
+                select.draw_surface(canvas, (text, look), (options, *chosen), size);
+            }
+            Control::Color(field) => field.draw_surface(canvas, (text, look), size),
+            _ => {}
+        }
+    }
+
+    /// Presses the control of the line named `name` as the mouse would (its list or its picker
+    /// opens); whether the line is shown whole.
+    pub(crate) fn press(
+        &mut self,
+        name: &str,
+        (text, look): (&Text, &Look),
+        session: &Session,
+    ) -> bool {
+        let layout = self.layout(text, look);
+        self.place(&layout, text, look);
+        let Some(index) = self.rows.iter().position(|row| row.name == name) else {
+            return false;
+        };
+        // On another page: its page is opened first.
+        if self.control_of(index, text, look).is_none()
+            && let Some(line) = self
+                .pages
+                .iter()
+                .position(|page| page.id == self.rows[index].page)
+        {
+            self.choose(line, text, look);
+            let layout = self.layout(text, look);
+            self.place(&layout, text, look);
+        }
+        // Under the end of the view: the page is scrolled down to it, as the wheel would.
+        let middle = self.layout(text, look).view;
+        let middle = (
+            (middle.x + middle.w / 2) as f32,
+            (middle.y + middle.h / 2) as f32,
+        );
+        for _ in 0..self.rows.len() {
+            if self.control_of(index, text, look).is_some() {
+                break;
+            }
+            let _ = self.event(
+                Event::Wheel(middle, look.control as f32),
+                (text, look),
+                session,
+            );
+            let layout = self.layout(text, look);
+            self.place(&layout, text, look);
+        }
+        let Some(rect) = self.control_of(index, text, look) else {
+            return false;
+        };
+        // At its start: the swatch of a colour, the field of a list.
+        let point = ((rect.x + rect.h / 2) as f32, (rect.y + rect.h / 2) as f32);
+        let mods = widgets::Mods::default();
+        for event in [
+            Event::Move(point, mods),
+            Event::Down(point, mods),
+            Event::Up(point, mods),
+        ] {
+            let _ = self.event(event, (text, look), session);
+        }
+        true
     }
 
     /// Draws the line `index` at `rect`.
@@ -1348,6 +1747,15 @@ impl Config {
                     words,
                     control.w,
                     Cut::End,
+                );
+            }
+            Control::Capture(capture, shown) => {
+                let prompt = Label::CapturePrompt.text(self.language);
+                capture.draw(
+                    canvas,
+                    (text, look),
+                    control,
+                    (*shown, &command::KEY_WORDS, prompt),
                 );
             }
             Control::Keys(keys) => {
@@ -1481,11 +1889,10 @@ mod tests {
         setup: (&Text, &Look),
         session: &Session,
     ) -> ConfigIntent {
-        let bounds = Rect::new(0, 0, 3000, 2000);
         let mods = Mods::default();
-        let _ = config.event(Event::Move(point, mods), setup, bounds, session);
-        let _ = config.event(Event::Down(point, mods), setup, bounds, session);
-        config.event(Event::Up(point, mods), setup, bounds, session)
+        let _ = config.event(Event::Move(point, mods), setup, session);
+        let _ = config.event(Event::Down(point, mods), setup, session);
+        config.event(Event::Up(point, mods), setup, session)
     }
 
     /// Plays `calls` through the registry of commands, then the boundary.
@@ -1583,7 +1990,7 @@ mod tests {
                 break;
             }
             let wheel = Event::Wheel(middle(layout.view), look.control as f32);
-            let _ = config.event(wheel, setup, bounds, &session);
+            let _ = config.event(wheel, setup, &session);
         }
         config.place(&layout, &text, &look);
         let Some(control) = config.control_of(rank, &text, &look) else {
@@ -1635,7 +2042,7 @@ mod tests {
         assert!(!config.rows[rank].differs);
         // A line of example, changed then forgotten by Cancel (the page scrolled back up).
         let up = Event::Wheel(middle(layout.view), -1.0e6);
-        let _ = config.event(up, setup, bounds, &session);
+        let _ = config.event(up, setup, &session);
         let sample = row_named(&config, "debug.stats");
         config.place(&layout, &text, &look);
         let Some(control) = config.control_of(sample, &text, &look) else {
@@ -1660,27 +2067,28 @@ mod tests {
         );
         assert!(config.pending());
         let escape = Event::Key(Key::Escape, mods);
+        assert!(matches!(
+            config.event(escape, setup, &session),
+            ConfigIntent::Ask(_)
+        ));
+        assert!(config.asking, "the question is asked");
         assert_eq!(
-            config.event(escape, setup, bounds, &session),
-            ConfigIntent::None
+            config.event(escape, setup, &session),
+            ConfigIntent::None,
+            "the window takes no input while it is asked"
         );
-        assert!(config.dialog.is_some(), "the question is asked");
-        assert_eq!(
-            config.event(escape, setup, bounds, &session),
-            ConfigIntent::None
-        );
-        assert!(config.dialog.is_none() && config.pending(), "kept");
-        let _ = config.event(escape, setup, bounds, &session);
-        let enter = Event::Key(Key::Enter, mods);
-        assert_eq!(
-            config.event(enter, setup, bounds, &session),
-            ConfigIntent::Close
-        );
+        assert_eq!(config.answer(false, &session), ConfigIntent::None);
+        assert!(!config.asking && config.pending(), "kept");
+        assert!(matches!(
+            config.event(escape, setup, &session),
+            ConfigIntent::Ask(_)
+        ));
+        assert_eq!(config.answer(true, &session), ConfigIntent::Close);
         assert!(!config.pending(), "dropped");
         // The search finds a line of another page.
         let mods = Mods::default();
         let _ = click(&mut config, middle(layout.search), setup, &session);
-        let _ = config.event(Event::Text("max_steps"), setup, bounds, &session);
+        let _ = config.event(Event::Text("max_steps"), setup, &session);
         let found = row_named(&config, "history.max_steps");
         assert!(
             config.items.contains(&Item::Row(found)),
@@ -1688,9 +2096,151 @@ mod tests {
             config.items
         );
         // Escape leaves the search, then closes the window.
-        let _ = config.event(Event::Key(Key::Escape, mods), setup, bounds, &session);
-        let intent = config.event(Event::Key(Key::Escape, mods), setup, bounds, &session);
+        let _ = config.event(Event::Key(Key::Escape, mods), setup, &session);
+        let intent = config.event(Event::Key(Key::Escape, mods), setup, &session);
         assert_eq!(intent, ConfigIntent::Close);
+    }
+
+    #[test]
+    fn where_the_values_go_is_chosen_in_the_bar_and_a_greyed_line_says_why() {
+        let swarm = match Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_host, session) = match Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let bounds = Rect::new(0, 0, 3000, 2000);
+        let open = |page| {
+            Config::open(
+                &session,
+                (Language::French, &look, &text),
+                bounds,
+                Some(page),
+            )
+        };
+        // A page with no choice of where its values go: none in the bar.
+        let general = open(PageId::General);
+        assert!(general.layout(&text, &look).scopes.is_none());
+        // The page of the world has it, in the head of the window, the whole project first.
+        let mut world = open(PageId::World);
+        let layout = world.layout(&text, &look);
+        let Some(rects) = layout.scopes else {
+            panic!("the world has the choice of where its values go");
+        };
+        // After the start of the title, which the system's buttons push on this system.
+        let title_start = if crate::widgets::SYSTEM_BUTTONS {
+            look.window_start.0
+        } else {
+            look.window_start.1
+        };
+        for rect in rects {
+            assert!(rect.y >= layout.head.y && rect.bottom() <= layout.head.bottom());
+            assert!(rect.x > layout.head.x + title_start);
+        }
+        assert_eq!(world.scope(), 0);
+        let intent = click(&mut world, middle(rects[1]), (&text, &look), &session);
+        assert_eq!(world.scope(), 1, "this scene only");
+        assert!(
+            matches!(&intent, ConfigIntent::Calls(calls, false)
+                if calls == &[(SCOPE.to_owned(), Some("1".to_owned()))]),
+            "the choice is written by its command: {intent:?}"
+        );
+        // Its tooltip says what it does.
+        let mods = Mods::default();
+        let _ = world.event(
+            Event::Move(middle(rects[0]), mods),
+            (&text, &look),
+            &session,
+        );
+        let Some((_, tip)) = world.tip() else {
+            panic!("the choice has a tooltip");
+        };
+        assert_eq!(tip.name, Label::ScopeProject.text(Language::French));
+        assert_eq!(tip.explains, Label::ScopeProjectHint.text(Language::French));
+        // A line the window shows without setting it says why it is greyed.
+        let layout = world.layout(&text, &look);
+        world.place(&layout, &text, &look);
+        let greyed = world.visible.iter().find_map(|(item, rect)| match *item {
+            Item::Row(index) if !world.rows[index].settable => Some(*rect),
+            _ => None,
+        });
+        let Some(greyed) = greyed else {
+            panic!("the world shows a line it does not set");
+        };
+        let _ = world.event(Event::Move(middle(greyed), mods), (&text, &look), &session);
+        let Some((_, tip)) = world.tip() else {
+            panic!("a greyed line has a tooltip");
+        };
+        assert_eq!(
+            tip.explains,
+            Label::SetFixedByProject.text(Language::French)
+        );
+        // The same window in another language: same place, same page, same choice, its words.
+        let english = world.in_language(&session, (Language::English, &look, &text), bounds);
+        assert_eq!(english.room, world.room);
+        assert_eq!(english.page_id(), Some(PageId::World));
+        assert_eq!(english.scope(), 1);
+        assert_eq!(english.words[2], Label::SetOk.text(Language::English));
+    }
+
+    #[test]
+    fn the_groups_of_the_rendering_are_pages_under_its_page() {
+        let swarm = match Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_host, session) = match Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let bounds = Rect::new(0, 0, 3000, 2000);
+        let mut config = Config::open(
+            &session,
+            (Language::French, &look, &text),
+            bounds,
+            Some(PageId::General),
+        );
+        // Folded at first: the fifteen pages.
+        assert_eq!(config.nav_pages.len(), PAGES.len());
+        // The page of the rendering chosen: its groups shown under it, one level down.
+        let rendering = config.nav_map[config
+            .nav_pages
+            .iter()
+            .position(|page| page.fold.is_some())
+            .unwrap_or_default()];
+        config.choose(rendering, &text, &look);
+        assert_eq!(config.nav_pages.len(), PAGES.len() + RENDER_GROUPS.len());
+        assert_eq!(
+            config
+                .nav_pages
+                .iter()
+                .filter(|page| page.depth == 1)
+                .count(),
+            RENDER_GROUPS.len()
+        );
+        // A group chosen: its page, which has the choice of where the values go, empty for now.
+        config.choose(rendering + 1, &text, &look);
+        assert_eq!(config.items, vec![Item::Empty]);
+        let layout = config.layout(&text, &look);
+        assert!(
+            layout
+                .scopes
+                .is_some_and(|rects| rects.iter().all(|rect| rect.y >= layout.head.y
+                    && rect.bottom() <= layout.head.bottom()
+                    && rect.right() <= layout.head.right())),
+            "the head keeps room for the choices"
+        );
+        // Folded by its chevron: the fifteen pages again.
+        assert!(config.nav_intent(NavIntent::Fold(5, false), &text, &look));
+        assert_eq!(config.nav_pages.len(), PAGES.len());
+        // Its content is the whole of its window of the system.
+        assert_eq!(config.room, Rect::new(0, 0, 3000, 2000));
     }
 
     #[test]

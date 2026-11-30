@@ -21,6 +21,9 @@ t3dd_metal_bridge = { path = "../../crates/t3dd_metal_bridge" }
 # The menus in the bar of menus of the system (Apache-2.0 or MIT; on macOS through `objc2`, which
 # `winit` already takes).
 muda = { version = "=0.21.2", default-features = false }
+# The alerts and the boxes to open and save a file of the system (MIT; on macOS through `objc2`,
+# which `winit` already takes): a question that loses work, a file to choose, are the system's.
+rfd = { version = "=0.18.0", default-features = false }
 # The world of the swarm: the engine's ECS, the reflection its components carry, the rate and the
 # steps of a track, and the memory facts of the machine its rules read.
 t3dd_ecs = { path = "../../crates/t3dd_ecs" }

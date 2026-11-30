@@ -110,11 +110,10 @@ pub(crate) const LOW_ZONE: f64 = 220.0;
 pub(crate) const COLUMN_LEAST: f64 = 140.0;
 /// The share of the right column its top half takes.
 pub(crate) const RIGHT_SPLIT: f64 = 0.5;
+/// The share of the low band its start (the files) takes when its end (the log) is open too.
+pub(crate) const LOW_SPLIT: f64 = 0.5;
 /// The band of the tabs of documents.
 pub(crate) const TAB: f64 = 36.0;
-/// A row of a name and a line under it (the palette), and the tile of its icon.
-pub(crate) const ROW_STACKED: f64 = 46.0;
-pub(crate) const TILE: f64 = 28.0;
 /// One step of the indent of a tree.
 pub(crate) const INDENT: f64 = 12.0;
 /// A button in a row of a list (the eye).
@@ -139,11 +138,10 @@ pub(crate) const FILE_COLUMNS: [f64; 3] = [100.0, 60.0, 300.0];
 pub(crate) const TRIPOD_HALF: f64 = 24.0;
 pub(crate) const TRIPOD_ARM: f64 = 16.0;
 pub(crate) const TRIPOD_BALL: f64 = 5.5;
-/// The lists to choose from in the bars: the category of the palette, the order of the tree,
-/// the order of the files.
+/// The lists to choose from in the bars: the least width of a list of a line, the order of the
+/// tree.
 pub(crate) const CATEGORY_WIDTH: f64 = 100.0;
 pub(crate) const ORDER_WIDTH: f64 = 140.0;
-pub(crate) const SORT_WIDTH: f64 = 120.0;
 /// The step of a field of a position, in metres per point dragged, and its decimals.
 pub(crate) const POSITION_STEP: f64 = 0.01;
 pub(crate) const POSITION_DECIMALS: usize = 2;
@@ -152,16 +150,46 @@ pub(crate) const POSITION_DECIMALS: usize = 2;
 pub(crate) const CAMERA_SPEED: f64 = 4.0;
 pub(crate) const ANGLE_STEP: f64 = 15.0;
 pub(crate) const SCALE_STEP: f64 = 0.1;
+/// The step of the grid the bar of the view starts on, in metres, and the field of view, in
+/// degrees (that of the view, `space::FIELD_OF_VIEW`).
+pub(crate) const GRID_STEP: f64 = 0.5;
+pub(crate) const FIELD_OF_VIEW_DEGREES: f64 = 50.0;
+/// The lines of the lists of the bar of the view: the speeds of the camera (metres a second), the
+/// fields of view and the steps of an angle (degrees), the steps of the grid (metres) and of a
+/// scale (times).
+pub(crate) const CAMERA_SPEEDS: [f64; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
+pub(crate) const FIELDS_OF_VIEW: [f64; 4] = [30.0, 50.0, 70.0, 90.0];
+pub(crate) const GRID_STEPS: [f64; 6] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0];
+pub(crate) const ANGLE_STEPS: [f64; 6] = [5.0, 10.0, 15.0, 30.0, 45.0, 90.0];
+pub(crate) const SCALE_STEPS: [f64; 5] = [0.05, 0.1, 0.25, 0.5, 1.0];
+/// Two numbers of the bars closer than this are the same.
+pub(crate) const NUMBER_EPSILON: f64 = 1e-9;
 /// The least size of the window, in points (§1.3): the self-test, which tries smaller sizes, goes
 /// under it.
 pub(crate) const WINDOW_LEAST: (f64, f64) = (1280.0, 720.0);
-/// The tick of a row of a menu that is on.
-pub(crate) const TICK_DOT: f64 = 6.0;
+/// The window of settings (§4.12, `WindowSize` of the editor of the style): the size it opens at,
+/// and the least the system lets it be resized to, in points.
+pub(crate) const SETTINGS_WINDOW: (f64, f64) = (760.0, 540.0);
+pub(crate) const SETTINGS_WINDOW_LEAST: (f64, f64) = (560.0, 420.0);
+/// The other windows of the editor (`WindowSize` of the editor of the style), each the size it
+/// opens at and the least it is resized to, in points: the modules, a new document, the licences.
+pub(crate) const MODULES_WINDOW: ((f64, f64), (f64, f64)) = ((640.0, 560.0), (420.0, 320.0));
+pub(crate) const NEW_DOCUMENT_WINDOW: ((f64, f64), (f64, f64)) = ((860.0, 680.0), (720.0, 520.0));
+pub(crate) const LICENCES_WINDOW: ((f64, f64), (f64, f64)) = ((720.0, 600.0), (480.0, 360.0));
+/// The columns of the table of the licences after the name: the version, the licence.
+pub(crate) const LICENCE_COLUMNS: [f64; 2] = [90.0, 200.0];
+/// The side of a tile of a template of a new document.
+pub(crate) const TEMPLATE_TILE: f64 = 112.0;
+/// The library: the column of its kinds (its share of the panel, at least and at most, in
+/// points), the side of a tile of a template, the column of what is chosen, in points.
+pub(crate) const LIBRARY_KINDS: (f64, f64, f64) = (0.22, 144.0, 224.0);
+pub(crate) const LIBRARY_TILE: f64 = 80.0;
+pub(crate) const LIBRARY_PREVIEW: f64 = 240.0;
+/// The glyph of the kind of a template on its picture, in points.
+pub(crate) const PREVIEW_GLYPH: f64 = 48.0;
 /// A switch: its width and its height.
 pub(crate) const TOGGLE_WIDTH: f64 = 26.0;
 pub(crate) const TOGGLE_HEIGHT: f64 = 14.0;
-/// What is at rest stays dim: the share of a grey control that is not in the engine yet.
-pub(crate) const DIM_SHARE: u8 = 102;
 
 /// The width of an edge or a rule, in pixels.
 pub(crate) const EDGE_PIXELS: i64 = 1;

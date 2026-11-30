@@ -29,25 +29,29 @@ use t3dd_ecs::EntityHandle;
 use t3dd_math::Vec3;
 
 use crate::args::{self, Options, Parsed};
+use crate::asks::{self, Pending, Question};
 use crate::canvas::{Canvas, pixel_count};
 use crate::command::{self, Action, Log, Source};
 use crate::config::{Config, ConfigIntent};
 use crate::editor::{self, Sizes, Zones};
+use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::input;
 use crate::labels::{self, Label, Language};
 use crate::panels::{self, DetailTexts, Folds, Project, TreeRows};
-use crate::presenter::{self, Presenter, Shown};
+use crate::panes::{Pane, PaneKind, Place};
+use crate::presenter::{self, Gpu, Presenter, Shown};
 use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
-use crate::session::{Host, PanelId, Session};
+use crate::session::{Host, PanelId, PanelZone, Session, WindowKind};
 use crate::shell::{self, FrameState, MENUS};
 use crate::snapshot;
 use crate::space::{self, Shot, Space};
+use crate::surfaces::{Owner, SurfaceHost};
 use crate::swarm::{self, EntityKind, EntityValues, Swarm};
 use crate::sysmenu::{self, SystemMenu};
 use crate::text::Text;
-use crate::ui::{Edge, Hit, Inputs, Layer, Look, Paint, Rect, Ui};
-use crate::viewbar::{self, BarState};
+use crate::ui::{Edge, Hit, Inputs, Look, Paint, Rect, Ui};
+use crate::view_tools::{self, ToolAsk, ViewTools};
 use crate::widgets::{self, Intent};
 
 /// The title of the window: the mark alone; the figures are in the header.
@@ -73,9 +77,6 @@ const WHEEL_POINTS_PER_STEP: f64 = 40.0;
 /// Where the self-test points away from any button and from the box of the scene: these shares
 /// of the view across and down.
 const AWAY_SHARE: (f64, f64) = (0.3, 0.8);
-
-/// The rows of the menu of a click of the right button on an actor.
-const CONTEXT_ROWS: usize = 5;
 
 /// The room of a text of the frame, in bytes.
 const TEXT_BYTES: usize = 128;
@@ -201,6 +202,33 @@ impl Stats {
     }
 }
 
+/// Who asked a question, and hears its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asker {
+    /// The window of settings, closing on values not applied.
+    Settings,
+    /// The window of the modules, switching off the module of this place.
+    Module(usize),
+}
+
+/// A question open.
+#[derive(Debug)]
+enum Open {
+    /// An alert of the system, whose answer comes later.
+    Alert(Pending<bool>),
+    /// While the self-test runs, which answers it itself (it cannot press the system's alert).
+    Test,
+}
+
+/// The system's box to choose a folder, open.
+#[derive(Debug)]
+enum Picking {
+    /// The system's box, whose answer comes later.
+    Box(Pending<Option<std::path::PathBuf>>),
+    /// While the self-test runs, which answers it itself.
+    Test,
+}
+
 /// A drag under way.
 #[derive(Debug, Clone, Copy)]
 enum Drag {
@@ -225,12 +253,14 @@ type ChosenShown = ([f32; 3], swarm::Tint, bool);
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct PanelsShown {
     chosen: (Option<EntityHandle>, Option<ChosenShown>),
-    panels: [bool; 5],
+    panels: [bool; crate::session::PANEL_COUNT],
     moving: bool,
     tree: usize,
     files: (Option<u32>, bool),
     filters: usize,
     world: (u64, bool),
+    /// Whether a world is being made: a task the status bar shows.
+    making: bool,
     history: (usize, usize),
     fullscreen: bool,
 }
@@ -248,7 +278,6 @@ struct Texts {
     readout: String,
     counts: String,
     camera: String,
-    bar: [String; 5],
     items: String,
 }
 
@@ -276,11 +305,12 @@ struct Running {
     /// the position under way: the actor, where it was, where it is now.
     inputs: Inputs,
     focus: Option<Hit>,
+    /// Whether the pointer was over the panel of things to place, over the bar of the browser.
+    over_browser: bool,
+    over_shelves: bool,
     gesture: Option<(EntityHandle, Vec3, Vec3)>,
     /// Whether the main button of the mouse is down.
     button_down: bool,
-    /// The menu of a click of the right button, if one is open: where, and its rows.
-    context: Option<((i64, i64), [shell::Row; CONTEXT_ROWS])>,
     /// The version of the log the layer shows.
     log_painted: u64,
     /// The time of each part of an image while images follow one another (the boundary and the
@@ -291,26 +321,39 @@ struct Running {
     readout_changed: bool,
     /// Whether the window was last asked to fill the screen by the command.
     fullscreen_asked: bool,
-    /// The tooltip of the window (§4.14), the instant the clock of its delay counts from, and
-    /// when the piece under the mouse started to be.
-    tooltip: widgets::Tooltip,
     /// The window of settings, while it is open, and the page it opens on.
     config: Option<Config>,
+    /// The window of the system the settings are drawn in, while they are open (DEC-275).
+    settings_pane: Option<Pane>,
     config_page: Option<PageId>,
-    origin: Instant,
-    hovered_since: Option<Instant>,
+    /// The line of the window of settings whose control is pressed at its opening (`--open`).
+    config_press: Option<String>,
+    /// What a control opens over the content (a list, a picker), in a window of the system of
+    /// its own (DEC-275). The tooltips are the system's on this system: none is drawn here.
+    surface: SurfaceHost,
+    /// Whether a window of the editor lost the focus since the last turn of the loop: whether
+    /// the application is still the active one is read again.
+    focus_lost: bool,
+    /// The window of the editor that last said it took the focus, while it holds it.
+    focused: Option<WindowId>,
+    /// The bars of tools over the view, and the bar the pointer was over, if one.
+    tools: ViewTools,
+    over_tools: Option<view_tools::Bar>,
+    /// The item of a bar of tools under the pointer, and where it lies: its tooltip.
+    tool_tip: Option<(view_tools::Bar, usize, widgets::Rect)>,
     folds: Folds,
-    open_menu: Option<usize>,
     tree_rows: TreeRows,
     details: DetailTexts,
+    /// How far the panel of the game mode is scrolled down.
+    game_scroll: panels::Scroll,
     texts: Texts,
     project: Project,
     log: Log,
     language: Language,
-    menus_in_window: bool,
-    title_bar: bool,
+    /// The language the editor opened in: the one « System » gives back.
+    opening_language: Language,
     zoom: f64,
-    system_menu: Option<SystemMenu>,
+    system_menu: SystemMenu,
     /// Whether an image is asked: an event came, a command plays, the window changed.
     woken: bool,
     /// Images composed since the opening.
@@ -330,6 +373,20 @@ struct Running {
     modifiers: ModifiersState,
     occluded: bool,
     proxy: EventLoopProxy<Wake>,
+    /// The question asked, waiting to be shown; then the question open, an alert of the system
+    /// attached to the window that asked (its answer read at each turn), which alone takes the
+    /// input while it is open; and who asked it.
+    asked: Option<(Question, Asker)>,
+    question: Option<Open>,
+    asker: Asker,
+    /// Whether the system's box to choose a folder was asked, and the box open.
+    folder_asked: bool,
+    picking: Option<Picking>,
+    /// The other windows of the editor open (the modules, a new document, the licences).
+    windows: Vec<EditorWindow>,
+    /// The one device every window presents through: last, so that it ends after every
+    /// presenter.
+    gpu: Gpu,
 }
 
 impl Running {
@@ -370,6 +427,14 @@ impl Running {
     /// The density of the interface: the screen's, times the zoom.
     fn scale(&self) -> f64 {
         self.window.scale_factor() * self.zoom
+    }
+
+    /// The look of the controls at the density of the window, numbers written with the decimal
+    /// sign of its language.
+    fn chart(&self) -> widgets::Look {
+        let mut look = widgets::Look::chart(self.scale());
+        look.decimal = self.language.decimal_sign();
+        look
     }
 
     /// Calls the command of `action`, played by `source`: applied at the next boundary; an image
@@ -414,31 +479,861 @@ impl Running {
         if let Some(asked) = editor.asked_world.take() {
             self.make_world(asked);
         }
-        self.follow_settings();
-        if let Some(menu) = &self.system_menu {
-            menu.follow(&self.session.editor, self.session.swarm.paused());
-        }
+        self.follow_settings(event_loop);
+        self.follow_windows(event_loop);
+        self.system_menu
+            .follow(&self.session.editor, self.session.swarm.paused());
     }
 
     /// Opens the window of settings when a command asked it, closes it when one asked that, and
     /// shows in it the values the commands just wrote.
-    fn follow_settings(&mut self) {
+    fn follow_settings(&mut self, event_loop: &ActiveEventLoop) {
         let open = self.session.editor.settings_open;
         match (&mut self.config, open) {
-            (None, true) => {
-                let bounds = self.bounds();
-                self.inputs.look = widgets::Look::chart(self.scale());
-                let page = self.config_page.take();
-                self.config = Some(Config::open(
-                    &self.session,
-                    (self.language, &self.inputs.look, &self.text),
-                    bounds,
-                    page,
-                ));
+            (None, true) => match self.open_settings_pane(event_loop) {
+                Ok(pane) => {
+                    let bounds = pane.bounds();
+                    self.settings_pane = Some(pane);
+                    self.inputs.look = self.chart();
+                    let page = self.config_page.take();
+                    let mut config = Config::open(
+                        &self.session,
+                        (self.language, &self.inputs.look, &self.text),
+                        bounds,
+                        page,
+                    );
+                    if let Some(name) = self.config_press.take()
+                        && !config.press(&name, (&self.text, &self.inputs.look), &self.session)
+                    {
+                        eprintln!("p2-apercu: --open: no line {name} shown whole on the page");
+                    }
+                    self.config = Some(config);
+                }
+                Err(message) => {
+                    eprintln!("p2-apercu: {message}");
+                    self.session.editor.settings_open = false;
+                }
+            },
+            (Some(_), false) => {
+                self.config = None;
+                self.asked = None;
+                self.question = None;
+                if let Some(pane) = self.settings_pane.take()
+                    && let Err(message) = pane.close(&mut self.gpu)
+                {
+                    eprintln!("p2-apercu: {message}");
+                }
             }
-            (Some(_), false) => self.config = None,
-            (Some(config), true) => config.sync(&self.session),
+            (Some(config), true) => {
+                config.sync(&self.session);
+                if let Some(pane) = self.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+            }
             (None, false) => {}
+        }
+        if std::mem::take(&mut self.session.editor.settings_front)
+            && let Some(pane) = self.settings_pane.as_ref()
+        {
+            pane.window.focus_window();
+        }
+        self.follow_language();
+    }
+
+    /// The window of the system of the settings: its frame and its title the system's, its
+    /// content the size of the style's window, centred over the editor.
+    fn open_settings_pane(&mut self, event_loop: &ActiveEventLoop) -> Result<Pane, String> {
+        let kind = PaneKind::Window {
+            title: Label::SetTitle.text(self.language),
+            least: crate::theme::SETTINGS_WINDOW_LEAST,
+        };
+        let size = crate::theme::SETTINGS_WINDOW;
+        let zoom = self.zoom;
+        Pane::open(
+            (event_loop, &mut self.gpu),
+            kind,
+            Place::Centred(&self.window),
+            (size.0 * zoom, size.1 * zoom),
+            main_marker()?,
+        )
+    }
+
+    /// The system's button closed the window of the editor at `index`.
+    fn close_window_by_system(&mut self, index: usize) {
+        if let Some(kind) = self.windows.get(index).map(|window| window.kind) {
+            self.call(Action::Window(kind, false), Source::Button);
+        }
+    }
+
+    /// The system's button closed the window of settings: Cancel, what waits is dropped with the
+    /// window, nothing is asked.
+    fn close_settings_by_system(&mut self) {
+        self.call(Action::Settings(false), Source::Button);
+    }
+
+    /// The content of the window of settings, in its own pixels.
+    fn settings_bounds(&self) -> widgets::Rect {
+        self.settings_pane
+            .as_ref()
+            .map_or_else(|| self.bounds(), Pane::bounds)
+    }
+
+    /// Draws the window of settings into its own window, if it is open and what it shows
+    /// changed; then presents it.
+    fn draw_settings(&mut self) -> Result<(), String> {
+        let (Some(pane), Some(config)) = (self.settings_pane.as_mut(), self.config.as_mut()) else {
+            return Ok(());
+        };
+        pane.begin(&mut self.gpu, main_marker()?)?;
+        let bounds = pane.bounds();
+        config.resize(bounds, &self.text, &self.inputs.look);
+        config.draw(&mut pane.canvas, (&self.text, &self.inputs.look));
+        pane.present(&mut self.gpu)
+    }
+
+    /// What a control of a window opens over the content now, if anything: whose it is, the
+    /// surface it gives, and whether it opens from the window of settings (else the main
+    /// window).
+    fn surface_asked(&mut self) -> Option<(Owner, widgets::Surface, bool)> {
+        if let Some(surface) = self
+            .config
+            .as_ref()
+            .and_then(|config| config.surface((&self.text, &self.inputs.look)))
+        {
+            return Some((Owner::Settings, surface, true));
+        }
+        let setup = (&self.text, &self.inputs.look);
+        let state = (self.session.editor.moving, self.language);
+        for bar in view_tools::Bar::ALL {
+            if let Some(surface) = self.tools.surface(bar, setup, state) {
+                return Some((Owner::Tools(bar), surface, false));
+            }
+        }
+        let catalog = panels::Palette(self.language);
+        let all = Label::CategoryAll.text(self.language);
+        if let Some(surface) = self.inputs.shelves.surface(setup, (&catalog, all)) {
+            return Some((Owner::Shelves, surface, false));
+        }
+        let (lines, count) = shell::project_lines(
+            self.language,
+            (&self.project.name, &self.inputs.recent_projects),
+        );
+        let list = (widgets::Level::List, widgets::Rect::default());
+        if let Some(surface) = self
+            .inputs
+            .project_menu
+            .surface(list, setup, &lines[..count])
+        {
+            return Some((Owner::Project, surface, false));
+        }
+        if let Some(rect) = self.ui.rect_of(Hit::Browser) {
+            let words = panels::browser_words(self.language);
+            let orders = panels::browser_orders(self.language);
+            let view = panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
+            let bar = (rect.control(), widgets::BarLay::Header);
+            if let Some(surface) = self.inputs.browser.surface(setup, bar, (&view, &words)) {
+                return Some((Owner::Browser, surface, false));
+            }
+        }
+        let colour = (0..)
+            .zip(self.inputs.colours.iter())
+            .find_map(|(place, field)| {
+                let rect = self.ui.rect_of(Hit::Colour(place))?;
+                let surface = field.surface(&self.inputs.look, rect.control())?;
+                Some((Owner::Colour(place), surface))
+            });
+        let list = || {
+            (0..)
+                .zip(self.inputs.lists.iter())
+                .find_map(|(place, select)| {
+                    if !select.is_open() {
+                        return None;
+                    }
+                    let (words, count, chosen) = self.list_choices(place);
+                    let surface = select.surface(setup, (&words[..count], chosen))?;
+                    Some((Owner::List(place), surface))
+                })
+        };
+        let model = || {
+            let rect = self.ui.rect_of(Hit::Model)?;
+            let surface = self.inputs.model.surface(
+                &self.inputs.look,
+                rect.control(),
+                &panels::SampleModels,
+            )?;
+            Some((Owner::Model, surface))
+        };
+        let asset = || {
+            (0..)
+                .zip(self.inputs.assets.iter())
+                .find_map(|(place, field)| {
+                    let rect = self.ui.rect_of(Hit::Asset(place))?;
+                    let files = crate::sample_data::ASSET_FILES.get(usize::from(place))?;
+                    let surface = field.surface(setup, rect.control(), files)?;
+                    Some((Owner::Asset(place), surface))
+                })
+        };
+        colour
+            .or_else(list)
+            .or_else(model)
+            .or_else(asset)
+            .map(|(owner, surface)| (owner, surface, false))
+    }
+
+    /// The choices of the list of place `place`, their count, and the one chosen.
+    fn list_choices(&self, place: u8) -> ([&'static str; panels::LIST_CHOICES_MOST], usize, usize) {
+        let chosen = &self.inputs.list_chosen;
+        panels::list_choices(place, self.language, (&self.session.samples, chosen))
+    }
+
+    /// The choice `now` of the list of place `place`: written by the command of the settings
+    /// when it sets one, else kept by the list.
+    fn choose_in_list(&mut self, place: u8, now: usize) {
+        match panels::list_setting(place) {
+            Some((_, name)) => self.call_setting(name.to_owned(), Some(now.to_string())),
+            None => {
+                let chosen = &mut self.inputs.list_chosen;
+                // Another family: its operations, the first chosen.
+                if place == panels::LIST_GEN_FAMILY
+                    && chosen.get(usize::from(place)) != Some(&now)
+                    && let Some(operation) = chosen.get_mut(usize::from(panels::LIST_GEN_OPERATION))
+                {
+                    *operation = 0;
+                }
+                if let Some(chosen) = chosen.get_mut(usize::from(place)) {
+                    *chosen = now;
+                }
+            }
+        }
+        self.layer_stale = true;
+    }
+
+    /// What the field of a file of place `place` meant: a file of example chosen is kept.
+    fn take_asset(&mut self, place: u8, intent: widgets::AssetIntent) {
+        if let widgets::AssetIntent::Chosen(index) = intent
+            && let Some(chosen) = self.inputs.asset_chosen.get_mut(usize::from(place))
+        {
+            *chosen = Some(index);
+        }
+    }
+
+    /// Opens, moves or hides the surface as the controls ask now. Each turn of the loop, so that
+    /// a change of a control is followed at once.
+    fn follow_surfaces(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        let main = main_marker()?;
+        let (opener, asked) = match self.surface_asked() {
+            Some((owner, surface, true)) => (
+                self.settings_pane
+                    .as_ref()
+                    .map_or(&self.window, |pane| &pane.window),
+                Some((owner, surface)),
+            ),
+            Some((owner, surface, false)) => (&self.window, Some((owner, surface))),
+            None => (&self.window, None),
+        };
+        self.surface
+            .follow((event_loop, &mut self.gpu, main), opener, asked)?;
+        self.surface.request();
+        Ok(())
+    }
+
+    /// Gives `event`, in the pixels of the surface open, to the control that opened it, and plays
+    /// what it asks.
+    fn give_surface(&mut self, event: widgets::Event<'_>) {
+        let size = self.surface.size();
+        let setup = (&self.text, &self.inputs.look);
+        match self.surface.owner() {
+            Some(Owner::Settings) => {
+                if let Some(config) = self.config.as_mut() {
+                    config.event_surface(event, setup, size);
+                }
+                if let Some(pane) = self.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+            }
+            Some(Owner::Colour(place)) => {
+                let intent = match self.inputs.colours.get_mut(usize::from(place)) {
+                    Some(field) => field.event_surface(event, setup, size),
+                    None => widgets::ColorIntent::None,
+                };
+                // The colour is final: one command, one step of undo.
+                if let widgets::ColorIntent::Committed([blue, green, red, _]) = intent {
+                    self.call(Action::Colour([red, green, blue]), Source::Mouse);
+                }
+                // Closed (a choice, Escape, a value given up): the field gives the focus back.
+                if !self
+                    .inputs
+                    .colours
+                    .get(usize::from(place))
+                    .is_some_and(widgets::ColorField::is_open)
+                {
+                    self.focus = None;
+                }
+                self.layer_stale = true;
+            }
+            Some(Owner::List(place)) => {
+                let (words, count, chosen) = self.list_choices(place);
+                let look = self.inputs.look;
+                let intent = match self.inputs.lists.get_mut(usize::from(place)) {
+                    Some(select) => {
+                        select.event_surface(event, &look, (&words[..count], chosen), size)
+                    }
+                    None => Intent::None,
+                };
+                if let Intent::Chosen(now) = intent {
+                    self.choose_in_list(place, now);
+                }
+                self.layer_stale = true;
+            }
+            Some(Owner::Model) => {
+                let look = self.inputs.look;
+                let intent = self.inputs.model.event_surface(
+                    event,
+                    (&self.text, &look),
+                    &panels::SampleModels,
+                    size,
+                );
+                if let widgets::ModelIntent::Chosen(index) = intent {
+                    self.inputs.model_chosen = index;
+                }
+                self.layer_stale = true;
+            }
+            Some(Owner::Asset(place)) => {
+                let look = self.inputs.look;
+                let files = crate::sample_data::ASSET_FILES
+                    .get(usize::from(place))
+                    .copied()
+                    .unwrap_or(&[]);
+                let intent = match self.inputs.assets.get_mut(usize::from(place)) {
+                    Some(field) => field.event_surface(event, (&self.text, &look), files, size),
+                    None => widgets::AssetIntent::None,
+                };
+                self.take_asset(place, intent);
+                self.layer_stale = true;
+            }
+            Some(Owner::Tools(bar)) => {
+                let state = (self.session.editor.moving, self.language);
+                let look = self.inputs.look;
+                let ask = self.tools.event_surface(bar, event, &look, (state, size));
+                self.play_tools(ask);
+            }
+            Some(Owner::Project) => {
+                let (lines, count) = shell::project_lines(
+                    self.language,
+                    (&self.project.name, &self.inputs.recent_projects),
+                );
+                let look = self.inputs.look;
+                let at = (widgets::Level::List, event);
+                let intent =
+                    self.inputs
+                        .project_menu
+                        .event_surface(at, &look, &lines[..count], size);
+                self.take_project(intent);
+            }
+            Some(Owner::Browser) => {
+                let rect = self.ui.rect_of(Hit::Browser).unwrap_or_default().control();
+                let words = panels::browser_words(self.language);
+                let orders = panels::browser_orders(self.language);
+                let view =
+                    panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
+                let look = self.inputs.look;
+                let intent = self.inputs.browser.event_surface(
+                    event,
+                    (&self.text, &look),
+                    (rect, widgets::BarLay::Header),
+                    (&view, &words),
+                    size,
+                );
+                self.take_browser(intent);
+                self.layer_stale = true;
+            }
+            Some(Owner::Shelves) => {
+                let catalog = panels::Palette(self.language);
+                let all = Label::CategoryAll.text(self.language);
+                let look = self.inputs.look;
+                let intent = self
+                    .inputs
+                    .shelves
+                    .event_surface(event, &look, (&catalog, all), size);
+                self.take_shelf(intent);
+            }
+            None => {}
+        }
+        self.surface.touch();
+        self.woken = true;
+    }
+
+    /// Draws the surface open, if one is, by the control that opened it; then presents it.
+    fn draw_surface(&mut self) -> Result<(), String> {
+        let main = main_marker()?;
+        let setup = (&self.text, &self.inputs.look);
+        match self.surface.owner() {
+            Some(Owner::Settings) => {
+                let Some(config) = self.config.as_mut() else {
+                    return Ok(());
+                };
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    config.draw_surface(canvas, setup, size);
+                })
+            }
+            Some(Owner::Colour(place)) => {
+                let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
+                    return Ok(());
+                };
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    field.draw_surface(canvas, setup, size);
+                })
+            }
+            Some(Owner::List(place)) => {
+                let (words, count, chosen) = self.list_choices(place);
+                let Some(select) = self.inputs.lists.get(usize::from(place)) else {
+                    return Ok(());
+                };
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    select.draw_surface(canvas, setup, (&words[..count], chosen), size);
+                })
+            }
+            Some(Owner::Model) => {
+                let placeholder = Label::Search.text(self.language);
+                let model = &mut self.inputs.model;
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    model.draw_surface(canvas, setup, &panels::SampleModels, placeholder, size);
+                })
+            }
+            Some(Owner::Asset(place)) => {
+                let files = crate::sample_data::ASSET_FILES
+                    .get(usize::from(place))
+                    .copied()
+                    .unwrap_or(&[]);
+                let Some(field) = self.inputs.assets.get_mut(usize::from(place)) else {
+                    return Ok(());
+                };
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    field.draw_surface(canvas, setup, files, size);
+                })
+            }
+            Some(Owner::Tools(bar)) => {
+                let state = (self.session.editor.moving, self.language);
+                let tools = &mut self.tools;
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    tools.draw_surface(bar, canvas, setup, (state, size));
+                })
+            }
+            Some(Owner::Project) => {
+                let (lines, count) = shell::project_lines(
+                    self.language,
+                    (&self.project.name, &self.inputs.recent_projects),
+                );
+                let menu = &self.inputs.project_menu;
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    let lines = &lines[..count];
+                    menu.draw_surface((widgets::Level::List, canvas), setup, lines, size);
+                })
+            }
+            Some(Owner::Browser) => {
+                let rect = self.ui.rect_of(Hit::Browser).unwrap_or_default().control();
+                let words = panels::browser_words(self.language);
+                let orders = panels::browser_orders(self.language);
+                let view =
+                    panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
+                let browser = &self.inputs.browser;
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    browser.draw_surface(
+                        canvas,
+                        setup,
+                        (rect, widgets::BarLay::Header),
+                        (&view, &words),
+                        size,
+                    );
+                })
+            }
+            Some(Owner::Shelves) => {
+                let catalog = panels::Palette(self.language);
+                let all = Label::CategoryAll.text(self.language);
+                let shelves = &self.inputs.shelves;
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    shelves.draw_surface(canvas, setup, (&catalog, all), size);
+                })
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Presses the line of the collections from its end, step by step, until a press makes a
+    /// collection (its « + », at its end): the self-test, which knows not where the line lays it.
+    fn press_new_collection(&mut self) -> Result<(), String> {
+        let rect = self
+            .ui
+            .rect_of(Hit::Collections)
+            .ok_or("no line of the collections")?;
+        let made = self.inputs.collections.len();
+        let step = usize::try_from((self.inputs.look.gap / 2).max(1)).unwrap_or(1);
+        let y = (rect.y + rect.height / 2) as f32;
+        let mods = widgets::Mods::default();
+        for x in (rect.x..rect.right()).rev().step_by(step) {
+            let point = (x as f32, y);
+            self.focus = Some(Hit::Collections);
+            for event in [
+                widgets::Event::Move(point, mods),
+                widgets::Event::Down(point, mods),
+                widgets::Event::Up(point, mods),
+            ] {
+                self.give_focused(event);
+            }
+            if self.inputs.collections.len() > made {
+                return Ok(());
+            }
+        }
+        Err("no press on the line of the collections made one".to_owned())
+    }
+
+    /// Presses the bar of the content browser from its start, step by step, until a press opens
+    /// a menu of it (its order, the first after its search): the self-test, which knows not
+    /// where the bar lays its parts. A press that changed the view fails it.
+    fn open_browser_menu(&mut self) -> Result<(), String> {
+        let rect = self
+            .ui
+            .rect_of(Hit::Browser)
+            .ok_or("no bar of the browser drawn")?;
+        let grid = self.inputs.files_grid;
+        let step = usize::try_from((self.inputs.look.gap / 2).max(1)).unwrap_or(1);
+        let y = (rect.y + rect.height / 2) as f32;
+        let mods = widgets::Mods::default();
+        self.focus = Some(Hit::Browser);
+        for x in (rect.x..rect.right()).step_by(step) {
+            let point = (x as f32, y);
+            self.give_browser(widgets::Event::Down(point, mods));
+            self.give_browser(widgets::Event::Up(point, mods));
+            if self.inputs.files_grid != grid {
+                return Err("a press on the bar of the browser changed its view".to_owned());
+            }
+            if self
+                .surface_asked()
+                .is_some_and(|(owner, ..)| owner == Owner::Browser)
+            {
+                return Ok(());
+            }
+        }
+        Err("no press on the bar of the browser opened a menu".to_owned())
+    }
+
+    /// Gives `event` to the chooser of the project at `rect`: its menu opens in a window of its
+    /// own; a line chosen plays its command. The focus goes back at the release when no menu is
+    /// open, so that the keys of the editor play again.
+    fn give_project(&mut self, event: widgets::Event<'_>, rect: widgets::Rect) -> bool {
+        let (lines, count) = shell::project_lines(
+            self.language,
+            (&self.project.name, &self.inputs.recent_projects),
+        );
+        let menu = &mut self.inputs.project_menu;
+        let was_open = menu.is_open();
+        let intent = menu.event_button(event, rect, &lines[..count]);
+        let open = menu.is_open();
+        self.take_project(intent);
+        if !open && matches!(event, widgets::Event::Up(..)) {
+            self.focus = None;
+        }
+        was_open || open || event.is_pointer()
+    }
+
+    /// What the menu of the chooser of the project meant: a line chosen plays its command, or
+    /// asks the system's box to choose a folder.
+    fn take_project(&mut self, intent: Intent) {
+        if let Intent::Chosen(line) = intent {
+            match shell::project_ask(line, self.inputs.recent_projects.len()) {
+                Some(shell::ProjectAsk::Play(action)) => self.call(action, Source::Menu),
+                Some(shell::ProjectAsk::Folder) => self.folder_asked = true,
+                None => {}
+            }
+        }
+        self.layer_stale = true;
+        self.woken = true;
+    }
+
+    /// Shows the system's box to choose a folder, when one was asked: the one function every box
+    /// passes through. While the self-test runs (`testing`), none is shown: the test answers it.
+    fn follow_folder(&mut self, testing: bool) {
+        if !std::mem::take(&mut self.folder_asked) {
+            return;
+        }
+        let title = Label::OpenProject.text(self.language);
+        self.picking = Some(if testing {
+            Picking::Test
+        } else {
+            Picking::Box(asks::folder(&self.window, title))
+        });
+    }
+
+    /// Reads the folder the system's box answered, if it did.
+    fn read_folder(&mut self) {
+        let answer = match self.picking.as_mut() {
+            Some(Picking::Box(pending)) => pending.answer(),
+            _ => None,
+        };
+        if let Some(chosen) = answer {
+            self.take_folder(chosen);
+        }
+    }
+
+    /// The folder chosen in the system's box (none: the box was cancelled): the engine opens no
+    /// project yet, so it joins the recent projects of the chooser, the last first.
+    fn take_folder(&mut self, chosen: Option<std::path::PathBuf>) {
+        self.picking = None;
+        self.woken = true;
+        let Some(name) = chosen
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+        else {
+            return;
+        };
+        let recent = &mut self.inputs.recent_projects;
+        recent.retain(|known| *known != name);
+        recent.insert(0, name);
+        recent.truncate(shell::RECENT_MOST);
+    }
+
+    /// Gives `event` to the bar of the content browser, and plays what it means.
+    fn give_browser(&mut self, event: widgets::Event<'_>) {
+        let Some(rect) = self.ui.rect_of(Hit::Browser) else {
+            return;
+        };
+        let words = panels::browser_words(self.language);
+        let orders = panels::browser_orders(self.language);
+        let view = panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
+        let look = self.inputs.look;
+        let intent = self.inputs.browser.event_bar(
+            event,
+            (&self.text, &look),
+            (rect.control(), widgets::BarLay::Header),
+            (&view, &words),
+        );
+        self.take_browser(intent);
+        self.layer_stale = true;
+        self.woken = true;
+    }
+
+    /// What the bar of the content browser means: the search kept by its command, the order
+    /// by its command, the view and the side of the tiles kept by the browser.
+    fn take_browser(&mut self, intent: widgets::BarIntent) {
+        match intent {
+            widgets::BarIntent::Searched => {
+                let words = self.inputs.browser.query().to_owned();
+                self.filter(3, words);
+            }
+            widgets::BarIntent::Order(order) => {
+                let descending = order == 1;
+                if descending != self.session.editor.descending {
+                    self.call(Action::Sort(descending), Source::Button);
+                }
+            }
+            widgets::BarIntent::View(grid) => self.inputs.files_grid = grid,
+            widgets::BarIntent::Tile(side) => self.inputs.files_tile = Some(side),
+            widgets::BarIntent::None => {}
+        }
+    }
+
+    /// Plays what a press in the bars of tools asked; the bars are drawn again with the view.
+    fn play_tools(&mut self, ask: ToolAsk) {
+        if let ToolAsk::Play(action) = ask {
+            self.call(action, Source::Button);
+        }
+        self.woken = true;
+    }
+
+    /// Gives `event` to the bar of tools `bar`: a tool pressed plays its command; a list opened
+    /// keeps the focus (its keys, a press away closing it), else the focus goes back at the
+    /// release, so that the keys of the editor play again.
+    fn give_tools(&mut self, bar: view_tools::Bar, event: widgets::Event<'_>) -> bool {
+        let state = (self.session.editor.moving, self.language);
+        let setup = (&self.text, &self.inputs.look);
+        let was_open = self.tools.surface(bar, setup, state).is_some();
+        let ask = self.tools.event(bar, event, setup, state);
+        let open = self.tools.surface(bar, setup, state).is_some();
+        self.play_tools(ask);
+        if !open && matches!(event, widgets::Event::Up(..)) {
+            self.focus = None;
+        }
+        // A key a list took (Escape that closes it) plays nothing else.
+        was_open || open || event.is_pointer()
+    }
+
+    /// The middle of the item `index` of the bar `bar`, as the bar itself names the item under a
+    /// point (the self-test): the pointer is walked along the bar until the bar names it.
+    fn tool_point(&mut self, bar: view_tools::Bar, index: usize) -> Option<(f64, f64)> {
+        let frame = self.tools.frame(bar)?;
+        let state = (self.session.editor.moving, self.language);
+        let step = (self.inputs.look.gap / 2).max(1);
+        let (along, across) = match bar {
+            view_tools::Bar::Column => (frame.h, frame.w),
+            view_tools::Bar::Row => (frame.w, frame.h),
+        };
+        for at in (0..along).step_by(usize::try_from(step).unwrap_or(1)) {
+            let point = match bar {
+                view_tools::Bar::Column => (frame.x + across / 2, frame.y + at),
+                view_tools::Bar::Row => (frame.x + at, frame.y + across / 2),
+            };
+            let mods = widgets::Mods::default();
+            let moved = widgets::Event::Move((point.0 as f32, point.1 as f32), mods);
+            let setup = (&self.text, &self.inputs.look);
+            let _ = self.tools.event(bar, moved, setup, state);
+            if let Some((found, rect)) = self.tools.tip(bar, setup, state)
+                && found == index
+            {
+                return Some(((rect.x + rect.w / 2) as f64, (rect.y + rect.h / 2) as f64));
+            }
+        }
+        None
+    }
+
+    /// Whether a window of the editor has the focus: the application is the active one.
+    fn active(&self) -> bool {
+        self.window.has_focus()
+            || self.surface.has_focus()
+            || self
+                .settings_pane
+                .as_ref()
+                .is_some_and(|pane| pane.window.has_focus())
+            || self
+                .windows
+                .iter()
+                .any(|window| window.pane.window.has_focus())
+    }
+
+    /// The application is no longer the active one (another came in front, `docs/specs/
+    /// editeur.md`, « Fermeture »): what a control opened over the content closes, as the menus
+    /// of the application do; what was typed in a field stays.
+    fn leave(&mut self) {
+        match self.surface.owner() {
+            Some(Owner::Settings) => {
+                self.give_settings(widgets::Event::FocusLost);
+            }
+            Some(_) => {
+                self.give_focused(widgets::Event::FocusLost);
+                self.focus = None;
+            }
+            None => return,
+        }
+        self.layer_stale = true;
+        self.woken = true;
+    }
+
+    /// What the tooltip of the pointer is read from: the text the system will show (the
+    /// tooltips are the system's here; none is drawn by the preview).
+    fn tip_sources(&self) -> TipSources<'_> {
+        TipSources {
+            config: self.config.as_ref(),
+            over_settings: self
+                .settings_pane
+                .as_ref()
+                .is_some_and(|pane| pane.cursor.is_some()),
+            ui: &self.ui,
+            zones: &self.zones,
+            language: self.language,
+            tool: self.tool_tip,
+        }
+    }
+
+    /// Opens the windows of the editor the commands asked, closes those they closed, brings to
+    /// the front those asked again, and shows in them what the commands changed.
+    fn follow_windows(&mut self, event_loop: &ActiveEventLoop) {
+        for kind in WindowKind::ALL {
+            let place = kind.index();
+            let asked = self.session.editor.windows[place];
+            let open = self.windows.iter().position(|window| window.kind == kind);
+            match (open, asked) {
+                (None, true) => {
+                    let opened = main_marker().and_then(|main| {
+                        EditorWindow::open(
+                            (event_loop, &mut self.gpu),
+                            (&self.window, main),
+                            (kind, self.language, self.zoom),
+                        )
+                    });
+                    match opened {
+                        Ok(window) => self.windows.push(window),
+                        Err(message) => {
+                            eprintln!("p2-apercu: {message}");
+                            self.session.editor.windows[place] = false;
+                        }
+                    }
+                }
+                (Some(index), false) => {
+                    let window = self.windows.swap_remove(index);
+                    if let Err(message) = window.pane.close(&mut self.gpu) {
+                        eprintln!("p2-apercu: {message}");
+                    }
+                }
+                (Some(index), true) => self.windows[index].follow(&self.session.editor.modules),
+                (None, false) => {}
+            }
+            if std::mem::take(&mut self.session.editor.windows_front[place])
+                && let Some(window) = self.windows.iter().find(|window| window.kind == kind)
+            {
+                window.pane.window.focus_window();
+            }
+        }
+    }
+
+    /// Gives `event` to the window of the editor at `index`, in the pixels of its window, and
+    /// plays what it asks.
+    fn give_window(&mut self, index: usize, event: widgets::Event<'_>) {
+        let Some(window) = self.windows.get_mut(index) else {
+            return;
+        };
+        self.woken = true;
+        let look = &self.inputs.look;
+        match window.event(event, (&self.text, look), &self.session.editor.modules) {
+            Some(Asked::Call(action)) => self.call(action, Source::Button),
+            Some(Asked::Question(question, place)) => {
+                self.asked = Some((question, Asker::Module(place)));
+            }
+            None => {}
+        }
+    }
+
+    /// The language the line of the language of the window of settings asks: the one the editor
+    /// opened in for « System », else the one chosen.
+    fn language_asked(&self) -> Language {
+        let chosen = crate::sample_data::Samples::rank("general.language")
+            .and_then(|rank| self.session.samples.value(rank));
+        match chosen {
+            Some(crate::sample_data::Value::Choice(rank)) if *rank > 0 => {
+                Language::of_rank(usize::from(*rank) - 1).unwrap_or(self.opening_language)
+            }
+            _ => self.opening_language,
+        }
+    }
+
+    /// The language applied changes the whole window: its panels, its menus, the window of
+    /// settings (at the same place, on the same page), its title.
+    fn follow_language(&mut self) {
+        let asked = self.language_asked();
+        if asked == self.language {
+            return;
+        }
+        self.language = asked;
+        self.layer_stale = true;
+        self.woken = true;
+        self.window.set_title(TITLE.text(asked));
+        match SystemMenu::install(asked, &self.session.editor, self.session.swarm.paused()) {
+            Ok(menu) => self.system_menu = menu,
+            Err(message) => eprintln!("p2-apercu: {message}"),
+        }
+        let bounds = self.settings_bounds();
+        if let Some(pane) = self.settings_pane.as_mut() {
+            pane.window.set_title(Label::SetTitle.text(asked));
+            pane.stale = true;
+        }
+        for window in &mut self.windows {
+            window.set_language(asked);
+        }
+        if let Some(config) = self.config.as_ref() {
+            self.config = Some(config.in_language(
+                &self.session,
+                (asked, &self.inputs.look, &self.text),
+                bounds,
+            ));
         }
     }
 
@@ -448,20 +1343,33 @@ impl Running {
         widgets::Rect::new(0, 0, i64::from(size.width), i64::from(size.height))
     }
 
+    /// A row of a menu of the system was clicked: its command plays.
+    fn menu_event(&mut self, event: &muda::MenuEvent) {
+        let action = sysmenu::place_of(event)
+            .and_then(|(menu, row)| MENUS.get(menu).and_then(|(_, rows)| rows.get(row)))
+            .and_then(|row| row.action(&self.session.editor));
+        if let Some(action) = action {
+            self.call(action, Source::Menu);
+        }
+    }
+
+    /// Whether the picker of a field of colour is open: it takes the mouse wherever it is.
+    fn picker_open(&self) -> bool {
+        self.inputs.colours.iter().any(widgets::ColorField::is_open)
+    }
+
     /// Gives `event` to the window of settings, if it is open, and plays what it asks; whether it
     /// took it (an open window takes every event: it is modal).
     fn give_settings(&mut self, event: widgets::Event<'_>) -> bool {
-        let bounds = self.bounds();
+        if let Some(pane) = self.settings_pane.as_mut() {
+            pane.stale = true;
+        }
         let Some(config) = self.config.as_mut() else {
             return false;
         };
-        let intent = config.event(
-            event,
-            (&self.text, &self.inputs.look),
-            bounds,
-            &self.session,
-        );
+        let intent = config.event(event, (&self.text, &self.inputs.look), &self.session);
         self.woken = true;
+        self.surface.touch();
         match intent {
             ConfigIntent::None => {}
             ConfigIntent::Close => self.call(Action::Settings(false), Source::Button),
@@ -473,8 +1381,90 @@ impl Running {
                     self.call(Action::Settings(false), Source::Button);
                 }
             }
+            ConfigIntent::Ask(words) => {
+                self.asked = Some((Question::of(words), Asker::Settings));
+            }
         }
         true
+    }
+
+    /// Shows the question asked, as an alert of the system attached to the window that asked:
+    /// the one function every question passes through. While the self-test runs (`testing`), no
+    /// alert is shown: the test answers it ([`Self::answer_question`]).
+    fn follow_question(&mut self, testing: bool) {
+        let Some((question, asker)) = self.asked.take() else {
+            return;
+        };
+        let over = match asker {
+            Asker::Settings => self.settings_pane.as_ref().map(|pane| &pane.window),
+            Asker::Module(_) => self
+                .windows
+                .iter()
+                .find(|window| window.kind == WindowKind::Modules)
+                .map(|window| &window.pane.window),
+        };
+        self.question = Some(if testing {
+            Open::Test
+        } else {
+            Open::Alert(asks::alert(&question, over.unwrap_or(&self.window)))
+        });
+        self.asker = asker;
+    }
+
+    /// Reads the answer of the alert open, if the system gave it.
+    fn read_answer(&mut self) {
+        let answer = match self.question.as_mut() {
+            Some(Open::Alert(pending)) => pending.answer(),
+            _ => None,
+        };
+        if let Some(acts) = answer {
+            self.answer_question(acts);
+        }
+    }
+
+    /// The question was answered (`drop`: by the button that acts, else it keeps): the window
+    /// that asked hears the answer.
+    fn answer_question(&mut self, drop: bool) {
+        if self.question.take().is_none() {
+            return;
+        }
+        self.woken = true;
+        if let Asker::Module(place) = self.asker {
+            if let Some(window) = self
+                .windows
+                .iter_mut()
+                .find(|window| window.kind == WindowKind::Modules)
+            {
+                window.pane.stale = true;
+                window.pane.window.focus_window();
+            }
+            if drop {
+                // Off, with the modules on that need it.
+                let along = editor_windows::dependents(place, &self.session.editor.modules);
+                let off = along
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, on)| **on)
+                    .map(|(one, _)| one)
+                    .chain(std::iter::once(place));
+                for one in off {
+                    if let Ok(one) = u32::try_from(one) {
+                        self.call(Action::Module(one, false), Source::Button);
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(pane) = self.settings_pane.as_mut() {
+            pane.stale = true;
+            pane.window.focus_window();
+        }
+        let Some(config) = self.config.as_mut() else {
+            return;
+        };
+        if config.answer(drop, &self.session) == ConfigIntent::Close {
+            self.call(Action::Settings(false), Source::Button);
+        }
     }
 
     /// Calls the command that gives the setting `name` the value `value` (in words), or puts it
@@ -519,6 +1509,7 @@ impl Running {
             files: (editor.folder, editor.descending),
             filters: editor.filters.iter().map(String::len).sum(),
             world: (self.session.swarm.entities(), self.session.swarm.paused()),
+            making: self.session.editor.making.is_some(),
             history: editor.history.depths(),
             fullscreen: editor.fullscreen,
         }
@@ -672,33 +1663,36 @@ impl Running {
         nearest.map(|(_, point, entity)| (point, entity))
     }
 
-    /// The milliseconds from the opening to `now`: the clock of the tooltip.
-    fn millis(&self, now: Instant) -> u64 {
-        u64::try_from((now - self.origin).as_millis()).unwrap_or(u64::MAX)
+    /// Gives `event` to the panel of things to place; a thing taken is placed, if the engine
+    /// places it.
+    fn give_shelves(&mut self, event: widgets::Event<'_>) {
+        let Some(rect) = self.ui.rect_of(Hit::Shelves) else {
+            return;
+        };
+        let catalog = panels::Palette(self.language);
+        let all = Label::CategoryAll.text(self.language);
+        let intent = self.inputs.shelves.event_listed(
+            event,
+            (&self.text, &self.inputs.look),
+            rect.control(),
+            (&catalog, all),
+        );
+        self.take_shelf(intent);
     }
 
-    /// When the tooltip of the piece under the mouse opens, if it is not open yet.
-    fn tooltip_due(&self) -> Option<Instant> {
-        let since = self.hovered_since?;
-        let due = since + Duration::from_millis(self.inputs.look.tooltip_delay);
-        (self.tooltip.shown().is_none()).then_some(due)
-    }
-
-    /// What the tooltip of the piece `hit` says: its name, its shortcut, and what it does or
-    /// why it cannot.
-    fn tip_of(&self, hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
-        Some(match hit {
-            Hit::Act(action @ Action::Settings(true)) => (
-                action.label(),
-                command::shortcut(action),
-                Some(Label::SetHelp),
-            ),
-            Hit::Act(action) => (action.label(), command::shortcut(action), None),
-            Hit::Inert(_) => (Label::NotYet, None, None),
-            Hit::Search(_) => (Label::Search, None, None),
-            Hit::Field(_) => (Label::FieldPosition, None, None),
-            _ => return None,
-        })
+    /// What the panel of things to place meant: drawn again only when what it shows changed; a
+    /// thing taken is placed, if the engine places it.
+    fn take_shelf(&mut self, intent: widgets::ShelfIntent) {
+        if intent == widgets::ShelfIntent::None {
+            return;
+        }
+        self.layer_stale = true;
+        self.woken = true;
+        if let widgets::ShelfIntent::Take(category, index) = intent
+            && let Some(action) = panels::placed(category, index)
+        {
+            self.call(action, Source::Button);
+        }
     }
 
     /// Gives `event` to the control that has the focus, if any, and turns what it meant into
@@ -728,6 +1722,180 @@ impl Running {
                     return false;
                 };
                 field.event(event, rect, &self.inputs.look, &self.text)
+            }
+            Hit::Colour(place) => {
+                // Its picker opens in a surface of its own: here, a press closes it.
+                let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
+                    return false;
+                };
+                let intent = field.event_field(event, rect, &self.inputs.look, &self.text);
+                self.layer_stale = true;
+                self.woken = true;
+                match intent {
+                    // The colour is final: one command, one step of undo.
+                    widgets::ColorIntent::Committed(colour) => {
+                        let [blue, green, red, _] = colour;
+                        self.call(Action::Colour([red, green, blue]), Source::Mouse);
+                    }
+                    // The picker closed: the field gives the focus back.
+                    widgets::ColorIntent::Closed => self.focus = None,
+                    _ => {}
+                }
+                return true;
+            }
+            Hit::Shelves => {
+                self.give_shelves(event);
+                return true;
+            }
+            Hit::Tools(bar) => return self.give_tools(bar, event),
+            Hit::Browser => {
+                self.give_browser(event);
+                return true;
+            }
+            Hit::Project => return self.give_project(event, rect),
+            Hit::Collections => {
+                let spec =
+                    panels::collections_spec(self.language, !self.inputs.collections.is_empty());
+                let intent = self.inputs.collections_row.event_with(
+                    event,
+                    &self.inputs.look,
+                    rect,
+                    (&spec, Some(crate::icons::Icon::Plus)),
+                );
+                // A collection made, under the name the editor of the style gives a new one.
+                if intent == widgets::RowIntent::Action {
+                    let name = Label::CollectionNew.text(self.language).to_owned();
+                    self.inputs.collections.push(name);
+                }
+                self.layer_stale = true;
+                self.woken = true;
+                if matches!(event, widgets::Event::Up(..)) {
+                    self.focus = None;
+                }
+                return true;
+            }
+            Hit::FileTiles => {
+                let side = self.inputs.files_tile.unwrap_or(self.inputs.look.tile.0);
+                let count = panels::files_shown(&self.project, &self.session.editor.filters[3]);
+                let _ = self.inputs.files_tiles.event(
+                    event,
+                    (&self.text, &self.inputs.look),
+                    (rect, 0),
+                    (widgets::TileLay::Grid(side), count),
+                );
+                self.layer_stale = true;
+                self.woken = true;
+                return true;
+            }
+            Hit::Form(place) => {
+                // The forms of the panels hold values of example: what is typed or dragged
+                // stays in the form, which the layer shows again.
+                let (fields, count) = panels::form_fields(place, self.language);
+                let offset = self
+                    .inputs
+                    .form_offsets
+                    .get(usize::from(place))
+                    .copied()
+                    .unwrap_or_default();
+                if let Some(form) = self.inputs.forms.get_mut(usize::from(place)) {
+                    let _ = form.event_form(
+                        event,
+                        (&self.text, &self.inputs.look),
+                        (rect, offset),
+                        &fields[..count],
+                    );
+                }
+                self.layer_stale = true;
+                self.woken = true;
+                return true;
+            }
+            Hit::List(place) => {
+                let (words, count, chosen) = self.list_choices(place);
+                let Some(select) = self.inputs.lists.get_mut(usize::from(place)) else {
+                    return false;
+                };
+                if let Intent::Chosen(now) =
+                    select.event_field(event, rect, (&words[..count], chosen))
+                {
+                    self.choose_in_list(place, now);
+                }
+                self.layer_stale = true;
+                self.woken = true;
+                return true;
+            }
+            Hit::Model => {
+                let size = if self.surface.owner() == Some(Owner::Model) {
+                    self.surface.size()
+                } else {
+                    (0, 0)
+                };
+                let intent = self.inputs.model.event_field(
+                    event,
+                    (&self.text, &self.inputs.look),
+                    (rect, &panels::SampleModels),
+                    size,
+                );
+                if let widgets::ModelIntent::Chosen(index) = intent {
+                    self.inputs.model_chosen = index;
+                }
+                self.layer_stale = true;
+                self.woken = true;
+                return true;
+            }
+            Hit::Asset(place) => {
+                let files = crate::sample_data::ASSET_FILES
+                    .get(usize::from(place))
+                    .copied()
+                    .unwrap_or(&[]);
+                let chosen = self
+                    .inputs
+                    .asset_chosen
+                    .get(usize::from(place))
+                    .copied()
+                    .flatten();
+                let spec = panels::asset_spec(place, self.language, chosen);
+                let Some(field) = self.inputs.assets.get_mut(usize::from(place)) else {
+                    return false;
+                };
+                let intent =
+                    field.event_field(event, (&self.text, &self.inputs.look), (rect, &spec), files);
+                self.take_asset(place, intent);
+                self.layer_stale = true;
+                self.woken = true;
+                return true;
+            }
+            Hit::LibraryKinds => {
+                let kinds = panels::library_kinds(self.language);
+                let kind = self.inputs.library_kind;
+                if let Intent::Chosen(index) =
+                    self.inputs
+                        .library_kinds
+                        .event(event, &self.inputs.look, rect, (&kinds, kind))
+                {
+                    // Another kind: its templates, none chosen.
+                    self.inputs.library_kind = index;
+                    self.inputs.library_tiles.chosen = None;
+                }
+                self.layer_stale = true;
+                self.woken = true;
+                return true;
+            }
+            Hit::LibraryTiles => {
+                let searched = crate::ui::search_of(PanelId::Library)
+                    .and_then(|place| self.session.editor.filters.get(usize::from(place)))
+                    .map_or("", String::as_str);
+                let (_, count) =
+                    panels::library_templates(self.inputs.library_kind, searched, self.language);
+                let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
+                let _ = self.inputs.library_tiles.event(
+                    event,
+                    (&self.text, &self.inputs.look),
+                    (rect, 0),
+                    (widgets::TileLay::Grid(side), count),
+                );
+                self.layer_stale = true;
+                self.woken = true;
+                return true;
             }
             _ => return false,
         };
@@ -808,29 +1976,10 @@ impl Running {
     /// changed.
     fn hover(&mut self) {
         let under = self.cursor.and_then(|at| self.ui.at(at));
-        let under = match under {
-            // An open menu stays open while the mouse goes over the other titles: they open in
-            // turn.
-            Some(Hit::Menu(index)) if self.open_menu.is_some() && index < MENUS.len() => {
-                if self.open_menu != Some(index) {
-                    self.open_menu = Some(index);
-                    self.layer_stale = true;
-                }
-                under
-            }
-            other => other,
-        };
         if under != self.ui.hovered {
             self.ui.hovered = under;
             self.layer_stale = true;
             self.woken = true;
-            let now = Instant::now();
-            self.hovered_since = under.map(|_| now);
-            let target = under.and_then(|hit| self.ui.rect_of(hit)).map(|rect| {
-                u64::try_from(rect.x).unwrap_or_default() << 32
-                    | u64::try_from(rect.y).unwrap_or_default()
-            });
-            self.tooltip.hover(target, self.millis(now));
         }
     }
 
@@ -899,24 +2048,6 @@ impl Running {
             Label::Pitch.text(language),
             -pitch * DEGREES
         );
-        let [speed, field, grid, angle, scale] = &mut texts.bar;
-        for text in [
-            &mut *speed,
-            &mut *field,
-            &mut *grid,
-            &mut *angle,
-            &mut *scale,
-        ] {
-            text.clear();
-        }
-        labels::decimal(speed, crate::theme::CAMERA_SPEED, 1, language);
-        let _ = write!(speed, " m/s");
-        let _ = write!(field, "{:.0}°", space::FIELD_OF_VIEW * DEGREES);
-        labels::decimal(grid, f64::from(self.session.editor.grid_step), 1, language);
-        let _ = write!(grid, " {}", Label::Metres.text(language));
-        let _ = write!(angle, "{:.0}°", crate::theme::ANGLE_STEP);
-        scale.push('×');
-        labels::decimal(scale, crate::theme::SCALE_STEP, 1, language);
     }
 
     /// Places the zones for an image of `width` by `height` pixels; the glyphs of the text are
@@ -940,7 +2071,7 @@ impl Running {
         self.layer.resize(width, height);
         self.ui.begin_under();
         let scale = self.scale();
-        self.inputs.look = widgets::Look::chart(scale);
+        self.inputs.look = self.chart();
         let zones = self.zones;
         let texts = std::mem::replace(
             &mut self.texts,
@@ -948,7 +2079,6 @@ impl Running {
                 readout: String::new(),
                 counts: String::new(),
                 camera: String::new(),
-                bar: Default::default(),
                 items: String::new(),
             },
         );
@@ -961,14 +2091,10 @@ impl Running {
         );
         let state = FrameState {
             editor: &self.session.editor,
-            paused: self.session.swarm.paused(),
             readout: &texts.readout,
             project: &self.project.name,
             scene: panels::SCENE_NAME,
             counts: &texts.counts,
-            menus_in_window: self.menus_in_window,
-            title_bar: self.title_bar,
-            open_menu: self.open_menu,
         };
         let mut paint = Paint {
             canvas: &mut self.layer,
@@ -976,7 +2102,6 @@ impl Running {
             scale,
             language: self.language,
             ui: &mut self.ui,
-            layer: Layer::Under,
             inputs: &mut self.inputs,
         };
         shell::header(&mut paint, zones.header, zones.left_rail.width, &state);
@@ -986,26 +2111,54 @@ impl Running {
             &self.session.editor,
         );
         shell::status(&mut paint, zones.status, &state);
-        viewbar::tabs(&mut paint, zones.document, zones.view, panels::SCENE_NAME);
+        shell::document_tabs(&mut paint, zones.document, zones.view, panels::SCENE_NAME);
+        let editor = &self.session.editor;
+        let (left, top, start, end) = (
+            editor.open_in(PanelZone::Left),
+            editor.open_in(PanelZone::RightTop),
+            editor.open_in(PanelZone::LowStart),
+            editor.open_in(PanelZone::LowEnd),
+        );
         if let Some(rect) = zones.palette {
-            panels::palette(
-                &mut paint,
-                rect,
-                &self.folds,
-                &self.session.editor.filters[0],
-            );
+            if left == Some(PanelId::Generation) {
+                panels::generation(&mut paint, rect, &self.folds);
+            } else {
+                panels::palette(&mut paint, rect);
+            }
         }
         let mut items = texts.items;
         if let Some(rect) = zones.low {
-            if self.session.editor.open(PanelId::Log) {
-                panels::log(&mut paint, rect, &self.log);
+            if start == Some(PanelId::Library) {
+                panels::library(&mut paint, rect, &self.session);
             } else {
                 panels::files(&mut paint, rect, &self.project, &self.session, &mut items);
             }
         }
+        if let Some(rect) = zones.log {
+            match end {
+                Some(PanelId::Problems) => panels::empty_panel(
+                    &mut paint,
+                    rect,
+                    (PanelId::Problems, Label::PanelProblems),
+                    (crate::icons::Icon::Alert, Label::ProblemsEmpty),
+                ),
+                Some(PanelId::History) => {
+                    panels::history(&mut paint, rect, &self.session.editor.history);
+                }
+                _ => panels::log(&mut paint, rect, &self.log),
+            }
+        }
         let mut result = Ok(());
         if let Some(rect) = zones.tree {
-            result = panels::tree(&mut paint, rect, &mut self.session, &mut self.tree_rows);
+            match top {
+                Some(PanelId::Quality) => panels::quality(&mut paint, rect, &self.session.samples),
+                Some(PanelId::GameMode) => {
+                    panels::game_mode(&mut paint, rect, &self.folds, &mut self.game_scroll);
+                }
+                _ => {
+                    result = panels::tree(&mut paint, rect, &mut self.session, &mut self.tree_rows);
+                }
+            }
         }
         if let Some(rect) = zones.properties {
             panels::details(
@@ -1036,7 +2189,14 @@ impl Running {
                 Hit::Edge(Edge::Split),
             );
         }
-        if let Some(low) = zones.low {
+        // The edge above the low band, over its start and its end.
+        let band = match (zones.low, zones.log) {
+            (Some(low), Some(log)) => {
+                Some(Rect::new(low.x, low.y, log.right() - low.x, low.height))
+            }
+            (low, log) => low.or(log),
+        };
+        if let Some(low) = band {
             paint.note(
                 Rect::new(low.x, low.y - gutter, low.width, gutter),
                 Hit::Edge(Edge::Low),
@@ -1098,7 +2258,7 @@ impl App {
         let language = self.options.language.unwrap_or_else(Language::of_system);
         // On macOS the header is the bar of the title of the window: its buttons at its start,
         // its title hidden, the content under it (winit says so without `unsafe`).
-        let title_bar = cfg!(target_os = "macos");
+        let title_bar = widgets::SYSTEM_BUTTONS;
         let attributes = Window::default_attributes()
             .with_title(TITLE.text(language))
             .with_inner_size(LogicalSize::new(
@@ -1125,7 +2285,7 @@ impl App {
             .create_window(attributes)
             .map_err(|error| format!("the window: {error}"))?;
         let adapter = presenter::choose_adapter()?;
-        let opened = presenter::open_device(&adapter)?;
+        let mut gpu = Gpu::open(&adapter)?;
         let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
         let largest_pixels = event_loop
@@ -1140,7 +2300,7 @@ impl App {
         let handle = window
             .window_handle()
             .map_err(|error| format!("the handle of the window: {error}"))?;
-        let presenter = Presenter::new(opened, &handle, extent, largest_pixels, main)?;
+        let presenter = Presenter::new(&mut gpu, &handle, extent, largest_pixels, main)?;
         let period_ms = screen_period_ms(&window);
         let rate_hz = window
             .current_monitor()
@@ -1152,11 +2312,7 @@ impl App {
             rate_hz.filter(|hz| *hz > 0).unwrap_or(ASSUMED_RATE_HZ),
             self.options.history,
         )?;
-        let system_menu = if self.options.menus_in_window {
-            None
-        } else {
-            Some(SystemMenu::install(language, &session.editor, false)?)
-        };
+        let system_menu = SystemMenu::install(language, &session.editor, false)?;
         let text_bytes = || String::with_capacity(TEXT_BYTES);
         Ok(Running {
             presenter,
@@ -1174,6 +2330,7 @@ impl App {
             ui: Ui::new(),
             inputs: Inputs::new(),
             focus: None,
+            over_shelves: false,
             gesture: None,
             button_down: false,
             fullscreen_asked: false,
@@ -1181,26 +2338,27 @@ impl App {
             parts: [Duration::ZERO; 4],
             parts_count: 0,
             readout_changed: true,
-            context: None,
-            tooltip: widgets::Tooltip::default(),
-            origin: Instant::now(),
-            hovered_since: None,
+            surface: SurfaceHost::default(),
+            focus_lost: false,
+            focused: None,
+            tools: ViewTools::new(),
+            over_tools: None,
+            over_browser: false,
+            tool_tip: None,
             folds: Folds::OPENING,
-            open_menu: None,
             tree_rows: TreeRows::new(),
             details: DetailTexts::new(),
+            game_scroll: panels::Scroll::default(),
             texts: Texts {
                 readout: text_bytes(),
                 counts: text_bytes(),
                 camera: text_bytes(),
-                bar: std::array::from_fn(|_| text_bytes()),
                 items: text_bytes(),
             },
             project: Project::read(&self.options.project),
             log: Log::new(),
             language,
-            menus_in_window: self.options.menus_in_window,
-            title_bar,
+            opening_language: language,
             zoom: self.options.zoom,
             system_menu,
             woken: true,
@@ -1217,8 +2375,17 @@ impl App {
             modifiers: ModifiersState::empty(),
             occluded: false,
             config: None,
+            settings_pane: None,
             config_page: self.options.settings,
+            config_press: self.options.open.clone(),
             proxy: self.proxy.clone(),
+            asked: None,
+            question: None,
+            asker: Asker::Settings,
+            folder_asked: false,
+            picking: None,
+            windows: Vec::with_capacity(WindowKind::ALL.len()),
+            gpu,
         })
     }
 
@@ -1244,7 +2411,9 @@ impl App {
             return Ok(());
         };
         if extent != running.presenter.extent() {
-            running.presenter.resize(extent, main_marker()?)?;
+            running
+                .presenter
+                .resize(&mut running.gpu, extent, main_marker()?)?;
             running.layer_stale = true;
         }
         let now = Instant::now();
@@ -1283,89 +2452,20 @@ impl App {
             .step_and_draw(|swarm| space.draw(frame, view, scale, swarm, &shot))?;
         let viewed = Instant::now();
         running.ui.begin_over();
-        let mut paint = Paint {
-            canvas: &mut running.frame,
-            text: &running.text,
-            scale,
-            language: running.language,
-            ui: &mut running.ui,
-            layer: Layer::Over,
-            inputs: &mut running.inputs,
-        };
-        let [speed, field, grid, angle, size] = &running.texts.bar;
-        viewbar::bars(
-            &mut paint,
-            running.zones.view,
-            &BarState {
-                moving: running.session.editor.moving,
-                values: [speed, field, grid, angle, size],
-            },
+        // The bars of tools over the view, each the component of a bar; what they hold, here.
+        let inset = crate::theme::px(crate::theme::INSET, scale);
+        let state = (running.session.editor.moving, running.language);
+        running.tools.draw(
+            &mut running.frame,
+            (&running.text, &running.inputs.look),
+            (running.zones.view.control(), inset),
+            state,
         );
-        if let Some(menu) = running.open_menu {
-            let state = FrameState {
-                editor: &running.session.editor,
-                paused: running.session.swarm.paused(),
-                readout: "",
-                project: "",
-                scene: "",
-                counts: "",
-                menus_in_window: running.menus_in_window,
-                title_bar: running.title_bar,
-                open_menu: running.open_menu,
-            };
-            shell::menu(&mut paint, menu, &state);
-        }
-        if let Some((at, rows)) = running.context {
-            let state = FrameState {
-                editor: &running.session.editor,
-                paused: running.session.swarm.paused(),
-                readout: "",
-                project: "",
-                scene: "",
-                counts: "",
-                menus_in_window: running.menus_in_window,
-                title_bar: running.title_bar,
-                open_menu: None,
-            };
-            shell::rows_at(&mut paint, at, (&rows, Hit::Menu(usize::MAX - 1)), &state);
-        }
-        let now_ms = running.millis(Instant::now());
-        running
-            .tooltip
-            .event(widgets::Event::Tick(now_ms), &running.inputs.look);
-        if let Some(hit) = running.ui.hovered
-            && let (Some(anchor), Some((name, shortcut, explains))) =
-                (running.ui.rect_of(hit), running.tip_of(hit))
-        {
-            let tip = widgets::Tip {
-                name: name.text(running.language),
-                shortcut: shortcut.unwrap_or_default(),
-                explains: explains.map_or("", |label| label.text(running.language)),
-            };
-            let bounds = Rect::new(0, 0, i64::from(extent.width), i64::from(extent.height));
-            let placement = if anchor.x < running.zones.left_rail.right()
-                || anchor.x >= running.zones.right_rail.x
-            {
-                widgets::Placement::Right
-            } else {
-                widgets::Placement::Bottom
-            };
-            running.tooltip.draw(
-                &mut running.frame,
-                &running.text,
-                &running.inputs.look,
-                (anchor.control(), placement),
-                &tip,
-                bounds.control(),
-            );
-        }
-        if let Some(config) = running.config.as_mut() {
-            let bounds = Rect::new(0, 0, i64::from(extent.width), i64::from(extent.height));
-            config.draw(
-                &mut running.frame,
-                (&running.text, &running.inputs.look),
-                bounds.control(),
-            );
+        for bar in view_tools::Bar::ALL {
+            if let Some(frame) = running.tools.frame(bar) {
+                let rect = crate::ui::Rect::new(frame.x, frame.y, frame.w, frame.h);
+                running.ui.note_over(rect, Hit::Tools(bar));
+            }
         }
         running.composed += 1;
         let fingerprint = self
@@ -1374,7 +2474,11 @@ impl App {
             .then(|| space::fingerprint(&running.frame, view));
         // A window covered is given no image by the system: the image composed is not presented.
         let shown = if on_screen {
-            Some(running.presenter.present(running.frame.bytes())?)
+            Some(
+                running
+                    .presenter
+                    .present(&mut running.gpu, running.frame.bytes())?,
+            )
         } else {
             None
         };
@@ -1396,7 +2500,7 @@ impl App {
                     let look = test
                         .watched()
                         .and_then(|action| look_in(&running.ui, &running.frame, action));
-                    let mut panels = [false; 5];
+                    let mut panels = [false; crate::session::PANEL_COUNT];
                     for panel in PanelId::ALL {
                         panels[panel.index()] =
                             running.zones.of(panel).is_some() && running.session.editor.open(panel);
@@ -1417,12 +2521,50 @@ impl App {
                             .log
                             .last()
                             .map(|line| (line.text.clone(), line.refused)),
+                        logged: running.log.version,
                         view: fingerprint,
                         panels,
                         tool_moves: running.session.editor.moving,
                         chosen: running.session.editor.chosen.map(swarm::number),
                         rows: running.ui.rows(),
-                        settings: running.config.is_some(),
+                        settings: running.config.is_some() && running.settings_pane.is_some(),
+                        dialog: running.question.is_some(),
+                        windows: WindowKind::ALL
+                            .map(|kind| running.windows.iter().any(|window| window.kind == kind)),
+                        modules: std::array::from_fn(|place| {
+                            running
+                                .session
+                                .editor
+                                .modules
+                                .get(place)
+                                .copied()
+                                .unwrap_or_default()
+                        }),
+                        kind: running.windows.iter().find_map(EditorWindow::kind_chosen),
+                        language: running.language,
+                        opening_language: running.opening_language,
+                        typed: running
+                            .inputs
+                            .forms
+                            .iter()
+                            .map(|form| match form.value(0) {
+                                Some(widgets::FormValue::Text(typed)) => typed.to_owned(),
+                                _ => String::new(),
+                            })
+                            .collect(),
+                        library: (
+                            running.inputs.library_kind,
+                            running.inputs.library_tiles.chosen,
+                        ),
+                        opened: running.surface.owner(),
+                        opened_passes: running.surface.passes(),
+                        tip: tip_asked(running.tip_sources()).is_some(),
+                        lists: running.inputs.list_chosen,
+                        speed: running.tools.number_chosen(view_tools::SPEED),
+                        category: running.inputs.shelves.shown(),
+                        collections: running.inputs.collections.len(),
+                        picking: running.picking.is_some(),
+                        recent: running.inputs.recent_projects.first().cloned(),
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -1441,11 +2583,11 @@ impl App {
 
     /// A key pressed: the command that has it plays (see the keys of `command.rs`); Escape
     /// closes an open menu first.
-    fn key(&mut self, logical: &Key, physical: PhysicalKey, typed: Option<&str>) {
+    fn key(&mut self, logical: &Key, physical: PhysicalKey, typed: Option<&str>, to: KeysTo) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        if running.config.is_some() {
+        if to == KeysTo::Settings && running.config.is_some() {
             let mods = mods_of(running.modifiers);
             match control_key(logical, mods) {
                 Some(key) => {
@@ -1488,13 +2630,6 @@ impl App {
                 return;
             }
         }
-        if running.open_menu.is_some() && *logical == Key::Named(winit::keyboard::NamedKey::Escape)
-        {
-            running.open_menu = None;
-            running.layer_stale = true;
-            running.woken = true;
-            return;
-        }
         if let Some(action) = command::key_action(logical, physical, running.modifiers) {
             running.call(action, Source::Key);
         }
@@ -1507,10 +2642,10 @@ impl App {
             return;
         };
         running.cursor = cursor;
-        if running.config.is_some() {
+        if running.picker_open() {
             if let Some(at) = cursor {
                 let mods = mods_of(running.modifiers);
-                running.give_settings(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                running.give_focused(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
             }
             return;
         }
@@ -1557,6 +2692,50 @@ impl App {
                 let mods = mods_of(running.modifiers);
                 running.give_focused(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
             }
+            (None, Some(at)) => {
+                // The panel of things to place lights the line under the pointer, and lets it
+                // go when the pointer leaves.
+                let over = running.ui.at(at) == Some(Hit::Shelves);
+                if over || running.over_shelves {
+                    running.over_shelves = over;
+                    let mods = mods_of(running.modifiers);
+                    running.give_shelves(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                }
+                // The bar of the content browser, the same (it does not say whether what it
+                // shows changed: it is drawn again while the pointer is over it).
+                let over = running.ui.at(at) == Some(Hit::Browser);
+                if over || running.over_browser {
+                    running.over_browser = over;
+                    let mods = mods_of(running.modifiers);
+                    running.give_browser(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                }
+                // A bar of tools lights its item under the pointer, and lets it go when the
+                // pointer leaves.
+                let tools = match running.ui.at(at) {
+                    Some(Hit::Tools(bar)) => Some(bar),
+                    _ => None,
+                };
+                let point = (at.0 as f32, at.1 as f32);
+                for bar in [running.over_tools, tools].into_iter().flatten() {
+                    let mods = mods_of(running.modifiers);
+                    let state = (running.session.editor.moving, running.language);
+                    let setup = (&running.text, &running.inputs.look);
+                    let _ =
+                        running
+                            .tools
+                            .event(bar, widgets::Event::Move(point, mods), setup, state);
+                    running.woken = true;
+                }
+                running.over_tools = tools;
+                // The item under the pointer, for the tooltip that names it.
+                running.tool_tip = tools.and_then(|bar| {
+                    let state = (running.session.editor.moving, running.language);
+                    let setup = (&running.text, &running.inputs.look);
+                    let (index, rect) = running.tools.tip(bar, setup, state)?;
+                    Some((bar, index, rect))
+                });
+                running.hover();
+            }
             _ => running.hover(),
         }
     }
@@ -1570,26 +2749,37 @@ impl App {
         let Some(cursor) = running.cursor else {
             return;
         };
-        if running.config.is_some() {
-            let down = match delta {
-                MouseScrollDelta::LineDelta(_, lines) => {
-                    -lines * running.inputs.look.control as f32
-                }
-                MouseScrollDelta::PixelDelta(position) => {
-                    -(position.y * running.window.scale_factor()) as f32
-                }
-            };
-            let at = (cursor.0 as f32, cursor.1 as f32);
-            running.give_settings(widgets::Event::Wheel(at, down));
-            return;
-        }
         let lines = match delta {
             MouseScrollDelta::LineDelta(_, lines) => lines,
             MouseScrollDelta::PixelDelta(position) => {
                 (position.y / (WHEEL_POINTS_PER_STEP * running.window.scale_factor())) as f32
             }
         };
-        if running
+        let step = (lines * running.inputs.look.control as f32) as i64;
+        let over = |zone: Option<crate::ui::Rect>| {
+            zone.is_some_and(|rect| rect.contains(cursor.0, cursor.1))
+        };
+        let game_mode = running.session.editor.open_in(PanelZone::RightTop)
+            == Some(PanelId::GameMode)
+            && over(running.zones.tree);
+        if over(running.zones.properties) || game_mode {
+            // The properties, or the game mode, scroll, no further down than their end.
+            let scroll = if game_mode {
+                &mut running.game_scroll
+            } else {
+                &mut running.details.scroll
+            };
+            if scroll.by(step) {
+                running.layer_stale = true;
+                running.woken = true;
+            }
+        } else if running.ui.at(cursor) == Some(Hit::Shelves) {
+            let down = -lines * running.inputs.look.control as f32;
+            running.give_shelves(widgets::Event::Wheel(
+                (cursor.0 as f32, cursor.1 as f32),
+                down,
+            ));
+        } else if running
             .zones
             .tree
             .is_some_and(|tree| tree.contains(cursor.0, cursor.1))
@@ -1609,11 +2799,12 @@ impl App {
             return;
         };
         running.woken = true;
-        if running.config.is_some() {
+        if running.picker_open() {
             if let Some(at) = running.cursor {
                 let point = (at.0 as f32, at.1 as f32);
                 let mods = mods_of(running.modifiers);
-                running.give_settings(match state {
+                running.button_down = state == ElementState::Pressed;
+                running.give_focused(match state {
                     ElementState::Pressed => widgets::Event::Down(point, mods),
                     ElementState::Released => widgets::Event::Up(point, mods),
                 });
@@ -1636,7 +2827,24 @@ impl App {
                     running.give_focused(widgets::Event::FocusLost);
                     running.focus = None;
                 }
-                if let Some(hit @ (Hit::Field(_) | Hit::Search(_))) = under {
+                if let Some(
+                    hit @ (Hit::Field(_)
+                    | Hit::Search(_)
+                    | Hit::Colour(_)
+                    | Hit::Shelves
+                    | Hit::Form(_)
+                    | Hit::LibraryKinds
+                    | Hit::LibraryTiles
+                    | Hit::List(_)
+                    | Hit::Model
+                    | Hit::Asset(_)
+                    | Hit::Browser
+                    | Hit::FileTiles
+                    | Hit::Project
+                    | Hit::Collections
+                    | Hit::Tools(_)),
+                ) = under
+                {
                     running.focus = Some(hit);
                     running.give_focused(widgets::Event::Down(point, mods));
                     return;
@@ -1647,10 +2855,6 @@ impl App {
                 }
                 if under.is_some() {
                     running.ui.pressed = under;
-                    running.layer_stale = true;
-                    return;
-                }
-                if running.open_menu.take().is_some() || running.context.take().is_some() {
                     running.layer_stale = true;
                     return;
                 }
@@ -1704,47 +2908,330 @@ impl App {
         }
     }
 
-    /// The right button of the mouse went down (§3.4, §4.10): on an actor (a row of the tree, a
-    /// box in the view) it is chosen and its menu opens, with the same commands as the menus;
-    /// elsewhere an open menu closes.
-    fn right_button(&mut self) {
+    /// An event of the window of settings, a window of the system of its own: the pointer, the
+    /// buttons, the wheel and the keys go to its content; its button that closes is Cancel; it
+    /// draws when it changed.
+    fn settings_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let by_hand = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::CursorLeft { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        );
+        if by_hand && self.self_test.is_some() {
+            return;
+        }
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        if running.config.is_some() {
+        if !matches!(event, WindowEvent::RedrawRequested) {
+            running.woken = true;
+        }
+        let mods = mods_of(running.modifiers);
+        let at = running
+            .settings_pane
+            .as_ref()
+            .and_then(|pane| pane.cursor)
+            .map(|at| (at.0 as f32, at.1 as f32));
+        match event {
+            // Closed by the system's button: Cancel, what waits is dropped.
+            WindowEvent::CloseRequested => running.close_settings_by_system(),
+            WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        state: ElementState::Pressed,
+                        logical_key,
+                        physical_key,
+                        text,
+                        ..
+                    },
+                ..
+            } => self.key(
+                &logical_key,
+                physical_key,
+                text.as_deref(),
+                KeysTo::Settings,
+            ),
+            WindowEvent::CursorMoved { position, .. } => {
+                let point = input::cursor_in_image(position);
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.cursor = Some(point);
+                }
+                running.give_settings(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.cursor = None;
+                    pane.stale = true;
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(point) = at {
+                    running.give_settings(match state {
+                        ElementState::Pressed => widgets::Event::Down(point, mods),
+                        ElementState::Released => widgets::Event::Up(point, mods),
+                    });
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(point) = at {
+                    let scale = running
+                        .settings_pane
+                        .as_ref()
+                        .map_or(1.0, |pane| pane.window.scale_factor());
+                    let down = match delta {
+                        MouseScrollDelta::LineDelta(_, lines) => {
+                            -lines * running.inputs.look.control as f32
+                        }
+                        MouseScrollDelta::PixelDelta(position) => -(position.y * scale) as f32,
+                    };
+                    running.give_settings(widgets::Event::Wheel(point, down));
+                }
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+                self.draw_settings_or_fail(event_loop);
+            }
+            WindowEvent::RedrawRequested => self.draw_settings_or_fail(event_loop),
+            _ => {}
+        }
+    }
+
+    /// An event of the window of the surface open: the pointer, the wheel and the keys go to the
+    /// control that opened it, in its pixels.
+    fn surface_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let by_hand = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::CursorLeft { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        );
+        if by_hand && self.self_test.is_some() {
             return;
         }
-        running.woken = true;
-        running.layer_stale = true;
-        running.open_menu = None;
-        let Some(at) = running.cursor else {
+        let Some(running) = self.running.as_mut() else {
             return;
         };
-        let entity = match running.ui.at(at) {
-            Some(Hit::Row(entity)) => Some(entity),
-            None if running.zones.viewport().contains(at) => running.pick(at),
-            _ => None,
-        };
-        let Some(entity) = entity else {
-            running.context = None;
+        if matches!(event, WindowEvent::RedrawRequested)
+            && let Err(message) = running.draw_surface()
+        {
+            self.fail(event_loop, message);
+            return;
+        }
+        let mods = mods_of(running.modifiers);
+        let at = running
+            .surface
+            .pane_mut()
+            .and_then(|pane| pane.cursor)
+            .map(|at| (at.0 as f32, at.1 as f32));
+        match event {
+            WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
+            WindowEvent::CursorMoved { position, .. } => {
+                let point = input::cursor_in_image(position);
+                if let Some(pane) = running.surface.pane_mut() {
+                    pane.cursor = Some(point);
+                }
+                running.give_surface(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(pane) = running.surface.pane_mut() {
+                    pane.cursor = None;
+                }
+            }
+            // The system gave the window another size: its content is drawn again at it.
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                running.surface.touch();
+                running.surface.request();
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(point) = at {
+                    running.give_surface(match state {
+                        ElementState::Pressed => widgets::Event::Down(point, mods),
+                        ElementState::Released => widgets::Event::Up(point, mods),
+                    });
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(point) = at {
+                    let down = match delta {
+                        MouseScrollDelta::LineDelta(_, lines) => {
+                            -lines * running.inputs.look.control as f32
+                        }
+                        MouseScrollDelta::PixelDelta(position) => -position.y as f32,
+                    };
+                    running.give_surface(widgets::Event::Wheel(point, down));
+                }
+            }
+            // A surface that takes the keys (a picker whose values are typed) hears them.
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        state: ElementState::Pressed,
+                        logical_key,
+                        text,
+                        ..
+                    },
+                ..
+            } => match control_key(&logical_key, mods) {
+                Some(key) => running.give_surface(widgets::Event::Key(key, mods)),
+                None => {
+                    if let Some(text) = text.as_deref().filter(|_| !mods.command) {
+                        running.give_surface(widgets::Event::Text(text));
+                    }
+                }
+            },
+            // A surface that took the focus (a picker) closes when it loses it: to another
+            // application, or to the window that opened it, where a press closes it anyway. A
+            // list never takes the focus: its window keeps it.
+            WindowEvent::Focused(true) => running.surface.focused = true,
+            WindowEvent::Focused(false) if running.surface.focused => {
+                running.surface.focused = false;
+                running.give_surface(widgets::Event::FocusLost);
+            }
+            _ => {}
+        }
+    }
+
+    /// An event of the window of the editor at `index`.
+    fn editor_window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        index: usize,
+        event: WindowEvent,
+    ) {
+        let by_hand = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        );
+        if by_hand && self.self_test.is_some() {
+            return;
+        }
+        let Some(running) = self.running.as_mut() else {
             return;
         };
-        let shown = running
-            .session
-            .swarm
-            .read(entity)
-            .is_none_or(|values| values.visibility.shown);
-        running.call(Action::Choose(entity), Source::Mouse);
-        running.context = Some((
-            (at.0 as i64, at.1 as i64),
-            [
-                shell::Row::Act(Action::NextColour),
-                shell::Row::Act(Action::Show(entity, !shown)),
-                shell::Row::Separator,
-                shell::Row::Act(Action::CreateBox),
-                shell::Row::Act(Action::Remove),
-            ],
-        ));
+        let mods = mods_of(running.modifiers);
+        let at = running
+            .windows
+            .get(index)
+            .and_then(|window| window.pane.cursor)
+            .map(|at| (at.0 as f32, at.1 as f32));
+        match event {
+            // Its button of the system closes it.
+            WindowEvent::CloseRequested => running.close_window_by_system(index),
+            WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        state: ElementState::Pressed,
+                        logical_key,
+                        text,
+                        ..
+                    },
+                ..
+            } => match control_key(&logical_key, mods) {
+                Some(key) => running.give_window(index, widgets::Event::Key(key, mods)),
+                None => {
+                    if let Some(text) = text.as_deref().filter(|_| !mods.command) {
+                        running.give_window(index, widgets::Event::Text(text));
+                    }
+                }
+            },
+            WindowEvent::CursorMoved { position, .. } => {
+                let point = input::cursor_in_image(position);
+                if let Some(window) = running.windows.get_mut(index) {
+                    window.pane.cursor = Some(point);
+                }
+                running.give_window(
+                    index,
+                    widgets::Event::Move((point.0 as f32, point.1 as f32), mods),
+                );
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(point) = at {
+                    running.give_window(
+                        index,
+                        match state {
+                            ElementState::Pressed => widgets::Event::Down(point, mods),
+                            ElementState::Released => widgets::Event::Up(point, mods),
+                        },
+                    );
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(point) = at {
+                    let scale = running
+                        .windows
+                        .get(index)
+                        .map_or(1.0, |window| window.pane.window.scale_factor());
+                    let down = match delta {
+                        MouseScrollDelta::LineDelta(_, lines) => {
+                            -lines * running.inputs.look.control as f32
+                        }
+                        MouseScrollDelta::PixelDelta(position) => -(position.y * scale) as f32,
+                    };
+                    running.give_window(index, widgets::Event::Wheel(point, down));
+                }
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(window) = running.windows.get_mut(index) {
+                    window.pane.stale = true;
+                }
+                self.draw_window_or_fail(event_loop, index);
+            }
+            WindowEvent::RedrawRequested => self.draw_window_or_fail(event_loop, index),
+            _ => {}
+        }
+    }
+
+    /// Draws the window of the editor at `index`; a failure ends the preview.
+    fn draw_window_or_fail(&mut self, event_loop: &ActiveEventLoop, index: usize) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let Some(window) = running.windows.get_mut(index) else {
+            return;
+        };
+        let result = main_marker().and_then(|main| {
+            window.draw(
+                &mut running.gpu,
+                (&running.text, &running.inputs.look),
+                &running.session.editor.modules,
+                main,
+            )
+        });
+        if let Err(message) = result {
+            self.fail(event_loop, message);
+        }
+    }
+
+    /// Draws the window of settings; a failure ends the preview.
+    fn draw_settings_or_fail(&mut self, event_loop: &ActiveEventLoop) {
+        let result = self.running.as_mut().map_or(Ok(()), Running::draw_settings);
+        if let Err(message) = result {
+            self.fail(event_loop, message);
+        }
     }
 
     /// Draws at once, and ends the preview on a failure.
@@ -1791,6 +3278,35 @@ impl App {
                 );
                 None
             }
+        }
+    }
+
+    /// `--open <name>` without `--settings`: once the main window has drawn its pieces, presses
+    /// the control of that name, as the mouse would: its list or its picker opens in a window of
+    /// its own (and its image is written beside the snapshot).
+    fn open_named(&mut self) {
+        if self.options.settings.is_some() || self.self_test.is_some() {
+            return;
+        }
+        let drawn = self.running.as_ref().is_some_and(|running| {
+            running.composed > 0 && !running.layer_stale && running.showing()
+        });
+        let Some(name) = self.options.open.take_if(|_| drawn) else {
+            return;
+        };
+        let gesture = match name.split_once('.') {
+            Some(("view", item)) => view_tools::ViewTools::item_named(item)
+                .map(|(bar, index)| Gesture::ClickTool(bar, index)),
+            Some(("palette", "category")) => Some(Gesture::Categories),
+            Some(("browser", "order")) => Some(Gesture::BrowserMenu),
+            _ if name == "project" => Some(Gesture::ClickPiece(Hit::Project)),
+            _ => panels::list_named(&name).map(|place| Gesture::ClickPiece(Hit::List(place))),
+        };
+        let played = gesture
+            .ok_or_else(|| format!("--open: no control {name} in the main window"))
+            .and_then(|gesture| self.play_as_a_person(gesture));
+        if let Err(message) = played {
+            eprintln!("p2-apercu: {message}");
         }
     }
 
@@ -1844,36 +3360,226 @@ impl App {
                 Ok(())
             }
             Gesture::DragAxis => self.drag_axis(),
-            Gesture::Context(rank) => {
-                let row = self.running.as_ref().and_then(|running| {
-                    running
-                        .ui
-                        .rect_of_row(rank)
-                        .map(|(rect, entity)| (rect.middle(), entity))
-                });
-                let (point, entity) = row.ok_or_else(|| format!("no row {rank} in the tree"))?;
-                self.cursor_moved(Some(point));
-                self.right_button();
-                if let Some(test) = self.self_test.as_mut() {
-                    test.clicked_entity(swarm::number(entity));
+            Gesture::Stage(name, words) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let config = running.config.as_mut().ok_or("no window of settings")?;
+                if !config.stage(name, words) {
+                    return Err(format!("no line {name} in the window of settings"));
                 }
                 Ok(())
             }
-            Gesture::MenuRow(row) => {
-                // The menu is drawn over the view at the next image: its rows are known then.
-                let point = self
-                    .running
-                    .as_ref()
-                    .and_then(|running| running.ui.rect_of(Hit::MenuRow(row)))
-                    .map(|rect| rect.middle())
-                    .ok_or_else(|| format!("no row {row} in a menu open"))?;
+            Gesture::Folder(chosen) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.picking.is_none() {
+                    return Err("no box to choose a folder open".to_owned());
+                }
+                running.take_folder(chosen.map(std::path::PathBuf::from));
+                Ok(())
+            }
+            Gesture::DialogButton(index) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.question.is_none() {
+                    return Err("no question open".to_owned());
+                }
+                running.answer_question(index == 0);
+                Ok(())
+            }
+            Gesture::InWindow(kind, part) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let index = running
+                    .windows
+                    .iter()
+                    .position(|window| window.kind == kind)
+                    .ok_or("the window is not open")?;
+                running.windows[index].reveal((&running.text, &running.inputs.look), part);
+                let point = running.windows[index]
+                    .middle_of((&running.text, &running.inputs.look), part)
+                    .ok_or("the window has no such part")?;
+                let mods = widgets::Mods::default();
+                running.give_window(index, widgets::Event::Move(point, mods));
+                running.give_window(index, widgets::Event::Down(point, mods));
+                running.give_window(index, widgets::Event::Up(point, mods));
+                Ok(())
+            }
+            Gesture::NewCollection => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                running.press_new_collection()
+            }
+            Gesture::BrowserMenu => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                running.open_browser_menu()
+            }
+            Gesture::Categories => {
+                let running = self.running.as_ref().ok_or("no window")?;
+                let rect = running
+                    .ui
+                    .rect_of(Hit::Shelves)
+                    .ok_or("no panel of things to place drawn")?;
+                // Its list, at the end of its bar.
+                let look = &running.inputs.look;
+                let point = (
+                    (rect.right() - look.gap - look.control / 2) as f64,
+                    (rect.y + look.gap + look.control / 2) as f64,
+                );
                 self.cursor_moved(Some(point));
                 self.left_button(ElementState::Pressed);
                 self.left_button(ElementState::Released);
                 Ok(())
             }
+            Gesture::Place(words) => {
+                let running = self.running.as_ref().ok_or("no window")?;
+                let rect = running
+                    .ui
+                    .rect_of(Hit::Shelves)
+                    .ok_or("no panel of things to place drawn")?;
+                // Its search, at the start of its bar.
+                let look = &running.inputs.look;
+                let point = (
+                    (rect.x + 2 * look.gap + look.control) as f64,
+                    (rect.y + look.gap + look.control / 2) as f64,
+                );
+                self.cursor_moved(Some(point));
+                self.left_button(ElementState::Pressed);
+                self.left_button(ElementState::Released);
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.focus != Some(Hit::Shelves) {
+                    return Err("the panel of things to place did not take the focus".to_owned());
+                }
+                let mut sign = [0_u8; 4];
+                for letter in words.chars() {
+                    running.give_focused(widgets::Event::Text(letter.encode_utf8(&mut sign)));
+                }
+                let mods = widgets::Mods::default();
+                running.give_focused(widgets::Event::Key(widgets::Key::Down, mods));
+                self.key(
+                    &Key::Named(winit::keyboard::NamedKey::Enter),
+                    PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
+                    None,
+                    KeysTo::Main,
+                );
+                Ok(())
+            }
+            Gesture::CloseWindowBySystem(kind) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let index = running
+                    .windows
+                    .iter()
+                    .position(|window| window.kind == kind)
+                    .ok_or("the window is not open")?;
+                running.close_window_by_system(index);
+                Ok(())
+            }
+            Gesture::CloseSettingsBySystem => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.settings_pane.is_none() {
+                    return Err("no window of settings to close".into());
+                }
+                running.close_settings_by_system();
+                Ok(())
+            }
+            Gesture::Setting(name, value) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                running.call_setting(name.to_owned(), value.map(str::to_owned));
+                Ok(())
+            }
+            Gesture::SystemMenu(row) => {
+                // The event the system gives for a click on that row of its menus.
+                let event = sysmenu::event_of(row).ok_or("no such row in the menus")?;
+                let running = self.running.as_mut().ok_or("no window")?;
+                running.menu_event(&event);
+                Ok(())
+            }
             Gesture::Field(axis, words) => self.type_into(Hit::Field(axis), words, true),
+            Gesture::Colour(words) => self.type_into(Hit::Colour(0), words, true),
             Gesture::Search(index, words) => self.type_into(Hit::Search(index), words, true),
+            Gesture::Form(place, words) => self.type_into_form(place, words),
+            Gesture::LibraryTile(kind) => self.choose_in_library(kind),
+            Gesture::OpenList(name) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let config = running.config.as_mut().ok_or("no window of settings")?;
+                let setup = (&running.text, &running.inputs.look);
+                if !config.press(name, setup, &running.session) {
+                    return Err(format!("no line {name} shown whole"));
+                }
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+                Ok(())
+            }
+            Gesture::ClickTool(bar, index) => {
+                let point = self
+                    .running
+                    .as_mut()
+                    .and_then(|running| running.tool_point(bar, index))
+                    .ok_or_else(|| format!("no item {index} of the bar {bar:?} drawn"))?;
+                self.cursor_moved(Some(point));
+                self.left_button(ElementState::Pressed);
+                self.left_button(ElementState::Released);
+                Ok(())
+            }
+            Gesture::Leave => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                running.leave();
+                Ok(())
+            }
+            Gesture::PressAway => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let bounds = running.settings_bounds();
+                let point = ((bounds.w / 2) as f32, (bounds.h / 2) as f32);
+                let mods = widgets::Mods::default();
+                running.give_settings(widgets::Event::Down(point, mods));
+                running.give_settings(widgets::Event::Up(point, mods));
+                Ok(())
+            }
+            Gesture::ChooseInSurface(rank) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.surface.owner().is_none() {
+                    return Err("no surface open".to_owned());
+                }
+                let look = running.inputs.look;
+                let (width, _) = running.surface.size();
+                let rank = i64::try_from(rank).unwrap_or_default();
+                let point = (
+                    (width / 2) as f32,
+                    (look.menu_padding + rank * look.control + look.control / 2) as f32,
+                );
+                let mods = widgets::Mods::default();
+                for event in [
+                    widgets::Event::Move(point, mods),
+                    widgets::Event::Down(point, mods),
+                    widgets::Event::Up(point, mods),
+                ] {
+                    running.give_surface(event);
+                }
+                Ok(())
+            }
+            Gesture::ClickPiece(hit) => {
+                let point = self
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.ui.rect_of(hit))
+                    .map(|rect| rect.middle())
+                    .ok_or_else(|| format!("no piece {hit:?} drawn"))?;
+                self.cursor_moved(Some(point));
+                self.left_button(ElementState::Pressed);
+                self.left_button(ElementState::Released);
+                Ok(())
+            }
+            Gesture::Swatch => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let rect = running
+                    .ui
+                    .rect_of(Hit::Colour(0))
+                    .ok_or("no field of a colour drawn")?;
+                let point = (
+                    (rect.x + rect.height / 2) as f64,
+                    (rect.y + rect.height / 2) as f64,
+                );
+                self.cursor_moved(Some(point));
+                self.left_button(ElementState::Pressed);
+                self.left_button(ElementState::Released);
+                Ok(())
+            }
             Gesture::ChooseNearest => {
                 let nearest = self.running.as_mut().and_then(Running::nearest_in_view);
                 let (point, entity) = nearest.ok_or("no box in the view")?;
@@ -1894,7 +3600,28 @@ impl App {
                 } else {
                     Key::Unidentified(NativeKey::Unidentified)
                 };
-                self.key(&logical, PhysicalKey::Code(code), None);
+                // The question open is the system's alert, which takes the keys alone: Enter plays
+                // its first button, the one that keeps (as the system does); any other key does
+                // nothing to it here (the system gives Escape to a button named « Cancel » only).
+                let to_question = self
+                    .running
+                    .as_ref()
+                    .is_some_and(|running| running.question.is_some());
+                if to_question {
+                    let running = self.running.as_mut().ok_or("no window")?;
+                    if code == winit::keyboard::KeyCode::Enter {
+                        running.answer_question(false);
+                    }
+                    running.modifiers = ModifiersState::empty();
+                    return Ok(());
+                }
+                // The window of settings, open, is the one the system gave the keys when it
+                // opened: a key of the test goes to it then.
+                let to = match self.running.as_ref() {
+                    Some(running) if running.settings_pane.is_some() => KeysTo::Settings,
+                    _ => KeysTo::Main,
+                };
+                self.key(&logical, PhysicalKey::Code(code), None, to);
                 if let Some(running) = self.running.as_mut() {
                     running.modifiers = ModifiersState::empty();
                 }
@@ -1943,6 +3670,87 @@ impl App {
             .and_then(|running| running.ui.rect_of(hit))
             .map(|rect| rect.middle())
             .ok_or_else(|| format!("no control {hit:?} drawn"))?;
+        self.type_at(hit, point, words, replace)
+    }
+
+    /// Clicks the first line of the form of place `place` at its control, types `words`, then
+    /// presses Enter: as a person would.
+    fn type_into_form(&mut self, place: u8, words: &str) -> Result<(), String> {
+        let hit = Hit::Form(place);
+        let point = self
+            .running
+            .as_ref()
+            .and_then(|running| {
+                let rect = running.ui.rect_of(hit)?;
+                let line = Rect::new(rect.x, rect.y, rect.width, running.inputs.look.control);
+                let control = widgets::PropertyLine::at(&running.inputs.look, line.control());
+                Some((
+                    (control.control.x + control.control.w / 2) as f64,
+                    (control.control.y + control.control.h / 2) as f64,
+                ))
+            })
+            .ok_or_else(|| format!("no form {place} drawn"))?;
+        self.type_at(hit, point, words, false)
+    }
+
+    /// Clicks the first kind of the library, walks down to the kind of place `kind` with the
+    /// arrow, then clicks the first template shown: as a person would.
+    fn choose_in_library(&mut self, kind: usize) -> Result<(), String> {
+        let first_kind = self.running.as_ref().and_then(|running| {
+            let rect = running.ui.rect_of(Hit::LibraryKinds)?;
+            let look = &running.inputs.look;
+            Some((
+                rect.x as f64 + rect.width as f64 / 2.0,
+                (rect.y + look.nav.1 + look.control / 2) as f64,
+            ))
+        });
+        let first_kind = first_kind.ok_or("no list of the kinds of the library drawn")?;
+        self.cursor_moved(Some(first_kind));
+        self.left_button(ElementState::Pressed);
+        self.left_button(ElementState::Released);
+        let Some(running) = self.running.as_mut() else {
+            return Ok(());
+        };
+        for _ in 0..kind {
+            running.give_focused(widgets::Event::Key(
+                widgets::Key::Down,
+                widgets::Mods::default(),
+            ));
+        }
+        running.paint_layer()?;
+        let tile = running
+            .ui
+            .rect_of(Hit::LibraryTiles)
+            .map(|rect| {
+                let side = crate::theme::px(crate::theme::LIBRARY_TILE, running.scale());
+                let place = widgets::Tiles::place(
+                    &running.text,
+                    &running.inputs.look,
+                    (rect.control(), 0),
+                    widgets::TileLay::Grid(side),
+                    0,
+                );
+                (
+                    (place.x + place.w / 2) as f64,
+                    (place.y + place.h / 2) as f64,
+                )
+            })
+            .ok_or("no templates of the library drawn")?;
+        self.cursor_moved(Some(tile));
+        self.left_button(ElementState::Pressed);
+        self.left_button(ElementState::Released);
+        Ok(())
+    }
+
+    /// Clicks the control `hit` at `point`, chooses all its words when `replace`, types `words`,
+    /// then presses Enter.
+    fn type_at(
+        &mut self,
+        hit: Hit,
+        point: (f64, f64),
+        words: &str,
+        replace: bool,
+    ) -> Result<(), String> {
         self.cursor_moved(Some(point));
         self.left_button(ElementState::Pressed);
         self.left_button(ElementState::Released);
@@ -1971,6 +3779,7 @@ impl App {
             &Key::Named(winit::keyboard::NamedKey::Enter),
             PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
             None,
+            KeysTo::Main,
         );
         Ok(())
     }
@@ -2072,11 +3881,32 @@ impl App {
             self.failure = Some(message);
         }
         if let Some(path) = &self.options.snapshot {
-            match snapshot::write(&running.frame, path) {
-                Ok(()) => println!("p2-apercu: snapshot written to {}", path.display()),
-                Err(message) => {
-                    eprintln!("p2-apercu: {message}");
-                    self.failure.get_or_insert(message);
+            // The main window in the file named; the window of settings, if open, in its own
+            // file beside it (« -settings » after the name).
+            let settings = running
+                .settings_pane
+                .as_ref()
+                .map(|pane| (&pane.canvas, beside(path, "settings")));
+            let windows = running.windows.iter().map(|window| {
+                let name = editor_windows::snapshot_name(window.kind);
+                (&window.pane.canvas, beside(path, name))
+            });
+            // What a control opened over the content, in its own window: « -surface ».
+            let surfaces = running
+                .surface
+                .canvas()
+                .map(|canvas| (canvas, beside(path, "surface")));
+            let shots = std::iter::once((&running.frame, path.clone()))
+                .chain(settings)
+                .chain(windows)
+                .chain(surfaces);
+            for (canvas, path) in shots {
+                match snapshot::write(canvas, &path) {
+                    Ok(()) => println!("p2-apercu: snapshot written to {}", path.display()),
+                    Err(message) => {
+                        eprintln!("p2-apercu: {message}");
+                        self.failure.get_or_insert(message);
+                    }
                 }
             }
         }
@@ -2098,7 +3928,7 @@ impl App {
             extent.width,
             extent.height,
             running.adapter_name,
-            api_name(running.presenter.api()),
+            api_name(running.gpu.api()),
             self.stats.in_flight,
             self.stats.no_image,
             running.session.swarm.entities(),
@@ -2109,40 +3939,102 @@ impl App {
             "p2-apercu: an image, mean: boundary and panels {layer:.2} ms, copy of the layer \
              {copy:.2} ms, 3D view {view:.2} ms, bars and presentation {rest:.2} ms"
         );
+        let mut running = running;
+        if let Err(message) = running.surface.close(&mut running.gpu) {
+            eprintln!("p2-apercu: {message}");
+        }
         drop(running);
     }
+}
+
+/// What the tooltip of the pointer is read from: the window of settings and whether the pointer
+/// is over it, the pieces of the main window, its zones, the language.
+struct TipSources<'a> {
+    config: Option<&'a Config>,
+    over_settings: bool,
+    ui: &'a Ui,
+    zones: &'a Zones,
+    language: Language,
+    /// The item of a bar of tools under the pointer, and where it lies.
+    tool: Option<(view_tools::Bar, usize, widgets::Rect)>,
+}
+
+/// The tooltip of what is under the pointer, if it has one: in the window of settings while the
+/// pointer is over it, else in the main window. The control it hangs from, where, what it says,
+/// and whether it is in the window of settings.
+fn tip_asked(
+    sources: TipSources<'_>,
+) -> Option<(widgets::Rect, widgets::Placement, widgets::Tip<'_>, bool)> {
+    if sources.over_settings {
+        let (anchor, tip) = sources.config?.tip()?;
+        return Some((anchor, widgets::Placement::Bottom, tip, true));
+    }
+    if let (Some(Hit::Tools(_)), Some((bar, index, anchor))) = (sources.ui.hovered, sources.tool) {
+        let tip = widgets::Tip {
+            name: ViewTools::tip_of(bar, index).text(sources.language),
+            shortcut: "",
+            explains: "",
+        };
+        return Some((anchor, widgets::Placement::Bottom, tip, false));
+    }
+    let hit = sources.ui.hovered?;
+    let anchor = sources.ui.rect_of(hit)?;
+    let (name, shortcut, explains) = tip_of(hit)?;
+    let language = sources.language;
+    let tip = widgets::Tip {
+        name: name.text(language),
+        shortcut: shortcut.unwrap_or_default(),
+        explains: explains.map_or("", |label| label.text(language)),
+    };
+    // A button of a rail says it at its side; any other under it.
+    let zones = sources.zones;
+    let placement = if anchor.x < zones.left_rail.right() || anchor.x >= zones.right_rail.x {
+        widgets::Placement::Right
+    } else {
+        widgets::Placement::Bottom
+    };
+    Some((anchor.control(), placement, tip, false))
+}
+
+/// What the tooltip of the piece `hit` says: its name, its shortcut, and what it does or why it
+/// cannot.
+fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
+    Some(match hit {
+        Hit::Act(action @ Action::Settings(true)) => (
+            action.label(),
+            command::shortcut(action),
+            Some(Label::SetHelp),
+        ),
+        Hit::Act(action) => (action.label(), command::shortcut(action), None),
+        Hit::Inert(_) => (Label::NotYet, None, None),
+        Hit::Search(_) => (Label::Search, None, None),
+        Hit::Field(_) => (Label::FieldPosition, None, None),
+        Hit::Colour(_) => (Label::FieldColour, None, None),
+        _ => return None,
+    })
 }
 
 /// Plays the piece `hit` the mouse released over.
 fn play(running: &mut Running, hit: Hit) {
     match hit {
-        Hit::Act(action) => {
-            running.open_menu = None;
-            running.call(action, Source::Button);
-        }
-        Hit::Menu(index) if index < MENUS.len() => {
-            running.open_menu = if running.open_menu == Some(index) {
-                None
-            } else {
-                Some(index)
-            };
-        }
-        Hit::Menu(_) | Hit::Edge(_) | Hit::Field(_) | Hit::Search(_) | Hit::Inert(_) => {}
-        Hit::MenuRow(row) => {
-            let action = match running.context.take() {
-                Some((_, rows)) => rows.get(row).copied(),
-                None => running
-                    .open_menu
-                    .and_then(|menu| MENUS.get(menu))
-                    .and_then(|(_, rows)| rows.get(row))
-                    .copied(),
-            }
-            .and_then(|row| row.action(&running.session.editor));
-            running.open_menu = None;
-            if let Some(action) = action {
-                running.call(action, Source::Menu);
-            }
-        }
+        Hit::Act(action) => running.call(action, Source::Button),
+        Hit::Edge(_)
+        | Hit::Field(_)
+        | Hit::Search(_)
+        | Hit::Colour(_)
+        | Hit::Shelves
+        | Hit::Form(_)
+        | Hit::LibraryKinds
+        | Hit::LibraryTiles
+        | Hit::List(_)
+        | Hit::Model
+        | Hit::Asset(_)
+        | Hit::Tools(_)
+        | Hit::Browser
+        | Hit::FileTiles
+        | Hit::Project
+        | Hit::Collections
+        | Hit::Inert(_) => {}
         Hit::Fold(fold) => {
             running.folds.toggle(fold);
             running.layer_stale = true;
@@ -2181,12 +4073,7 @@ impl ApplicationHandler<Wake> for App {
         };
         running.woken = true;
         if let Wake::Menu(event) = wake {
-            let action = sysmenu::place_of(&event)
-                .and_then(|(menu, row)| MENUS.get(menu).and_then(|(_, rows)| rows.get(row)))
-                .and_then(|row| row.action(&running.session.editor));
-            if let Some(action) = action {
-                running.call(action, Source::Menu);
-            }
+            running.menu_event(&event);
         }
     }
 
@@ -2214,12 +4101,75 @@ impl ApplicationHandler<Wake> for App {
                 {
                     running.call(Action::Settings(true), Source::Menu);
                 }
+                // `--panel`: panels open at the opening.
+                if let Some(running) = self.running.as_mut() {
+                    for panel in &self.options.panels {
+                        running.call(Action::Panel(*panel, true), Source::Menu);
+                    }
+                }
+                // `--window`: a window of the editor open at the opening.
+                if let (Some(kind), Some(running)) = (self.options.window, self.running.as_mut()) {
+                    running.call(Action::Window(kind, true), Source::Menu);
+                }
             }
             Err(message) => self.fail(event_loop, message),
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // The window of the editor that had the focus let it go: to another of its windows, or
+        // to another application; read once the events of this turn are given. An application
+        // never active (opened behind another) has nothing to leave.
+        if let (WindowEvent::Focused(focused), Some(running)) = (&event, self.running.as_mut()) {
+            if *focused {
+                running.focused = Some(id);
+            } else if running.focused == Some(id) {
+                running.focused = None;
+                running.focus_lost = true;
+            }
+        }
+        let surface = self
+            .running
+            .as_ref()
+            .is_some_and(|running| running.surface.id() == Some(id));
+        if surface {
+            self.surface_event(event_loop, event);
+            return;
+        }
+        let settings = self
+            .running
+            .as_ref()
+            .and_then(|running| running.settings_pane.as_ref())
+            .is_some_and(|pane| pane.id() == id);
+        // While a question is open, it alone takes the input: the other windows drop theirs.
+        let modal = self
+            .running
+            .as_ref()
+            .is_some_and(|running| running.question.is_some());
+        if modal
+            && matches!(
+                event,
+                WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+            )
+        {
+            return;
+        }
+        if settings {
+            self.settings_event(event_loop, event);
+            return;
+        }
+        let window = self.running.as_ref().and_then(|running| {
+            running
+                .windows
+                .iter()
+                .position(|window| window.pane.id() == id)
+        });
+        if let Some(index) = window {
+            self.editor_window_event(event_loop, index, event);
+            return;
+        }
         // The self-test plays the mouse and the keys itself: those of a person at the machine
         // meanwhile would change what it checks.
         let by_hand = matches!(
@@ -2258,7 +4208,7 @@ impl ApplicationHandler<Wake> for App {
                         ..
                     },
                 ..
-            } => self.key(&logical_key, physical_key, text.as_deref()),
+            } => self.key(&logical_key, physical_key, text.as_deref(), KeysTo::Main),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_moved(Some(input::cursor_in_image(position)));
             }
@@ -2268,11 +4218,6 @@ impl ApplicationHandler<Wake> for App {
                 button: MouseButton::Left,
                 ..
             } => self.left_button(state),
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
-                ..
-            } => self.right_button(),
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::RedrawRequested => self.draw_or_fail(event_loop),
             // Drawn at once at the new size: while the system resizes the window by hand, it
@@ -2310,6 +4255,7 @@ impl ApplicationHandler<Wake> for App {
             return;
         }
         let wake = self.self_test_turn(event_loop, now);
+        self.open_named();
         // `--spin`: the camera turns at every image, as a drag would turn it.
         if let (Some(spin), Some(running)) = (self.options.spin, self.running.as_mut())
             && running.showing()
@@ -2317,9 +4263,39 @@ impl ApplicationHandler<Wake> for App {
             running.call(Action::Camera(spin as f32, 0.0, 0.0), Source::Mouse);
         }
         let testing = self.self_test.is_some();
+        // The application passed to the background: what is open over the content closes. Not
+        // while the self-test runs: it plays that loss itself, a person's click elsewhere would
+        // change what it checks.
+        if let Some(running) = self.running.as_mut()
+            && std::mem::take(&mut running.focus_lost)
+            && !testing
+            && !running.active()
+        {
+            running.leave();
+        }
+        // The question asked is shown by the system; its answer is read when it comes.
+        if let Some(running) = self.running.as_mut() {
+            running.follow_question(testing);
+            running.read_answer();
+            running.follow_folder(testing);
+            running.read_folder();
+        }
+        // What the controls open over the content follows them, in windows of its own.
+        if let Some(running) = self.running.as_mut()
+            && let Err(message) = running.follow_surfaces(event_loop)
+        {
+            eprintln!("p2-apercu: {message}");
+        }
         let Some(running) = &self.running else {
             return;
         };
+        // The window of settings and the other windows draw only when what they show changed.
+        if let Some(pane) = running.settings_pane.as_ref().filter(|pane| pane.stale) {
+            pane.window.request_redraw();
+        }
+        for window in running.windows.iter().filter(|window| window.pane.stale) {
+            window.pane.window.request_redraw();
+        }
         let live = running.live_reason().is_some() || testing;
         if wants_image(running.woken, live, running.composes(testing)) {
             event_loop.set_control_flow(ControlFlow::Poll);
@@ -2335,14 +4311,6 @@ impl ApplicationHandler<Wake> for App {
             }
         } else {
             self.stats.pause();
-            // The tooltip of the piece under the mouse opens after its delay: wake for it.
-            let wake = match (wake, running.tooltip_due()) {
-                (Some(wake), Some(due)) => Some(wake.min(due)),
-                (wake, due) => wake.or(due),
-            };
-            if running.tooltip_due().is_some_and(|due| due <= now) {
-                running.window.request_redraw();
-            }
             let until = match (wake, self.deadline) {
                 (Some(wake), Some(deadline)) => Some(wake.min(deadline)),
                 (wake, deadline) => wake.or(deadline),
@@ -2414,6 +4382,25 @@ fn apply(window: &Window, order: WindowOrder) {
         WindowOrder::Minimize(minimized) => window.set_minimized(minimized),
         WindowOrder::Show(visible) => window.set_visible(visible),
     }
+}
+
+/// The path of the snapshot of another window beside `path`: `-` and `what` after its name.
+fn beside(path: &std::path::Path, what: &str) -> std::path::PathBuf {
+    let stem = path
+        .file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+    let extension = path
+        .extension()
+        .map_or_else(String::new, |ext| ext.to_string_lossy().into_owned());
+    path.with_file_name(format!("{stem}-{what}.{extension}"))
+}
+
+/// The window a key was pressed in: each window of the system gives the keys it gets to its
+/// content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeysTo {
+    Main,
+    Settings,
 }
 
 /// The size of the images for a window of `size` pixels, if not empty.

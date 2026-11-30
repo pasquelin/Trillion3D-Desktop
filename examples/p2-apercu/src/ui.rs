@@ -7,14 +7,14 @@
 
 use t3dd_ecs::EntityHandle;
 
-use crate::canvas::{Canvas, Pixel, mix};
+use crate::canvas::{Canvas, Pixel};
 use crate::command::Action;
 use crate::icons::{self, Icon};
 use crate::labels::{Label, Language};
 use crate::session::PanelId;
 use crate::text::{Cut, Style, Text};
 use crate::theme;
-use crate::widgets;
+use crate::widgets::{self, ToolHost};
 
 /// A rectangle of the image, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -110,10 +110,6 @@ pub(crate) struct Fold {
 pub(crate) enum Hit {
     /// Calls a command.
     Act(Action),
-    /// Opens the menu of this place in the bar of menus.
-    Menu(usize),
-    /// Plays the row of this place in the menu open.
-    MenuRow(usize),
     /// Folds or unfolds a section.
     Fold(Fold),
     /// Chooses an entity of the tree, or unfolds the root of the tree.
@@ -125,17 +121,44 @@ pub(crate) enum Hit {
     Field(u8),
     /// The search of a panel, by its place in [`SEARCHES`].
     Search(u8),
+    /// The field of a colour of the properties, by its place in [`Inputs::colours`].
+    Colour(u8),
+    /// The panel of things to place: its search, its categories, its lines.
+    Shelves,
+    /// A form of a panel, by its place in [`Inputs::forms`].
+    Form(u8),
+    /// The list of the kinds of the library.
+    LibraryKinds,
+    /// The tiles of the templates of the library.
+    LibraryTiles,
+    /// A list of a panel, by its place in [`Inputs::lists`].
+    List(u8),
+    /// The choice of the model of the panel of generation.
+    Model,
+    /// A field of a file of a panel, by its place in [`Inputs::assets`].
+    Asset(u8),
+    /// The bar of the content browser: its search, its order, its view, its sizes.
+    Browser,
+    /// The chooser of the project, in the header.
+    Project,
+    /// The line of the collections of the content browser, and its « + ».
+    Collections,
+    /// The tiles of the content browser shown as icons.
+    FileTiles,
+    /// A bar of tools over the view: its items and the lists they open.
+    Tools(crate::view_tools::Bar),
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
 }
 
 /// The panels that have a search, in the order of their fields.
-pub(crate) const SEARCHES: [PanelId; 4] = [
+pub(crate) const SEARCHES: [PanelId; crate::session::SEARCH_COUNT] = [
     PanelId::Palette,
     PanelId::SceneTree,
     PanelId::Properties,
     PanelId::Files,
+    PanelId::Library,
 ];
 
 /// The place of the search of `panel`, if it has one.
@@ -211,6 +234,11 @@ impl Ui {
         self.over.clear();
     }
 
+    /// Notes `rect`, drawn over the view, as playing `hit`.
+    pub(crate) fn note_over(&mut self, rect: Rect, hit: Hit) {
+        self.over.push((rect, hit));
+    }
+
     /// The piece under the point `at`, if any: those over the view first, the last drawn first.
     pub(crate) fn at(&self, (x, y): (f64, f64)) -> Option<Hit> {
         self.over
@@ -259,32 +287,101 @@ impl Ui {
     }
 }
 
-/// Where a piece is drawn: under the view's bars (the layer) or over them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Layer {
-    Under,
-    Over,
-}
-
 /// The controls of the window that take the keys (`widgets`): the fields of the position of the
 /// actor chosen and the searches of the panels, and their look.
 pub(crate) struct Inputs {
     pub(crate) look: widgets::Look,
     pub(crate) fields: [widgets::NumberField; 3],
-    pub(crate) searches: [widgets::TextField; 4],
+    pub(crate) searches: [widgets::TextField; crate::session::SEARCH_COUNT],
+    /// The colour of the actor chosen; the colour of the background of the scene, which the
+    /// engine does not set yet.
+    pub(crate) colours: [widgets::ColorField; 2],
+    /// The vectors of the actor chosen the engine cannot change yet: its position when it has no
+    /// shape, its rotation, its scale, its velocity.
+    pub(crate) vectors: [widgets::VectorField; 4],
+    /// The panel of things to place.
+    pub(crate) shelves: widgets::Shelves,
+    /// The fields of a file of the panels (the sky of the scene, the files of the game mode), by
+    /// their places, and the file of example each chose, if one.
+    pub(crate) assets: [widgets::AssetField; crate::sample_data::ASSET_FIELDS],
+    pub(crate) asset_chosen: [Option<usize>; crate::sample_data::ASSET_FIELDS],
+    /// The lists of the panels, by their places, and the choice of those the engine does not
+    /// keep.
+    pub(crate) lists: [widgets::Select; crate::panels::LISTS],
+    pub(crate) list_chosen: [usize; crate::panels::LISTS],
+    /// The choice of the model of the panel of generation, and the model chosen.
+    pub(crate) model: widgets::ModelChoice,
+    pub(crate) model_chosen: usize,
+    /// The forms of the panels, by their places (`crate::panels::FORM_GENERATION`…).
+    pub(crate) forms: [widgets::Form; FORMS],
+    /// How far each form was scrolled up within its block when last drawn, in pixels.
+    pub(crate) form_offsets: [i64; FORMS],
+    /// The library: its list of kinds, the kind chosen, its tiles of templates.
+    pub(crate) library_kinds: widgets::NavList,
+    pub(crate) library_kind: usize,
+    pub(crate) library_tiles: widgets::Tiles,
+    /// The bar of the content browser (its search, order, view, sizes), whether it shows icons,
+    /// the side of its tiles (none: the style's), and its tiles.
+    pub(crate) browser: widgets::BrowserBar,
+    pub(crate) files_grid: bool,
+    pub(crate) files_tile: Option<i64>,
+    pub(crate) files_tiles: widgets::Tiles,
+    /// The menu of the chooser of the project.
+    pub(crate) project_menu: widgets::MenuButton,
+    /// The line of the collections of the content browser, and the collections made (their
+    /// names), which the engine does not keep yet.
+    pub(crate) collections_row: widgets::TreeRow,
+    pub(crate) collections: Vec<String>,
+    /// The folders chosen in the system's box, the last first: the recent projects of the
+    /// chooser (the engine opens no other project yet).
+    pub(crate) recent_projects: Vec<String>,
 }
+
+/// The count of the forms of the panels: the generation's, a group of the character each.
+pub(crate) const FORMS: usize = 8;
 
 /// The room of the words of a search, in bytes.
 const SEARCH_BYTES: usize = 64;
 
 impl Inputs {
     pub(crate) fn new() -> Self {
+        let look = widgets::Look::chart(1.0);
         Self {
-            look: widgets::Look::chart(1.0),
+            look,
             fields: std::array::from_fn(|_| widgets::NumberField::new(0.0)),
             searches: std::array::from_fn(|_| {
                 widgets::TextField::new(widgets::FieldKind::Search, "", SEARCH_BYTES)
             }),
+            colours: std::array::from_fn(|place| {
+                let mut field = widgets::ColorField::new(Pixel::default(), None);
+                field.disabled = place == 1;
+                field
+            }),
+            vectors: std::array::from_fn(|_| widgets::VectorField::new([0.0; 3], false)),
+            shelves: widgets::Shelves::new(crate::panels::PALETTE_CATEGORIES, SEARCH_BYTES),
+            browser: widgets::BrowserBar::new(SEARCH_BYTES),
+            files_grid: false,
+            files_tile: None,
+            files_tiles: widgets::Tiles::default(),
+            project_menu: widgets::MenuButton::default(),
+            collections_row: widgets::TreeRow::default(),
+            collections: Vec::new(),
+            recent_projects: Vec::new(),
+            assets: std::array::from_fn(|_| widgets::AssetField::new()),
+            asset_chosen: [None; crate::sample_data::ASSET_FIELDS],
+            lists: std::array::from_fn(|_| widgets::Select::default()),
+            list_chosen: [0; crate::panels::LISTS],
+            model: widgets::ModelChoice::new(SEARCH_BYTES),
+            model_chosen: 0,
+            forms: std::array::from_fn(|place| {
+                let place = u8::try_from(place).unwrap_or(u8::MAX);
+                let (fields, count) = crate::panels::form_fields(place, Language::English);
+                widgets::Form::new(&fields[..count], &[], &look)
+            }),
+            form_offsets: [0; FORMS],
+            library_kinds: widgets::NavList::default(),
+            library_kind: 0,
+            library_tiles: widgets::Tiles::default(),
         }
     }
 }
@@ -296,7 +393,6 @@ pub(crate) struct Paint<'a> {
     pub(crate) scale: f64,
     pub(crate) language: Language,
     pub(crate) ui: &'a mut Ui,
-    pub(crate) layer: Layer,
     pub(crate) inputs: &'a mut Inputs,
 }
 
@@ -309,6 +405,8 @@ pub(crate) struct Tool {
     pub(crate) accented: bool,
     /// Not in the engine yet: dim, and the mouse does nothing on it.
     pub(crate) inert: bool,
+    /// The color of its glyph, if not the one of its state (Play in the green of success).
+    pub(crate) tone: Option<Pixel>,
 }
 
 impl Paint<'_> {
@@ -322,12 +420,9 @@ impl Paint<'_> {
         label.text(self.language)
     }
 
-    /// Notes `rect` as playing `hit`.
+    /// Notes `rect`, in the layer, as playing `hit`.
     pub(crate) fn note(&mut self, rect: Rect, hit: Hit) {
-        match self.layer {
-            Layer::Under => self.ui.under.push((rect, hit)),
-            Layer::Over => self.ui.over.push((rect, hit)),
-        }
+        self.ui.under.push((rect, hit));
     }
 
     /// Notes `rect` as a control the engine has not yet.
@@ -346,18 +441,6 @@ impl Paint<'_> {
         let radius = self.p(radius);
         self.canvas
             .fill_rounded((rect.x, rect.y, rect.width, rect.height), radius, color);
-    }
-
-    /// Fills `rect` rounded by `radius` points with an edge of one pixel of `edge`.
-    pub(crate) fn edged(&mut self, rect: Rect, radius: f64, ground: Pixel, edge: Pixel) {
-        self.round(rect, radius, edge);
-        let inner = rect.inset(theme::EDGE_PIXELS);
-        let radius = (self.p(radius) - theme::EDGE_PIXELS).max(0);
-        self.canvas.fill_rounded(
-            (inner.x, inner.y, inner.width, inner.height),
-            radius,
-            ground,
-        );
     }
 
     /// A rule across, one pixel high.
@@ -423,17 +506,56 @@ impl Paint<'_> {
         self.text.width(style, words)
     }
 
-    /// A square button with an icon (§4.1, `ToolButton`) at `rect`, playing `hit` unless inert:
-    /// transparent and `muted` at rest; `elevated` and `text` under the mouse or active; the
-    /// accent when accented or held.
-    pub(crate) fn tool(&mut self, rect: Rect, hit: Hit, icon: Icon, size: f64, state: Tool) {
-        let look = if state.inert {
+    /// How the button of `hit` looks, noted at `rect`: at rest when inert (its tooltip says
+    /// why), else as the mouse leaves it.
+    fn button_look(&mut self, rect: Rect, hit: Hit, inert: bool) -> Look {
+        if inert {
             self.note_inert(rect);
             Look::Resting
         } else {
             self.note(rect, hit);
             self.ui.look(hit)
-        };
+        }
+    }
+
+    /// A square button with an icon (§4.1) in the middle of `rect`, at `host`, playing `hit`
+    /// unless inert: the component of a button with a glyph, lit under the mouse, in the accent
+    /// when accented or held.
+    pub(crate) fn tool(&mut self, rect: Rect, hit: Hit, icon: Icon, host: ToolHost, state: Tool) {
+        let look = self.button_look(rect, hit, state.inert);
+        let (side, _) = widgets::ToolButton::sizes(&self.inputs.look, host);
+        let at = (
+            rect.x + (rect.width - side) / 2,
+            rect.y + (rect.height - side) / 2,
+        );
+        // The mouse over it, as the component reads it: a move to its middle.
+        let mut button = widgets::ButtonState::default();
+        if look == Look::Hovered {
+            let middle = ((at.0 + side / 2) as f32, (at.1 + side / 2) as f32);
+            let mods = widgets::Mods::default();
+            let place = widgets::ToolButton::rect(&self.inputs.look, host, at);
+            let _ = button.event(widgets::Event::Move(middle, mods), place);
+        }
+        widgets::ToolButton::draw(
+            self.canvas,
+            &self.inputs.look,
+            (host, icon),
+            at,
+            &button,
+            (
+                state.active,
+                state.accented || look == Look::Pressed,
+                state.tone,
+            ),
+        );
+    }
+
+    /// A button of a rail (§1.3) at `rect`, playing `hit` unless inert: larger than the buttons
+    /// of the components (no component has the size of a rail yet), so drawn here: transparent
+    /// and `muted` at rest; `elevated` and `text` under the mouse or active; the accent when
+    /// accented or held.
+    pub(crate) fn rail_tool(&mut self, rect: Rect, hit: Hit, icon: Icon, state: Tool) {
+        let look = self.button_look(rect, hit, state.inert);
         let (ground, ink) = if state.accented || look == Look::Pressed {
             (Some(theme::ACCENT), theme::ACCENT_CONTENT)
         } else if state.active || look == Look::Hovered {
@@ -444,19 +566,7 @@ impl Paint<'_> {
         if let Some(ground) = ground {
             self.round(rect, theme::RADIUS_MIDDLE, ground);
         }
-        self.icon_in(icon, rect, size, ink);
-    }
-
-    /// `ink` at the share of what is not in the engine yet, over the ground at the middle of
-    /// `rect`.
-    pub(crate) fn dim(&self, ink: Pixel, rect: Rect) -> Pixel {
-        let (x, y) = rect.middle();
-        let ground = self
-            .canvas
-            .pixel(rect.x, y as i64)
-            .or_else(|| self.canvas.pixel(x as i64, y as i64))
-            .unwrap_or(theme::PANEL);
-        mix(ground, ink, theme::DIM_SHARE)
+        self.icon_in(icon, rect, theme::RAIL_ICON, ink);
     }
 
     /// The card of a panel at `rect` and its line of title (§3.1): the title in 13 points
@@ -483,7 +593,7 @@ impl Paint<'_> {
             close,
             Hit::Act(Action::Panel(panel, false)),
             Icon::Close,
-            theme::ICON_SMALL,
+            ToolHost::Header,
             Tool::default(),
         );
         let mut buttons_left = close.x;
@@ -496,7 +606,7 @@ impl Paint<'_> {
                     section: u8::MAX,
                 }),
                 Icon::Collapse,
-                theme::ICON_SMALL,
+                ToolHost::Header,
                 Tool::default(),
             );
             buttons_left = collapse.x;
@@ -506,9 +616,9 @@ impl Paint<'_> {
             let rect = Rect::new(buttons_left - button, close.y, button, button);
             self.tool(
                 rect,
-                Hit::Menu(usize::MAX),
+                Hit::Inert(0),
                 icon,
-                theme::ICON_SMALL,
+                ToolHost::Header,
                 Tool {
                     inert: true,
                     ..Tool::default()
@@ -568,83 +678,62 @@ impl Paint<'_> {
         }
     }
 
-    /// A list to choose from at `rect`, closed (§4.2): `surface`, an edge, its value, a chevron
-    /// at its end; dim when it is not in the engine yet.
-    pub(crate) fn select(&mut self, rect: Rect, words: &str, inert: bool) {
-        self.edged(rect, theme::RADIUS_SMALL, theme::SURFACE, theme::BORDER);
-        let pad = self.p(theme::INSET) + self.p(2.0);
-        let chevron = self.p(theme::ICON_TINY);
-        // A list the engine cannot change yet reads as the others (its value in the colour of
-        // the text); it does nothing, and its tooltip says why.
-        if inert {
+    /// The field of the colour `place` of [`Inputs::colours`] at `rect`, showing `colour` unless
+    /// it is being used (§4.6): its swatch opens its picker, its value is typed.
+    pub(crate) fn colour(&mut self, rect: Rect, place: u8, colour: Pixel) {
+        let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
+            return;
+        };
+        if field.disabled {
             self.note_inert(rect);
+        } else {
+            self.note(rect, Hit::Colour(place));
         }
-        let (ink, muted) = (theme::TEXT, theme::MUTED);
-        self.write(
-            (rect.x + pad, rect.y, rect.height),
-            Style::Label,
-            ink,
-            words,
-            rect.width - 3 * pad - chevron,
-        );
-        let at = (
-            rect.right() - pad - chevron,
-            rect.y + (rect.height - chevron) / 2,
-        );
-        self.icon(Icon::ChevronDown, at, theme::ICON_TINY, muted);
+        let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
+            return;
+        };
+        field.set(colour);
+        field.draw(self.canvas, self.text, &self.inputs.look, rect.control());
     }
 
-    /// The head of a section (§4.4) at `rect`: a chevron, its title in capitals 11 points
-    /// medium; a switch at its end when it has one. Plays `hit`.
+    /// The list of place `place` of [`Inputs::lists`] at `rect`, showing `words`: it opens in a
+    /// surface of its own.
+    pub(crate) fn list(&mut self, rect: Rect, place: u8, words: &str) {
+        self.note(rect, Hit::List(place));
+        if let Some(select) = self.inputs.lists.get(usize::from(place)) {
+            select.draw(
+                self.canvas,
+                self.text,
+                &self.inputs.look,
+                rect.control(),
+                words,
+            );
+        }
+    }
+
+    /// The head of a section (§4.4) at `rect`, open or folded, with its switch when it has one:
+    /// the component of a head, `aside` its short value at its end. Plays `hit`.
     pub(crate) fn section(
         &mut self,
         rect: Rect,
         hit: Hit,
-        title: Label,
+        (title, aside): (Label, &str),
         open: bool,
         switch: Option<bool>,
     ) {
         self.note(rect, hit);
-        let pad = self.p(theme::INSET);
-        let chevron = if open {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
+        let spec = widgets::SectionSpec {
+            title: self.word(title),
+            aside,
+            enable: switch,
         };
-        let side = self.p(theme::ICON_SMALL);
-        self.icon(
-            chevron,
-            (rect.x + pad, rect.y + (rect.height - side) / 2),
-            theme::ICON_SMALL,
-            theme::MUTED,
+        widgets::SectionHead::new(open).draw(
+            self.canvas,
+            self.text,
+            &self.inputs.look,
+            rect.control(),
+            &spec,
         );
-        let x = rect.x + pad + side + pad;
-        let words = self.word(title);
-        let mut room = rect.right() - x - pad;
-        if let Some(on) = switch {
-            let toggle = self.toggle_rect(rect);
-            room = toggle.x - x - pad;
-            self.toggle(toggle, on, true);
-        }
-        self.write(
-            (x, rect.y, rect.height),
-            Style::Section,
-            theme::TEXT,
-            words,
-            room,
-        );
-    }
-
-    /// Where the switch of a line at `rect` goes: at its end.
-    fn toggle_rect(&self, rect: Rect) -> Rect {
-        let width = self.p(theme::TOGGLE_WIDTH);
-        let height = self.p(theme::TOGGLE_HEIGHT);
-        Rect::new(
-            rect.right() - self.p(theme::INSET) - width,
-            rect.y + (rect.height - height) / 2,
-            width,
-            height,
-        )
     }
 
     /// A switch at `rect`, on or off, dim when not in the engine yet (it does nothing then).
@@ -655,32 +744,23 @@ impl Paint<'_> {
         widgets::Toggle::default().draw(self.canvas, &self.inputs.look, rect.control(), on);
     }
 
-    /// A line of property (§3.3) at `rect`: its name in `muted` in a column of 30 % (200 points
-    /// at most) with a rule at its end; the room of its control, after it.
+    /// The button that puts back the default at the end of the line of property at `line`,
+    /// played only when the value `differs` from its default (inert until then).
+    pub(crate) fn reset(&mut self, line: Rect, differs: bool) {
+        let look = self.inputs.look;
+        let parts = widgets::PropertyLine::at(&look, line.control());
+        let at = parts.action(&look, look.line_actions - 1);
+        self.note_inert(Rect::new(at.x, at.y, at.w, at.h));
+        widgets::ResetButton::default().draw(self.canvas, &look, at, differs);
+    }
+
+    /// A line of property (§3.3) at `rect`: the component of a line, its name drawn; the room
+    /// of its control.
     pub(crate) fn property(&mut self, rect: Rect, name: Label) -> Rect {
-        let label_width =
-            ((rect.width as f64 * theme::LABEL_SHARE) as i64).min(self.p(theme::LABEL_MAX));
-        let gap = self.p(theme::GAP);
+        let line = widgets::PropertyLine::at(&self.inputs.look, rect.control());
         let words = self.word(name);
-        self.write(
-            (rect.x, rect.y, rect.height),
-            Style::Label,
-            theme::MUTED,
-            words,
-            label_width - gap,
-        );
-        self.canvas.fill(
-            rect.x + label_width,
-            rect.y,
-            theme::EDGE_PIXELS,
-            rect.height,
-            theme::BORDER,
-        );
-        Rect::new(
-            rect.x + label_width + gap,
-            rect.y,
-            rect.width - label_width - gap,
-            rect.height,
-        )
+        line.draw_label(self.canvas, self.text, &self.inputs.look, words, None);
+        let control = line.control;
+        Rect::new(control.x, control.y, control.w, control.h)
     }
 }

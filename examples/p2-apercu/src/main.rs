@@ -11,6 +11,9 @@
 mod app;
 #[cfg(target_os = "macos")]
 mod args;
+// What the editor asks the system to show: its alerts, its boxes to open.
+#[cfg(target_os = "macos")]
+mod asks;
 #[cfg(target_os = "macos")]
 mod canvas;
 #[cfg(target_os = "macos")]
@@ -19,11 +22,17 @@ mod command;
 mod config;
 #[cfg(target_os = "macos")]
 mod editor;
+// The windows of the editor: the modules, a new document, the licences.
+#[cfg(target_os = "macos")]
+mod editor_windows;
 // The engine's settings the window of settings reads and writes.
 #[cfg(target_os = "macos")]
 mod engine_settings;
 #[cfg(target_os = "macos")]
 mod font;
+// The guard: no control drawn by hand outside the components.
+#[cfg(all(test, target_os = "macos"))]
+mod guard;
 #[cfg(target_os = "macos")]
 mod history;
 #[cfg(target_os = "macos")]
@@ -34,6 +43,9 @@ mod input;
 mod labels;
 #[cfg(target_os = "macos")]
 mod panels;
+// The windows of the system the editor opens over its main window.
+#[cfg(target_os = "macos")]
+mod panes;
 #[cfg(target_os = "macos")]
 mod presenter;
 #[cfg(target_os = "macos")]
@@ -48,6 +60,9 @@ mod shell;
 mod snapshot;
 #[cfg(target_os = "macos")]
 mod space;
+// What a control opens over the content, in a window of its own.
+#[cfg(target_os = "macos")]
+mod surfaces;
 #[cfg(target_os = "macos")]
 mod swarm;
 #[cfg(target_os = "macos")]
@@ -58,8 +73,9 @@ mod text;
 mod theme;
 #[cfg(target_os = "macos")]
 mod ui;
+// The bars of tools over the view.
 #[cfg(target_os = "macos")]
-mod viewbar;
+mod view_tools;
 #[cfg(target_os = "macos")]
 mod widgets;
 

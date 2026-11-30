@@ -32,8 +32,18 @@ use winit::dpi::{LogicalSize, PhysicalSize, Size};
 use winit::keyboard::KeyCode;
 
 use crate::command::Action;
-use crate::session::PanelId;
+use crate::editor_windows::Part;
+use crate::labels::Language;
+use crate::panels::{
+    LIST_GAME_VIEW as GAME_VIEW, LIST_GEN_FAMILY as GEN_FAMILY,
+    LIST_GEN_OPERATION as GEN_OPERATION, LIST_SCENE_ORDER as SCENE_ORDER,
+};
+use crate::session::{PanelId, WindowKind};
+use crate::shell::Row;
+use crate::surfaces::Owner;
+use crate::ui::Hit;
 use crate::ui::Look;
+use crate::view_tools::{self, Bar};
 
 /// The rounds of sizes.
 const ROUNDS: usize = 3;
@@ -68,9 +78,6 @@ const WHEEL_LINES: f32 = 2.0;
 
 /// The row of the tree the test clicks: the box of the scene, under the floor.
 const TREE_ROW: usize = 1;
-
-/// The row of the menu of the right button that hides its actor.
-const CONTEXT_HIDE: usize = 1;
 
 /// The boxes of the swarm the key + makes.
 const SWARM: u64 = crate::swarm::BASE_ENTITIES;
@@ -118,11 +125,57 @@ pub(crate) enum Gesture {
     Field(u8, &'static str),
     /// Clicks the search of this place, chooses all its words, types these instead.
     Search(u8, &'static str),
-    /// Clicks with the right button the row of this rank in the tree: its actor is to be chosen
-    /// and its menu to open.
-    Context(usize),
-    /// Clicks the row of this place in the menu open.
-    MenuRow(usize),
+    /// Clicks the value of the field of the colour of the actor chosen, types this colour
+    /// instead, presses Enter.
+    Colour(&'static str),
+    /// Clicks this row of the menus of the system: the event the system gives for it.
+    SystemMenu(Row),
+    /// The button of the system that closes the window of settings, as the system reports it.
+    CloseSettingsBySystem,
+    /// Clicks the search of the panel of things to place, types these words, walks down to the
+    /// first line found and takes it with Enter.
+    Place(&'static str),
+    /// Presses this part of this window of the editor, as the mouse would.
+    InWindow(WindowKind, Part),
+    /// The button of the system that closes this window of the editor.
+    CloseWindowBySystem(WindowKind),
+    /// Changes the line of this name of the window of settings to these words, waiting for Apply,
+    /// as typed in its control.
+    Stage(&'static str, &'static str),
+    /// Presses the button of this place of the question open (0 its default, 1 the one that
+    /// cancels).
+    DialogButton(usize),
+    /// Applies this value to the setting of this name (none: its default), as OK in the window
+    /// of settings does.
+    Setting(&'static str, Option<&'static str>),
+    /// Clicks the first line of the form of this place, types these words, presses Enter.
+    Form(u8, &'static str),
+    /// Clicks the kind of this place in the library, then its first template.
+    LibraryTile(usize),
+    /// Presses the control of the line of this name of the window of settings: its list opens.
+    OpenList(&'static str),
+    /// Presses the window of settings away from its controls, on the title of its page.
+    PressAway,
+    /// Clicks the line of this rank of the list open in its surface.
+    ChooseInSurface(usize),
+    /// Clicks the swatch of the field of the colour of the actor chosen: its picker opens.
+    Swatch,
+    /// Clicks the middle of this piece of the main window, as the mouse would.
+    ClickPiece(Hit),
+    /// The system's box to choose a folder answers this folder (none: cancelled), as a person
+    /// choosing in it would.
+    Folder(Option<&'static str>),
+    /// Presses the « + » of the line of the collections of the content browser.
+    NewCollection,
+    /// Presses the bar of the content browser until a menu of it opens (its order).
+    BrowserMenu,
+    /// Clicks the list of the categories at the end of the bar of the panel of things to place.
+    Categories,
+    /// Clicks the item of this place of this bar of tools over the view.
+    ClickTool(Bar, usize),
+    /// The application passes to the background (another comes in front), as the system says
+    /// it: no window of the editor has the focus.
+    Leave,
 }
 
 /// A place the mouse is moved to.
@@ -154,17 +207,51 @@ pub(crate) struct Seen {
     pub(crate) look: Option<Look>,
     /// The last line of the log of the commands, and whether it was refused.
     pub(crate) last: Option<(String, bool)>,
+    /// How many times the log changed.
+    pub(crate) logged: u64,
     /// A fingerprint of what the view shows.
     pub(crate) view: Option<u64>,
     /// The panels shown, by their places.
-    pub(crate) panels: [bool; 5],
+    pub(crate) panels: [bool; crate::session::PANEL_COUNT],
     /// Whether the tool of the mouse moves the entity chosen.
     pub(crate) tool_moves: bool,
     pub(crate) chosen: Option<u32>,
     /// The rows the tree of the scene shows.
     pub(crate) rows: usize,
+    /// Whether a question is open in its window.
+    pub(crate) dialog: bool,
     /// Whether the window of settings is open.
     pub(crate) settings: bool,
+    /// Whether each window of the editor is open, by its place.
+    pub(crate) windows: [bool; 3],
+    /// Whether each module of the engine is on.
+    pub(crate) modules: [bool; crate::sample_data::MODULE_COUNT],
+    /// The kind of document the window of a new document has chosen, if it is open.
+    pub(crate) kind: Option<usize>,
+    /// The language of the window, and the one it opened in.
+    pub(crate) language: Language,
+    pub(crate) opening_language: Language,
+    /// The words of the first line of each form of the panels, by its place (empty when that
+    /// line holds no words).
+    pub(crate) typed: Vec<String>,
+    /// The kind chosen in the library, and its template chosen, if any.
+    pub(crate) library: (usize, Option<usize>),
+    /// Whose control has a surface open, if one has; whether it passes an edge of the window
+    /// that opened it; whether what is under the pointer has the words of a tooltip.
+    pub(crate) opened: Option<Owner>,
+    pub(crate) opened_passes: bool,
+    pub(crate) tip: bool,
+    /// The line chosen in each list of the panels, by its place.
+    pub(crate) lists: [usize; crate::panels::LISTS],
+    /// The line chosen in the list of the speed of the camera of the bar of the view.
+    pub(crate) speed: Option<usize>,
+    /// The category the panel of things to place shows (none: all of them).
+    pub(crate) category: Option<usize>,
+    /// The collections the content browser holds.
+    pub(crate) collections: usize,
+    /// Whether the system's box to choose a folder is open; the first recent project.
+    pub(crate) picking: bool,
+    pub(crate) recent: Option<String>,
 }
 
 /// What a step waits for once its order is given.
@@ -193,12 +280,48 @@ enum Expect {
     Rows(usize),
     /// Images where the window of settings is open, or not.
     Settings(bool),
+    /// Images where a question is open in its window, or not.
+    Dialog(bool),
+    /// Images where this window of the editor is open, or not.
+    Window(WindowKind, bool),
+    /// Images where the module of this place is on, or off.
+    Module(usize, bool),
+    /// Images where the window of a new document has chosen this kind.
+    Kind(usize),
+    /// Images in this language; in the language of the opening.
+    Language(Language),
+    OpeningLanguage,
     /// Images of the view, the world still, all the same: the view is noted.
     ViewNoted,
     /// Images of the view other than the last before the order.
     ViewChanged,
     /// Images of the view the same as the view noted.
     ViewBack,
+    /// Images after the log noted a new line of this command, played and not refused.
+    Played(&'static str),
+    /// Images where the first line of the form of this place holds these words.
+    Typed(u8, &'static str),
+    /// Images where the library has chosen this kind and this template.
+    Library(usize, Option<usize>),
+    /// Images where this control has a surface open (none: no surface open).
+    Surface(Option<Owner>),
+    /// Images where a surface is open that passes an edge of the window that opened it.
+    SurfacePasses,
+    /// Images where what is under the pointer has the words of a tooltip for the system, or not.
+    Tip(bool),
+    /// Images where the list of the panels of this place has chosen this line.
+    List(u8, usize),
+    /// Images where the list of the speed of the camera of the bar of the view has chosen this
+    /// line.
+    Speed(usize),
+    /// Images where the system's box to choose a folder is open, or not.
+    Picking(bool),
+    /// Images where the first recent project of the chooser is this one.
+    Recent(&'static str),
+    /// Images where the content browser holds this many collections.
+    Collections(usize),
+    /// Images where the panel of things to place shows this category (none: all of them).
+    Category(Option<usize>),
     /// The preview asked to quit.
     Quit,
 }
@@ -299,6 +422,9 @@ impl SelfTest {
             step(key(KeyCode::KeyP), Expect::Paused(false)),
             // A button of a rail: pointed at, held, released; its panel opens, then closes.
             step(pointed, Expect::Look(log_open, Look::Hovered)),
+            // What its tooltip says is ready for the system (the tooltips are the system's here:
+            // the preview draws none).
+            step(pointed, Expect::Tip(true)),
             step(Gesture::Press, Expect::Look(log_open, Look::Pressed)),
             step(Gesture::Release, Expect::Panel(PanelId::Log, true)),
             step(
@@ -347,14 +473,52 @@ impl SelfTest {
             step(key(KeyCode::KeyX), Expect::ViewChanged),
             step(key(KeyCode::KeyC), Expect::ViewBack),
             // The tools; the box moved along an axis and coloured, each undone.
-            step(Gesture::Click(Action::ToolSelect), Expect::Tool(false)),
-            step(Gesture::Click(Action::ToolMove), Expect::Tool(true)),
+            step(
+                Gesture::ClickTool(Bar::Column, view_tools::CHOOSE),
+                Expect::Tool(false),
+            ),
+            step(
+                Gesture::ClickTool(Bar::Column, view_tools::MOVE),
+                Expect::Tool(true),
+            ),
             // The bars over the view changed with the tool: the view noted again.
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::DragAxis, Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
-            step(key(KeyCode::KeyK), Expect::ViewChanged),
+            // The bars of tools: a list of the bar opens in a window of its own, a line chosen in
+            // it is kept, Escape closes it; the modes of the tool that adds: the box added, undone.
+            step(
+                Gesture::ClickTool(Bar::Row, view_tools::SPEED),
+                Expect::Surface(Some(Owner::Tools(Bar::Row))),
+            ),
+            step(Gesture::ChooseInSurface(0), Expect::Speed(0)),
+            step(
+                Gesture::ClickTool(Bar::Row, view_tools::SPEED),
+                Expect::Surface(Some(Owner::Tools(Bar::Row))),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(
+                Gesture::ClickTool(Bar::Column, view_tools::ADD_SHAPE),
+                Expect::Surface(Some(Owner::Tools(Bar::Column))),
+            ),
+            step(Gesture::ChooseInSurface(0), Expect::Entities(entities + 1)),
+            step(command(KeyCode::KeyZ), Expect::Entities(entities)),
+            step(Gesture::ChooseNearest, Expect::Chosen),
+            // The colour typed in its field: the tree closed, for the properties to show it.
+            step(
+                Gesture::Click(Action::Panel(PanelId::SceneTree, false)),
+                Expect::Panel(PanelId::SceneTree, false),
+            ),
+            step(key(KeyCode::KeyC), Expect::ViewNoted),
+            step(Gesture::Colour("#E05A3C"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
+            // Its picker opens in a window of its own; Escape closes it.
+            step(Gesture::Swatch, Expect::Surface(Some(Owner::Colour(0)))),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(
+                Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
+                Expect::Panel(PanelId::SceneTree, true),
+            ),
             // A field of the position typed in, the move undone; the tree searched.
             step(Gesture::ChooseRow(TREE_ROW), Expect::Chosen),
             step(key(KeyCode::KeyC), Expect::ViewNoted),
@@ -362,20 +526,332 @@ impl SelfTest {
             step(command(KeyCode::KeyZ), Expect::ViewBack),
             step(Gesture::Search(1, "Light"), Expect::Rows(2)),
             step(Gesture::Search(1, ""), Expect::Rows(entities as usize)),
-            // The menu of the right button: the box hidden from it, then shown again by undo.
-            step(key(KeyCode::KeyC), Expect::ViewNoted),
-            step(Gesture::Context(TREE_ROW), Expect::Chosen),
-            step(Gesture::MenuRow(CONTEXT_HIDE), Expect::ViewChanged),
-            step(command(KeyCode::KeyZ), Expect::ViewBack),
             // The window of settings: opened by Cmd+, and by the gear of the header, closed by
             // Escape.
             step(command(KeyCode::Comma), Expect::Settings(true)),
             step(key(KeyCode::Escape), Expect::Settings(false)),
+            // A list of the window opens in a window of its own, which may pass the edge of the
+            // window of settings; Escape closes it and leaves the window open, a press away
+            // closes it, a line clicked in it is chosen (a value waiting: closing asks first).
+            step(command(KeyCode::Comma), Expect::Settings(true)),
+            step(
+                Gesture::OpenList("general.language"),
+                Expect::Surface(Some(Owner::Settings)),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(Gesture::OpenList("audio.sfx.count"), Expect::SurfacePasses),
+            step(Gesture::PressAway, Expect::Surface(None)),
+            step(
+                Gesture::OpenList("general.language"),
+                Expect::Surface(Some(Owner::Settings)),
+            ),
+            step(Gesture::ChooseInSurface(1), Expect::Surface(None)),
+            step(key(KeyCode::Escape), Expect::Dialog(true)),
+            step(Gesture::DialogButton(0), Expect::Settings(false)),
+            // A window of the system: asked twice, the one window comes to the front; its
+            // button of the system closes it as Cancel.
+            step(command(KeyCode::Comma), Expect::Settings(true)),
+            step(
+                Gesture::Click(Action::Settings(true)),
+                Expect::Played("preview.settings.open"),
+            ),
+            step(Gesture::CloseSettingsBySystem, Expect::Settings(false)),
+            // A value waiting for Apply: closing asks first, by an alert of the system; Enter
+            // (its first button) and its button that keeps keep the window and the value, its
+            // button that acts drops them. The test answers it: it cannot press the system's.
+            step(command(KeyCode::Comma), Expect::Settings(true)),
+            step(
+                Gesture::Stage("general.autosave", "true"),
+                Expect::Dialog(false),
+            ),
+            step(key(KeyCode::Escape), Expect::Dialog(true)),
+            step(key(KeyCode::Enter), Expect::Dialog(false)),
+            step(key(KeyCode::Escape), Expect::Dialog(true)),
+            step(Gesture::DialogButton(1), Expect::Dialog(false)),
+            step(key(KeyCode::Escape), Expect::Dialog(true)),
+            step(Gesture::DialogButton(0), Expect::Settings(false)),
             step(
                 Gesture::Click(Action::Settings(true)),
                 Expect::Settings(true),
             ),
             step(key(KeyCode::Escape), Expect::Settings(false)),
+            // The menus of the system: their rows play their commands.
+            step(
+                Gesture::SystemMenu(Row::Act(Action::Settings(true))),
+                Expect::Settings(true),
+            ),
+            step(key(KeyCode::Escape), Expect::Settings(false)),
+            // The windows of the editor: each a window of the system, opened by its row of the
+            // menus; what is pressed in it plays its command; its button of the system, Escape
+            // and its button that cancels close it.
+            step(
+                Gesture::SystemMenu(Row::Act(Action::Window(WindowKind::Modules, true))),
+                Expect::Window(WindowKind::Modules, true),
+            ),
+            step(
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(0)),
+                Expect::Module(0, false),
+            ),
+            step(
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(0)),
+                Expect::Module(0, true),
+            ),
+            // Off, a module the modules on need asks first, by an alert of the system: its
+            // button that keeps keeps it, the one that acts switches it off with them.
+            step(
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(4)),
+                Expect::Module(4, true),
+            ),
+            step(
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(5)),
+                Expect::Module(5, true),
+            ),
+            step(
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(4)),
+                Expect::Dialog(true),
+            ),
+            step(Gesture::DialogButton(1), Expect::Dialog(false)),
+            step(
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(4)),
+                Expect::Dialog(true),
+            ),
+            step(Gesture::DialogButton(0), Expect::Module(5, false)),
+            step(Gesture::Point(Target::Away), Expect::Module(4, false)),
+            step(
+                Gesture::CloseWindowBySystem(WindowKind::Modules),
+                Expect::Window(WindowKind::Modules, false),
+            ),
+            step(
+                Gesture::SystemMenu(Row::Act(Action::Window(WindowKind::NewDocument, true))),
+                Expect::Window(WindowKind::NewDocument, true),
+            ),
+            step(
+                Gesture::InWindow(WindowKind::NewDocument, Part::Kind(2)),
+                Expect::Kind(2),
+            ),
+            step(
+                Gesture::InWindow(WindowKind::NewDocument, Part::Cancel),
+                Expect::Window(WindowKind::NewDocument, false),
+            ),
+            step(
+                Gesture::SystemMenu(Row::Act(Action::Window(WindowKind::Licences, true))),
+                Expect::Window(WindowKind::Licences, true),
+            ),
+            step(
+                Gesture::CloseWindowBySystem(WindowKind::Licences),
+                Expect::Window(WindowKind::Licences, false),
+            ),
+            step(Gesture::SystemMenu(Row::Pause), Expect::Paused(true)),
+            step(Gesture::SystemMenu(Row::Pause), Expect::Paused(false)),
+            // The language applied changes the window, and « System » gives the first back.
+            step(
+                Gesture::Setting("general.language", Some("2")),
+                Expect::Language(Language::English),
+            ),
+            step(
+                Gesture::Setting("general.language", Some("3")),
+                Expect::Language(Language::German),
+            ),
+            step(
+                Gesture::Setting("general.language", None),
+                Expect::OpeningLanguage,
+            ),
+            // Where the values of the window go, written by its command.
+            step(
+                Gesture::Setting("settings.scope", Some("1")),
+                Expect::Played("preview.setting.set"),
+            ),
+            step(
+                Gesture::Setting("settings.scope", None),
+                Expect::Played("preview.setting.clear"),
+            ),
+            // The panels that take a zone in turn: each opened by its rail closes the one before;
+            // the panels of the opening given back.
+            step(
+                Gesture::Click(Action::Panel(PanelId::Quality, true)),
+                Expect::Panel(PanelId::Quality, true),
+            ),
+            // A list of a panel opens in a window of its own; a line chosen in it is written by
+            // the command of the settings; the files of the sky of the scene, the same.
+            step(
+                Gesture::ClickPiece(Hit::List(1)),
+                Expect::Surface(Some(Owner::List(1))),
+            ),
+            step(
+                Gesture::ChooseInSurface(2),
+                Expect::Played("preview.setting.set"),
+            ),
+            // The list gives the keys back at Escape; then nothing chosen: the details of the
+            // scene show its sky.
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(
+                key(KeyCode::Escape),
+                Expect::Played("preview.selection.clear"),
+            ),
+            step(
+                Gesture::ClickPiece(Hit::Asset(0)),
+                Expect::Surface(Some(Owner::Asset(0))),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(
+                Gesture::Click(Action::Panel(PanelId::GameMode, true)),
+                Expect::Panel(PanelId::GameMode, true),
+            ),
+            // The view of the game: its list opens, a line chosen in it is kept.
+            step(
+                Gesture::ClickPiece(Hit::List(GAME_VIEW)),
+                Expect::Surface(Some(Owner::List(GAME_VIEW))),
+            ),
+            step(Gesture::ChooseInSurface(1), Expect::List(GAME_VIEW, 1)),
+            step(
+                Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
+                Expect::Panel(PanelId::SceneTree, true),
+            ),
+            // The order of the tree: chosen in its list; closed by a press away in the view, and
+            // when the application passes to the background.
+            step(
+                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
+                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+            ),
+            step(Gesture::ChooseInSurface(2), Expect::List(SCENE_ORDER, 2)),
+            step(
+                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
+                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+            ),
+            step(
+                Gesture::Point(Target::Away),
+                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+            ),
+            step(Gesture::Press, Expect::Surface(None)),
+            step(Gesture::Release, Expect::Surface(None)),
+            step(
+                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
+                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+            ),
+            step(Gesture::Leave, Expect::Surface(None)),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Generation, true)),
+                Expect::Panel(PanelId::Generation, true),
+            ),
+            // The prompt of the form of the panel of generation takes what is typed.
+            step(
+                Gesture::Form(crate::panels::FORM_GENERATION, "rocher"),
+                Expect::Typed(crate::panels::FORM_GENERATION, "rocher"),
+            ),
+            // The list of the models opens, with its search, in a window of its own.
+            step(
+                Gesture::ClickPiece(Hit::Model),
+                Expect::Surface(Some(Owner::Model)),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            // The family of the generation, then what it makes: another family, its first
+            // operation.
+            step(
+                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Expect::Surface(Some(Owner::List(GEN_FAMILY))),
+            ),
+            step(Gesture::ChooseInSurface(1), Expect::List(GEN_FAMILY, 1)),
+            step(
+                Gesture::ClickPiece(Hit::List(GEN_OPERATION)),
+                Expect::Surface(Some(Owner::List(GEN_OPERATION))),
+            ),
+            step(Gesture::ChooseInSurface(2), Expect::List(GEN_OPERATION, 2)),
+            step(
+                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Expect::Surface(Some(Owner::List(GEN_FAMILY))),
+            ),
+            step(Gesture::ChooseInSurface(0), Expect::List(GEN_OPERATION, 0)),
+            step(
+                Gesture::ClickPiece(Hit::List(GEN_OPERATION)),
+                Expect::Surface(Some(Owner::List(GEN_OPERATION))),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Palette, true)),
+                Expect::Panel(PanelId::Palette, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Library, true)),
+                Expect::Panel(PanelId::Library, true),
+            ),
+            // The library: a kind chosen in its column, then its first template.
+            step(Gesture::LibraryTile(2), Expect::Library(2, Some(0))),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Problems, true)),
+                Expect::Panel(PanelId::Problems, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::History, true)),
+                Expect::Panel(PanelId::History, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::History, false)),
+                Expect::Panel(PanelId::History, false),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Files, true)),
+                Expect::Panel(PanelId::Files, true),
+            ),
+            // The chooser of the project: its menu, a new project asked by it (the window of a
+            // new document), closed by its button of the system; the menu closed by Escape.
+            step(
+                Gesture::ClickPiece(Hit::Project),
+                Expect::Surface(Some(Owner::Project)),
+            ),
+            step(
+                Gesture::ChooseInSurface(3),
+                Expect::Window(WindowKind::NewDocument, true),
+            ),
+            step(
+                Gesture::CloseWindowBySystem(WindowKind::NewDocument),
+                Expect::Window(WindowKind::NewDocument, false),
+            ),
+            // « Ouvrir un projet… » asks the system's box; a folder chosen joins the recent
+            // projects; cancelled, nothing changes.
+            step(
+                Gesture::ClickPiece(Hit::Project),
+                Expect::Surface(Some(Owner::Project)),
+            ),
+            step(Gesture::ChooseInSurface(4), Expect::Picking(true)),
+            step(
+                Gesture::Folder(Some("Projects/Rivage")),
+                Expect::Recent("Rivage"),
+            ),
+            step(
+                Gesture::ClickPiece(Hit::Project),
+                Expect::Surface(Some(Owner::Project)),
+            ),
+            step(Gesture::ChooseInSurface(6), Expect::Picking(true)),
+            step(Gesture::Folder(None), Expect::Picking(false)),
+            step(
+                Gesture::ClickPiece(Hit::Project),
+                Expect::Surface(Some(Owner::Project)),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            // The « + » of the collections makes one.
+            step(Gesture::NewCollection, Expect::Collections(1)),
+            // The order of the content browser, in its menu: from Z, then from A again.
+            step(Gesture::BrowserMenu, Expect::Surface(Some(Owner::Browser))),
+            step(
+                Gesture::ChooseInSurface(1),
+                Expect::Played("preview.sort.set"),
+            ),
+            step(Gesture::BrowserMenu, Expect::Surface(Some(Owner::Browser))),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            // The list of the categories of the panel of things to place: one chosen, then all.
+            step(Gesture::Categories, Expect::Surface(Some(Owner::Shelves))),
+            step(Gesture::ChooseInSurface(2), Expect::Category(Some(1))),
+            step(Gesture::Categories, Expect::Surface(Some(Owner::Shelves))),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(Gesture::Categories, Expect::Surface(Some(Owner::Shelves))),
+            step(Gesture::ChooseInSurface(0), Expect::Category(None)),
+            // The panel of things to place: searched, its line found taken with Enter places it;
+            // undone.
+            step(
+                Gesture::Place("Cube"),
+                Expect::Played("preview.entity.create"),
+            ),
+            step(command(KeyCode::KeyZ), Expect::Played("preview.edit.undo")),
             step(command(KeyCode::KeyQ), Expect::Quit),
         ]);
         Self {
@@ -583,6 +1059,36 @@ impl SelfTest {
             Expect::Refused => refused_last && !seen.making,
             Expect::Rows(rows) => seen.rows == rows,
             Expect::Settings(open) => seen.settings == open,
+            Expect::Dialog(open) => seen.dialog == open,
+            Expect::Window(kind, open) => seen.windows[kind.index()] == open,
+            Expect::Module(place, on) => seen.modules.get(place) == Some(&on),
+            Expect::Kind(kind) => seen.kind == Some(kind),
+            Expect::Library(kind, template) => seen.library == (kind, template),
+            Expect::Surface(owner) => seen.opened == owner,
+            Expect::SurfacePasses => seen.opened.is_some() && seen.opened_passes,
+            Expect::Tip(shown) => seen.tip == shown,
+            Expect::List(place, line) => seen.lists.get(usize::from(place)) == Some(&line),
+            Expect::Speed(line) => seen.speed == Some(line),
+            Expect::Category(shown) => seen.category == shown,
+            Expect::Collections(count) => seen.collections == count,
+            Expect::Picking(open) => seen.picking == open,
+            Expect::Recent(name) => seen.recent.as_deref() == Some(name),
+            Expect::Typed(place, words) => seen
+                .typed
+                .get(usize::from(place))
+                .is_some_and(|typed| typed == words),
+            Expect::Played(name) => {
+                let new = self
+                    .before
+                    .as_ref()
+                    .is_some_and(|before| seen.logged > before.logged);
+                new && seen
+                    .last
+                    .as_ref()
+                    .is_some_and(|(text, refused)| !refused && text.starts_with(name))
+            }
+            Expect::Language(language) => seen.language == language,
+            Expect::OpeningLanguage => seen.language == seen.opening_language,
             Expect::ViewNoted => {
                 let Some(view) = seen.view.filter(|_| !seen.moving) else {
                     return;
@@ -664,12 +1170,32 @@ mod tests {
             layout: Ok(()),
             look: None,
             last: None,
+            logged: 0,
             view: None,
-            panels: [true, true, true, true, false],
+            panels: [
+                true, true, true, true, false, false, false, false, false, false, false,
+            ],
             tool_moves: true,
             chosen: None,
             rows: 5,
             settings: false,
+            dialog: false,
+            windows: [false; 3],
+            modules: [true; crate::sample_data::MODULE_COUNT],
+            kind: None,
+            language: Language::French,
+            opening_language: Language::French,
+            typed: Vec::new(),
+            library: (0, None),
+            opened: None,
+            opened_passes: false,
+            tip: false,
+            lists: [0; crate::panels::LISTS],
+            speed: None,
+            category: None,
+            collections: 0,
+            picking: false,
+            recent: None,
         }
     }
 

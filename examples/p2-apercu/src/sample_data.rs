@@ -25,6 +25,9 @@ pub(crate) enum PageId {
     Input,
     Shortcuts,
     Mcp,
+    /// The values the frame of the editor keeps outside the window of settings (where the values
+    /// of the window go, the panels' lines of example): no page of the window lists them.
+    Frame,
 }
 
 /// The groups of the rendering, each a section of the page « Rendu ».
@@ -175,6 +178,10 @@ const RULES: &[Choice] = &[
     Choice::Word(Label::RuleStopQuietest),
 ];
 const VIEWS: &[Choice] = &[Choice::Word(Label::ViewBeauty)];
+const SCOPES: &[Choice] = &[
+    Choice::Word(Label::ScopeProject),
+    Choice::Word(Label::ScopeThisScene),
+];
 const SCHEMES: &[Choice] = &[
     Choice::Word(Label::NavStudio),
     Choice::Word(Label::NavBlender),
@@ -283,6 +290,7 @@ pub(crate) static ROWS: &[SampleRow] = &[
     row(PageId::Mcp, "mcp.connect", (Label::McpConnect, Some(Label::McpConnectHelp)), Kind::Toggle, Initial::Bool(true)),
     row(PageId::Mcp, "mcp.copy_command", (Label::McpCommand, Some(Label::McpCommandHelp)), Kind::Action(Label::McpCopy), Initial::None),
     row(PageId::Mcp, "mcp.copy_config", (Label::McpConfig, Some(Label::McpConfigHelp)), Kind::Action(Label::McpCopy), Initial::None),
+    row(PageId::Frame, "settings.scope", (Label::ScopeProject, Some(Label::ScopeProjectHint)), Kind::Choice(SCOPES), Initial::Choice(0)),
 ];
 
 /// An account of a service of generation: the service, the name its owner gave its key, and
@@ -311,6 +319,313 @@ pub(crate) static ACCOUNTS: &[Account] = &[
 /// The devices of example the page « Périphériques » lists (the keyboard and the mouse; no
 /// gamepad).
 pub(crate) static DEVICES: &[Label] = &[Label::DeviceKeyboard, Label::DeviceMouse];
+
+/// A module of the engine of example the window of the modules lists: its name, its sentence,
+/// the modules it requires (by their places in [`MODULES`]) and whether it is on at the opening.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SampleModule {
+    pub(crate) name: Label,
+    pub(crate) about: Label,
+    pub(crate) requires: &'static [usize],
+    pub(crate) on: bool,
+}
+
+/// The count of the modules of example.
+pub(crate) const MODULE_COUNT: usize = 6;
+
+/// The modules of example (the engine does not list its modules to the preview yet).
+pub(crate) static MODULES: [SampleModule; MODULE_COUNT] = [
+    SampleModule {
+        name: Label::ModuleAnimation,
+        about: Label::ModuleAnimationAbout,
+        requires: &[],
+        on: true,
+    },
+    SampleModule {
+        name: Label::ModuleSky,
+        about: Label::ModuleSkyAbout,
+        requires: &[],
+        on: true,
+    },
+    SampleModule {
+        name: Label::ModuleAudio,
+        about: Label::ModuleAudioAbout,
+        requires: &[],
+        on: true,
+    },
+    SampleModule {
+        name: Label::ModulePhysics,
+        about: Label::ModulePhysicsAbout,
+        requires: &[],
+        on: true,
+    },
+    SampleModule {
+        name: Label::ModuleTerrain,
+        about: Label::ModuleTerrainAbout,
+        requires: &[],
+        on: false,
+    },
+    SampleModule {
+        name: Label::ModuleFoliage,
+        about: Label::ModuleFoliageAbout,
+        requires: &[4],
+        on: false,
+    },
+];
+
+/// A program shipped with the editor, as the window of the licences lists it: its name, its
+/// version, its licence (the dependencies of the preview, as its lock file pins them).
+pub(crate) static LICENCES: &[[&str; 3]] = &[
+    ["ab_glyph", "0.2.32", "Apache-2.0"],
+    ["muda", "0.21.2", "Apache-2.0 OR MIT"],
+    ["objc2", "0.6.5", "MIT"],
+    ["objc2-metal", "0.3.2", "Zlib OR Apache-2.0 OR MIT"],
+    ["objc2-quartz-core", "0.3.2", "Zlib OR Apache-2.0 OR MIT"],
+    ["raw-window-handle", "0.6.2", "MIT OR Apache-2.0 OR Zlib"],
+    ["rfd", "0.18.0", "MIT"],
+    ["smallvec", "1.16.5", "MIT OR Apache-2.0"],
+    ["ttf-parser", "0.25.1", "MIT OR Apache-2.0"],
+    ["winit", "0.30.13", "Apache-2.0"],
+];
+
+/// The count of the kinds of document.
+pub(crate) const KIND_COUNT: usize = 8;
+
+/// The kinds of document the window of a new document offers, in its order: their glyph, the
+/// color of their kind and their name.
+pub(crate) static DOCUMENT_KINDS: [(crate::icons::Icon, Pixel, Label); KIND_COUNT] = [
+    (
+        crate::icons::Icon::Folder,
+        crate::theme::TINT_GROUP,
+        Label::DocumentProject,
+    ),
+    (
+        crate::icons::Icon::Scene,
+        crate::theme::TINT_SCENE,
+        Label::SceneRoot,
+    ),
+    (
+        crate::icons::Icon::Sparkle,
+        crate::theme::TINT_EFFECTS,
+        Label::DocumentMaterial,
+    ),
+    (
+        crate::icons::Icon::Code,
+        crate::theme::TINT_DATA,
+        Label::DocumentScript,
+    ),
+    (
+        crate::icons::Icon::Square,
+        crate::theme::TINT_CONTROLS,
+        Label::DocumentInterface,
+    ),
+    (
+        crate::icons::Icon::Play,
+        crate::theme::TINT_ANIMATION,
+        Label::DocumentSequence,
+    ),
+    (
+        crate::icons::Icon::Cloud,
+        crate::theme::TINT_DATA,
+        Label::FieldSky,
+    ),
+    (
+        crate::icons::Icon::File,
+        crate::theme::TINT_CAMERA,
+        Label::DocumentImage,
+    ),
+];
+
+/// The templates a new document starts from: their names.
+pub(crate) static TEMPLATES: [Label; TEMPLATE_COUNT] = [Label::TemplateEmpty, Label::TemplateBasic];
+
+/// The count of the templates.
+pub(crate) const TEMPLATE_COUNT: usize = 2;
+
+/// The kind of document the window of a new document lands on: the scene.
+pub(crate) const DOCUMENT_KIND_FIRST: usize = 1;
+
+/// The count of the fields of a file of the panels: the sky of the scene, then the starting scene,
+/// the avatar, the interface and the map of keys of the game mode.
+pub(crate) const ASSET_FIELDS: usize = 5;
+
+/// The files of example each field of a file offers, by its place (the engine lists no file of a
+/// kind yet): as the files of the project would be named.
+pub(crate) static ASSET_FILES: [&[&str]; ASSET_FIELDS] = [
+    &["Skies/Dusk.sky.json", "Skies/Overcast.sky.json"],
+    &["Scenes/Main.scene.json", "Scenes/Menu.scene.json"],
+    &["Avatars/Walker.avatar.json"],
+    &["Interfaces/Hud.gui.json", "Interfaces/Pause.gui.json"],
+    &["Controls/Default.input.json"],
+];
+
+/// A model of generation of example: its name and the service it runs on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SampleModel {
+    pub(crate) name: &'static str,
+    pub(crate) runs_on: &'static str,
+}
+
+/// The models of example the panel of generation offers (the service of the accounts of
+/// example); the first is the one in use.
+pub(crate) static MODELS: [SampleModel; 3] = [
+    SampleModel {
+        name: "Aube 2",
+        runs_on: "Scenario",
+    },
+    SampleModel {
+        name: "Lueur XL",
+        runs_on: "Scenario",
+    },
+    SampleModel {
+        name: "Brume",
+        runs_on: "Scenario",
+    },
+];
+
+/// A field of a form of example, as a schema would declare it: its name, its kind, whether it is
+/// required, its default.
+pub(crate) type SampleField = (
+    Label,
+    crate::widgets::FormKind<'static>,
+    bool,
+    crate::widgets::FormValue<'static>,
+);
+
+/// The bytes a prompt holds.
+const PROMPT_BYTES: usize = 512;
+
+/// The fields of the model of example in use, as its schema would declare them: the prompt, the
+/// size of the image, the steps, the seed.
+pub(crate) static GENERATION_FIELDS: [SampleField; 5] = {
+    use crate::widgets::{FormKind, FormValue, NumberSpec};
+    let side = FormKind::Number(NumberSpec::new(64.0, 0).within(256.0, 2048.0));
+    [
+        (
+            Label::GenPrompt,
+            FormKind::Text(PROMPT_BYTES),
+            true,
+            FormValue::Text(""),
+        ),
+        (Label::GenWidth, side, false, FormValue::Number(1024.0)),
+        (Label::GenHeight, side, false, FormValue::Number(1024.0)),
+        (
+            Label::GenSteps,
+            FormKind::Number(NumberSpec::new(1.0, 0).within(1.0, 50.0)),
+            false,
+            FormValue::Number(28.0),
+        ),
+        (
+            Label::GenSeed,
+            FormKind::Number(NumberSpec::new(1.0, 0).within(0.0, 4_294_967_295.0)),
+            false,
+            FormValue::Number(0.0),
+        ),
+    ]
+};
+
+/// A number of a field of example: `step`, `decimals`, within `min` and `max`.
+const fn bounded(
+    step: f64,
+    decimals: usize,
+    (min, max): (f64, f64),
+) -> crate::widgets::FormKind<'static> {
+    crate::widgets::FormKind::Number(
+        crate::widgets::NumberSpec::new(step, decimals).within(min, max),
+    )
+}
+
+/// A field of example that is a number, not required.
+const fn number_field(
+    name: Label,
+    kind: crate::widgets::FormKind<'static>,
+    default: f64,
+) -> SampleField {
+    (
+        name,
+        kind,
+        false,
+        crate::widgets::FormValue::Number(default),
+    )
+}
+
+/// The speeds of a body, in metres a second.
+const SPEED: crate::widgets::FormKind<'static> = bounded(0.1, 1, (0.0, 20.0));
+
+/// The groups of the settings of the character of example the panel of the game mode folds: the
+/// title of each, whether it is open at the opening (what a game is tuned by first), its fields
+/// as a schema of the engine would declare them.
+pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
+    (
+        Label::GmWalking,
+        true,
+        &[
+            number_field(Label::GmWalkSpeed, SPEED, 6.0),
+            number_field(Label::GmAcceleration, bounded(0.5, 1, (0.0, 100.0)), 20.0),
+            number_field(Label::GmMaxSlope, bounded(1.0, 0, (0.0, 90.0)), 45.0),
+        ],
+    ),
+    (
+        Label::GmJumping,
+        true,
+        &[
+            number_field(Label::GmJumpSpeed, SPEED, 4.2),
+            number_field(Label::GmJumps, bounded(1.0, 0, (1.0, 5.0)), 1.0),
+            number_field(Label::GmAirControl, bounded(0.05, 2, (0.0, 1.0)), 0.35),
+        ],
+    ),
+    (
+        Label::GmBody,
+        false,
+        &[number_field(
+            Label::GmEyeHeight,
+            bounded(0.01, 2, (0.2, 3.0)),
+            1.6,
+        )],
+    ),
+    (
+        Label::GmView,
+        true,
+        &[
+            number_field(Label::GmLookSpeed, bounded(0.05, 2, (0.05, 5.0)), 1.0),
+            number_field(Label::GmLookDown, bounded(1.0, 0, (-90.0, 0.0)), -89.0),
+            number_field(Label::GmLookUp, bounded(1.0, 0, (0.0, 90.0)), 89.0),
+        ],
+    ),
+    (
+        Label::GmCrouching,
+        false,
+        &[
+            (
+                Label::GmCanCrouch,
+                crate::widgets::FormKind::Switch,
+                false,
+                crate::widgets::FormValue::On(true),
+            ),
+            number_field(Label::GmCrouchHeight, bounded(0.01, 2, (0.2, 3.0)), 0.9),
+        ],
+    ),
+    (
+        Label::GmSwimming,
+        false,
+        &[
+            number_field(Label::GmSwimSpeed, SPEED, 3.0),
+            number_field(Label::GmFlySpeed, SPEED, 6.0),
+        ],
+    ),
+    (
+        Label::GmSimulation,
+        false,
+        &[number_field(
+            Label::GmSubsteps,
+            bounded(1.0, 0, (1.0, 16.0)),
+            8.0,
+        )],
+    ),
+];
+
+/// The generation of example under way, launched from the panel: how far it has got.
+pub(crate) const GENERATION_DONE: f32 = 0.4;
 
 /// The values of example now, by the rank of their line in [`ROWS`].
 #[derive(Debug)]

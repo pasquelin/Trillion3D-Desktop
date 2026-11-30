@@ -18,7 +18,7 @@ use t3dd_reflect::Reflect;
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::labels::{Label, Language};
-use crate::session::PanelId;
+use crate::session::{PanelId, WindowKind};
 
 /// An entity named in the arguments of a command: its index and its generation.
 #[t3dd_command::command_args]
@@ -77,12 +77,31 @@ pub struct CameraArgs {
     pub closer: f32,
 }
 
+/// A window of the editor, by its number, opened or closed.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.window_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowArgs {
+    #[reflect(range(0..=2))]
+    pub window: u32,
+    pub open: bool,
+}
+
+/// A module of the engine, by its number, switched on or off.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.module_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModuleArgs {
+    pub module: u32,
+    pub on: bool,
+}
+
 /// A panel, by its number, opened or closed.
 #[t3dd_command::command_args]
 #[reflect(name = "preview.panel_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PanelArgs {
-    #[reflect(range(0..=4))]
+    #[reflect(range(0..=10))]
     pub panel: u32,
     pub open: bool,
 }
@@ -111,12 +130,17 @@ pub struct SwitchArgs {
     pub on: bool,
 }
 
-/// Steps along the palette of colours (back when negative).
+/// A colour: its red, green and blue, 0 to 255.
 #[t3dd_command::command_args]
 #[reflect(name = "preview.colour_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ColourArgs {
-    pub steps: i32,
+    #[reflect(range(0..=255))]
+    pub red: u32,
+    #[reflect(range(0..=255))]
+    pub green: u32,
+    #[reflect(range(0..=255))]
+    pub blue: u32,
 }
 
 /// The words a panel's search keeps, and the panel, by its place among the searches.
@@ -203,11 +227,11 @@ pub mod preview {
     use t3dd_math::Vec3;
 
     use super::{
-        CameraArgs, ColourArgs, EntityArgs, FilterArgs, MoveArgs, PanelArgs, PlaceArgs, RowArgs,
-        ScrollArgs, SettingArgs, SettingNameArgs, ShowArgs, SwitchArgs, codes,
+        CameraArgs, ColourArgs, EntityArgs, FilterArgs, ModuleArgs, MoveArgs, PanelArgs, PlaceArgs,
+        RowArgs, ScrollArgs, SettingArgs, SettingNameArgs, ShowArgs, SwitchArgs, WindowArgs, codes,
     };
     use crate::history::Edit;
-    use crate::session::{PanelId, Session};
+    use crate::session::{PanelId, Session, WindowKind};
     use crate::space::Camera;
     use crate::swarm::{BASE_ENTITIES, EntityKind, EntityValues};
 
@@ -470,9 +494,9 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Give the entity chosen a colour further along the palette.
+    /// Give the entity chosen a colour.
     #[command(name = "preview.colour.set", effect = control, errors = codes::ALL,
-              example(args = r#"{"steps": 1}"#))]
+              example(args = r#"{"red": 230, "green": 90, "blue": 60}"#))]
     fn colour_set(args: &ColourArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         not_making(session)?;
@@ -490,7 +514,15 @@ pub mod preview {
                 t3dd_base::message!("the entity has no shape"),
             ));
         }
-        let to = values.tint.shifted(i64::from(args.steps));
+        let channel = |value: u32| u8::try_from(value).unwrap_or(u8::MAX);
+        let to = crate::swarm::Tint {
+            red: channel(args.red),
+            green: channel(args.green),
+            blue: channel(args.blue),
+        };
+        if to == values.tint {
+            return Ok(NoResult::default());
+        }
         session.swarm.paint(entity, to);
         session
             .editor
@@ -632,16 +664,15 @@ pub mod preview {
     fn panel_set(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         if let Some(panel) = PanelId::of(args.panel) {
-            editor.panels[panel.index()] = args.open;
-            // The files and the log take the low zone in turn.
-            let other = match panel {
-                PanelId::Files => Some(PanelId::Log),
-                PanelId::Log => Some(PanelId::Files),
-                _ => None,
-            };
-            if let Some(other) = other.filter(|_| args.open) {
-                editor.panels[other.index()] = false;
+            // The panels of one zone take it in turn: one opened closes the others.
+            if args.open {
+                for other in PanelId::ALL {
+                    if other.zone() == panel.zone() {
+                        editor.panels[other.index()] = false;
+                    }
+                }
             }
+            editor.panels[panel.index()] = args.open;
         }
         Ok(NoResult::default())
     }
@@ -728,7 +759,10 @@ pub mod preview {
     /// Open the window of settings.
     #[command(name = "preview.settings.open", effect = control, example(args = "{}"))]
     fn settings_open(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        session(ctx)?.editor.settings_open = true;
+        let editor = &mut session(ctx)?.editor;
+        // Asked again while open, the window comes to the front: never a second one.
+        editor.settings_front = editor.settings_open;
+        editor.settings_open = true;
         Ok(NoResult::default())
     }
     #[plan]
@@ -744,6 +778,45 @@ pub mod preview {
     }
     #[plan]
     fn settings_close_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Open a window of the editor (0 the modules, 1 a new document, 2 the licences), or close it.
+    ///
+    /// Asked again while open, the window comes to the front: never a second one.
+    #[command(name = "preview.window.set", effect = control,
+              example(args = r#"{"window": 0, "open": true}"#))]
+    fn window_set(args: &WindowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        if let Some(kind) = WindowKind::of(args.window) {
+            let place = kind.index();
+            editor.windows_front[place] = args.open && editor.windows[place];
+            editor.windows[place] = args.open;
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn window_set_plan(args: &WindowArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Switch a module of the engine on or off, for the whole project.
+    #[command(name = "preview.module.set", effect = control,
+              example(args = r#"{"module": 0, "on": false}"#))]
+    fn module_set(args: &ModuleArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        let place = usize::try_from(args.module).unwrap_or(usize::MAX);
+        let module = editor.modules.get_mut(place).ok_or_else(|| {
+            refuse(
+                &codes::GONE,
+                t3dd_base::message!("no module of this number"),
+            )
+        })?;
+        *module = args.on;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn module_set_plan(args: &ModuleArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         nothing(args)
     }
 
@@ -878,8 +951,8 @@ pub(crate) enum Action {
     CreateBox,
     /// The entity chosen removed.
     Remove,
-    /// The entity chosen given the next colour.
-    NextColour,
+    /// The entity chosen given a colour: its red, green and blue.
+    Colour([u8; 3]),
     /// The tool that chooses, or the tool that moves.
     ToolSelect,
     ToolMove,
@@ -904,6 +977,10 @@ pub(crate) enum Action {
     Fullscreen(bool),
     /// The window of settings opened, or closed.
     Settings(bool),
+    /// A window of the editor opened, or closed.
+    Window(WindowKind, bool),
+    /// A module of the engine, by its place, switched on or off.
+    Module(u32, bool),
 }
 
 /// The arguments of `entity`.
@@ -936,7 +1013,14 @@ impl Action {
             Self::Redo => ("preview.edit.redo", none()),
             Self::CreateBox => ("preview.entity.create", none()),
             Self::Remove => ("preview.entity.remove", none()),
-            Self::NextColour => ("preview.colour.set", Box::new(ColourArgs { steps: 1 })),
+            Self::Colour([red, green, blue]) => (
+                "preview.colour.set",
+                Box::new(ColourArgs {
+                    red: u32::from(red),
+                    green: u32::from(green),
+                    blue: u32::from(blue),
+                }),
+            ),
             Self::ToolSelect => ("preview.tool.set", switch(false)),
             Self::ToolMove => ("preview.tool.set", switch(true)),
             Self::Choose(entity) => ("preview.selection.set", Box::new(entity_args(entity))),
@@ -982,6 +1066,14 @@ impl Action {
             Self::Fullscreen(on) => ("preview.fullscreen.set", switch(on)),
             Self::Settings(true) => ("preview.settings.open", none()),
             Self::Settings(false) => ("preview.settings.close", none()),
+            Self::Window(kind, open) => (
+                "preview.window.set",
+                Box::new(WindowArgs {
+                    window: u32::try_from(kind.index()).unwrap_or_default(),
+                    open,
+                }),
+            ),
+            Self::Module(module, on) => ("preview.module.set", Box::new(ModuleArgs { module, on })),
         }
     }
 
@@ -1003,7 +1095,7 @@ impl Action {
             Self::Redo => Label::Redo,
             Self::CreateBox => Label::NewCube,
             Self::Remove => Label::Delete,
-            Self::NextColour => Label::NextColour,
+            Self::Colour(_) => Label::FieldColour,
             Self::ToolSelect => Label::ToolSelect,
             Self::ToolMove => Label::ToolMove,
             Self::Choose(_) => Label::ChooseEntity,
@@ -1016,7 +1108,18 @@ impl Action {
             Self::Sort(_) => Label::SortFolders,
             Self::Fullscreen(_) => Label::Fullscreen,
             Self::Settings(_) => Label::SetTitle,
+            Self::Window(kind, _) => window_row(kind),
+            Self::Module(..) => Label::ModulesTitle,
         }
+    }
+}
+
+/// The words of the row of a menu that opens the window `kind`.
+pub(crate) fn window_row(kind: WindowKind) -> Label {
+    match kind {
+        WindowKind::Modules => Label::MenuModules,
+        WindowKind::NewDocument => Label::MenuNewDocument,
+        WindowKind::Licences => Label::Licences,
     }
 }
 
@@ -1028,6 +1131,12 @@ pub(crate) fn panel_title(panel: PanelId) -> Label {
         PanelId::Properties => Label::PanelDetails,
         PanelId::Files => Label::PanelFiles,
         PanelId::Log => Label::PanelLog,
+        PanelId::Generation => Label::PanelGeneration,
+        PanelId::Library => Label::PanelLibrary,
+        PanelId::Quality => Label::PanelQuality,
+        PanelId::GameMode => Label::PanelGameMode,
+        PanelId::Problems => Label::PanelProblems,
+        PanelId::History => Label::PanelHistory,
     }
 }
 
@@ -1116,9 +1225,6 @@ const KEYS: [(KeyMatch, Action); 26] = [
     (KeyMatch::Place(KeyCode::KeyM), Action::ToolMove),
 ];
 
-/// The key `K` gives the next colour; kept apart so that [`KEYS`] reads as the chart's list.
-const COLOUR_KEY: (KeyMatch, Action) = (KeyMatch::Place(KeyCode::KeyK), Action::NextColour);
-
 impl KeyMatch {
     /// The keys pressed together, as a list of shortcuts writes them (`⌘`, `Z`).
     fn keys(self) -> Vec<String> {
@@ -1149,12 +1255,94 @@ impl KeyMatch {
     }
 }
 
+impl KeyMatch {
+    /// The combination of this key as a control reads it (a letter or a sign, a named key, the
+    /// keys held), if it has one: what the capture of a shortcut shows.
+    fn combination(self) -> Option<(crate::widgets::Key, crate::widgets::Mods)> {
+        use crate::widgets::{Key as Pressed, Mods};
+        let letter = |code: KeyCode| {
+            let name = format!("{code:?}");
+            let rest = name
+                .strip_prefix("Key")
+                .or_else(|| name.strip_prefix("Digit"))?;
+            let mut chars = rest.chars();
+            let first = chars.next()?.to_ascii_lowercase();
+            chars.next().is_none().then_some(first)
+        };
+        let place = |code: KeyCode| match code {
+            KeyCode::Comma => Some(','),
+            other => letter(other),
+        };
+        let (key, mods) = match self {
+            Self::Named(name) => (
+                match name {
+                    NamedKey::Escape => Pressed::Escape,
+                    NamedKey::Delete => Pressed::Delete,
+                    NamedKey::Backspace => Pressed::Backspace,
+                    NamedKey::Home => Pressed::Home,
+                    NamedKey::End => Pressed::End,
+                    NamedKey::Enter => Pressed::Enter,
+                    _ => return None,
+                },
+                Mods::default(),
+            ),
+            Self::Sign(sign) => (Pressed::Letter(sign.chars().next()?), Mods::default()),
+            Self::Place(code) => (Pressed::Letter(place(code)?), Mods::default()),
+            Self::CommandPlace(code) => (
+                Pressed::Letter(place(code)?),
+                Mods {
+                    command: true,
+                    ..Mods::default()
+                },
+            ),
+            Self::CommandShiftPlace(code) => (
+                Pressed::Letter(place(code)?),
+                Mods {
+                    command: true,
+                    shift: true,
+                    ..Mods::default()
+                },
+            ),
+        };
+        Some((key, mods))
+    }
+}
+
+/// The names of the keys held (Shift, Command, Option) and of the keys that are not a letter, as
+/// the capture of a shortcut writes them (the signs of the keyboards of the style).
+pub(crate) const KEY_WORDS: crate::widgets::KeyWords<'static> = crate::widgets::KeyWords {
+    mods: ["⇧", "⌘", "⌥"],
+    keys: &[
+        (crate::widgets::Key::Escape, "Esc"),
+        (crate::widgets::Key::Delete, "⌦"),
+        (crate::widgets::Key::Backspace, "⌫"),
+        (crate::widgets::Key::Home, "↖"),
+        (crate::widgets::Key::End, "↘"),
+        (crate::widgets::Key::Enter, "↩"),
+        (crate::widgets::Key::Tab, "⇥"),
+        (crate::widgets::Key::Left, "←"),
+        (crate::widgets::Key::Right, "→"),
+        (crate::widgets::Key::Up, "↑"),
+        (crate::widgets::Key::Down, "↓"),
+        (crate::widgets::Key::Space, "␣"),
+    ],
+};
+
+/// The combination of the first key of `action`, if it has one a control reads.
+pub(crate) fn combination_of(
+    action: Action,
+) -> Option<(crate::widgets::Key, crate::widgets::Mods)> {
+    KEYS.iter()
+        .find(|(_, known)| *known == action)
+        .and_then(|(key, _)| key.combination())
+}
+
 /// Every action a key plays, once each, with the first of its keys (`⌘`, `Z`), in the order of
 /// the list of keys: what the page of the shortcuts of the window of settings shows. Read once,
 /// when the window opens.
 pub(crate) fn bindings() -> Vec<(Action, Vec<String>)> {
     let mut bound: Vec<(Action, Vec<String>)> = Vec::new();
-    for (key, action) in KEYS.iter().chain(std::iter::once(&COLOUR_KEY)) {
+    for (key, action) in &KEYS {
         if !bound.iter().any(|(known, _)| known == action) {
             bound.push((*action, key.keys()));
         }
@@ -1170,7 +1358,6 @@ pub(crate) fn key_action(
     modifiers: ModifiersState,
 ) -> Option<Action> {
     KEYS.iter()
-        .chain(std::iter::once(&COLOUR_KEY))
         .find(|(key, _)| key.matches(logical, physical, modifiers))
         .map(|(_, action)| *action)
 }
@@ -1190,7 +1377,6 @@ pub(crate) fn shortcut(action: Action) -> Option<&'static str> {
         Action::CreateBox => "N",
         Action::ToolSelect => "V",
         Action::ToolMove => "M",
-        Action::NextColour => "K",
         Action::Settings(true) => "⌘,",
         _ => return None,
     })
@@ -1368,7 +1554,7 @@ mod tests {
             Action::Redo,
             Action::CreateBox,
             Action::Remove,
-            Action::NextColour,
+            Action::Colour([1, 2, 3]),
             Action::ToolSelect,
             Action::ToolMove,
             Action::Choose(entity),
@@ -1383,6 +1569,8 @@ mod tests {
             Action::Fullscreen(true),
             Action::Settings(true),
             Action::Settings(false),
+            Action::Window(WindowKind::Modules, true),
+            Action::Module(0, false),
         ] {
             for paused in [false, true] {
                 let (name, _) = action.request(paused);
@@ -1390,5 +1578,37 @@ mod tests {
             }
         }
         assert_eq!(REFUSALS.len(), codes::ALL.len());
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::{Action, combination_of};
+    use crate::widgets::{Key, Mods};
+
+    #[test]
+    fn a_shortcut_is_read_as_the_capture_shows_it() {
+        let command = Mods {
+            command: true,
+            ..Mods::default()
+        };
+        assert_eq!(
+            combination_of(Action::Quit),
+            Some((Key::Letter('q'), command))
+        );
+        assert_eq!(
+            combination_of(Action::Redo),
+            Some((
+                Key::Letter('z'),
+                Mods {
+                    shift: true,
+                    ..command
+                }
+            ))
+        );
+        assert_eq!(
+            combination_of(Action::ChooseNone),
+            Some((Key::Escape, Mods::default()))
+        );
     }
 }
