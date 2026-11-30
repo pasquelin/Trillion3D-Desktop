@@ -1071,9 +1071,11 @@ impl Endpoint {
         }
     }
 
-    /// Hands `envelope` to the connection whose source made the call, when it waits for it; to
-    /// the source of a connection gone, which keeps it for its key of request; or to nobody,
-    /// counted.
+    /// Hands `envelope` to the connection whose source made the call: kept under its key of
+    /// request first, then written when the call waits on this connection. A source taken back
+    /// after a cut keeps the answer of a call made before the cut, which its client asks again
+    /// by its key. The source of a connection gone keeps it the same way; an answer nobody can
+    /// ask again is counted unclaimed.
     fn route(&mut self, envelope: &Envelope) {
         let most = self.settings.max_message_bytes();
         let owner = envelope.invocation.source;
@@ -1086,23 +1088,30 @@ impl Endpoint {
                 .is_some_and(|source| source.id() == owner)
         });
         if let Some(connection) = connection {
-            let Some(at) = connection
+            let waited = connection
                 .pending
                 .iter()
-                .position(|(invocation, _)| *invocation == envelope.invocation)
-            else {
-                unclaimed.fetch_add(1, Ordering::Relaxed);
-                return;
-            };
+                .position(|(invocation, _)| *invocation == envelope.invocation);
             // A marked answer announces its answer of end, which comes the same way.
             if envelope.answer_follows {
+                if waited.is_none() {
+                    unclaimed.fetch_add(1, Ordering::Relaxed);
+                }
                 return;
             }
-            let (_, id) = connection.pending.swap_remove(at);
             if let Some(source) = connection.source.as_mut() {
                 source.remember(envelope);
             }
-            connection.answer(registry, id, envelope, most);
+            match waited {
+                Some(at) => {
+                    let (_, id) = connection.pending.swap_remove(at);
+                    connection.answer(registry, id, envelope, most);
+                }
+                None if envelope.request_key.is_none() => {
+                    unclaimed.fetch_add(1, Ordering::Relaxed);
+                }
+                None => {}
+            }
             return;
         }
         match self
@@ -1110,8 +1119,8 @@ impl Endpoint {
             .iter_mut()
             .find(|(source, _)| source.id() == owner)
         {
-            Some((source, _)) => source.remember(envelope),
-            None => {
+            Some((source, _)) if envelope.request_key.is_some() => source.remember(envelope),
+            _ => {
                 unclaimed.fetch_add(1, Ordering::Relaxed);
             }
         }

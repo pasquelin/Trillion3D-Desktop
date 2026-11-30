@@ -25,6 +25,8 @@ use crate::{
 mod answer;
 mod greeting;
 mod loopback;
+mod probe;
+mod resume;
 mod wire_fuzz;
 
 type Outcome = Result<(), Box<dyn Error>>;
@@ -53,10 +55,14 @@ fn host() -> HostFacts {
     }
 }
 
+/// The settings of the commands of the tests: those of their rules, a gibibyte of memory.
+fn command_settings() -> CommandSettingsValues {
+    CommandSettingsValues::with_rules(None, 1 << 30)
+}
+
 /// A registry of the foundation alone, its waker of the endpoint to install.
 fn registry() -> Result<Arc<Registry>, Box<dyn Error>> {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(&[], &settings, host());
+    let mut builder = RegistryBuilder::new(&[], &command_settings(), host());
     builder.add_set(&t3dd_command::CORE_SET)?;
     Ok(Arc::new(builder.freeze()?))
 }
@@ -185,7 +191,12 @@ struct Stepped {
 impl Stepped {
     /// An endpoint of a registry of the foundation with `settings`, not served.
     fn open(settings: LinkSettings) -> Result<Self, Box<dyn Error>> {
-        let (endpoint, scratch) = open(registry()?, settings)?;
+        Self::open_on(registry()?, settings)
+    }
+
+    /// An endpoint of `registry` with `settings`, not served.
+    fn open_on(registry: Arc<Registry>, settings: LinkSettings) -> Result<Self, Box<dyn Error>> {
+        let (endpoint, scratch) = open(registry, settings)?;
         let token = endpoint.announcement().read_token()?;
         Ok(Self {
             endpoint,
@@ -249,13 +260,23 @@ fn read_raw(stream: &mut impl std::io::Read) -> std::io::Result<Vec<u8>> {
 
 /// A greeting with `token`.
 fn hello(token: &SessionToken) -> Vec<u8> {
+    hello_with(token, None)
+}
+
+/// A greeting with `token` that takes back the source `source`.
+fn hello_resuming(token: &SessionToken, source: u32) -> Vec<u8> {
+    hello_with(token, Some(source))
+}
+
+/// A greeting with `token`, of an agent, taking back `resume` when it names a source.
+fn hello_with(token: &SessionToken, resume: Option<u32>) -> Vec<u8> {
     let mut out = Vec::new();
     let greeting = Hello {
         wire: WIRE.to_owned(),
         token: token.to_text(),
         client: "test".to_owned(),
         terminal: false,
-        resume: None,
+        resume,
     };
     assert!(wire::write_hello(&mut out, &greeting, u64::MAX));
     out
@@ -263,7 +284,18 @@ fn hello(token: &SessionToken) -> Vec<u8> {
 
 /// Writes after `out` the call `id` of `name` with `args`: on the main track, without a key.
 fn push_call(out: &mut Vec<u8>, id: u64, name: &str, args: &str) {
-    let header = CallHeader {
+    push_call_with(out, id, name, args, |_| {});
+}
+
+/// Writes after `out` the call `id` of `name` with `args`, its header as `adjust` leaves it.
+fn push_call_with(
+    out: &mut Vec<u8>,
+    id: u64,
+    name: &str,
+    args: &str,
+    adjust: impl FnOnce(&mut CallHeader),
+) {
+    let mut header = CallHeader {
         id,
         name: name.to_owned(),
         track: None,
@@ -271,7 +303,32 @@ fn push_call(out: &mut Vec<u8>, id: u64, name: &str, args: &str) {
         wait_ms: 0,
         request_key: None,
     };
+    adjust(&mut header);
     assert!(wire::write_call(out, &header, args, u64::MAX));
+}
+
+/// Reads the welcome of a raw socket: the number of its source, and whether it was taken back.
+fn welcomed(stream: &mut impl std::io::Read) -> Result<(u32, bool), Box<dyn Error>> {
+    match wire::read_to_client(&read_raw(stream)?)? {
+        ToClient::Welcome {
+            source, resumed, ..
+        } => Ok((source, resumed)),
+        other => Err(format!("{other:?}").into()),
+    }
+}
+
+/// Whether bytes wait to be read on `stream`, without reading them nor waiting.
+fn readable(stream: &UnixStream) -> bool {
+    use nix::sys::socket::{MsgFlags, recv};
+    use std::os::fd::AsRawFd as _;
+
+    let mut byte = [0_u8; 1];
+    recv(
+        stream.as_raw_fd(),
+        &mut byte,
+        MsgFlags::MSG_PEEK | MsgFlags::MSG_DONTWAIT,
+    )
+    .is_ok_and(|read| read > 0)
 }
 
 /// Reads a stream to its end: whether nothing more came.
