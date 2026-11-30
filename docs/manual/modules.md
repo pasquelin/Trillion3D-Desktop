@@ -122,13 +122,13 @@ be named by it and not by the answer, which the host decides on what each module
 **The stop of the host.** The host closes its queue, applies every request already deposited,
 then stops every module, in the reverse order of the start; every request waiting gets its
 answer: a switch-off is done (`unchanged` for a module that never ran), a switch-on is
-cancelled. A switch deposited before the host
-takes its queue for the last time is applied, then ended by the stop (`module.start_failed`
-with `module.start_cancelled`); one deposited after is refused `module.host_stopped`, even a
-switch-off of a module that ends off anyway. A host
-dropped without its stop refuses, `module.host_stopped`, every request deposited and every
-switch-on waiting, answers `done` every switch-off waiting, and refuses at once every switch
-sent after it.
+cancelled. A switch deposited before the host takes its queue for the last time is applied,
+then ended by the stop (`module.start_failed` with `module.start_cancelled`); one deposited
+after is refused `module.host_stopped`, even a switch-off of a module that ends off anyway.
+A host dropped without its stop refuses the requests deposited and the switch-ons waiting
+(`module.host_stopped`); a switch-off waiting is answered `module.stopped`: `done` if the
+module was running, `unchanged` if it never ran. A switch sent after the drop is refused at
+once.
 
 **The settings of the switches**, read when the host is born; a change takes effect at the
 next launch:

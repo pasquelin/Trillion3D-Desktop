@@ -419,6 +419,26 @@ impl Reference {
         }
     }
 
+    /// Rule 16: the host is dropped without its stop, `module` dropped, having `ran` or not: its
+    /// demand withdrawn, its end forgotten; the switch-ons waiting refused
+    /// `module.host_stopped`; the switch-offs said done when it ran, unchanged when it never
+    /// did.
+    fn dropped(&mut self, module: usize, ran: bool) {
+        self.demand[module] = false;
+        self.kept[module] = None;
+        self.answer_waiting(
+            module,
+            Direction::On,
+            (SwitchDecision::Failed, CODES.host_stopped, false),
+        );
+        let off = if ran {
+            (SwitchDecision::Done, 0, false)
+        } else {
+            (SwitchDecision::Unchanged, 0, true)
+        };
+        self.answer_waiting(module, Direction::Off, off);
+    }
+
     /// Rule 13: a request refused before it was deposited or applied, with `code`.
     fn refused(&mut self, invocation: u64, kind: SwitchKind, code: u64) {
         self.say(
@@ -470,6 +490,8 @@ pub(super) enum Letter {
     Panic(usize),
     /// The host stops.
     HostStop,
+    /// The host is dropped without its stop.
+    Drop,
 }
 
 /// A module of the test, as the host holds it: its phase and the number of its preparation.
@@ -603,6 +625,26 @@ impl TestHost {
                 }
             }
             Letter::HostStop => self.host_stop(),
+            Letter::Drop => self.drop_host(),
+        }
+    }
+
+    /// The host is dropped without its stop: its queue closed, each request deposited refused,
+    /// then each module dropped, in the reverse order of the sort.
+    fn drop_host(&mut self) {
+        self.closed = true;
+        while let Some((place, invocation, word)) = self.queue.pop_front() {
+            let kind = SwitchRequest::of_word(word).kind;
+            self.reference.refused(invocation, kind, CODES.host_stopped);
+            self.rules
+                .refuse_stopped(place, invocation, word, &mut self.out);
+            self.carry_out();
+        }
+        for module in (0..self.held.len()).rev() {
+            let ran = self.held[module].phase == RulePhase::On;
+            self.held[module].phase = RulePhase::Off;
+            self.reference.dropped(module, ran);
+            self.tell(HostEvent::ModuleDropped(module));
         }
     }
 

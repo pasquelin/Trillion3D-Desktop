@@ -1182,6 +1182,54 @@ static DROPPED: Latched = Latched {
 static P_DROPPED: PresentModule = present("dropped_preparing", &[], &DROPPED);
 static P_DROPPED_OTHER: PresentModule = present("dropped_other", &[], &PLAIN);
 
+static P_PUT_OFF_BASE: PresentModule = present("put_off_base", &[], &PLAIN);
+static P_PUT_OFF_TOP: PresentModule = present("put_off_top", &["put_off_base"], &PLAIN);
+
+/// A host dropped after a stop put off says the switch-off done: the base and its dependent
+/// running, the cascade on the base (241) at a pass whose lot is spent — the dependent stops,
+/// the stop of the base is put off —, then the host dropped: `module.stopped` of 241 on the
+/// base, without the bit « unchanged »: the base ran.
+#[test]
+fn a_host_dropped_with_a_stop_put_off_says_the_switch_off_changed() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_PUT_OFF_BASE, &P_PUT_OFF_TOP], true, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "put_off_top",
+        ModuleState::On
+    ));
+    assert!(rest(&mut host, &mut ctx));
+    let mut heard = Heard::of(&commands, &TOPICS)?;
+    let base = place(&host, "put_off_base")?;
+    drop(
+        host.board()
+            .request("put_off_base", switch_of(false, true, 241))?,
+    );
+    serve_in(&mut host, &mut ctx, SPENT_LOT);
+    assert_eq!(host.board().state_of("put_off_top"), Some(ModuleState::Off));
+    assert_eq!(
+        host.board().state_of("put_off_base"),
+        Some(ModuleState::Stopping)
+    );
+    drop(host);
+    let stopped: Vec<(u64, u64)> = heard
+        .switches(&commands)
+        .iter()
+        .filter(|said| said.topic == STOPPED && said.place == base)
+        .map(|said| (said.invocation, said.cause))
+        .collect();
+    assert_eq!(stopped, [(241, CAUSE_COMMAND)]);
+    assert_eq!(outcome(&commands, 241)?.status, "done");
+    scheduler.stop();
+    Ok(())
+}
+
 /// A host dropped without its stop answers every switch: a switch-on waiting in the list of a
 /// module that prepares, and a request deposited and not applied, are both refused
 /// `module.host_stopped`; a request that follows is refused at once.

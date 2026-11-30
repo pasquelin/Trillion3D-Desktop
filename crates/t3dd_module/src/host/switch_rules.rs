@@ -314,6 +314,8 @@ pub(crate) enum RuleFault {
     CascadeWithoutAdmin,
     /// RF16: the bound counts the requests of both senses.
     BoundBothSenses,
+    /// RF21: the drop of the host says a module that ran unchanged.
+    DropSaysRunningUnchanged,
     /// RF23: a switch-off of a module that never ran, answered at its end, is said done.
     OffOfUnstartedSaidDone,
 }
@@ -1244,21 +1246,22 @@ impl SwitchRules {
     }
 
     /// The host is dropped without its stop: the module at `module`, its values dropped, is
-    /// off; switch-ons waiting refused `module.host_stopped`, switch-offs said done, the first
-    /// giving the cause.
+    /// off; switch-ons waiting refused `module.host_stopped`, switch-offs said done when it ran,
+    /// unchanged when it never did, the first giving the cause.
     fn dropped(&mut self, module: usize, out: &mut Effects) {
         let cause = self.end_cause(module, ChangeCause::HostStop);
         self.note_failed_start(module, cause, self.codes.host_stopped, out);
-        if let Some(it) = self.modules.get_mut(module) {
-            it.asked = false;
-            it.asked_by = 0;
+        self.withdraw(module, out);
+        let ran = self.modules.get_mut(module).is_some_and(|it| {
+            let ran = it.phase == RulePhase::On;
             it.phase = RulePhase::Off;
             it.fall = None;
             it.ending = None;
-        }
-        self.touch(module, out);
+            ran
+        });
         let code = self.codes.host_stopped;
-        self.answer_ends(module, cause, code, true, out);
+        let unstarted = fault!(self, DropSaysRunningUnchanged, true, !ran);
+        self.answer_ends(module, cause, code, unstarted, out);
     }
 
     // --- The lists.
@@ -1576,6 +1579,7 @@ mod tests {
             Letter::Fell,
             Letter::Panic(0),
             Letter::HostStop,
+            Letter::Drop,
         ]
     }
 
@@ -1619,7 +1623,7 @@ mod tests {
 
     /// Fixed (test): the suites of (B1), (B2) and (B3) from each of their starts, as the
     /// exhaustive test counts them.
-    const TWO_MODULES_SUITES: u64 = 177_155;
+    const TWO_MODULES_SUITES: u64 = 271_452;
     /// See `TWO_MODULES_SUITES`.
     const CHAIN_SUITES: u64 = 69_904;
     /// See `TWO_MODULES_SUITES`.
@@ -1750,6 +1754,28 @@ mod tests {
         assert_eq!(after, [(4, SwitchDecision::Unchanged, true)]);
     }
 
+    /// The drop of the host after a stop put off: a module running, a switch-off in its list,
+    /// its stop not done yet; the drop says the switch-off done, without « unchanged »: the
+    /// module ran.
+    #[test]
+    fn a_drop_after_a_stop_put_off_says_the_module_stopped() {
+        let (mut rules, mut out) = one_module();
+        rules.apply(0, 1, word(SwitchKind::Enable), &mut out);
+        rules.event(HostEvent::PreparationPosted(0), &mut out);
+        rules.event(HostEvent::Prepared(0), &mut out);
+        rules.event(HostEvent::Installed(0), &mut out);
+        rules.apply(0, 2, word(SwitchKind::Disable), &mut out);
+        assert!(out.answers.is_empty(), "the switch-off waits on the stop");
+        assert_eq!(rules.next_stop(), Some(0), "the stop is due, and put off");
+        rules.event(HostEvent::ModuleDropped(0), &mut out);
+        let answered: Vec<(u64, SwitchDecision, bool)> = out
+            .answers
+            .iter()
+            .map(|it| (it.invocation, it.head.decision, it.head.unchanged))
+            .collect();
+        assert_eq!(answered, [(2, SwitchDecision::Done, false)]);
+    }
+
     /// The drop of the host answers the list of each module: a switch-on refused
     /// `module.host_stopped`; a request taken once the host stopped is refused alike.
     #[test]
@@ -1764,6 +1790,7 @@ mod tests {
             .collect();
         assert_eq!(codes, [(1, CODES.host_stopped)]);
         assert!(!rules.asked(0));
+        assert_eq!(out.wanted, [0], "the demand that falls is said");
         rules.refuse_stopped(1, 2, word(SwitchKind::Disable), &mut out);
         let codes: Vec<(u64, u64)> = out
             .answers
@@ -1947,6 +1974,16 @@ mod tests {
     fn a_bound_counting_both_senses_is_found() {
         let host = two_modules(Some(RuleFault::BoundBothSenses));
         suite(host, &[on(0), Letter::Pass, off(0), off(0), on(0)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "each answer is that of the reference")]
+    fn a_drop_saying_a_running_module_unchanged_is_found() {
+        let host = started(
+            two_modules(Some(RuleFault::DropSaysRunningUnchanged)),
+            &[0, 1],
+        );
+        suite(host, &[cascade(0), Letter::Pass, Letter::Drop]);
     }
 
     #[test]
