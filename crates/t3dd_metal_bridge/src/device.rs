@@ -992,8 +992,8 @@ impl Drop for BridgeDevice {
     /// Metal 4, that Metal gave the feedback of every commit (the value reached does not say Metal
     /// is done giving the memory of a command buffer back to its allocator), the last two read
     /// again every `close_step`, sleeping between, never woken;
-    /// (3) reached: everything is given back, the parts of the batches of the pools it holds
-    /// included, the listener and the blocks a dead watcher gave back after the rest of what this
+    /// (3) reached: everything is given back, the parts of the batches of the pools it holds, and
+    /// those its guard of the parts awaiting their return holds, included, the listener and the blocks a dead watcher gave back after the rest of what this
     /// body touches. Not reached (a GPU, or Metal, that does not finish): what the GPU or Metal
     /// may still read or write, the listener and the blocks included, is kept until the end of the
     /// process, and counted ([`kept_at_close`]), the parts of its pools as they die, never as parts
@@ -1020,6 +1020,9 @@ impl Drop for BridgeDevice {
             });
         // What a service point let go held: given back, or kept and counted (P183).
         let mut kept = self.service_home.close(done);
+        // The parts let go in play that awaited their return: given back if free, else kept and
+        // counted.
+        kept += self.pools.empty_guard_at_close();
         if done {
             self.watch.release_returned(false);
             count_kept(kept);
@@ -3593,8 +3596,9 @@ mod tests {
 
     /// `pool_destroyed_in_flight_keeps_its_commands` (P4): the parts of a batch the GPU has not
     /// finished, let go with their pool or with their spent batch once their pool is dead, keep
-    /// their command buffer and, under Metal 4, their allocator, until the end of the process, and
-    /// are counted once (`gpu.pool_dropped_in_flight`); once the GPU is done, they go, uncounted.
+    /// their command buffer and, under Metal 4, their allocator, held by the guard of the device,
+    /// and are counted once (`gpu.pool_dropped_in_flight`); once the GPU is done, they go,
+    /// uncounted.
     #[test]
     fn pool_destroyed_in_flight_keeps_its_commands() {
         for (_, api) in paths() {
@@ -4182,6 +4186,26 @@ mod tests {
                     allocations(|| device.open_batch(&mut frames[0], BatchKind::Frame));
                 counted(count, "open_batch after the return by the box");
                 frames[0].discard(batch.must()).must();
+                // Parts let go in flight, their pool dead, on the other queue, which the GPU holds:
+                // into the guard of the device; a service point reads it empty, then holding them.
+                let (count, ()) = allocations(|| device.pool_home().serve_guard());
+                counted(count, "the service of an empty guard");
+                let far = device.queue(1).must();
+                let mut lone = device.create_pool(far).must();
+                let batch = device.open_batch(&mut lone, BatchKind::Frame).must();
+                let held = batch.hold_on_gpu(device);
+                batches.push(batch);
+                let value = device.submit(&mut batches, &[], &mut spent).must();
+                let parted = spent.pop().must();
+                drop(lone);
+                let (count, ()) = allocations(|| drop(parted));
+                counted(count, "parts let go in flight, into the guard");
+                let (count, ()) = allocations(|| device.pool_home().serve_guard());
+                counted(count, "the service of a guard whose parts wait");
+                held.setSignaledValue(1);
+                wait_done(&opened, far, value);
+                // Given back, off the count: what Metal does as it lets its objects go is its own.
+                opened.device.pool_home().serve_guard();
             }
             assert!(last > 0);
         }
@@ -4519,33 +4543,72 @@ mod tests {
         }
     }
 
-    /// `parts_let_go_before_their_feedback_keep_their_commands` (§3.10, P4): under Metal 4, the
-    /// parts of a spent batch whose pool is dead, let go once the queue's event reached their value
-    /// but before the feedback of their commit came, keep their command buffer and their allocator:
-    /// the value reached does not say Metal is done with them. The test sets the value on the
-    /// event from the processor while the GPU is held.
+    /// `parts_let_go_before_their_feedback_come_back_at_the_service_point` (§3.10, P4): under
+    /// Metal 4, the parts of a spent batch whose pool is dead, let go once the queue's event
+    /// reached their value (set from the processor while the GPU is held) but before the feedback
+    /// of their commit came, are held by the guard of the device: their command buffer and their
+    /// allocator alive, counted once as a set let go in flight, nothing kept until the end of the
+    /// process, their place held (no new pool takes it), and still held after a service point,
+    /// since the value reached does not say Metal is done with them. The GPU let go and the
+    /// feedback come, their place is still held until the next service point, which gives them
+    /// back: their objects go, and a new pool takes their place again.
     #[test]
-    fn parts_let_go_before_their_feedback_keep_their_commands() {
-        let Some(opened) = metal4() else {
+    fn parts_let_go_before_their_feedback_come_back_at_the_service_point() {
+        let Some(mut opened) = metal4() else {
             return;
         };
         let device = &opened.device;
         let queue = device.queue(0).must();
         let mut pool = device.create_pool(queue).must();
+        let place = pool.place_index().must();
         let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
         let held = batch.hold_on_gpu(device);
         let Sent { value, spent } = send(device, batch, &[]);
+        let watched = spent.watch();
         drop(pool);
         device.events().event(queue).must().setSignaledValue(value);
-        let before = crate::encode::commands_kept_on_this_thread();
-        drop(spent);
+        let sets = device.pool_counts().dropped_in_flight;
+        let commands = crate::encode::commands_kept_on_this_thread();
         assert_eq!(
-            crate::encode::commands_kept_on_this_thread() - before,
-            1,
+            kept_by(|| drop(spent)),
+            0,
+            "kept until the end of the process"
+        );
+        assert_eq!(
+            (
+                device.pool_counts().dropped_in_flight - sets,
+                crate::encode::commands_kept_on_this_thread() - commands
+            ),
+            (1, 0),
+            "held by the guard, counted once"
+        );
+        let other = device.create_pool(queue).must();
+        assert_ne!(other.place_index(), Some(place), "the place given away");
+        drop(other);
+        opened.service.service(&opened.device).must();
+        assert!(
+            watched.iter().all(|object| object.load().is_some()),
             "given back before the feedback of their commit"
         );
         held.setSignaledValue(1);
         wait_done(&opened, queue, value);
+        let device = &opened.device;
+        let other = device.create_pool(queue).must();
+        assert_ne!(
+            other.place_index(),
+            Some(place),
+            "the place given away before the service point"
+        );
+        drop(other);
+        opened.service.service(&opened.device).must();
+        for object in &watched {
+            assert_gone(object, ApiPath::Metal4);
+        }
+        assert_eq!(
+            opened.device.create_pool(queue).must().place_index(),
+            Some(place),
+            "the place given back with the parts"
+        );
     }
 
     /// `close_waits_for_the_commit_feedback` (F3, §3.10): under Metal 4, a device

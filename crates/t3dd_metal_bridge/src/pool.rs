@@ -31,7 +31,7 @@ use crossbeam_queue::ArrayQueue;
 
 use crate::BridgeError;
 use crate::device::BridgeDevice;
-use crate::encode::CommandPool;
+use crate::encode::{AwaitedParts, CommandPool};
 use crate::queue::NativeQueue;
 
 /// A reservoir of command pools.
@@ -89,9 +89,10 @@ pub struct PoolCounts {
     pub background_refused: u64,
     /// Pools added by the growth of a reservoir (`gpu.pools.grown`).
     pub grown: u64,
-    /// Sets of parts of batches let go in play while the GPU or Metal may still use them, whose
-    /// native objects are kept until the end of the process (`gpu.pool_dropped_in_flight`); what
-    /// parts keep once the destruction of the device began counts in [`crate::kept_at_close`].
+    /// Sets of parts of batches let go in play while the GPU or Metal may still use them, held by
+    /// the guard of the parts awaiting their return of the device until a service point finds
+    /// them free and gives them back (`gpu.pool_dropped_in_flight`); what parts keep once the
+    /// destruction of the device began counts in [`crate::kept_at_close`].
     pub dropped_in_flight: u64,
 }
 
@@ -142,51 +143,108 @@ pub(crate) struct PoolHome {
     spare_refused: AtomicU64,
     background_refused: AtomicU64,
     grown: AtomicU64,
-    /// The sets of parts let go in flight; shared with each set of parts, not with the pools, so
-    /// that no pool on the way back holds the home that holds it.
-    dropped_in_flight: Arc<InFlightCount>,
+    /// The guard of the parts let go in flight, and its counts; shared with each set of parts,
+    /// not with the pools, so that no pool on the way back holds the home that holds it.
+    dropped_in_flight: Arc<InFlightParts>,
 }
 
-/// What the parts of a device keep at their death while the GPU or Metal may still use them
-/// (§3.10, P4), and where it is counted: in play, a fault, the sets of parts
-/// (`gpu.pool_dropped_in_flight`, read by `gpu.status` while the device lives); once the
-/// destruction of the device began, never a fault, the native objects, in the count of the process
-/// ([`crate::kept_at_close`]), which outlives the device. Shared by the reservoirs and each set of
-/// parts.
-#[derive(Debug, Default)]
-pub(crate) struct InFlightCount {
+/// What the parts of a device let go while the GPU or Metal may still use them become (§3.10, P4):
+/// in play, a fault, the **guard of the parts awaiting their return** holds them, their native
+/// objects with their place, until a service point finds them free and gives them back, and they
+/// are counted as sets (`gpu.pool_dropped_in_flight`, read by `gpu.status` while the device
+/// lives); once the destruction of the device began, never a fault, what is not free is kept until
+/// the end of the process, its native objects counted in the count of the process
+/// ([`crate::kept_at_close`]), which outlives the device. Shared, by one `Arc`, by the reservoirs
+/// and each set of parts; it holds neither a pool nor a home, so no cycle.
+#[derive(Debug)]
+pub(crate) struct InFlightParts {
+    /// The guard: parts let go in play before they were free. Reserved at the opening at the sum,
+    /// over the queues of the device, of `gpu.pools.max_per_queue`: parts keep their place, so it
+    /// never holds more sets than there are places; full all the same, by defense, a set is kept
+    /// until the end of the process.
+    awaiting: ArrayQueue<AwaitedParts>,
     /// The sets of parts let go in flight, in play.
     sets: AtomicU64,
     /// Raised by the destruction of the device, as it begins.
     closing: AtomicBool,
 }
 
-impl InFlightCount {
-    /// Counts parts that keep `objects` native objects until the end of the process: nothing for
-    /// none; else one set in play, or the objects once the destruction began. One atomic read and
-    /// one atomic addition, off the image.
-    pub(crate) fn count(&self, objects: usize) {
-        if objects == 0 {
-            return;
-        }
-        // `Relaxed`: the flag publishes nothing; it only says which count the objects go to.
-        if self.closing.load(Ordering::Relaxed) {
-            crate::device::count_kept(objects);
-        } else {
-            // Read by `gpu.status` alone: `Relaxed`.
-            self.sets.fetch_add(1, Ordering::Relaxed);
+impl InFlightParts {
+    /// The guard of a device of `places` places of command pools, empty. Off the image: it
+    /// allocates, once.
+    fn new(places: NonZeroUsize) -> Self {
+        Self {
+            awaiting: ArrayQueue::new(places.get()),
+            sets: AtomicU64::new(0),
+            closing: AtomicBool::new(false),
         }
     }
 
-    /// The destruction of the device begins: from now, what parts keep is counted among the
+    /// Parts let go before they were free, from any thread: in play, into the guard, counted once
+    /// as a set (the guard full, by defense: kept until the end of the process, their objects
+    /// counted at close); once the destruction began, what is not free kept until the end of the
+    /// process and counted at close. One atomic read, one atomic addition and one push on a queue
+    /// without a lock; no wait, no allocation.
+    pub(crate) fn hold(&self, parts: AwaitedParts) {
+        // `Relaxed`: the flag publishes nothing; it only says where the parts go.
+        if self.closing.load(Ordering::Relaxed) {
+            crate::device::count_kept(parts.keep_what_is_busy());
+            return;
+        }
+        // Read by `gpu.status` alone: `Relaxed`.
+        self.sets.fetch_add(1, Ordering::Relaxed);
+        if let Err(refused) = self.awaiting.push(parts) {
+            crate::device::count_kept(refused.keep_what_is_busy());
+        }
+    }
+
+    /// At a service point: each set the guard holds now is read once; free, it is given back, its
+    /// place with it; else it goes back into the guard (full meanwhile, by defense: kept until the
+    /// end of the process, counted at close). An empty guard costs the reading of its length; each
+    /// set held, a pop, its reading (under Metal 4 three atomic reads, under Metal 3 one message)
+    /// and a push while it awaits. No allocation of its own.
+    pub(crate) fn serve(&self) {
+        for _ in 0..self.awaiting.len() {
+            let Some(parts) = self.awaiting.pop() else {
+                break;
+            };
+            if parts.free() {
+                parts.let_go();
+            } else if let Err(refused) = self.awaiting.push(parts) {
+                crate::device::count_kept(refused.keep_what_is_busy());
+            }
+        }
+    }
+
+    /// The destruction of the device begins: from now, what parts let go keep is counted among the
     /// objects kept at close. One store.
     pub(crate) fn close(&self) {
         self.closing.store(true, Ordering::Relaxed);
     }
 
+    /// Empties the guard, after the one wait of the destruction of the device, by the rule of the
+    /// service point: what is free is given back, the rest kept until the end of the process. The
+    /// objects kept.
+    pub(crate) fn empty_at_close(&self) -> usize {
+        let mut kept = 0;
+        while let Some(parts) = self.awaiting.pop() {
+            kept += parts.keep_what_is_busy();
+        }
+        kept
+    }
+
     /// The sets of parts let go in flight, in play.
     pub(crate) fn sets(&self) -> u64 {
         self.sets.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for InFlightParts {
+    /// The last count of the guard, with its device and every set of parts: what a set let go
+    /// after the destruction emptied the guard left in it is given back if free, else kept until
+    /// the end of the process and counted, never given back under the GPU or under Metal.
+    fn drop(&mut self) {
+        crate::device::count_kept(self.empty_at_close());
     }
 }
 
@@ -220,9 +278,16 @@ impl PoolHome {
             .background
             .checked_mul(factor)
             .ok_or(BridgeError::InvalidDescription)?;
+        let queues_counted = NonZeroUsize::new(queues).ok_or(BridgeError::InvalidDescription)?;
         let returning = spare_bound
             .checked_add(background_bound.get())
-            .and_then(|bounds| bounds.checked_mul(NonZeroUsize::new(queues)?))
+            .and_then(|bounds| bounds.checked_mul(queues_counted))
+            .ok_or(BridgeError::InvalidDescription)?;
+        // The guard of the parts awaiting their return: a place for every pool the queues may
+        // have alive.
+        let places = sizes
+            .max_per_queue
+            .checked_mul(queues_counted)
             .ok_or(BridgeError::InvalidDescription)?;
         Ok(Arc::new(Self {
             families: (0..queues)
@@ -243,18 +308,30 @@ impl PoolHome {
             spare_refused: AtomicU64::new(0),
             background_refused: AtomicU64::new(0),
             grown: AtomicU64::new(0),
-            dropped_in_flight: Arc::new(InFlightCount::default()),
+            dropped_in_flight: Arc::new(InFlightParts::new(places)),
         }))
     }
 
-    /// A count of the counter of the parts let go in flight, for a set of parts: off the image.
-    pub(crate) fn dropped_in_flight(&self) -> Arc<InFlightCount> {
+    /// A count of the guard of the parts let go in flight, for a set of parts: off the image.
+    pub(crate) fn dropped_in_flight(&self) -> Arc<InFlightParts> {
         Arc::clone(&self.dropped_in_flight)
     }
 
-    /// The destruction of the device begins ([`InFlightCount::close`]).
+    /// The destruction of the device begins ([`InFlightParts::close`]).
     pub(crate) fn close(&self) {
         self.dropped_in_flight.close();
+    }
+
+    /// The parts the guard holds that are free given back ([`InFlightParts::serve`]): the first
+    /// step of the service of the reservoirs.
+    pub(crate) fn serve_guard(&self) {
+        self.dropped_in_flight.serve();
+    }
+
+    /// The guard of the parts let go in flight emptied, after the one wait of the destruction of
+    /// the device ([`InFlightParts::empty_at_close`]). The objects kept.
+    pub(crate) fn empty_guard_at_close(&self) -> usize {
+        self.dropped_in_flight.empty_at_close()
     }
 
     /// Fills the reservoirs of every family to their starting sizes, each pool with its parts
@@ -315,7 +392,7 @@ impl PoolHome {
 
     /// A pool goes back to its reservoir: its own one, or the spare one for a worker's pool, which
     /// then counts among the pools the spare reservoir made, so that its growth stops at its bound.
-    /// A reservoir full lets the pool go, its parts keeping what the GPU may still use (P38).
+    /// A reservoir full lets the pool go, its parts that are not free going to the guard (P38).
     fn put_back(&self, pool: CommandPool, origin: Origin) {
         if let Some(family) = self.family(pool.queue()) {
             let reservoir = match origin {
@@ -330,16 +407,18 @@ impl PoolHome {
 
     /// A pool replaced or let go, to the way back. The way back holds every pool the reservoirs
     /// may make, but not the own pools of the workers replaced: full, the pool is let go, its
-    /// parts keeping what the GPU may still use (P38).
+    /// parts that are not free going to the guard (P38).
     fn send_back(&self, pool: CommandPool, origin: Origin) {
         let _ = self.returning.push((pool, origin));
     }
 
-    /// At a service point (§3.10): every pool on the way back that is free goes back to its
+    /// At a service point (§3.10): the parts the guard holds that are free are given back
+    /// ([`InFlightParts::serve`]); every pool on the way back that is free goes back to its
     /// reservoir, the others wait for the next point; then each reservoir grows by its refusals
     /// since the last point, up to its bound. The growths allocate (off the image); the rest does
     /// not.
     pub(crate) fn serve(&self, device: &BridgeDevice) {
+        self.serve_guard();
         for _ in 0..self.returning.len() {
             let Some((mut pool, origin)) = self.returning.pop() else {
                 break;
@@ -461,7 +540,7 @@ impl DerefMut for BackgroundPool {
 
 impl Drop for FramePool {
     /// A pool of a reservoir goes back by the way back (a thread that dies unwinds here); the
-    /// worker's own pool is let go, its parts keeping what the GPU may still use (P38).
+    /// worker's own pool is let go, its parts that are not free going to the guard (P38).
     fn drop(&mut self) {
         if let Some((displaced, origin)) = self.displaced.take() {
             self.home.send_back(displaced, origin);
@@ -624,6 +703,7 @@ mod tests {
     use crate::epoch::BatchKind;
     use crate::queue::ApiPath;
     use crate::test_support::{Must, metal4_adapter};
+    use objc2_metal::MTLSharedEvent;
 
     /// `pools_are_reserved_without_allocation` (F15, P115): two workers whose
     /// pools are busy take, at the start of an image, a spare pool, then a pool of the background
@@ -886,34 +966,72 @@ mod tests {
         );
     }
 
-    /// `own_pool_let_go_by_a_full_way_back_keeps_its_place` (§3.10, P209): under Metal 4, a
-    /// worker's own pool, busy with a batch open, exchanged by the reservation while the way back
-    /// is full, is let go with that batch still open: its place goes to no new pool while those
-    /// parts live.
+    /// `own_pool_let_go_by_a_full_way_back_keeps_nothing_past_its_feedback` (§3.10, P4, P209):
+    /// under Metal 4, a worker's own pool, busy with its parts home from a batch the GPU holds,
+    /// exchanged by the reservation while the way back is full, is let go: its parts go to the
+    /// guard of the device, counted once, nothing kept until the end of the process, their objects
+    /// alive and their place given to no new pool. The GPU let go and the feedback come, the next
+    /// service point gives them back: their objects go, and their place is taken again.
     #[test]
-    fn own_pool_let_go_by_a_full_way_back_keeps_its_place() {
+    fn own_pool_let_go_by_a_full_way_back_keeps_nothing_past_its_feedback() {
         let Some(adapter) = metal4_adapter() else {
             return;
         };
-        let opened = open(adapter, &options(ApiPath::Metal4)).must();
+        let mut opened = open(adapter, &options(ApiPath::Metal4)).must();
         let device = &opened.device;
         let queue = device.queue(0).must();
         let mut frames = [device.create_frame_pool(queue).must()];
         let place = frames[0].place_index().must();
-        let open_batch = device.open_batch(&mut frames[0], BatchKind::Frame).must();
+        let batch = device.open_batch(&mut frames[0], BatchKind::Frame).must();
+        let held = batch.hold_on_gpu(device);
+        let mut batches = vec![batch];
+        let mut spent = Vec::with_capacity(batches.len());
+        let value = device.submit(&mut batches, &[], &mut spent).must();
+        let spent = spent.pop().must();
+        let watched = spent.watch();
+        frames[0].recycle(spent).must();
         let home = device.pool_home();
         while !home.returning.is_full() {
             home.send_back(device.create_pool(queue).must(), Origin::Spare);
         }
+        let commands = crate::encode::commands_kept_on_this_thread();
         device.reserve_frame_pools(&mut frames).must();
         assert_ne!(frames[0].place_index(), Some(place), "exchanged");
+        assert_eq!(
+            (
+                device.pool_counts().dropped_in_flight,
+                crate::encode::commands_kept_on_this_thread() - commands
+            ),
+            (1, 0),
+            "held by the guard, counted once"
+        );
+        assert!(watched.iter().all(|object| object.load().is_some()));
         let created = device.create_pool(queue).must();
         assert_ne!(
             created.place_index(),
             Some(place),
             "the place of parts alive given to another pool"
         );
-        drop(open_batch);
+        drop(created);
+        held.setSignaledValue(1);
+        let start = std::time::Instant::now();
+        while device.completed(queue) < value || !device.timelines().feedback_up_to(queue, value) {
+            assert!(start.elapsed() < FAULT_DELAY, "never done");
+            std::thread::yield_now();
+        }
+        opened.service.service(&opened.device).must();
+        for object in &watched {
+            let start = std::time::Instant::now();
+            while object.load().is_some() {
+                assert!(start.elapsed() < FAULT_DELAY, "kept past their feedback");
+                std::thread::yield_now();
+            }
+        }
+        assert_eq!(
+            opened.device.create_pool(queue).must().place_index(),
+            Some(place),
+            "the place given back with the parts"
+        );
     }
 
     /// `pool_of_a_dead_thread_returns_to_its_reservoir` (§3.10): a thread that dies
