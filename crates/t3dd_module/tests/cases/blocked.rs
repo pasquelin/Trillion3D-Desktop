@@ -8,8 +8,9 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    Heard, Inert, Outcome, TRACK, ask, commands, head_of, install_launch, prepared_host, present,
-    result, said_host, scheduler, serve, serve_until, until, world,
+    Heard, Inert, Log, Outcome, TRACK, Witness, ask, commands, head_of, install_launch,
+    prepared_host, present, result, said_host, scheduler, serve, serve_until, until, witness,
+    world,
 };
 use t3dd_base::EngineError;
 use t3dd_command::EVENT_PAYLOAD_WORDS;
@@ -182,6 +183,12 @@ fn a_blocked_preparation_restarts_on_request() -> Outcome {
     ));
     assert_eq!(RESTART_SEEN.took_back(), [None, Some(7)]);
     assert_eq!(RESTART_SEEN.dropped.load(Ordering::Relaxed), 1);
+    // The stop of the host asks its watching thread to stop: nothing of the test runs on.
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    assert!(until(|| RESTART_SEEN
+        .watchers_ended
+        .load(Ordering::Relaxed)
+        > 0));
     scheduler.stop();
     Ok(())
 }
@@ -228,13 +235,19 @@ fn a_blocked_module_disabled_closes_what_it_kept() -> Outcome {
 static SAYING_SEEN: Seen = Seen::new();
 static SAYING: Watcher = Watcher { seen: &SAYING_SEEN };
 static P_SAYING: PresentModule = present("saying_watch", &[], &SAYING);
+static ASIDE_LOG: Log = Log::new();
+static ASIDE: Witness = witness("a_first", &ASIDE_LOG);
+/// A module placed first, never switched on: the watcher is at the place 1.
+static P_ASIDE: PresentModule = present("a_first", &[], &ASIDE);
 
 /// An event carries only numbers: `module.blocked` the place of the module, then the head of
 /// the hash of the capability it misses; `module.unblocked` the place alone.
 #[test]
 fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
     let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_SAYING], false, &scheduler)?;
+    let (mut host, commands) = said_host(&[&P_ASIDE, &P_SAYING], false, &scheduler)?;
+    let place = u64::try_from(host.board().place_of("saying_watch").ok_or("the watcher")?)?;
+    assert_eq!(place, 1);
     let mut heard = Heard::of(&commands, &["module.blocked", "module.unblocked"])?;
 
     let mut world = world()?;
@@ -255,7 +268,7 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
         .iter()
         .map(|entry| (entry.state.as_str(), entry.capability.as_str()))
         .collect();
-    assert_eq!(listed, [("blocked", CARD)]);
+    assert_eq!(listed, [("off", ""), ("blocked", CARD)]);
     let status: HostStatus = result(&commands, "module.status", "{}")?;
     let blocked: Vec<(&str, &str, u64)> = status
         .blocked
@@ -280,9 +293,68 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
     assert!(status.blocked.is_empty(), "unblocked");
     let said = heard.said(&commands);
     let mut blocked_words = [0; EVENT_PAYLOAD_WORDS];
+    blocked_words[0] = place;
     blocked_words[1] = head_of(CARD);
-    let unblocked_words = [0; EVENT_PAYLOAD_WORDS];
+    let mut unblocked_words = [0; EVENT_PAYLOAD_WORDS];
+    unblocked_words[0] = place;
     assert_eq!(said, [(0, blocked_words), (1, unblocked_words)]);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// The preparations of the module blocked once.
+static ONCE_PREPARED: AtomicUsize = AtomicUsize::new(0);
+
+/// A module whose first preparation says it blocked, with no thread to unblock it; every later
+/// preparation runs.
+struct BlockedOnce;
+
+impl ModuleDefinition for BlockedOnce {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        if ONCE_PREPARED.fetch_add(1, Ordering::Relaxed) == 0 {
+            return Err(context.blocked(
+                CARD,
+                t3dd_base::message!("no card of the tests yet"),
+                None,
+            ));
+        }
+        Ok(Box::new(Inert))
+    }
+}
+
+static ONCE: BlockedOnce = BlockedOnce;
+static P_ONCE: PresentModule = present("once_blocked", &[], &ONCE);
+
+/// A module blocked, then switched off, whose next life is prepared at once, says no
+/// unblocking: the life that was blocked ended with its switch-off.
+#[test]
+fn unblocked_is_not_said_for_a_life_never_blocked() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_ONCE], false, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.unblocked"])?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let blocked = ModuleState::Blocked { capability: CARD };
+    for (invocation, on, state) in [
+        (4, true, blocked),
+        (5, false, ModuleState::Off),
+        (6, true, ModuleState::On),
+    ] {
+        ask(&host, "once_blocked", on, invocation)?;
+        assert!(serve_until(&mut host, &mut ctx, "once_blocked", state));
+    }
+    assert!(heard.said(&commands).is_empty());
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
