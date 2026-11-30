@@ -32,18 +32,20 @@ use winit::dpi::{LogicalSize, PhysicalSize, Size};
 use winit::keyboard::KeyCode;
 
 use crate::command::Action;
+use crate::config::CaptureSeen;
 use crate::editor_windows::Part;
 use crate::labels::Language;
 use crate::panels::{
     LIST_GAME_VIEW as GAME_VIEW, LIST_GEN_FAMILY as GEN_FAMILY,
     LIST_GEN_OPERATION as GEN_OPERATION, LIST_SCENE_ORDER as SCENE_ORDER,
 };
+use crate::sample_data::PageId;
 use crate::session::{PanelId, WindowKind};
 use crate::shell::Row;
 use crate::surfaces::Owner;
-use crate::ui::Hit;
-use crate::ui::Look;
+use crate::ui::{Edge, Hit, Look};
 use crate::view_tools::{self, Bar};
+use crate::widgets::{Key, Mods};
 
 /// The rounds of sizes.
 const ROUNDS: usize = 3;
@@ -76,8 +78,29 @@ const MAX_IDLE_TURNS_PER_SECOND: f64 = 30.0;
 const DRAG_PIXELS: (f64, f64) = (120.0, 40.0);
 const WHEEL_LINES: f32 = 2.0;
 
+/// How far the test drags the handle of an edge, in pixels.
+const EDGE_DRAG: f64 = 40.0;
+
 /// The row of the tree the test clicks: the box of the scene, under the floor.
 const TREE_ROW: usize = 1;
+
+/// The shortcut of the undo, and the one of the pause of the world, as their captures show them.
+const UNDO_KEYS: Option<(Key, Mods)> = Some((
+    Key::Letter('z'),
+    Mods {
+        shift: false,
+        command: true,
+        alt: false,
+    },
+));
+const PAUSE_KEYS: (Key, Mods) = (
+    Key::Letter('p'),
+    Mods {
+        shift: false,
+        command: false,
+        alt: false,
+    },
+);
 
 /// The boxes of the swarm the key + makes.
 const SWARM: u64 = crate::swarm::BASE_ENTITIES;
@@ -183,6 +206,15 @@ pub(crate) enum Gesture {
     OpenRecent(usize),
     /// Clicks the button of a new document of the welcome.
     HomeNew,
+    /// Presses the capture of the shortcut of this action in the window of settings, then this
+    /// combination, if one is given.
+    Shortcut(Action, Option<(Key, Mods)>),
+    /// Presses the button that replaces of the warning of a combination held.
+    ReplaceShortcut,
+    /// Drags across the square of the picker of a colour open in its surface.
+    DragPicker,
+    /// Drags the handle of this edge between the zones by this many pixels across and down.
+    DragEdge(Edge, f64, f64),
 }
 
 /// A place the mouse is moved to.
@@ -261,6 +293,12 @@ pub(crate) struct Seen {
     pub(crate) recent: Option<String>,
     /// The document shown in the centre (none: the welcome), and how many are open.
     pub(crate) document: (Option<usize>, usize),
+    /// What the capture of the shortcut [`SelfTest::watched_capture`] names shows.
+    pub(crate) capture: Option<CaptureSeen>,
+    /// The sizes of the zones the edges bound, by the rank of their edge.
+    pub(crate) zone_sizes: [f64; 4],
+    /// The page the window of settings shows, while it is open.
+    pub(crate) page: Option<PageId>,
 }
 
 /// What a step waits for once its order is given.
@@ -333,6 +371,12 @@ enum Expect {
     Collections(usize),
     /// Images where the panel of things to place shows this category (none: all of them).
     Category(Option<usize>),
+    /// Images where the capture of the shortcut of this action shows this.
+    Capture(Action, CaptureSeen),
+    /// Images where the size of the zone this edge bounds is other than before the order.
+    EdgeMoved(Edge),
+    /// Images where the window of settings shows this page.
+    Page(PageId),
     /// The preview asked to quit.
     Quit,
 }
@@ -523,9 +567,16 @@ impl SelfTest {
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::Colour("#E05A3C"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
-            // Its picker opens in a window of its own; Escape closes it.
+            // Its picker opens in a window of its own; the box follows the colour as it is
+            // dragged; Escape gives it up (the colour before); the focus lost keeps it, in one
+            // step of undo.
             step(Gesture::Swatch, Expect::Surface(Some(Owner::Colour(0)))),
-            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(Gesture::DragPicker, Expect::ViewChanged),
+            step(key(KeyCode::Escape), Expect::ViewBack),
+            step(Gesture::Swatch, Expect::Surface(Some(Owner::Colour(0)))),
+            step(Gesture::DragPicker, Expect::ViewChanged),
+            step(Gesture::Leave, Expect::Surface(None)),
+            step(command(KeyCode::KeyZ), Expect::ViewBack),
             step(
                 Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
                 Expect::Panel(PanelId::SceneTree, true),
@@ -590,6 +641,44 @@ impl SelfTest {
             step(
                 Gesture::SystemMenu(Row::Act(Action::Settings(true))),
                 Expect::Settings(true),
+            ),
+            // The capture of a shortcut: Escape is taken as a key; a combination another command
+            // holds (Escape, P) shows its warning and is kept only by its button that replaces,
+            // the other command losing it; Escape closes the warning keeping nothing; a press away
+            // leaves a capture as it was.
+            step(
+                Gesture::Shortcut(Action::Undo, None),
+                Expect::Capture(Action::Undo, CaptureSeen::Waiting),
+            ),
+            step(
+                key(KeyCode::Escape),
+                Expect::Capture(Action::Undo, CaptureSeen::Conflict),
+            ),
+            step(
+                key(KeyCode::Escape),
+                Expect::Capture(Action::Undo, CaptureSeen::Shows(UNDO_KEYS)),
+            ),
+            step(
+                Gesture::Shortcut(Action::Undo, Some(PAUSE_KEYS)),
+                Expect::Capture(Action::Undo, CaptureSeen::Conflict),
+            ),
+            step(
+                Gesture::ReplaceShortcut,
+                Expect::Capture(Action::Undo, CaptureSeen::Shows(Some(PAUSE_KEYS))),
+            ),
+            step(
+                Gesture::Shortcut(Action::TogglePause, None),
+                Expect::Capture(Action::TogglePause, CaptureSeen::Waiting),
+            ),
+            step(
+                Gesture::PressAway,
+                Expect::Capture(Action::TogglePause, CaptureSeen::Shows(None)),
+            ),
+            step(key(KeyCode::Escape), Expect::Settings(false)),
+            // « Raccourcis clavier » of the menu Help opens the window on the page of shortcuts.
+            step(
+                Gesture::SystemMenu(Row::Shortcuts),
+                Expect::Page(PageId::Shortcuts),
             ),
             step(key(KeyCode::Escape), Expect::Settings(false)),
             // The windows of the editor: each a window of the system, opened by its row of the
@@ -714,6 +803,9 @@ impl SelfTest {
                 Expect::Surface(Some(Owner::List(GAME_VIEW))),
             ),
             step(Gesture::ChooseInSurface(1), Expect::List(GAME_VIEW, 1)),
+            // Closed with the focus, Down and Up change its value without opening it.
+            step(key(KeyCode::ArrowDown), Expect::List(GAME_VIEW, 2)),
+            step(key(KeyCode::ArrowUp), Expect::List(GAME_VIEW, 1)),
             step(
                 Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
                 Expect::Panel(PanelId::SceneTree, true),
@@ -863,6 +955,43 @@ impl SelfTest {
                 Expect::Played("preview.entity.create"),
             ),
             step(command(KeyCode::KeyZ), Expect::Played("preview.edit.undo")),
+            // A list open closes at a press on its own field, and does not open again; a press
+            // elsewhere closes it and acts there (the drawer of the content browser).
+            step(
+                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
+                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+            ),
+            step(
+                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
+                Expect::Surface(None),
+            ),
+            step(
+                Gesture::ClickPiece(Hit::Project),
+                Expect::Surface(Some(Owner::Project)),
+            ),
+            step(Gesture::ClickPiece(Hit::Project), Expect::Surface(None)),
+            step(
+                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
+                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Files, false)),
+                Expect::Panel(PanelId::Files, false),
+            ),
+            step(Gesture::Point(Target::Away), Expect::Surface(None)),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Files, true)),
+                Expect::Panel(PanelId::Files, true),
+            ),
+            // The handles between the zones: the right column and the low band dragged wider.
+            step(
+                Gesture::DragEdge(Edge::Right, -EDGE_DRAG, 0.0),
+                Expect::EdgeMoved(Edge::Right),
+            ),
+            step(
+                Gesture::DragEdge(Edge::Low, 0.0, -EDGE_DRAG),
+                Expect::EdgeMoved(Edge::Low),
+            ),
             // The documents: the tab of the scene closed shows the welcome; its button opens the
             // window of a new document; a recent material opened shows its editor, closed shows
             // the welcome again, whose scene opened shows the view.
@@ -913,6 +1042,14 @@ impl SelfTest {
     pub(crate) fn watched(&self) -> Option<Action> {
         match self.current()?.expect {
             Expect::Look(action, _) => Some(action),
+            _ => None,
+        }
+    }
+
+    /// The action whose capture of a shortcut the step under way watches, if it watches one.
+    pub(crate) fn watched_capture(&self) -> Option<Action> {
+        match self.current()?.expect {
+            Expect::Capture(action, _) => Some(action),
             _ => None,
         }
     }
@@ -1100,6 +1237,11 @@ impl SelfTest {
             Expect::Picking(open) => seen.picking == open,
             Expect::Recent(name) => seen.recent.as_deref() == Some(name),
             Expect::Document(shown, count) => seen.document == (shown, count),
+            Expect::Capture(_, shows) => seen.capture == Some(shows),
+            Expect::Page(page) => seen.settings && seen.page == Some(page),
+            Expect::EdgeMoved(edge) => self.before.as_ref().is_some_and(|before| {
+                before.zone_sizes[edge.rank()] != seen.zone_sizes[edge.rank()]
+            }),
             Expect::Typed(place, words) => seen
                 .typed
                 .get(usize::from(place))
@@ -1224,6 +1366,9 @@ mod tests {
             picking: false,
             recent: None,
             document: (Some(crate::documents::SCENE), 1),
+            capture: None,
+            zone_sizes: [0.0; 4],
+            page: None,
         }
     }
 

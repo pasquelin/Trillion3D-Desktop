@@ -140,7 +140,8 @@ impl Words {
                 if matches!(unit, Unit::Times) {
                     word.push('×');
                 }
-                let _ = write_number(&mut word, *value, places(*value), language.decimal_sign());
+                let sign = crate::labels::decimal_sign();
+                let _ = write_number(&mut word, *value, places(*value), sign);
                 match unit {
                     Unit::Speed => word.push_str(" m/s"),
                     Unit::Degrees => word.push('°'),

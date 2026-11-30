@@ -100,8 +100,9 @@ impl Language {
         LANGUAGES[self.column()].1
     }
 
-    /// The sign that parts the whole of a number from its decimals.
-    pub(crate) fn decimal_sign(self) -> char {
+    /// The sign that parts the whole of a number from its decimals where it is spoken: taken when
+    /// the regional formats of the system give no sign of one character.
+    fn decimal_sign(self) -> char {
         match self {
             Self::French
             | Self::German
@@ -115,6 +116,49 @@ impl Language {
             _ => '.',
         }
     }
+}
+
+/// The sign that parts the whole of a number from its decimals in the regional formats of the
+/// system, not in the language of the window (a window in English on a French region writes
+/// « 1,5 »): read once, at the opening; else the sign of the language of the system.
+pub(crate) fn decimal_sign() -> char {
+    static SIGN: std::sync::OnceLock<char> = std::sync::OnceLock::new();
+    *SIGN.get_or_init(|| {
+        regional_decimal_sign().unwrap_or_else(|| Language::of_system().decimal_sign())
+    })
+}
+
+/// The sign of the decimals the regional formats of the system give, if it is one character: the
+/// current locale of the system, with what the person changed in it.
+#[cfg(target_os = "macos")]
+fn regional_decimal_sign() -> Option<char> {
+    single(
+        &objc2_foundation::NSLocale::currentLocale()
+            .decimalSeparator()
+            .to_string(),
+    )
+}
+
+/// The sign of the decimals the regional formats of the system give, if they name a language the
+/// table knows: the variables of the environment that name the formats of numbers.
+#[cfg(not(target_os = "macos"))]
+fn regional_decimal_sign() -> Option<char> {
+    /// The variables that name the formats of numbers, in the order read.
+    const NUMBER_VARIABLES: [&str; 3] = ["LC_ALL", "LC_NUMERIC", "LANG"];
+    NUMBER_VARIABLES
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.is_empty() && value != "C" && value != "POSIX")
+        .and_then(|value| Language::from_code(&value))
+        .map(Language::decimal_sign)
+}
+
+/// The one character of `words`, if it has exactly one.
+#[cfg(target_os = "macos")]
+fn single(words: &str) -> Option<char> {
+    let mut characters = words.chars();
+    let first = characters.next()?;
+    characters.next().is_none().then_some(first)
 }
 
 /// The language the preferences of macOS name first, read by the tool of the system that reads
@@ -583,6 +627,7 @@ pub(crate) enum Label {
     LibraryNoMatch,
     HomeRecent,
     EditorLater,
+    JobsOne,
     ProblemsEmpty,
     HistoryEmpty,
     CapturePrompt,
@@ -695,6 +740,9 @@ pub(crate) enum Label {
     TilesLarger,
     // The name a new collection of the content browser is given.
     CollectionNew,
+    // The warning of a combination of keys another command holds, and its button.
+    ShortcutTaken,
+    ShortcutReplace,
 }
 
 impl Label {
@@ -1100,6 +1148,7 @@ impl Label {
             L::LibraryPick => ["Choisissez un modèle pour le voir ici et le créer.", "Choose a template to see it here and create it.", "Wählen Sie eine Vorlage, um sie hier zu sehen und zu erstellen.", "Elija un modelo para verlo aquí y crearlo.", "यहाँ देखने और बनाने के लिए एक टेम्पलेट चुनें।", "Pilih templat untuk melihatnya di sini dan membuatnya.", "Scegli un modello per vederlo qui e crearlo.", "テンプレートを選ぶと、ここに表示して作成できます。", "템플릿을 선택하면 여기에서 보고 만들 수 있습니다.", "Escolha um modelo para vê-lo aqui e criá-lo.", "Выберите шаблон, чтобы увидеть его здесь и создать.", "Burada görmek ve oluşturmak için bir şablon seçin.", "Chọn một mẫu để xem tại đây và tạo nó.", "选择一个模板，在此查看并创建。", "اختر قالبًا لتراه هنا وتنشئه."],
             L::HomeRecent => ["Documents récents", "Recent documents", "Zuletzt geöffnete Dokumente", "Documentos recientes", "हाल के दस्तावेज़", "Dokumen terbaru", "Documenti recenti", "最近のドキュメント", "최근 문서", "Documentos recentes", "Недавние документы", "Son belgeler", "Tài liệu gần đây", "最近的文档", "المستندات الأخيرة"],
             L::EditorLater => ["Ce document s’ouvre, mais son éditeur arrive avec le moteur : rien ne s’y modifie encore.", "This document opens, but its editor comes with the engine: nothing in it can be changed yet.", "Dieses Dokument öffnet sich, aber sein Editor kommt mit der Engine: Noch lässt sich darin nichts ändern.", "Este documento se abre, pero su editor llega con el motor: todavía no se puede cambiar nada en él.", "यह दस्तावेज़ खुलता है, पर इसका संपादक इंजन के साथ आएगा: इसमें अभी कुछ बदला नहीं जा सकता।", "Dokumen ini terbuka, tetapi editornya datang bersama mesin: belum ada yang bisa diubah di dalamnya.", "Questo documento si apre, ma il suo editor arriva con il motore: non vi si può ancora modificare nulla.", "このドキュメントは開けますが、エディターはエンジンと一緒に届きます。まだ何も変更できません。", "이 문서는 열리지만 편집기는 엔진과 함께 제공됩니다. 아직 아무것도 바꿀 수 없습니다.", "Este documento abre, mas o seu editor chega com o motor: ainda não se pode alterar nada nele.", "Этот документ открывается, но его редактор появится вместе с движком: изменить в нём пока ничего нельзя.", "Bu belge açılır, ancak düzenleyicisi motorla birlikte gelecek: içinde henüz hiçbir şey değiştirilemez.", "Tài liệu này mở được, nhưng trình chỉnh sửa của nó sẽ đến cùng động cơ: chưa thể thay đổi gì trong đó.", "此文档可以打开，但其编辑器将随引擎提供：目前还不能修改其中任何内容。", "يُفتح هذا المستند، لكن محرره يأتي مع المحرك: لا يمكن تغيير أي شيء فيه بعد."],
+            L::JobsOne => ["1 génération", "1 generation", "1 Generierung", "1 generación", "1 जनरेशन", "1 pembuatan", "1 generazione", "生成 1 件", "생성 1개", "1 geração", "1 генерация", "1 üretim", "1 lượt tạo", "1 个生成", "عملية توليد واحدة"],
             L::LibraryNoMatch => ["Aucun modèle ne correspond à la recherche.", "No template matches the search.", "Keine Vorlage passt zur Suche.", "Ningún modelo coincide con la búsqueda.", "खोज से कोई टेम्पलेट मेल नहीं खाता।", "Tidak ada templat yang cocok dengan pencarian.", "Nessun modello corrisponde alla ricerca.", "検索に一致するテンプレートはありません。", "검색과 일치하는 템플릿이 없습니다.", "Nenhum modelo corresponde à pesquisa.", "Нет шаблонов, подходящих под поиск.", "Aramayla eşleşen şablon yok.", "Không có mẫu nào khớp với tìm kiếm.", "没有与搜索匹配的模板。", "لا يطابق أي قالب البحث."],
             L::ProblemsEmpty => ["Aucun problème : les scripts et les fichiers du projet se lisent sans erreur.", "No problems: the project’s scripts and files read without error.", "Keine Probleme: Skripte und Dateien des Projekts lesen sich fehlerfrei.", "Ningún problema: los scripts y archivos del proyecto se leen sin error.", "कोई समस्या नहीं: प्रोजेक्ट की स्क्रिप्ट और फ़ाइलें बिना त्रुटि के पढ़ी जाती हैं।", "Tidak ada masalah: skrip dan berkas proyek terbaca tanpa galat.", "Nessun problema: script e file del progetto si leggono senza errori.", "問題はありません：プロジェクトのスクリプトとファイルはエラーなく読み込まれます。", "문제가 없습니다: 프로젝트의 스크립트와 파일이 오류 없이 읽힙니다.", "Nenhum problema: os scripts e arquivos do projeto são lidos sem erro.", "Проблем нет: скрипты и файлы проекта читаются без ошибок.", "Sorun yok: projenin betikleri ve dosyaları hatasız okunuyor.", "Không có sự cố: script và tệp của dự án được đọc không lỗi.", "没有问题：项目的脚本和文件读取无误。", "لا مشكلات: تُقرأ سكربتات المشروع وملفاته دون خطأ."],
             L::HistoryEmpty => ["Rien à annuler pour l’instant : chaque modification de la scène s’ajoute ici.", "Nothing to undo yet: each change to the scene is added here.", "Noch nichts rückgängig zu machen: jede Änderung der Szene kommt hierher.", "Nada que deshacer por ahora: cada cambio de la escena se añade aquí.", "अभी पूर्ववत करने को कुछ नहीं: दृश्य का हर बदलाव यहाँ जुड़ता है।", "Belum ada yang bisa diurungkan: setiap perubahan adegan ditambahkan di sini.", "Niente da annullare per ora: ogni modifica della scena si aggiunge qui.", "まだ取り消すものはありません：シーンの変更はここに追加されます。", "아직 실행 취소할 것이 없습니다: 장면의 모든 변경이 여기에 추가됩니다.", "Nada para desfazer por enquanto: cada alteração da cena é adicionada aqui.", "Пока нечего отменять: каждое изменение сцены добавляется сюда.", "Henüz geri alınacak bir şey yok: sahnedeki her değişiklik buraya eklenir.", "Chưa có gì để hoàn tác: mỗi thay đổi của cảnh được thêm vào đây.", "暂无可撤销的操作：场景的每次修改都会添加到这里。", "لا شيء للتراجع عنه بعد: يُضاف هنا كل تغيير في المشهد."],
@@ -1234,6 +1283,8 @@ impl Label {
             L::TilesSmaller => ["Réduire les vignettes", "Smaller thumbnails", "Kleinere Miniaturen", "Reducir las miniaturas", "छोटे थंबनेल", "Perkecil gambar mini", "Riduci le miniature", "サムネイルを小さく", "더 작은 섬네일", "Miniaturas menores", "Уменьшить миниатюры", "Küçük resimleri küçült", "Giảm cỡ ảnh thu nhỏ", "减小缩略图", "تصغير المصغّرات"],
             L::TilesLarger => ["Agrandir les vignettes", "Larger thumbnails", "Größere Miniaturen", "Agrandar las miniaturas", "बड़े थंबनेल", "Perbesar gambar mini", "Ingrandisci le miniature", "サムネイルを大きく", "더 큰 섬네일", "Miniaturas maiores", "Увеличить миниатюры", "Küçük resimleri büyüt", "Tăng cỡ ảnh thu nhỏ", "增大缩略图", "تكبير المصغّرات"],
             L::CollectionNew => ["Nouvelle collection", "New collection", "Neue Sammlung", "Nueva colección", "नया कलेक्शन", "Koleksi baru", "Nuova collezione", "新規コレクション", "새 컬렉션", "Nova coleção", "Новая коллекция", "Yeni koleksiyon", "Bộ sưu tập mới", "新建集合", "مجموعة جديدة"],
+            L::ShortcutTaken => ["Déjà employé par « {} »", "Already used by “{}”", "Bereits belegt durch „{}“", "Ya lo usa «{}»", "पहले से “{}” द्वारा उपयोग में", "Sudah dipakai oleh “{}”", "Già usata da «{}»", "「{}」で使用中", "“{}”에서 이미 사용 중", "Já usado por “{}”", "Уже занято: «{}»", "Zaten “{}” kullanıyor", "Đã được “{}” dùng", "已被“{}”使用", "مستخدم بالفعل في «{}»"],
+            L::ShortcutReplace => ["Remplacer", "Replace", "Ersetzen", "Reemplazar", "बदलें", "Ganti", "Sostituisci", "置き換え", "바꾸기", "Substituir", "Заменить", "Değiştir", "Thay thế", "替换", "استبدال"],
         }
     }
 }
@@ -1268,6 +1319,19 @@ mod tests {
         assert_eq!(out.capacity(), room);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_decimal_sign_is_the_one_character_the_regional_formats_give() {
+        assert_eq!(single(","), Some(','));
+        assert_eq!(single("٫"), Some('٫'));
+        assert_eq!(single(""), None);
+        assert_eq!(single(", "), None);
+        // Read once: the same sign each time, never a digit.
+        let sign = decimal_sign();
+        assert_eq!(decimal_sign(), sign);
+        assert!(!sign.is_ascii_digit());
+    }
+
     #[test]
     fn every_label_has_its_words_in_every_language() {
         for label in [
@@ -1281,7 +1345,12 @@ mod tests {
             }
         }
         // A label with a number keeps its place for it in every language.
-        for label in [Label::Items, Label::ActorsSelected, Label::RefusedMost] {
+        for label in [
+            Label::Items,
+            Label::ActorsSelected,
+            Label::RefusedMost,
+            Label::ShortcutTaken,
+        ] {
             let holes = label.text(Language::French).matches("{}").count();
             for (language, _) in LANGUAGES {
                 assert_eq!(

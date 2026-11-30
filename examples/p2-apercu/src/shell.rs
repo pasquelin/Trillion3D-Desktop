@@ -28,6 +28,8 @@ pub(crate) enum Row {
     Tool(bool),
     /// The world paused or playing; ticked while paused.
     Pause,
+    /// The window of settings opened on the page of the shortcuts.
+    Shortcuts,
     /// Not in the engine yet: dim, it does nothing.
     Inert(Label),
     /// A rule between two groups.
@@ -115,7 +117,7 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
     (
         Label::MenuHelp,
         &[
-            Row::Inert(Label::Shortcuts),
+            Row::Shortcuts,
             Row::Act(Action::Window(WindowKind::Licences, true)),
         ],
     ),
@@ -131,6 +133,8 @@ impl Row {
             Self::Tool(false) => Some(Action::ToolSelect),
             Self::Tool(true) => Some(Action::ToolMove),
             Self::Pause => Some(Action::TogglePause),
+            // The window of settings, whose page the menu chooses first.
+            Self::Shortcuts => Some(Action::Settings(true)),
             Self::Inert(_) | Self::Separator => None,
         }
     }
@@ -144,6 +148,7 @@ impl Row {
             Self::Tool(false) => Label::ToolSelect,
             Self::Tool(true) => Label::ToolMove,
             Self::Pause => Label::PauseWorld,
+            Self::Shortcuts => Label::Shortcuts,
             Self::Inert(label) => label,
             Self::Separator => Label::Brand,
         }
@@ -509,13 +514,13 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         state.project,
         rect.width / 4,
     );
+    // From the end, as the editor of the style lays them: the activity, the tasks, the
+    // generations, the bridge, the counts. The list each opens over the content waits for its
+    // component; they do nothing yet.
+    let icon_y = rect.y + (rect.height - small) / 2;
     let mut right = rect.right() - pad;
-    let history = Rect::new(
-        right - small,
-        rect.y + (rect.height - small) / 2,
-        small,
-        small,
-    );
+    // The activity: the journal, never silent.
+    let history = Rect::new(right - small, icon_y, small, small);
     paint.note_inert(history);
     paint.icon(
         Icon::History,
@@ -524,6 +529,56 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         theme::MUTED,
     );
     right = history.x - pad * 2;
+    // The tasks under way, shown only while one runs (a world being made).
+    if state.editor.making.is_some() {
+        let words = paint.word(Label::TaskOne);
+        let after = paint.write_right(
+            (right, rect.y, rect.height),
+            Style::Label,
+            theme::TEXT,
+            words,
+        );
+        let icon = Rect::new(after - paint.p(4.0) - small, icon_y, small, small);
+        paint.note_inert(Rect::new(icon.x, rect.y, right - icon.x, rect.height));
+        paint.icon(
+            Icon::Gauge,
+            (icon.x, icon.y),
+            theme::ICON_SMALL,
+            theme::TEXT,
+        );
+        right = icon.x - pad * 2;
+    }
+    // The generations under way, shown only while one runs: the one of example of the panel of
+    // generation, while a key is in use; its words, its bar and its share, then the chevron.
+    if crate::sample_data::ACCOUNTS
+        .iter()
+        .any(|account| account.active)
+    {
+        let words = paint.word(Label::JobsOne);
+        let look = paint.inputs.look;
+        let chevron = Rect::new(right - small, icon_y, small, small);
+        paint.icon(
+            Icon::ChevronUp,
+            (chevron.x, chevron.y),
+            theme::ICON_SMALL,
+            theme::MUTED,
+        );
+        let width = paint.width(Style::Row, words)
+            + look.gap
+            + look.progress.1
+            + look.gap
+            + paint.width(Style::Figures, JOB_SHARE_WIDEST);
+        let face =
+            crate::widgets::Rect::new(chevron.x - paint.p(4.0) - width, rect.y, width, rect.height);
+        crate::widgets::draw_task(
+            paint.canvas,
+            (paint.text, &look),
+            face,
+            (words, crate::sample_data::GENERATION_DONE),
+        );
+        paint.note_inert(Rect::new(face.x, rect.y, right - face.x, rect.height));
+        right = face.x - pad * 2;
+    }
     let bridge = paint.word(Label::BridgeOff);
     let start = paint.write_right(
         (right, rect.y, rect.height),
@@ -541,37 +596,17 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         theme::MUTED,
     );
     right = start - small - pad * 3;
-    let start = paint.write_right(
+    paint.write_right(
         (right, rect.y, rect.height),
         Style::Figures,
         theme::MUTED,
         state.counts,
     );
-    // The tasks under way, shown only while one runs (a world being made), as the editor of the
-    // style shows them; their list is a window of its own, to come.
-    if state.editor.making.is_some() {
-        let words = paint.word(Label::TaskOne);
-        let after = paint.write_right(
-            (start - pad * 3, rect.y, rect.height),
-            Style::Label,
-            theme::TEXT,
-            words,
-        );
-        let icon = Rect::new(
-            after - paint.p(4.0) - small,
-            rect.y + (rect.height - small) / 2,
-            small,
-            small,
-        );
-        paint.note_inert(icon);
-        paint.icon(
-            Icon::Gauge,
-            (icon.x, icon.y),
-            theme::ICON_SMALL,
-            theme::TEXT,
-        );
-    }
 }
+
+/// The widest share of a generation the status bar writes: its room, so the bar does not move as
+/// the figures grow.
+const JOB_SHARE_WIDEST: &str = "100 %";
 
 #[cfg(test)]
 mod tests {

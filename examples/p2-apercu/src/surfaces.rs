@@ -52,6 +52,8 @@ struct Shown {
     placed: widgets::Rect,
     /// The content of the window that opened it, in its pixels.
     within: widgets::Rect,
+    /// What it hangs from, in the pixels of that window: the control that opened it.
+    anchor: widgets::Rect,
 }
 
 /// The host of the surfaces of one sort: its window of the system, made at the first opening and
@@ -91,6 +93,7 @@ impl SurfaceHost {
             opener: opener.id(),
             placed,
             within: widgets::Rect::new(0, 0, i64::from(size.width), i64::from(size.height)),
+            anchor: surface.anchor,
         };
         if self.shown == Some(shown) {
             return Ok(());
@@ -153,6 +156,14 @@ impl SurfaceHost {
     /// Whose control is open, if one is.
     pub(crate) fn owner(&self) -> Option<Owner> {
         self.shown.map(|shown| shown.owner)
+    }
+
+    /// The control the surface shown hangs from, in the pixels of the window `opener`, if it was
+    /// opened from that window.
+    pub(crate) fn anchor_in(&self, opener: WindowId) -> Option<widgets::Rect> {
+        self.shown
+            .filter(|shown| shown.opener == opener)
+            .map(|shown| shown.anchor)
     }
 
     /// The window of the surface shown, if one is.

@@ -50,6 +50,7 @@ use crate::surfaces::{Owner, SurfaceHost};
 use crate::swarm::{self, EntityKind, EntityValues, Swarm};
 use crate::sysmenu::{self, SystemMenu};
 use crate::text::Text;
+use crate::theme;
 use crate::ui::{Edge, Hit, Inputs, Look, Paint, Rect, Ui};
 use crate::view_tools::{self, ToolAsk, ViewTools};
 use crate::widgets::{self, Intent};
@@ -77,6 +78,10 @@ const WHEEL_POINTS_PER_STEP: f64 = 40.0;
 /// Where the self-test points away from any button and from the box of the scene: these shares
 /// of the view across and down.
 const AWAY_SHARE: (f64, f64) = (0.3, 0.8);
+
+/// Where the self-test drags in the picker of a colour, from and to, as shares of its surface
+/// across and down: within its square, at its top.
+const PICKER_DRAG: ((f32, f32), (f32, f32)) = ((0.3, 0.15), (0.7, 0.3));
 
 /// The room of a text of the frame, in bytes.
 const TEXT_BYTES: usize = 128;
@@ -242,8 +247,8 @@ enum Drag {
         from: Vec3,
         grab: f32,
     },
-    /// The edge of a zone moves: which, and where the mouse was last.
-    Edge(Edge, (f64, f64)),
+    /// The handle of the edge of a zone moves: which.
+    Edge(Edge),
 }
 
 /// What the properties show of the actor chosen: its position, its colour, whether it shows.
@@ -300,6 +305,8 @@ struct Running {
     space: Space,
     zones: Zones,
     sizes: Sizes,
+    /// The handles between the zones, by the rank of their edge.
+    sashes: [widgets::Sash; 4],
     ui: Ui,
     /// The controls that take the keys, the one that has the focus, and the gesture of a field of
     /// the position under way: the actor, where it was, where it is now.
@@ -384,6 +391,8 @@ struct Running {
     /// Whether the system's box to choose a folder was asked, and the box open.
     folder_asked: bool,
     picking: Option<Picking>,
+    /// The colour of the entity chosen before the picker of its colour changed it, while it does.
+    colour_before: Option<[u8; 3]>,
     /// The other windows of the editor open (the modules, a new document, the licences).
     windows: Vec<EditorWindow>,
     /// The one device every window presents through: last, so that it ends after every
@@ -432,10 +441,10 @@ impl Running {
     }
 
     /// The look of the controls at the density of the window, numbers written with the decimal
-    /// sign of its language.
+    /// sign of the regional formats of the system.
     fn chart(&self) -> widgets::Look {
         let mut look = widgets::Look::chart(self.scale());
-        look.decimal = self.language.decimal_sign();
+        look.decimal = labels::decimal_sign();
         look
     }
 
@@ -448,6 +457,153 @@ impl Running {
             self.log.answered(name, &envelope, self.language);
         }
         self.woken = true;
+    }
+
+    /// Where the handle of `edge` lies, what it moves, and its boundary (the start of the handle),
+    /// in pixels: none when its panels are not shown.
+    fn sash_place(&self, edge: Edge) -> Option<(widgets::Rect, widgets::SashSpec, f64)> {
+        use widgets::{SashAxis, SashSpec};
+        let zones = &self.zones;
+        let scale = self.scale();
+        let gutter = theme::px(theme::GUTTER, scale);
+        let column = theme::px(theme::COLUMN_LEAST, scale);
+        let document = theme::px(editor::MIN_DOCUMENT_POINTS, scale);
+        let place = |rect: Rect, axis, span, least, boundary: i64| {
+            Some((
+                rect.control(),
+                SashSpec { axis, span, least },
+                boundary as f64,
+            ))
+        };
+        match edge {
+            Edge::Left => {
+                let palette = zones.palette?;
+                let span = (palette.x, zones.document.right());
+                place(
+                    Rect::new(palette.right(), palette.y, gutter, palette.height),
+                    SashAxis::Columns,
+                    span,
+                    (column, gutter + document),
+                    palette.right(),
+                )
+            }
+            Edge::Right => {
+                let side = zones.tree.or(zones.properties)?;
+                let start = zones.document.x;
+                place(
+                    Rect::new(side.x - gutter, side.y, gutter, zones.left_rail.height),
+                    SashAxis::Columns,
+                    (start, side.right()),
+                    (document, gutter + column),
+                    side.x - gutter,
+                )
+            }
+            Edge::Split => {
+                let (tree, properties) = (zones.tree?, zones.properties?);
+                let whole = (properties.bottom() - tree.y - gutter) as f64;
+                let least = (whole * editor::SPLIT_RANGE.0) as i64;
+                place(
+                    Rect::new(tree.x, tree.bottom(), tree.width, gutter),
+                    SashAxis::Rows,
+                    (tree.y, properties.bottom()),
+                    (least, gutter + least),
+                    tree.bottom(),
+                )
+            }
+            Edge::Low => {
+                let band = match (zones.low, zones.log) {
+                    (Some(low), Some(log)) => {
+                        Rect::new(low.x, low.y, log.right() - low.x, low.height)
+                    }
+                    (low, log) => low.or(log)?,
+                };
+                let (top, bottom) = (zones.header.bottom(), zones.status.y);
+                let half = (bottom - top) / 2;
+                place(
+                    Rect::new(band.x, band.y - gutter, band.width, gutter),
+                    SashAxis::Rows,
+                    (top, bottom),
+                    (bottom - top - half - gutter, gutter + column),
+                    band.y - gutter,
+                )
+            }
+        }
+    }
+
+    /// Gives `event` to the handle of `edge`; the sizes of the zones follow the boundary it moves.
+    fn give_sash(&mut self, edge: Edge, event: widgets::Event<'_>) {
+        let Some((rect, spec, boundary)) = self.sash_place(edge) else {
+            return;
+        };
+        let look = self.inputs.look;
+        let intent = self.sashes[edge.rank()].event(event, &look, (rect, &spec), boundary);
+        self.layer_stale = true;
+        self.woken = true;
+        let (Intent::Changed(now) | Intent::Committed(now)) = intent else {
+            return;
+        };
+        let points = |pixels: f64| pixels / self.scale();
+        let gutter = theme::px(theme::GUTTER, self.scale()) as f64;
+        let zones = self.zones;
+        match edge {
+            Edge::Left => {
+                if let Some(palette) = zones.palette {
+                    self.sizes.left = points(now - palette.x as f64);
+                }
+            }
+            Edge::Right => {
+                if let Some(side) = zones.tree.or(zones.properties) {
+                    self.sizes.right = points(side.right() as f64 - now - gutter);
+                }
+            }
+            Edge::Split => {
+                if let (Some(tree), Some(properties)) = (zones.tree, zones.properties) {
+                    let whole = (properties.bottom() - tree.y) as f64 - gutter;
+                    self.sizes.split = ((now - tree.y as f64) / whole.max(1.0))
+                        .clamp(editor::SPLIT_RANGE.0, editor::SPLIT_RANGE.1);
+                }
+            }
+            Edge::Low => self.sizes.low = points(zones.status.y as f64 - now - gutter),
+        }
+        self.sizes.left = self.sizes.left.max(theme::COLUMN_LEAST);
+        self.sizes.right = self.sizes.right.max(theme::COLUMN_LEAST);
+        self.sizes.low = self.sizes.low.max(theme::COLUMN_LEAST);
+        // The zones follow at once: the next event of the handle reads its boundary from them.
+        self.place(self.frame.width(), self.frame.height());
+    }
+
+    /// Plays what the field of the colour of the entity chosen asks. While its picker changes it,
+    /// the entity shows the colour, no step of undo; the colour final is one step, from the colour
+    /// before the gesture; given up, the colour before comes back, no step.
+    fn follow_colour(&mut self, intent: widgets::ColorIntent) {
+        use widgets::ColorIntent;
+        match intent {
+            ColorIntent::Changed([blue, green, red, _]) => {
+                if self.colour_before.is_none() {
+                    self.colour_before = self
+                        .session
+                        .editor
+                        .chosen
+                        .and_then(|entity| self.session.swarm.read(entity))
+                        .map(|values| [values.tint.red, values.tint.green, values.tint.blue]);
+                }
+                self.call(Action::ColourShown([red, green, blue]), Source::Mouse);
+            }
+            ColorIntent::Committed([blue, green, red, _]) => {
+                // The colour before shown again first: the step goes from it.
+                if let Some(before) = self.colour_before.take() {
+                    self.call(Action::ColourShown(before), Source::Mouse);
+                }
+                self.call(Action::Colour([red, green, blue]), Source::Mouse);
+            }
+            ColorIntent::Cancelled([blue, green, red, _]) => {
+                if self.colour_before.take().is_some() {
+                    self.call(Action::ColourShown([red, green, blue]), Source::Mouse);
+                }
+            }
+            ColorIntent::Closed => self.colour_before = None,
+            ColorIntent::None | ColorIntent::Opened => {}
+        }
     }
 
     /// The boundary of the image: the calls waiting are applied on the session; their answers
@@ -779,10 +935,7 @@ impl Running {
                     Some(field) => field.event_surface(event, setup, size),
                     None => widgets::ColorIntent::None,
                 };
-                // The colour is final: one command, one step of undo.
-                if let widgets::ColorIntent::Committed([blue, green, red, _]) = intent {
-                    self.call(Action::Colour([red, green, blue]), Source::Mouse);
-                }
+                self.follow_colour(intent);
                 // Closed (a choice, Escape, a value given up): the field gives the focus back.
                 if !self
                     .inputs
@@ -1379,9 +1532,21 @@ impl Running {
 
     /// A row of a menu of the system was clicked: its command plays.
     fn menu_event(&mut self, event: &muda::MenuEvent) {
-        let action = sysmenu::place_of(event)
-            .and_then(|(menu, row)| MENUS.get(menu).and_then(|(_, rows)| rows.get(row)))
-            .and_then(|row| row.action(&self.session.editor));
+        let row = sysmenu::place_of(event)
+            .and_then(|(menu, row)| MENUS.get(menu).and_then(|(_, rows)| rows.get(row)).copied());
+        // The page of the shortcuts: chosen in the window open, or the one it opens on.
+        if row == Some(shell::Row::Shortcuts) {
+            match self.config.as_mut() {
+                Some(config) => {
+                    config.show_page(PageId::Shortcuts, (&self.text, &self.inputs.look));
+                    if let Some(pane) = self.settings_pane.as_mut() {
+                        pane.stale = true;
+                    }
+                }
+                None => self.config_page = Some(PageId::Shortcuts),
+            }
+        }
+        let action = row.and_then(|row| row.action(&self.session.editor));
         if let Some(action) = action {
             self.call(action, Source::Menu);
         }
@@ -1768,18 +1933,15 @@ impl Running {
                 let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
                     return false;
                 };
+                let was_open = field.is_open();
                 let intent = field.event_field(event, rect, &self.inputs.look, &self.text);
+                // Its value typed in the field keeps the focus; its picker closed gives it back.
+                let closed = was_open && !field.is_open();
                 self.layer_stale = true;
                 self.woken = true;
-                match intent {
-                    // The colour is final: one command, one step of undo.
-                    widgets::ColorIntent::Committed(colour) => {
-                        let [blue, green, red, _] = colour;
-                        self.call(Action::Colour([red, green, blue]), Source::Mouse);
-                    }
-                    // The picker closed: the field gives the focus back.
-                    widgets::ColorIntent::Closed => self.focus = None,
-                    _ => {}
+                self.follow_colour(intent);
+                if closed || intent == widgets::ColorIntent::Closed {
+                    self.focus = None;
                 }
                 return true;
             }
@@ -2045,7 +2207,7 @@ impl Running {
             let seconds = self.readout_total.as_secs_f64();
             if self.readout_intervals > 0 && seconds > 0.0 {
                 let images = f64::from(self.readout_intervals);
-                let sign = language.decimal_sign();
+                let sign = labels::decimal_sign();
                 let _ = widgets::write_number(&mut texts.readout, images / seconds, 0, sign);
                 let _ = write!(texts.readout, " {} · ", Label::PerSecond.text(language));
                 let _ = widgets::write_number(
@@ -2090,7 +2252,7 @@ impl Running {
                 texts.camera.push_str(" · ");
             }
             let _ = write!(texts.camera, "{letter} ");
-            let sign = language.decimal_sign();
+            let sign = labels::decimal_sign();
             let _ = widgets::write_number(&mut texts.camera, f64::from(value), 2, sign);
         }
         let _ = write!(
@@ -2127,6 +2289,7 @@ impl Running {
         let scale = self.scale();
         self.inputs.look = self.chart();
         let zones = self.zones;
+        let handles = Edge::ALL.map(|edge| self.sash_place(edge));
         let texts = std::mem::replace(
             &mut self.texts,
             Texts {
@@ -2223,38 +2386,13 @@ impl Running {
                 &mut self.details,
             );
         }
-        // The edges a drag moves: in the gutters.
-        let gutter = paint.p(crate::theme::GUTTER);
-        if let Some(palette) = zones.palette {
-            paint.note(
-                Rect::new(palette.right(), palette.y, gutter, palette.height),
-                Hit::Edge(Edge::Left),
-            );
-        }
-        if let Some(tree) = zones.tree.or(zones.properties) {
-            paint.note(
-                Rect::new(tree.x - gutter, tree.y, gutter, zones.left_rail.height),
-                Hit::Edge(Edge::Right),
-            );
-        }
-        if let (Some(tree), Some(_)) = (zones.tree, zones.properties) {
-            paint.note(
-                Rect::new(tree.x, tree.bottom(), tree.width, gutter),
-                Hit::Edge(Edge::Split),
-            );
-        }
-        // The edge above the low band, over its start and its end.
-        let band = match (zones.low, zones.log) {
-            (Some(low), Some(log)) => {
-                Some(Rect::new(low.x, low.y, log.right() - low.x, low.height))
+        // The handles a drag moves, in the gutters between the zones.
+        let look = paint.inputs.look;
+        for (edge, handle) in Edge::ALL.into_iter().zip(handles) {
+            if let Some((rect, _, _)) = handle {
+                paint.note(Rect::new(rect.x, rect.y, rect.w, rect.h), Hit::Edge(edge));
+                self.sashes[edge.rank()].draw(paint.canvas, &look, rect);
             }
-            (low, log) => low.or(log),
-        };
-        if let Some(low) = band {
-            paint.note(
-                Rect::new(low.x, low.y - gutter, low.width, gutter),
-                Hit::Edge(Edge::Low),
-            );
         }
         self.texts = Texts { items, ..texts };
         self.layer_stale = false;
@@ -2381,6 +2519,7 @@ impl App {
             space: Space::new(largest_pixels),
             zones: Zones::default(),
             sizes: Sizes::OPENING,
+            sashes: [widgets::Sash::default(); 4],
             ui: Ui::new(),
             inputs: Inputs::new(),
             focus: None,
@@ -2439,6 +2578,7 @@ impl App {
             asker: Asker::Settings,
             folder_asked: false,
             picking: None,
+            colour_before: None,
             windows: Vec::with_capacity(WindowKind::ALL.len()),
             gpu,
         })
@@ -2631,6 +2771,16 @@ impl App {
                             running.inputs.documents.shown(),
                             running.inputs.documents.count(),
                         ),
+                        capture: test
+                            .watched_capture()
+                            .and_then(|action| running.config.as_ref()?.capture_seen(action)),
+                        zone_sizes: [
+                            running.sizes.left,
+                            running.sizes.right,
+                            running.sizes.low,
+                            running.sizes.split,
+                        ],
+                        page: running.config.as_ref().and_then(Config::page_id),
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -2734,25 +2884,10 @@ impl App {
                     running.call(Action::Place(entity, point), Source::Mouse);
                 }
             }
-            (Some(Drag::Edge(edge, from)), Some(at)) => {
-                let scale = running.scale();
-                let points = |pixels: f64| pixels / scale;
-                let sizes = &mut running.sizes;
-                match edge {
-                    Edge::Left => sizes.left += points(at.0 - from.0),
-                    Edge::Right => sizes.right -= points(at.0 - from.0),
-                    Edge::Low => sizes.low -= points(at.1 - from.1),
-                    Edge::Split => {
-                        let height = running.zones.left_rail.height.max(1) as f64;
-                        sizes.split += (at.1 - from.1) / height;
-                    }
-                }
-                sizes.left = sizes.left.max(crate::theme::COLUMN_LEAST);
-                sizes.right = sizes.right.max(crate::theme::COLUMN_LEAST);
-                sizes.low = sizes.low.max(crate::theme::COLUMN_LEAST);
-                sizes.split = sizes.split.clamp(0.1, 0.9);
-                running.drag = Some(Drag::Edge(edge, at));
-                running.woken = true;
+            (Some(Drag::Edge(edge)), Some(at)) => {
+                let mods = mods_of(running.modifiers);
+                running.give_sash(edge, widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                running.drag = Some(Drag::Edge(edge));
             }
             (None, Some(at)) if running.button_down && running.focus.is_some() => {
                 let mods = mods_of(running.modifiers);
@@ -2887,17 +3022,27 @@ impl App {
             return;
         };
         running.woken = true;
+        // What the surface open hangs from: a press away from it that closes the surface is not
+        // swallowed, it acts on what lies under it.
+        let anchor = running.surface.anchor_in(running.window.id());
+        let away = |at: (f64, f64)| {
+            anchor.is_some_and(|anchor| !anchor.contains((at.0 as f32, at.1 as f32)))
+        };
         if running.picker_open() {
-            if let Some(at) = running.cursor {
-                let point = (at.0 as f32, at.1 as f32);
-                let mods = mods_of(running.modifiers);
-                running.button_down = state == ElementState::Pressed;
-                running.give_focused(match state {
-                    ElementState::Pressed => widgets::Event::Down(point, mods),
-                    ElementState::Released => widgets::Event::Up(point, mods),
-                });
+            let Some(at) = running.cursor else {
+                return;
+            };
+            let point = (at.0 as f32, at.1 as f32);
+            let mods = mods_of(running.modifiers);
+            running.button_down = state == ElementState::Pressed;
+            running.give_focused(match state {
+                ElementState::Pressed => widgets::Event::Down(point, mods),
+                ElementState::Released => widgets::Event::Up(point, mods),
+            });
+            if state == ElementState::Released || running.picker_open() || !away(at) {
+                return;
             }
-            return;
+            running.focus = None;
         }
         match state {
             ElementState::Pressed => {
@@ -2935,12 +3080,19 @@ impl App {
                     | Hit::Home),
                 ) = under
                 {
+                    let same = running.focus == Some(hit);
                     running.focus = Some(hit);
                     running.give_focused(widgets::Event::Down(point, mods));
+                    // The press closed the surface its own control had open, away from what
+                    // opened it (another item of the same bar): given again, it acts there.
+                    if same && away(at) && running.surface_asked().is_none() {
+                        running.give_focused(widgets::Event::Down(point, mods));
+                    }
                     return;
                 }
                 if let Some(Hit::Edge(edge)) = under {
-                    running.drag = Some(Drag::Edge(edge, at));
+                    running.give_sash(edge, widgets::Event::Down(point, mods));
+                    running.drag = Some(Drag::Edge(edge));
                     return;
                 }
                 if under.is_some() {
@@ -2961,6 +3113,11 @@ impl App {
                     running.give_focused(widgets::Event::Up((at.0 as f32, at.1 as f32), mods));
                 }
                 let drag = running.drag.take();
+                if let (Some(Drag::Edge(edge)), Some(at)) = (drag, running.cursor) {
+                    let mods = mods_of(running.modifiers);
+                    running.give_sash(edge, widgets::Event::Up((at.0 as f32, at.1 as f32), mods));
+                    return;
+                }
                 if let Some(Drag::Axis {
                     entity,
                     axis,
@@ -3606,6 +3763,64 @@ impl App {
                 }
                 Ok(())
             }
+            Gesture::Shortcut(action, combination) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let config = running.config.as_mut().ok_or("no window of settings")?;
+                let setup = (&running.text, &running.inputs.look);
+                if !config.press_shortcut(action, setup, &running.session) {
+                    return Err(format!("no shortcut of {action:?} shown whole"));
+                }
+                if let Some((key, mods)) = combination {
+                    running.give_settings(widgets::Event::Key(key, mods));
+                }
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+                Ok(())
+            }
+            Gesture::DragEdge(edge, across, down) => {
+                let (x, y) = self
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.ui.rect_of(Hit::Edge(edge)))
+                    .map(|rect| rect.middle())
+                    .ok_or_else(|| format!("no handle of the edge {edge:?} drawn"))?;
+                self.cursor_moved(Some((x, y)));
+                self.left_button(ElementState::Pressed);
+                self.cursor_moved(Some((x + across, y + down)));
+                self.left_button(ElementState::Released);
+                Ok(())
+            }
+            Gesture::DragPicker => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.surface.owner().is_none() {
+                    return Err("no surface open".to_owned());
+                }
+                let (width, height) = running.surface.size();
+                let at = |share: (f32, f32)| (width as f32 * share.0, height as f32 * share.1);
+                let mods = widgets::Mods::default();
+                for event in [
+                    widgets::Event::Move(at(PICKER_DRAG.0), mods),
+                    widgets::Event::Down(at(PICKER_DRAG.0), mods),
+                    widgets::Event::Move(at(PICKER_DRAG.1), mods),
+                    widgets::Event::Up(at(PICKER_DRAG.1), mods),
+                ] {
+                    running.give_surface(event);
+                }
+                Ok(())
+            }
+            Gesture::ReplaceShortcut => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let config = running.config.as_mut().ok_or("no window of settings")?;
+                let setup = (&running.text, &running.inputs.look);
+                if !config.press_replace(setup, &running.session) {
+                    return Err("no warning of a shortcut held shown".to_owned());
+                }
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+                Ok(())
+            }
             Gesture::ClickTool(bar, index) => {
                 let point = self
                     .running
@@ -3720,11 +3935,19 @@ impl App {
                         ModifiersState::empty()
                     };
                 }
-                // Escape is read by its meaning, as a control reads it; the others by their place.
-                let logical = if code == winit::keyboard::KeyCode::Escape {
-                    Key::Named(winit::keyboard::NamedKey::Escape)
-                } else {
-                    Key::Unidentified(NativeKey::Unidentified)
+                // Escape and the arrows up and down are read by their meaning, as a control reads
+                // them; the others by their place.
+                let logical = match code {
+                    winit::keyboard::KeyCode::Escape => {
+                        Key::Named(winit::keyboard::NamedKey::Escape)
+                    }
+                    winit::keyboard::KeyCode::ArrowDown => {
+                        Key::Named(winit::keyboard::NamedKey::ArrowDown)
+                    }
+                    winit::keyboard::KeyCode::ArrowUp => {
+                        Key::Named(winit::keyboard::NamedKey::ArrowUp)
+                    }
+                    _ => Key::Unidentified(NativeKey::Unidentified),
                 };
                 // The question open is the system's alert, which takes the keys alone: Enter plays
                 // its first button, the one that keeps (as the system does); any other key does
@@ -4525,6 +4748,8 @@ fn control_key(logical: &Key, mods: widgets::Mods) -> Option<widgets::Key> {
         Key::Named(NamedKey::ArrowDown) => widgets::Key::Down,
         Key::Named(NamedKey::Home) => widgets::Key::Home,
         Key::Named(NamedKey::End) => widgets::Key::End,
+        Key::Named(NamedKey::PageUp) => widgets::Key::PageUp,
+        Key::Named(NamedKey::PageDown) => widgets::Key::PageDown,
         Key::Character(text) if mods.command => widgets::Key::Letter(text.chars().next()?),
         _ => return None,
     })

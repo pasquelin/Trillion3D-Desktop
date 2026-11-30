@@ -16,7 +16,10 @@ use crate::theme::{self, px};
 use crate::ui::Rect;
 
 /// The width the document keeps at least, in points: narrower, a column hides.
-const MIN_DOCUMENT_POINTS: f64 = 320.0;
+pub(crate) const MIN_DOCUMENT_POINTS: f64 = 320.0;
+
+/// The least and the most share of the right column its first half takes.
+pub(crate) const SPLIT_RANGE: (f64, f64) = (0.1, 0.9);
 
 /// The sizes of the zones, in points: the left column, the right column, the low zone, and the
 /// share of the right column its top half takes. A drag on an edge changes them.
@@ -153,7 +156,9 @@ pub(crate) fn arrange(
         let whole = Rect::new(right_x, top, right_width, middle_height);
         match (open(PanelZone::RightTop), open(PanelZone::RightBottom)) {
             (true, true) => {
-                let first = ((middle_height - gutter) as f64 * sizes.split.clamp(0.1, 0.9)) as i64;
+                let first = ((middle_height - gutter) as f64
+                    * sizes.split.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1))
+                    as i64;
                 (
                     Some(Rect::new(right_x, top, right_width, first)),
                     Some(Rect::new(

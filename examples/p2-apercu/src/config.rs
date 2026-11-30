@@ -39,6 +39,9 @@ use crate::widgets::{
 /// scene open alone.
 const SCOPE: &str = "settings.scope";
 
+/// The name `--open` gives the capture of a shortcut given a combination another command holds.
+const HELD_SHORTCUT: &str = "shortcut.held";
+
 /// The room of a text a line edits, and of the search, in bytes.
 const TEXT_BYTES: usize = 256;
 const SEARCH_BYTES: usize = 64;
@@ -104,11 +107,80 @@ enum Control {
     Readout(String),
     /// The keys of a shortcut, written.
     Keys(Vec<String>),
-    /// The capture of a shortcut and the combination it shows: a new one pressed is shown, not
-    /// yet kept (the engine has no table of shortcuts that changes).
-    Capture(KeyCapture, Option<(Key, Mods)>),
+    /// The capture of a shortcut and what it shows: a new combination pressed is shown, not yet
+    /// kept (the engine has no table of shortcuts that changes).
+    Capture(Box<Shortcut>),
     /// Nothing at the end of the line.
     None,
+}
+
+/// The shortcut of a command, as its line of the page of the shortcuts captures it.
+#[derive(Debug)]
+struct Shortcut {
+    capture: KeyCapture,
+    /// The combination it shows, if it has one.
+    shown: Option<(Key, Mods)>,
+    /// Where it plays.
+    context: KeyContext,
+    /// The command it plays.
+    action: Action,
+}
+
+/// Where a shortcut plays: everywhere in the editor, or only in the 3D view, which lies in the
+/// editor (its parent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyContext {
+    Everywhere,
+    View,
+}
+
+impl KeyContext {
+    /// Every context.
+    const ALL: [Self; 2] = [Self::Everywhere, Self::View];
+
+    /// The context it lies in, if any.
+    fn parent(self) -> Option<Self> {
+        match self {
+            Self::Everywhere => None,
+            Self::View => Some(Self::Everywhere),
+        }
+    }
+
+    /// Whether it lies in `other`, at any depth.
+    fn lies_in(self, other: Self) -> bool {
+        let mut up = self.parent();
+        while let Some(context) = up {
+            if context == other {
+                return true;
+            }
+            up = context.parent();
+        }
+        false
+    }
+}
+
+/// A combination pressed in a capture that another command holds: shown under the line, kept only
+/// when its button says to replace.
+#[derive(Debug)]
+struct Conflict {
+    /// The line of the capture, and the line of the command that holds the combination.
+    row: usize,
+    holder: usize,
+    combination: (Key, Mods),
+    /// The words of the warning (the name of the command that holds it).
+    words: String,
+    replace: ButtonState,
+}
+
+/// What a capture of a shortcut shows, for the self-test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaptureSeen {
+    /// It waits for a combination.
+    Waiting,
+    /// A combination another command holds is shown under it, waiting to replace.
+    Conflict,
+    /// It shows this combination (none: no shortcut).
+    Shows(Option<(Key, Mods)>),
 }
 
 /// Where the value of a line lives.
@@ -164,6 +236,8 @@ enum Item {
     /// The head of a section.
     Section(usize),
     Row(usize),
+    /// The warning of a combination another command holds, under its line.
+    Conflict,
     /// The empty state of the page.
     Empty,
 }
@@ -253,6 +327,8 @@ pub(crate) struct Config {
     fixed: &'static str,
     /// What the pointer is over that has a tooltip: its identity and its rectangle.
     tip: Option<(u64, Rect)>,
+    /// A combination captured that another command holds, while its warning shows.
+    conflict: Option<Conflict>,
 }
 
 /// The identity of the tooltip of a choice of where the values are written; of a line, from it.
@@ -299,10 +375,10 @@ fn choice_words(choices: &[Choice], language: Language) -> Vec<&'static str> {
         .collect()
 }
 
-/// The words of `value` with `decimals`, in `language`.
-fn decimal_words(value: f64, decimals: usize, language: Language) -> String {
+/// The words of `value` with `decimals`, its decimal sign the one of the regional formats.
+fn decimal_words(value: f64, decimals: usize) -> String {
     let mut out = String::new();
-    let _ = widgets::write_number(&mut out, value, decimals, language.decimal_sign());
+    let _ = widgets::write_number(&mut out, value, decimals, crate::labels::decimal_sign());
     out
 }
 
@@ -418,6 +494,7 @@ impl Config {
             ],
             fixed: Label::SetFixedByProject.text(language),
             tip: None,
+            conflict: None,
         };
         config.add_samples(&session.samples);
         config.add_specials();
@@ -602,7 +679,7 @@ impl Config {
         for (action, keys) in command::bindings() {
             // What plays on the view (the camera, the tools, the world) is of the 3D view; the
             // rest, everywhere in the editor.
-            let scope = if matches!(
+            let context = if matches!(
                 action,
                 Action::Camera(..)
                     | Action::CameraBack
@@ -612,16 +689,25 @@ impl Config {
                     | Action::MoreBoxes
                     | Action::FewerBoxes
             ) {
-                Label::ScopeScene
+                KeyContext::View
             } else {
-                Label::ScopeGlobal
+                KeyContext::Everywhere
+            };
+            let scope = match context {
+                KeyContext::View => Label::ScopeScene,
+                KeyContext::Everywhere => Label::ScopeGlobal,
             };
             shown(
                 PageId::Shortcuts,
                 Cow::Borrowed(action.label().text(language)),
                 scope.text(language),
                 match command::combination_of(action) {
-                    Some(combination) => Control::Capture(KeyCapture::default(), Some(combination)),
+                    Some(combination) => Control::Capture(Box::new(Shortcut {
+                        capture: KeyCapture::default(),
+                        shown: Some(combination),
+                        context,
+                        action,
+                    })),
                     None => Control::Keys(keys),
                 },
             );
@@ -747,7 +833,7 @@ impl Config {
                 Source::Sample(rank) => {
                     row.differs = session.samples.changed(rank);
                     if let Some(value) = session.samples.value(rank) {
-                        show_value(&mut row.control, value, language);
+                        show_value(&mut row.control, value);
                     }
                 }
                 Source::Engine(key) => {
@@ -804,6 +890,15 @@ impl Config {
                 self.items.push(Item::Empty);
             }
         }
+        // The warning of a combination another command holds, under the line of its capture.
+        if let Some(conflict) = &self.conflict
+            && let Some(at) = self
+                .items
+                .iter()
+                .position(|item| *item == Item::Row(conflict.row))
+        {
+            self.items.insert(at + 1, Item::Conflict);
+        }
         let room = self.layout(text, look).view.h as f64;
         self.offset = self.offset.min((self.content(text, look) - room).max(0.0));
     }
@@ -816,6 +911,7 @@ impl Config {
                 let explained = self.rows.get(index).is_some_and(|row| !row.help.is_empty());
                 SettingLine::height(text, look, explained)
             }
+            Item::Conflict => look.control + look.setting_padding,
             Item::Empty => look.empty_width,
         }
     }
@@ -926,6 +1022,13 @@ impl Config {
             right -= look.gap / 2;
         }
         rects
+    }
+
+    /// Shows the page `page`, as its line of the list chosen would.
+    pub(crate) fn show_page(&mut self, page: PageId, (text, look): (&Text, &Look)) {
+        if let Some(line) = self.pages.iter().position(|known| known.id == page) {
+            self.choose(line, text, look);
+        }
     }
 
     /// The page shown, if one is (not the results of a search).
@@ -1052,8 +1155,122 @@ impl Config {
         self.rows.iter().position(|row| match &row.control {
             Control::Choice(select, ..) => select.is_open(),
             Control::Color(field) => field.is_open(),
-            Control::Capture(capture, _) => capture.is_waiting(),
+            Control::Capture(shortcut) => shortcut.capture.is_waiting(),
             _ => false,
+        })
+    }
+
+    /// Whether `event` closes the warning of a combination held, keeping nothing: Escape, the
+    /// focus lost, a press away from its button (after [`Self::place`]).
+    fn conflict_ends(&self, event: Event<'_>, text: &Text, look: &Look) -> bool {
+        if self.conflict.is_none() {
+            return false;
+        }
+        match event {
+            Event::Key(Key::Escape, _) | Event::FocusLost => true,
+            Event::Down(point, _) => !self
+                .conflict_parts(text, look)
+                .is_some_and(|(_, button)| button.contains(point)),
+            _ => false,
+        }
+    }
+
+    /// The words and the button of the warning of a combination held, if the view shows it.
+    fn conflict_parts(&self, text: &Text, look: &Look) -> Option<(Rect, Rect)> {
+        let (_, rect) = self
+            .visible
+            .iter()
+            .find(|(item, _)| *item == Item::Conflict)?;
+        Some(conflict_parts(
+            text,
+            look,
+            *rect,
+            Label::ShortcutReplace.text(self.language),
+        ))
+    }
+
+    /// The combination of the warning replaces the shortcut of its line: the command that held
+    /// it loses it.
+    fn replace_shortcut(&mut self, text: &Text, look: &Look) {
+        let Some(conflict) = self.conflict.take() else {
+            return;
+        };
+        for (rank, shown) in [
+            (conflict.holder, None),
+            (conflict.row, Some(conflict.combination)),
+        ] {
+            if let Some(Control::Capture(shortcut)) =
+                self.rows.get_mut(rank).map(|row| &mut row.control)
+            {
+                shortcut.shown = shown;
+            }
+        }
+        self.show(text, look);
+    }
+
+    /// `event` to the capture of the shortcut of the line `index` at `rect`: a combination no
+    /// other command holds is shown; one held shows its warning under the line.
+    fn capture_event(
+        &mut self,
+        index: usize,
+        event: Event<'_>,
+        rect: Rect,
+        (text, look): (&Text, &Look),
+    ) {
+        let Some(Control::Capture(shortcut)) = self.rows.get(index).map(|row| &row.control) else {
+            return;
+        };
+        let mut capture = shortcut.capture;
+        let context = shortcut.context;
+        let rows = &self.rows;
+        let intent = capture.event_against(event, rect, &|combination| {
+            holder_of(rows, index, context, combination)
+        });
+        if let Some(Control::Capture(shortcut)) =
+            self.rows.get_mut(index).map(|row| &mut row.control)
+        {
+            shortcut.capture = capture;
+            if let CaptureIntent::Captured(key, mods) = intent {
+                shortcut.shown = Some((key, mods));
+            }
+        }
+        if let CaptureIntent::Conflict(key, mods, holder) = intent {
+            let mut words = String::new();
+            let name = self.rows.get(holder).map_or("", |row| &*row.title);
+            crate::labels::fill(
+                &mut words,
+                Label::ShortcutTaken.text(self.language),
+                &[name],
+            );
+            self.conflict = Some(Conflict {
+                row: index,
+                holder,
+                combination: (key, mods),
+                words,
+                replace: ButtonState::default(),
+            });
+            self.show(text, look);
+        }
+    }
+
+    /// What the capture of the shortcut of `action` shows, if a line has one.
+    pub(crate) fn capture_seen(&self, action: Action) -> Option<CaptureSeen> {
+        let (rank, shortcut) =
+            self.rows
+                .iter()
+                .enumerate()
+                .find_map(|(rank, row)| match &row.control {
+                    Control::Capture(shortcut) if shortcut.action == action => {
+                        Some((rank, shortcut))
+                    }
+                    _ => None,
+                })?;
+        Some(if shortcut.capture.is_waiting() {
+            CaptureSeen::Waiting
+        } else if self.conflict.as_ref().is_some_and(|held| held.row == rank) {
+            CaptureSeen::Conflict
+        } else {
+            CaptureSeen::Shows(shortcut.shown)
         })
     }
 
@@ -1098,6 +1315,16 @@ impl Config {
         // An open list, picker or capture takes everything next.
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
+        // The warning of a combination held closes, keeping nothing; a press away still acts
+        // where it falls.
+        if self.conflict_ends(event, text, look) {
+            self.conflict = None;
+            self.show(text, look);
+            self.place(&layout, text, look);
+            if !matches!(event, Event::Down(..)) {
+                return ConfigIntent::None;
+            }
+        }
         if let Some(index) = self.open_popup() {
             let rect = self.control_of(index, text, look).unwrap_or_default();
             self.row_event(index, event, rect, (text, look));
@@ -1211,6 +1438,18 @@ impl Config {
                         return ConfigIntent::Calls(vec![call], false);
                     }
                     self.row_event(index, event, line.control, (text, look));
+                }
+                Item::Conflict => {
+                    let Some((_, button)) = self.conflict_parts(text, look) else {
+                        continue;
+                    };
+                    let pressed = self.conflict.as_mut().is_some_and(|conflict| {
+                        conflict.replace.event(event, button) == Intent::Pressed
+                    });
+                    if pressed {
+                        self.replace_shortcut(text, look);
+                        return ConfigIntent::None;
+                    }
                 }
                 Item::Empty => {}
             }
@@ -1351,11 +1590,10 @@ impl Config {
         }
         row.staged = None;
         let call = (row.name.to_string(), None);
-        let language = self.language;
         if let Source::Sample(rank) = row.source
             && let Some(sample) = sample_data::ROWS.get(rank)
         {
-            show_value(&mut row.control, &sample.default.value(), language);
+            show_value(&mut row.control, &sample.default.value());
         }
         Some(call)
     }
@@ -1368,7 +1606,13 @@ impl Config {
         rect: Rect,
         (text, look): (&Text, &Look),
     ) {
-        let language = self.language;
+        if matches!(
+            self.rows.get(index).map(|row| &row.control),
+            Some(Control::Capture(_))
+        ) {
+            self.capture_event(index, event, rect, (text, look));
+            return;
+        }
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
@@ -1401,12 +1645,12 @@ impl Config {
                 match slider.event(event, track, look, spec, *value) {
                     Intent::Changed(now) => {
                         *value = now;
-                        *words = decimal_words(now, 2, language);
+                        *words = decimal_words(now, 2);
                         None
                     }
                     Intent::Committed(now) => {
                         *value = now;
-                        *words = decimal_words(now, 2, language);
+                        *words = decimal_words(now, 2);
                         Some(Value::Number(now))
                     }
                     _ => None,
@@ -1424,13 +1668,7 @@ impl Config {
                 let _ = state.event(event, rect);
                 None
             }
-            Control::Capture(capture, shown) => {
-                if let CaptureIntent::Captured(key, mods) = capture.event(event, rect) {
-                    *shown = Some((key, mods));
-                }
-                None
-            }
-            Control::Readout(_) | Control::Keys(_) | Control::None => None,
+            Control::Capture(_) | Control::Readout(_) | Control::Keys(_) | Control::None => None,
         };
         if staged.is_some() {
             row.staged = staged;
@@ -1520,6 +1758,29 @@ impl Config {
                     }
                 }
                 Item::Row(index) => self.draw_row(canvas, (text, look), index, rect),
+                Item::Conflict => {
+                    let replace = Label::ShortcutReplace.text(self.language);
+                    if let Some(conflict) = &self.conflict {
+                        let (words, button) = conflict_parts(text, look, rect, replace);
+                        let top = text.centred(look.menu_style, words.y, words.h);
+                        widgets::draw_alert(
+                            canvas,
+                            text,
+                            look,
+                            (words.x, top),
+                            words.w,
+                            &conflict.words,
+                        );
+                        Button::draw(
+                            canvas,
+                            text,
+                            look,
+                            button,
+                            (replace, ButtonKind::Neutral),
+                            &conflict.replace,
+                        );
+                    }
+                }
                 Item::Empty => {
                     EmptyState::draw(
                         canvas,
@@ -1647,11 +1908,73 @@ impl Config {
         (text, look): (&Text, &Look),
         session: &Session,
     ) -> bool {
+        // The capture of the undo given the shortcut of the pause: the warning of a combination
+        // another command holds.
+        if name == HELD_SHORTCUT {
+            let Some((key, mods)) = command::combination_of(Action::TogglePause) else {
+                return false;
+            };
+            let pressed = self.press_shortcut(Action::Undo, (text, look), session);
+            if pressed {
+                let _ = self.event(Event::Key(key, mods), (text, look), session);
+            }
+            return pressed;
+        }
+        match self.rows.iter().position(|row| row.name == name) {
+            Some(index) => self.press_row(index, (text, look), session),
+            None => false,
+        }
+    }
+
+    /// Presses the capture of the shortcut of `action` as the mouse would (it waits for a
+    /// combination); whether its line is shown whole.
+    pub(crate) fn press_shortcut(
+        &mut self,
+        action: Action,
+        (text, look): (&Text, &Look),
+        session: &Session,
+    ) -> bool {
+        let found = self.rows.iter().position(
+            |row| matches!(&row.control, Control::Capture(shortcut) if shortcut.action == action),
+        );
+        match found {
+            Some(index) => self.press_row(index, (text, look), session),
+            None => false,
+        }
+    }
+
+    /// Presses the button that replaces of the warning of a combination held, as the mouse would;
+    /// whether the view shows it.
+    pub(crate) fn press_replace(
+        &mut self,
+        (text, look): (&Text, &Look),
+        session: &Session,
+    ) -> bool {
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
-        let Some(index) = self.rows.iter().position(|row| row.name == name) else {
+        let Some((_, button)) = self.conflict_parts(text, look) else {
             return false;
         };
+        let point = (
+            (button.x + button.w / 2) as f32,
+            (button.y + button.h / 2) as f32,
+        );
+        let mods = Mods::default();
+        for event in [
+            Event::Move(point, mods),
+            Event::Down(point, mods),
+            Event::Up(point, mods),
+        ] {
+            let _ = self.event(event, (text, look), session);
+        }
+        true
+    }
+
+    /// Presses the control of the line `index` as the mouse would, at its start; whether the line
+    /// is shown whole.
+    fn press_row(&mut self, index: usize, (text, look): (&Text, &Look), session: &Session) -> bool {
+        let layout = self.layout(text, look);
+        self.place(&layout, text, look);
         // On another page: its page is opened first.
         if self.control_of(index, text, look).is_none()
             && let Some(line) = self
@@ -1749,13 +2072,13 @@ impl Config {
                     Cut::End,
                 );
             }
-            Control::Capture(capture, shown) => {
+            Control::Capture(shortcut) => {
                 let prompt = Label::CapturePrompt.text(self.language);
-                capture.draw(
+                shortcut.capture.draw(
                     canvas,
                     (text, look),
                     control,
-                    (*shown, &command::KEY_WORDS, prompt),
+                    (shortcut.shown, &command::KEY_WORDS, prompt),
                 );
             }
             Control::Keys(keys) => {
@@ -1780,6 +2103,64 @@ impl Config {
             );
         }
     }
+}
+
+/// The words and the button `replace` of the warning of a combination held, at `rect`: the words
+/// from the start of the line, the button under the end of the control.
+fn conflict_parts(text: &Text, look: &Look, rect: Rect, replace: &str) -> (Rect, Rect) {
+    let line = SettingLine::at(
+        text,
+        look,
+        Rect::new(
+            rect.x,
+            rect.y - look.setting_padding,
+            rect.w,
+            rect.h + look.setting_padding,
+        ),
+    );
+    let control = line.control;
+    let width = Button::width(text, look, replace).min(control.w);
+    let button = Rect::new(control.right() - width, control.y, width, control.h);
+    let words = Rect::new(
+        line.label.x,
+        control.y,
+        (button.x - look.gap - line.label.x).max(0),
+        control.h,
+    );
+    (words, button)
+}
+
+/// The line among `rows` whose shortcut holds `combination`, other than the line `editing`, whose
+/// shortcut plays in `context`: searched in that context, then in those it lies in, then in those
+/// that lie in it; the first found.
+fn holder_of(
+    rows: &[Row],
+    editing: usize,
+    context: KeyContext,
+    combination: (Key, Mods),
+) -> Option<usize> {
+    let held_in = |wanted: KeyContext| {
+        rows.iter()
+            .enumerate()
+            .find_map(|(rank, row)| match &row.control {
+                Control::Capture(shortcut)
+                    if rank != editing
+                        && shortcut.context == wanted
+                        && shortcut.shown == Some(combination) =>
+                {
+                    Some(rank)
+                }
+                _ => None,
+            })
+    };
+    let parents = std::iter::successors(context.parent(), |up| up.parent());
+    let children = KeyContext::ALL
+        .into_iter()
+        .filter(move |inner| inner.lies_in(context));
+    std::iter::once(context)
+        .chain(parents)
+        .chain(children)
+        .find_map(held_in)
 }
 
 /// The rail of a slider and the readout of its value at its end, in `control`.
@@ -1809,14 +2190,14 @@ fn disable(control: &mut Control) {
 }
 
 /// Shows the value of example `value` in `control`.
-fn show_value(control: &mut Control, value: &Value, language: Language) {
+fn show_value(control: &mut Control, value: &Value) {
     match (control, value) {
         (Control::Toggle(_, on), Value::Bool(now)) => *on = *now,
         (Control::Choice(_, _, chosen), Value::Choice(rank)) => *chosen = usize::from(*rank),
         (Control::Number(field, _), Value::Number(number)) => field.set(*number),
         (Control::Slider(_, _, shown, words), Value::Number(number)) => {
             *shown = *number;
-            *words = decimal_words(*number, 2, language);
+            *words = decimal_words(*number, 2);
         }
         (Control::Text(field), Value::Text(words)) => field.set(words),
         (Control::Color(field), Value::Color(color)) => field.set(*color),
@@ -2241,6 +2622,75 @@ mod tests {
         assert_eq!(config.nav_pages.len(), PAGES.len());
         // Its content is the whole of its window of the system.
         assert_eq!(config.room, Rect::new(0, 0, 3000, 2000));
+    }
+
+    #[test]
+    fn a_shortcut_held_is_kept_only_by_replacing_and_escape_is_a_key() {
+        let swarm = match Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_host, session) = match Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = Config::open(
+            &session,
+            (Language::French, &look, &text),
+            Rect::new(0, 0, 3000, 2000),
+            Some(PageId::Shortcuts),
+        );
+        let mods = Mods::default();
+        let pause = (Key::Letter('p'), mods);
+        // The undo plays everywhere: the pause, of the view that lies in it, is found among its
+        // children.
+        assert!(config.press_shortcut(Action::Undo, setup, &session));
+        assert_eq!(
+            config.capture_seen(Action::Undo),
+            Some(CaptureSeen::Waiting)
+        );
+        let _ = config.event(Event::Key(pause.0, mods), setup, &session);
+        assert_eq!(
+            config.capture_seen(Action::Undo),
+            Some(CaptureSeen::Conflict)
+        );
+        assert!(config.items.contains(&Item::Conflict));
+        // Escape closes the warning: nothing kept.
+        let _ = config.event(Event::Key(Key::Escape, mods), setup, &session);
+        assert!(!config.items.contains(&Item::Conflict));
+        assert_eq!(
+            config.capture_seen(Action::TogglePause),
+            Some(CaptureSeen::Shows(Some(pause)))
+        );
+        // Escape, in a capture, is a key: the command that chooses nothing holds it.
+        assert!(config.press_shortcut(Action::Undo, setup, &session));
+        let _ = config.event(Event::Key(Key::Escape, mods), setup, &session);
+        assert_eq!(
+            config.capture_seen(Action::Undo),
+            Some(CaptureSeen::Conflict)
+        );
+        // A press away closes the warning; then the pause, of the view, finds the undo among its
+        // parents once it holds P.
+        assert!(config.press_shortcut(Action::Undo, setup, &session));
+        let _ = config.event(Event::Key(pause.0, mods), setup, &session);
+        assert!(config.press_replace(setup, &session));
+        assert_eq!(
+            config.capture_seen(Action::Undo),
+            Some(CaptureSeen::Shows(Some(pause)))
+        );
+        assert_eq!(
+            config.capture_seen(Action::TogglePause),
+            Some(CaptureSeen::Shows(None))
+        );
+        assert!(config.press_shortcut(Action::TogglePause, setup, &session));
+        let _ = config.event(Event::Key(pause.0, mods), setup, &session);
+        assert_eq!(
+            config.capture_seen(Action::TogglePause),
+            Some(CaptureSeen::Conflict)
+        );
     }
 
     #[test]
