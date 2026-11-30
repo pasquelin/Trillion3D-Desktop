@@ -72,8 +72,8 @@ pub(crate) struct FactBox {
 struct Boxed {
     /// The facts published and not taken yet: the last value of each name.
     waiting: FactSet,
-    /// Every name the living life published, kept until its end, so that each goes absent
-    /// then — the members of a family among them — whether the registry holds it or not.
+    /// Every name the living life published, sorted, kept until its end, so that each goes
+    /// absent then — the members of a family among them — whether the registry holds it or not.
     given: Vec<&'static str>,
 }
 
@@ -269,8 +269,9 @@ impl FactOutbox {
             if !entry.lives(self.instance) {
                 return Err(revoked(self.module, "publishes the fact", name));
             }
-            if !held.given.contains(&name) {
-                held.given.push(name);
+            // Kept sorted: a name already given is found by a search of the halves.
+            if let Err(at) = held.given.binary_search(&name) {
+                held.given.insert(at, name);
             }
             held.waiting.set(name, value);
             fact_box.pending.store(true, Ordering::Release);

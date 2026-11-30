@@ -95,9 +95,10 @@ impl Drop for OfferLease {
         let value = core::mem::replace(&mut self.value, Box::new(()));
         // The place held nothing while the lease did: the push never fails.
         let _ = self.place.value.push(value);
+        // The flag of work wakes the conductor when nothing was asked yet; asked already, the
+        // conductor has the lot that serves it coming.
         if let Some(board) = self.place.board.upgrade() {
             board.wake();
-            board.wake_conductor();
         }
     }
 }
