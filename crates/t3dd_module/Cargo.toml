@@ -24,8 +24,7 @@ kind = "socle"
 public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_journal", "t3dd_command", "t3dd_settings", "t3dd_ecs", "t3dd_tasks", "t3dd_frame"]
 
 [dependencies]
-# The table of the reasons of the blocks, which only grows and is read without a lock
-# (docs/design/core.md, amendment 25 point 265).
+# The table of the reasons of the blocks, which only grows and is read without a lock.
 boxcar = { workspace = true }
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }

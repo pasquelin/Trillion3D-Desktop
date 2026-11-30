@@ -109,7 +109,10 @@ each, the modules that require it for `module.required`, the capability and the 
 `module.blocked`, the module that needs `admin` —, or `not_found` with the records lost once
 the ring of the outcomes no longer holds it. The events that end a switch say it too:
 `module.started`, `module.stopped`, `module.start_failed` (whose fifth word is the head of the
-capability of a block) and `module.stop_cancelled`, each with the invocation.
+capability of a block) and `module.stop_cancelled`, each with the invocation. A request shows
+in `module.list`, in `module.status` and in the dry run of a switch only once the host has
+taken it, at its next service point: until then they show the modules as the host last
+decided them.
 
 **The stop of the host.** The host closes its queue, applies every request already deposited,
 then stops every module, in the reverse order of the start; every request waiting gets its
@@ -189,7 +192,7 @@ nothing is stopped.
 - A module whose switch needs the scope `admin` cannot be switched by a command yet, whatever
   the scope of the caller: the check of that scope comes later. Until then a requirement or a
   dependent that needs it is refused by the answer too.
-- `module.reopen` is refused (`command.unavailable`).
+- A module cannot be reopened yet: no command asks it.
 - The facts a module needs are listed by `module.list`, not checked yet: a module waits,
   blocked, only when its preparation says so (`PrepareContext::blocked`).
 - The copies of the settings of a module switched off stay in each world until a later

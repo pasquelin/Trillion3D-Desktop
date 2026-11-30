@@ -37,8 +37,8 @@ const BITS_WORDS: usize = 3;
 pub(crate) const MODULES_PER_BITS_RECORD: usize = BITS_WORDS * u64::BITS as usize;
 /// Fixed (format): the mark of a head, in the low byte of the second word of a record.
 const HEAD_MARK: u64 = 1;
-/// Fixed (format): the whole outcomes the ring of the outcomes holds at least, whatever its
-/// setting: no combination of settings cuts one.
+/// Fixed (structure): the whole outcomes the ring of the outcomes holds at least, whatever its
+/// setting: no combination of settings cuts one — a rule of the ring, not a format.
 const WHOLE_OUTCOMES_KEPT: usize = 2;
 /// Fixed (format): the mark of a record of bits, at the same place.
 const BITS_MARK: u64 = 2;
