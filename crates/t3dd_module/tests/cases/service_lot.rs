@@ -285,7 +285,38 @@ fn module_trim_resumes_at_its_cursor() -> Outcome {
     assert!(host.trim(TrimScope::All, &mut report, None));
     assert_eq!(TRIM_LOG.of(Step::Trim).len(), 6);
     assert_eq!(host.board().state_of("trim_a"), Some(ModuleState::On));
-    serve(&mut host, &mut ctx);
     scheduler.stop();
     Ok(())
 }
+
+static SKIP_LOG: Log = Log::new();
+static SKIP_OFF: Witness = witness("skip_off", &SKIP_LOG);
+static SKIP_ON: Witness = witness("skip_on", &SKIP_LOG);
+static P_SKIP_OFF: PresentModule = present("skip_off", &[], &SKIP_OFF);
+static P_SKIP_ON: PresentModule = present("skip_on", &[], &SKIP_ON);
+
+/// A trim whose lot ended passes a module off without a look at the clock: the module running
+/// after it is trimmed, and the trim, finished, says nothing left.
+#[test]
+fn a_trim_passes_a_module_off_without_counting_it() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_SKIP_OFF, &P_SKIP_ON], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    install_launch(&mut host, &mut ctx)?;
+    ask_off(&host, &["skip_off"], SKIP_OFF_INVOCATION)?;
+    assert_eq!(serve(&mut host, &mut ctx).stopped, 1);
+    let mut report = TrimReport::new();
+    assert!(host.trim(TrimScope::All, &mut report, Some(SPENT_LOT.end())));
+    assert_eq!(SKIP_LOG.of(Step::Trim), ["skip_on"]);
+    assert!(!host.board().demand().contains(ModuleDemand::TRIM_LEFT));
+    scheduler.stop();
+    Ok(())
+}
+
+/// The invocation that asks the first module off.
+const SKIP_OFF_INVOCATION: u64 = 41;

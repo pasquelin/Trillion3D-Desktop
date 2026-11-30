@@ -856,15 +856,18 @@ impl ModuleHost {
     }
 
     /// Node S5: each module running whose flag says present gives back what it keeps beyond
-    /// `scope`, module after module, from where the last trim stopped; past `end`, it stops
-    /// between two modules, keeps its place and says the trim left unfinished
+    /// `scope`, module after module, from where the last trim stopped; past `end`, read after
+    /// each module trimmed, it stops between two modules, keeps its place and says the trim
+    /// left unfinished
     /// (`ModuleDemand::TRIM_LEFT`), which the next lot takes. A module stopped by node S3 of
     /// the same lot is skipped. Whether every module was trimmed.
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport, end: Option<Nanos>) -> bool {
         self.board.take(super::ModuleDemand::TRIM_LEFT);
         let start = self.trim_cursor.min(self.modules.len());
+        // The clock is read after a module trimmed only: a module off or absent costs a look.
+        let mut trimmed = false;
         for place in start..self.modules.len() {
-            if place > start && end.is_some_and(|end| self.clock.now() > end) {
+            if core::mem::take(&mut trimmed) && end.is_some_and(|end| self.clock.now() > end) {
                 self.trim_cursor = place;
                 self.board.raise(super::ModuleDemand::TRIM_LEFT);
                 return false;
@@ -872,11 +875,13 @@ impl ModuleHost {
             let module = &mut self.modules[place];
             if let Phase::On(running) = &mut module.phase
                 && module.presence.is_present()
-                && caught(|| running.trim(scope, report)).is_none()
             {
-                // Torn down at the next pass of node S3, which has the world.
-                module.trim_panicked = true;
-                self.board.wake();
+                trimmed = true;
+                if caught(|| running.trim(scope, report)).is_none() {
+                    // Torn down at the next pass of node S3, which has the world.
+                    module.trim_panicked = true;
+                    self.board.wake();
+                }
             }
         }
         self.trim_cursor = 0;
