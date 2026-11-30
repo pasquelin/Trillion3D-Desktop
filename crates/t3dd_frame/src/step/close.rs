@@ -47,7 +47,7 @@ impl ExclusiveTask for ClosingNode {
         // cursor of the publication where it was, and the world in the step, which the hook of
         // end leaves.
         let clock = match &lot.slot {
-            Some(slot) if slot.segment_ends().len() >= slot.capacity() => {
+            Some(slot) if slot.is_full() => {
                 return Err(TaskFault {
                     code: codes::SEGMENT_INDEX_FULL,
                 });

@@ -112,6 +112,12 @@ impl FrameSlot {
         self.capacity
     }
 
+    /// Whether its index has no room for one more step: `close_tick` would refuse it.
+    #[inline]
+    pub(crate) fn is_full(&self) -> bool {
+        self.steps.len() >= self.capacity
+    }
+
     /// The step after the last it holds.
     #[inline]
     pub fn end(&self) -> TickIndex {
@@ -197,7 +203,7 @@ impl FrameSlot {
     /// full, which the back-pressure never lets happen: the index never grows.
     #[inline]
     pub fn close_tick(&mut self, clock: SimClock) -> Result<(), SegmentIndexFull> {
-        if self.steps.len() >= self.capacity {
+        if self.is_full() {
             return Err(SegmentIndexFull);
         }
         let real = self.publication.real_anchor();
