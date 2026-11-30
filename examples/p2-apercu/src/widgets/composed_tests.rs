@@ -115,7 +115,7 @@ impl Branches for Forest {
             name: LEAVES[index % LEAVES.len()],
             suffix: "",
             chosen: index == 4,
-            shown: Some(index % 5 != 0),
+            shown: Some(!index.is_multiple_of(5)),
         }
     }
 }
@@ -182,7 +182,7 @@ fn a_tree_walks_by_its_arrows_into_a_branch_and_back_to_its_parent() {
     let rect = tree_rect(&look);
     let forest = Forest::new(30);
     let mut tree = TreeView::default();
-    let mut key = |tree: &mut TreeView, key, mods| match tree.event(
+    let key = |tree: &mut TreeView, key, mods| match tree.event(
         Event::Key(key, mods),
         &look,
         rect,
@@ -252,7 +252,7 @@ fn a_tree_folds_by_a_chevron_scrolls_by_the_wheel_and_asks_its_menu() {
     let rect = tree_rect(&look);
     let forest = Forest::new(30);
     let mut tree = TreeView::default();
-    let mut play = |tree: &mut TreeView, event| tree.event(event, &look, rect, &forest);
+    let play = |tree: &mut TreeView, event| tree.event(event, &look, rect, &forest);
     let chevron = (
         (look.tab_padding + look.glyph_small / 2) as f32,
         on_row(&look, rect, 0).1,
