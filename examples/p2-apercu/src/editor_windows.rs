@@ -15,6 +15,7 @@ use winit::window::Window;
 
 use crate::canvas::Canvas;
 use crate::command::Action;
+use crate::dialogs::Question;
 use crate::icons::Icon;
 use crate::labels::{self, Label, Language};
 use crate::panes::{Pane, PaneKind, Place};
@@ -44,6 +45,67 @@ pub(crate) enum Part {
     Kind(usize),
     /// The button that cancels.
     Cancel,
+}
+
+/// What a window asks of the editor.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Asked {
+    /// A command to play.
+    Call(Action),
+    /// A question to ask first, over the window: switching off the module of this place, with
+    /// the modules on that need it.
+    Question(Question, usize),
+}
+
+/// The modules on in `modules` that need the module at `place`, through others or not.
+pub(crate) fn dependents(place: usize, modules: &[bool]) -> [bool; MODULE_COUNT] {
+    let mut along = [false; MODULE_COUNT];
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for (one, module) in MODULES.iter().enumerate() {
+            let on = modules.get(one).copied().unwrap_or_default();
+            let needs = module
+                .requires
+                .iter()
+                .any(|need| *need == place || along.get(*need).copied().unwrap_or_default());
+            if on && needs && !along[one] {
+                along[one] = true;
+                grew = true;
+            }
+        }
+    }
+    along
+}
+
+/// The question before switching off the module at `place`, the modules `along` going with it.
+fn off_question(place: usize, along: [bool; MODULE_COUNT], language: Language) -> Question {
+    let name = MODULES
+        .get(place)
+        .map_or("", |module| module.name.text(language));
+    let mut title = String::new();
+    labels::fill(&mut title, Label::ModuleOffTitle.text(language), &[name]);
+    let words = names(
+        along
+            .iter()
+            .enumerate()
+            .filter(|(_, on)| **on)
+            .map(|(one, _)| one),
+        language,
+    );
+    let mut message = String::new();
+    labels::fill(
+        &mut message,
+        Label::ModuleOffMessage.text(language),
+        &[&words],
+    );
+    Question {
+        title,
+        message,
+        confirm: Label::ModuleOffConfirm.text(language),
+        cancel: Label::SetCancel.text(language),
+        danger: true,
+    }
 }
 
 /// What a window holds, and the state of its controls.
@@ -424,10 +486,10 @@ impl EditorWindow {
         event: Event<'_>,
         (text, look): (&Text, &Look),
         modules: &[bool],
-    ) -> Option<Action> {
+    ) -> Option<Asked> {
         self.pane.stale = true;
         if matches!(event, Event::Key(Key::Escape, _)) {
-            return Some(Action::Window(self.kind, false));
+            return Some(Asked::Call(Action::Window(self.kind, false)));
         }
         let layout = self.layout(text, look);
         let tile_side = theme::px(theme::TEMPLATE_TILE, look.scale);
@@ -480,7 +542,15 @@ impl EditorWindow {
                     };
                     let inside = !event.is_pointer() || pointer_in(event, view);
                     if inside && switch.event(event, rect, on) != Intent::None {
-                        return Some(Action::Module(u32::try_from(place).ok()?, !on));
+                        // Off, the modules on that need it go with it: asked first.
+                        let along = dependents(place, modules);
+                        if on && along.iter().any(|one| *one) {
+                            return Some(Asked::Question(
+                                off_question(place, along, language),
+                                place,
+                            ));
+                        }
+                        return Some(Asked::Call(Action::Module(u32::try_from(place).ok()?, !on)));
                     }
                 }
                 None
@@ -509,7 +579,7 @@ impl EditorWindow {
                 }
                 for (index, (state, rect)) in buttons.iter_mut().zip(layout.buttons).enumerate() {
                     if state.event(event, rect) == Intent::Pressed && index == 1 {
-                        return Some(Action::Window(WindowKind::NewDocument, false));
+                        return Some(Asked::Call(Action::Window(WindowKind::NewDocument, false)));
                     }
                 }
                 None
@@ -551,6 +621,32 @@ impl EditorWindow {
                     *offset = within(*offset + down as i64, content, view.h);
                 }
                 None
+            }
+        }
+    }
+
+    /// Scrolls the list so that `part` is in view, as the wheel would.
+    pub(crate) fn reveal(&mut self, (text, look): (&Text, &Look), part: Part) {
+        let Part::Switch(place) = part else {
+            return;
+        };
+        let view = self.layout(text, look).list;
+        let heights: [i64; MODULE_COUNT] =
+            std::array::from_fn(|one| self.module_height(text, look, one, view.w));
+        if let Content::Modules { shown, offset, .. } = &mut self.content {
+            let mut top = 0;
+            for one in shown.iter().copied() {
+                if one == place {
+                    let bottom = top + heights[one];
+                    if top < *offset {
+                        *offset = top;
+                    } else if bottom > *offset + view.h {
+                        *offset = bottom - view.h;
+                    }
+                    self.pane.stale = true;
+                    return;
+                }
+                top += heights[one];
             }
         }
     }
@@ -844,5 +940,22 @@ mod tests {
         assert_eq!(words[5].0, "Requires: Landscape");
         assert_eq!(words[4].1, "Required by: Foliage");
         assert!(words[0].0.is_empty() && words[0].1.is_empty());
+    }
+
+    #[test]
+    fn switching_a_module_off_takes_the_modules_on_that_need_it() {
+        let on = [true; super::MODULE_COUNT];
+        let along = super::dependents(4, &on);
+        assert_eq!(along.iter().filter(|one| **one).count(), 1);
+        assert!(along[5]);
+        let mut off = on;
+        off[5] = false;
+        assert!(!super::dependents(4, &off).iter().any(|one| *one));
+        let question = super::off_question(4, along, Language::English);
+        assert_eq!(question.title, "Switch Landscape off?");
+        assert_eq!(
+            question.message,
+            "The modules that need it will be switched off with it: Foliage."
+        );
     }
 }

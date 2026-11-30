@@ -6,6 +6,7 @@
 //! that asks. While it is open, it alone takes the input (`docs/specs/editeur.md` §17.3).
 //!
 //! It is made of the components (a button, a legend): what it lays out is the window around them.
+//! Who asked hears the answer: the window of settings, or the window of the modules.
 
 use t3dd_metal_bridge::MainThreadMarker;
 use winit::event_loop::ActiveEventLoop;
@@ -20,13 +21,45 @@ use crate::widgets::{
 };
 use crate::window_head;
 
+/// A question: its title and its message (written when it is asked, names in them), the words
+/// of its two buttons, whether its default destroys.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Question {
+    pub(crate) title: String,
+    pub(crate) message: String,
+    pub(crate) confirm: &'static str,
+    pub(crate) cancel: &'static str,
+    pub(crate) danger: bool,
+}
+
+impl Question {
+    /// The question of `words`, its default destroying if `danger`.
+    pub(crate) fn of(words: DialogWords<'static>, danger: bool) -> Self {
+        Self {
+            title: words.title.to_owned(),
+            message: words.message.to_owned(),
+            confirm: words.confirm,
+            cancel: words.cancel,
+            danger,
+        }
+    }
+
+    /// Its words, as the components read them.
+    fn words(&self) -> DialogWords<'_> {
+        DialogWords {
+            title: &self.title,
+            message: &self.message,
+            confirm: self.confirm,
+            cancel: self.cancel,
+        }
+    }
+}
+
 /// A dialog open in its window.
 #[derive(Debug)]
 pub(crate) struct DialogWindow {
     pub(crate) pane: Pane,
-    words: DialogWords<'static>,
-    /// Whether its default destroys (drawn in danger).
-    danger: bool,
+    question: Question,
     /// The default, the one that cancels.
     buttons: [ButtonState; 2],
 }
@@ -38,17 +71,17 @@ impl DialogWindow {
         (event_loop, gpu): (&ActiveEventLoop, &mut Gpu),
         (over, main): (&Window, MainThreadMarker),
         (text, look): (&Text, &Look),
-        (words, danger): (DialogWords<'static>, bool),
+        question: Question,
     ) -> Result<Self, String> {
-        let (width, height) = Self::size(text, look, &words);
+        let (width, height) = Self::size(text, look, &question.words());
         let scale = over.scale_factor();
-        let kind = PaneKind::Dialog { title: words.title };
+        let kind = PaneKind::Dialog { title: "" };
         let size = (width as f64 / scale, height as f64 / scale);
         let pane = Pane::open((event_loop, gpu), kind, Place::Centred(over), size, main)?;
+        pane.window.set_title(&question.title);
         Ok(Self {
             pane,
-            words,
-            danger,
+            question,
             buttons: [ButtonState::default(); 2],
         })
     }
@@ -71,14 +104,14 @@ impl DialogWindow {
     /// it.
     fn button_rects(&self, (text, look): (&Text, &Look), bounds: Rect) -> [Rect; 2] {
         let y = bounds.bottom() - look.dialog_padding - look.control;
-        let confirm = Button::width(text, look, self.words.confirm);
+        let confirm = Button::width(text, look, self.question.confirm);
         let confirm = Rect::new(
             bounds.right() - look.dialog_padding - confirm,
             y,
             confirm,
             look.control,
         );
-        let cancel = Button::width(text, look, self.words.cancel);
+        let cancel = Button::width(text, look, self.question.cancel);
         let cancel = Rect::new(confirm.x - look.gap - cancel, y, cancel, look.control);
         [confirm, cancel]
     }
@@ -137,7 +170,7 @@ impl DialogWindow {
             text,
             (head, look.scale),
             (look.chassis, look.text),
-            (self.words.title, bounds.w),
+            (&self.question.title, bounds.w),
         );
         widgets::draw_legend(
             canvas,
@@ -147,9 +180,9 @@ impl DialogWindow {
                 (bounds.x + look.dialog_padding, head.bottom()),
                 bounds.w - 2 * look.dialog_padding,
             ),
-            self.words.message,
+            &self.question.message,
         );
-        let kind = if self.danger {
+        let kind = if self.question.danger {
             ButtonKind::Danger
         } else {
             ButtonKind::Primary
@@ -159,7 +192,7 @@ impl DialogWindow {
             text,
             look,
             confirm,
-            (self.words.confirm, kind),
+            (self.question.confirm, kind),
             &self.buttons[0],
         );
         Button::draw(
@@ -167,7 +200,7 @@ impl DialogWindow {
             text,
             look,
             cancel,
-            (self.words.cancel, ButtonKind::Neutral),
+            (self.question.cancel, ButtonKind::Neutral),
             &self.buttons[1],
         );
         self.pane.present(gpu)

@@ -464,6 +464,27 @@ impl SelfTest {
                 Gesture::InWindow(WindowKind::Modules, Part::Switch(0)),
                 Expect::Module(0, true),
             ),
+            // Off, a module the modules on need asks first, in a window of its own: Escape
+            // keeps it, its default switches it off with them.
+            step(
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(4)),
+                Expect::Module(4, true),
+            ),
+            step(
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(5)),
+                Expect::Module(5, true),
+            ),
+            step(
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(4)),
+                Expect::Dialog(true),
+            ),
+            step(key(KeyCode::Escape), Expect::Dialog(false)),
+            step(
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(4)),
+                Expect::Dialog(true),
+            ),
+            step(Gesture::DialogButton(0), Expect::Module(5, false)),
+            step(Gesture::Point(Target::Away), Expect::Module(4, false)),
             step(
                 Gesture::CloseWindowBySystem(WindowKind::Modules),
                 Expect::Window(WindowKind::Modules, false),

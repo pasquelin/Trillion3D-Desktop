@@ -32,9 +32,9 @@ use crate::args::{self, Options, Parsed};
 use crate::canvas::{Canvas, pixel_count};
 use crate::command::{self, Action, Log, Source};
 use crate::config::{Config, ConfigIntent};
-use crate::dialogs::DialogWindow;
+use crate::dialogs::{DialogWindow, Question};
 use crate::editor::{self, Sizes, Zones};
-use crate::editor_windows::{self, EditorWindow};
+use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::input;
 use crate::labels::{self, Label, Language};
 use crate::panels::{self, DetailTexts, Folds, Project, TreeRows};
@@ -201,6 +201,15 @@ impl Stats {
     }
 }
 
+/// Who asked a question, and hears its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asker {
+    /// The window of settings, closing on values not applied.
+    Settings,
+    /// The window of the modules, switching off the module of this place.
+    Module(usize),
+}
+
 /// A drag under way.
 #[derive(Debug, Clone, Copy)]
 enum Drag {
@@ -333,7 +342,9 @@ struct Running {
     proxy: EventLoopProxy<Wake>,
     /// The question asked over the window of settings, waiting for its window; then that
     /// window, which alone takes the input while it is open.
-    asked: Option<widgets::DialogWords<'static>>,
+    asked: Option<(Question, Asker)>,
+    /// Who asked the question open.
+    asker: Asker,
     dialog: Option<DialogWindow>,
     /// The other windows of the editor open (the modules, a new document, the licences).
     windows: Vec<EditorWindow>,
@@ -601,9 +612,12 @@ impl Running {
         };
         self.woken = true;
         let look = &self.inputs.look;
-        if let Some(action) = window.event(event, (&self.text, look), &self.session.editor.modules)
-        {
-            self.call(action, Source::Button);
+        match window.event(event, (&self.text, look), &self.session.editor.modules) {
+            Some(Asked::Call(action)) => self.call(action, Source::Button),
+            Some(Asked::Question(question, place)) => {
+                self.asked = Some((question, Asker::Module(place)));
+            }
+            None => {}
         }
     }
 
@@ -708,31 +722,38 @@ impl Running {
                     self.call(Action::Settings(false), Source::Button);
                 }
             }
-            ConfigIntent::Ask(words) => self.asked = Some(words),
+            ConfigIntent::Ask(words) => {
+                self.asked = Some((Question::of(words, true), Asker::Settings));
+            }
         }
         true
     }
 
     /// Opens the window of the question asked, over the window of settings.
     fn follow_dialog(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
-        let Some(words) = self.asked.take() else {
+        let Some((question, asker)) = self.asked.take() else {
             return Ok(());
         };
-        let over = self
-            .settings_pane
-            .as_ref()
-            .map_or(&self.window, |pane| &pane.window);
+        let over = match asker {
+            Asker::Settings => self.settings_pane.as_ref().map(|pane| &pane.window),
+            Asker::Module(_) => self
+                .windows
+                .iter()
+                .find(|window| window.kind == WindowKind::Modules)
+                .map(|window| &window.pane.window),
+        };
         let dialog = DialogWindow::open(
             (event_loop, &mut self.gpu),
-            (over, main_marker()?),
+            (over.unwrap_or(&self.window), main_marker()?),
             (&self.text, &self.inputs.look),
-            (words, true),
+            question,
         )?;
         self.dialog = Some(dialog);
+        self.asker = asker;
         Ok(())
     }
 
-    /// The question was answered: its window closes, the window of settings hears the answer.
+    /// The question was answered: its window closes, the window that asked hears the answer.
     fn answer_dialog(&mut self, intent: widgets::DialogIntent) {
         let drop = match intent {
             widgets::DialogIntent::Confirmed => true,
@@ -743,6 +764,32 @@ impl Running {
             && let Err(message) = dialog.pane.close(&mut self.gpu)
         {
             eprintln!("p2-apercu: {message}");
+        }
+        if let Asker::Module(place) = self.asker {
+            if let Some(window) = self
+                .windows
+                .iter_mut()
+                .find(|window| window.kind == WindowKind::Modules)
+            {
+                window.pane.stale = true;
+                window.pane.window.focus_window();
+            }
+            if drop {
+                // Off, with the modules on that need it.
+                let along = editor_windows::dependents(place, &self.session.editor.modules);
+                let off = along
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, on)| **on)
+                    .map(|(one, _)| one)
+                    .chain(std::iter::once(place));
+                for one in off {
+                    if let Ok(one) = u32::try_from(one) {
+                        self.call(Action::Module(one, false), Source::Button);
+                    }
+                }
+            }
+            return;
         }
         if let Some(pane) = self.settings_pane.as_mut() {
             pane.stale = true;
@@ -1512,6 +1559,7 @@ impl App {
             config_page: self.options.settings,
             proxy: self.proxy.clone(),
             asked: None,
+            asker: Asker::Settings,
             dialog: None,
             windows: Vec::with_capacity(WindowKind::ALL.len()),
             gpu,
@@ -2418,6 +2466,7 @@ impl App {
                     .iter()
                     .position(|window| window.kind == kind)
                     .ok_or("the window is not open")?;
+                running.windows[index].reveal((&running.text, &running.inputs.look), part);
                 let point = running.windows[index]
                     .middle_of((&running.text, &running.inputs.look), part)
                     .ok_or("the window has no such part")?;
