@@ -317,8 +317,10 @@ impl DeviceTable {
             {
                 continue;
             }
+            // Release: a reader that sees this description sees the claim before it, so its
+            // second look at the word tells a slot taken again from the one it first read.
             slot.description
-                .store(description.to_word(), Ordering::Relaxed);
+                .store(description.to_word(), Ordering::Release);
             slot.word.store(
                 slot_word(DeviceState::Attached, generation),
                 Ordering::Release,
@@ -393,20 +395,20 @@ impl DeviceTable {
             .is_some_and(|slot| slot.detach_lost.load(Ordering::Acquire))
     }
 
-    /// The device of slot `at` now, attached or detached; `None` when free.
+    /// The device of slot `at` now, attached or detached; `None` when free, or when the slot
+    /// was freed and taken again while it was read: a view never mixes the handle of a device
+    /// with the description of the next. Three loads, off the frame.
     pub fn view_slot(&self, at: usize) -> Option<DeviceView> {
         let slot = self.slots.get(at)?;
         let (state, generation) = split_word(slot.word.load(Ordering::Acquire));
         if !matches!(state, DeviceState::Attached | DeviceState::Detached) {
             return None;
         }
-        let description = DeviceDescription::from_word(slot.description.load(Ordering::Relaxed))?;
-        let index = u32::try_from(at).unwrap_or(u32::MAX);
-        Some(DeviceView {
-            id: InputDeviceId::from_raw(RawHandle::new(index, generation)),
-            state,
-            description,
-        })
+        // Acquire: a description written for a later generation brings the claim of that
+        // generation with it, which the second look at the word then sees.
+        let description = slot.description.load(Ordering::Acquire);
+        let again = slot.word.load(Ordering::Relaxed);
+        view_of(at, (state, generation), description, again)
     }
 
     /// The device `id`, while its slot holds its generation.
@@ -435,16 +437,41 @@ impl DeviceTable {
 
     /// Whether a record of compact device `compact` belongs to the device that holds its
     /// slot now, attached or detached: one load of the word of the slot.
+    ///
+    /// Relaxed: a record reaches its reader through its ring or the injection queue, after
+    /// its producer wrote the word attached, so the load sees that word or a later one; the
+    /// reader reads nothing the word publishes, and the boundary writes the slot free itself.
     #[inline]
     pub fn holds_compact(&self, compact: u32) -> bool {
         self.slots
             .get(InputDeviceId::slot_of_compact(compact))
             .is_some_and(|slot| {
-                let (state, generation) = split_word(slot.word.load(Ordering::Acquire));
+                let (state, generation) = split_word(slot.word.load(Ordering::Relaxed));
                 matches!(state, DeviceState::Attached | DeviceState::Detached)
                     && same_compact_generation(generation, compact)
             })
     }
+}
+
+/// The view of slot `at` from what a reader loaded: the state and generation of its word, the
+/// word of its description, then the word again. `None` when the generation moved between the
+/// two looks: the description may be the next device's. A description lives a whole
+/// generation, so a state that moved from attached to detached keeps the view.
+fn view_of(
+    at: usize,
+    (state, generation): (DeviceState, NonZeroU32),
+    description: u64,
+    again: u64,
+) -> Option<DeviceView> {
+    if split_word(again).1 != generation {
+        return None;
+    }
+    let index = u32::try_from(at).unwrap_or(u32::MAX);
+    Some(DeviceView {
+        id: InputDeviceId::from_raw(RawHandle::new(index, generation)),
+        state,
+        description: DeviceDescription::from_word(description)?,
+    })
 }
 
 /// Whether the low bits of `generation` are those a compact form carries.
@@ -458,12 +485,16 @@ mod tests {
 
     use t3dd_collections::intern;
 
+    use core::num::NonZeroU32;
+
     use super::{
         DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable, InputPath,
+        next_generation, slot_word, view_of,
     };
     use crate::producer::ProducerKind;
+    use crate::test_support::Outcome;
 
-    fn pad() -> Result<DeviceDescription, Box<dyn std::error::Error>> {
+    fn pad() -> Outcome<DeviceDescription> {
         Ok(DeviceDescription {
             kind: DeviceKind::Gamepad,
             path: InputPath::Gilrs,
@@ -473,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn device_slot_reused_with_new_generation() -> Result<(), Box<dyn std::error::Error>> {
+    fn device_slot_reused_with_new_generation() -> Outcome {
         let table = DeviceTable::new(NonZeroU16::MIN);
         let first = table
             .attach(pad()?)
@@ -505,6 +536,24 @@ mod tests {
         assert!(!table.holds_compact(first.compact()));
         assert!(table.holds_compact(second.compact()));
         assert_eq!(table.mark_detached(first), Err(DeviceRefusal::Stale));
+        Ok(())
+    }
+
+    #[test]
+    fn a_view_never_mixes_a_device_with_the_next() -> Outcome {
+        let description = pad()?.to_word();
+        let first = NonZeroU32::MIN;
+        let read = (DeviceState::Attached, first);
+        // The slot freed and taken again between the two looks: no view.
+        let taken_again = slot_word(DeviceState::Claiming, next_generation(first));
+        assert_eq!(view_of(0, read, description, taken_again), None);
+        let freed = slot_word(DeviceState::Free, next_generation(first));
+        assert_eq!(view_of(0, read, description, freed), None);
+        // Detached between the two looks: the same device, its description still its own.
+        let detached = slot_word(DeviceState::Detached, first);
+        let view = view_of(0, read, description, detached).ok_or("the same generation")?;
+        assert_eq!(view.description, pad()?);
+        assert_eq!(view.id.raw().generation(), first);
         Ok(())
     }
 }
