@@ -70,10 +70,15 @@ pub(crate) struct FactBox {
 impl FactBox {
     /// The box of a module that gives `declared`.
     pub(crate) fn new(declared: Vec<&'static str>) -> Self {
+        let facts = Mutex::new(FactSet::new());
+        // Locked once here, at the declaration of the host: where the system makes a lock at
+        // its first use, it is made now, so that the first end of a life — at node S3, which
+        // empties this box — allocates nothing.
+        drop(facts.lock().unwrap_or_else(PoisonError::into_inner));
         Self {
             declared,
             pending: AtomicBool::new(false),
-            facts: Mutex::new(FactSet::new()),
+            facts,
         }
     }
 
