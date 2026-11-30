@@ -4,10 +4,13 @@
 //! its bindings to players, the journal of its arguments, its keys of request kept, the
 //! generation of the catalogue it saw first.
 
+use core::hash::BuildHasher as _;
+
 use t3dd_base::{SessionCounter, TrackId};
 
-use crate::decl::Effect;
-use crate::envelope::{ArgsRef, Envelope};
+use crate::codes;
+use crate::decl::{CommandId, Effect};
+use crate::envelope::{ArgsRef, Envelope, Status};
 use crate::ids::{Author, AuthorId, AuthorKind, CallOrigin, InvocationId, SourceId};
 use crate::play::PlayBindings;
 
@@ -184,6 +187,44 @@ impl ArgsLog {
     }
 }
 
+/// A key of request a source holds (docs/design/commandes.md §3.9.3): in flight while its first
+/// call is not answered, then kept with the answer its call gave.
+pub(crate) struct KeyEntry {
+    /// The hash of the key, compared before the key.
+    pub(crate) hash: u64,
+    pub(crate) key: Box<str>,
+    /// The command its first call named: a call of another command under the key is refused.
+    pub(crate) command: Option<CommandId>,
+    pub(crate) state: KeyState,
+}
+
+/// Where the call of a key of request stands.
+pub(crate) enum KeyState {
+    /// Its first call is not answered yet: a call again joins it, and runs nothing.
+    Running(InvocationId),
+    /// Its call was answered: a call again gives this answer; `bytes`, what the host measured.
+    Kept { envelope: Box<Envelope>, bytes: u64 },
+}
+
+/// What the table of keys says of the key of a call.
+pub(crate) enum KeyLookup {
+    /// Not held: the call runs, and its key is noted in flight under this hash.
+    Unknown(u64),
+    /// Not held, and every place of the table in flight: the call is refused `busy`.
+    Full,
+    /// Held for another command: the call is refused.
+    OtherCommand,
+    /// In flight: the call joins this first call.
+    Running(InvocationId),
+    /// Kept: the answer of the first call.
+    Kept(Box<Envelope>),
+}
+
+/// The hash a key of request is compared by first.
+fn key_hash(key: &str) -> u64 {
+    t3dd_collections::FastHash::default().hash_one(key)
+}
+
 /// A source of calls and what is its own.
 pub struct CallSource {
     pub(crate) id: SourceId,
@@ -196,8 +237,14 @@ pub struct CallSource {
     pub(crate) seen_generation: Option<u64>,
     pub(crate) approved: Vec<&'static str>,
     pub(crate) args_log: ArgsLog,
-    pub(crate) request_keys: std::collections::VecDeque<(String, Box<Envelope>)>,
+    /// The keys of request, in the order they were noted: the oldest first.
+    pub(crate) request_keys: std::collections::VecDeque<KeyEntry>,
+    /// The places of the table, keys in flight and kept together.
     pub(crate) request_keys_kept: usize,
+    /// The bytes the answers kept may take.
+    pub(crate) request_keys_bytes: u64,
+    /// The bytes the answers kept take.
+    pub(crate) request_keys_held: u64,
     pub(crate) subscriptions: Vec<crate::events::SubscriptionId>,
     pub(crate) waits: Vec<crate::jobs::Waiting>,
     /// The nearest deadline of `waits`, for an endpoint that asked for it.
@@ -238,6 +285,8 @@ impl CallSource {
             args_log: ArgsLog::default(),
             request_keys: std::collections::VecDeque::new(),
             request_keys_kept: 0,
+            request_keys_bytes: 0,
+            request_keys_held: 0,
             subscriptions: Vec::new(),
             waits: Vec::new(),
             nearest: None,
@@ -269,9 +318,13 @@ impl CallSource {
         source
     }
 
-    /// Keeps the last `count` keys of request with their results.
-    pub fn keep_request_keys(&mut self, count: usize) -> &mut Self {
+    /// Holds at most `count` keys of request, in flight or kept with their answers, the answers
+    /// kept within `bytes`: past either, the oldest answers kept go now, a key in flight never.
+    /// At 0, no key is noted.
+    pub fn keep_request_keys(&mut self, count: usize, bytes: u64) -> &mut Self {
         self.request_keys_kept = count;
+        self.request_keys_bytes = bytes;
+        self.make_room(None);
         self
     }
 
@@ -317,30 +370,177 @@ impl CallSource {
         seq
     }
 
-    /// Remembers the envelope of a call that carried a key of request: calling again with
-    /// the key gives this result instead of applying again.
-    pub fn remember(&mut self, envelope: &Envelope) {
-        if self.request_keys_kept == 0 || envelope.invocation.source != self.id {
+    /// What the table says of `key` for a call of `command`: one hash, then one pass over the
+    /// table that compares a word before a key. With no place, every key is unknown.
+    pub(crate) fn look_up_key(&self, key: &str, command: Option<CommandId>) -> KeyLookup {
+        let hash = key_hash(key);
+        if self.request_keys_kept == 0 {
+            return KeyLookup::Unknown(hash);
+        }
+        let mut running = 0;
+        for entry in &self.request_keys {
+            if entry.hash == hash && *entry.key == *key {
+                if entry.command != command {
+                    return KeyLookup::OtherCommand;
+                }
+                return match &entry.state {
+                    KeyState::Running(first) => KeyLookup::Running(*first),
+                    KeyState::Kept { envelope, .. } => {
+                        KeyLookup::Kept(Box::new(envelope.duplicate()))
+                    }
+                };
+            }
+            running += usize::from(matches!(entry.state, KeyState::Running(_)));
+        }
+        if running >= self.request_keys_kept {
+            KeyLookup::Full
+        } else {
+            KeyLookup::Unknown(hash)
+        }
+    }
+
+    /// Notes `key`, of `hash` as `look_up_key` gave it, in flight for the call `invocation` of
+    /// `command`: its place taken from the oldest answer kept when the table is full, never
+    /// from a key in flight. Nothing is noted with no place.
+    pub(crate) fn note_running(
+        &mut self,
+        (hash, key): (u64, &str),
+        command: Option<CommandId>,
+        invocation: InvocationId,
+    ) {
+        if self.request_keys_kept == 0 {
+            return;
+        }
+        while self.request_keys.len() >= self.request_keys_kept {
+            let Some(at) = self.oldest_kept(None) else {
+                // Every place in flight: `look_up_key` said `Full`, and nothing is noted.
+                return;
+            };
+            self.drop_kept_at(at);
+        }
+        self.request_keys.push_back(KeyEntry {
+            hash,
+            key: Box::from(key),
+            command,
+            state: KeyState::Running(invocation),
+        });
+    }
+
+    /// Lets `key` go when the call `invocation` holds it in flight: the gate refused the call,
+    /// which ran nothing.
+    pub(crate) fn drop_key(&mut self, key: &str, invocation: InvocationId) {
+        let hash = key_hash(key);
+        if let Some(at) = self.request_keys.iter().position(|entry| {
+            entry.hash == hash
+                && *entry.key == *key
+                && matches!(entry.state, KeyState::Running(first) if first == invocation)
+        }) {
+            self.request_keys.remove(at);
+        }
+    }
+
+    /// Takes the envelope its host gives back for a call that carried a key of request, of
+    /// `bytes` as the host measured it, so that calling again with the key gives it instead of
+    /// applying again. Only the call the gate noted in flight under the key is kept, by an
+    /// envelope of the same invocation: never a dry run, nor a refusal of the gate. An envelope
+    /// that announces another answer (`answer_follows`, a call waiting for a person) leaves the
+    /// key in flight; a refusal worth retrying, or a confirmation no person gave in time, lets
+    /// the key go, nothing having run; an answer kept `pending` gives way to the end of its
+    /// call. Past the places or the bytes of the table, the oldest answers kept go.
+    pub fn remember(&mut self, envelope: &Envelope, bytes: u64) {
+        if envelope.invocation.source != self.id {
             return;
         }
         let Some(key) = envelope.request_key.as_deref() else {
             return;
         };
-        self.request_keys.retain(|(known, _)| known != key);
-        // The bound may have shrunk: the oldest go until there is room for this one.
-        while self.request_keys.len() >= self.request_keys_kept {
-            self.request_keys.pop_front();
+        let code = envelope.error_code();
+        if envelope.answer_follows || code == Some(codes::NEEDS_CONFIRMATION) {
+            return;
         }
-        self.request_keys
-            .push_back((key.to_owned(), Box::new(envelope.duplicate())));
+        let hash = key_hash(key);
+        let Some(at) = self
+            .request_keys
+            .iter()
+            .position(|entry| entry.hash == hash && *entry.key == *key)
+        else {
+            return;
+        };
+        let entry = &mut self.request_keys[at];
+        let replaced = match &entry.state {
+            KeyState::Running(first) if *first == envelope.invocation => 0,
+            KeyState::Kept {
+                envelope: kept,
+                bytes,
+            } if kept.invocation == envelope.invocation
+                && kept.status == Status::Pending
+                && envelope.status != Status::Pending =>
+            {
+                *bytes
+            }
+            _ => return,
+        };
+        let nothing_ran = envelope
+            .error
+            .as_ref()
+            .is_some_and(|error| error.0.retryable)
+            || code == Some(codes::CONFIRMATION_EXPIRED);
+        if nothing_ran {
+            self.request_keys.remove(at);
+        } else {
+            entry.state = KeyState::Kept {
+                envelope: Box::new(envelope.duplicate()),
+                bytes,
+            };
+            self.request_keys_held = self.request_keys_held.saturating_add(bytes);
+        }
+        self.request_keys_held = self.request_keys_held.saturating_sub(replaced);
+        self.make_room((!nothing_ran).then_some(at));
     }
 
-    /// The envelope kept for `key`.
-    pub(crate) fn kept(&self, key: &str) -> Option<Box<Envelope>> {
+    /// Lets the oldest answers kept go until the table holds its places and its bytes, the one
+    /// at `newest` last; never a key in flight.
+    fn make_room(&mut self, mut newest: Option<usize>) {
+        while self.request_keys.len() > self.request_keys_kept
+            || self.request_keys_held > self.request_keys_bytes
+        {
+            let at = match (self.oldest_kept(newest), newest) {
+                (Some(at), Some(spared)) => {
+                    // One before it goes: the newest moves down by one.
+                    if at < spared {
+                        newest = Some(spared - 1);
+                    }
+                    at
+                }
+                (Some(at), None) => at,
+                (None, Some(spared)) => {
+                    newest = None;
+                    spared
+                }
+                (None, None) => return,
+            };
+            self.drop_kept_at(at);
+        }
+    }
+
+    /// The place of the oldest answer kept, but the one at `spared`.
+    fn oldest_kept(&self, spared: Option<usize>) -> Option<usize> {
         self.request_keys
             .iter()
-            .find(|(known, _)| known == key)
-            .map(|(_, envelope)| Box::new(envelope.duplicate()))
+            .enumerate()
+            .find(|(at, entry)| Some(*at) != spared && matches!(entry.state, KeyState::Kept { .. }))
+            .map(|(at, _)| at)
+    }
+
+    /// Lets the entry at `at` go, an answer kept, with its bytes.
+    fn drop_kept_at(&mut self, at: usize) {
+        if let Some(KeyEntry {
+            state: KeyState::Kept { bytes, .. },
+            ..
+        }) = self.request_keys.remove(at)
+        {
+            self.request_keys_held = self.request_keys_held.saturating_sub(bytes);
+        }
     }
 
     /// What an endpoint reads of the waits of this source without the lock that holds it: the

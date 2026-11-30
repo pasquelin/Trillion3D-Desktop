@@ -221,6 +221,25 @@ pub(crate) fn set_buffers(
     })
 }
 
+/// The buffer of sending the system holds for the socket, when it says.
+#[cfg(unix)]
+pub(crate) fn send_buffer_bytes(socket: &impl std::os::fd::AsFd) -> Option<u64> {
+    use nix::sys::socket::{getsockopt, sockopt};
+
+    getsockopt(socket, sockopt::SndBuf)
+        .ok()
+        .and_then(|size| u64::try_from(size).ok())
+}
+
+/// The buffer of sending the system holds for the socket, when it says.
+#[cfg(windows)]
+pub(crate) fn send_buffer_bytes(socket: &impl std::os::windows::io::AsSocket) -> Option<u64> {
+    socket2::SockRef::from(socket)
+        .send_buffer_size()
+        .ok()
+        .and_then(|size| u64::try_from(size).ok())
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::net::UnixStream;

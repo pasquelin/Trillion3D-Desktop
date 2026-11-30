@@ -1,8 +1,8 @@
 //! The one gate (docs/design/commandes.md §3.5.1): `Registry::call`, for every origin. It
 //! never panics and always gives an envelope. In order: the name, the scopes, the
-//! availability, the arguments (read and bounded in one pass by the reflection, then the
-//! stamp of a game action), the confirmation, the key of request, then the queue of the
-//! phase. The context of a handler carries neither the surface nor the client.
+//! availability, the arguments (read and bounded in one pass by the reflection), the key of
+//! request, the stamp of a game action, the confirmation, then the queue of the phase. The
+//! context of a handler carries neither the surface nor the client.
 
 use core::fmt::Write as _;
 use core::sync::atomic::Ordering;
@@ -18,7 +18,7 @@ use crate::context::{CallSite, ControlCtx, ObserveCtx};
 use crate::decl::{
     Applied, CommandDecl, CommandId, Entry, Phase, Plan, PlayKind, Scope, WhenModuleOff,
 };
-use crate::endpoint::{CallSource, Grants};
+use crate::endpoint::{CallSource, Grants, KeyLookup};
 use crate::envelope::{Envelope, Status, Warnings};
 use crate::error::{BUILT, CommandError, built};
 use crate::ids::{CallOrigin, InvocationId, SourceId, StepGroup};
@@ -133,7 +133,8 @@ impl<'a> CallRequest<'a> {
 pub enum CallTicket {
     /// The envelope.
     Ready(Box<Envelope>),
-    /// Queued for the boundary of its track: its envelope comes later.
+    /// Queued for the boundary of its track, or a call again with a key still in flight: the
+    /// invocation of the first call, whose envelope answers both, later.
     Queued(InvocationId),
 }
 
@@ -153,6 +154,8 @@ enum Checked {
     Run(&'static CommandDecl),
     /// Give back the result kept for the key of request.
     Kept(Box<Envelope>),
+    /// The key of request is in flight: the call joins this first call, and runs nothing.
+    Joined(InvocationId),
 }
 
 /// The main track: the one that accepts the global commands.
@@ -450,6 +453,16 @@ fn busy_after(retry_after_ms: u64) -> CommandError {
     .worth_retrying()
 }
 
+/// `busy` for a key of request when every place of keys of its source holds a call still in
+/// flight: nothing was done, nothing is kept.
+fn keys_in_flight() -> CommandError {
+    CommandError::new(
+        codes::BUSY,
+        t3dd_base::message!("every key of request this source holds is a call still in flight; call again once one is answered"),
+    )
+    .worth_retrying()
+}
+
 /// The template of a refused argument.
 static INVALID_ARGUMENTS: MessageTemplate = MessageTemplate::checked(
     "{what}",
@@ -478,6 +491,7 @@ impl Registry {
         match self.check(source, &request, &mut envelope) {
             Ok(Checked::Run(decl)) => self.dispatch(envelope, decl, Some(source), request.wait_ms),
             Ok(Checked::Kept(kept)) => CallTicket::Ready(kept),
+            Ok(Checked::Joined(first)) => CallTicket::Queued(first),
             Err(error) => {
                 envelope.fail(error);
                 CallTicket::Ready(envelope)
@@ -637,7 +651,10 @@ impl Registry {
         Ok(confirm)
     }
 
-    /// The end of the gate: the journal of arguments, the stamp, the confirmation, the key.
+    /// The end of the gate: the key of request, then the journal of arguments, the stamp, the
+    /// confirmation. The key is read first, a dry run aside: a call again whose first call ran
+    /// or runs still is never logged, stamped nor asked of a person again. An unknown key is
+    /// noted in flight just before the call is parked for a person or dispatched.
     #[expect(
         clippy::too_many_arguments,
         reason = "the parts of a call checked so far, each borrowed apart"
@@ -652,6 +669,25 @@ impl Registry {
         args: Box<dyn Reflect>,
         confirm: bool,
     ) -> Result<Checked, CommandError> {
+        // 6. The key of request, read here (docs/design/commandes.md §3.5.1).
+        let mut noted = None;
+        if let Some(key) = request.request_key
+            && !request.dry_run
+        {
+            match source.look_up_key(key, Some(id)) {
+                KeyLookup::Unknown(hash) => noted = Some((hash, key)),
+                KeyLookup::Kept(kept) => return Ok(Checked::Kept(kept)),
+                KeyLookup::Running(first) => return Ok(Checked::Joined(first)),
+                KeyLookup::Full => return Err(keys_in_flight()),
+                KeyLookup::OtherCommand => {
+                    return Err(invalid(
+                        "the key of request is taken by another call: give each call a key of its own"
+                            .to_owned(),
+                        None,
+                    ));
+                }
+            }
+        }
         envelope.grants = source.grants;
         // A game action of a solo world (one player, a local origin) skips the copy in JSON
         // and the place in the journal; its confirmation and its key of request stay.
@@ -681,15 +717,13 @@ impl Registry {
         let seen = *source.seen_generation.get_or_insert(self.generation);
         let generation = self.commands[id.index()].generation;
         let new_tool = generation > seen && !source.approved.contains(&decl.name);
+        // The key in flight from here: the call is parked or dispatched, its answer to come.
+        if let Some(noted) = noted {
+            source.note_running(noted, Some(id), envelope.invocation);
+        }
         // 5. The confirmation.
         if (confirm || new_tool) && !request.dry_run {
             return Err(self.park_for_confirmation(envelope, decl));
-        }
-        // 6. The key of request.
-        if let Some(key) = request.request_key
-            && let Some(kept) = source.kept(key)
-        {
-            return Ok(Checked::Kept(kept));
         }
         Ok(Checked::Run(decl))
     }
@@ -1045,11 +1079,17 @@ impl Registry {
                 }
             }
         };
-        // Refused at the gate: the caller hears it now, and its wait goes at once.
+        // Refused at the gate: the caller hears it now, its wait goes at once, and its key of
+        // request, which nothing ran, too.
         envelope.fail(refused);
         envelope.release_prepared();
-        if waits && let Some(source) = source {
-            source.drop_wait(envelope.invocation);
+        if let Some(source) = source {
+            if waits {
+                source.drop_wait(envelope.invocation);
+            }
+            if let Some(key) = envelope.request_key.as_deref() {
+                source.drop_key(key, envelope.invocation);
+            }
         }
         CallTicket::Ready(envelope)
     }

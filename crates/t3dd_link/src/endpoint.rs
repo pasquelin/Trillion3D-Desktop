@@ -29,11 +29,11 @@ use std::time::{Duration, Instant};
 
 use mio::net::{TcpListener, TcpStream};
 use mio::{Events, Interest, Poll, Token, Waker};
-use t3dd_base::TrackId;
+use t3dd_base::{ErrorMessage, MessageArgs, MessageTemplate, TrackId};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandError, Envelope,
-    InvocationId, MAIN_TRACK, NearestWait, OutboundWaker, Registry, codes as command_codes,
-    source_ended,
+    InvocationId, MAIN_TRACK, NearestWait, OutboundWaker, PlayKind, Registry, Scope,
+    codes as command_codes, source_ended,
 };
 
 use crate::announce::{AnnouncedTransport, HostAnnouncement};
@@ -270,6 +270,15 @@ impl Stream {
         }
     }
 
+    /// The buffer of sending the system holds for it, when the system says.
+    fn send_buffer_bytes(&self) -> Option<u64> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => system::send_buffer_bytes(stream),
+            Self::Tcp(stream) => system::send_buffer_bytes(stream),
+        }
+    }
+
     /// Sends what it is given at once on the loopback of TCP, never held back to join what
     /// follows: an answer is small and its client waits for it. Nothing to ask of a socket of
     /// the Unix domain.
@@ -323,9 +332,10 @@ struct Connection {
     terminal: bool,
     /// The nearest deadline of the waits of its source.
     nearest: Option<NearestWait>,
-    /// The calls waiting for their envelope: the invocation, and the number its client gave.
-    pending: Vec<(InvocationId, u64)>,
-    /// The tracks its source called on: its end is marked on each when it is forgotten.
+    /// The calls waiting for their envelope.
+    pending: Vec<Awaited>,
+    /// The tracks whose queue took a game action of its source: its end is marked on each when
+    /// it is forgotten. Only tracks open, each once.
     tracks: Vec<TrackId>,
     /// To close once what it has to write is written: a refusal ends it.
     closing: bool,
@@ -333,6 +343,25 @@ struct Connection {
     input_ended: bool,
     /// Its socket failed, or its peer is gone.
     gone: bool,
+}
+
+/// A call waiting for its envelope.
+struct Awaited {
+    /// The invocation whose envelope answers it: its own, or the first call of its key of
+    /// request still in flight, which it joined.
+    invocation: InvocationId,
+    /// The number its client gave.
+    id: u64,
+    /// Its key of request: given back with an answer that comes without it (the end of a wait
+    /// of its source), so that the answer is kept under it.
+    key: Option<Box<str>>,
+}
+
+/// The bounds an answer is held to: the bound of a message, and what a key of request keeps.
+#[derive(Clone, Copy)]
+struct AnswerBounds {
+    message: u64,
+    keys: u64,
 }
 
 impl Connection {
@@ -414,18 +443,28 @@ impl Connection {
         self.closing |= closing;
     }
 
-    /// The answer to the call `id`, kept under its key of request: `envelope` as JSON; or, past
-    /// `most`, a refusal that says the call was applied, kept in its place, so that a key never
-    /// holds an answer longer than what the connection writes.
-    fn answer(&mut self, registry: &Registry, id: u64, envelope: &Envelope, most: u64) {
+    /// The answer to the call `id`, kept under its key of request with the length of its
+    /// message: `envelope` as JSON; or, past the bound of a message, a refusal that says the
+    /// call was applied, kept in its place, so that a key never holds an answer longer than what
+    /// the connection writes; an answer past what a key keeps is written, and kept as that
+    /// refusal. An envelope that cannot be written is refused, and kept all the same: its call
+    /// ran, and a call again under its key must find an answer, never wait for one.
+    fn answer(&mut self, registry: &Registry, id: u64, envelope: &Envelope, bounds: AnswerBounds) {
         if envelope.error_code() == Some(crate::codes::ANSWER_TOO_LARGE) {
             // The refusal kept for a key: said again, never applied again.
-            self.refuse_too_large(id);
+            let why = envelope
+                .error
+                .as_ref()
+                .map_or(TooLargeFor::Message.text(), |error| {
+                    error.0.message.template().text
+                });
+            self.refuse(Some(id), crate::codes::ANSWER_TOO_LARGE, why, false);
             return;
         }
         let mut message = wire::start_answer(&mut self.outbox, id);
         let written = envelope.write_json(registry, message.body());
         let head = message.head_bytes();
+        let length = u64::try_from(message.length()).unwrap_or(u64::MAX);
         let refusal;
         let kept = if written.is_err() {
             message.abandon();
@@ -435,32 +474,32 @@ impl Connection {
                 "the envelope could not be written",
                 false,
             );
-            None
-        } else if message.end(most) {
-            Some(envelope)
+            (envelope, length)
+        } else if message.end(bounds.message) {
+            if length > bounds.keys {
+                refusal = too_large_in_place_of(envelope, TooLargeFor::Keys);
+                (&refusal, TooLargeFor::Keys.bytes())
+            } else {
+                (envelope, length)
+            }
         } else {
             // The answer taken back, the room it took is given back down to what the longest
             // answer admitted needs: one cost, on this rare path.
-            let room = usize::try_from(most).map_or(usize::MAX, |most| most.saturating_add(head));
+            let room = usize::try_from(bounds.message)
+                .map_or(usize::MAX, |most| most.saturating_add(head));
             self.outbox.shrink_to(room);
-            self.refuse_too_large(id);
-            refusal = too_large_in_place_of(envelope);
-            Some(&refusal)
+            self.refuse(
+                Some(id),
+                crate::codes::ANSWER_TOO_LARGE,
+                TooLargeFor::Message.text(),
+                false,
+            );
+            refusal = too_large_in_place_of(envelope, TooLargeFor::Message);
+            (&refusal, TooLargeFor::Message.bytes())
         };
-        if let (Some(kept), Some(source)) = (kept, self.source.as_mut()) {
-            source.remember(kept);
+        if let Some(source) = self.source.as_mut() {
+            source.remember(kept.0, kept.1);
         }
-    }
-
-    /// Refuses the call `id` whose answer is longer than `link.max_message_bytes`: it was
-    /// applied.
-    fn refuse_too_large(&mut self, id: u64) {
-        self.refuse(
-            Some(id),
-            crate::codes::ANSWER_TOO_LARGE,
-            "the call was applied, and its answer is longer than link.max_message_bytes: do not call it again; ask for its result in smaller parts",
-            false,
-        );
     }
 }
 
@@ -486,6 +525,9 @@ pub struct Endpoint {
     connections: Vec<Option<Connection>>,
     /// The sources of connections gone, kept for their keys of request, the oldest first.
     retired: VecDeque<Retired>,
+    /// Where an answer no call waits for on its connection is measured before it is kept
+    /// under its key: after a cut alone; given back down to the room of a connection.
+    measure: Vec<u8>,
     /// The files it made, removed when it goes: declared last, so that the sockets close first.
     _files: MadeFiles,
 }
@@ -580,6 +622,7 @@ impl Endpoint {
             accept_again: false,
             connections: Vec::new(),
             retired: VecDeque::new(),
+            measure: Vec::new(),
             _files: made,
         })
     }
@@ -674,6 +717,14 @@ impl Endpoint {
         self.announcement.max_message_bytes
     }
 
+    /// The bounds of an answer: the one of a message, and what a key of request keeps.
+    fn answer_bounds(&self) -> AnswerBounds {
+        AnswerBounds {
+            message: self.bound(),
+            keys: self.settings.request_keys_bytes(),
+        }
+    }
+
     /// The places of connections, from `link.max_connections`.
     fn places(&self) -> usize {
         usize::try_from(self.settings.max_connections()).unwrap_or(usize::MAX)
@@ -694,14 +745,14 @@ impl Endpoint {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(settings) = taken {
-            let kept = keys_kept(&settings);
+            let (kept, bytes) = (keys_kept(&settings), settings.request_keys_bytes());
             let open = self
                 .connections
                 .iter_mut()
                 .flatten()
                 .filter_map(|connection| connection.source.as_mut());
             for source in open.chain(self.retired.iter_mut().map(|retired| &mut retired.source)) {
-                source.keep_request_keys(kept);
+                source.keep_request_keys(kept, bytes);
             }
             self.settings = settings;
             self.forget_past_the_places();
@@ -863,12 +914,12 @@ impl Endpoint {
         let rank = counters.accepted.fetch_add(1, Ordering::Relaxed);
         counters.open.fetch_add(1, Ordering::Relaxed);
         let greeting = Duration::from_millis(u64::from(self.settings.greeting_timeout_ms()));
-        let room = usize::try_from(
-            self.settings
-                .socket_buffer_bytes()
-                .max(crate::SOCKET_BUFFER_LEAST),
-        )
-        .unwrap_or(usize::MAX);
+        // At 0, the buffers of the system: the room is the one it holds, read once.
+        let asked = self.settings.socket_buffer_bytes();
+        let room = room_of(
+            asked,
+            (asked == 0).then(|| stream.send_buffer_bytes()).flatten(),
+        );
         self.connections[slot] = Some(Connection::new(stream, token, rank, now + greeting, room));
         self.read_from(slot, now);
     }
@@ -1224,7 +1275,10 @@ impl Endpoint {
                 ))
             }
         };
-        source.keep_request_keys(keys_kept(&self.settings));
+        source.keep_request_keys(
+            keys_kept(&self.settings),
+            self.settings.request_keys_bytes(),
+        );
         connection.nearest = Some(source.nearest_wait());
         wire::write_welcome(
             &mut connection.outbox,
@@ -1276,7 +1330,7 @@ impl Endpoint {
     /// A call: through the one gate with the source of the connection; its envelope now, or
     /// later through the outbound queue or a service of the waits.
     fn call(&mut self, slot: usize, header: &CallHeader, args: &str) {
-        let most = self.bound();
+        let bounds = self.answer_bounds();
         let registry = &self.registry;
         let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
             return;
@@ -1295,38 +1349,52 @@ impl Endpoint {
         if header.track.is_some() {
             request = request.on(track);
         }
-        if !connection.tracks.contains(&track) {
-            connection.tracks.push(track);
-        }
         if header.dry_run {
             request = request.dry_run();
         }
         if let Some(key) = header.request_key.as_deref() {
             request = request.key(key);
         }
+        let awaited = |invocation| Awaited {
+            invocation,
+            id: header.id,
+            key: header.request_key.as_deref().map(Box::from),
+        };
         match registry.call(source, request) {
             CallTicket::Ready(envelope) if envelope.answer_follows => {
-                connection.pending.push((envelope.invocation, header.id));
+                connection.pending.push(awaited(envelope.invocation));
             }
-            CallTicket::Ready(envelope) => connection.answer(registry, header.id, &envelope, most),
-            CallTicket::Queued(invocation) => connection.pending.push((invocation, header.id)),
+            CallTicket::Ready(envelope) => {
+                connection.answer(registry, header.id, &envelope, bounds);
+            }
+            CallTicket::Queued(invocation) => {
+                connection.pending.push(awaited(invocation));
+                if let Some(took) = game_action_track(registry, &header.name, track)
+                    && !connection.tracks.contains(&took)
+                {
+                    connection.tracks.push(took);
+                }
+            }
         }
     }
 
     /// Hands every envelope that waits for the endpoint to its connection.
     fn route_outbound(&mut self) {
-        while let Some(envelope) = self.registry.take_outbound() {
-            self.route(&envelope);
+        while let Some(mut envelope) = self.registry.take_outbound() {
+            self.route(&mut envelope);
         }
     }
 
-    /// Hands `envelope` to the connection whose source made the call: kept under its key of
-    /// request first, then written when the call waits on this connection. A source taken back
-    /// after a cut keeps the answer of a call made before the cut, which its client asks again
-    /// by its key. The source of a connection gone keeps it the same way; an answer nobody can
-    /// ask again is counted unclaimed.
-    fn route(&mut self, envelope: &Envelope) {
-        let most = self.bound();
+    /// Hands `envelope` to the connection whose source made the call, written to every call
+    /// that waits for it there — the call itself, and the calls again that joined it under its
+    /// key of request — and kept under that key. An answer that comes without its key (the end
+    /// of a wait of the source) takes the key of the call it answers. A source taken back after
+    /// a cut keeps the answer of a call made before the cut, which its client asks again by its
+    /// key; the source of a connection gone keeps it the same way, measured first; an answer
+    /// nobody can ask again is counted unclaimed.
+    fn route(&mut self, envelope: &mut Envelope) {
+        let bounds = self.answer_bounds();
+        let room = room_of(self.settings.socket_buffer_bytes(), None);
         let owner = envelope.invocation.source;
         let registry = &self.registry;
         let unclaimed = &self.shared.counters.unclaimed;
@@ -1336,40 +1404,45 @@ impl Endpoint {
                 .as_ref()
                 .is_some_and(|source| source.id() == owner)
         });
-        if let Some(connection) = connection {
-            let waited = connection
-                .pending
-                .iter()
-                .position(|(invocation, _)| *invocation == envelope.invocation);
-            // A marked answer announces its answer of end, which comes the same way.
-            if envelope.answer_follows {
-                if waited.is_none() {
-                    unclaimed.fetch_add(1, Ordering::Relaxed);
-                }
-                return;
-            }
-            match waited {
-                Some(at) => {
-                    let (_, id) = connection.pending.swap_remove(at);
-                    connection.answer(registry, id, envelope, most);
-                }
-                None if envelope.request_key.is_none() => {
-                    unclaimed.fetch_add(1, Ordering::Relaxed);
-                }
-                None => {
-                    if let Some(source) = connection.source.as_mut() {
-                        source.remember(envelope);
+        let source = match connection {
+            Some(connection) => {
+                let invocation = envelope.invocation;
+                let waits = |awaited: &Awaited| awaited.invocation == invocation;
+                // A marked answer announces its answer of end, which comes the same way.
+                if envelope.answer_follows {
+                    if !connection.pending.iter().any(waits) {
+                        unclaimed.fetch_add(1, Ordering::Relaxed);
                     }
+                    return;
+                }
+                let mut answered = false;
+                while let Some(at) = connection.pending.iter().position(waits) {
+                    let awaited = connection.pending.swap_remove(at);
+                    if envelope.request_key.is_none() {
+                        envelope.request_key = awaited.key.map(String::from);
+                    }
+                    connection.answer(registry, awaited.id, envelope, bounds);
+                    answered = true;
+                }
+                if answered {
+                    return;
+                }
+                connection.source.as_deref_mut()
+            }
+            None => self
+                .retired
+                .iter_mut()
+                .find(|retired| retired.source.id() == owner)
+                .map(|retired| &mut *retired.source),
+        };
+        match source {
+            Some(source) if envelope.request_key.is_some() => {
+                let (refusal, bytes) = measured(&mut self.measure, registry, envelope, bounds);
+                source.remember(refusal.as_ref().unwrap_or(envelope), bytes);
+                if self.measure.capacity() > room {
+                    self.measure.shrink_to(room);
                 }
             }
-            return;
-        }
-        match self
-            .retired
-            .iter_mut()
-            .find(|retired| retired.source.id() == owner)
-        {
-            Some(retired) if envelope.request_key.is_some() => retired.source.remember(envelope),
             _ => {
                 unclaimed.fetch_add(1, Ordering::Relaxed);
             }
@@ -1391,8 +1464,8 @@ impl Endpoint {
                 answered.extend(self.registry.service_waits(source));
             }
         }
-        for envelope in answered {
-            self.route(&envelope);
+        for mut envelope in answered {
+            self.route(&mut envelope);
         }
     }
 
@@ -1503,19 +1576,113 @@ struct Retired {
     tracks: Vec<TrackId>,
 }
 
-/// What a key of request keeps of a call whose answer is longer than `link.max_message_bytes`:
-/// its refusal, which says it was applied, in the place of its envelope.
-fn too_large_in_place_of(envelope: &Envelope) -> Envelope {
+/// The bound an answer passed.
+#[derive(Clone, Copy)]
+enum TooLargeFor {
+    /// `link.max_message_bytes`: it is not written.
+    Message,
+    /// `link.request_keys_bytes`: it is written, never kept.
+    Keys,
+}
+
+/// The refusal of an answer past `link.max_message_bytes`.
+static PAST_THE_MESSAGE: MessageTemplate = MessageTemplate::checked(
+    "the call was applied, and its answer is longer than link.max_message_bytes: do not call it again; ask for its result in smaller parts",
+    &[],
+    None,
+    None,
+);
+
+/// What a key of request keeps of an answer past `link.request_keys_bytes`.
+static PAST_THE_KEYS: MessageTemplate = MessageTemplate::checked(
+    "the call was applied, and its answer is longer than what a key of request keeps (link.request_keys_bytes): do not call it again; read its result again",
+    &[],
+    None,
+    None,
+);
+
+impl TooLargeFor {
+    /// The template of its refusal.
+    fn template(self) -> &'static MessageTemplate {
+        match self {
+            Self::Message => &PAST_THE_MESSAGE,
+            Self::Keys => &PAST_THE_KEYS,
+        }
+    }
+
+    /// The text of its refusal.
+    fn text(self) -> &'static str {
+        self.template().text
+    }
+
+    /// What its refusal takes, kept under a key: the length of its text.
+    fn bytes(self) -> u64 {
+        u64::try_from(self.text().len()).unwrap_or(u64::MAX)
+    }
+}
+
+/// What a key of request keeps of a call whose answer is past `past`: its refusal, which says
+/// it was applied, in the place of its envelope.
+fn too_large_in_place_of(envelope: &Envelope, past: TooLargeFor) -> Envelope {
     let mut kept = Envelope::link_interrupted(envelope.invocation);
     kept.track = envelope.track;
     kept.request_key.clone_from(&envelope.request_key);
     kept.error = Some(CommandError::new(
         crate::codes::ANSWER_TOO_LARGE,
-        t3dd_base::message!(
-            "the call was applied, and its answer is longer than link.max_message_bytes"
-        ),
+        ErrorMessage::Encoded {
+            template: past.template(),
+            args: MessageArgs::EMPTY,
+        },
     ));
     kept
+}
+
+/// What a key of request keeps of `envelope`, measured in `measure` as the message that would
+/// answer it: the envelope itself and that length (`None`), or the refusal that takes its place
+/// past a bound and its length. An envelope that cannot be written is kept all the same: its
+/// call ran.
+fn measured(
+    measure: &mut Vec<u8>,
+    registry: &Registry,
+    envelope: &Envelope,
+    bounds: AnswerBounds,
+) -> (Option<Envelope>, u64) {
+    measure.clear();
+    let mut message = wire::start_answer(measure, 0);
+    let _written = envelope.write_json(registry, message.body());
+    let length = u64::try_from(message.length()).unwrap_or(u64::MAX);
+    message.abandon();
+    let past = if length > bounds.message {
+        TooLargeFor::Message
+    } else if length > bounds.keys {
+        TooLargeFor::Keys
+    } else {
+        return (None, length);
+    };
+    (Some(too_large_in_place_of(envelope, past)), past.bytes())
+}
+
+/// The track whose queue took a call of `name` asked on `track`, when it is a game action: the
+/// main track for a command of the whole session. Its source holds places there, given back
+/// when it is forgotten.
+fn game_action_track(registry: &Registry, name: &str, track: TrackId) -> Option<TrackId> {
+    let decl = registry.find(name).and_then(|id| registry.decl(id))?;
+    (decl.play == PlayKind::Input).then_some(if decl.scope == Scope::Global {
+        MAIN_TRACK
+    } else {
+        track
+    })
+}
+
+/// The room a connection keeps once empty: `asked` (`link.socket_buffer_bytes`), or, at 0, the
+/// buffer the system holds for its socket when read; at least the least the setting asks.
+fn room_of(asked: u64, system: Option<u64>) -> usize {
+    let bytes = if asked == 0 {
+        system.unwrap_or(crate::SOCKET_BUFFER_LEAST)
+    } else {
+        asked
+    };
+    usize::try_from(bytes.max(crate::SOCKET_BUFFER_LEAST)).unwrap_or(usize::MAX)
 }
 
 /// The bounds of a message read: `link.greeting_max_bytes` until a connection greeted,

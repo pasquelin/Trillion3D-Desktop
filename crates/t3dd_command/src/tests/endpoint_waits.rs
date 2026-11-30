@@ -594,24 +594,41 @@ fn the_approved_calls_are_counted_until_their_source_takes_them() -> Outcome {
 }
 
 #[test]
-fn a_marked_answer_replayed_by_its_key_carries_no_mark() -> Outcome {
+fn a_marked_answer_keeps_its_key_in_flight_and_its_end_is_kept() -> Outcome {
     let registry = registry()?;
     let mut source = linked_agent(11);
-    source.keep_request_keys(1);
-    let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{LONG_WAIT_MS}}}");
+    source.keep_request_keys(1, u64::MAX);
+    let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{SHORT_WAIT_MS}}}");
     let call = || CallRequest::json("event.read", &args).key("again");
     let first = registry
         .call(&mut source, call())
         .ready()
         .ok_or("at once")?;
     assert!(first.answer_follows, "{first:?}");
-    source.remember(&first);
-    // Called again with the same key: the answer kept, which no wait answers again.
+    source.remember(&first, 0);
+    // Called again while its wait holds: it joins the first call, and reads nothing.
+    assert!(matches!(
+        registry.call(&mut source, call()),
+        CallTicket::Queued(joined) if joined == first.invocation
+    ));
+    // The answer of end, its deadline passed, given back with the key of its call as its host
+    // does: kept, and given to a call again, without the mark.
+    let mut end = looked_for("the end of the read", || {
+        registry
+            .service_waits(&mut source)
+            .into_iter()
+            .find(|answered| answered.invocation == first.invocation)
+    })?;
+    end.request_key.clone_from(&first.request_key);
+    source.remember(&end, 0);
     let again = registry
         .call(&mut source, call())
         .ready()
-        .ok_or("at once")?;
-    assert_eq!(again.invocation, first.invocation);
+        .ok_or("the answer kept")?;
+    assert_eq!(
+        (again.invocation, again.status),
+        (first.invocation, Status::Done)
+    );
     assert!(!again.answer_follows, "{again:?}");
     Ok(())
 }

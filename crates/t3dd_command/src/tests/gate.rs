@@ -276,7 +276,7 @@ fn retry_with_same_key_does_not_reapply() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
-    source.keep_request_keys(8);
+    source.keep_request_keys(8, u64::MAX);
     let ticket = registry.call(
         &mut source,
         CallRequest::json("demo.set", "{\"value\":3}").key("k1"),
@@ -284,7 +284,7 @@ fn retry_with_same_key_does_not_reapply() -> Outcome {
     assert!(matches!(ticket, CallTicket::Queued(_)));
     track.step(&registry);
     for envelope in drain(&registry) {
-        source.remember(&envelope);
+        source.remember(&envelope, 0);
     }
     track.world.value = 99;
     let again = ready(registry.call(
@@ -675,5 +675,403 @@ fn approved_call_outlives_its_time_and_is_approved_once() -> Outcome {
     );
     track.step(&registry);
     assert_eq!(track.world.value, 0);
+    Ok(())
+}
+
+/// The places of keys of request of the sources of the tests of keys: more than they use.
+const KEYS: usize = 8;
+
+/// A source of the interface that keeps its keys of request, without a bound in bytes.
+fn keeping() -> CallSource {
+    let mut source = interface();
+    source.keep_request_keys(KEYS, u64::MAX);
+    source
+}
+
+/// The arguments of `demo.set` of `value`.
+fn value_args(value: i64) -> String {
+    format!("{{\"value\":{value}}}")
+}
+
+/// Every envelope its host gives back, handed to `source`.
+#[expect(
+    clippy::vec_box,
+    reason = "the boxes of the outbound queue, as `drain` gives them"
+)]
+fn remember_all(registry: &Registry, source: &mut CallSource) -> Vec<Box<Envelope>> {
+    let answered = drain(registry);
+    for envelope in &answered {
+        source.remember(envelope, 0);
+    }
+    answered
+}
+
+/// An agent whose `destroy` waits for a person, keeping its keys of request.
+fn agent_under_confirmation() -> CallSource {
+    let mut agent = CallSource::new(
+        2,
+        CallOrigin::Link,
+        Grants::NONE
+            .grant(Effect::Observe)
+            .under_confirmation(Effect::Destroy),
+        (AuthorKind::Agent, 1),
+        false,
+    );
+    agent.keep_request_keys(KEYS, u64::MAX);
+    agent
+}
+
+#[test]
+fn a_call_again_with_a_key_in_flight_joins_the_first() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = keeping();
+    let args = value_args(3);
+    let set = || CallRequest::json("demo.set", &args).key("k1");
+    let CallTicket::Queued(first) = registry.call(&mut source, set()) else {
+        return Err("queued for the boundary".into());
+    };
+    // Called again before the boundary: the same call, not a second one.
+    assert!(matches!(
+        registry.call(&mut source, set()),
+        CallTicket::Queued(again) if again == first
+    ));
+    assert_eq!(track.step(&registry).applied, 1);
+    let answered = remember_all(&registry, &mut source);
+    assert_eq!(answered.len(), 1);
+    // Answered: a call again gives the answer kept.
+    assert_eq!(ready(registry.call(&mut source, set()))?.invocation, first);
+    assert_eq!(track.step(&registry).applied, 0);
+    Ok(())
+}
+
+#[test]
+fn a_call_again_while_its_job_runs_starts_no_second_job() -> Outcome {
+    let registry = registry()?;
+    let runner = std::sync::Arc::new(RecordingRunner::default());
+    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+    let mut source = keeping();
+    let run = || {
+        CallRequest::json("demo.run", "{}")
+            .key("job")
+            .wait(crate::settings::defaults::JOB_WAIT_MAX_MS)
+    };
+    let CallTicket::Queued(first) = registry.call(&mut source, run()) else {
+        return Err("the call waits for its job".into());
+    };
+    assert!(matches!(
+        registry.call(&mut source, run()),
+        CallTicket::Queued(again) if again == first
+    ));
+    let started = || runner.bands.lock().map_or(0, |bands| bands.len());
+    assert_eq!(started(), 1);
+    while runner.run_once(&registry) > 0 {}
+    let answered = remember_all(&registry, &mut source);
+    assert!(
+        answered
+            .iter()
+            .any(|envelope| envelope.invocation == first && envelope.status == Status::Done)
+    );
+    let kept = ready(registry.call(&mut source, run()))?;
+    assert_eq!((kept.invocation, kept.status), (first, Status::Done));
+    assert_eq!(started(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_parked_call_again_asks_no_second_confirmation() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    track.world.value = 7;
+    let mut agent = agent_under_confirmation();
+    let remove = || CallRequest::json("demo.remove", "{}").key("rm");
+    let asked = ready(registry.call(&mut agent, remove()))?;
+    assert_eq!(asked.error_code(), Some(codes::NEEDS_CONFIRMATION));
+    agent.remember(&asked, 0);
+    // Called again while it waits for a person: joined, never asked twice.
+    assert!(matches!(
+        registry.call(&mut agent, remove()),
+        CallTicket::Queued(again) if again == asked.invocation
+    ));
+    let waiting = registry.confirmations.waiting(0);
+    assert_eq!(waiting.len(), 1);
+    let token = waiting.first().map(|parked| parked.token).ok_or("parked")?;
+    let mut person = interface();
+    let approved = ready(registry.call(
+        &mut person,
+        CallRequest::json(
+            "confirmation.approve",
+            &format!("{{\"token\":\"{token:x}\"}}"),
+        ),
+    ))?;
+    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    let _taken = registry.service_waits(&mut agent);
+    track.step(&registry);
+    assert_eq!(track.world.value, 0);
+    let answered = remember_all(&registry, &mut agent);
+    assert!(
+        answered
+            .iter()
+            .any(|envelope| envelope.invocation == asked.invocation)
+    );
+    let kept = ready(registry.call(&mut agent, remove()))?;
+    assert_eq!(kept.invocation, asked.invocation);
+    assert!(registry.confirmations.waiting(0).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_full_table_of_keys_in_flight_says_busy() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    source.keep_request_keys(1, u64::MAX);
+    let first_args = value_args(1);
+    let CallTicket::Queued(_) = registry.call(
+        &mut source,
+        CallRequest::json("demo.set", &first_args).key("a"),
+    ) else {
+        return Err("queued".into());
+    };
+    // The one place in flight: another key is refused, worth retrying, and nothing runs.
+    let args = value_args(2);
+    let other = || CallRequest::json("demo.set", &args).key("b");
+    let refused = ready(registry.call(&mut source, other()))?;
+    assert_eq!(refused.error_code(), Some(codes::BUSY));
+    assert!(
+        refused
+            .error
+            .as_ref()
+            .is_some_and(|error| error.0.retryable)
+    );
+    source.remember(&refused, 0);
+    assert_eq!(track.step(&registry).applied, 1);
+    remember_all(&registry, &mut source);
+    // The first answered and kept, its place goes to the next key, which runs.
+    assert!(matches!(
+        registry.call(&mut source, other()),
+        CallTicket::Queued(_)
+    ));
+    assert_eq!(track.step(&registry).applied, 1);
+    assert_eq!(track.world.value, 2);
+    Ok(())
+}
+
+#[test]
+fn a_key_keeps_no_busy_refusal() -> Outcome {
+    let capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    let mut values = settings();
+    values.inbound_capacity = capacity;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = keeping();
+    for value in 0..capacity {
+        let args = value_args(i64::from(value));
+        assert!(matches!(
+            registry.call(&mut source, CallRequest::json("demo.set", &args)),
+            CallTicket::Queued(_)
+        ));
+    }
+    let args = value_args(-1);
+    let keyed = || CallRequest::json("demo.set", &args).key("full");
+    let refused = ready(registry.call(&mut source, keyed()))?;
+    assert_eq!(refused.error_code(), Some(codes::BUSY));
+    source.remember(&refused, 0);
+    track.step(&registry);
+    remember_all(&registry, &mut source);
+    // Called again as `busy` advises: it runs.
+    assert!(matches!(
+        registry.call(&mut source, keyed()),
+        CallTicket::Queued(_)
+    ));
+    track.step(&registry);
+    assert_eq!(track.world.value, -1);
+    Ok(())
+}
+
+#[test]
+fn a_key_keeps_no_dry_run() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = keeping();
+    let args = value_args(5);
+    let call = || CallRequest::json("demo.set", &args).key("plan");
+    let planned = registry.call(&mut source, call().dry_run());
+    if let CallTicket::Ready(envelope) = &planned {
+        source.remember(envelope, 0);
+    }
+    track.step(&registry);
+    remember_all(&registry, &mut source);
+    assert_eq!(track.world.value, 0);
+    // The call itself, under the key of its dry run: applied.
+    assert!(matches!(
+        registry.call(&mut source, call()),
+        CallTicket::Queued(_)
+    ));
+    track.step(&registry);
+    assert_eq!(track.world.value, 5);
+    Ok(())
+}
+
+#[test]
+fn a_dry_run_reads_no_kept_key() -> Outcome {
+    let registry = registry()?;
+    let mut source = keeping();
+    let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("done");
+    let first = ready(registry.call(&mut source, call()))?;
+    source.remember(&first, 0);
+    // A dry run under a key kept: its plan, never the answer kept.
+    let planned = ready(registry.call(&mut source, call().dry_run()))?;
+    assert_ne!(planned.invocation, first.invocation);
+    assert!(planned.result_as::<crate::decl::Plan>().is_some());
+    Ok(())
+}
+
+#[test]
+fn a_key_keeps_no_refusal_of_the_gate() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = keeping();
+    let wrong = ready(registry.call(
+        &mut source,
+        CallRequest::json("demo.set", "{\"value\":2000000}").key("fix"),
+    ))?;
+    assert_eq!(wrong.error_code(), Some(codes::INVALID_ARGUMENTS));
+    source.remember(&wrong, 0);
+    // The arguments right, on a track nobody opened: refused at the queue, nothing ran.
+    let args = value_args(6);
+    let elsewhere = ready(
+        registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &args)
+                .key("fix")
+                .on(TrackId::from_raw(MAIN.to_raw() + 1)),
+        ),
+    )?;
+    assert_eq!(elsewhere.error_code(), Some(codes::NOT_FOUND));
+    source.remember(&elsewhere, 0);
+    // On its track, under the same key: applied.
+    assert!(matches!(
+        registry.call(&mut source, CallRequest::json("demo.set", &args).key("fix")),
+        CallTicket::Queued(_)
+    ));
+    track.step(&registry);
+    assert_eq!(track.world.value, 6);
+    Ok(())
+}
+
+#[test]
+fn a_retryable_end_frees_its_key() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, MAIN)?;
+    let mut source = keeping();
+    let args = value_args(7);
+    let call = || CallRequest::json("demo.set", &args).key("again");
+    let CallTicket::Queued(first) = registry.call(&mut source, call()) else {
+        return Err("queued".into());
+    };
+    // Its end refused, worth retrying, as a boundary refuses a call it cannot take.
+    let mut end = Envelope::new(first, MAIN, source.origin, source.author);
+    end.request_key = Some("again".to_owned());
+    end.fail(registry.busy(MAIN));
+    source.remember(&end, 0);
+    // Nothing ran: a call again runs.
+    assert!(matches!(
+        registry.call(&mut source, call()),
+        CallTicket::Queued(again) if again != first
+    ));
+    Ok(())
+}
+
+#[test]
+fn kept_answers_stay_within_their_bytes() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let bound = 100;
+    source.keep_request_keys(KEYS, bound);
+    let mut first = Vec::new();
+    for (key, value) in [("flight", 1), ("old", 2), ("new", 3)] {
+        let args = value_args(value);
+        match registry.call(&mut source, CallRequest::json("demo.set", &args).key(key)) {
+            CallTicket::Queued(invocation) => first.push(invocation),
+            CallTicket::Ready(_) => return Err("queued".into()),
+        }
+    }
+    track.step(&registry);
+    let answered = drain(&registry);
+    // `old`, then `new`, each of 60 bytes: past the bound, the oldest kept goes; `flight`, in
+    // flight, holds no byte and stays.
+    for key in ["old", "new"] {
+        let envelope = answered
+            .iter()
+            .find(|envelope| envelope.request_key.as_deref() == Some(key))
+            .ok_or("answered")?;
+        source.remember(envelope, bound * 3 / 5);
+    }
+    let id = registry.find("demo.set");
+    assert!(matches!(
+        source.look_up_key("old", id),
+        crate::endpoint::KeyLookup::Unknown(_)
+    ));
+    assert!(matches!(
+        source.look_up_key("new", id),
+        crate::endpoint::KeyLookup::Kept(_)
+    ));
+    assert!(matches!(
+        source.look_up_key("flight", id),
+        crate::endpoint::KeyLookup::Running(invocation) if Some(&invocation) == first.first()
+    ));
+    assert!(source.request_keys_held <= bound);
+    Ok(())
+}
+
+#[test]
+fn an_expired_confirmation_frees_its_key() -> Outcome {
+    let registry = registry()?;
+    let mut agent = agent_under_confirmation();
+    let remove = || CallRequest::json("demo.remove", "{}").key("late");
+    let asked = ready(registry.call(&mut agent, remove()))?;
+    assert_eq!(asked.error_code(), Some(codes::NEEDS_CONFIRMATION));
+    agent.remember(&asked, 0);
+    // A smaller table lets the call go, told as no person confirmed it in time.
+    let mut let_go = Vec::new();
+    registry.confirmations.resize(0, &mut let_go);
+    registry.tell_expired(let_go);
+    let answered = remember_all(&registry, &mut agent);
+    assert!(
+        answered
+            .iter()
+            .any(|envelope| envelope.invocation == asked.invocation
+                && envelope.error_code() == Some(codes::CONFIRMATION_EXPIRED))
+    );
+    // Nothing was done: a call again asks a person again.
+    registry.confirmations.resize(1, &mut Vec::new());
+    let again = ready(registry.call(&mut agent, remove()))?;
+    assert_ne!(again.invocation, asked.invocation);
+    assert_eq!(again.error_code(), Some(codes::NEEDS_CONFIRMATION));
+    Ok(())
+}
+
+#[test]
+fn a_key_of_another_command_is_refused() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = keeping();
+    let args = value_args(8);
+    let read = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("one");
+    let CallTicket::Queued(_) =
+        registry.call(&mut source, CallRequest::json("demo.set", &args).key("one"))
+    else {
+        return Err("queued".into());
+    };
+    // In flight for `demo.set`: another command under its key is refused, and joins nothing.
+    let refused = ready(registry.call(&mut source, read()))?;
+    assert_eq!(refused.error_code(), Some(codes::INVALID_ARGUMENTS));
+    track.step(&registry);
+    remember_all(&registry, &mut source);
+    // Kept for `demo.set`: refused the same.
+    let refused = ready(registry.call(&mut source, read()))?;
+    assert_eq!(refused.error_code(), Some(codes::INVALID_ARGUMENTS));
     Ok(())
 }
