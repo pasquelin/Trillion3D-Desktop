@@ -22,8 +22,8 @@ pub(crate) use set::SET;
 pub(crate) const MODULE_NAME: &str = "gpu";
 
 /// The status of a module that has no state in the world: blocked, as the board of the modules
-/// says, missing what it names, and where the verdict of each adapter is read; off, the
-/// refusal that says where a switch-on that failed is; `missing` otherwise.
+/// says, missing what it names, and where the verdict of each adapter is read; else the
+/// refusal of the other commands (`refusal_for`).
 fn status_without_state(
     registry: &Registry,
     missing: CommandError,
@@ -35,8 +35,7 @@ fn status_without_state(
             hint_command: READ_THE_JOURNAL.to_owned(),
             ..GpuStatus::default()
         }),
-        Some(ModuleState::Off) => Err(off_refusal()),
-        _ => Err(missing),
+        state => Err(refusal_for(state, missing)),
     }
 }
 
@@ -52,15 +51,21 @@ static BLOCKED_ANSWER: MessageTemplate = MessageTemplate::checked(
     Some(READ_THE_JOURNAL),
 );
 
-/// The refusal of a command that reads the state of the module when it has none: blocked, the
-/// answer that says where the verdict of each adapter is; off, the one of `gpu.status`;
-/// `missing` otherwise.
+/// The refusal of a command that reads the state of the module when it has none, by the state
+/// the board of the modules says.
 fn refusal_without_state(registry: &Registry, missing: CommandError) -> CommandError {
-    match module_state(registry) {
+    refusal_for(module_state(registry), missing)
+}
+
+/// The refusal of a command that reads the state of the module when it has none, the module in
+/// `state`: blocked, the answer that says where the verdict of each adapter is; off, the one
+/// that says where a switch-on that failed is; `missing` otherwise.
+fn refusal_for(state: Option<ModuleState>, missing: CommandError) -> CommandError {
+    match state {
         Some(ModuleState::Blocked { .. }) => {
             plain_refusal(t3dd_command::codes::UNAVAILABLE, &BLOCKED_ANSWER)
         }
-        Some(ModuleState::Off) => off_refusal(),
+        Some(ModuleState::Off) => plain_refusal(t3dd_command::codes::MODULE_OFF, &OFF_ANSWER),
         _ => missing,
     }
 }
@@ -73,11 +78,6 @@ static OFF_ANSWER: MessageTemplate = MessageTemplate::checked(
     None,
     Some(READ_THE_JOURNAL),
 );
-
-/// The refusal of a command while the module is off.
-fn off_refusal() -> CommandError {
-    plain_refusal(t3dd_command::codes::MODULE_OFF, &OFF_ANSWER)
-}
 
 /// A refusal of `code` whose text is `template`, which takes no value.
 fn plain_refusal(code: ErrorCode, template: &'static MessageTemplate) -> CommandError {
