@@ -1088,16 +1088,25 @@ impl InputRings {
     /// Hands over, to `visit`, every record dated at or before `now`, in one total order,
     /// then resynchronises each producer whose ring overflowed since the last call. A text
     /// is read in the records (`InputRecord::text`). Never allocates, never waits; the
-    /// records dated after `now` wait for the next call.
+    /// records dated after `now` wait for the next call. The injection queue is tried once at
+    /// the start, then once after each injected record handed over: an injection that comes
+    /// during the call waits for the next one.
     pub fn drain(&mut self, now: Nanos, visit: &mut dyn FnMut(&InputRecord)) -> DrainReport {
         let mut report = DrainReport::default();
+        if self.injection_head.is_none() {
+            self.injection_head = self.shared.injection.pop();
+        }
         while let Some(from) = self.next_feed(now) {
             let record = match from {
                 Some(at) => {
                     self.feeds[at].consumed += 1;
                     self.feeds[at].records.pop()
                 }
-                None => self.injection_head.take(),
+                None => {
+                    let head = self.injection_head.take();
+                    self.injection_head = self.shared.injection.pop();
+                    head
+                }
             };
             let Some(record) = record else {
                 break;
@@ -1119,10 +1128,7 @@ impl InputRings {
 
     /// The feed whose head comes first and is due: `Some(Some(at))` for a ring, `Some(None)`
     /// for the injection queue, `None` when nothing is due.
-    fn next_feed(&mut self, now: Nanos) -> Option<Option<usize>> {
-        if self.injection_head.is_none() {
-            self.injection_head = self.shared.injection.pop();
-        }
+    fn next_feed(&self, now: Nanos) -> Option<Option<usize>> {
         let mut best: Option<((u64, ProducerKind, u32), Option<usize>)> = None;
         for (at, feed) in self.feeds.iter().enumerate() {
             if let Some(head) = feed.records.peek() {
@@ -2065,6 +2071,14 @@ mod tests {
             at: Nanos(4),
         })
         .map_err(|error| format!("{error:?}"))?;
+        port.push(&InjectedEvent {
+            kind: InputKind::Button,
+            code: 2,
+            value: [1.0, 0.0],
+            window: NO_WINDOW,
+            at: Nanos(5),
+        })
+        .map_err(|error| format!("{error:?}"))?;
         key(&mut window, keys, 4, false, 9);
         let mut order = Vec::new();
         let mut text = String::new();
@@ -2081,6 +2095,7 @@ mod tests {
                 (4, InputKind::Button),
                 (5, InputKind::Text),
                 (5, InputKind::Relative),
+                (5, InputKind::Button),
             ]
         );
         assert_eq!(text, "héllo");
