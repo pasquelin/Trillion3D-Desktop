@@ -110,8 +110,13 @@ place of the one before once ready, and the one before ends on a thread of its o
 one walk on one thread: the preview does not run the engine's scheduler. `--entities <n>` opens with
 another number.
 
-All the text is drawn with a small font of 5 by 7 dots (`src/font.rs`) on the processor: **the
-engine has no rendering of text yet; this font is for the preview alone.**
+The text is drawn on the processor from a TrueType font of the system (`--font`, by default
+`/System/Library/Fonts/SFNS.ttf`), smoothed, each glyph rasterized once per density of the screen
+by `ab_glyph` (`src/text.rs`); a font that cannot be read leaves a small font of 5 by 7 dots
+(`src/font.rs`). **The engine has no rendering of text yet; this is the preview's own.** The
+colours, measures, roundings and edges follow the style of the editor (dark theme), all in
+`src/theme.rs`: a mid-grey frame, darker rounded panels parted by gutters, a lighter view, titles
+of 13 points, rows of 28 points, the chosen row in the soft accent.
 
 `--self-test` tries by itself what a person would do by hand, without any permission of the
 system: through the window library, it resizes its own window (smaller, larger, odd in points, very
