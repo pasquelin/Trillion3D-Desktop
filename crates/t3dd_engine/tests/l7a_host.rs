@@ -635,8 +635,16 @@ fn service_only_loop_sleeps_at_rest() {
         host.service_loop()
             .run_until(&|_| stop.load(Ordering::Acquire));
     });
-    // At rest: asleep, and no record of the journal left that would wake it.
-    let at_rest = || state.asleep() && !t3dd_journal::any_ring_pending();
+    // At rest: asleep, and no record of the journal left that would wake it. The rest is
+    // judged on this loop alone: other threads of the test process may write to the journal
+    // while it sleeps, and the wake of the journal is the one of the first host launched in
+    // the process, not this one, so the test moves those records itself before it looks.
+    let at_rest = || {
+        state.asleep() && {
+            let _drained = t3dd_journal::drain();
+            !t3dd_journal::any_ring_pending()
+        }
+    };
     for _ in 0..3 {
         wait_for("the rest of the loop", at_rest);
         // The sleeps read before the lots, then the lots before the sleeps: a sleep counted
