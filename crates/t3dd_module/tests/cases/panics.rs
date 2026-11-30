@@ -533,9 +533,10 @@ static P_TRIM_CHILD: PresentModule = present("child", &["fragile"], &TRIM_CHILD)
 const TRIM_CHILD_OFF: u64 = 23;
 
 /// A module whose trim panics is absent at once, before node S3 tears it down; a module that
-/// requires it and panics in the same trim, asked off just before, is stopped once with it:
-/// one change recorded each, no switch-on said failed; the switch-off asked is said done, the
-/// state unchanged, without a code.
+/// requires it and panics in the same trim, asked off just before, is torn down for its own
+/// panic with it, never stopped: two failures counted, one change recorded each with the code
+/// of a panic, each resource removed by the host, no switch-on said failed; the switch-off
+/// asked is said done, the state unchanged, without a code.
 #[test]
 fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
     let scheduler = scheduler()?;
@@ -554,10 +555,15 @@ fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
     for name in ["fragile", "child"] {
         assert!(!present_now(&host, name), "{name} absent before node S3");
     }
+    let mut failed = 0;
     assert!(until(|| {
-        serve(&mut host, &mut ctx);
+        failed += serve(&mut host, &mut ctx).failed;
         !host.board().pending()
     }));
+    assert_eq!(failed, 2);
+    assert_eq!(TRIM_CHILD_HELD.stopped(), 0, "the child was stopped");
+    assert_eq!(TRIM_HELD.removed.load(Ordering::Relaxed), 1);
+    assert_eq!(TRIM_CHILD_HELD.removed.load(Ordering::Relaxed), 1);
     for name in ["fragile", "child"] {
         assert_eq!(
             host.board().state_of(name),
@@ -569,6 +575,7 @@ fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
     let said = heard.said(&commands);
     assert!(said.iter().all(|(topic, _)| *topic == 1), "{said:?}");
     let child = u64::try_from(host.board().place_of("child").ok_or("the child")?)?;
+    let fragile = u64::try_from(host.board().place_of("fragile").ok_or("the fragile")?)?;
     let asked: Vec<[u64; 3]> = said
         .iter()
         .filter(|(_, words)| words[0] == child && words[2] == TRIM_CHILD_OFF)
@@ -577,6 +584,21 @@ fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
     assert_eq!(
         asked,
         [[TRIM_CHILD_OFF, CAUSE_COMMAND | UNCHANGED, 0]],
+        "{said:?}"
+    );
+    // The child torn down for its panic, its stop said before the one of what it requires.
+    let panicked = head_of(codes::PANICKED.as_str());
+    let torn: Vec<[u64; 3]> = said
+        .iter()
+        .filter(|(_, words)| words[2] != TRIM_CHILD_OFF)
+        .map(|(_, words)| [words[0], words[4], words[5]])
+        .collect();
+    assert_eq!(
+        torn,
+        [
+            [child, CAUSE_FAILURE, panicked],
+            [fragile, CAUSE_FAILURE, panicked]
+        ],
         "{said:?}"
     );
     assert_eq!(said.len(), 3, "{said:?}");
