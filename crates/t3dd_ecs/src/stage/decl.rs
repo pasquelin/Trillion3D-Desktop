@@ -356,8 +356,11 @@ impl BuiltSystem {
         self.left_out
     }
 
-    /// The step it asked to be called back at, if it has `WakeAt` and asked: the least of
-    /// these over a graph is what the end of the step reads (`GraphSystems::next_deadline`).
+    /// The step it asked to be called back at, if it has `WakeAt` and asked: at a fixed step,
+    /// the earlier of the step asked and of the step its instant falls on, the least of these
+    /// over a graph being what the end of the step reads (`World::next_deadline`); under a
+    /// variable step, the step asked alone, or none, while an instant waits (the step it falls
+    /// on is known only when that step comes, and `World::next_deadline` gives the next step).
     pub fn deadline(&self) -> Option<u64> {
         match &self.node {
             StageNode::Parallel(node) => node.deadline(),

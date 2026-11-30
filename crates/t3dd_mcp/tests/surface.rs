@@ -10,27 +10,27 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 #[cfg(feature = "rmcp")]
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use common::{
-    ChannelOutput, FACT_WAIT, MODULES, Outcome, PLANT_NAME, PlanBThread, RegistryHost, Served,
-    Step, answer_of, answer_to, approve_every_waiting, bytes_then_closed, cancel, catalogue_of,
-    done, every_tool, input_of, least_unsigned, lines_of, list_page, meta_latest, plan_b_exchange,
-    registry, request, session, session_unwaited, steps, unsigned_bounds, written_bytes,
-    written_then_closed,
+    ChannelOutput, FACT_WAIT, LONG_WAIT_MS, MODULES, Outcome, PLANT_NAME, PlanBThread,
+    RegistryHost, Served, Step, answer_of, answer_to, approve_every_waiting, asleep_at_rest,
+    bytes_then_closed, cancel, catalogue_of, done, every_tool, input_of, least_unsigned, lines_of,
+    list_page, meta_latest, plan_b_exchange, registry, request, session, session_unwaited, steps,
+    unsigned_bounds, until, written_bytes, written_then_closed,
 };
 #[cfg(feature = "rmcp")]
 use common::{PIPE, line_of, on_rmcp};
 use serde_json::{Value, json};
-use t3dd_command::{envelope_schema, grammar::domain_of};
+use t3dd_command::{AuthorKind, CallOrigin, CallSource, envelope_schema, grammar::domain_of};
 use t3dd_mcp::{
-    Exposure, HostCall, HttpCall, HttpCalled, HttpExchange, HttpReply, HttpStep, McpHost,
-    McpServer, McpSettings, TextMirror, TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, answer_http,
-    finish_http, serve_lines,
+    Exposure, GateHost, HostCall, HttpCall, HttpCalled, HttpExchange, HttpReply, HttpStep, McpHost,
+    McpServer, McpSettings, StdThreads, TextMirror, TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN,
+    answer_http, finish_http, serve_lines,
 };
 use t3dd_settings::SettingRef;
 
@@ -1052,6 +1052,8 @@ struct JobsSeen {
     holding: u32,
     /// The arguments of each `job.cancel`.
     cancels: Vec<String>,
+    /// The times the server told a call cancelled (`call_cancelled`).
+    told_cancelled: u32,
 }
 
 /// How long a test waits to see that something does not happen: short, since it only proves
@@ -1095,6 +1097,11 @@ impl Jobs {
             (seen, true) => Ok(seen),
             (_, false) => Err("what the test waited for never came".to_owned()),
         }
+    }
+
+    /// Whether no server holds it any more: only this one is left, nothing can call it again.
+    fn alone(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
     }
 
     /// Releases the held calls.
@@ -1200,6 +1207,11 @@ impl McpHost for Jobs {
             .to_string()
             .into_bytes(),
         }
+    }
+
+    fn call_cancelled(&self, _cancelled: &AtomicBool) {
+        self.seen().told_cancelled += 1;
+        self.0.1.notify_all();
     }
 }
 
@@ -3738,6 +3750,61 @@ fn a_read_from_before_a_hot_reload_moves_no_watch() -> Outcome {
 }
 
 #[test]
+fn a_read_held_while_a_request_reads_a_new_catalogue_moves_no_watch() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        let (server, host) = EventHost::over(&[], &settings)?;
+        // The first read that watches and brings events, from the start of the numbering, is
+        // answered under the registry before; the host reloads it, then holds the answer while
+        // a request of the client reads the catalogue of the new generation: the read, prepared
+        // under the numbering before, comes back after the server took the new one.
+        let (reloaded, on_reload) = std::sync::mpsc::channel::<()>();
+        let (go, on_go) = std::sync::mpsc::channel::<()>();
+        let reloading = host.clone();
+        host.after_first(Answered::Watch, move || {
+            reloading.reload(&[])?;
+            reloaded.send(()).map_err(|error| error.to_string())?;
+            on_go
+                .recv_timeout(FACT_WAIT)
+                .map_err(|error| error.to_string())
+        });
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Post(listen(json!(1), &[uri(FINISHED), uri(PROGRESS)], json!({}))),
+                Step::Await(1),
+                host.step_publish(PROGRESS, 5),
+                Step::Do(Box::new(move || {
+                    on_reload
+                        .recv_timeout(FACT_WAIT)
+                        .map_err(|error| error.to_string())
+                })),
+                Step::Send(request(2, "tools/list", json!({"_meta": meta_latest()}))),
+                Step::Do(Box::new(move || {
+                    go.send(()).map_err(|error| error.to_string())
+                })),
+                // That read tells nothing and moves no watch: every watch starts again from the
+                // start of the new numbering, and its first event is told.
+                host.step_publish(FINISHED, 1),
+                Step::Await(1),
+            ],
+        )?;
+        assert_eq!(host.after_first_failed(), None, "{served:?}");
+        assert_eq!(
+            lines[7][0]["params"]["uri"],
+            uri(FINISHED),
+            "{served:?}: {lines:?}"
+        );
+        assert!(
+            lines[4].iter().all(|line| line.get("method").is_none()),
+            "{served:?}: {lines:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_vanished_topic_silences_only_itself() -> Outcome {
     let settings = watching_settings()?;
     for served in BOTH {
@@ -4016,7 +4083,20 @@ impl Drop for Dropped {
 /// writes to.
 struct BreakingLines {
     inner: ChannelOutput,
-    broken: Arc<std::sync::atomic::AtomicBool>,
+    broken: Arc<AtomicBool>,
+}
+
+impl BreakingLines {
+    /// An output that hands each line to `lines`, until `broken` holds.
+    fn to(lines: std::sync::mpsc::Sender<Vec<u8>>, broken: &Arc<AtomicBool>) -> Self {
+        Self {
+            inner: ChannelOutput {
+                lines,
+                line: Vec::new(),
+            },
+            broken: Arc::clone(broken),
+        }
+    }
 }
 
 impl std::io::Write for BreakingLines {
@@ -4040,14 +4120,8 @@ fn the_plan_b_ends_with_an_output_that_fails() -> Outcome {
     let settings = watching_settings()?;
     let (server, _host) = EventHost::over(&[], &settings)?;
     let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
-    let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let output = BreakingLines {
-        inner: ChannelOutput {
-            lines,
-            line: Vec::new(),
-        },
-        broken: Arc::clone(&broken),
-    };
+    let broken = Arc::new(AtomicBool::new(false));
+    let output = BreakingLines::to(lines, &broken);
     let serving = PlanBThread::start(server, output);
     serving.send(&listen(json!(1), &[uri(FINISHED)], json!({})))?;
     // Its acknowledgment: the stream is open, and watched.
@@ -4065,7 +4139,7 @@ fn the_plan_b_ends_with_an_output_that_fails() -> Outcome {
 #[cfg(feature = "rmcp")]
 struct Breaking {
     inner: tokio::io::DuplexStream,
-    broken: Arc<std::sync::atomic::AtomicBool>,
+    broken: Arc<AtomicBool>,
 }
 
 #[cfg(feature = "rmcp")]
@@ -4097,6 +4171,26 @@ impl tokio::io::AsyncWrite for Breaking {
     }
 }
 
+/// Writes `line` to `to_server` until the service `serving`, its output broken, ends: what it
+/// returned; fails past [`FACT_WAIT`].
+#[cfg(feature = "rmcp")]
+async fn ended_once_broken(
+    serving: &mut tokio::task::JoinHandle<std::io::Result<()>>,
+    to_server: &mut tokio::io::DuplexStream,
+    line: &[u8],
+) -> Result<std::io::Result<()>, Box<dyn std::error::Error>> {
+    use tokio::io::AsyncWriteExt;
+    Ok(tokio::time::timeout(FACT_WAIT, async {
+        loop {
+            if serving.is_finished() || to_server.write_all(line).await.is_err() {
+                return (&mut *serving).await;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await??)
+}
+
 #[cfg(feature = "rmcp")]
 #[test]
 fn the_watch_ends_with_its_connection() -> Outcome {
@@ -4116,7 +4210,7 @@ fn the_watch_ends_with_its_connection() -> Outcome {
     on_rmcp(settings.blocking_threads(), async move {
         let (mut to_server, server_in) = tokio::io::duplex(PIPE);
         let (server_out, from_server) = tokio::io::duplex(PIPE);
-        let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let broken = Arc::new(AtomicBool::new(false));
         let output = Breaking {
             inner: server_out,
             broken: Arc::clone(&broken),
@@ -4149,15 +4243,7 @@ fn the_watch_ends_with_its_connection() -> Outcome {
         // The output fails: the service of the connection ends on an error.
         broken.store(true, Ordering::Release);
         let list = line_of(&request(2, "tools/list", json!({})));
-        let served = tokio::time::timeout(FACT_WAIT, async {
-            loop {
-                if serving.is_finished() || to_server.write_all(&list).await.is_err() {
-                    return (&mut serving).await;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await??;
+        let served = ended_once_broken(&mut serving, &mut to_server, &list).await?;
         assert!(served.is_err(), "{served:?}");
         // The listing let go: the read that waited for its place is gone with its connection,
         // never served.
@@ -4411,6 +4497,486 @@ fn the_manual_table_matches_the_declarations() -> Outcome {
             Some(format!("{least} to {most}").as_str()),
             "{row}"
         );
+    }
+    Ok(())
+}
+
+// A host that serves MCP itself holds a wait until its answer of end (`GateHost`).
+
+/// A gate over a registry of the foundation and of `garden`, as a host that serves MCP itself
+/// holds it, and how many calls are in it now.
+#[derive(Clone)]
+struct CountedGate {
+    gate: GateHost,
+    inside: Arc<AtomicUsize>,
+}
+
+impl CountedGate {
+    /// A server under `settings` over a gate whose source has the scopes of `settings`; and the
+    /// gate.
+    fn over(settings: &McpSettings) -> Result<(McpServer, Self), Box<dyn std::error::Error>> {
+        let source = CallSource::new(
+            7,
+            CallOrigin::Link,
+            settings.grants(),
+            (AuthorKind::Agent, 3),
+            false,
+        );
+        let gate = GateHost::new(
+            Arc::new(registry(&["garden"], None)?),
+            source,
+            settings,
+            &StdThreads,
+        )?;
+        let host = Self {
+            gate,
+            inside: Arc::default(),
+        };
+        Ok((
+            McpServer::new(Box::new(host.clone()), settings.clone()),
+            host,
+        ))
+    }
+
+    /// Waits until a wait is held: the call in the gate, and the router, woken by it once it
+    /// brought the nearest deadline from none to its own, asleep again after `asleep` sleeps.
+    fn held(&self, asleep: u64) -> Result<(), String> {
+        until("a wait held by the gate", || {
+            self.gate.router_sleeps() > asleep && self.inside.load(Ordering::Acquire) == 1
+        })
+    }
+
+    /// A step that waits until a wait is held ([`CountedGate::held`]).
+    fn step_held(&self, asleep: u64) -> Step {
+        let host = self.clone();
+        Step::Do(Box::new(move || host.held(asleep)))
+    }
+
+    /// Waits until no call is in the gate.
+    fn left(&self) -> Result<(), String> {
+        until("no call in the gate", || {
+            self.inside.load(Ordering::Acquire) == 0
+        })
+    }
+}
+
+impl McpHost for CountedGate {
+    fn generation(&self) -> u64 {
+        self.gate.generation()
+    }
+
+    fn catalog(&self) -> Vec<u8> {
+        self.gate.catalog()
+    }
+
+    fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
+        self.inside.fetch_add(1, Ordering::AcqRel);
+        let answer = self.gate.call(call);
+        self.inside.fetch_sub(1, Ordering::AcqRel);
+        answer
+    }
+
+    fn call_cancelled(&self, cancelled: &AtomicBool) {
+        self.gate.call_cancelled(cancelled);
+    }
+}
+
+/// A read of `job.finished` that waits for an event no test publishes: held by the gate.
+fn held_read(id: u64) -> Value {
+    call_latest(
+        id,
+        "event.read",
+        json!({"topics": ["job.finished"], "wait_ms": LONG_WAIT_MS}),
+    )
+}
+
+#[test]
+fn a_cancelled_held_wait_gives_its_place_back_to_the_server() -> Outcome {
+    // One call served at once: the next call is served only from the place of the cancelled
+    // one.
+    let settings =
+        McpSettings::default().with_concurrent_calls(least_u32(McpSettings::CONCURRENT_CALLS)?)?;
+    for served in BOTH {
+        let (server, host) = CountedGate::over(&settings)?;
+        let asleep = asleep_at_rest(&host.gate)?;
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Post(held_read(1)),
+                host.step_held(asleep),
+                // Its client cancels it: the gate lets it go, its thread and its place come back,
+                // and the next call is served.
+                Step::Post(cancel(1)),
+                Step::Send(call_latest(2, "garden.plant.list", json!({}))),
+            ],
+        )?;
+        host.left()?;
+        host.gate.close();
+        let answer = answer_to(&lines[3], &json!(2))?;
+        assert_eq!(answer["result"]["isError"], false, "{served:?}: {answer}");
+        for line in lines.iter().flatten() {
+            assert_ne!(
+                line["id"], 1,
+                "{served:?}: an answer to a cancelled call: {line}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The output of `served` fails while the gate holds a wait: the server returns on the error,
+/// never waiting for the end of the wait, and no call is left in the gate.
+fn lost_with_a_held_wait(served: Served) -> Outcome {
+    let settings = McpSettings::default();
+    let (server, host) = CountedGate::over(&settings)?;
+    let asleep = asleep_at_rest(&host.gate)?;
+    let broken = Arc::new(AtomicBool::new(false));
+    match served {
+        Served::PlanB => {
+            let (lines, _written) = std::sync::mpsc::channel::<Vec<u8>>();
+            let output = BreakingLines::to(lines, &broken);
+            let serving = PlanBThread::start(server, output);
+            serving.send(&held_read(1))?;
+            host.held(asleep)?;
+            // The output fails: the answer of the next request is not written.
+            broken.store(true, Ordering::Release);
+            serving.send(&request(2, "ping", json!({})))?;
+            let returned = serving.end()?;
+            assert!(returned.is_err(), "{returned:?}");
+        }
+        #[cfg(feature = "rmcp")]
+        Served::Rmcp => {
+            use tokio::io::AsyncWriteExt;
+            let held = host.clone();
+            on_rmcp(settings.blocking_threads(), async move {
+                let (mut to_server, server_in) = tokio::io::duplex(PIPE);
+                let (server_out, _from_server) = tokio::io::duplex(PIPE);
+                let output = Breaking {
+                    inner: server_out,
+                    broken: Arc::clone(&broken),
+                };
+                let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
+                    server,
+                    Box::new(server_in),
+                    Box::new(output),
+                ));
+                to_server.write_all(&line_of(&held_read(1))).await?;
+                let waited = held.clone();
+                tokio::task::spawn_blocking(move || waited.held(asleep)).await??;
+                // The output fails: the service of the connection ends on an error, once a list
+                // it answers itself is not written.
+                broken.store(true, Ordering::Release);
+                let list = line_of(&request(2, "tools/list", json!({})));
+                let returned = ended_once_broken(&mut serving, &mut to_server, &list).await?;
+                assert!(returned.is_err(), "{returned:?}");
+                // The call the gate held let go: no thread of blocking outlives the connection.
+                tokio::task::spawn_blocking(move || held.left()).await??;
+                Ok(())
+            })?;
+        }
+    }
+    host.left()?;
+    host.gate.close();
+    Ok(())
+}
+
+#[test]
+fn a_lost_connection_lets_its_held_waits_go() -> Outcome {
+    for served in BOTH {
+        lost_with_a_held_wait(served).map_err(|error| format!("{served:?}: {error}"))?;
+    }
+    Ok(())
+}
+
+// What becomes of the lines queued for the output when a connection ends on an error.
+
+/// An input that gives `bytes`, then fails: a client whose connection breaks after it wrote.
+struct FailingAfter {
+    bytes: std::io::Cursor<Vec<u8>>,
+}
+
+impl FailingAfter {
+    /// The input of `messages`, one line each, then a failure.
+    fn new(messages: &[Value]) -> Self {
+        Self {
+            bytes: std::io::Cursor::new(input_of(messages)),
+        }
+    }
+
+    /// The bytes left, copied into `out`; the failure once none are left.
+    fn give(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        match std::io::Read::read(&mut self.bytes, out)? {
+            0 if !out.is_empty() => Err(std::io::ErrorKind::ConnectionReset.into()),
+            given => Ok(given),
+        }
+    }
+}
+
+impl std::io::Read for FailingAfter {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        self.give(out)
+    }
+}
+
+#[cfg(feature = "rmcp")]
+impl tokio::io::AsyncRead for FailingAfter {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _context: &mut std::task::Context<'_>,
+        out: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let given = self.get_mut().give(out.initialize_unfilled());
+        std::task::Poll::Ready(given.map(|given| out.advance(given)))
+    }
+}
+
+/// The bytes the pipe of the output holds before its writer waits, fewer than a line: the
+/// writer of the server on `rmcp` is held in the middle of its first line until the test reads,
+/// after the server returned.
+#[cfg(feature = "rmcp")]
+const NARROW_PIPE: usize = 16;
+
+/// Two lists asked, then the input fails: what `served` returns, and every line it wrote, read
+/// once it returned.
+fn queued_then_unreadable(
+    served: Served,
+) -> Result<(std::io::Result<()>, Vec<Value>), Box<dyn std::error::Error>> {
+    let (server, _host) = mcp_over(&["garden"], McpSettings::default())?;
+    let lists = [
+        request(1, "tools/list", json!({})),
+        request(2, "tools/list", json!({})),
+    ];
+    match served {
+        Served::PlanB => {
+            let mut server = server;
+            let mut written = Vec::new();
+            let input = std::io::BufReader::new(FailingAfter::new(&lists));
+            let returned = serve_lines(&mut server, Box::new(input), &mut written);
+            Ok((returned, lines_of(&written)?))
+        }
+        #[cfg(feature = "rmcp")]
+        Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
+            use tokio::io::AsyncBufReadExt;
+            let (server_out, from_server) = tokio::io::duplex(NARROW_PIPE);
+            // Both answers queued, the first held in the middle of its line: the server
+            // returns on the failure of its input before the test reads anything.
+            let returned = tokio::time::timeout(
+                FACT_WAIT,
+                t3dd_mcp::serve_rmcp(
+                    server,
+                    Box::new(FailingAfter::new(&lists)),
+                    Box::new(server_out),
+                ),
+            )
+            .await?;
+            let mut lines = tokio::io::BufReader::new(from_server).lines();
+            let mut got = Vec::new();
+            while let Some(line) = tokio::time::timeout(FACT_WAIT, lines.next_line()).await?? {
+                got.push(serde_json::from_str(&line)?);
+            }
+            Ok((returned, got))
+        }),
+    }
+}
+
+#[test]
+fn the_lines_queued_when_the_input_fails_are_written_whole() -> Outcome {
+    for served in BOTH {
+        let (returned, written) = queued_then_unreadable(served)?;
+        assert!(returned.is_err(), "{served:?}: {returned:?}");
+        // Every answer made before the failure, each whole; nothing after. On `rmcp`, they wait
+        // in the queue of the writer, held in the middle of the first line, when the input
+        // fails. The plan B has no queue (each answer is written in the turn it is made): its
+        // half only says that both are written, and the server returns the error.
+        let ids: Vec<&Value> = written.iter().map(|line| &line["id"]).collect();
+        assert_eq!(ids, [&json!(1), &json!(2)], "{served:?}: {written:?}");
+        for line in &written {
+            assert!(line["result"]["tools"].is_array(), "{served:?}: {line}");
+        }
+    }
+    Ok(())
+}
+
+/// A list answered, then the output fails, and more lists come: what `served` returns once it
+/// stopped, and the lines the client read.
+fn answered_then_broken(
+    served: Served,
+) -> Result<(std::io::Result<()>, Vec<Value>), Box<dyn std::error::Error>> {
+    let (server, _host) = mcp_over(&["garden"], McpSettings::default())?;
+    let broken = Arc::new(AtomicBool::new(false));
+    match served {
+        Served::PlanB => {
+            let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
+            let output = BreakingLines::to(lines, &broken);
+            let serving = PlanBThread::start(server, output);
+            serving.send(&request(1, "tools/list", json!({})))?;
+            let first = written.recv_timeout(FACT_WAIT)?;
+            broken.store(true, Ordering::Release);
+            serving.send(&request(2, "tools/list", json!({})))?;
+            serving.send(&request(3, "tools/list", json!({})))?;
+            // The reader of the plan B ends with its input.
+            let returned = serving.end()?.map_err(std::io::Error::other);
+            let mut got = vec![serde_json::from_slice(&first)?];
+            for line in written.try_iter() {
+                got.push(serde_json::from_slice(&line)?);
+            }
+            Ok((returned, got))
+        }
+        #[cfg(feature = "rmcp")]
+        Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+            let (mut to_server, server_in) = tokio::io::duplex(PIPE);
+            let (server_out, from_server) = tokio::io::duplex(PIPE);
+            let output = Breaking {
+                inner: server_out,
+                broken: Arc::clone(&broken),
+            };
+            let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
+                server,
+                Box::new(server_in),
+                Box::new(output),
+            ));
+            let mut from_server = tokio::io::BufReader::new(from_server).lines();
+            to_server
+                .write_all(&line_of(&request(1, "tools/list", json!({}))))
+                .await?;
+            let first = tokio::time::timeout(FACT_WAIT, from_server.next_line())
+                .await??
+                .ok_or("the first answer")?;
+            broken.store(true, Ordering::Release);
+            // The service ends on the failure of its output, its input still open.
+            let list = line_of(&request(2, "tools/list", json!({})));
+            let returned = ended_once_broken(&mut serving, &mut to_server, &list).await?;
+            drop(to_server);
+            let mut got = vec![serde_json::from_str(&first)?];
+            while let Some(line) =
+                tokio::time::timeout(FACT_WAIT, from_server.next_line()).await??
+            {
+                got.push(serde_json::from_str(&line)?);
+            }
+            Ok((returned, got))
+        }),
+    }
+}
+
+#[test]
+fn the_lines_queued_when_the_output_fails_are_dropped() -> Outcome {
+    for served in BOTH {
+        let (returned, read) = answered_then_broken(served)?;
+        // The server stops on the failure, and nothing reaches the client after it.
+        assert!(returned.is_err(), "{served:?}: {returned:?}");
+        let ids: Vec<&Value> = read.iter().map(|line| &line["id"]).collect();
+        assert_eq!(ids, [&json!(1)], "{served:?}: {read:?}");
+    }
+    Ok(())
+}
+
+// A call its client cancelled, then a connection that breaks before the host answers it.
+
+/// What the host saw in [`cancelled_then_broken`].
+struct CancelledThenBroken {
+    /// The arguments of each `job.cancel`.
+    cancels: Vec<String>,
+    /// The times the server told a call cancelled.
+    told_cancelled: u32,
+}
+
+/// On `served`, a call held in the host until let go, then launching a job (`bake.hold`),
+/// cancelled by its client, then the output broken before the host answers, while a second
+/// call no one cancelled is held too (a `job.wait`, which launches no job): what the host saw,
+/// read once the service ended, so that a late second cancellation would be seen. The loss of
+/// the connection tells the host of the second call; the test waits for that before it lets
+/// the calls go, so that the first ends past the loss.
+fn cancelled_then_broken(
+    served: Served,
+) -> Result<CancelledThenBroken, Box<dyn std::error::Error>> {
+    let host = Jobs::default();
+    let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
+    let broken = Arc::new(AtomicBool::new(false));
+    let launch = call_latest(1, "bake.hold", json!({}));
+    let witness = call_latest(
+        2,
+        "job.wait",
+        json!({"id": "1v1", "wait_ms": HELD_WAIT.as_millis()}),
+    );
+    match served {
+        Served::PlanB => {
+            let (lines, _written) = std::sync::mpsc::channel::<Vec<u8>>();
+            let serving = PlanBThread::start(server, BreakingLines::to(lines, &broken));
+            serving.send(&launch)?;
+            serving.send(&witness)?;
+            drop(host.until(|seen| seen.holding == 2)?);
+            serving.send(&cancel(1))?;
+            drop(host.until(|seen| seen.told_cancelled == 1)?);
+            // The output fails on the answer of a request: the loop ends on its error, and the
+            // calls in flight are cancelled, the host told of the one not cancelled yet.
+            broken.store(true, Ordering::Release);
+            serving.send(&request(3, "ping", json!({})))?;
+            host.release(&mut *host.until(|seen| seen.told_cancelled >= 2)?);
+            let returned = serving.end()?;
+            assert!(returned.is_err(), "{returned:?}");
+        }
+        #[cfg(feature = "rmcp")]
+        Served::Rmcp => {
+            let held = &host;
+            on_rmcp(McpSettings::default().blocking_threads(), async move {
+                use tokio::io::AsyncWriteExt;
+                let (mut to_server, server_in) = tokio::io::duplex(PIPE);
+                let (server_out, _from_server) = tokio::io::duplex(PIPE);
+                let output = Breaking {
+                    inner: server_out,
+                    broken: Arc::clone(&broken),
+                };
+                let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
+                    server,
+                    Box::new(server_in),
+                    Box::new(output),
+                ));
+                let waited = |done: fn(&JobsSeen) -> bool| {
+                    let held = held.clone();
+                    tokio::task::spawn_blocking(move || held.until(done).map(drop))
+                };
+                to_server.write_all(&line_of(&launch)).await?;
+                to_server.write_all(&line_of(&witness)).await?;
+                waited(|seen| seen.holding == 2).await??;
+                to_server.write_all(&line_of(&cancel(1))).await?;
+                waited(|seen| seen.told_cancelled == 1).await??;
+                broken.store(true, Ordering::Release);
+                let list = line_of(&request(3, "tools/list", json!({})));
+                let returned = ended_once_broken(&mut serving, &mut to_server, &list).await?;
+                assert!(returned.is_err(), "{returned:?}");
+                drop(to_server);
+                waited(|seen| seen.told_cancelled >= 2).await??;
+                held.release(&mut held.seen());
+                // The requests of the calls outlive their connection: the service ends with
+                // them, when no server holds the host any more.
+                tokio::time::timeout(FACT_WAIT, async {
+                    while !held.alone() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await?;
+                Ok(())
+            })?;
+        }
+    }
+    assert!(host.alone(), "{served:?}: the service ended");
+    let seen = host.seen();
+    Ok(CancelledThenBroken {
+        cancels: seen.cancels.clone(),
+        told_cancelled: seen.told_cancelled,
+    })
+}
+
+#[test]
+fn a_call_cancelled_then_its_connection_broken_has_its_job_cancelled_once() -> Outcome {
+    for served in BOTH {
+        let seen = cancelled_then_broken(served)?;
+        // The job of the call the client cancelled is cancelled once; the call no one cancelled
+        // launched none. The host was told once of each call: by the client, then by the loss.
+        assert_eq!(seen.cancels, [r#"{"id":"1v1"}"#], "{served:?}");
+        assert_eq!(seen.told_cancelled, 2, "{served:?}");
     }
     Ok(())
 }

@@ -134,7 +134,7 @@ pub fn summarise(result: &mut Value) {
 /// The comparisons of one build: each candidate against [`KEPT`], case by case, within the
 /// same part, the same load and the same form (always within one process). `a` is `toml_edit`;
 /// `ratio_b_over_a` above 1 means it is faster. The noise rule is the shared one of DEC-103
-/// (`bench_runner::noise_gap`, between two medians): a gap within `NOISE_IQRS` times the larger
+/// (`bench_runner::noise_gap`, between two medians): a gap within `noise_iqrs()` times the larger
 /// interquartile range of the two is `in the noise`. No clock step is given: a sample is a time
 /// per pass, a pass far above a step of the clock.
 pub fn compare(build: &str, result: &Value) -> Vec<Value> {

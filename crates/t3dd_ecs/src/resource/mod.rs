@@ -781,20 +781,31 @@ impl World {
         executed: &crate::change::NodeSet,
     ) -> bool {
         // The nodes that ran, not every node of the graph.
-        let by_rank = self.node_resources.get(executed.graph);
-        for rank in executed.ranks.iter() {
-            let Some(keys) = by_rank.and_then(|by_rank| by_rank.get(rank)) else {
-                continue;
-            };
-            for &key in keys {
-                if step.contains(WorldVersion(self.cells.resources.version(key))) {
-                    return true;
-                }
-            }
+        if let Some(by_rank) = self.node_resources.get(executed.graph)
+            && executed
+                .ranks
+                .iter()
+                .any(|rank| self.rank_wrote_resource(step, by_rank, rank))
+        {
+            return true;
         }
         step.contains(WorldVersion(
             self.cells.resources.written_out.0.load(Ordering::Acquire),
         )) || step.contains(self.settings_changed_at())
+    }
+
+    /// Whether a resource the node of rank `rank` writes (in `by_rank`, the table of its graph),
+    /// other than one that changes at each step, was written in `step`: one read per resource.
+    pub(crate) fn rank_wrote_resource(
+        &self,
+        step: VersionRange,
+        by_rank: &[Vec<ResourceKey>],
+        rank: usize,
+    ) -> bool {
+        by_rank.get(rank).is_some_and(|keys| {
+            keys.iter()
+                .any(|&key| step.contains(WorldVersion(self.cells.resources.version(key))))
+        })
     }
 
     /// Gives back what each resource whose declaration says so gives back at `trim`.

@@ -47,6 +47,11 @@ pub const MAX_WARNINGS_SETTING: BuildSetting = build_setting!(
 /// allocates nothing. A warning past it is dropped and counted (`warnings_dropped`).
 pub const WARNINGS_MAX: usize = MAX_WARNINGS_SETTING.value_usize();
 
+/// Fixed (format): the code of a call whose link to the host broke (docs/design/commandes.md
+/// §3.5.3), owned by the module `link`, not by this crate (`codes::ALL` holds its own): written
+/// here, where the envelope of that refusal is made, the module living above this crate.
+const LINK_INTERRUPTED: ErrorCode = ErrorCode::declare("link.interrupted");
+
 /// What became of a call.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Status {
@@ -156,6 +161,10 @@ pub struct Envelope {
     pub undo: Option<UndoRef>,
     /// The job started.
     pub job: Option<JobId>,
+    /// A `pending` that announces a second answer: a wait of its source gives the answer of
+    /// end of this invocation later (`CallSource::answers_later`). Set by the gate, written in
+    /// JSON only when true, so that a caller that does not know it reads the answer as before.
+    pub answer_follows: bool,
     /// Whether it was a dry run.
     pub dry_run: bool,
     /// The warnings.
@@ -308,6 +317,7 @@ impl Envelope {
             late_by: 0,
             undo: None,
             job: None,
+            answer_follows: false,
             dry_run: false,
             warnings: Warnings::default(),
             events_after: 0,
@@ -324,6 +334,31 @@ impl Envelope {
             args_ref: ArgsRef::default(),
             prepared: None,
         }
+    }
+
+    /// The envelope of a call of `invocation` its endpoint will not answer, its link to the
+    /// host gone (docs/design/commandes.md §3.9.3): `failed`, `link.interrupted`, worth
+    /// retrying with the same key of request; of no call ([`InvocationId::NONE`]) when the call
+    /// had no number yet. Made by an endpoint, off every frame; it never enters the registry,
+    /// so its origin and its author, which only the registry reads, are those of a call of the
+    /// link by the first person.
+    pub fn link_interrupted(invocation: InvocationId) -> Self {
+        let mut envelope = Self::new(
+            invocation,
+            crate::gate::MAIN_TRACK,
+            CallOrigin::Link,
+            Author::FIRST_PERSON,
+        );
+        envelope.fail(
+            CommandError::new(
+                LINK_INTERRUPTED,
+                t3dd_base::message!(
+                    "the link to the host broke before this call was answered: call again with the same key of request"
+                ),
+            )
+            .worth_retrying(),
+        );
+        envelope
     }
 
     /// Marks the call failed with `error`.
@@ -355,6 +390,7 @@ impl Envelope {
             late_by: 0,
             undo: None,
             job: None,
+            answer_follows: false,
             dry_run: self.dry_run,
             warnings: Warnings::default(),
             events_after: 0,
@@ -395,6 +431,17 @@ impl Envelope {
     /// A copy of the envelope, its result copied through the reflection; the arguments are
     /// not copied. Off the frame.
     pub fn duplicate(&self) -> Envelope {
+        self.duplicate_with_key(self.request_key.clone())
+    }
+
+    /// [`Envelope::duplicate`] without its key of request, never copied: an answer kept under
+    /// a key the table holds.
+    pub(crate) fn duplicate_without_key(&self) -> Envelope {
+        self.duplicate_with_key(None)
+    }
+
+    /// [`Envelope::duplicate`], its key of request `request_key`.
+    fn duplicate_with_key(&self, request_key: Option<String>) -> Envelope {
         let result = self.result.as_deref().and_then(|value| {
             let mut copy = (value.type_desc().default_value?)();
             t3dd_reflect::copy_value(copy.as_mut(), value).ok()?;
@@ -412,10 +459,13 @@ impl Envelope {
             late_by: self.late_by,
             undo: self.undo,
             job: self.job,
+            // Only the gate marks a `pending` it answers: a copy kept for a key of request
+            // announces nothing, no wait answering it again.
+            answer_follows: false,
             dry_run: self.dry_run,
             warnings: self.warnings.clone(),
             events_after: self.events_after,
-            request_key: self.request_key.clone(),
+            request_key,
             args: None,
             origin: self.origin,
             author: self.author,
@@ -452,6 +502,22 @@ impl Envelope {
         .map_err(io::Error::other)
     }
 
+    /// The length of the JSON [`Envelope::write_json`] writes, counted without writing it, and
+    /// no further than `most` bytes: the same serialization, into a counter. Off the frame.
+    pub fn measure_json(&self, registry: &Registry, most: u64) -> JsonMeasure {
+        let mut counter = ByteCounter { bytes: 0, most };
+        let written = EnvelopeJson {
+            envelope: self,
+            registry,
+        }
+        .serialize(&mut serde_json::Serializer::new(&mut counter));
+        match written {
+            Ok(()) => JsonMeasure::Fits(counter.bytes),
+            Err(_) if counter.bytes > most => JsonMeasure::Past,
+            Err(_) => JsonMeasure::Unwritable,
+        }
+    }
+
     /// The envelope as a JSON text. Off the frame.
     pub fn to_json(&self, registry: &Registry) -> String {
         let mut out = Vec::new();
@@ -459,6 +525,40 @@ impl Envelope {
             out.clear();
         }
         String::from_utf8(out).unwrap_or_default()
+    }
+}
+
+/// What [`Envelope::measure_json`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonMeasure {
+    /// The JSON takes these bytes, within the bound.
+    Fits(u64),
+    /// The JSON is longer than the bound: counted no further.
+    Past,
+    /// The envelope has no JSON (a number that is not finite, for one).
+    Unwritable,
+}
+
+/// A writer that keeps nothing: it counts the bytes, and refuses once they pass `most`.
+struct ByteCounter {
+    bytes: u64,
+    most: u64,
+}
+
+impl io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.bytes = self
+            .bytes
+            .saturating_add(u64::try_from(buf.len()).unwrap_or(u64::MAX));
+        if self.bytes > self.most {
+            // Never read: an error of a kind alone, boxed only by the serializer that wraps it.
+            return Err(io::ErrorKind::Other.into());
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -534,6 +634,9 @@ impl Serialize for EnvelopeJson<'_> {
         // The warnings past `WARNINGS_MAX`: counted, so that none is lost unsaid.
         map.serialize_entry("warnings_dropped", &envelope.warnings.dropped())?;
         map.serialize_entry("events_after", &envelope.events_after)?;
+        if envelope.answer_follows {
+            map.serialize_entry("answer_follows", &true)?;
+        }
         map.end()
     }
 }
@@ -738,5 +841,87 @@ mod tests {
         }
         assert_eq!(warnings.codes().len(), WARNINGS_MAX);
         assert_eq!(warnings.dropped(), 2);
+    }
+
+    /// A result of the tests of the measure: a text, and a number that may not be finite.
+    #[crate::command_result]
+    #[reflect(name = "test.measured", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct Measured {
+        /// A text of any length.
+        #[reflect(untrusted)]
+        text: String,
+        /// A number.
+        value: f64,
+    }
+
+    /// An envelope done, its result `text` and `value`.
+    fn measured(text: &str, value: f64) -> Envelope {
+        let mut envelope = Envelope::new(
+            InvocationId::NONE,
+            crate::gate::MAIN_TRACK,
+            CallOrigin::Link,
+            Author::FIRST_PERSON,
+        );
+        envelope.status = Status::Done;
+        envelope.request_key = Some("measured".to_owned());
+        envelope.result = Some(Box::new(Measured {
+            text: text.to_owned(),
+            value,
+        }));
+        envelope
+    }
+
+    /// The length `write_json` writes of `envelope`.
+    fn written(
+        envelope: &Envelope,
+        registry: &Registry,
+    ) -> Result<u64, Box<dyn std::error::Error>> {
+        let mut out = Vec::new();
+        envelope.write_json(registry, &mut out)?;
+        Ok(u64::try_from(out.len())?)
+    }
+
+    #[test]
+    fn measuring_an_envelope_matches_its_written_length() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let registry = crate::tests::registry()?;
+        let mut refused = measured("", 0.0);
+        refused.fail(crate::gate::internal());
+        for envelope in [measured("", 1.5), measured(&"é".repeat(300), -2.0), refused] {
+            assert_eq!(
+                envelope.measure_json(&registry, u64::MAX),
+                JsonMeasure::Fits(written(&envelope, &registry)?)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn measuring_stops_past_its_bound() -> Result<(), Box<dyn std::error::Error>> {
+        let registry = crate::tests::registry()?;
+        let envelope = measured(&"a".repeat(4096), 1.0);
+        let length = written(&envelope, &registry)?;
+        assert_eq!(
+            envelope.measure_json(&registry, length),
+            JsonMeasure::Fits(length)
+        );
+        assert_eq!(
+            envelope.measure_json(&registry, length - 1),
+            JsonMeasure::Past
+        );
+        assert_eq!(envelope.measure_json(&registry, 0), JsonMeasure::Past);
+        Ok(())
+    }
+
+    #[test]
+    fn measuring_an_unwritable_envelope_says_so() -> Result<(), Box<dyn std::error::Error>> {
+        let registry = crate::tests::registry()?;
+        let envelope = measured("a", f64::NAN);
+        assert_eq!(
+            envelope.measure_json(&registry, u64::MAX),
+            JsonMeasure::Unwritable
+        );
+        Ok(())
     }
 }

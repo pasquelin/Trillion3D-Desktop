@@ -16,8 +16,9 @@ of the workspace in one go.
 | `dev.target.check` | compile crates for the phone and web targets |
 | `dev.math_api.check` | check that no public signature of the maths crate names a library it wraps |
 | `dev.math_usage.measure` | read which public elements of the maths crate each crate of the engine names |
-| `dev.hardcoded.check` | check that the code of the engine holds no value of behaviour written as a literal |
+| `dev.hardcoded.check` | check that the code of the engine, of the tooling and of the machine side of the benches holds no value of behaviour written as a literal |
 | `dev.settings_coverage.check` | check the coverage of the settings, and write its dated report |
+| `dev.build_settings.check` | run the tests of each crate that reads a numeric build setting with its build settings at their least value, then at their most |
 | `dev.bare_graph.check` | check that a package built without its default features links none of the packages refused |
 | `dev.check.run` | run steps of `tools/check.sh` and answer one entry per step |
 | `dev.ignored_test.run` | run one ignored test alone, and fail unless it ran |
@@ -111,7 +112,7 @@ format = "t3dd.settings.v1"
 | Setting | What it says | Default | Bounds | Sources |
 |---------|--------------|---------|--------|---------|
 | `dev.hardcoded.allowed_literals` | the literals `dev.hardcoded.check` admits anywhere | `[0, 1]` | `0` to `16` items, each `-9007199254740991` to `9007199254740991` | project, session |
-| `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src"]` | `1` to `256` items | project, session |
+| `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src","xtask/src","tools/*/src","bench/shared/src"]` | `1` to `256` items | project, session |
 | `dev.hardcoded.threads` | the threads of `dev.hardcoded.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
 | `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
 | `dev.settings_coverage.write_report` | whether `dev.settings_coverage.check` writes its dated report; its result holds what the report holds, written or not | `true` | — | project, session |
@@ -122,9 +123,13 @@ format = "t3dd.settings.v1"
 | `dev.build_time.trials` | the timed builds of a measure | `5` | `1` to `4294967295` | project, session |
 | `dev.build_time.failed_log_lines` | the lines of its log the error of a failed build shows | `20` | `0` to `4294967295` | project |
 | `dev.build_time.log_read_chunk_bytes` | the pieces in which the end of a log is read: a cost, never a result | `8192` | `1` to `4294967295` | project |
-| `dev.bench.cooldown_seconds` | the pause for the chip to cool after the builds of a bench, before its wait; read by the benches, not by a series | `60` | `0` to `4294967295` | project |
+| `dev.bench.cooldown_seconds` | the pause for the chip to cool after the builds of a bench, before its wait. A bench run by hand reads only its variable of the machine side, `T3DD_BENCH_COOLDOWN_SECONDS`: no command of the tool runs a bench with the settings resolved yet, so a value given here does not reach it. Not read by a series | `60` | `0` to `4294967295` | project |
+| `dev.bench.clock_step_changes` | the changes of the clock a bench reads for its step, in every process of a run: read by `prep-ecs`, by the measured programs of `prep-memoire`, `prep-pistes` and `prep-temps-rationnel`, by the probe of the benches of the commands, and as the default of their own count by `prep-frame-attente` and `prep-reglages-lecture`; the probe of `prep-ordonnanceur` keeps its own count. A bench run by hand reads only its variable of the machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`: no command of the tool runs a bench with the settings resolved yet, so a value given here does not reach it. Never read by a series | `1000` | `1` to `1000000` | project |
+| `dev.bench.noise_iqr_permille` | the factor of the noise rule of every verdict a bench gives, in thousandths of the larger interquartile range of the two values: a gap is read only past it; read once by each process of a bench, and written in the rule of each result. A bench run by hand reads only its variable of the machine side, `T3DD_BENCH_NOISE_IQR_PERMILLE`: no command of the tool runs a bench with the settings resolved yet, so a value given here does not reach it. Never read by a series | `2000` | `1` to `100000` | project |
 | `dev.bench.*` | the other settings of the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series)) | those of the benches | those of the benches | project, session |
 | `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
+| `dev.conformity.files_per_batch` | the files a thread of `dev.conformity.check` takes at a time: how the work is shared, never what the check finds | `8` | `1` to `4294967295` | project, session |
+| `dev.conformity.header_stem_chars` | the letters, digits or `_` a name needs before `.h` for the documentation section to read it as the name of a C header | `3` | `0` to `4294967295` | session |
 | `dev.check.shell` | the bash that runs `tools/check.sh` | `auto` | `1` to `4096` characters | project, session |
 | `dev.check.tail_lines` | the last lines of each step `dev.check.run` keeps | `20` | `0` to `4294967295` | project, session |
 
@@ -516,6 +521,7 @@ required. The arguments are those of the measure, plus these:
 | `tools` | programs that always stop a series: another bench | that of the setting `dev.bench.tools` |
 | `listed_processes` | busiest programs written in the conditions | that of the setting `dev.bench.listed_processes` |
 | `thermal_pressure_limit` | highest thermal pressure (0 is nominal) a machine at rest may show before and after. On macOS, the level the system publishes, 0 to 4. On Linux and Android, 1 when a thermal zone of `/sys/class/thermal` reaches the lowest of its `passive` trip points, 0 otherwise; a zone counts only when a cooling device is bound to one of its passive points at least (a file `cdev<m>_trip_point` of the zone holds the number of the point), and it is then compared to its lowest passive point, bound or not (on ARM, the first passive point starts the power regulator of Linux and has no device bound to it; the next has one). A zone with no device bound to any of its passive points, as on the package zone of Intel processors, gives thresholds of alert and is left aside. A reading that fails (on macOS, or on Linux and Android when no temperature of such a zone reads) leaves the machine not at rest. On Windows and every other system, or on Linux and Android without such a zone, the pressure is not read: the result says so in `not_read`, and the machine is not held to be busy for it | that of the setting `dev.bench.thermal_pressure_limit` |
+| `same_level_percent` | how close, in percent, a value read for a core (its capacity, its highest frequency) must be to the greatest of a level to be of that level, within the bounds of the setting `dev.bench.same_level_percent`, where the system gives a value for each core rather than its level (Linux, Android): the levels the rule of the load limit reads | that of the setting `dev.bench.same_level_percent` |
 
 These settings of the machine are the same as those of the benches (`dev.bench.<name>`),
 with the same defaults; a bench outside the workspace reads them from its `T3DD_BENCH_*`
@@ -538,7 +544,9 @@ What a series does, in order:
      arguments only. The message names the argument that replaces each one (`poll_seconds`
      for `T3DD_BENCH_POLL_SECONDS`, and so on); unset the variable.
      `T3DD_BENCH_COOLDOWN_SECONDS`, the pause after the builds of a bench, which a series
-     does not make, is left alone.
+     does not make, `T3DD_BENCH_CLOCK_STEP_CHANGES`, the changes of the clock a bench reads
+     for its step, which a series does not read, and `T3DD_BENCH_NOISE_IQR_PERMILLE`, the
+     factor of the noise rule, which gives no verdict of a series, are left alone.
 2. It refuses (status `3`) a file of the series that exists already, and a results folder
    that git sees: the measure copies the tree as git sees it, and would copy the results.
 3. It takes the **lock of the machine**, shared by every bench: the file `t3dd-bench.flock`
@@ -807,29 +815,39 @@ system it runs on. When the workspace has no feature, `argument` is empty. The s
 
 ```
 cargo xtask call dev.target.check --args '{"selection": "socle"}'
+cargo xtask call dev.target.check --args '{"selection": "apple_mobile"}'
 cargo xtask call dev.target.check --args '{"selection": "web"}'
 ```
 
 | Selection | What it does |
 |-----------|--------------|
 | `socle` | compiles the crates of `kind = "socle"` for `aarch64-apple-ios` and `aarch64-linux-android`, without linking |
+| `apple_mobile` | compiles the crates of the engine that carry code of iPhone and iPad (among them `t3dd_metal_bridge`, the Metal layer, and the crates of the foundation that have such code), every target of each, their tests among them, for `aarch64-apple-ios`, without linking; then analyses them with the lints of the workspace, as the `clippy` step does on the machine; then does the same again for the crates with options of their own behind which such code sits, with those options on |
 | `web` | compiles the crates marked `web-target = true` in `[package.metadata.t3dd]` for `wasm32-unknown-unknown`, then analyses them with the configuration of `tools/clippy-web/`, which refuses what compiles for the web and fails when it runs: the clock and the date of the standard library, its threads, its files, its processes, its sockets and the resolution of a name into addresses, the directories and the executable of its environment |
 
-The targets must be installed. They are not installed by the tooling; only the CI installs
-them. A target that is missing is refused before anything is compiled (status `3`,
-`details.reason` = `target_missing`), with the command that installs it. When no crate is
+The targets must be installed. The tooling installs none: the CI installs them; on another
+machine, only the targets whose installation is agreed are installed, by `rustup target add
+<target>` (on the machine of the maintainer, those he has agreed to). A target that is missing
+is refused by its name
+before anything is compiled (status `3`, `details.reason` = `target_missing`), with the
+command that installs it. When no crate is
 selected, the result says so (no crate in `crates`, no target in `targets`) and the command
 succeeds. Each target is compiled on its own, so that what is refused belongs to its target.
 The result gives the `crates` selected and, in `targets`, one entry per target: the `target`,
-the `failed_step` when one failed (`check`, the compilation, or `clippy`, the analysis for
-the web), the `refused_crates`, named by their package (a build script that does not compile
-is its package's), and, for the analysis, the `refused_calls`, each with its file, its line
-and its lint. A build script that compiles but fails when it runs (the C of an allocator
+the `failed_step` when one failed (`check`, the compilation, or `clippy`, the analysis, for
+the web and for `apple_mobile`), the `failed_options` of the pass that failed first (for
+`apple_mobile`; empty when the pass with the default options failed), the `refused_crates`,
+named by their package (a build script that does not compile is its package's), and, for the
+analysis for the web, the `refused_calls`, each with its file, its line and its lint; a
+refusal of the analysis for `apple_mobile` names its crate only, and the text on standard
+error says where. A build script that compiles but fails when it runs (the C of an allocator
 without the right compiler, for instance) gives no message of the compiler: the step is
 failed, `refused_crates` stays empty, and only the text Cargo writes on standard error names
-the crate. A step that refuses fails the command (`dev.target.step_failed`, status `1`). Cargo
-gives the messages of the compiler as JSON; the command writes their text on standard error
-as they come.
+the crate. A warning fails its step too, as the ordinary checks refuse one: Cargo does not
+fail a build for its warnings when it gives its messages as JSON, so the command refuses each
+warning it reads, and names its crate in `refused_crates`. A step that refuses fails the command
+(`dev.target.step_failed`, status `1`). Cargo gives the messages of the compiler as JSON; the
+command writes their text on standard error as they come.
 
 The analysis for the web sets a condition of compilation of its own, `t3dd_web_analysis`,
 which nothing else sets; the workspace declares it in its lints, so no other compilation
@@ -855,6 +873,78 @@ analysis refuses any expectation not met in a crate it analyses, not only those 
 condition: one whose call was removed, one on code that calls nothing, or one met only when
 compiling for another target. The step then fails at `clippy` and names the crate in
 `refused_crates`; such a refusal is not a call, and never appears in `refused_calls`.
+
+The crates of `apple_mobile` are a list kept in the tool (`APPLE_MOBILE_CRATES`, in
+`xtask/src/features.rs`). The selection `socle` compiles the libraries of the foundation only,
+never their tests, so a crate of the foundation with code of iPhone and iPad is in the list
+too. For each crate, the list also names the options of the crate (Cargo features) behind
+which such code sits: after the pass with the default options, a second pass compiles, then
+analyses, those crates with their options on (today `t3dd_profiling` with `instrumentation`,
+the Tracy client). When that pass fails first, `failed_options` names its options in the result.
+
+`apple_mobile` goes on past a crate that fails (Cargo's `--keep-going`): every crate of the list
+that does not depend on it is compiled and analysed all the same, and every step of both passes
+runs. `failed_step` is the step that failed first, and `refused_crates` names every crate a step
+refused. A crate left out because one of its dependencies failed is not named: the dependency
+is. The result names neither the crates left out so, nor the step and the pass that refused
+each crate after the first failure: the text of the compiler on standard error shows where each
+refusal comes from.
+
+State on 2026-11-30, until the lot `alloc-option-par-cible` lifts it: `mimalloc` does not
+compile for iOS with its option `extended`. `t3dd_alloc`, and `t3dd_engine`, `t3dd_tasks` and
+`t3dd_link`, which depend on it, are left out, and `mimalloc` alone is named;
+`t3dd_metal_bridge`, `t3dd_topology` and `t3dd_profiling` are compiled and analysed.
+
+A test of the tool reads the manifest and every Rust file of each crate of the engine,
+whitespace left out, for `target_os = "ios"` or `target_vendor = "apple"`, and, in the
+manifest only, for the name of an iOS target (`-apple-ios`, as in a table
+`[target.<target>.…]`, but sought anywhere in the manifest, comments included); a condition
+between escaped quotes in a key of a manifest is read too. The marks are read in the whole text
+of a Rust file, its comments and strings included. A crate that names one and is not in the
+list fails it, and so does a crate of the list that names none: the list is exactly the crates
+of the engine with such code. A marked file whose module is declared behind an option the list
+does not turn on fails it too, and so does an option of the list that is none of its crate's.
+The options of a module are read in the condition written before each `mod <name>` of it, or
+of a module that holds it (back to the item before), and in the inner attributes at the head
+of the file (`#![cfg(feature = "…")]`); an option inside a `not(…)`, at any depth, must be off
+and gates nothing. The crates of the tools are left out: they never run on a phone. Apple TV
+and Apple Vision Pro are not compiled by this selection for now.
+
+The test reads the code as text, not as the compiler does. What it does not see:
+
+- a condition written another way: through an alias of configuration (a name that a build
+  script sets for a group of systems, used as `#[cfg(<name>)]`), it is no mark;
+- a condition on an option written elsewhere in a file, around an item rather than a module;
+- in an inner attribute at the head of a file, a raw string holding `"` (`r#"…"#`) or ending
+  with `\`, a character between apostrophes such as `'"'`, `'['` or `']'`, or a comment
+  holding `"` or a bracket: the head is read to the bracket that closes each attribute,
+  skipping ordinary strings only, so it ends too soon (a condition after it is not read) or
+  too late (a condition further down the file is read as the file's);
+- a module whose file is named by `#[path = "…"]`: the condition before its `mod` is not
+  linked to that file;
+- a test, an example or a benchmark that `required-features` keeps out of a build: the
+  selection skips it unless its options are on, and the test does not read that key;
+- a build script (`build.rs`) that tests the target by its environment
+  (`CARGO_CFG_TARGET_OS`, `TARGET`): it is no mark;
+- an option on by default (`default = ["x"]`) under which a module sits behind `not(feature =
+  "x")`: neither pass compiles that module, and the test does not read the default options;
+- an option that turns on another one: only the option written in the condition is asked for;
+- a comment holding `;`, `{` or `}` between a condition and its `mod`: the condition is cut
+  there and lost;
+- two modules of the same name in one crate: each lends its condition to the other's file.
+
+What it refuses, or asks for, that the compiler would not:
+
+- a condition such as `any(test, feature = "x")` or `any(target_os = "ios", feature = "x")`
+  before a marked module asks for `x`, though the pass with the default options compiles that
+  module already: add the option to the crate in the list to lift the refusal;
+- an option named in any inner attribute at the head of a marked file, not only in
+  `#![cfg(…)]` (in `#![cfg_attr(feature = "x", …)]`, for instance), is read as a condition
+  of the file and asked for;
+- a mark in a comment or a string of a Rust file, or a target named in a comment of a
+  manifest, makes the crate one with code of iPhone and iPad: it must then be in the list;
+- `target_vendor = "apple"` holds on macOS as well: a crate that guards code of macOS by that
+  mark is compiled for iOS too, and is in the list, rightly, since that code compiles there.
 
 The phone targets are compiled without linking, but a build script of the foundation
 compiles C: `t3dd_collections` depends on `t3dd_alloc`, whose allocator, mimalloc, is
@@ -927,11 +1017,14 @@ cargo xtask call dev.hardcoded.check
 cargo xtask call dev.hardcoded.check --args '{"paths": ["crates/t3dd_base/src"], "allowed_literals": [0, 1, 2]}'
 ```
 
-No value of behaviour is written as a bare number in the code of the engine: a value is a
-setting, or a constant with a name and a reason. The check reads every file of Rust under the
-paths of `dev.hardcoded.paths` (by default the code of the crates of the engine, as the table
-of the settings of the tooling says; `*` stands for any text within one part of a path), in
-parallel on the threads of `dev.hardcoded.threads` (one per core the machine has by default,
+No value of behaviour is written as a bare number in the code of the engine, of the tooling or
+of the benches: a value is a setting, or a constant with a name and a reason. The check reads
+every file of Rust under the paths of `dev.hardcoded.paths` (by default the code of the crates
+of the engine, of `xtask`, of every program of `tools/` and of the machine side of the benches,
+`bench/shared`, as the table of the settings of the tooling says; `*` stands for any text within
+one part of a path). By default it does not read the example of `examples/` nor the sources of
+the benches themselves, under `bench/` but `bench/shared`: give their paths to check them. It
+reads the files in parallel on the threads of `dev.hardcoded.threads` (one per core the machine has by default,
 never more than the files; set it to `1` while a bench holds the machine, or give the argument
 `threads`), and refuses every numeric literal in the position of an expression, but:
 
@@ -1155,6 +1248,49 @@ ten runs of the step leave nothing on the disk, and an interruption stops the sc
 other step. A report to keep is written by a call by hand, in the folder of
 `dev.settings_coverage.report_dir`.
 
+## Check the build settings at their bounds: `dev.build_settings.check`
+
+```
+cargo xtask call dev.build_settings.check
+```
+
+A numeric build setting is fixed when a crate compiles: its variable of the build,
+`T3DD_` and its key in capitals, each dot an underscore (`T3DD_SCENE_QUERY_ANCESTOR_WINDOW`
+for `scene.query.ancestor_window`), gives its value, or its default when it is not set. Besides
+a whole number, the variable takes two words: `least`, the least value the setting admits, and
+`most`, the most. The crate resolves them when it compiles, and a build reads the bound as it
+would read the number: it costs nothing when the program runs. Any other text that is not a whole
+number stops the compilation, the key, the variable, the bounds and the two words in the
+message.
+
+```
+T3DD_SCENE_QUERY_ANCESTOR_WINDOW=most cargo test --package t3dd_scene
+```
+
+The ordinary steps compile every build setting at its default. This command plays the tests
+of each crate that reads one at both bounds. It reads the calls of `build_setting!` under the
+paths of `dev.hardcoded.paths`, as `dev.hardcoded.check` reads them, and, for each, the key,
+the variable, and the crate: the member of the workspace whose folder holds the file. The list
+is never written in the tool. Then, crate by crate, in the order of their names, it runs `cargo
+test --locked --no-fail-fast --package <crate>`, every feature of the crate permitted on this
+system on (as `dev.features.list` gives them), every variable of the crate set to `least`, then
+the same with every variable set to `most`. What Cargo and the tests say goes to standard error
+as it comes; a line ``-- <crate> with <variables> at `<bound>` `` announces each run, and a
+line ``<crate> at `<bound>`: passed`` (or `FAILED`, with the tests that failed) ends it. The
+builds go to `target/build-settings`, so that the build of the workspace is not compiled again
+afterwards.
+
+The result lists each crate (`package`), its `variables`, and one entry per bound in `runs`: the
+`bound`, whether its tests built and `passed`, and the `failed_tests`, by the names the test
+harness gives them. The command fails (`dev.build_settings.tests_failed`, status `1`) when the
+tests of a crate fail or do not build at a bound; its message names each crate, the bound and
+the tests that failed; when no test is named, it says that the build failed or that a test
+program stopped (an overflow of its stack, an abort), as the output of Cargo above tells. A
+test that fails at a bound but passes at the default supposes the default: the crate that holds
+it must hold at either bound. The command fails with `dev.build_settings.check_failed` when the
+declarations or the workspace cannot be read, or when a build setting is declared outside every member of the
+workspace: no test would read it. The step `build-settings` of `tools/check.sh` is its call.
+
 ## Check a graph without options: `dev.bare_graph.check`
 
 ```
@@ -1255,7 +1391,16 @@ the repository in one pass: each file is read once, given to every section that 
 let go, so that its memory stays that of a few files, however large the repository grows. The
 setting `dev.conformity.threads` says how many threads read the files: its default, `0`, is one
 per core the machine has, read where it runs; give it as `--threads <count>` to the program, or
-as the argument `threads` to the command. It has seven sections; without a section named, it
+as the argument `threads` to the command. The settings `dev.conformity.files_per_batch` (how many
+files a thread takes at a time) and `dev.conformity.header_stem_chars` (how many characters a name
+needs before `.h` to be read as a C header) are given the same way: `--files-per-batch <count>`
+and `--header-stem-chars <count>` to the program, `files_per_batch` and `header_stem_chars` to
+the command. The program reads no file of settings: run alone, as the step `conformity` of
+`tools/check.sh` runs it, it takes the defaults of the settings, not the values of
+`settings/project.toml`, which the command reads. No project file gives
+`dev.conformity.header_stem_chars`, which changes what the check finds: the step always takes its
+default, and the command takes another value only from its argument, for a check by hand. It has
+seven sections; without a section named, it
 checks them all. Name a section by its name or its number.
 
 | # | Name | What it refuses |
@@ -1266,7 +1411,7 @@ checks them all. Name a section by its name or its number.
 | 4 | `structure` | a spec of `docs/specs/` or a design of `docs/design/` without one of its required sections, a design without one of the rows D1 to D16 of its defaults; a study of Trillion3D (`docs/references/trillion3d-*.md`) without its note `Notions, pas plafond (DEC-057)`, or with a former reference (the former name of the rule on Trillion3D, the former number of the duty to read it again in its head) |
 | 5 | `gate` | code (Rust or Slang) in a crate of `crates/` whose design is missing, not `Statut : VALIDÉ`, or marked `AMENDÉ`; a crate missing from `tools/crates.tsv`, listed twice, or whose manifest says another work package or design; a crate moved to `P0` outside the crates exempt from the gate. The table is the authority |
 | 6 | `vocabulary` | a name of the studied engine in the code (Rust, Slang, TOML, and the files of the languages section 2 refuses), in the user documentation, in a file or folder name, in the name of a package, in the table of the crates |
-| 7 | `clean-code` | in all the Rust of the repository, outside the boundary crates of `tools/frontieres-autorisees.txt`: `unsafe` in any of its uses, `transmute`, an item `static mut`, a function of ours named `…_unchecked`, `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw pointers, `#[allow]` in any of its forms, `#[expect]` without `reason = "…"`, an `include!` or a `#[path]` aimed at a file that is not Rust, a file that does not read as Rust. A lint level lowered in a configuration of Cargo. A member of the workspace whose lints are not the workspace's alone; a project outside the workspace whose lints do not keep `unsafe_code` at `forbid` or `deny`; a byte order mark in front of a manifest. A boundary crate listed that does not exist |
+| 7 | `clean-code` | in all the Rust of the repository, outside the boundary crates of `tools/frontieres-autorisees.txt`: `unsafe` in any of its uses, `transmute`, an item `static mut`, a function of ours named `…_unchecked`, `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw pointers, `#[allow]` in any of its forms, `#[expect]` without `reason = "…"`, an `#[expect]` of a lint of the lists of the web (`clippy::disallowed_methods`, `clippy::disallowed_types`), or of a group that holds one (`clippy::all`, `clippy::style`), under no condition false on the web target, an `include!` or a `#[path]` aimed at a file that is not Rust, a file that does not read as Rust. A lint level lowered in a configuration of Cargo. A member of the workspace whose lints are not the workspace's alone; a project outside the workspace whose lints do not keep `unsafe_code` at `forbid` or `deny`; a byte order mark in front of a manifest. A boundary crate listed that does not exist |
 
 The program writes each section, then `ok` or what it found, one line each: the file, the
 line when the finding has one, what is wrong, and its identifier between brackets. With
@@ -1333,6 +1478,7 @@ this check.
 | `design-missing`, `design-not-validated`, `design-amended` | 5 | code in a crate whose design is missing, not validated, or amended |
 | `refused-name`, `refused-name-in-path`, `refused-name-in-package`, `refused-name-in-crate-table` | 6 | a name of the studied engine in a text, a file or folder name, the name of a package, the table of the crates |
 | `unsafe-code`, `transmute`, `static-mut`, `unchecked-function`, `unsafe-cell`, `mem-forget`, `manually-drop`, `raw-pointer`, `allow-attribute`, `expect-without-reason` | 7 | what gets around the compiler, one identifier each |
+| `web-expectation-unguarded` | 7 | an expectation of a lint of the lists of the web, or of a group that holds one, that no condition of its attribute makes false on the web target: it would silence the refusal on the web itself. A condition is read for what it says of `wasm32-unknown-unknown` (its `target_arch`, `target_os` and `target_family`, the families `unix` and `windows`, `not`, `all`, `any`); a condition written on the item or on a module around it, rather than on the attribute, is not read, and the expectation is refused |
 | `include-not-rust`, `path-not-rust`, `rust-unreadable` | 7 | an `include!` or a `#[path]` aimed at a file that is not Rust, or whose path is not written out; a file that does not read as Rust |
 | `lowered-lint`, `cargo-configuration-unreadable` | 7 | a lint level lowered in a configuration of Cargo; a configuration that is not TOML |
 | `lints-not-inherited`, `own-lints`, `own-workspace-lints`, `bom-in-manifest`, `manifest-unreadable` | 7 | a member without the workspace's lints, or with lints of its own; a project outside the workspace whose lints let `unsafe` through; a byte order mark; a manifest that is not TOML |
@@ -1448,7 +1594,8 @@ Without an argument, the script runs these steps in this order:
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |
 | `crate-graph` | the rules of the crate graph | `cargo xtask call dev.crate_graph.check` |
 | `math-api` | no public signature of the maths crate names a library it wraps | `cargo xtask call dev.math_api.check` |
-| `hardcoded` | no value of behaviour written as a literal in the code of the engine, blocking | `cargo xtask call dev.hardcoded.check` |
+| `bridge-alloc` | the boundary crates allocate nothing on the path of an image, without debug assertions | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -- --ignored` |
+| `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling and of the machine side of the benches, blocking | `cargo xtask call dev.hardcoded.check` |
 | `release` | the release profile compiles | `cargo build --workspace --release` |
 
 `deny` needs `cargo-deny`. If it is missing, the step fails and prints the command that
@@ -1460,17 +1607,18 @@ tools/check.sh --cargo-deny-install
 
 ### Steps that run only when named
 
-Seven steps are left out of a plain run:
+Eight steps are left out of a plain run:
 
 | Step | What it checks | Why it is left out |
 |------|----------------|--------------------|
 | `advisories` | security advisories and yanked releases: `cargo deny check advisories` | it reads live data through the network, so it can fail without any change in your tree |
 | `build-time-tool` | the build-time tool works from end to end | it builds a copy of the workspace three times and holds the machine |
 | `bench` | the projects under bench/, outside the workspace: `cargo xtask call dev.bench.check` (format, lints of their manifests, lints, tests, licences) | they are not in the workspace, and the loops of prep-maths need a link to the maths library of Trillion3D that only the bench command makes: a project without it is reported not verified and does not fail the step |
-| `web-target` | `dev.target.check` with the selection `web`, then the test that shows the analysis refuses a crate that reads the clock or a file (`dev.ignored_test.run`) | it needs the `wasm32-unknown-unknown` target, which only the CI installs |
-| `mobile-targets` | `dev.target.check` with the selection `socle`, then the test that shows the compilation refuses a call of one system left unguarded (`dev.ignored_test.run`) | it needs the phone targets, which only the CI installs, and the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the step says so and names both |
+| `web-target` | `dev.target.check` with the selection `web`, then the test that shows the analysis refuses a crate that reads the clock or a file (`dev.ignored_test.run`) | it needs the `wasm32-unknown-unknown` target, which the tooling does not install: the CI installs it; on another machine, only where its installation is agreed, by `rustup target add`; a target that is missing is refused by its name |
+| `mobile-targets` | `dev.target.check` with the selection `socle`, then the test that shows the compilation refuses a call of one system left unguarded; then `dev.target.check` with the selection `apple_mobile`, then the test that shows it refuses such a call, in a library as in its tests, and a warning of the analysis, and goes on past a crate that fails (`dev.ignored_test.run`); the four run, each whatever the others give (the tests compile witnesses of their own, so they run even when their selection fails on the workspace), and the step fails if one does, naming each part that failed (`socle`, `socle-test`, `apple_mobile`, `apple_mobile-test`) | it needs the phone targets, which the tooling does not install (the CI installs them; on another machine, only those whose installation is agreed, by `rustup target add`; a target that is missing is refused by its name), and, for the foundation, the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the part of the foundation says so and names both, and the part of iOS runs all the same |
 | `profiler-capture` | in a build of the example of P0 that records on demand, a capture by `tracy-capture` started once the run is under way receives `frame` zones, and fewer than the run had: what came before the capture is not kept | it needs `tracy-capture` and `tracy-csvexport` on the PATH, which the tooling does not install |
 | `frame-realtime` | first, its list of tests is counted against the tests the sources of `t3dd_frame` leave out of a plain run (`#[ignore]`): a difference fails the step, before any test runs; then the tests of the frame conductor that bound a duration of real time (lots of steps on time under long images, the waits of the loop, the waiters), each alone; the ordinary tests prove the logic of the conductor in simulated time, and only this step shows the timing: the steps on time on a real machine, the master leaving its newest slot when its images come back late, the waiters keeping their deadlines | a loaded machine makes them fail for no fault of the code: run it on a machine at rest |
+| `build-settings` | the tests of each crate that reads a numeric build setting, every one of its build settings at the least value it admits, then at the most: `cargo xtask call dev.build_settings.check` | it builds those crates, and what their tests take, twice more, in a build directory of its own; the CI runs it in a job of its own |
 
 `build-time-tool` runs `dev.build_time.measure` once for each measure, with one trial. Its
 results are not measures. It builds in `$T3DD_BUILD_TIME_TOOL_DIR/build` and writes the
@@ -1487,6 +1635,7 @@ tools/check.sh fmt clippy
 tools/check.sh advisories
 tools/check.sh build-time-tool
 tools/check.sh bench
+tools/check.sh build-settings
 tools/check.sh --help
 ```
 
@@ -1499,10 +1648,12 @@ runs on a push to `main` and on a pull request.
 
 | Steps | Where |
 |-------|-------|
-| `clippy`, `clippy-all-features`, `test`, `command-parity`, `settings-coverage`, `test-all-features`, `settings-no-default`, `doc`, `profiling-full`, `release`, `build-time-tool` | macOS, Linux and Windows |
+| `clippy`, `clippy-all-features`, `test`, `command-parity`, `settings-coverage`, `test-all-features`, `settings-no-default`, `doc`, `bridge-alloc`, `profiling-full`, `release`, `build-time-tool` | macOS, Linux and Windows |
 | `fmt`, `conformity`, `deny`, `crate-graph`, `math-api`, `hardcoded`, `advisories`, `web-target` | Linux |
 | `mobile-targets` | macOS |
+| `build-settings` | macOS, Linux and Windows, in a job of its own |
 
+`bridge-alloc` says "skipped" and passes on the machines of the CI, which have no graphics card; the proof is held by the full check before a merge, on a machine that has one.
 `advisories` runs in a job of its own, so a new advisory does not block the other steps.
 `bench` does not run in the CI: it needs the machine of the maintainer. `profiler-capture` does
 not run in the CI either: it needs the capture tools of Tracy. Nor does `frame-realtime`: the

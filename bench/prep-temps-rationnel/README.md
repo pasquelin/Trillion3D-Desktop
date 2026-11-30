@@ -232,8 +232,10 @@ valeurs se déduisent de la règle et de ces comptes ; la relecture les recoupe.
 - **Bruit** : la règle commune de `bench/shared` (`noise_gap`, DEC-103), le pas de l'horloge
   donné. Un échantillon est un temps lu en pas de l'horloge : le pas d'un appel est le pas de
   l'horloge divisé par les appels de l'échantillon (`tick_ns_per_call`). Le pas de l'horloge est
-  lu dans le programme mesuré (`clock_step_ns`, `DEFAULT_CLOCK_STEP_CHANGES` changements). Un
-  écart dans le bruit s'écrit « in the noise », sous l'horloge « below the clock's
+  lu dans le programme mesuré (`clock_step_ns`, autant de changements que le dit le réglage
+  commun `T3DD_BENCH_CLOCK_STEP_CHANGES` : `dev.bench.clock_step_changes`, 1 000 par défaut, de
+  1 à 1 000 000, `bench/shared/README.md`). Un écart dans le bruit s'écrit « in the noise », sous
+  l'horloge « below the clock's
   resolution » ; tout gain au-delà du bruit compte, sans seuil relatif (DEC-130).
 - **Affichage** : sans objet (aucune image).
 
@@ -312,9 +314,8 @@ le nom ; elles sont écrites dans les réglages.
 
 Restent des constantes, qui ne sont pas des réglages : les comptes de la règle du code temporel
 (60 secondes, 60 minutes, 24 heures, blocs de dix minutes) et les numéros sautés à chaque cadence
-(`DROP_RULE` : 2 à `30000/1001`, 4 à `60000/1001`) ; les valeurs publiques ; le nombre de
-changements de l'horloge lus pour son pas (`DEFAULT_CLOCK_STEP_CHANGES` de `bench/shared` : il
-décrit l'horloge, pas la mesure) ; `NS_PER_SECOND` (10⁹, une conversion d'unité) ;
+(`DROP_RULE` : 2 à `30000/1001`, 4 à `60000/1001`) ; les valeurs publiques ; `NS_PER_SECOND`
+(10⁹, une conversion d'unité) ;
 `LARGEST_NOMINAL` (65 536 images par seconde : le champ des images d'un code a 16 bits et tient
 les numéros 0 à 65 535) et `LARGEST_DAYS` (2³² − 1 jours : les jours que rend la conversion sont
 un entier de 32 bits) : deux tailles de l'esquisse de l'interface de `t3dd_base` dans `core.md`
@@ -326,7 +327,9 @@ nombre de chiffres tapés, et un décimal entier comme `24.0` reçoit l'entier) 
 de SplitMix64 (le générateur des tirages et des ordres) et de FNV-1a (l'empreinte qui mêle le nom
 d'un format ou d'un groupe à la graine), qui définissent ces algorithmes publics : les changer
 changerait l'algorithme, pas un réglage. La graine, elle, est un réglage
-(`T3DD_PREP_TEMPS_SEED`).
+(`T3DD_PREP_TEMPS_SEED`), comme le nombre de changements de l'horloge lus pour son pas : le
+réglage commun `T3DD_BENCH_CLOCK_STEP_CHANGES` (`dev.bench.clock_step_changes`, 1 000 par défaut,
+de 1 à 1 000 000, `bench/shared/README.md`).
 
 ## Mesurer tout de suite sur une machine chargée (DEC-103)
 

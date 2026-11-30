@@ -37,7 +37,7 @@ use crate::participants;
 use crate::platform::{self, Class};
 use crate::stats::{clock_overhead, clock_step, quantile, summary, to_u64, two_groups};
 use crate::wake;
-use bench_runner::{Gap, NOISE_IQRS, ONE_STEP_FACTOR, noise_gap, noise_threshold};
+use bench_runner::{Gap, ONE_STEP_FACTOR, noise_gap, noise_iqrs, noise_threshold};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::num::NonZeroU64;
@@ -846,7 +846,7 @@ fn median_and_range(values: &mut [f64]) -> (f64, f64) {
 /// `measured_starts` (at least [`LEAST_STARTS_COMPARED`]), by a variant of the common rule of
 /// `bench_runner`, on the ratios alone, with the clock's margin, without a call to `noise_gap`:
 /// the gap between the long ratio and the median of the starts' ratios is « apart » only past the
-/// larger of two bounds, the rule's (`noise_threshold`: `NOISE_IQRS` times the starts'
+/// larger of two bounds, the rule's (`noise_threshold`: `noise_iqrs()` times the starts'
 /// interquartile range, the long measure's being 0) and the clock's (what `ONE_STEP_FACTOR`
 /// steps of `tick` on each median move the long ratio by: ratio × `ONE_STEP_FACTOR` × tick ×
 /// (1 ÷ faster + 1 ÷ slower)), applied even when the starts' range is not zero.
@@ -902,7 +902,7 @@ fn compare_long(
         "smallest_readable_gap": clock_bound / long_ratio,
         "faster_medians": median(fast, long_fast),
         "slower_medians": median(slow, long_slow),
-        "rule": format!("a variant of the common rule of bench_runner (DEC-103), on the ratios alone, with the clock's margin: apart only past the larger of {NOISE_IQRS} times the starts' interquartile range of their ratios (rule_bound, the common noise_threshold) and what {ONE_STEP_FACTOR} steps of the clock on each median of the long measure move its ratio by (clock_bound, applied even when the starts' range is not zero; smallest_readable_gap, the same relative to the ratio); apart decides, against the default; under the bounds nothing is decided: below the clock's resolution when the clock gives the larger bound, in the noise otherwise, the default staying by the fallback rule; steps_apart, each median's gap in steps of the clock, is published without a verdict; the long measure is one value, its spread not measured (range 0)"),
+        "rule": format!("a variant of the common rule of bench_runner (DEC-103), on the ratios alone, with the clock's margin: apart only past the larger of {iqrs} times the starts' interquartile range of their ratios (rule_bound, the common noise_threshold) and what {ONE_STEP_FACTOR} steps of the clock on each median of the long measure move its ratio by (clock_bound, applied even when the starts' range is not zero; smallest_readable_gap, the same relative to the ratio); apart decides, against the default; under the bounds nothing is decided: below the clock's resolution when the clock gives the larger bound, in the noise otherwise, the default staying by the fallback rule; steps_apart, each median's gap in steps of the clock, is published without a verdict; the long measure is one value, its spread not measured (range 0)", iqrs = noise_iqrs()),
     })
 }
 

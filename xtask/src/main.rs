@@ -24,6 +24,7 @@
 //! `cargo build`, the build it times, leaves it out.
 
 mod bench_projects;
+mod build_settings;
 mod build_time;
 mod commands;
 mod crate_graph;

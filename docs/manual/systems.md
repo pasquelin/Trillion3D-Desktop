@@ -148,7 +148,7 @@ The parameters a system can take:
 | `EventOutbox<'_, '_, E>` | sends events `E`; they arrive at the end of the step. It takes the system's deferred writer: a system that sends events of two types, or that also changes the structure, takes one `&mut DeferredWriter<'_>` and calls `emit` for each event instead |
 | `&mut DeferredWriter<'_>` | creates and destroys entities, adds and removes components, sends events; the changes are applied at the end of the step, always in the same order |
 | `Random<'_>` | random draws that give the same results at every run of the same world |
-| `WakeAt<'_>` | asks to run again at a later step of the world (`wake.after(4)`), even when nothing changed; the steps of systems run alone are not steps of the world |
+| `WakeAt<'_>` | asks to run again at a later step of the track that plays the world (`wake.at(tick)`, `wake.after(4)`), or once a span of simulated time has passed (`wake.after_duration(500_000_000)`), even when nothing changed. A count of steps changes its meaning with the rate of the track; a duration does not: use `after_duration` for anything you think of in seconds. `wake.now()` is the step of the track being played |
 | `RowsAdded<'_, T>` | the entities that received `T` since the system last ran (created with it, or given it) and still have it, each once, in the order they received it; `for_each` returns the versions it could not read when the log of the structure lost records: walk your rows again then |
 
 A type alias works as a parameter (`type Movers<'w> = Query<'w, (&'w mut Position, &'w Speed)>;`),
@@ -406,8 +406,16 @@ declares:
 |------------|--------------|------------|
 | on change (default) | something it reads changed since its last run | a system with none of the below |
 | every step | at every step | it reads a resource declared `changes_every_step` |
-| at a deadline | at the step it asked for with `WakeAt`, or earlier if something it reads changed | it takes a `WakeAt` |
+| at a deadline | at the step of its track it asked for with `WakeAt` (a step, or the first step whose start reaches the end of a span of simulated time), or earlier if something it reads changed | it takes a `WakeAt` |
 | always | at every step | it is declared `always` |
+
+A deadline asked as a step keeps its step, whatever happens after; a deadline that falls among
+steps a sleeping track skipped is served at the first step played. A span of simulated time keeps
+its instant until the system is called back: the system runs at the first step whose start
+reaches it, neither before nor later, even when the rate or the step mode changes while it waits
+(under a variable step, whose steps are known only as they come, each step compares its own
+start with it). A run that asks both a step and a span of time is called back at the first of
+the two that comes.
 
 A system runs at least once, the first time.
 
@@ -499,8 +507,11 @@ several systems record their deferred changes in the order of a graph; it does n
 (`world.write_queued_now()` does). A step played this way is exactly what the engine plays, so
 a test of a system alone tells you what the system does in the game.
 Each run alone that succeeds is a step for the events: it ages them as a step of the world
-does, and an event waits for as many as the world keeps queues; one that fails does not. It is
-not a step for `WakeAt`, whose deadlines count only the steps of the world.
+does, and an event waits for as many as the world keeps queues; one that fails does not. A run
+alone does not move the step `WakeAt` reads: it reads the step its track opened last (step 0
+before any), so a deadline comes due only when a step of the track reaches it. To let time pass
+in a test, open and close a step with the `StepTime` you want. A world no track has stepped yet
+knows no rate: `after_duration` calls back at the next step there, early rather than late.
 
 `world.run_system_alone(&ADVANCE)` runs a system on any world, without applying its deferred
 changes, but builds it afresh at each call: every run is its first, though an inbox goes on

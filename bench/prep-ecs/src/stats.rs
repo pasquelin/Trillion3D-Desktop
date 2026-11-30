@@ -5,7 +5,7 @@
 //! applies it.
 
 use bench_runner::{
-    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, NOISE_IQRS, noise_gap, noise_rule_text_with_the_clock,
+    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, noise_gap, noise_iqrs, noise_rule_text_with_the_clock,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -516,7 +516,7 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
         ),
     };
     json!({
-        "rule": format!("capacity first (design §10); then DEC-128 read with DEC-130, without a relative threshold: (1) each hot row (A1, A2, A3, A7) compares the best form of T1 (first round or corrected) with the best form of hecs, the admissible library: ratio of the medians, the two interquartile ranges, and the verdict beyond the noise (DEC-103, the common rule of bench_runner: the gap past {} the larger interquartile range), in it, or below the clock's resolution; (2) hecs faster beyond the noise on at least one hot row, T1 on none: the storage is taken from hecs; (3) each faster on different rows: combination first; (4) none in favour of hecs: our storage stays; (5) the structural rows (A4, A5) published alike, a readable gain of hecs or bevy_ecs handled by combination, never switching the storage alone. Margins (settings of the bench, DEC-130: 0 by default) {} on the hot rows, {} on the structural rows; the margin spares T1 only: hecs faster counts beyond the noise and the margin, T1 faster beyond the noise alone. `library_best` (the best of bevy_ecs and hecs) published beside, for comparison with the first round", times(NOISE_IQRS), percent(margins.hot), percent(margins.structure)),
+        "rule": format!("capacity first (design §10); then DEC-128 read with DEC-130, without a relative threshold: (1) each hot row (A1, A2, A3, A7) compares the best form of T1 (first round or corrected) with the best form of hecs, the admissible library: ratio of the medians, the two interquartile ranges, and the verdict beyond the noise (DEC-103, the common rule of bench_runner: the gap past {} the larger interquartile range), in it, or below the clock's resolution; (2) hecs faster beyond the noise on at least one hot row, T1 on none: the storage is taken from hecs; (3) each faster on different rows: combination first; (4) none in favour of hecs: our storage stays; (5) the structural rows (A4, A5) published alike, a readable gain of hecs or bevy_ecs handled by combination, never switching the storage alone. Margins (settings of the bench, DEC-130: 0 by default) {} on the hot rows, {} on the structural rows; the margin spares T1 only: hecs faster counts beyond the noise and the margin, T1 faster beyond the noise alone. `library_best` (the best of bevy_ecs and hecs) published beside, for comparison with the first round", times(noise_iqrs()), percent(margins.hot), percent(margins.structure)),
         "margins": margins.json(),
         "first_round_margins": first.json(),
         "first_round_rule": format!("T1 kept if within {} of the best library on every hot operation (A1, A2, A3, A7; DEC-114); the architect's reading: within {} on the structural changes (A4, A5); read again in `rows[].first_round_margin`, `within_the_first_round_margin`, `noise_against_the_first_round_margin`", percent(first.hot), percent(first.structure)),

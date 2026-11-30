@@ -1,0 +1,966 @@
+//! The boundary in the step (`docs/design/frame.md` §3.7): the commands of the systems then those
+//! of the surfaces in one order of ranks, the same on every machine; the budget and the bounds
+//! read from the copies of the settings of each track, and only when they change; the state of
+//! the boundary in the lot; a track without a table that pays nothing; the reads of node 2 after
+//! the writes of node 1, under the budget of the boundary; the calls of the surfaces played by a
+//! lot without a step, and the game actions dated for a step only by the lot that opens it; the
+//! hook of the boundary and the fan-out of the settings, called once for each action and each
+//! buffer when placed, and empty changing nothing that is played.
+
+use core::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_command::{
+    BoundaryBudget, BoundaryHook, CallOrigin, CallRequest, CallSource, CallTicket, ChangeRoute,
+    CommandError, CommandId, DateTarget, Envelope, InvocationId, PlayArgs, PlayLimits, PlayStamp,
+    PlayerChange, PlayerTable, Registry, Status,
+};
+use t3dd_ecs::{Component, EcsRules, ReflectedValues, World, system};
+use t3dd_frame::conductor::{FrameSettings, LotKind};
+use t3dd_frame::service::SettingsFanout;
+use t3dd_frame::step::{
+    BoundaryDeadline, BoundarySettingsReader, StepSystem, StepTarget, StepTemplate, codes,
+};
+use t3dd_frame::track::TrackState;
+use t3dd_settings::{SettingSetDecl, SettingValue, SettingsVersion};
+
+use super::STEPS_TO_SLEEP;
+use super::global::{calls_source, served_tally_rig};
+use super::service::home_service;
+use super::tally::{
+    Row, SEND, SEND_BY_BLOCKS, SEND_TOO, SPENT_PERMILLE, TALLY_READER, Tally,
+    TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, spent, tally_commands,
+    tally_registry,
+};
+use super::trial::{TestSettings, add_track_in, core, idle};
+use crate::l2_common::facts::{session_write, test_facts_with_l1d};
+use crate::l2_common::settings::TRIAL_TRACK_SET;
+use crate::l2_common::{Rig, STEP_120, within, world_of};
+
+/// A system of no work that runs at each step: it keeps the track of a test awake, so that its
+/// steps are played, without a lock nor a trace.
+#[system(module = "tally", always)]
+pub(crate) fn awake() {}
+
+/// A world that holds a tally and declares the resources of the step.
+pub(crate) fn tally_world() -> World {
+    tally_world_of(0)
+}
+
+/// The cache of first level the world of the test of the order is made for: small, so that its
+/// rows make many blocks, which the tasks of a node share among the workers.
+const SMALL_L1D_BYTES: u32 = 4 * 1024;
+
+/// A world of the tally with `rows` rows, made for a small cache of first level.
+fn tally_world_of(rows: u32) -> World {
+    let mut world = world_of(
+        &tally_registry(),
+        &EcsRules::with_rules(test_facts_with_l1d(SMALL_L1D_BYTES)),
+    );
+    if let Err(error) = world.insert_resource(Tally::default()) {
+        panic!("the tally: {error}");
+    }
+    for value in 0..rows {
+        if let Err(error) = world.create_now(&mut ReflectedValues(&[(Row::DECL, &Row { value })])) {
+            panic!("a row: {error}");
+        }
+    }
+    world
+}
+
+/// The sets of the settings of the tests of the boundary, and one set beside them.
+const SETS: [(&str, &SettingSetDecl); 3] = [
+    ("tally", TallyBoundarySettings::DECL),
+    ("tally", TallyPlaySettings::DECL),
+    ("trial", &TRIAL_TRACK_SET),
+];
+
+/// A conductor of tracks whose steps play the commands of the tally, on simulated time.
+struct Bench {
+    rig: Rig,
+    registry: Arc<Registry>,
+    source: CallSource,
+    now: u64,
+}
+
+impl Bench {
+    /// A conductor on `workers` workers of frame.
+    fn new(workers: u32) -> Self {
+        let rig = Rig::new(workers, &FrameSettings::default());
+        let now = rig.conductor.time().0;
+        Self {
+            rig,
+            registry: Arc::new(tally_commands()),
+            source: calls_source(),
+            now,
+        }
+    }
+
+    /// Adds a track `name` of a world of the tally, paused or not, whose steps play the
+    /// commands with `systems`, its boundary opened by `reader` unless `None`.
+    fn track(
+        &mut self,
+        name: &str,
+        systems: &[StepSystem],
+        paused: bool,
+        reader: Option<BoundarySettingsReader>,
+    ) -> TrackId {
+        self.track_in(name, systems, paused, reader, tally_world())
+    }
+
+    /// Adds a track as `track` does, of the world `world`.
+    fn track_in(
+        &mut self,
+        name: &str,
+        systems: &[StepSystem],
+        paused: bool,
+        reader: Option<BoundarySettingsReader>,
+        world: World,
+    ) -> TrackId {
+        let template = StepTemplate::ordinary()
+            .with_commands(Arc::clone(&self.registry), reader.unwrap_or(TALLY_READER));
+        let service = idle(&self.rig);
+        let (track, _) = add_track_in(
+            &mut self.rig,
+            name,
+            template,
+            systems,
+            paused,
+            service,
+            world,
+        );
+        if reader.is_some()
+            && let Err(error) = self.rig.conductor.open_boundary(track)
+        {
+            panic!("the boundary opens: {error}");
+        }
+        track
+    }
+
+    /// Plays what is due at the next step of time: one step of each track that plays.
+    fn step(&mut self) {
+        self.rig.settle(Nanos(self.now));
+        self.now += STEP_120;
+    }
+
+    /// Calls `name` with `args` on `track`: queued for its next boundary.
+    fn call(&mut self, track: TrackId, name: &str, args: &str) -> InvocationId {
+        self.call_at(track, name, args, None)
+    }
+
+    /// Calls `name` with `args` on `track`, dated `at` for a game action.
+    fn call_at(
+        &mut self,
+        track: TrackId,
+        name: &str,
+        args: &str,
+        at: Option<DateTarget>,
+    ) -> InvocationId {
+        let request = CallRequest {
+            track: Some(track),
+            at,
+            ..CallRequest::json(name, args)
+        };
+        match self.registry.call(&mut self.source, request) {
+            CallTicket::Queued(invocation) => invocation,
+            CallTicket::Ready(envelope) => panic!("{name} answered at once: {:?}", envelope.status),
+        }
+    }
+
+    /// The tally of the world of `track`, at home.
+    fn tally(&mut self, track: TrackId) -> u64 {
+        tally_of(&mut self.rig, track)
+    }
+
+    /// The answer to `invocation`, among those the boundary gave back.
+    fn answer(&self, invocation: InvocationId) -> Box<Envelope> {
+        self.answer_if_any(invocation)
+            .unwrap_or_else(|| panic!("no answer to {invocation}"))
+    }
+
+    /// The answer to `invocation`, among those the boundary gave back, if it gave one.
+    fn answer_if_any(&self, invocation: InvocationId) -> Option<Box<Envelope>> {
+        while let Some(envelope) = self.registry.take_outbound() {
+            if envelope.invocation == invocation {
+                return Some(envelope);
+            }
+        }
+        None
+    }
+
+    /// The deadline of the reads in the world of `track`, at home.
+    fn deadline(&mut self, track: TrackId) -> BoundaryDeadline {
+        match self
+            .rig
+            .home_lot(track)
+            .world
+            .resource::<BoundaryDeadline>()
+        {
+            Ok(deadline) => *deadline,
+            Err(error) => panic!("the deadline of the reads: {error}"),
+        }
+    }
+}
+
+/// The digits of the tally of the world of `track`, at home.
+pub(crate) fn tally_of(rig: &mut Rig, track: TrackId) -> u64 {
+    tally_in(rig, track).digits
+}
+
+/// The tally of the world of `track`, at home.
+fn tally_in(rig: &mut Rig, track: TrackId) -> Tally {
+    match rig.home_lot(track).world.resource::<Tally>() {
+        Ok(tally) => *tally,
+        Err(error) => panic!("the tally: {error}"),
+    }
+}
+
+/// The digits appended in order, as one number.
+fn digits(list: &[u32]) -> u64 {
+    let mut tally = Tally::default();
+    for &digit in list {
+        tally.append(digit);
+    }
+    tally.digits
+}
+
+/// What a boundary played: the step, the rank, the origin and the command of each call.
+type Played = Vec<(u64, u32, u8, u32)>;
+
+/// The calls the boundary of `track` recorded in `registry`, in their order.
+fn played(registry: &Registry, track: TrackId) -> Played {
+    registry
+        .calls_page(track, 0, usize::MAX)
+        .calls
+        .iter()
+        .map(|call| (call.tick, call.rank, call.origin, call.command))
+        .collect()
+}
+
+/// The rows of the world of the test of the order: many blocks for the system that sends by
+/// blocks, shared among the workers.
+const ORDER_ROWS: u32 = 20_000;
+
+/// Three steps of a track whose three systems send at each step, without a constraint of order
+/// between them, one of them a value of its own per block of its rows, a surface calling one
+/// digit before steps 1 and 2: the tally, its fold of every value in its order, and the calls
+/// recorded.
+fn order_on(workers: u32) -> (Tally, Played) {
+    let mut bench = Bench::new(workers);
+    let systems = [core(&SEND), core(&SEND_TOO), core(&SEND_BY_BLOCKS)];
+    let world = tally_world_of(ORDER_ROWS);
+    let track = bench.track_in("l3b.order", &systems, false, Some(TALLY_READER), world);
+    bench.step();
+    bench.call(track, "tally.digit.add", r#"{"digit": 3}"#);
+    bench.step();
+    bench.call(track, "tally.digit.add", r#"{"digit": 4}"#);
+    bench.step();
+    (
+        tally_in(&mut bench.rig, track),
+        played(&bench.registry, track),
+    )
+}
+
+#[test]
+fn system_commands_order_is_total() {
+    let one = within(|| order_on(1));
+    let four = within(|| order_on(4));
+    // The same calls in the same order, whatever the workers and whichever of them sent: the
+    // same values, each block's its own, folded in the same order.
+    assert_eq!(one, four);
+    let (_, played) = one;
+    let system = CallOrigin::System as u8;
+    let local = CallOrigin::Local as u8;
+    for tick in [1, 2] {
+        let of_tick: Vec<(u32, u8)> = played
+            .iter()
+            .filter(|call| call.0 == tick)
+            .map(|&(_, rank, origin, _)| (rank, origin))
+            .collect();
+        // The commands of the systems first, at ranks that follow each other, then the call of
+        // the surface.
+        let Some(sent) = of_tick.len().checked_sub(1) else {
+            panic!("nothing recorded at the step {tick}");
+        };
+        let ranks: Vec<u32> = of_tick.iter().map(|&(rank, _)| rank).collect();
+        assert_eq!(
+            ranks,
+            (0..u32::try_from(of_tick.len()).unwrap_or(0)).collect::<Vec<_>>()
+        );
+        assert!(of_tick[..sent].iter().all(|&(_, origin)| origin == system));
+        assert_eq!(of_tick[sent].1, local);
+        // Two systems of one command each, and many blocks of the third, on several workers.
+        assert!(
+            sent > 2 + 4,
+            "the system by blocks sent from {} blocks",
+            sent - 2
+        );
+    }
+}
+
+/// The budget of the boundary node 1 of `track` holds.
+fn budget_of(bench: &mut Bench, track: TrackId) -> u32 {
+    bench
+        .rig
+        .home_lot(track)
+        .boundary
+        .budget()
+        .map_or(0, |budget| budget.budget_permille)
+}
+
+#[test]
+fn boundary_budget_follows_settings_version() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.budget", &[core(&AWAKE)], false, Some(TALLY_READER));
+        let mut settings = TestSettings::new(&SETS);
+        settings.born(&mut bench.rig, track, "budget");
+        bench.step();
+        let declared = TallyBoundarySettings::default().budget_permille;
+        assert_eq!(budget_of(&mut bench, track), declared);
+        // Dated at step 1: applied at its step 1c, after its boundary.
+        settings.write(
+            &mut bench.rig,
+            track,
+            "tally.boundary.budget_permille",
+            SettingValue::Unsigned(77),
+        );
+        bench.step();
+        assert_eq!(budget_of(&mut bench, track), declared);
+        // The boundary of step 2 reads the version step 1 applied.
+        bench.step();
+        assert_eq!(budget_of(&mut bench, track), 77);
+    });
+}
+
+/// The bounds of the game actions node 1 of `track` holds.
+fn per_tick_of(bench: &mut Bench, track: TrackId) -> u32 {
+    bench
+        .rig
+        .home_lot(track)
+        .boundary
+        .play_limits()
+        .map_or(0, |limits| limits.max_per_tick)
+}
+
+#[test]
+fn play_limits_follow_track_settings() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let first = bench.track("l3b.limits_a", &[core(&AWAKE)], false, Some(TALLY_READER));
+        let second = bench.track("l3b.limits_b", &[core(&AWAKE)], false, Some(TALLY_READER));
+        let mut settings = TestSettings::new(&SETS);
+        settings.born(&mut bench.rig, first, "limits_a");
+        settings.born(&mut bench.rig, second, "limits_b");
+        // A value for each track, by its address.
+        settings.write(
+            &mut bench.rig,
+            first,
+            "tally.play.max_per_tick@limits_a",
+            SettingValue::Unsigned(7),
+        );
+        settings.write(
+            &mut bench.rig,
+            second,
+            "tally.play.max_per_tick@limits_b",
+            SettingValue::Unsigned(9),
+        );
+        // Both born and written before step 0, whose step 1c applies the values at the version
+        // the copies were placed at: the boundary of step 1 reads them all the same.
+        bench.step();
+        bench.step();
+        assert_eq!(per_tick_of(&mut bench, first), 7);
+        assert_eq!(per_tick_of(&mut bench, second), 9);
+    });
+}
+
+/// The reads of the settings of the boundary the test of the reads made.
+static READS: AtomicU32 = AtomicU32::new(0);
+
+/// `read_boundary`, counted.
+fn counted_read(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) {
+    READS.fetch_add(1, Ordering::Relaxed);
+    read_boundary(world, rate)
+}
+
+#[test]
+fn boundary_settings_read_only_on_change() {
+    within(|| {
+        let reader = BoundarySettingsReader {
+            read: counted_read,
+            ..TALLY_READER
+        };
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.reads", &[core(&AWAKE)], false, Some(reader));
+        // Read once, at the opening of the table.
+        assert_eq!(READS.load(Ordering::Relaxed), 1);
+        for _ in 0..20 {
+            bench.step();
+        }
+        assert_eq!(READS.load(Ordering::Relaxed), 1);
+        // The copies installed: read again once.
+        let mut settings = TestSettings::new(&SETS);
+        settings.born(&mut bench.rig, track, "reads");
+        bench.step();
+        assert_eq!(READS.load(Ordering::Relaxed), 2);
+        // A set beside them changed: compared, never read.
+        settings.write(
+            &mut bench.rig,
+            track,
+            "trial.track.weight",
+            SettingValue::Unsigned(5),
+        );
+        for _ in 0..3 {
+            bench.step();
+        }
+        assert_eq!(READS.load(Ordering::Relaxed), 2);
+        // The budget changed: read again once.
+        settings.write(
+            &mut bench.rig,
+            track,
+            "tally.boundary.budget_permille",
+            SettingValue::Unsigned(50),
+        );
+        for _ in 0..3 {
+            bench.step();
+        }
+        assert_eq!(READS.load(Ordering::Relaxed), 3);
+        assert_eq!(budget_of(&mut bench, track), 50);
+    });
+}
+
+#[test]
+fn boundary_state_travels_with_the_lot() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.travel", &[], false, Some(TALLY_READER));
+        let mut calls = Vec::new();
+        for digit in 1..=5 {
+            calls.push(bench.call(
+                track,
+                "tally.digit.add",
+                &format!(r#"{{"digit": {digit}}}"#),
+            ));
+            bench.step();
+            // Home again with its lot: the same table, open.
+            assert!(bench.rig.home_lot(track).boundary.is_open());
+        }
+        assert_eq!(bench.tally(track), digits(&[1, 2, 3, 4, 5]));
+        // Each call played at the boundary of the step after it, by the table of the track.
+        for (step, invocation) in (0_u64..).zip(calls) {
+            let answer = bench.answer(invocation);
+            assert_eq!(answer.status, Status::Done);
+            assert_eq!(answer.applied_at_tick, Some(TickIndex(step)));
+        }
+    });
+}
+
+#[test]
+fn track_without_commands_skips_the_boundary() {
+    within(|| {
+        // A template that plays no command has no node of the reads.
+        let world = tally_world();
+        let graph = match StepTemplate::ordinary().assemble(&StepTarget::of(&world), &[]) {
+            Ok(graph) => graph,
+            Err(error) => panic!("{error}"),
+        };
+        let names: Vec<&str> = graph.spec().nodes.iter().map(|node| node.name).collect();
+        assert!(!names.contains(&"frame.step.boundary_reads"), "{names:?}");
+        // A track whose table is not opened: its steps play, its calls are refused at the gate,
+        // its world is never touched.
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.closed", &[core(&AWAKE)], false, None);
+        let request = CallRequest {
+            track: Some(track),
+            ..CallRequest::json("tally.digit.add", r#"{"digit": 1}"#)
+        };
+        let CallTicket::Ready(refused) = bench.registry.call(&mut bench.source, request) else {
+            panic!("refused at the gate");
+        };
+        assert_eq!(refused.status, Status::Failed);
+        // No table opened for the track: the gate finds no track to queue the call for.
+        assert_eq!(refused.error_code(), Some(t3dd_command::codes::NOT_FOUND));
+        for _ in 0..5 {
+            bench.step();
+        }
+        assert!(!bench.rig.home_lot(track).boundary.is_open());
+        assert_eq!(bench.rig.conductor.track_steps(track), Some(5));
+        assert_eq!(bench.tally(track), 0);
+        assert!(played(&bench.registry, track).is_empty());
+    });
+}
+
+#[test]
+fn boundary_reads_see_node_1_writes() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.see", &[], false, Some(TALLY_READER));
+        bench.call(track, "tally.digit.add", r#"{"digit": 5}"#);
+        let read = bench.call(track, "tally.total.get", "{}");
+        bench.step();
+        // Played by node 2 of step 0, after the write of node 1 of the same step.
+        let answer = bench.answer(read);
+        assert_eq!(answer.status, Status::Done);
+        assert_eq!(answer.applied_at_tick, Some(TickIndex(0)));
+        assert_eq!(
+            answer.result_as::<Total>().map(|total| total.digits),
+            Some(5)
+        );
+    });
+}
+
+#[test]
+fn asleep_track_wakes_for_a_call() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        // No system: its steps change nothing, and it falls asleep without a deadline.
+        let track = bench.track("l3b.asleep", &[], false, Some(TALLY_READER));
+        for _ in 0..STEPS_TO_SLEEP {
+            if asleep(&bench, track) {
+                break;
+            }
+            bench.step();
+        }
+        assert!(asleep(&bench, track), "the track fell asleep");
+        // A call in its table wakes it: played at its next boundary.
+        bench.call(track, "tally.digit.add", r#"{"digit": 5}"#);
+        bench.step();
+        assert_eq!(bench.tally(track), 5);
+    });
+}
+
+#[test]
+fn lot_without_step_plays_the_surfaces() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.paused", &[], true, Some(TALLY_READER));
+        // A call alone, no version: the lot of no step of the paused track plays it, and plays
+        // no step.
+        bench.call(track, "tally.digit.add", r#"{"digit": 6}"#);
+        bench.step();
+        assert_eq!(bench.tally(track), 6);
+        assert_eq!(bench.rig.conductor.track_steps(track), Some(0));
+    });
+}
+
+#[test]
+fn a_paused_track_with_a_call_gets_its_lot() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.paused_call", &[], true, Some(TALLY_READER));
+        bench.step();
+        let lots = |bench: &Bench| {
+            bench
+                .rig
+                .conductor
+                .track_lots(track)
+                .map_or(0, |(lots, _)| lots[LotKind::Step.rank()])
+        };
+        // Paused, with nothing that waits: no lot.
+        let before = lots(&bench);
+        bench.step();
+        assert_eq!(lots(&bench), before);
+        // A call, and nothing else: no version, no setting. The call alone gives the track one
+        // lot of no step (what it plays: `lot_without_step_plays_the_surfaces`).
+        bench.call(track, "tally.digit.add", r#"{"digit": 6}"#);
+        assert!(bench.registry.calls_waiting(track));
+        bench.step();
+        assert_eq!(lots(&bench), before + 1);
+    });
+}
+
+#[test]
+fn a_read_in_pause_is_answered() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.paused_read", &[], true, Some(TALLY_READER));
+        bench.step();
+        // A write and a read for the paused track: its lot of no step plays both, the read
+        // after the write, though no node 2 runs.
+        bench.call(track, "tally.digit.add", r#"{"digit": 6}"#);
+        let read = bench.call(track, "tally.total.get", "{}");
+        bench.step();
+        let answer = bench.answer(read);
+        assert_eq!(answer.status, Status::Done);
+        assert_eq!(
+            answer.result_as::<Total>().map(|total| total.digits),
+            Some(6)
+        );
+        assert_eq!(bench.rig.conductor.track_steps(track), Some(0));
+    });
+}
+
+#[test]
+fn open_boundary_says_a_lot_is_out() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.out", &[], false, None);
+        // Its step 0 launched: the lot is out until a cycle takes it back.
+        bench.rig.cycle(Nanos(bench.now));
+        assert!(bench.rig.conductor.in_flight_of(track));
+        let refused = bench.rig.conductor.open_boundary(track);
+        assert!(
+            matches!(&refused, Err(error) if error.code == codes::TRACK_LOT_OUT),
+            "{refused:?}"
+        );
+        // Back home, it opens.
+        bench.step();
+        assert!(bench.rig.conductor.open_boundary(track).is_ok());
+        assert!(bench.rig.home_lot(track).boundary.is_open());
+    });
+}
+
+#[test]
+fn open_boundary_refuses_a_track_without_commands() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let service = idle(&bench.rig);
+        let (track, _) = add_track_in(
+            &mut bench.rig,
+            "l3b.no_commands",
+            StepTemplate::ordinary(),
+            &[],
+            false,
+            service,
+            tally_world(),
+        );
+        let refused = bench.rig.conductor.open_boundary(track);
+        assert!(
+            matches!(&refused, Err(error) if error.code == codes::TRACK_WITHOUT_COMMANDS),
+            "{refused:?}"
+        );
+        assert!(!bench.rig.home_lot(track).boundary.is_open());
+    });
+}
+
+/// `read_boundary`, but a budget of `SPENT_PERMILLE` written is spent as soon as its boundary
+/// begins (`spent`).
+fn read_spent(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) {
+    let (budget, limits) = read_boundary(world, rate);
+    if budget.budget_permille != SPENT_PERMILLE {
+        return (budget, limits);
+    }
+    (spent(budget), limits)
+}
+
+#[test]
+fn reads_over_budget_wait_next_step() {
+    within(|| {
+        let reader = BoundarySettingsReader {
+            read: read_spent,
+            ..TALLY_READER
+        };
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.late", &[core(&AWAKE)], false, Some(reader));
+        let mut settings = TestSettings::new(&SETS);
+        settings.born(&mut bench.rig, track, "late");
+        let budget = "tally.boundary.budget_permille";
+        settings.write(
+            &mut bench.rig,
+            track,
+            budget,
+            SettingValue::Unsigned(SPENT_PERMILLE.into()),
+        );
+        // Applied at step 0, read at the boundary of step 1: spent from there on.
+        bench.step();
+        let read = bench.call(track, "tally.total.get", "{}");
+        // Ranged at step 1, not begun at its deadline: it waits, in the table.
+        bench.step();
+        assert!(bench.answer_if_any(read).is_none());
+        // Step 2 ranges nothing new, and its deadline is spent too: still waiting.
+        bench.step();
+        assert!(bench.answer_if_any(read).is_none());
+        // A budget without limit, applied at step 3, read at the boundary of step 4: the read
+        // left in the table plays there, though that boundary ranged nothing.
+        settings.write(&mut bench.rig, track, budget, SettingValue::Unsigned(0));
+        bench.step();
+        assert!(bench.answer_if_any(read).is_none());
+        bench.step();
+        let answer = bench.answer(read);
+        assert_eq!(answer.status, Status::Done);
+    });
+}
+
+#[test]
+fn step_without_reads_touches_no_deadline() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.no_deadline", &[], false, Some(TALLY_READER));
+        let read = bench.call(track, "tally.total.get", "{}");
+        bench.step();
+        assert_eq!(bench.answer(read).status, Status::Done);
+        // The deadline of the boundary that ranged the read, past which nothing waits.
+        let written = bench.deadline(track);
+        assert_ne!(written, BoundaryDeadline::default());
+        for _ in 0..5 {
+            bench.call(track, "tally.digit.add", r#"{"digit": 1}"#);
+            bench.step();
+            assert_eq!(bench.deadline(track), written);
+        }
+    });
+}
+
+/// A world of the tally with player 0, whose actions the calls of the tests stamp.
+fn played_world() -> World {
+    let mut world = tally_world();
+    let (_, limits) = read_boundary(&world, Rate::whole(120));
+    let mut players = PlayerTable::new(&limits).unwrap_or_else(|error| panic!("{}", error.0));
+    assert!(players.add(true).is_some());
+    if let Err(error) = world.insert_resource(players) {
+        panic!("the players: {error}");
+    }
+    world
+}
+
+/// Whether `track` is asleep.
+fn asleep(bench: &Bench, track: TrackId) -> bool {
+    bench
+        .rig
+        .conductor
+        .tracks()
+        .get(track)
+        .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }))
+}
+
+/// The steps a game action of the test of the sleep is dated ahead of the next step.
+const LEAD: u64 = 2;
+
+#[test]
+fn a_dated_action_keeps_the_track_awake() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        // No system: a step that writes nothing would let it fall asleep.
+        let track = bench.track_in("l3b.lead", &[], false, Some(TALLY_READER), played_world());
+        bench.step();
+        let next = bench.rig.conductor.track_steps(track).unwrap_or(0);
+        let at = TickIndex(next + LEAD);
+        let action = bench.call_at(
+            track,
+            "tally.action.run",
+            r#"{"digit": 7}"#,
+            Some(DateTarget::Tick(at)),
+        );
+        // Its boundary dates the action for a step to come: the track stays awake for it, and
+        // plays it at its step, which writes the tally and keeps it awake too.
+        for _ in 0..=LEAD {
+            bench.step();
+            assert!(!asleep(&bench, track));
+        }
+        let answer = bench.answer(action);
+        assert_eq!(answer.status, Status::Done);
+        assert_eq!(answer.applied_at_tick, Some(at));
+        assert_eq!(bench.tally(track), 7);
+    });
+}
+
+#[test]
+fn a_read_left_keeps_the_track_awake() {
+    within(|| {
+        let reader = BoundarySettingsReader {
+            read: read_spent,
+            ..TALLY_READER
+        };
+        let mut bench = Bench::new(2);
+        // No system: a step that writes nothing would let it fall asleep.
+        let track = bench.track("l3b.read_left", &[], false, Some(reader));
+        let mut settings = TestSettings::new(&SETS);
+        settings.born(&mut bench.rig, track, "read_left");
+        settings.write(
+            &mut bench.rig,
+            track,
+            "tally.boundary.budget_permille",
+            SettingValue::Unsigned(SPENT_PERMILLE.into()),
+        );
+        bench.step();
+        bench.step();
+        // Its boundary spends its budget at once: the read waits in the table, and the track
+        // stays awake for it.
+        let read = bench.call(track, "tally.total.get", "{}");
+        for _ in 0..STEPS_TO_SLEEP {
+            bench.step();
+            assert!(bench.answer_if_any(read).is_none());
+            assert!(!asleep(&bench, track), "asleep with a read left");
+        }
+    });
+}
+
+#[test]
+fn a_dated_action_waits_for_the_lot_that_opens_its_step() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let track = bench.track_in("l3b.dated", &[], true, Some(TALLY_READER), played_world());
+        let mut settings = TestSettings::new(&SETS);
+        settings.born(&mut bench.rig, track, "dated");
+        // A call of a surface, and a game action dated for step 0, the step still to open.
+        bench.call(track, "tally.digit.add", r#"{"digit": 6}"#);
+        let action = bench.call_at(
+            track,
+            "tally.action.run",
+            r#"{"digit": 7}"#,
+            Some(DateTarget::Tick(TickIndex(0))),
+        );
+        // A version for the paused track: its lot of no step plays the call, not the action.
+        settings.write(
+            &mut bench.rig,
+            track,
+            "tally.boundary.budget_permille",
+            SettingValue::Unsigned(40),
+        );
+        bench.step();
+        assert_eq!(bench.rig.conductor.track_steps(track), Some(0));
+        assert_eq!(bench.tally(track), 6);
+        assert!(bench.answer_if_any(action).is_none());
+        // Running again: the lot that opens step 0 plays it there.
+        bench.rig.sim_mut(track).resume(Nanos(bench.now));
+        bench.step();
+        assert_eq!(bench.tally(track), 67);
+        let answer = bench.answer(action);
+        assert_eq!(answer.status, Status::Done);
+        assert_eq!(answer.applied_at_tick, Some(TickIndex(0)));
+    });
+}
+
+/// What a hook of the boundary and a fan-out of the tests were called for, counted.
+#[derive(Default)]
+struct HookCalls {
+    before: AtomicU32,
+    after: AtomicU32,
+    told: AtomicU32,
+}
+
+/// A hook of the boundary that counts and lets every action and change through.
+struct CountingHook(Arc<HookCalls>);
+
+impl BoundaryHook for CountingHook {
+    fn before_input(&mut self, _: &PlayStamp, _: CommandId) -> Result<(), CommandError> {
+        self.0.before.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    fn after_input(&mut self, _: &PlayStamp, _: CommandId, _: &dyn PlayArgs) {
+        self.0.after.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn player_change(&mut self, _: InvocationId, _: &PlayerChange) -> ChangeRoute {
+        ChangeRoute::Here
+    }
+}
+
+/// A fan-out of the settings that counts.
+struct CountingFanout(Arc<HookCalls>);
+
+impl SettingsFanout for CountingFanout {
+    fn deposited(&mut self, _: TrackId, _: &SettingsVersion, _: TickIndex) {
+        self.0.told.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// The rounds of the test of the hooks: one game action and one version a round.
+const HOOK_ROUNDS: u32 = 8;
+
+/// The steps of the test of the hooks where nothing is called nor written that warm up, not
+/// counted.
+const QUIET_WARM: u64 = 2;
+
+/// The steps of the test of the hooks where nothing is called nor written whose allocations are
+/// counted, after the warm ones.
+const QUIET_COUNTED: u64 = 8;
+
+/// What the test of the hooks sees of a run.
+#[derive(Debug, PartialEq)]
+struct HookedRun {
+    /// The tally of the world of the main track.
+    tally: u64,
+    /// The calls recorded.
+    played: Played,
+    /// The lots of steps and of service of the main track.
+    lots: Option<[u64; LotKind::TRACK_KINDS]>,
+    /// The nodes of the graphs of steps and of service of the main track, by name.
+    nodes: Vec<&'static str>,
+    /// The allocations of the loop over the quiet steps.
+    quiet_allocations: u64,
+}
+
+/// `HOOK_ROUNDS` steps of a main track that plays a game action at each and applies a version
+/// of its settings after each, its hook of the boundary and its fan-out the counting ones when
+/// `hooked`, then quiet steps whose boundary has nothing to play.
+fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
+    let fanout =
+        hooked.map(|calls| Box::new(CountingFanout(Arc::clone(calls))) as Box<dyn SettingsFanout>);
+    let (mut rig, registry, main) = served_tally_rig(played_world(), fanout);
+    if let Some(calls) = hooked {
+        rig.home_lot(main).boundary.hook = Some(Box::new(CountingHook(Arc::clone(calls))));
+    }
+    let mut source = calls_source();
+    let start = rig.conductor.time();
+    for round in 0..HOOK_ROUNDS {
+        let args = format!(r#"{{"digit": {}}}"#, round % 10);
+        let request = CallRequest {
+            track: Some(main),
+            at: Some(DateTarget::Tick(TickIndex(u64::from(round)))),
+            ..CallRequest::json("tally.action.run", &args)
+        };
+        assert!(matches!(
+            registry.call(&mut source, request),
+            CallTicket::Queued(_)
+        ));
+        // A value the round before did not hold: a version each round.
+        let value = SettingValue::Unsigned(u64::from(round) + 1);
+        let write = session_write("trial.track.weight@main", value);
+        assert!(home_service(&mut rig).push(write).is_ok());
+        rig.ask_service(main);
+        rig.settle(Nanos(start.0 + u64::from(round) * STEP_120));
+    }
+    let quiet = u64::from(HOOK_ROUNDS);
+    let at = |step: u64| Nanos(start.0 + step * STEP_120);
+    for step in quiet..quiet + QUIET_WARM {
+        rig.settle(at(step));
+    }
+    let counted = allocation_counter::measure(|| {
+        for step in quiet + QUIET_WARM..quiet + QUIET_WARM + QUIET_COUNTED {
+            rig.settle(at(step));
+        }
+    });
+    let slots = rig
+        .conductor
+        .track_slots(main)
+        .map(|slots| [slots.step, slots.service]);
+    let nodes = slots
+        .into_iter()
+        .flatten()
+        .flat_map(|slot| rig.scheduler.graph_nodes(slot).unwrap_or_default())
+        .map(|node| node.name)
+        .collect();
+    HookedRun {
+        tally: tally_of(&mut rig, main),
+        played: played(&registry, main),
+        lots: rig.conductor.track_lots(main).map(|(lots, _)| lots),
+        nodes,
+        quiet_allocations: counted.count_total,
+    }
+}
+
+#[test]
+fn hooks_cost_nothing_when_empty() {
+    within(|| {
+        // Without a hook of the boundary nor a fan-out: the actions and the versions apply,
+        // and a step whose boundary has nothing to play allocates nothing in the loop. Where a
+        // hook would be called, the node of the game actions and the node of the versions,
+        // nothing is allocated either: counted on the thread of the tests of the crate
+        // (`boundary_steps_allocate_nothing`, `applied_settings_go_back_without_allocation`).
+        let empty = hooked_rounds(None);
+        assert!(!empty.nodes.is_empty());
+        assert_eq!(empty.quiet_allocations, 0, "allocations of the quiet steps");
+        // With the counting ones: called once per action and once per buffer of a version,
+        // and nothing else changes — the same played, the same lots, the same nodes in the
+        // graphs; empty, nothing is called.
+        let calls = Arc::new(HookCalls::default());
+        let hooked = hooked_rounds(Some(&calls));
+        assert_eq!(hooked, empty);
+        assert_eq!(
+            [&calls.before, &calls.after, &calls.told].map(|count| count.load(Ordering::Acquire)),
+            [HOOK_ROUNDS; 3]
+        );
+    });
+}

@@ -1,13 +1,12 @@
 //! The host of the commands of the tests of the crate and their registry, the settings service
 //! of a registry, and the entry of a file of the project, written once: read by the tests of
-//! L3 and by the tests of the crate itself, which take this file by its path (amendment 13
-//! point 87).
+//! the step and by the tests of the crate itself, which take this file by its path.
 
-use t3dd_base::{HostKind, HostProfile, SessionSeed};
+use t3dd_base::{HostKind, HostProfile, KnownModule, SessionSeed};
 use t3dd_collections::ContentHash;
 use t3dd_command::{
-    CallSource, Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
-    ShippedOutput,
+    CallSource, Capabilities, CommandSet, CommandSettingsValues, HostFacts, Registry,
+    RegistryBuilder, ShippedOutput,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
@@ -29,19 +28,38 @@ pub fn test_host() -> HostFacts {
     }
 }
 
+/// The memory the process of the tests is allowed, from which the bound of the history of the
+/// registry of commands is derived.
+const TEST_MEMORY_ALLOWED_BYTES: u64 = 1 << 30;
+
 /// The registry of commands of the tests: no command, the host of the tests.
 pub fn test_commands() -> Registry {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    match RegistryBuilder::new(&[], &settings, test_host()).freeze() {
+    commands_of(&[], &[])
+}
+
+/// The registry of commands of the tests with the modules `directory` and the commands of
+/// `sets`, the host of the tests.
+pub fn commands_of(directory: &'static [KnownModule], sets: &[&'static CommandSet]) -> Registry {
+    let settings = CommandSettingsValues::with_rules(None, TEST_MEMORY_ALLOWED_BYTES);
+    let mut builder = RegistryBuilder::new(directory, &settings, test_host());
+    for set in sets {
+        if let Err(error) = builder.add_set(set) {
+            panic!("the commands of the tests: {error}");
+        }
+    }
+    match builder.freeze() {
         Ok(registry) => registry,
         Err(error) => panic!("the registry of commands freezes: {error}"),
     }
 }
 
+/// The number of the source of calls of the interface the service of the tests saves by.
+pub const SAVES_SOURCE: u32 = 9;
+
 /// The settings service of `registry`, its saves on a source of calls of the interface.
 pub fn test_settings_service(registry: SettingsRegistry) -> SettingsService {
     let compiler = registry.profile_compiler();
-    SettingsService::new(registry, compiler, CallSource::interface(9).id())
+    SettingsService::new(registry, compiler, CallSource::interface(SAVES_SOURCE).id())
 }
 
 /// The entry that swaps in a file of the project holding `value` for `name`, the `made`-th
@@ -52,16 +70,27 @@ pub fn project_write(
     value: SettingValue,
     made: u64,
 ) -> SettingsEntry {
+    project_writes(index, [(name, value)], made)
+}
+
+/// `project_write`, the file holding each of `values` for its name, one per line.
+pub fn project_writes<'a>(
+    index: &DeclIndex,
+    values: impl IntoIterator<Item = (&'a str, SettingValue)>,
+    made: u64,
+) -> SettingsEntry {
     let mut file = ParsedSettingsFile::new(FileOrigin {
         layer: FileLayer::Project,
         path: Box::from("settings/project.toml"),
         content: ContentHash::of(&made.to_le_bytes()),
     });
-    file.push_value(
-        index,
-        name,
-        EntryValue::Value(value),
-        FilePosition { line: 1, column: 1 },
-    );
+    for (line, (name, value)) in (1..).zip(values) {
+        file.push_value(
+            index,
+            name,
+            EntryValue::Value(value),
+            FilePosition { line, column: 1 },
+        );
+    }
     SettingsEntry::SwapSource(Box::new(prepare_source(&SourceSnapshot::default(), file)))
 }

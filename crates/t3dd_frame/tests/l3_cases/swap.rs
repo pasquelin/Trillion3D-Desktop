@@ -60,7 +60,12 @@ impl CodeSwap for Reloader {
     }
 
     fn swap(&mut self, ctx: &mut ServiceContext<'_>) -> Result<Option<SwapReport>, FrameError> {
-        locked(&self.calls).push((ctx.world.step().is_none(), ctx.world.steps_opened()));
+        locked(&self.calls).push((
+            ctx.world.step().is_none(),
+            ctx.world
+                .resource::<t3dd_frame::clock::SimClock>()
+                .map_or(0, |clock| clock.tick.0 + 1),
+        ));
         if self.idle.load(Ordering::Acquire) {
             return Ok(None);
         }

@@ -22,7 +22,7 @@ use t3dd_command::{
 use t3dd_topology::{EnergyState, ThermalLevel};
 
 use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware, generation_of, phase_of, word};
-use crate::commands::{JOB_SLOTS_MOST, TaskSettings};
+use crate::commands::{JOB_SLOTS_MOST, MOST_PARTICIPANT_PLACES, TaskSettings};
 use crate::participant::{
     Count, Family, NodeRank, Occupant, ReserveRule, Shared, TaskContext, TaskError, copy_cell,
     notify_shelf, put_cell,
@@ -34,20 +34,8 @@ use crate::queue::{Band, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
 // steps — holds in the place of a token: a step never names another place.
 const _: () = {
     let most_commands = t3dd_command::settings::bounds::JOB_MAX_RUNNING_MOST;
-    let (most, frame, service) = (
-        *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
-        *TaskSettings::FRAME_WORKERS_RANGE.end() as u64,
-        *TaskSettings::SERVICE_WORKERS_RANGE.end() as u64,
-    );
-    // The places of the participants: the most participants, or the workers past them.
-    let workers = if most > frame + service {
-        most
-    } else {
-        frame + service
-    };
-    let participants = workers + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64;
     assert!(
-        most_commands as u64 + participants + JOB_SLOTS_MOST as u64
+        most_commands as u64 + MOST_PARTICIPANT_PLACES + JOB_SLOTS_MOST as u64
             <= crate::queue::TOKEN_PLACE_MASK + 1
     );
 };
@@ -321,6 +309,10 @@ const RESUME_PLACES: [usize; 5] = [
     DEFERRED_BLOCKING_RESUMES,
 ];
 
+/// Fixed (structure): the tokens of the retirement of the bodies replaced a list of resumes
+/// holds at most: one, the flag of the retirement being lowered once per task.
+const RETIREMENT_TOKENS: usize = 1;
+
 /// The background shelves that have a list of resumes: one per place, each place below
 /// their count and no two shelves on one place (checked when this compiles).
 const RESUMED_SHELVES: usize = {
@@ -359,7 +351,8 @@ pub(crate) trait OverflowShelf {
     fn push_shelf(&self, token: u64) -> Result<(), u64>;
     /// Takes the oldest token of the shelf.
     fn pop_shelf(&self) -> Option<u64>;
-    /// Keeps `token` in the list: never full, a place or a lane being there once at most.
+    /// Keeps `token` in the list: never full, a place, a lane or the retirement being there
+    /// once at most.
     fn push_list(&self, token: u64);
     /// Takes the oldest token of the list.
     fn pop_list(&self) -> Option<u64>;
@@ -581,7 +574,10 @@ impl OverflowShelf for EngineShelf<'_> {
 
     fn push_list(&self, token: u64) {
         let kept = self.list.push(token).is_ok();
-        debug_assert!(kept, "a list of resumes holds a place per job and lane");
+        debug_assert!(
+            kept,
+            "a list of resumes holds a place per job and lane, and one for the retirement"
+        );
     }
 
     fn pop_list(&self) -> Option<u64> {
@@ -681,7 +677,7 @@ impl JobTable {
             respect_energy: AtomicBool::new(config.respect_energy),
             pause_at_thermal: AtomicU8::new(thermal_code(Some(config.pause_at_thermal))),
             overruns_before_demotion: AtomicU32::new(config.step_overruns_before_demotion),
-            resumes: Resumes::new(total as usize + lanes as usize),
+            resumes: Resumes::new(total as usize + lanes as usize + RETIREMENT_TOKENS),
             overflowed: AtomicU64::new(0),
             registry_gone: AtomicU64::new(0),
             step_overruns: AtomicU64::new(0),
@@ -961,6 +957,20 @@ fn claim(
         .store(priority_code(priority), Ordering::Relaxed);
     held.blocking.store(blocking, Ordering::Relaxed);
     Some((place, generation))
+}
+
+/// Drops every job in steps still in the table: the stop of the scheduler, once its workers
+/// left. A job holds what may hold the scheduler — the registry of the commands, whose runner
+/// holds the shared state —, so it never falls with the table: it falls here, and what it
+/// guards gives its outcome as it drops. A step that still runs keeps its job, which it puts
+/// back; a token posted for a job taken out finds its place empty and ends it. At the stop
+/// only: one walk of the places of the jobs in steps.
+pub(crate) fn drop_left(shared: &Shared) {
+    let table = &shared.jobs;
+    let commands = usize::try_from(table.command_places).unwrap_or(usize::MAX);
+    for held in table.places.iter().skip(commands) {
+        drop(held.work.pop());
+    }
 }
 
 /// Puts `work` back in its place, empty while its step ran: never refused.

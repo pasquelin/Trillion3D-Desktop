@@ -310,6 +310,9 @@ pub struct Registry {
     /// The one source of identities of the session: each track takes a range of it at its
     /// birth (§3.8.4).
     pub(crate) session_ids: std::sync::Mutex<t3dd_base::IdSource>,
+    /// The last number given to a live source (`take_source_number`), 0 before the first:
+    /// the one authority on these numbers. Moved once per source, never by a frame.
+    source_numbers: AtomicU32,
     /// The reads node 1 plays, by number.
     pub(crate) node1_reads: [Option<CommandId>; crate::commands::NODE1_READS.len()],
     /// The commands by the address of their declaration: a command sent by a system is
@@ -759,6 +762,7 @@ impl RegistryBuilder {
                 t3dd_base::IdSource::new(self.host.session_seed, 0)
                     .map_err(|error| refused(codes::DECLARATION_INVALID, error.to_string()))?,
             ),
+            source_numbers: AtomicU32::new(0),
             node1_reads,
             by_decl,
             player_add,
@@ -794,6 +798,12 @@ impl Drop for Registry {
 /// session at its birth (a track does not create 2⁴⁰ objects).
 const TRACK_ID_RANGE: u64 = 1 << 40;
 
+/// Fixed (structure): the numbers of the live sources stop below the lowest number the
+/// reserved sources hold, so that a source taken is never taken for one of them.
+const SOURCE_NUMBERS_END: u32 = crate::ids::SourceId::ENGINE.number;
+
+const _: () = assert!(SOURCE_NUMBERS_END < crate::ids::SourceId::SYSTEM.number);
+
 /// The key of a declaration: its address, the same for its life.
 pub(crate) fn decl_key(decl: &'static CommandDecl) -> usize {
     core::ptr::from_ref(decl).addr()
@@ -805,6 +815,29 @@ impl Registry {
     pub(crate) fn track_ids(&self) -> Option<t3dd_base::IdSource> {
         let mut ids = self.session_ids.lock().ok()?;
         (ids.remaining() >= TRACK_ID_RANGE).then(|| ids.split(TRACK_ID_RANGE))
+    }
+
+    /// The number of a new live source (a connection at its first greeting, a source of
+    /// the facade), never given twice in the life of the registry: the first is 1, 0 is
+    /// never given, and none reaches the numbers of the reserved sources. `None` once the
+    /// numbers are spent, and at every call after: the count never starts again from 0.
+    /// The caller then refuses what needed the source: a connection receives
+    /// `command.limit_exceeded`.
+    ///
+    /// One atomic update (a compare-exchange, tried again only when another take, or a
+    /// spurious failure, came between), taken once per source and off every frame; no
+    /// lock, no allocation. Spent, it only reads.
+    #[must_use = "a number taken and dropped is lost for ever"]
+    pub fn take_source_number(&self) -> Option<u32> {
+        // Relaxed: the update of the one word alone keeps two takes apart; nothing else is
+        // published through it.
+        self.source_numbers
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+                last.checked_add(1)
+                    .filter(|number| *number < SOURCE_NUMBERS_END)
+            })
+            .ok()
+            .map(|last| last + 1)
     }
 
     /// The command of a declaration, by its address.
@@ -1005,7 +1038,7 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
                 effect: Effect::Edit | Effect::Persist | Effect::Destroy,
                 ..
             } => {}
-            // A file read in a job, then posed: a control prepared (amendment 25 point 4).
+            // A file read in a job, then posed: a control prepared.
             Entry::Background {
                 effect: Effect::Control,
                 ..
@@ -1028,7 +1061,7 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
         return Err(invalid("its arguments have no starting value"));
     }
     // The argument `phase` of a gesture, `begin`, `update`, `end` in this order: the ranks
-    // the boundary reads (amendment 23 point 2).
+    // the boundary reads.
     if decl.gesture.is_some()
         && !decl
             .args
@@ -1463,11 +1496,12 @@ impl Registry {
         !self.outbound.is_full() && self.tracks_want_room.swap(false, Ordering::Relaxed)
     }
 
-    /// Wakes the service for what the lot of the track of `inbound` reads or goes on with (a
-    /// call or an end of a job that entered its queue, what its boundary, its node 2 or, for
-    /// the main track, a pass of node S2 left), once between two reads of its queue. Without a waker set, one read. With one: a barrier, then one read of the
-    /// mark when a wake is asked already; otherwise one exchange that raises it, and the one
-    /// that raised it calls the waker. Lock-free, allocates nothing.
+    /// Wakes the service for what the lot of the track of `inbound` reads or goes on with (a call
+    /// or an end of a job that entered its queue, what its boundary, its node 2 or, for the main
+    /// track, a pass of node S2 left), once between two reads of its queue. Without a waker set,
+    /// one read. With one: a barrier, then one read of the mark when a wake is asked already;
+    /// otherwise one exchange that raises it, and the one that raised it calls the waker.
+    /// Lock-free, allocates nothing.
     ///
     /// Why no wake is lost (with `calls_about_to_be_read`). The invariant: a mark raised means
     /// a wake went after the last lowering, and a pass will lower the mark, then read the
@@ -1588,6 +1622,18 @@ impl Registry {
         }
     }
 
+    /// Whether calls wait for the boundary of `track`: its mark of wake raised, or calls in its
+    /// queue (`frame.md` §3.10): what the conductor reads for a track in pause or asleep, to give
+    /// it its lot, and the node that closes a step for a track that would fall asleep. Two atomic
+    /// reads at most, no lock; `false` for a track whose place was never opened.
+    pub fn calls_waiting(&self, track: TrackId) -> bool {
+        self.tracks
+            .get(usize::from(track.to_raw()))
+            .is_some_and(|inbound| {
+                inbound.wake_asked.load(Ordering::Acquire) || !inbound.inbound.is_empty()
+            })
+    }
+
     /// Whether global work waits for node S2, for the conductor's look at the service of the
     /// main track: commands or ends of jobs in the global queue, ends applied in several
     /// slices going on, preparations due again past the last deadline, a start held whose
@@ -1680,4 +1726,81 @@ fn edit_distance(a: &str, b: &str) -> usize {
         core::mem::swap(&mut previous, &mut current);
     }
     previous[b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{Outcome, registry};
+
+    /// The threads that take numbers at once.
+    const TAKERS: usize = 8;
+    /// The numbers each thread asks for.
+    const TAKES_PER_TAKER: usize = 10_000;
+    /// The numbers left when the race for the last ones begins: fewer than the threads ask
+    /// for together, so that they run out during the race.
+    const LEFT_AT_THE_END: u32 = 64;
+
+    /// What the threads took, racing on one registry.
+    fn race(registry: &Registry) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
+        let taken = std::thread::scope(|scope| {
+            let takers: Vec<_> = (0..TAKERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..TAKES_PER_TAKER)
+                            .filter_map(|_| registry.take_source_number())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            takers
+                .into_iter()
+                .map(|taker| taker.join())
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|_| "a taker panicked")?;
+        Ok(taken.into_iter().flatten().collect())
+    }
+
+    #[test]
+    fn source_numbers_never_come_twice() -> Outcome {
+        // A registry just frozen: the threads together take 1 to the count they asked for,
+        // each once, 0 never.
+        let fresh = registry()?;
+        let mut taken = race(&fresh)?;
+        taken.sort_unstable();
+        let asked = u32::try_from(TAKERS * TAKES_PER_TAKER)?;
+        assert!(!taken.contains(&0), "0 is never given");
+        assert_eq!(taken.first(), Some(&1), "the first number is 1");
+        let before = taken.len();
+        taken.dedup();
+        assert_eq!(taken.len(), before, "a number was given twice");
+        assert_eq!(taken, (1..=asked).collect::<Vec<_>>());
+
+        // The race for the last numbers, the count brought near its end (no four billion
+        // takes): exactly the numbers left are given, each once, none of a reserved source,
+        // and none ever after.
+        let nearly_spent = registry()?;
+        let last_before_race = SOURCE_NUMBERS_END - 1 - LEFT_AT_THE_END;
+        nearly_spent
+            .source_numbers
+            .store(last_before_race, Ordering::Relaxed);
+        let mut taken = race(&nearly_spent)?;
+        taken.sort_unstable();
+        assert_eq!(
+            taken,
+            (last_before_race + 1..SOURCE_NUMBERS_END).collect::<Vec<_>>(),
+            "the numbers left, each once, then none"
+        );
+        assert!(
+            race(&nearly_spent)?.is_empty(),
+            "spent, none is given again"
+        );
+        assert_eq!(
+            nearly_spent.source_numbers.load(Ordering::Relaxed),
+            SOURCE_NUMBERS_END - 1,
+            "spent, the count never moves again"
+        );
+        Ok(())
+    }
 }

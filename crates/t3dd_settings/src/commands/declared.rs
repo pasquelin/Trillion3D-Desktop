@@ -14,7 +14,7 @@ use t3dd_reflect::Reflect;
 use crate::Settings;
 use crate::commands::edit::project_path_refusal;
 use crate::commands::forms::PATH_CHARS;
-use crate::decl::{CombinationError, SettingDecl, SettingSetValue};
+use crate::decl::{CombinationError, SettingDecl, SettingSetDecl, SettingSetValue};
 use crate::fact::FactView;
 use crate::file::{FileLimits, PLAYER_FILE_NAME};
 use crate::registry::{SettingsBuilder, SettingsError};
@@ -36,9 +36,15 @@ const USER_CONFIG_DIR: &str = "os.user_config_dir";
 /// Declares the sets of this module in `builder`: the settings of the files and of the user
 /// profiles. The facade calls it next to the sets of the modules.
 pub fn declare_sets(builder: &mut SettingsBuilder) -> Result<(), SettingsError> {
-    builder.add_set(SETTING_MODULE, FileSettings::DECL)?;
-    builder.add_set(SETTING_MODULE, UserSettings::DECL)
+    for decl in SETTING_SETS {
+        builder.add_set(SETTING_MODULE, decl)?;
+    }
+    Ok(())
 }
+
+/// Every set `setting.*` this crate declares, in the order `declare_sets` inscribes them: the
+/// list a host reads, never copied.
+pub const SETTING_SETS: &[&SettingSetDecl] = &[FileSettings::DECL, UserSettings::DECL];
 
 // ----- the files ---------------------------------------------------------------------------
 

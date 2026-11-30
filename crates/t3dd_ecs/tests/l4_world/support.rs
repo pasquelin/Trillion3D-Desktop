@@ -310,7 +310,7 @@ pub fn nodes(base: u64) -> VersionRange {
 
 /// Opens the step of base `base` and `NODES` nodes, then enters its node of rank `rank`.
 pub fn in_node(world: &mut World, base: u64, rank: u64) -> Result<(), EcsError> {
-    world.open_step(nodes(base))?;
+    world.open_step(nodes(base), crate::track::next(world))?;
     world.enter_node(WorldVersion(base + rank))
 }
 

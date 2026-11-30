@@ -180,7 +180,10 @@ A world that never runs a step (a tool, a test) stays at version 0, and every ch
 is marked at 0: a reader since 0 sees none of them, since a change is seen only after the
 version it was made at. A tool that wants
 to read its own changes moves the boundary on with a step of one node: `open_step`, then
-`written_in`.
+`written_in`. `open_step` takes the time of the step (`StepTime`): the step of the track and
+the anchor of its rate; with no track, give the next step at a fixed rate of your choice, for
+instance `StepTime { tick: TickIndex(n), anchor: RateAnchor::at_birth(rate), variable_step: false }`
+with `n` one more at each step.
 
 A query raises the versions of the types it wrote at the end of each walk, so a second walk,
 or another query of the same step, sees what the first wrote.

@@ -9,7 +9,7 @@ use crate::vocabulary_patterns::{ENGINE_BUILD_FILE_ENDINGS, ENGINE_FILE, ENGINE_
 /// Refuses `file` by its name: the section reads no text.
 pub fn file(file: &File, found: &mut Found) {
     let extension = file.extension();
-    if extension_in(extension, &C_EXTENSIONS) {
+    if extension_in(extension, C_EXTENSIONS) {
         found.error(
             "c-or-cpp-file",
             &file.path,
@@ -17,7 +17,7 @@ pub fn file(file: &File, found: &mut Found) {
             "a C or C++ file in the repository (docs/regles/04-stack-imposee.md, \"Langage\")"
                 .to_owned(),
         );
-    } else if extension_in(extension, &ENGINE_FILE_EXTENSIONS)
+    } else if extension_in(extension, ENGINE_FILE_EXTENSIONS)
         || ENGINE_BUILD_FILE_ENDINGS.iter().any(|ending| {
             file.path
                 .len()

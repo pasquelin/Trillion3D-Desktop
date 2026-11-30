@@ -37,6 +37,11 @@ pas pour un doute (DEC-090) : il cherche dans les specs, à défaut il regarde c
 les autres applications 3D, il choisit et il consigne son choix dans `docs/plan/ETAT.md`
 et dans le rapport. Les portes restent au mainteneur, absent ou non.
 
+En cas de doute sur un comportement, que le mainteneur soit là ou non, l'agent cherche
+comment fait Unreal et prend la même logique (DEC-277) : ce que voit et obtient la
+personne, jamais le code, les noms ni la structure, et toujours au moins aussi bien. Une
+règle écrite par le mainteneur passe avant.
+
 | Porte | Quand | Condition pour continuer |
 |-------|-------|--------------------------|
 | STOP-P0 | fin de P0 | accord du mainteneur sur `docs/rapports/RAPPORT-P0.md` |
@@ -183,6 +188,9 @@ Détail : `docs/regles/07-conventions-rust.md`.
   `unsafe` n'y est admis que si l'on ne peut pas faire autrement, justifié par écrit,
   après une recherche sur le web d'une solution qui s'en passe (DEC-083). Un gain de
   vitesse ne le justifie qu'en dernier recours, mesure à l'appui (DEC-086).
+- L'interface s'écrit en composants (DEC-265) : chaque sorte de champ de saisie, de bouton, de
+  liste ou de ligne n'a qu'une écriture, que tous les panneaux emploient ; un panneau ne dessine
+  jamais un champ à la main, et un composant qui manque se demande, il ne se réécrit pas sur place.
 - Code, identifiants et commentaires en anglais. Documentation de développement en
   français, provisoire ; documentation d'utilisation en anglais, dans `docs/manual/`.
 
@@ -207,7 +215,12 @@ commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
 - Coder avant validation du design (hors P0, DEC-013), ou enchaîner deux chantiers. Seule
   exception, décidée par le mainteneur : les designs de P2 s'écrivent pendant la fin de P1
   (DEC-240) ; son code attend la validation de chaque design et la porte de P1, sauf celui
-  des crates-frontière de `gpu.md`, qui part dès ce design validé (DEC-242).
+  des crates-frontière de `gpu.md`, qui part dès ce design validé (DEC-242). Et les lots du
+  chemin de la première fenêtre partent avant la porte de P1 (DEC-258) : leur liste est dans
+  `docs/plan/P2-lots.md`.
+- Coder quoi que ce soit, même un aperçu provisoire hors de `crates/`, sans la spec, l'étude et le
+  design de son sujet dans la consigne (DEC-260) : les specs se respectent ; le compte rendu dit
+  section par section ce qui est suivi et ce qui ne l'est pas encore.
 - Remplir un bloc « Validation ».
 - Dévier d'un design validé sans amendement.
 - Faire pareil qu'Unreal, ou donner à quoi que ce soit un nom d'Unreal ; reprendre par

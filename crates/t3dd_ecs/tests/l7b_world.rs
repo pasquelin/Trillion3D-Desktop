@@ -15,6 +15,13 @@ mod machine;
 #[path = "common/type_key.rs"]
 mod type_key;
 
+#[path = "common/track.rs"]
+#[expect(
+    dead_code,
+    reason = "the track of the tests is shared by every program of tests; these open steps at its next one and play none by hand"
+)]
+mod track;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -1075,10 +1082,13 @@ fn a_raw_write_beside_a_type_replace_recorded_is_kept() -> Outcome {
 /// Opens a step of base 10 and enters its node of rank 2: what is written there is marked at
 /// 12.
 fn in_a_node(world: &mut World) -> Result<(), EcsError> {
-    world.open_step(VersionRange {
-        start: WorldVersion(10),
-        end: WorldVersion(14),
-    })?;
+    world.open_step(
+        VersionRange {
+            start: WorldVersion(10),
+            end: WorldVersion(14),
+        },
+        crate::track::next(world),
+    )?;
     world.enter_node(WorldVersion(12))
 }
 

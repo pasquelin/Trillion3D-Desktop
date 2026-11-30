@@ -46,11 +46,21 @@ pub mod codes {
         pub STOPPING = "task.stopping"
     );
     t3dd_base::error_code!(
+        /// An opening asked through the handle of a life of a module that ended: nothing of a
+        /// life that ended opens, and what crossed its end is closed again.
+        pub OWNER_REVOKED = "task.owner_revoked"
+    );
+    t3dd_base::error_code!(
         /// What was asked does not exist on this platform.
         pub UNSUPPORTED_ON_PLATFORM = "task.unsupported_on_platform"
     );
     t3dd_base::error_code!(
-        /// A wait from a worker, or from a task.
+        /// A wait or an attach from inside a task (§3.10): refused at once, never a wait.
+        pub WAIT_INSIDE_TASK = "task.wait_inside_task"
+    );
+    t3dd_base::error_code!(
+        /// A wait or an attach on a worker, outside a task (§3.10): refused at once, never a
+        /// wait.
         pub WAIT_ON_WORKER = "task.wait_on_worker"
     );
     t3dd_base::error_code!(
@@ -79,6 +89,19 @@ pub mod codes {
         /// the jobs of the commands).
         pub JOB_TABLE_FULL = "task.job_table_full"
     );
+    t3dd_base::error_code!(
+        /// Every case of the table of the priming tasks is taken (`task.priming.max_entries`),
+        /// or that setting is 0.
+        pub PRIMING_TABLE_FULL = "task.priming_table_full"
+    );
+    t3dd_base::error_code!(
+        /// A priming task gave a fault: the fault it gave goes with it.
+        pub PRIMING_FAILED = "task.priming_failed"
+    );
+    t3dd_base::error_code!(
+        /// A priming task panicked.
+        pub PRIMING_PANICKED = "task.priming_panicked"
+    );
 
     t3dd_base::error_code!(
         /// A configuration written by hand gives a setting outside the range its declaration
@@ -97,7 +120,9 @@ pub mod codes {
         &THREAD_SPAWN_FAILED,
         &TOO_MANY_THREADS,
         &STOPPING,
+        &OWNER_REVOKED,
         &UNSUPPORTED_ON_PLATFORM,
+        &WAIT_INSIDE_TASK,
         &WAIT_ON_WORKER,
         &WAIT_TAKEN,
         &LANE_FULL,
@@ -105,6 +130,9 @@ pub mod codes {
         &TIMER_TABLE_FULL,
         &TIMER_PERIOD_INVALID,
         &JOB_TABLE_FULL,
+        &PRIMING_TABLE_FULL,
+        &PRIMING_FAILED,
+        &PRIMING_PANICKED,
         &SETTING_OUT_OF_RANGE,
     ];
 }
@@ -138,12 +166,16 @@ pub enum TaskError {
     },
     /// `task.stopping`.
     Stopping,
+    /// `task.owner_revoked`: the life of the module that holds the handle has ended.
+    OwnerRevoked,
     /// `task.unsupported_on_platform`, with what.
     UnsupportedOnPlatform {
         /// What is missing.
         what: &'static str,
     },
-    /// `task.wait_on_worker`.
+    /// `task.wait_inside_task`: a task asked to wait, or to attach its thread.
+    WaitInsideTask,
+    /// `task.wait_on_worker`: a worker asked to wait, or to be attached, outside a task.
     WaitOnWorker,
     /// `task.wait_taken`.
     WaitTaken,
@@ -157,6 +189,15 @@ pub enum TaskError {
     TimerPeriodInvalid,
     /// `task.job_table_full`.
     JobTableFull,
+    /// `task.priming_table_full`.
+    PrimingTableFull,
+    /// `task.priming_failed`, with the fault the priming task gave.
+    PrimingFailed {
+        /// The fault.
+        code: ErrorCode,
+    },
+    /// `task.priming_panicked`.
+    PrimingPanicked,
     /// The tags of memory are all taken (`memory.accounts_full`): the arenas of the
     /// participants have none.
     AccountsFull,
@@ -228,7 +269,9 @@ impl HasErrorCode for TaskError {
             Self::ThreadSpawnFailed { .. } => codes::THREAD_SPAWN_FAILED,
             Self::TooManyThreads { .. } => codes::TOO_MANY_THREADS,
             Self::Stopping => codes::STOPPING,
+            Self::OwnerRevoked => codes::OWNER_REVOKED,
             Self::UnsupportedOnPlatform { .. } => codes::UNSUPPORTED_ON_PLATFORM,
+            Self::WaitInsideTask => codes::WAIT_INSIDE_TASK,
             Self::WaitOnWorker => codes::WAIT_ON_WORKER,
             Self::WaitTaken => codes::WAIT_TAKEN,
             Self::LaneFull => codes::LANE_FULL,
@@ -236,6 +279,9 @@ impl HasErrorCode for TaskError {
             Self::TimerTableFull => codes::TIMER_TABLE_FULL,
             Self::TimerPeriodInvalid => codes::TIMER_PERIOD_INVALID,
             Self::JobTableFull => codes::JOB_TABLE_FULL,
+            Self::PrimingTableFull => codes::PRIMING_TABLE_FULL,
+            Self::PrimingFailed { .. } => codes::PRIMING_FAILED,
+            Self::PrimingPanicked => codes::PRIMING_PANICKED,
             Self::AccountsFull => t3dd_alloc::codes::ACCOUNTS_FULL,
             Self::Topology(error) => error.code(),
             Self::SettingOutOfRange { .. }
@@ -273,11 +319,17 @@ impl fmt::Display for TaskError {
                 write!(f, "every place for {places} is taken")
             }
             Self::Stopping => f.write_str("the scheduler is stopping"),
+            Self::OwnerRevoked => {
+                f.write_str("the life of the module that holds this handle has ended")
+            }
             Self::UnsupportedOnPlatform { what } => {
                 write!(f, "{what} does not exist on this platform")
             }
+            Self::WaitInsideTask => f.write_str(
+                "a task never waits nor attaches its thread: declare a dependency, a child or a milestone instead",
+            ),
             Self::WaitOnWorker => f.write_str(
-                "a worker never waits: declare a dependency, a child or a milestone instead",
+                "a worker never waits nor is attached: post the work as a task, and let it end",
             ),
             Self::AccountsFull => f.write_str(
                 "every tag of memory is taken: the arenas of the participants have none",
@@ -299,6 +351,17 @@ impl fmt::Display for TaskError {
             ),
             Self::JobTableFull => f.write_str(
                 "every place of the reserve of the jobs is taken (`task.job_slots`, or `job.max_running` for the jobs of the commands): start it again once one ends",
+            ),
+            Self::PrimingTableFull => f.write_str(
+                "every case of the table of the priming tasks is taken (`task.priming.max_entries`, 0 for none): withdraw an enlistment first",
+            ),
+            Self::PrimingFailed { code } => write!(
+                f,
+                "the priming task gave the fault `{}`: it is withdrawn, and the threads go on",
+                code.as_str()
+            ),
+            Self::PrimingPanicked => f.write_str(
+                "the priming task panicked: it is withdrawn, and the threads go on",
             ),
             Self::Topology(error) => fmt::Display::fmt(error, f),
             Self::SettingOutOfRange {

@@ -66,6 +66,21 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
   la fin de P1 (DEC-240) : un agent à la fois, qui ne compile rien, jamais pour P1. Deux
   places de plus existent pour le code des seules crates-frontière de `gpu.md` (DEC-242) :
   un auteur, ou une relecture ; jamais pour P1.
+- La fenêtre d'abord (DEC-258) : les lots du chemin de la première fenêtre (liste et ordre dans
+  `docs/plan/P2-lots.md`) passent avant tout autre pour les places, les relecteurs et le
+  contrôle complet ; ceux de P2 partent avant la porte de P1 et prennent une des huit places ;
+  le reste de P1 continue derrière.
+- On sèche ce qui est commencé (DEC-266, qui remplace le partage des places de DEC-261) : aucun lot
+  ni design neuf ne part tant que ce qui est en cours n'est pas fini, dans l'ordre du plan ; un agent
+  place toute l'interface (la fenêtre de configuration et tous les onglets, même vides ou avec des
+  données d'exemple) ; un ou deux agents corrigent tous les retours (le contrôle des specs, les
+  relectures), chaque écart suivi dans `docs/plan/ETAT.md` jusqu'à sa fermeture ; chaque code, aperçu
+  compris, passe sa relecture complète. L'interface s'écrit en composants, sans doublon (DEC-265).
+  Un amendement d'agent ne retire jamais une promesse d'un design validé : un retrait se demande au
+  mainteneur (DEC-264).
+- Les specs se respectent, aperçu compris (DEC-260) : chaque consigne d'un agent qui code nomme la
+  spec, l'étude et le design de son sujet ; avant de montrer une fenêtre au mainteneur ou de
+  fusionner, tu compares toi-même le résultat à la spec et tu essaies ce que fait chaque commande.
 - Tu conduis le chantier en autonomie (DEC-079) : tu committes sur `develop` ce qui s'y écrit
   (règles, plan, état, designs, rapports), tu fusionnes un lot dans `develop` dès qu'il a
   passé sa relecture complète, la conformité et les contrôles, puis tu lances le lot

@@ -63,12 +63,13 @@ fois. La comparaison octet par octet de la réponse se fait après la lecture de
 
 ## Ce qui n'est pas un réglage
 
-- Les lectures de l'horloge par lesquelles un programme mesuré décrit sa résolution
-  (`bench_runner::DEFAULT_CLOCK_STEP_CHANGES`, 1 000 changements de l'horloge, le défaut commun
-  des bancs, que la sonde prend de `bench/shared/` dont elle dépend ; dont la fonction commune
-  `clock_step_ns` de `bench/shared/` fait la moyenne des pas d'un seul cran) et le coût de sa
-  lecture (`CLOCK_READ_TRIES`, 10 000 paires, médiane), dans `describe` : elles décrivent
-  l'horloge. Aucun chiffre n'en dépend ; seule la règle du bruit des séries de contrôle de
+- Le coût de la lecture de l'horloge (`CLOCK_READ_TRIES`, 10 000 paires, médiane), dans
+  `describe` : il décrit l'horloge. Les lectures par lesquelles un programme mesuré décrit sa
+  résolution sont, elles, un réglage : le réglage commun `T3DD_BENCH_CLOCK_STEP_CHANGES`
+  (`dev.bench.clock_step_changes`, 1 000 par défaut, de 1 à 1 000 000,
+  `bench/shared/README.md`), que la sonde lit de sa variable, et dont la fonction commune
+  `clock_step_ns` de `bench/shared/` fait la moyenne des pas d'un seul cran. Aucun chiffre n'en
+  dépend ; seule la règle du bruit des séries de contrôle de
   `prep-commandes-reveil` lit le pas, pour ne pas départager deux médianes à un pas l'une de
   l'autre (à moins de 1,5 pas, la règle de `bench/shared/`). `describe.clock_resolution_ns`
   change de sens avec ce lot : c'était le plus petit changement vu, un nombre entier de

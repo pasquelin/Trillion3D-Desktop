@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::Scratch;
 use conformity_check::vocabulary_patterns::pattern;
-use conformity_check::{Section, Severity, check, check_with};
+use conformity_check::{Section, Settings, Severity, check, check_with};
 use corpus::{Action, Case, cases, make};
 
 /// The reports the port answers (`docs/design/workspace.md`, §15.7; `docs/plan/ETAT.md`): each
@@ -358,12 +358,16 @@ fn one_thread_and_many_say_the_same_on_many_batches() -> Result<(), String> {
     };
     let root = scratch.0.join("case");
     make(&case, &root)?;
-    let one = check_with(&root, &[], 1).map_err(|error| error.to_string())?;
+    let threads = |threads: usize| Settings {
+        threads,
+        ..Settings::default()
+    };
+    let one = check_with(&root, &[], &threads(1)).map_err(|error| error.to_string())?;
     assert!(one.files > 40, "{} files", one.files);
     // A number of threads asked, so that the comparison holds on a machine of one core: the
     // files make more batches than that.
-    let four = check_with(&root, &[], 4).map_err(|error| error.to_string())?;
-    let per_core = check_with(&root, &[], 0).map_err(|error| error.to_string())?;
+    let four = check_with(&root, &[], &threads(4)).map_err(|error| error.to_string())?;
+    let per_core = check_with(&root, &[], &threads(0)).map_err(|error| error.to_string())?;
     assert_eq!(one.threads, 1);
     assert_eq!(four.threads, 4);
     let kinds: BTreeSet<&str> = one.errors().map(|finding| finding.kind).collect();

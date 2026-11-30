@@ -1,6 +1,6 @@
 //! The clock of a track: its rate anchor and its real anchor, its clock mode and step mode,
 //! catching up and dropping time, and the plan of each lot (`docs/design/frame.md` §3.3,
-//! §3.6, §3.16 points 1 to 3). Kept by the conductor; a lot carries only its plan.
+//! §3.6, §3.16). Kept by the conductor; a lot carries only its plan.
 
 use core::num::NonZeroU32;
 
@@ -24,10 +24,10 @@ pub enum ClockMode {
     AsFastAsPossible,
     /// Frame by frame: a fixed count of steps per image, the next image after the last has
     /// ended; nothing skipped, caught up nor dropped, and an output that is a pure function
-    /// of the image number (§3.16, point 2).
+    /// of the image number (§3.16).
     Lockstep,
     /// Driven from outside: the steps are due when the beats of an external source say so
-    /// (§3.16, point 3).
+    /// (§3.16).
     External,
 }
 
@@ -230,28 +230,18 @@ impl TrackClock {
     /// to `tick` passes at the track's speed.
     #[inline]
     pub fn due_at(&self, tick: TickIndex) -> Nanos {
-        let span = tick_start(self.anchor, tick)
-            .0
-            .saturating_sub(self.real.sim.0);
-        Nanos(
-            self.real
-                .real
-                .0
-                .saturating_add(self.real.speed.real_span(span)),
-        )
+        self.real.real_at(tick_start(self.anchor, tick))
     }
 
     /// The last step due at real instant `now` under the real anchor, if any: the step that
     /// contains the simulated instant reached at `now`, by the exact inverse (`tick_at`).
     #[inline]
     pub(crate) fn last_due_real(&self, now: Nanos) -> Option<TickIndex> {
-        let elapsed = now.0.checked_sub(self.real.real.0)?;
-        let sim = self
-            .real
-            .sim
-            .0
-            .saturating_add(self.real.speed.sim_span(elapsed));
-        Some(tick_at(self.anchor, SimInstant(sim)))
+        // Before the anchor, no step is due: the conversion would give the anchor's own.
+        if now < self.real.real {
+            return None;
+        }
+        Some(tick_at(self.anchor, self.real.sim_at(now)))
     }
 
     /// The simulated instant the last beat of the external source has reached, if a beat
@@ -321,9 +311,8 @@ impl TrackClock {
     /// played, the drop is counted and given back, and the track restarts on time from the
     /// same step. The lot's steps are begun by `complete_lot`; no allocation.
     ///
-    /// `lockstep` is at a fixed step (`frame.md` amendment 5, point 1): a variable step is
-    /// refused with it when the settings are loaded, a check of frame-L6. Until then, a
-    /// variable step is ignored in `lockstep`, and a debug build says so.
+    /// `lockstep` is at a fixed step: a variable step is ignored in `lockstep`, and a debug build
+    /// says so.
     pub fn plan_lot(&mut self, now: Nanos, pending: u32) -> LotPlan {
         let room = self.limits.max_pending_ticks.saturating_sub(pending);
         let mut plan = LotPlan::none(self.next, self.anchor, self.step);
@@ -383,9 +372,9 @@ impl TrackClock {
         now: Nanos,
         reached: Option<SimInstant>,
     ) -> TimeDropped {
-        // The lag of the first step not begun, taken before the new anchor: driven by a
-        // source, in the source's time, whatever real time passed or the track's speed
-        // (`frame.md` amendment 5, point 3); otherwise in real time.
+        // The lag of the first step not begun, taken before the new anchor: driven by a source, in
+        // the source's time, whatever real time passed or the track's speed; otherwise in real
+        // time.
         let lag = match reached {
             Some(reached) => reached
                 .0
@@ -544,8 +533,8 @@ impl TrackClock {
 
 /// The `auto` rule of `frame.lockstep.substeps`: the whole number nearest to the ratio of
 /// the project's rate to the output's (a half rounded up), within the bounds the setting
-/// declares (`FrameLockstepSettings::SUBSTEPS_RANGE`, amendment 11 point 49 (b)). 120 per
-/// second over an output at 24000/1001 gives 5.
+/// declares (`FrameLockstepSettings::SUBSTEPS_RANGE`). 120 per second over an output at
+/// 24000/1001 gives 5.
 pub fn lockstep_substeps(project: Rate, output: Rate) -> u32 {
     let bounds = FrameLockstepSettings::SUBSTEPS_RANGE;
     let above = u128::from(project.num()) * u128::from(output.den());
@@ -591,7 +580,9 @@ mod tests {
         ClockSettings {
             mode,
             lockstep_substeps: LOCKSTEP_SUBSTEPS,
-            ..FrameSettings::default().clock_settings(rate, None)
+            ..FrameSettings::default()
+                .track_clock()
+                .clock_settings(mode, rate, None)
         }
     }
 

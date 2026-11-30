@@ -1,9 +1,9 @@
-//! The noise rule of DEC-103, one rule under two names, for every verdict of a bench that reads
-//! it: two values, each with its interquartile range, are told apart only past `NOISE_IQRS`
-//! times the larger of the two ranges. For medians only ([`noise_gap`]), the clock's case:
-//! never when both ranges are zero and the medians part by under `ONE_STEP_FACTOR` ticks (1.5,
-//! the factor of `clock.rs`). Readings are whole nanoseconds, the tick a real (41.67 ns): two
-//! medians one tick apart part by 41, 42 or 43 ns, all under 1.5 ticks.
+//! The noise rule of DEC-103, one rule under two names, for every verdict of a bench that reads it:
+//! two values, each with its interquartile range, are told apart only past [`noise_iqrs`] times the
+//! larger of the two ranges, the setting `dev.bench.noise_iqr_permille`. For medians only
+//! ([`noise_gap`]), the clock's case: never when both ranges are zero and the medians part by under
+//! `ONE_STEP_FACTOR` ticks (1.5, the factor of `clock.rs`). Readings are whole nanoseconds, the
+//! tick a real (41.67 ns): two medians one tick apart part by 41, 42 or 43 ns, all under 1.5 ticks.
 //!
 //! That clock case is for values read in whole steps: medians ([`noise_gap`]). A mean of many
 //! reads is not ([`noise_gap_of_means`]): it falls between the steps, true to a small share of
@@ -14,13 +14,52 @@
 //! [`noise_rule_text_with_the_clock`]), taken by every `noise_rule` and by the decision rules
 //! that quote it whole; the threshold a result publishes beside a verdict ([`noise_threshold`]);
 //! and the two verdicts that tell nothing ([`IN_THE_NOISE`], [`BELOW_THE_CLOCK`]). A bench that
-//! recalls the rule in its own words reads its factors here ([`NOISE_IQRS`], `ONE_STEP_FACTOR`).
+//! recalls the rule in its own words reads its factors here ([`noise_iqrs`], `ONE_STEP_FACTOR`).
 
 use crate::clock::ONE_STEP_FACTOR;
 
+/// Setting default (dev.bench.noise_iqr_permille): the factor of the rule DEC-103 sets for
+/// every verdict a bench publishes, in thousandths: a gap is read only past twice the larger
+/// interquartile range of the two.
+pub const DEFAULT_NOISE_IQR_PERMILLE: u64 = 2000;
+
+/// Setting bound (dev.bench.noise_iqr_permille): the least factor, one thousandth: none would
+/// read every gap, the noise with it.
+pub const LEAST_NOISE_IQR_PERMILLE: u64 = 1;
+
+/// Setting bound (dev.bench.noise_iqr_permille): the most factor, a hundred times the larger
+/// interquartile range of the two, fifty times the factor DEC-103 sets: no rule a report reads
+/// asks for more, and past it a slip of the keyboard is refused at the start of the bench. It
+/// does not silence the rule wholly: when both interquartile ranges are zero (a count, a series
+/// that never varies), the rule reads every gap the clock can tell, whatever the factor.
+pub const MOST_NOISE_IQR_PERMILLE: u64 = 100_000;
+
+/// Fixed (math): the thousandths in one, to read the factor of the rule from its setting.
+const PERMILLE_IN_ONE: f64 = 1000.0;
+
 /// The factor of the rule: a gap is read only past this many times the larger interquartile
-/// range of the two (DEC-103).
-pub const NOISE_IQRS: f64 = 2.0;
+/// range of the two. The setting `dev.bench.noise_iqr_permille`, from its variable
+/// `T3DD_BENCH_NOISE_IQR_PERMILLE` or its default, read once by the process; every verdict of
+/// the process reads the one value, and each result writes it in its rule.
+///
+/// # Panics
+///
+/// When the variable holds a value that is not a whole number from
+/// [`LEAST_NOISE_IQR_PERMILLE`] to [`MOST_NOISE_IQR_PERMILLE`], with the message that says so:
+/// never replaced. A run of a bench refuses that value before it starts (exit status 2); only a
+/// process that reads the rule without a run gets here.
+pub fn noise_iqrs() -> f64 {
+    match crate::noise_iqr_permille() {
+        Ok(permille) => factor_of(permille),
+        Err(message) => panic!("{message}"),
+    }
+}
+
+/// The factor `permille` thousandths give.
+fn factor_of(permille: u64) -> f64 {
+    // Exact for every whole number under 2^53, far past any factor of the rule.
+    permille as f64 / PERMILLE_IN_ONE
+}
 
 /// The verdict of a gap within the noise ([`Gap::InTheNoise`]), as a result writes it.
 pub const IN_THE_NOISE: &str = "in the noise";
@@ -30,10 +69,10 @@ pub const IN_THE_NOISE: &str = "in the noise";
 pub const BELOW_THE_CLOCK: &str = "below the clock's resolution";
 
 /// The threshold of the rule between two values of interquartile ranges `iqr_a` and `iqr_b`:
-/// [`NOISE_IQRS`] times the larger. A gap at or under it is in the noise; a result publishes it
+/// [`noise_iqrs`] times the larger. A gap at or under it is in the noise; a result publishes it
 /// beside a verdict.
 pub fn noise_threshold(iqr_a: f64, iqr_b: f64) -> f64 {
-    NOISE_IQRS * iqr_a.max(iqr_b)
+    noise_iqrs() * iqr_a.max(iqr_b)
 }
 
 /// The rule as a result writes it (`noise_rule`), for a bench that compares two medians and
@@ -43,7 +82,7 @@ pub fn noise_rule_text() -> String {
     format!(
         "DEC-103, the noise rule of bench_runner between two medians (noise_gap), no step of the \
          clock given: {}",
-        rule_words()
+        rule_words(noise_iqrs())
     )
 }
 
@@ -56,14 +95,15 @@ pub fn noise_rule_text_with_the_clock() -> String {
         "DEC-103, the noise rule of bench_runner between two medians (noise_gap), the step of the \
          clock given: {}; both ranges zero and the gap under {ONE_STEP_FACTOR} steps of the \
          clock: {BELOW_THE_CLOCK}",
-        rule_words()
+        rule_words(noise_iqrs())
     )
 }
 
-/// The words both texts share: the threshold of the rule, and the verdict within it.
-fn rule_words() -> String {
+/// The words both texts share: the threshold of the rule at the factor `iqrs`, and the verdict
+/// within it.
+fn rule_words(iqrs: f64) -> String {
     format!(
-        "a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; \
+        "a gap is read only past {iqrs} times the larger interquartile range of the two; \
          otherwise: {IN_THE_NOISE}"
     )
 }
@@ -74,7 +114,7 @@ pub enum Gap {
     /// Both interquartile ranges zero, the values under `ONE_STEP_FACTOR` ticks of the clock
     /// apart: one tick at most.
     BelowTheClock,
-    /// Apart by at most `NOISE_IQRS` times the larger interquartile range.
+    /// Apart by at most [`noise_iqrs`] times the larger interquartile range.
     InTheNoise,
     /// The first is lower, beyond the noise.
     FirstLower,
@@ -195,6 +235,25 @@ mod tests {
         );
     }
 
+    /// At its default, the factor is two interquartile ranges, and the rule is written word
+    /// for word as it was when the factor was not a setting: no verdict and no text a result
+    /// publishes changes. Another factor is written as it reads.
+    #[test]
+    fn the_default_factor_writes_the_rule_as_before() {
+        assert_eq!(factor_of(DEFAULT_NOISE_IQR_PERMILLE), 2.0);
+        assert_eq!(
+            rule_words(factor_of(DEFAULT_NOISE_IQR_PERMILLE)),
+            "a gap is read only past 2 times the larger interquartile range of the two; \
+             otherwise: in the noise"
+        );
+        assert_eq!(
+            rule_words(factor_of(2500)),
+            "a gap is read only past 2.5 times the larger interquartile range of the two; \
+             otherwise: in the noise"
+        );
+        assert_eq!(factor_of(LEAST_NOISE_IQR_PERMILLE), 0.001);
+    }
+
     #[test]
     fn the_rule_is_written_with_its_factors() {
         let without = noise_rule_text();
@@ -205,7 +264,7 @@ mod tests {
                 "{text}"
             );
             assert!(
-                text.contains(&format!("past {NOISE_IQRS} times the larger")),
+                text.contains(&format!("past {} times the larger", noise_iqrs())),
                 "{text}"
             );
             assert!(

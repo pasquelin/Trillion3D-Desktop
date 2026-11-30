@@ -821,7 +821,7 @@ impl Bench for PrepEcs {
         let outcome = self.gather(context, &mut gathered);
         // The step of the clock the loads read (`Instant`, on this machine), read once the
         // launches are over: the noise rule reads it in the unit of each metric.
-        let clock_step_ns = bench_runner::clock_step_ns(bench_runner::DEFAULT_CLOCK_STEP_CHANGES);
+        let clock_step_ns = bench_runner::clock_step_ns(context.settings.clock_step_changes());
         stats::summarise(&mut gathered.merged, clock_step_ns);
         if let Err(stop) = outcome {
             // What passed, put together, kept beside the raw outputs; nothing is published as

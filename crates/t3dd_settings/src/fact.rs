@@ -26,6 +26,16 @@ pub struct CpuLevel {
     pub cores_per_l2: u32,
 }
 
+impl CpuLevel {
+    /// The units of the level the process may use: the least of those available and those of
+    /// the level, a system that says more available than there are counting no more. The one
+    /// test of a level in use: none when it is 0.
+    #[inline]
+    pub fn units_in_use(&self) -> u32 {
+        self.available.min(self.max)
+    }
+}
+
 /// The value of a fact.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub enum FactValue {
@@ -106,6 +116,12 @@ impl FactSet {
     /// An empty set.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Empties the set, keeping the room it reserved: its names and values go, its capacity
+    /// stays. A set has no generation: emptying it changes no fact of a registry.
+    pub fn clear(&mut self) {
+        self.entries.clear();
     }
 
     /// Keeps the facts `keep` says to keep, in place and in order: nothing is allocated. What
@@ -189,9 +205,58 @@ impl FactSet {
         self.entries.is_empty()
     }
 
+    /// The facts of the family `pattern` (`gpu.*`), in the order of their names: the names of a
+    /// family are next to one another in the set, and its range is found by a binary search, so
+    /// that reading a family costs its members, not every fact. A name that is not a family —
+    /// one that does not end in `.*`, as `name_matches` reads it — gives the fact of that name,
+    /// when the set holds it.
+    pub fn members<'a>(&'a self, pattern: &'a str) -> FactMembers<'a> {
+        let family = pattern
+            .strip_suffix('*')
+            .filter(|prefix| prefix.ends_with('.'));
+        let (prefix, exact) = match family {
+            Some(prefix) => (prefix, false),
+            None => (pattern, true),
+        };
+        let start = self.entries.partition_point(|(held, _)| &**held < prefix);
+        FactMembers {
+            rest: self.entries.get(start..).unwrap_or_default().iter(),
+            prefix,
+            exact,
+        }
+    }
+
     fn position(&self, name: &str) -> Result<usize, usize> {
         self.entries
             .binary_search_by(|(held, _)| (**held).cmp(name))
+    }
+}
+
+/// The facts of one family of a set, in the order of their names (`FactSet::members`).
+#[derive(Clone, Debug)]
+pub struct FactMembers<'a> {
+    rest: core::slice::Iter<'a, (Box<str>, FactValue)>,
+    prefix: &'a str,
+    exact: bool,
+}
+
+impl<'a> Iterator for FactMembers<'a> {
+    type Item = (&'a str, &'a FactValue);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (name, value) = self.rest.next()?;
+        let member = if self.exact {
+            &**name == self.prefix
+        } else {
+            name.len() > self.prefix.len() && name.starts_with(self.prefix)
+        };
+        if member {
+            Some((&**name, value))
+        } else {
+            // Past the range: nothing after it belongs to the family.
+            self.rest = Default::default();
+            None
+        }
     }
 }
 
@@ -266,73 +331,191 @@ pub const DEVICE_CLASSES: &[&str] = &[
     "desktop", "laptop", "console", "handheld", "tablet", "phone", "browser",
 ];
 
+/// The names of the facts of [`KNOWN_FACTS`], one constant each: the one source of a name, which
+/// the table and the readers of the facade take.
+pub mod fact_names {
+    /// `os`: the system.
+    pub const OS: &str = "os";
+    /// `os.version`: the version of the system.
+    pub const OS_VERSION: &str = "os.version";
+    /// `arch`: the architecture of the processor.
+    pub const ARCH: &str = "arch";
+    /// `os.user_config_dir`: the folder of configuration of the user.
+    pub const USER_CONFIG_DIR: &str = "os.user_config_dir";
+    /// `os.user_data_dir`: the folder of data of the user.
+    pub const USER_DATA_DIR: &str = "os.user_data_dir";
+    /// `os.user_cache_dir`: the folder of cache of the user.
+    pub const USER_CACHE_DIR: &str = "os.user_cache_dir";
+    /// `os.user_runtime_dir`: the folder of run of the user.
+    pub const USER_RUNTIME_DIR: &str = "os.user_runtime_dir";
+    /// `cpu.model`: the model of the processor.
+    pub const CPU_MODEL: &str = "cpu.model";
+    /// `cpu.levels`: the levels of cores.
+    pub const CPU_LEVELS: &str = "cpu.levels";
+    /// `cpu.allowed_units`: the units the process may run on.
+    pub const CPU_ALLOWED_UNITS: &str = "cpu.allowed_units";
+    /// `cpu.quota`: the share of the processors a container gives.
+    pub const CPU_QUOTA: &str = "cpu.quota";
+    /// `cpu.occupied_units`: the units other hosts of the machine occupy.
+    pub const CPU_OCCUPIED_UNITS: &str = "cpu.occupied_units";
+    /// `cpu.available_total`: the units the process may use.
+    pub const CPU_AVAILABLE_TOTAL: &str = "cpu.available_total";
+    /// `cpu.throttled`: whether the processor runs slowed.
+    pub const CPU_THROTTLED: &str = "cpu.throttled";
+    /// `cpu.level_ratio`: the ratio between levels of cores.
+    pub const CPU_LEVEL_RATIO: &str = "cpu.level_ratio";
+    /// `clock.resolution_ns`: the resolution of the monotonic clock.
+    pub const CLOCK_RESOLUTION_NS: &str = "clock.resolution_ns";
+    /// `cpu.cache_line_bytes`: the line of the cache.
+    pub const CPU_CACHE_LINE_BYTES: &str = "cpu.cache_line_bytes";
+    /// `memory.page_bytes`: the page of the memory.
+    pub const MEMORY_PAGE_BYTES: &str = "memory.page_bytes";
+    /// `memory.total_bytes`: the physical memory.
+    pub const MEMORY_TOTAL_BYTES: &str = "memory.total_bytes";
+    /// `memory.allowed_bytes`: the memory the process may use.
+    pub const MEMORY_ALLOWED_BYTES: &str = "memory.allowed_bytes";
+    /// `memory.pressure`: the pressure on the memory of the machine.
+    pub const MEMORY_PRESSURE: &str = "memory.pressure";
+    /// `memory.returns_to_system`: whether memory freed returns to the system.
+    pub const MEMORY_RETURNS_TO_SYSTEM: &str = "memory.returns_to_system";
+    /// `memory.copy_saturation_threads`: the threads past which a copy of memory saturates.
+    pub const MEMORY_COPY_SATURATION_THREADS: &str = "memory.copy_saturation_threads";
+    /// `power.low_power_mode`: the low power mode.
+    pub const POWER_LOW_POWER_MODE: &str = "power.low_power_mode";
+    /// `power.thermal_state`: the thermal state.
+    pub const POWER_THERMAL_STATE: &str = "power.thermal_state";
+    /// `host.kind`: the kind of the host.
+    pub const HOST_KIND: &str = "host.kind";
+    /// `host.profile`: the profile of launch of the host.
+    pub const HOST_PROFILE: &str = "host.profile";
+    /// `host.caller_may_wait`: whether the calling thread of the host may wait.
+    pub const HOST_CALLER_MAY_WAIT: &str = "host.caller_may_wait";
+    /// `device.class`: the class of the device.
+    pub const DEVICE_CLASS: &str = "device.class";
+}
+
 /// The facts of P1 (`docs/design/reglages.md` §3.6, §3.18, §3.4): the table a design
 /// completes when it adds a fact (the GPU and the display in P2).
 pub const KNOWN_FACTS: &[KnownFact] = &[
-    known("os", "facade", false, Means::Neutral),
-    naming("os.version", "facade"),
-    known("arch", "facade", false, Means::Neutral),
-    known("os.user_config_dir", "facade", false, Means::Neutral),
-    known("os.user_data_dir", "facade", false, Means::Neutral),
-    known("os.user_cache_dir", "facade", false, Means::Neutral),
-    known("os.user_runtime_dir", "facade", false, Means::Neutral),
-    naming("cpu.model", "t3dd_topology"),
-    known("cpu.levels", "t3dd_topology", true, Means::MoreIsMore),
+    known(fact_names::OS, "facade", false, Means::Neutral),
+    naming(fact_names::OS_VERSION, "facade"),
+    known(fact_names::ARCH, "facade", false, Means::Neutral),
+    known(fact_names::USER_CONFIG_DIR, "facade", false, Means::Neutral),
+    known(fact_names::USER_DATA_DIR, "facade", false, Means::Neutral),
+    known(fact_names::USER_CACHE_DIR, "facade", false, Means::Neutral),
     known(
-        "cpu.allowed_units",
+        fact_names::USER_RUNTIME_DIR,
+        "facade",
+        false,
+        Means::Neutral,
+    ),
+    naming(fact_names::CPU_MODEL, "t3dd_topology"),
+    known(
+        fact_names::CPU_LEVELS,
         "t3dd_topology",
         true,
         Means::MoreIsMore,
     ),
-    known("cpu.quota", "t3dd_topology", true, Means::MoreIsMore),
-    known("cpu.occupied_units", "t3dd_tasks", true, Means::MoreIsFewer),
-    known("cpu.available_total", "t3dd_tasks", true, Means::MoreIsMore),
-    known("cpu.throttled", "facade", true, Means::TrueIsFewer),
-    known("cpu.level_ratio", "facade", true, Means::Neutral),
-    known("clock.resolution_ns", "facade", false, Means::Neutral),
-    known("cpu.cache_line_bytes", "t3dd_alloc", false, Means::Neutral),
-    known("memory.page_bytes", "t3dd_alloc", false, Means::Neutral),
-    known("memory.total_bytes", "t3dd_alloc", false, Means::Neutral),
     known(
-        "memory.allowed_bytes",
-        "t3dd_alloc",
+        fact_names::CPU_ALLOWED_UNITS,
+        "t3dd_topology",
         true,
         Means::MoreIsMore,
     ),
     known(
-        "memory.pressure",
-        "t3dd_alloc",
+        fact_names::CPU_QUOTA,
+        "t3dd_topology",
         true,
-        Means::Ordered(PRESSURE_LEVELS),
+        Means::MoreIsMore,
     ),
     known(
-        "memory.returns_to_system",
+        fact_names::CPU_OCCUPIED_UNITS,
+        "t3dd_tasks",
+        true,
+        Means::MoreIsFewer,
+    ),
+    known(
+        fact_names::CPU_AVAILABLE_TOTAL,
+        "t3dd_tasks",
+        true,
+        Means::MoreIsMore,
+    ),
+    known(
+        fact_names::CPU_THROTTLED,
+        "facade",
+        true,
+        Means::TrueIsFewer,
+    ),
+    known(fact_names::CPU_LEVEL_RATIO, "facade", true, Means::Neutral),
+    known(
+        fact_names::CLOCK_RESOLUTION_NS,
+        "facade",
+        false,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::CPU_CACHE_LINE_BYTES,
         "t3dd_alloc",
         false,
         Means::Neutral,
     ),
     known(
-        "memory.copy_saturation_threads",
+        fact_names::MEMORY_PAGE_BYTES,
+        "t3dd_alloc",
+        false,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::MEMORY_TOTAL_BYTES,
+        "t3dd_alloc",
+        false,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::MEMORY_ALLOWED_BYTES,
+        "t3dd_alloc",
+        true,
+        Means::MoreIsMore,
+    ),
+    known(
+        fact_names::MEMORY_PRESSURE,
+        "t3dd_alloc",
+        true,
+        Means::Ordered(PRESSURE_LEVELS),
+    ),
+    known(
+        fact_names::MEMORY_RETURNS_TO_SYSTEM,
+        "t3dd_alloc",
+        false,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::MEMORY_COPY_SATURATION_THREADS,
         "facade",
         true,
         Means::Neutral,
     ),
     known(
-        "power.low_power_mode",
+        fact_names::POWER_LOW_POWER_MODE,
         "t3dd_topology",
         true,
         Means::TrueIsFewer,
     ),
     known(
-        "power.thermal_state",
+        fact_names::POWER_THERMAL_STATE,
         "t3dd_topology",
         true,
         Means::Ordered(THERMAL_STATES),
     ),
-    known("host.kind", "facade", false, Means::Neutral),
-    known("host.profile", "facade", false, Means::Neutral),
-    known("host.caller_may_wait", "facade", false, Means::Neutral),
-    known("device.class", "facade", false, Means::Neutral),
+    known(fact_names::HOST_KIND, "facade", false, Means::Neutral),
+    known(fact_names::HOST_PROFILE, "facade", false, Means::Neutral),
+    known(
+        fact_names::HOST_CALLER_MAY_WAIT,
+        "facade",
+        false,
+        Means::Neutral,
+    ),
+    known(fact_names::DEVICE_CLASS, "facade", false, Means::Neutral),
     known("platform.a11y.*", "facade", true, Means::Neutral),
     known("audio.device.*", "audio", true, Means::Neutral),
 ];
@@ -360,15 +543,34 @@ const fn naming(name: &'static str, provider: &'static str) -> KnownFact {
     }
 }
 
-/// What the engine knows of the fact `name`.
-pub(crate) fn known_fact(name: &str) -> Option<&'static KnownFact> {
-    KNOWN_FACTS
-        .iter()
-        .find(|fact| name_matches(fact.name, name))
+/// What the engine knows of the fact `name`: the line of that exact name first, else the
+/// family whose prefix is the longest. The one rule of the names of the facts and of their
+/// families, which the modules read too. One walk of a static table, off the frame.
+pub fn known_fact(name: &str) -> Option<&'static KnownFact> {
+    known_in(KNOWN_FACTS, name)
+}
+
+/// The line of `table` that knows `name`: its exact name first, else the family of the longest
+/// prefix — of two as long, the later. One walk: the line of the exact name ends it, and the
+/// longest family met so far is kept until then.
+fn known_in(table: &'static [KnownFact], name: &str) -> Option<&'static KnownFact> {
+    let mut family: Option<&'static KnownFact> = None;
+    for fact in table {
+        if fact.name == name {
+            return Some(fact);
+        }
+        if fact.name.ends_with(".*")
+            && name_matches(fact.name, name)
+            && family.is_none_or(|kept| fact.name.len() >= kept.name.len())
+        {
+            family = Some(fact);
+        }
+    }
+    family
 }
 
 /// Whether `name` is `pattern`, or falls under the family `pattern` (`gpu.*`).
-pub(crate) fn name_matches(pattern: &str, name: &str) -> bool {
+pub fn name_matches(pattern: &str, name: &str) -> bool {
     match pattern.strip_suffix(".*") {
         Some(prefix) => name
             .strip_prefix(prefix)
@@ -497,6 +699,14 @@ mod tests {
     }
 
     #[test]
+    fn units_in_use_is_the_least_of_available_and_max() {
+        assert_eq!(level("quota", 3, 8).units_in_use(), 3);
+        assert_eq!(level("whole", 8, 8).units_in_use(), 8);
+        assert_eq!(level("over", 12, 8).units_in_use(), 8);
+        assert_eq!(level("barred", 0, 8).units_in_use(), 0);
+    }
+
+    #[test]
     fn a_view_reads_only_what_it_declares() {
         let facts = FactSet::new()
             .with("memory.allowed_bytes", FactValue::Unsigned(1 << 30))
@@ -526,6 +736,7 @@ mod tests {
     #[test]
     fn families_match_their_members_only() {
         assert!(name_matches("gpu.*", "gpu.memory_bytes"));
+        assert!(!name_matches("platform.a11y.*", "platform.a11y"));
         assert!(!name_matches("gpu.*", "gpu"));
         assert!(!name_matches("gpu.*", "gpux.memory"));
         assert!(known_fact("platform.a11y.text_scale").is_some());
@@ -547,5 +758,53 @@ mod tests {
         assert!(Means::TrueIsFewer.gives_back(&FactValue::Bool(true), &FactValue::Bool(false)));
         assert!(!Means::Neutral.gives_back(&FactValue::Bool(true), &FactValue::Bool(false)));
         assert_eq!(available_units(&[level("p", 2, 8), level("e", 4, 4)]), 6);
+    }
+
+    /// The facts of the tests: a family of one provider, and an exact name under it of another;
+    /// a family nested in another, written before it, and one written after it.
+    static TABLE: &[KnownFact] = &[
+        known("test.reader.*", "facade", true, Means::Neutral),
+        known("test.reader.screen", "window", true, Means::Neutral),
+        known("test.*", "base", true, Means::Neutral),
+        known("test.reader.braille.*", "braille", true, Means::Neutral),
+    ];
+
+    /// The line of an exact name wins over the family it falls under, written before it; a name
+    /// of the family is the family's, and a family nested in another wins over it by its longer
+    /// prefix, whether it is written before or after it.
+    #[test]
+    fn an_exact_fact_wins_over_its_family() {
+        let provider = |name: &str| known_in(TABLE, name).map(|fact| fact.provider);
+        assert_eq!(provider("test.reader.screen"), Some("window"));
+        assert_eq!(provider("test.reader.braille"), Some("facade"));
+        assert_eq!(provider("test.reader.braille.dots"), Some("braille"));
+        assert_eq!(provider("test.other"), Some("base"));
+        assert_eq!(provider("elsewhere"), None);
+    }
+
+    /// The members of a family are its range in the set, in order, and nothing around it: a
+    /// name that only shares the beginning, the name of the family itself, the facts after. A
+    /// pattern that ends in `*` without the dot before it is a name, as for `name_matches`.
+    #[test]
+    fn family_members_are_its_range() {
+        let facts = FactSet::new()
+            .with("gpu", FactValue::Unsigned(1))
+            .with("gpu.memory", FactValue::Unsigned(2))
+            .with("gpu.name", FactValue::Unsigned(3))
+            .with("gpux.memory", FactValue::Unsigned(4))
+            .with("os", FactValue::Unsigned(5));
+        let names: Vec<&str> = facts.members("gpu.*").map(|(name, _)| name).collect();
+        assert_eq!(names, ["gpu.memory", "gpu.name"]);
+        // A pattern made at run time reads the same family.
+        let made = String::from("gpu.*");
+        assert_eq!(facts.members(&made).count(), names.len());
+        let exact: Vec<&str> = facts.members("os").map(|(name, _)| name).collect();
+        assert_eq!(exact, ["os"]);
+        assert_eq!(facts.members("audio.*").count(), 0);
+        let unnamed = FactSet::new()
+            .with("gpu.memory", FactValue::Unsigned(2))
+            .with("gpux.memory", FactValue::Unsigned(4));
+        assert_eq!(unnamed.members("gpu*").count(), 0);
+        assert!(!name_matches("gpu*", "gpu.memory"));
     }
 }

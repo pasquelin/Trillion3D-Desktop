@@ -7,7 +7,7 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{Nanos, Rate, TickIndex};
+use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
 use t3dd_frame::clock::ClockMode;
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, codes};
 use t3dd_frame::track::TrackState;
@@ -354,7 +354,10 @@ fn lockstep_raise_of_pending_ticks_is_journaled() {
             max_pending_ticks: Some(3),
             ..FrameSettings::default()
         };
-        assert_eq!(plain.lockstep_raise(Rate::whole(120), None), None);
+        let raise = plain
+            .track_clock()
+            .lockstep_raise(plain.clock_mode, Rate::whole(120), None);
+        assert_eq!(raise, None);
     });
 }
 
@@ -537,13 +540,12 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         let graph = rig.install(image_graph(&rig.scheduler, &wall_images));
         let mut wall = TestStage::new(graph, 120, start);
-        // It must show every step: it never skips, and its steps count as pending
-        // (`frame.md` amendment 9, points 28 and 29).
+        // It must show every step: it never skips, and its steps count as pending.
         wall.every_step = true;
         let stalled = Arc::clone(&wall.stalled);
         stalled.store(true, Ordering::Release);
         rig.add_stage(key("wall"), wall);
-        // The port holds a lot per track and one per stage (amendment 9, point 4).
+        // The port holds a lot per track and one per stage.
         assert!(rig.conductor.port_capacity() >= settings.tracks_limit + 2);
         let pending = |rig: &Rig| {
             rig.conductor
@@ -601,8 +603,8 @@ fn journal_mark() -> u64 {
     last.0
 }
 
-/// Dropped without `close`, the conductor says in the journal what stays taken (`frame.md`
-/// amendment 9, point 11): the line is looked for after a mark taken just before.
+/// Dropped without `close`, the conductor says in the journal what stays taken: the line is
+/// looked for after a mark taken just before.
 #[test]
 fn conductor_dropped_without_close_says_so() {
     within(|| {
@@ -650,8 +652,7 @@ fn a_stop_asked_before_run_is_kept() {
 }
 
 /// A lot of no step of the main track refused by the scheduler, nothing in flight, no stage:
-/// the conductor tries it again at its deadline, and the main track and its service go on
-/// (`frame.md` amendment 9, point 24).
+/// the conductor tries it again at its deadline, and the main track and its service go on.
 #[test]
 fn refused_lot_of_no_step_is_tried_again() {
     within(|| {
@@ -699,10 +700,9 @@ fn refused_lot_of_no_step_is_tried_again() {
     });
 }
 
-/// In a cycle, the master's image leaves before the lots of steps (`frame.md` amendment 9,
-/// point 30): when steps and images fall at the same instant and a second stage holds the
-/// slots (stalled, it may skip), no lot continues the slot the master was about to read, and
-/// the master shows each step at its next image.
+/// In a cycle, the master's image leaves before the lots of steps: when steps and images fall at
+/// the same instant and a second stage holds the slots (stalled, it may skip), no lot continues the
+/// slot the master was about to read, and the master shows each step at its next image.
 #[test]
 fn the_master_sees_each_step_at_its_next_image() {
     within(|| {
@@ -742,14 +742,13 @@ fn the_master_sees_each_step_at_its_next_image() {
     });
 }
 
-/// A slow stage that may skip, with long images, never starves the master nor holds the track
-/// (`frame.md` amendment 9, point 31): its image takes only its newest slot. A master at 120
-/// Hz, a third of a step after the steps; a stage at 30 Hz, two thirds after them, so that it
-/// leaves while the lots and the master are home and every slot waits for it, its images
-/// 40 ms long, then 200 ms (5, then 24 steps): past the warm-up, each image of the master shows
-/// a new step, and the track is held neither for want of a slot nor by `max_pending_ticks`.
-/// Before the rule, the slow stage took every slot but one, and the master showed nothing for
-/// five images out of eight.
+/// A slow stage that may skip, with long images, never starves the master nor holds the track: its
+/// image takes only its newest slot. A master at 120 Hz, a third of a step after the steps; a stage
+/// at 30 Hz, two thirds after them, so that it leaves while the lots and the master are home and
+/// every slot waits for it, its images 40 ms long, then 200 ms (5, then 24 steps): past the
+/// warm-up, each image of the master shows a new step, and the track is held neither for want of a
+/// slot nor by `max_pending_ticks`. Before the rule, the slow stage took every slot but one, and
+/// the master showed nothing for five images out of eight.
 #[test]
 fn a_slow_skipping_stage_never_starves_the_master() {
     within(|| {
@@ -819,9 +818,9 @@ fn a_slow_skipping_stage_never_starves_the_master() {
     });
 }
 
-/// In lockstep, the master's image leaves no slot behind (`frame.md` amendment 9, point 32): a
-/// recording that must show every step holds its slots with long images, and still each image
-/// of the master shows the steps of its own turn, never two turns at once.
+/// In lockstep, the master's image leaves no slot behind: a recording that must show every step
+/// holds its slots with long images, and still each image of the master shows the steps of its
+/// own turn, never two turns at once.
 #[test]
 fn in_lockstep_each_image_shows_its_own_turn() {
     within(|| {
@@ -877,10 +876,9 @@ fn in_lockstep_each_image_shows_its_own_turn() {
     });
 }
 
-/// In lockstep, a track that wakes plays only in its turn (`frame.md` amendment 9, point 32):
-/// two tracks in lockstep; B falls asleep, and wakes at the cycle where A has done its turn and
-/// the image leaves. B's step waits for the next turn: each image shows one step of each
-/// track, never two of B.
+/// In lockstep, a track that wakes plays only in its turn: two tracks in lockstep; B falls asleep,
+/// and wakes at the cycle where A has done its turn and the image leaves. B's step waits for the
+/// next turn: each image shows one step of each track, never two of B.
 #[test]
 fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
     within(|| {
@@ -947,9 +945,130 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
     });
 }
 
-/// In lockstep, an image of the master refused by a full queue is tried again by its deadline
-/// (amendment 9, points 21 and 26): with no lot out and no service due, nothing else would
-/// wake the conductor.
+/// In lockstep, a track in pause paces nothing. While another track in lockstep plays, the images
+/// follow its turns. Once none plays, the phase master follows its own cadence: an image only with
+/// something new to show, and its next image bounds the sleep of the conductor. A track woken
+/// while such an image is out plays its next turn, shown once by the image after it: no image lost,
+/// none twice.
+#[test]
+fn a_paused_lockstep_track_does_not_pace_its_master() {
+    within(|| {
+        let settings = FrameSettings {
+            clock_mode: ClockMode::Lockstep,
+            lockstep_substeps: Some(1),
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::new(2, &settings);
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let a = rig.add_track("l2.paced_a", Rate::whole(120), false, &probe, service);
+        let service = idle_service(&rig.scheduler);
+        let b = rig.add_track("l2.paced_b", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let Ok(period) = u64::try_from(Rate::whole(60).instant_ns(1)) else {
+            panic!("a period of 1/60 s out of range");
+        };
+        let cycle = |rig: &mut Rig, at: Nanos| {
+            let report = rig.cycle(at);
+            wait_for("the lots back", || {
+                rig.conductor.lots_back() >= rig.conductor.in_flight()
+            });
+            report
+        };
+        // Cycles until a lot of steps left and came back, not yet taken: the turn it played
+        // has not been shown.
+        let turn_played = |rig: &mut Rig, at: Nanos| loop {
+            cycle(rig, at);
+            if rig.conductor.lockstep_phase() == LockstepPhase::Steps
+                && rig.conductor.in_flight() > 0
+            {
+                break;
+            }
+        };
+        let set_paused = |rig: &mut Rig, track: TrackId, at: Nanos, paused: bool| {
+            let sim = rig.sim_mut(track);
+            if paused {
+                sim.pause(at);
+            } else {
+                sim.resume(at);
+            }
+        };
+        for _ in 0..6 {
+            cycle(&mut rig, start);
+        }
+        // B paused: A alone paces the images, each showing its one step.
+        turn_played(&mut rig, start);
+        set_paused(&mut rig, b, start, true);
+        let mixed = images.images_count();
+        while images.images_count() < mixed + 6 {
+            cycle(&mut rig, start);
+        }
+        // A paused too, its turn shown: nothing new, so no image, however often the conductor
+        // cycles, and it sleeps until the next image of the master is due.
+        let resting = images.images_count();
+        set_paused(&mut rig, a, start, true);
+        let mut report = cycle(&mut rig, start);
+        for _ in 0..8 {
+            report = cycle(&mut rig, start);
+        }
+        assert_eq!(images.images_count(), resting, "an image without news");
+        assert_eq!(rig.conductor.in_flight(), 0);
+        let due = Nanos(start.0 + period);
+        assert_eq!(report.deadline, Some(due), "{report:?}");
+        // Due, still nothing new: no image, and the next one bounds the sleep.
+        let report = cycle(&mut rig, due);
+        assert_eq!(images.images_count(), resting, "an image without news");
+        let next = Nanos(due.0 + period);
+        assert_eq!(report.deadline, Some(next), "{report:?}");
+        // A plays a turn, then pauses before its image: the master's next image shows it, held
+        // out while A wakes and plays its next turn.
+        set_paused(&mut rig, a, due, false);
+        turn_played(&mut rig, due);
+        set_paused(&mut rig, a, due, true);
+        {
+            let _held = Lift::holding(&images.hold);
+            rig.cycle(next);
+            assert_eq!(rig.conductor.in_flight(), 1, "the image of the turn out");
+            set_paused(&mut rig, a, next, false);
+            rig.cycle(next);
+            assert_eq!(rig.conductor.in_flight(), 2, "A plays its next turn");
+            wait_for("the step of A back, its image held", || {
+                rig.conductor.lots_back() == 1
+            });
+            // Its turn played, A waits for the image out: the next one leaves once it is back.
+            rig.cycle(next);
+            assert_eq!(rig.conductor.lockstep_phase(), LockstepPhase::Steps);
+        }
+        let woken = images.images_count();
+        while images.images_count() < woken + 6 {
+            cycle(&mut rig, next);
+        }
+        let seen: Vec<u32> = locked(&images.images)
+            .iter()
+            .map(crate::l2_common::ImageSeen::ticks)
+            .collect();
+        // Both tracks, one step each per image, up to the image that showed B's last turn; then
+        // A alone.
+        assert!(
+            seen.iter().take(mixed + 1).all(|&ticks| ticks == 2),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().skip(mixed + 1).all(|&ticks| ticks == 1),
+            "{seen:?}"
+        );
+        // Every step shown once, the last image back.
+        let shown: u64 = seen.iter().map(|&ticks| u64::from(ticks)).sum();
+        let played = (probe.steps_of(a).len() + probe.steps_of(b).len()) as u64;
+        assert_eq!(played, shown, "{seen:?}");
+    });
+}
+
+/// In lockstep, an image of the master refused by a full queue is tried again by its deadline: with
+/// no lot out and no service due, nothing else would wake the conductor.
 #[test]
 fn in_lockstep_a_refused_image_gives_a_deadline() {
     within(|| {
@@ -1043,9 +1162,8 @@ fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
     });
 }
 
-/// After a lot of service, the steps due go first (`frame.md` amendment 9, point 33); refused by
-/// a full queue, the track is done for the cycle: no lot of service is tried behind them, which
-/// the same queue would refuse (DEC-080).
+/// After a lot of service, the steps due go first; refused by a full queue, the track is done for
+/// the cycle: no lot of service is tried behind them, which the same queue would refuse (DEC-080).
 #[test]
 fn a_refused_lot_of_steps_tries_no_service_behind_it() {
     within(|| {
@@ -1206,7 +1324,7 @@ fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
             "the turn waits for a slot"
         );
         // A lot of service, back, whose deadline is the next instant: the steps go first after
-        // it (point 33), and find no slot.
+        // it, and find no slot.
         locked(&script.dues).push_back(Some(Nanos(now + 1)));
         rig.ask_service(main);
         rig.settle(Nanos(now));

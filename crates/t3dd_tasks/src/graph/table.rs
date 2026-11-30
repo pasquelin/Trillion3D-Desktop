@@ -23,8 +23,8 @@ use super::error::GraphError;
 use super::run::{CompletionPort, RunOutcome};
 use super::spec::RunInput;
 use crate::atomics::{AtomicWord, Atomics, Hardware};
-use crate::participant::{Occupant, Shared, lock, put_cell};
-use crate::queue::Band;
+use crate::participant::{Occupant, Shared, in_task_zone, lock, put_cell};
+use crate::queue::{Band, Shelf, TaskRef, Token};
 
 /// Fixed (structure): the segments the table may ever have (§9): 32 segments doubled from
 /// two slots already pass what a reference of a task holds.
@@ -70,11 +70,10 @@ pub(crate) struct RunState {
     /// The steps played by `RepeatStep`.
     pub(crate) steps: AtomicU32,
     /// The mark of the step in flight: moved at each start and each step armed again. A
-    /// signal of a milestone carries the mark of its step; a signal of a step gone is dropped
-    /// (amendment 16 point 2).
+    /// signal of a milestone carries the mark of its step; a signal of a step gone is dropped.
     pub(crate) step_mark: AtomicU32,
     /// The signals of milestones posted and not played yet: the installation and the release
-    /// of the slot wait for none (amendment 18 point 2).
+    /// of the slot wait for none.
     pub(crate) signals: AtomicU32,
     /// The base of versions of the step.
     pub(crate) version_base: AtomicU64,
@@ -120,8 +119,8 @@ pub(crate) struct SlotState {
     /// The code of the first fault of the run, in a queue of one place: the first that
     /// records the fault writes it, without a lock.
     pub(crate) fault: BoundedQueue<ErrorCode>,
-    /// How the last run of the slot ended, with its generation: what `wait` and `is_done` give
-    /// (amendment 14 point 9), until the next run of the slot ends.
+    /// How the last run of the slot ended, with its generation: what `wait` and `is_done` give,
+    /// until the next run of the slot ends.
     pub(super) outcome: KeptOutcome,
 }
 
@@ -203,11 +202,11 @@ fn text_of(raw: u32) -> &'static str {
     t3dd_collections::NameId::from_raw(raw).map_or("", t3dd_collections::NameId::text)
 }
 
-/// The outcome of the last run of a slot, in atomic words under a count of sequence
-/// (amendment 18 point 3): the worker that ends a run writes them, odd count while it writes,
-/// and never waits; a reader reads the count, the words, then the count again, and starts over
-/// when a write passed meanwhile. Nothing is ever lost to a reader held off its core. Over the
-/// atomics `A`: the hardware's in the engine, the model checker's in its model.
+/// The outcome of the last run of a slot, in atomic words under a count of sequence: the worker
+/// that ends a run writes them, odd count while it writes, and never waits; a reader reads the
+/// count, the words, then the count again, and starts over when a write passed meanwhile. Nothing
+/// is ever lost to a reader held off its core. Over the atomics `A`: the hardware's in the engine,
+/// the model checker's in its model.
 pub(super) struct KeptOutcome<A: Atomics = Hardware> {
     sequence: A::U64,
     generation: A::U64,
@@ -312,7 +311,7 @@ impl SlotState {
     }
 
     /// Whether the run of generation `generation` ended and its slot is free again: the count
-    /// of closed runs alone (amendment 16 point 1).
+    /// of closed runs alone.
     #[inline]
     pub(crate) fn closed_past(&self, generation: u64) -> bool {
         self.run.closed.load(Ordering::SeqCst) > generation
@@ -339,9 +338,8 @@ struct SlotBook {
     free: Vec<u32>,
 }
 
-/// The stack of a panic a body kept and has not written, taken out of the body when it is
-/// replaced or given back: it survives the body until the pump writes it (amendment 25
-/// point 15).
+/// The stack of a panic a body kept and has not written, taken out of the body when it is replaced
+/// or given back: it survives the body until the pump writes it.
 pub(crate) struct KeptStack {
     /// The node that panicked.
     pub(crate) node: &'static str,
@@ -349,7 +347,7 @@ pub(crate) struct KeptStack {
     pub(crate) stack: Box<Backtrace>,
 }
 
-/// The graphs and the ports of the scheduler: a field of `Shared` (amendment 12 point 1).
+/// The graphs and the ports of the scheduler: a field of `Shared`.
 pub(crate) struct GraphRuntime {
     segments: [OnceLock<Box<[SlotState]>>; SEGMENTS],
     /// The slots of the first segment; each next one is twice the size of the one before.
@@ -368,7 +366,8 @@ pub(crate) struct GraphRuntime {
     /// is freed — so that a body retired always finds its place, and the task of retirement,
     /// which takes one out and may put it back, always finds room.
     retired_taken: AtomicU32,
-    /// A task of retirement is posted and has not run yet.
+    /// A token of the retirement is posted, on its shelf or waiting in its list of resumes, and
+    /// its task has not lowered this yet, at its start (`raise_posted`, `lower_posted`).
     retire_posted: AtomicBool,
     /// Per place of participant and band: the places of its inbox kept for bound nodes.
     kept_inbox: Box<[AtomicU32]>,
@@ -381,13 +380,20 @@ pub(crate) struct GraphRuntime {
     pub(crate) cache_misses: AtomicU64,
     /// The participants woken to clean their cache after a replacement.
     pub(crate) retire_wakes: AtomicU64,
-    /// The last batches a slow helper gave back to the fast family (amendment 16 point 4).
+    /// The last batches a slow helper gave back to the fast family.
     pub(crate) tail_handoffs: AtomicU64,
     /// The lists of waiting tasks grown during a run: every queue full and the list full too.
     pub(crate) spill_growths: AtomicU64,
     /// The codes of the closed lists of the scheduler, with their number in the table of
     /// names, given at start: an outcome keeps its code by that number, without a lock.
     known_codes: Box<[(ErrorCode, u32)]>,
+    /// Tests only: while this is set, the task of retirement is held with a body it is about
+    /// to put back out of the list.
+    #[cfg(test)]
+    hold_put_back: AtomicBool,
+    /// Tests only: the task of retirement is held now, a body out of the list.
+    #[cfg(test)]
+    held_put_back: AtomicBool,
 }
 
 /// The segment and the place within it of slot `index`, for a first segment of `initial`,
@@ -455,6 +461,10 @@ impl GraphRuntime {
                         .map(|name| (**code, name.raw()))
                 })
                 .collect(),
+            #[cfg(test)]
+            hold_put_back: AtomicBool::new(false),
+            #[cfg(test)]
+            held_put_back: AtomicBool::new(false),
         };
         let _ = runtime.segments[0].set(Self::make_segment(0, initial));
         runtime
@@ -505,7 +515,7 @@ impl GraphRuntime {
                 let _ = cell.get_or_init(|| Self::make_segment(segment, self.initial));
                 book.made += 1;
                 // The slots of every segment up to this one: `initial` doubled each time.
-                // Never past what a reference of a task holds (amendment 18 point 7).
+                // Never past what a reference of a task holds.
                 let slots = (u64::from(self.initial) * ((1_u64 << (segment + 1)) - 1))
                     .min(u64::from(MOST_GRAPHS));
                 self.made.fetch_max(
@@ -524,6 +534,38 @@ impl GraphRuntime {
     /// Gives a slot back (a track removed): no run may be in flight; its body is retired, its
     /// generation moves so that old tickets and handles read it gone. Off the frame.
     pub(crate) fn release(&self, shared: &Shared, slot: GraphSlot) -> Result<(), GraphError> {
+        self.take_body(shared, slot, true)?;
+        let mut book = lock(&self.book);
+        book.living = book.living.saturating_sub(1);
+        book.free.push(slot.index);
+        Ok(())
+    }
+
+    /// Empties `slot` without giving it back (a track that changes its graph): no run may be in
+    /// flight; its reservation and its generation stay, its version moves, the places of the
+    /// inboxes its body kept are given back and its stacks of panics kept for the pump; the body
+    /// comes back, none for a slot already empty. The body also goes to the retired ones, as a
+    /// body replaced does: the caches of the participants are cleaned of it, and its last
+    /// reference is never a participant's. A swap of pointer, no allocation. Off the frame.
+    pub(crate) fn clear(
+        &self,
+        shared: &Shared,
+        slot: GraphSlot,
+    ) -> Result<Option<Arc<GraphBody>>, GraphError> {
+        self.take_body(shared, slot, false)
+    }
+
+    /// Takes the body out of `slot`, no run in flight, for `release` (`gives_back`: its
+    /// generation moves, its version always) or `clear` (its version moves when a body was
+    /// there): the places of the inboxes the body kept given back, its stacks of panics kept for
+    /// the pump, the body retired, as a body replaced is. The body comes back for `clear`;
+    /// `release` gives it to the retired ones without a copy of its reference.
+    fn take_body(
+        &self,
+        shared: &Shared,
+        slot: GraphSlot,
+        gives_back: bool,
+    ) -> Result<Option<Arc<GraphBody>>, GraphError> {
         let state = self.reserved(slot)?;
         if state
             .run
@@ -534,16 +576,16 @@ impl GraphRuntime {
             return Err(GraphError::Busy);
         }
         // A reader that holds the cell (a reading of the nodes, a signal on its way), or a
-        // signal of a milestone still to be played, read with the cell held: nothing is given
-        // back by half (amendment 19 point 3).
+        // signal of a milestone still to be played, read with the cell held: nothing is taken
+        // out by half.
         let Some(mut cell) = hold_without_signals::<Hardware, _>(&state.run.signals, || {
             state.body.try_borrow_mut().ok()
         }) else {
             state.run.busy.store(false, Ordering::Release);
             return Err(GraphError::Busy);
         };
-        // A body given away goes to the retired ones: a place there first, never a body
-        // dropped while a participant may hold it (amendment 20 point 6).
+        // A place among the retired ones first, never a body dropped while a participant may
+        // hold it, nor left to a participant's cache.
         if cell.is_some() && !self.reserve_retirement() {
             drop(cell);
             state.run.busy.store(false, Ordering::Release);
@@ -551,18 +593,25 @@ impl GraphRuntime {
         }
         let old = cell.take();
         drop(cell);
-        state.version.fetch_add(1, Ordering::AcqRel);
-        state.reservation.fetch_add(1, Ordering::AcqRel);
-        state.run.busy.store(false, Ordering::Release);
-        if let Some(old) = old {
-            self.unkeep_inbox(&old);
-            self.keep_stacks(&old);
-            self.retire(shared, old);
+        if gives_back || old.is_some() {
+            state.version.fetch_add(1, Ordering::AcqRel);
         }
-        let mut book = lock(&self.book);
-        book.living = book.living.saturating_sub(1);
-        book.free.push(slot.index);
-        Ok(())
+        if gives_back {
+            state.reservation.fetch_add(1, Ordering::AcqRel);
+        }
+        state.run.busy.store(false, Ordering::Release);
+        let Some(old) = old else {
+            return Ok(None);
+        };
+        self.unkeep_inbox(&old);
+        self.keep_stacks(&old);
+        if gives_back {
+            // Given back, the slot keeps nothing of it: the body goes to the retired ones whole.
+            self.retire(shared, old);
+            return Ok(None);
+        }
+        self.retire(shared, Arc::clone(&old));
+        Ok(Some(old))
     }
 
     /// Time 3 (§3.7): installs `body` in `slot`, no run of it in flight. An exclusive take of
@@ -578,9 +627,8 @@ impl GraphRuntime {
             Ok(state) => state,
             Err(error) => return Err((error, body)),
         };
-        // The names of its nodes kept by the table of names, off the frame and before the cell
-        // is taken, which stays held only for the swap: an outcome names its node by that
-        // number (amendment 18 point 3, amendment 20 point 3).
+        // The names of its nodes kept by the table of names, off the frame and before the cell is
+        // taken, which stays held only for the swap: an outcome names its node by that number.
         for (node, node_state) in body.nodes.iter().zip(body.state.iter()) {
             if node_state.name.load(Ordering::Relaxed) == NO_TEXT
                 && let Ok(name) = t3dd_collections::intern(node.name)
@@ -588,8 +636,8 @@ impl GraphRuntime {
                 node_state.name.store(name.raw(), Ordering::Relaxed);
             }
         }
-        // A run in flight, or a signal of a milestone still to be played, read with the cell
-        // held: it would read the new body (amendment 18 point 2, amendment 19 point 3).
+        // A run in flight, or a signal of a milestone still to be played, read with the cell held:
+        // it would read the new body.
         if state.run.busy.load(Ordering::Acquire) {
             return Err((GraphError::Busy, body));
         }
@@ -599,12 +647,12 @@ impl GraphRuntime {
             return Err((GraphError::Busy, body));
         };
         // A run started between the first reading and the cell taken: never a body replaced
-        // in the middle of a run (amendment 20 point 3).
+        // in the middle of a run.
         if state.run.busy.load(Ordering::Acquire) {
             return Err((GraphError::Busy, body));
         }
         // The body replaced goes to the retired ones: a place there first, never a body
-        // dropped while a participant may hold it (amendment 20 point 6).
+        // dropped while a participant may hold it.
         let replaces = cell.is_some();
         if replaces && !self.reserve_retirement() {
             return Err((GraphError::RetiredFull, body));
@@ -616,7 +664,7 @@ impl GraphRuntime {
             return Err((GraphError::InboxTooSmall, body));
         }
         // Its milestones armed past the mark of the slot: none takes a signal before a run of
-        // it opens a step (amendment 19 point 7).
+        // it opens a step.
         arm_past(body.milestone_words(), &state.run.step_mark);
         let old = cell.replace(body);
         drop(cell);
@@ -726,31 +774,25 @@ impl GraphRuntime {
         // Never refused: every body in the list holds a place reserved, and no more places are
         // reserved than the list has.
         let _kept = self.retired.push(Retired { epoch, body: old });
-        self.post_retirement(shared, None);
+        // Its own body is listed: the list is not looked at again. A task that took the body
+        // out meanwhile reads the announcements again itself; at worst, one task finds the list
+        // empty.
+        if raise_posted::<Hardware>(&self.retire_posted, || true) {
+            self.post_retirement(shared, usize::try_from(epoch).unwrap_or_default());
+        }
     }
 
-    /// Posts the task of service that frees the retired bodies, if none is posted.
-    fn post_retirement(&self, shared: &Shared, place: Option<usize>) {
-        if self.retired.is_empty() || self.retire_posted.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let poster = match place {
-            Some(place) => crate::participant::Poster::Participant(place),
-            None => crate::participant::Poster::Outside,
-        };
-        let posted = crate::participant::post(
+    /// Posts the token of the retirement, `task.graph.retire`, its flag raised by the caller
+    /// (`raise_posted`), and wakes a participant from `start`: never refused — a full shelf
+    /// keeps it in its list of resumes — and never a slot of the reserve.
+    fn post_retirement(&self, shared: &Shared, start: usize) {
+        crate::job::post_background(
             shared,
-            crate::fixed::PooledTask::Fixed {
-                kind: &RETIRE,
-                payload: crate::fixed::TaskPayload::default(),
-            },
-            Band::Service,
-            crate::fixed::TaskTraits::default(),
-            poster,
+            Shelf::Band(Band::Service),
+            TaskRef::token(Token::Retire),
+            start,
+            true,
         );
-        if posted.is_err() {
-            self.retire_posted.store(false, Ordering::Release);
-        }
     }
 
     /// The room of the list of waiting tasks of a participant: what one task posts at most
@@ -762,7 +804,7 @@ impl GraphRuntime {
     }
 
     /// A cache for a participant made now: a place per slot made, and the list of waiting
-    /// tasks, reserved at once, never during an image (amendment 16 points 3 and 5).
+    /// tasks, reserved at once, never during an image.
     pub(crate) fn new_cache(&self) -> GraphCache {
         let mut entries = Vec::new();
         entries.resize_with(self.made.load(Ordering::Acquire) as usize, || None);
@@ -821,71 +863,108 @@ impl GraphRuntime {
             }
         }
         // Written only when it moves: a rest without a new installation writes nothing, and
-        // posts nothing — a participant behind never makes the others turn.
+        // posts nothing — a participant behind never makes the others turn. Moved, it looks at
+        // the list after a strong fence (`rest_posts`): a rest that does not move pays nothing
+        // for it.
         let now = if all { u64::MAX } else { epoch };
-        let moved = self.announced.get(place).is_some_and(|announced| {
-            announced.load(Ordering::Relaxed) != now && {
-                announced.store(now, Ordering::Release);
-                true
-            }
-        });
-        if moved && !self.retired.is_empty() {
-            self.post_retirement(shared, Some(place));
+        let moved = self
+            .announced
+            .get(place)
+            .is_some_and(|announced| announce::<Hardware>(announced, now));
+        if moved && rest_posts::<Hardware>(&self.retire_posted, || !self.retired.is_empty()) {
+            self.post_retirement(shared, place);
         }
     }
 
-    /// The task of retirement: frees the bodies every occupied participant has said its cache
-    /// is clean of; the others wait for the next rest.
+    /// A participant takes place `place`: its announcement is the last installation, written
+    /// before it reads any body (`announce_taken`), so that no body it may hold is freed before
+    /// its rest. Called once the place is seen free, before the participant reads a graph.
+    pub(crate) fn place_taken(&self, place: usize) {
+        if let Some(announced) = self.announced.get(place) {
+            announce_taken::<Hardware>(announced, &self.install_epoch);
+        }
+    }
+
+    /// The task of retirement, `task.graph.retire`: frees the bodies every occupied participant
+    /// has said its cache is clean of; the others wait for the next rest. A body is out of the
+    /// list while it is looked at, and a participant that announces its cache clean then finds
+    /// the list without it and posts nothing: so once the bodies are put back, the task reads
+    /// the announcements again (`round_again`) and, when no occupied participant is behind the
+    /// last installation, goes round again instead of ending. That turn frees every body up to
+    /// that installation, or finds a participant behind — one that took a place meanwhile —
+    /// wakes it and ends: the task never waits, and past that turn goes round again only for
+    /// a body that came to the list while it ran — from an installation, or put back by
+    /// another task of retirement.
     fn retire_now(&self, shared: &Shared) {
-        self.retire_posted.store(false, Ordering::Release);
-        let clean = shared
-            .slots
-            .iter()
-            .zip(self.announced.iter())
-            .filter(|(slot, _)| slot.occupant() != Occupant::Free)
-            .map(|(_, announced)| announced.load(Ordering::Acquire))
-            .min()
-            .unwrap_or(u64::MAX);
-        for _ in 0..self.retired.len() {
-            let Some(retired) = self.retired.pop() else {
-                break;
-            };
-            if retired.epoch <= clean {
-                // Every cache is clean of it: this is the last reference, here, in a task of
-                // service; its place is free again.
-                drop(retired.body);
-                self.retired_taken.fetch_sub(1, Ordering::AcqRel);
-            } else {
-                // Put back in the place it just left, still reserved for it: never refused.
-                let _kept = self.retired.push(retired);
+        // Once per task, before the announcements and the list are first read: a rest that
+        // found the flag raised by this task's own token counts on this lowering, which must
+        // come after it. A turn that comes again acquires nothing: each turn keeps the order
+        // bodies put back, strong fence, second look (`round_again`), which alone covers a rest
+        // that finds the list empty; a flag raised since posted another task, whose own
+        // lowering acquires what was written.
+        lower_posted::<Hardware>(&self.retire_posted);
+        loop {
+            let clean = shared
+                .slots
+                .iter()
+                .zip(self.announced.iter())
+                .filter(|(slot, _)| slot.occupant() != Occupant::Free)
+                .map(|(_, announced)| announced.load(Ordering::Acquire))
+                .min()
+                .unwrap_or(u64::MAX);
+            for _ in 0..self.retired.len() {
+                let Some(retired) = self.retired.pop() else {
+                    break;
+                };
+                if retired.epoch <= clean {
+                    // Every cache is clean of it: this is the last reference, here, in a task of
+                    // service; its place is free again.
+                    drop(retired.body);
+                    self.retired_taken.fetch_sub(1, Ordering::AcqRel);
+                } else {
+                    #[cfg(test)]
+                    crate::participant::hold_at_point(&self.hold_put_back, &self.held_put_back);
+                    // Put back in the place it just left, still reserved for it: never refused.
+                    let _kept = self.retired.push(retired);
+                }
             }
-        }
-        if self.retired.is_empty() {
-            return;
-        }
-        // A participant asleep since before the replacement may still hold a body in its
-        // cache, and would keep it until it next works: it is woken once, rests at once, and
-        // says its cache is clean — a wake per participant behind, only after a replacement,
-        // never in steady state.
-        let newest = self.install_epoch.load(Ordering::Acquire);
-        for (place, (slot, announced)) in shared.slots.iter().zip(self.announced.iter()).enumerate()
-        {
-            if slot.occupant() != Occupant::Free && announced.load(Ordering::Acquire) < newest {
-                self.retire_wakes.fetch_add(1, Ordering::Relaxed);
-                crate::participant::unpark_participant(shared, place);
+            if self.retired.is_empty() {
+                return;
+            }
+            // A participant asleep since before the replacement may still hold a body in its
+            // cache, and would keep it until it next works: it is woken once, rests at once,
+            // and says its cache is clean — a wake per participant behind, only after a
+            // replacement, never in steady state.
+            let again = round_again::<Hardware>(&self.install_epoch, |newest| {
+                let mut behind = false;
+                for (place, (slot, announced)) in
+                    shared.slots.iter().zip(self.announced.iter()).enumerate()
+                {
+                    if slot.occupant() != Occupant::Free
+                        && announced.load(Ordering::Acquire) < newest
+                    {
+                        behind = true;
+                        self.retire_wakes.fetch_add(1, Ordering::Relaxed);
+                        crate::participant::unpark_participant(shared, place);
+                    }
+                }
+                behind
+            });
+            if !again {
+                return;
             }
         }
     }
 
     /// The body of slot `index` for participant cache `cache`: one read of its place and one
     /// comparison when it holds it at the version installed, whatever the number of graphs;
-    /// otherwise a clone, once per participant and per installation, in its place (amendment
-    /// 16 point 5). A slot made since the last rest of the participant uses the spare place,
-    /// until that rest makes it one: never a growth here.
+    /// otherwise a clone, once per participant and per installation, in its place. A slot made
+    /// since the last rest of the participant uses the spare place, until that rest makes it one:
+    /// never a growth here.
     ///
     /// `Err(CellHeld)` when the body must be read and its cell is held an instant by an
     /// installation or a release: the caller plays its task again a moment later, never drops
-    /// it (amendment 19 point 6); `Ok(None)` when no body is installed.
+    /// it; `Ok(None)` when no body is installed.
     #[inline]
     pub(crate) fn body<'c>(
         &self,
@@ -957,7 +1036,7 @@ impl GraphRuntime {
     ) -> Result<PortId, GraphError> {
         // A place seen free in a shared reading, then taken exclusively and seen free again:
         // a place in use is never taken, even for an instant, from the run that ends through
-        // it (amendment 20 point 1).
+        // it.
         for (at, cell) in self.ports.iter().enumerate() {
             let free = cell.try_borrow().is_ok_and(|place| place.is_none());
             if free
@@ -989,7 +1068,7 @@ impl GraphRuntime {
 
     /// The port of place `at`, lent for one call. Held an instant by a registration or an
     /// unregistration, its cell is read again: a port registered is never taken for one
-    /// absent, and the input of a run is never dropped for it (amendment 20 point 1).
+    /// absent, and the input of a run is never dropped for it.
     pub(crate) fn port(
         &self,
         at: u32,
@@ -1058,7 +1137,7 @@ pub(crate) struct BodyCache {
 
 /// What a participant keeps for the graphs it runs: its cache of bodies, reserved when the
 /// participant is made and grown only at its rest; the tasks every queue refused while it
-/// ran, played by its loop rather than by a nested call (amendment 14 point 10), in room
+/// ran, played by its loop rather than by a nested call, in room
 /// reserved the same way, with the most it ever held; and its count of batches between two
 /// timed ones.
 pub(crate) struct GraphCache {
@@ -1068,19 +1147,152 @@ pub(crate) struct GraphCache {
     pub(crate) sampler: u32,
 }
 
-/// The task of service that frees the retired bodies.
-static RETIRE: crate::fixed::TaskKind = crate::fixed::TaskKind {
-    name: "task.graph.retire",
-    run: retire,
-};
+// The protocol of the retirement of the bodies, written once over the atomics `A`: the
+// hardware's in the engine, the model checker's in its model (`model_retire`). Two writers
+// must each see the other, or one of them is lost: a rest writes its announcement then looks
+// at the list and the flag; the task puts a body back then reads the announcements. Each puts
+// a strong fence between its write and its read: of two such fences one comes first in their
+// single order, and the reads after the later one see the writes before the earlier one. So
+// either the rest finds the body listed — and raises the flag, or finds it raised by a task
+// still to lower it — or the task reads the announcement. The flag is raised and lowered by
+// exchanges only, and lowered once per task, at its start: every exchange reads the one before
+// it, so the task that lowers the flag acquires what was written before every exchange that
+// found it raised — the body an installation listed, an announcement. A token is posted only
+// by the exchange that raises the flag, and the flag is lowered only once the token is taken:
+// at most one token waits.
 
-fn retire(ctx: &crate::participant::TaskContext<'_>, _: crate::fixed::TaskPayload) {
-    ctx.shared.graphs.retire_now(ctx.shared);
+/// A participant at rest announces that its cache is clean of the installations up to `now`:
+/// written only when it moves. Whether it moved.
+#[inline]
+pub(crate) fn announce<A: Atomics>(announced: &A::U64, now: u64) -> bool {
+    announced.load(Ordering::Relaxed) != now && {
+        announced.store(now, Ordering::Release);
+        true
+    }
+}
+
+/// A participant that takes a place announces the last installation `epoch`, not what the
+/// place held: the announcement of a participant gone is `u64::MAX`, which would let a task
+/// free a body the newcomer reads before its first rest. Any body it may read is retired by an
+/// installation that comes after this reading, so with a greater number; a body of a number at
+/// most this one left its cell before, and the newcomer cannot read it. No fence: the
+/// installation that replaces a body the newcomer read takes the cell after the newcomer let it
+/// go, and a task posted by it, or whose lowering of the flag follows its exchange, comes after
+/// it and reads this announcement. A task already running may read the announcements without
+/// that installation, but its own participant is counted, and announced before it.
+#[inline]
+pub(crate) fn announce_taken<A: Atomics>(announced: &A::U64, epoch: &A::U64) {
+    announced.store(epoch.load(Ordering::Acquire), Ordering::Release);
+}
+
+/// A rest whose announcement moved: whether it posts the task of retirement — after a strong
+/// fence, bodies listed (`listed`), and the flag raised by it.
+#[inline]
+pub(crate) fn rest_posts<A: Atomics>(posted: &A::Bool, listed: impl FnOnce() -> bool) -> bool {
+    A::fence(Ordering::SeqCst);
+    raise_posted::<A>(posted, listed)
+}
+
+/// Whether the caller posts the task of retirement: bodies listed (`listed`), and the flag
+/// raised by its exchange — found raised, a task is posted that has not lowered it yet.
+#[inline]
+pub(crate) fn raise_posted<A: Atomics>(posted: &A::Bool, listed: impl FnOnce() -> bool) -> bool {
+    listed() && !posted.swap(true, Ordering::AcqRel)
+}
+
+/// A task of retirement begins, once, before its first turn: its flag lowered by an exchange,
+/// never a plain write, which would not acquire a body an installation listed before finding
+/// the flag raised.
+#[inline]
+pub(crate) fn lower_posted<A: Atomics>(posted: &A::Bool) {
+    let _ = posted.swap(false, Ordering::AcqRel);
+}
+
+/// The bodies left in the list put back: after a strong fence, the last installation read
+/// (`newest`) and `behind` given it, which wakes the participants behind it and says whether
+/// there was one. Whether the task goes round again: none behind.
+#[inline]
+pub(crate) fn round_again<A: Atomics>(newest: &A::U64, behind: impl FnOnce(u64) -> bool) -> bool {
+    A::fence(Ordering::SeqCst);
+    !behind(newest.load(Ordering::Acquire))
+}
+
+/// The name of the task of retirement: the text of its zone and of its window of the probe.
+const RETIREMENT: &str = "task.graph.retire";
+
+/// The arm of the token of the retirement in `run_found`: the task, under the zone `task.run`
+/// and the window of the probe named after it, as a task of the reserve. No context of a task
+/// is made: the retirement reads none.
+pub(crate) fn run_retirement(shared: &Shared) {
+    in_task_zone(Some(RETIREMENT), || shared.graphs.retire_now(shared));
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{locate, segment_size};
+    use core::ops::Range;
+    use core::sync::atomic::Ordering;
+
+    use t3dd_base::NanoDuration;
+
+    use super::{GraphSlot, locate, segment_size};
+    use crate::fixed::{TaskKind, TaskPayload};
+    use crate::graph::{
+        ExclusiveOutcome, ExclusiveTask, FrameTask, GraphError, GraphSpec, MOST_GRAPHS, NodeKind,
+        NodeSpec, PlanInput, RunInput, RunOutcome, TaskFault, VersionBase, WorkPlan,
+    };
+    use crate::participant::{
+        AttachedRole, AttachedThread, Count, RunWait, Scheduler, SchedulerConfig, TaskContext,
+        TaskError, given_machine, until,
+    };
+    use crate::queue::Band;
+    use crate::threads::{CoreOccupancy, NoThreads};
+
+    /// An exclusive node that finishes.
+    struct Finishes;
+
+    impl ExclusiveTask for Finishes {
+        fn run(
+            &self,
+            _: &TaskContext<'_>,
+            _: &mut dyn RunInput,
+        ) -> Result<ExclusiveOutcome, TaskFault> {
+            Ok(ExclusiveOutcome::Finish)
+        }
+    }
+
+    /// A scheduler without workers nor threads, the probe off, its settings `adjust`ed.
+    fn threadless(adjust: impl FnOnce(&mut SchedulerConfig)) -> Scheduler {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(0);
+        adjust(&mut config);
+        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+            panic!("no topology");
+        };
+        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
+            panic!("no scheduler");
+        };
+        scheduler
+    }
+
+    /// Installs in `slot` a graph of one node that finishes.
+    fn install_finishes(scheduler: &Scheduler, slot: GraphSlot) {
+        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
+            "test",
+            vec![NodeSpec::new(
+                "finishes",
+                t3dd_base::ModuleName("test"),
+                NodeKind::Exclusive(Box::new(Finishes)),
+            )],
+        )) else {
+            panic!("not compiled");
+        };
+        let Ok(bound) = compiled.bind(&mut ()) else {
+            panic!("not bound");
+        };
+        assert!(scheduler.install_graph(slot, bound).is_ok());
+    }
 
     #[test]
     fn the_segments_double_and_never_overlap() {
@@ -1095,58 +1307,16 @@ mod tests {
     }
 
     /// The cache of a participant reads the place of the slot, by its number: one read and
-    /// one comparison per task, whatever the number of graphs (amendment 16 point 5).
+    /// one comparison per task, whatever the number of graphs.
     #[test]
     fn the_cache_reads_the_place_of_its_slot() {
-        use core::sync::atomic::Ordering;
-
-        use crate::graph::{
-            ExclusiveOutcome, ExclusiveTask, GraphSpec, NodeKind, NodeSpec, RunInput, TaskFault,
-        };
-        use crate::participant::{Count, Scheduler, SchedulerConfig, TaskContext, given_machine};
-        use crate::threads::NoThreads;
-
-        struct Finishes;
-
-        impl ExclusiveTask for Finishes {
-            fn run(
-                &self,
-                _: &TaskContext<'_>,
-                _: &mut dyn RunInput,
-            ) -> Result<ExclusiveOutcome, TaskFault> {
-                Ok(ExclusiveOutcome::Finish)
-            }
-        }
-
         const GRAPHS: u32 = 300;
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
-        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
-            panic!("no topology");
-        };
-        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
-            panic!("no scheduler");
-        };
+        let scheduler = threadless(|_| {});
         for _ in 0..GRAPHS {
             let Ok(slot) = scheduler.reserve_graph_slot() else {
                 panic!("no slot");
             };
-            let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
-                "test",
-                vec![NodeSpec::new(
-                    "finishes",
-                    t3dd_base::ModuleName("test"),
-                    NodeKind::Exclusive(Box::new(Finishes)),
-                )],
-            )) else {
-                panic!("not compiled");
-            };
-            let Ok(bound) = compiled.bind(&mut ()) else {
-                panic!("not bound");
-            };
-            assert!(scheduler.install_graph(slot, bound).is_ok());
+            install_finishes(&scheduler, slot);
         }
         let graphs = &scheduler.shared.graphs;
         let mut cache = graphs.new_cache();
@@ -1169,24 +1339,10 @@ mod tests {
     }
 
     /// The cache of a participant never passes `MOST_GRAPHS` places, however many segments
-    /// the table made (amendment 18 point 7).
+    /// the table made.
     #[test]
     fn the_cache_never_passes_the_most_graphs() {
-        use crate::graph::MOST_GRAPHS;
-        use crate::participant::{Count, Scheduler, SchedulerConfig, given_machine};
-        use crate::threads::NoThreads;
-
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
-        config.graph.graphs_limit = MOST_GRAPHS;
-        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
-            panic!("no topology");
-        };
-        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
-            panic!("no scheduler");
-        };
+        let scheduler = threadless(|config| config.graph.graphs_limit = MOST_GRAPHS);
         let mut reserved = 0_u32;
         while scheduler.reserve_graph_slot().is_ok() {
             reserved += 1;
@@ -1197,6 +1353,285 @@ mod tests {
             cache.bodies.entries.len() <= MOST_GRAPHS as usize,
             "{} places in a cache",
             cache.bodies.entries.len()
+        );
+    }
+
+    /// A participant that rests while the task of retirement holds a body out of the list
+    /// announces its cache clean and finds the list without that body, so it posts nothing:
+    /// the task reads the announcement once the body is back, and frees it. The task runs on a
+    /// participant whose cache was clean before: no later rest of its own posts it again.
+    #[test]
+    fn a_rest_during_a_retirement_still_frees_the_graph() {
+        let scheduler = threadless(|_| {});
+        let attach = |name| match scheduler
+            .attach_current_thread(AttachedRole::Participant(name), CoreOccupancy::Sleeping)
+        {
+            Ok(attached) => attached,
+            Err(error) => panic!("not attached: {error}"),
+        };
+        let mut resting = attach("test.resting");
+        let (Ok(slot), Ok(empty)) = (
+            scheduler.reserve_graph_slot(),
+            scheduler.reserve_graph_slot(),
+        ) else {
+            panic!("no slots");
+        };
+        // The body replaced is retired, and its task of retirement posted.
+        install_finishes(&scheduler, slot);
+        install_finishes(&scheduler, slot);
+        let graphs = &scheduler.shared.graphs;
+        assert_eq!(graphs.retired.len(), 1);
+        // A launch rests first: refused on the empty slot, it only says its cache is clean.
+        let rest = |attached: &mut AttachedThread| {
+            assert_eq!(
+                attached.run_graph(empty, Band::Frame, VersionBase(0)).err(),
+                Some(GraphError::UnknownGraph)
+            );
+        };
+        graphs.hold_put_back.store(true, Ordering::Release);
+        std::thread::scope(|scope| {
+            let runner = scope.spawn(|| {
+                let mut runner = attach("test.runner");
+                rest(&mut runner);
+                // Without workers, it takes the task of retirement, which finds the other
+                // participant behind and is held with the body out of the list.
+                let _ = runner.pump(NanoDuration(u64::MAX));
+            });
+            assert!(
+                until(|| graphs.held_put_back.load(Ordering::Acquire)),
+                "the task of retirement never held a body out of the list"
+            );
+            // The other participant rests then: every cache is clean, the body out of the list.
+            rest(&mut resting);
+            graphs.hold_put_back.store(false, Ordering::Release);
+            assert!(runner.join().is_ok());
+        });
+        assert!(
+            graphs.retired.is_empty(),
+            "every cache is clean and the body retired is never freed"
+        );
+    }
+
+    /// A task that does nothing: what fills a shelf or the reserve.
+    fn nothing(_: &TaskContext<'_>, _: TaskPayload) {}
+
+    /// The kind of `nothing`.
+    static NOTHING: TaskKind = TaskKind {
+        name: "test.nothing",
+        run: nothing,
+    };
+
+    /// Plays a retirement whose participant rests while a shelf or the reserve is full: the
+    /// scheduler of `adjust`, one participant, a body retired; its first task finds the
+    /// participant behind and puts the body back; the band `Service` filled until a post is
+    /// refused with `refusal`; the participant rests, which posts the retirement; every task
+    /// is then played. Whether the body was freed, and the tokens a full shelf kept.
+    fn retire_while_full(
+        adjust: impl FnOnce(&mut SchedulerConfig),
+        refusal: TaskError,
+    ) -> (bool, u64) {
+        let scheduler = threadless(adjust);
+        let mut me = match scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        {
+            Ok(attached) => attached,
+            Err(error) => panic!("not attached: {error}"),
+        };
+        let (Ok(slot), Ok(empty)) = (
+            scheduler.reserve_graph_slot(),
+            scheduler.reserve_graph_slot(),
+        ) else {
+            panic!("no slots");
+        };
+        install_finishes(&scheduler, slot);
+        install_finishes(&scheduler, slot);
+        let graphs = &scheduler.shared.graphs;
+        assert_eq!(graphs.retired.len(), 1);
+        // One task played, without a rest: the retirement, which finds this participant behind.
+        assert_eq!(me.pump(NanoDuration(0)).ran, 1);
+        assert_eq!(graphs.retired.len(), 1);
+        // Filled until a post is refused.
+        let most = scheduler.status().global_queue_slots;
+        let refused = (0..=most).find_map(|_| {
+            scheduler
+                .spawn_fixed(&NOTHING, TaskPayload::default(), Band::Service)
+                .err()
+        });
+        assert_eq!(refused, Some(refusal));
+        // The participant rests: its announcement moves, and it posts the retirement.
+        assert_eq!(
+            me.run_graph(empty, Band::Frame, VersionBase(0)).err(),
+            Some(GraphError::UnknownGraph)
+        );
+        // Every task played, the fillers and the retirement.
+        let _ = me.pump(NanoDuration(u64::MAX));
+        (
+            graphs.retired.is_empty(),
+            scheduler.shared.jobs.status().overflowed,
+        )
+    }
+
+    /// The band `Service` full when the last participant behind rests: its token of
+    /// retirement is refused by the shelf, kept in the list of resumes, and taken back when
+    /// the shelf empties; the body is freed, and the refusal counted in `task.overflowed`.
+    #[test]
+    fn a_retirement_refused_by_a_full_shelf_still_frees_the_graph() {
+        let slots = *crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start();
+        let (freed, overflowed) = retire_while_full(
+            |config| config.global_queue_slots = Count::Set(slots),
+            TaskError::QueueFull,
+        );
+        assert!(freed, "a retirement refused by a full shelf is never freed");
+        assert_eq!(overflowed, 1);
+    }
+
+    /// The reserve of the tasks full when the last participant behind rests: the token of
+    /// retirement takes no slot of it, goes onto its shelf, and the body is freed; nothing is
+    /// counted in `task.overflowed`.
+    #[test]
+    fn a_retirement_on_a_full_reserve_still_frees_the_graph() {
+        let reserve = *crate::commands::TaskSettings::FIXED_TASK_SLOTS_RANGE.start();
+        let (freed, overflowed) = retire_while_full(
+            |config| {
+                config.fixed_task_slots = Count::Set(reserve);
+                config.global_queue_slots = Count::Set(reserve.saturating_mul(2));
+            },
+            TaskError::PoolFull,
+        );
+        assert!(freed, "a retirement on a full reserve is never freed");
+        assert_eq!(overflowed, 0);
+    }
+
+    /// A parallel node of eight blocks that does nothing: its batches are tasks another
+    /// participant may take.
+    struct Blocks;
+
+    impl FrameTask for Blocks {
+        fn plan(&self, _: &PlanInput) -> WorkPlan {
+            WorkPlan {
+                blocks: 8,
+                rows: None,
+            }
+        }
+
+        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+            Ok(())
+        }
+    }
+
+    /// Installs in `slot` a graph of a parallel node of eight blocks: whether it was installed.
+    fn install_blocks(scheduler: &Scheduler, slot: GraphSlot) -> bool {
+        scheduler
+            .compile_graph(GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
+                    "blocks",
+                    t3dd_base::ModuleName("test"),
+                    NodeKind::Parallel(Box::new(Blocks)),
+                )],
+            ))
+            .ok()
+            .and_then(|compiled| compiled.bind(&mut ()).ok())
+            .is_some_and(|bound| scheduler.install_graph(slot, bound).is_ok())
+    }
+
+    /// A participant W that takes again a place left — whose announcement said `u64::MAX` —
+    /// and runs a batch of a graph before its first rest holds that graph in its cache: once
+    /// the graph is replaced, the task of retirement keeps it until W rests, so that the last
+    /// reference is never W's. W and the other participant C hand over by a barrier; each side
+    /// keeps what it sees and the test says it once every hand-over is done, so that a failure
+    /// on one side never leaves the other waiting at the barrier.
+    #[test]
+    fn a_place_taken_again_never_holds_the_last_reference() {
+        let scheduler = threadless(|_| {});
+        let attach = |name| {
+            scheduler
+                .attach_current_thread(AttachedRole::Participant(name), CoreOccupancy::Sleeping)
+                .ok()
+        };
+        // W leaves its place, whose announcement says so, then takes it again.
+        let left = attach("test.w").map(|attached| attached.id());
+        let Some(mut w) = attach("test.w") else {
+            panic!("W not attached");
+        };
+        assert_eq!(Some(w.id()), left);
+        let (Ok(slot), Ok(empty)) = (
+            scheduler.reserve_graph_slot(),
+            scheduler.reserve_graph_slot(),
+        ) else {
+            panic!("no slots");
+        };
+        assert!(
+            install_blocks(&scheduler, slot),
+            "the first graph not installed"
+        );
+        let graphs = &scheduler.shared.graphs;
+        // A launch refused on the empty slot only rests: whether it was refused so.
+        let rest = |attached: &mut AttachedThread| {
+            attached.run_graph(empty, Band::Frame, VersionBase(0)).err()
+                == Some(GraphError::UnknownGraph)
+        };
+        let turn = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                let mut c = attach("test.c");
+                let ticket = c
+                    .as_mut()
+                    .and_then(|c| c.run_graph(slot, Band::Frame, VersionBase(0)).ok());
+                let started = ticket.is_some();
+                turn.wait();
+                // W ran a batch; the run ends here.
+                turn.wait();
+                let finished = c.as_mut().zip(ticket).is_some_and(|(c, ticket)| {
+                    matches!(c.wait(ticket), Ok(RunWait::Finished(RunOutcome::Done)))
+                });
+                turn.wait();
+                // The graph replaced: C rests, then plays the task of retirement.
+                turn.wait();
+                let rested = c.as_mut().is_some_and(|c| {
+                    let rested = rest(c);
+                    let _ = c.pump(NanoDuration(u64::MAX));
+                    rested
+                });
+                turn.wait();
+                // W rested: the task it posted runs.
+                turn.wait();
+                if let Some(c) = c.as_mut() {
+                    let _ = c.pump(NanoDuration(u64::MAX));
+                }
+                turn.wait();
+                [c.is_some(), started, finished, rested]
+            });
+            turn.wait();
+            // A batch of the run, without a rest: the graph in W's cache.
+            let ran = w.pump(NanoDuration(0)).ran;
+            turn.wait();
+            turn.wait();
+            let replaced = install_blocks(&scheduler, slot);
+            turn.wait();
+            turn.wait();
+            let kept = graphs.retired.len();
+            let w_rested = rest(&mut w);
+            turn.wait();
+            turn.wait();
+            let Ok([attached, started, finished, c_rested]) = other.join() else {
+                panic!("C failed");
+            };
+            assert!(attached, "C not attached");
+            assert!(started, "the run of C refused");
+            assert_eq!(ran, 1, "W ran no batch of the run before its first rest");
+            assert!(finished, "the run of C not finished");
+            assert!(replaced, "the graph not replaced");
+            assert!(c_rested, "C did not rest");
+            assert_eq!(
+                kept, 1,
+                "a body was freed while a participant that took a place again may hold it"
+            );
+            assert!(w_rested, "W did not rest");
+        });
+        assert!(
+            graphs.retired.is_empty(),
+            "W rested and the body is never freed"
         );
     }
 }

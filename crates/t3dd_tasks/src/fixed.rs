@@ -281,6 +281,23 @@ impl TaskPool {
         WaitFor::Wait
     }
 
+    /// Drops every boxed task still queued, once the workers left the scheduler that stops:
+    /// a body may hold what holds the scheduler, and falls now rather than never. Each task
+    /// dropped ends as a task refused does: its slot finishes, so that its handle reads it
+    /// finished, and `wake` is given the participant that waits for it, if one does. A task of
+    /// fixed payload holds only words. At the stop only: one walk of the boxed slots.
+    pub(crate) fn drop_left(&self, mut wake: impl FnMut(usize)) {
+        for (slot, cell) in (0_u32..).zip(self.boxes.iter()) {
+            let Some(body) = cell.pop() else {
+                continue;
+            };
+            drop(body);
+            if let Some(waiter) = self.finish(slot) {
+                wake(waiter);
+            }
+        }
+    }
+
     /// The slots in use now: a reading for the status.
     pub(crate) fn in_use(&self) -> usize {
         self.slots
@@ -346,5 +363,36 @@ mod tests {
         assert_eq!(pool.finish(posted.slot), None);
         assert_eq!(pool.capacity(), 2);
         assert_eq!(pool.in_use(), 0);
+    }
+
+    /// A boxed task dropped at the stop ends: its body falls, its handle reads it finished,
+    /// and the participant that waits for it is the one given to wake; a task of fixed payload
+    /// stays, and a boxed slot left empty wakes nobody.
+    #[test]
+    fn a_boxed_task_dropped_at_the_stop_ends_and_wakes_its_waiter() {
+        let pool = TaskPool::new(NonZeroUsize::MIN, NonZeroUsize::MIN.saturating_add(1));
+        let held = std::sync::Arc::new(());
+        let kept = std::sync::Arc::clone(&held);
+        let Ok(boxed) = pool.put(PooledTask::Boxed(Box::new(move |_| drop(kept)))) else {
+            panic!("a boxed slot is free");
+        };
+        let Ok(fixed) = pool.put(PooledTask::Fixed {
+            kind: &NOTHING,
+            payload: TaskPayload([0; 4]),
+        }) else {
+            panic!("a fixed slot is free");
+        };
+        assert_eq!(pool.wait_for(boxed, 3), WaitFor::Wait);
+        let mut woken = Vec::new();
+        pool.drop_left(|waiter| woken.push(waiter));
+        assert_eq!(
+            std::sync::Arc::strong_count(&held),
+            1,
+            "the body did not fall"
+        );
+        assert!(pool.is_finished(boxed), "the boxed task dropped never ends");
+        assert_eq!(woken, [3]);
+        assert!(!pool.is_finished(fixed));
+        assert_eq!(pool.in_use(), 1);
     }
 }

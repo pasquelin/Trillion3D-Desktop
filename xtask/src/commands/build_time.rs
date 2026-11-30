@@ -330,6 +330,10 @@ pub struct SeriesArgs {
     pub listed_processes: Option<u32>,
     /// The highest thermal pressure of a machine at rest (`dev.bench.thermal_pressure_limit`).
     pub thermal_pressure_limit: Option<u32>,
+    /// How close, in percent, a value read for a core must be to the greatest of a level to be
+    /// of it (`dev.bench.same_level_percent`).
+    #[reflect(unit = "percent")]
+    pub same_level_percent: Option<u32>,
 }
 
 impl Default for SeriesArgs {
@@ -358,6 +362,7 @@ impl Default for SeriesArgs {
             tools: None,
             listed_processes: None,
             thermal_pressure_limit: None,
+            same_level_percent: None,
         }
     }
 }
@@ -420,6 +425,7 @@ impl SeriesArgs {
             BenchSettings::THERMAL_PRESSURE_LIMIT,
             self.thermal_pressure_limit,
         );
+        session.give(BenchSettings::SAME_LEVEL_PERCENT, self.same_level_percent);
         Ok(session)
     }
 

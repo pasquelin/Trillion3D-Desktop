@@ -1,0 +1,237 @@
+# Modules
+
+Every feature of the engine is a module that a project chooses. A module the project does
+not choose is not in the game it builds. A module chosen and switched off costs nothing to
+an image. This page says what a module implements and what it is given.
+
+## The contract
+
+A module is a crate that exposes `pub static MODULE`, whose type implements
+`ModuleDefinition`. The host of the modules calls its steps, always in the same order:
+
+| Step | Where it runs | What it does |
+|------|---------------|--------------|
+| `declare` | at the start of the program | says, by data, everything the module may bring: commands, settings and sets of setting keys, components, the sets of resources its commands read, memory accounts, journal channels, error codes, systems, facts it gives and reads, capabilities, offers, and the setting that gives its threads their time to end after its stop; pure, two calls give the same value |
+| `prepare` | in the background, never with the world | reads files, builds tables, opens threads and timers; gives back its own prepared value |
+| `install` | at the service point of the frame | places in the world what `prepare` built |
+| `settings_changed` | at the service point | one of its sets of settings changed |
+| `facts_changed` | at the service point | a fact it reads changed; a family is told by the pattern declared (`platform.a11y.*`), never by the name of a member |
+| `serve` | at the service point | its service was asked, by one of its threads or one of its commands |
+| `trim` | at the service point | gives back what it keeps in reserve |
+| `stop` | at the service point | gives back what it took; it never waits |
+
+A preparation may also say it cannot run yet (`PrepareContext::blocked`): the module waits,
+blocked, and its preparation runs again when one of its threads asks its service.
+
+## What a module is given
+
+Its preparation hands it three handles. It clones them and keeps them in its prepared value,
+its running state or one of its threads:
+
+- `ModuleOpener` opens its lanes, dedicated threads, timers and tasks, under its own name;
+- `FactOutbox` publishes the facts it gives;
+- `ServiceRequester`, made by the opener, only asks its service.
+
+Each handle belongs to one life of the module: from a switch-on to the stop that follows.
+Once that life ended, an opening is refused with `task.owner_revoked`, and a publication with
+`module.handle_revoked`. An opening that crossed the stop is closed again by the handle
+itself. A request of service of a life that ended does nothing.
+
+After `stop`, the host closes what the life still holds: it disarms its timers and asks its
+threads to stop, and says what the module left (`module.stop_left_over`). It never waits for
+a thread.
+
+## Keeping a handle out of the world
+
+`ModuleOpener` and `FactOutbox` can move to another thread, but cannot be shared between
+threads. The compiler refuses them in a resource, a component or an event, since what the
+world holds is shared by the systems of a step. `ServiceRequester` can be shared: the state
+of a module in the world holds it, for its commands.
+
+What makes a value shareable without the compiler seeing it — a lock, a queue, a cell set
+once, a variable of a thread — is checked by the conformity step of `tools/check.sh`. That
+check sees a handle written on the same line as such a container, as in
+`Mutex<Option<ModuleOpener>>`. It does not see a container of a type of your own that holds
+the handle, as in `Mutex<State>` where `State` holds the opener: that case is left to the
+review of the code. Keep a handle in the value of the module, or on one of its threads.
+
+## How the host runs your module
+
+No program starts the host yet: the facade that does comes with a later version of the
+engine; until then the host runs in the tests of the engine only. This section says what it
+does once it runs.
+
+**At the launch.** Each module present is on or off according to `module.<name>.initial_state`.
+Its default comes from the key `initial-state` of the module's manifest, for the profile of
+the launch: `initial-state = { development = "on", shipped = "off" }` turns a module on while
+you develop and off in a shipped game; a host without a window takes the development state.
+Every module must give this key: a catalogue of modules without it (format
+`t3dd.modules.v1`) is refused, and `t3dd project.module.export_catalog` writes it again. The
+modules on are prepared rank by rank, then installed at the first service point once the
+graphs that hold their systems are in force.
+
+**Switching on and off.** `module.enable` and `module.disable` deposit a request; the host
+decides it at its next service point, with the view of every module, one request after the
+other in the order they came. The command itself refuses only what does not depend on the
+state: a name no module has (`module.unknown`) or that the program does not hold
+(`module.absent`), a module whose switch needs the scope `admin` (`command.permission_denied`:
+switch it at the launch, by its initial state), a host stopped (`module.host_stopped`), and
+every place of the reserve held (`module.switches_busy`; try again once the modules switching
+have finished). Everything else is decided by the host and comes with the answer:
+
+- switched on: the module and the modules it requires that were off, in the order of the
+  start, prepared in the background and installed once the graphs of the new set of modules
+  are in force, so their systems play from the first step after the installation;
+- switched off: the module and, with `cascade`, the modules asked on that require it, in the
+  reverse order; each stops, its systems stop playing in the same lot;
+- nothing to do — the module was already as asked —: `unchanged`;
+- refused: `module.required` while modules asked on require it (the answer and the dry run
+  name them in the reverse order of the start, the order of a switch-off; ask the
+  cascade, or switch them off first), `module.blocked` when the module is asked on and waits,
+  blocked (the answer gives the capability and the reason), `command.permission_denied` when
+  a module the switch would change — a requirement, or a dependent taken by `cascade` — needs
+  `admin`, `module.switches_busy` when `module.switch_requests_per_module` switches of the same
+  sense already wait on the module.
+
+A switch undone by the next one — on then off, or off then on — leaves the module as it was:
+the first is said `module.start_failed` with `module.start_cancelled`, or `module.stop_cancelled`,
+and the second is answered `unchanged`, which its event says by its bit 8. Switching a module
+on then off before it ever ran: the switch-off is answered `unchanged`, the module never ran,
+whenever it comes — before its preparation starts, while it prepares, or once prepared and not
+installed yet. `done` is only for a module that ran and stopped. Two switch-ons of a module that
+is starting both end when it is installed, the second naming no module; the same for two
+switch-offs of a module that runs, and two switch-offs of a module that never ran are both
+`unchanged`. Every switch-on that fails — its preparation, its installation, its graphs, a
+module it requires — is said by `module.start_failed`, with the number of the command that asked
+it (0 at the launch) and its code; the modules that require it go off with it
+(`module.requirement_failed`).
+
+**Reading the answer.** For now `module.enable` and `module.disable` answer `done` as soon as
+the request is deposited, with the number of their invocation (`invocation`): the end is read
+by `module.get_switch_outcome {invocation}`, which says `not_applied` while the host has not
+taken the request, `waiting` with the module it waits on, then the answer — `done`, `unchanged`
+(nothing to do, or a switch-off of a module that never ran) or `failed`, with the code (and its
+message for `module.required`, `module.blocked`, `command.permission_denied` and
+`module.switches_busy`), the modules switched in order with the state of each, the modules that
+require it for `module.required`, the capability and the reason for `module.blocked`, the
+module that needs `admin` —, or `not_found` with the records lost once
+the ring of the outcomes no longer holds it. The events that end a switch say it too:
+`module.started`, `module.stopped`, `module.start_failed` (whose fifth word is the head of the
+capability of a block) and `module.stop_cancelled`, each with the invocation: one event per
+switch answered, so two switch-ons of a module that starts give two `module.started`, at the
+same instant; to count the changes of a module, read `module.list_changes`. Any connection
+that may observe reads the outcome of any invocation, of its session or another: an
+invocation number is no secret, and the outcome shows nothing the `module.*` topics and the
+journal do not show already. A request shows
+in `module.list`, in `module.status` and in the dry run of a switch only once the host has
+taken it, at its next service point: until then they show the modules as the host last
+decided them. The dry run reads only those published states: a module starting or stopping may
+be named by it and not by the answer, which the host decides on what each module is doing.
+
+**The stop of the host.** The host closes its queue, applies every request already deposited,
+then stops every module, in the reverse order of the start; every request waiting gets its
+answer: a switch-off is done (`unchanged` for a module that never ran), a switch-on is
+cancelled. A switch deposited before the host takes its queue for the last time is applied,
+then answered by the stop as above (a switch-on: `module.start_failed` with
+`module.start_cancelled`); one deposited
+after is refused `module.host_stopped`, even a switch-off of a module that ends off anyway.
+A host dropped without its stop refuses the requests deposited and the switch-ons waiting
+(`module.host_stopped`); a switch-off waiting is answered `module.stopped`: `done` if the
+module was running, `unchanged` if it never ran. A switch sent after the drop is refused at
+once.
+
+**The settings of the switches**, read when the host is born; a change takes effect at the
+next launch:
+
+- `module.switch_requests_per_module` (4, from 2 to 64): the switches of one sense that may
+  wait on one module. The commands have twice this value per module present of places for their
+  requests; the reserve keeps one more place per module apart, for the reopening of that
+  module, which no command takes. A place is held from the deposit of its request to the end
+  of its wait: a switch that finds every place of the commands held, by switches not answered
+  yet or whose answer is not read yet, is refused `module.switches_busy`. A value that would make the reserve larger than 65 536
+  places is refused when the host is born (`module.reserve_too_large`), the message giving the
+  largest value admitted — or, past the modules present that even the least value admits (13 107
+  at 2), saying that no value admits that many.
+- `module.switch_outcomes_kept` (1 024, from 64 to 1 048 576): the records the ring of the
+  outcomes keeps for `module.get_switch_outcome`; an outcome takes one record, plus one for
+  each slice of 192 modules present begun (two records up to 192 modules). The ring always
+  holds at least two whole outcomes.
+- `module.blocked_reasons_kept` (1 024, from 16 to 65 536): the distinct reasons of a block,
+  and apart the names of the capabilities that block, kept whole for the life of the process:
+  at most this many of each. Past it, a new reason is not kept: the answer says so
+  (`reason_kept: false`) and the reason is in the journal; a new capability name is not kept
+  either: the answer gives the head of its hash and says so (`capability_kept: false`, and its
+  message says it in place of the name), the journal names it. `module.status` counts both
+  (`blocked_reasons_not_kept`, `blocked_capabilities_not_kept`). `reason_kept` and
+  `capability_kept` are false in any answer other than `module.blocked`: that answer has
+  neither a reason nor a capability, and nothing was lost.
+
+**Following a switch.** `module.started` and `module.stopped` say each change: the place of
+the module, the head of the hash of its name, the number of the command that asked it, the
+instant, then a word whose low byte is the kind of the cause (0 the start of the host, 1 a
+command, 2 a failure, 3 the stop of the host) and whose bit 8 says the state did not change —
+a switch with nothing to do, a switch undone, a switch-on that ended before the module ran —,
+then the head of the hash of the code of the change (`module.panicked`, `module.requirement_failed`,
+`module.start_cancelled`, the code of a failed switch-on), 0 for none. A module that waits,
+blocked, for a capability the machine does not offer is said by `module.blocked`, with the
+head of the hash of the capability; the journal names it and says why; `module.unblocked`
+says it is prepared again.
+
+**What you are told at the service point.** Each time a set of your settings changes,
+`settings_changed` gives the fields that changed; at your installation, every field. When a
+fact you declared with `reads_fact` changes — or changed while you were being prepared —,
+`facts_changed` gives the names you declared, a family by its pattern. When you asked your
+service (`request_service`), `serve` is called. The service point takes a share of its lot
+(`module.install_budget_fraction`): one stop, installation or service at least per lot, the
+rest at the next one. A step of yours that lasts past that share is said
+(`module.service_overran`): keep long work on your threads.
+
+**If your code panics** at the service point — in `install`, `settings_changed`,
+`facts_changed`, `serve`, `trim` or `stop` — only your module goes off, after the modules that
+require it. Your value is dropped without `stop`; what it wrote in the world before the panic
+stays there; the engine goes on. A value of yours whose drop panics as the host drops it is
+caught the same way: it is counted in `module.status` (`drop_panicked`) and written to the
+journal (`module.drop_panicked`).
+
+**After your stop.** Your facts go absent. Each thread of yours still running is watched: it
+may take the time your setting named by `stop_wait` gives, plus `module.thread_stop_grace_ms`;
+past that, it is said once (`module.stop_left_over`, kind `thread_outlived_stop`). A module
+switched on again waits, within that time, for the threads and the leases of its life before,
+then fails with `module.earlier_thread_alive` or `module.offer_held`.
+
+**Reading the host.** `module.list` gives every module of the engine: its state (absent,
+off, on, starting, stopping, blocked), its domains of commands, the modules it requires, the
+facts it needs and, when it is blocked, the capability it misses. A module is shown `starting`
+only while it is asked on and not running yet. A module no longer asked on — its start failed,
+a command or a cascade switched it off, or the host stops — is shown `stopping` until what it
+was doing ends, then `off`. `module.describe` gives one
+module: its state and the cause of its last change, its place and rank, what it requires and
+what requires it, the systems, commands, settings, journal channels and memory accounts it
+declares, and its load fingerprint. `module.list_changes` gives the changes of state and their
+causes, from the history (`module.history_records` changes are kept). `module.status` gives
+the generations of the set of modules wanted and in force, whether graphs are being compiled,
+the last graphs refused and why, the mode of authority awaited with the track and the lots
+its graphs were carried over, the lots that came without the host, the steps past their
+share, the drops of your values that panicked, the threads still watched, and each module
+blocked with the capability it misses.
+`task.thread.list` gives, for each thread a module opened, the module, its life and its
+index. A preparation that lasts past `engine.module_prepare_warn_ms` is said in the journal;
+nothing is stopped.
+
+## What is not there yet
+
+- `module.enable` and `module.disable` answer `done` when the request is deposited, not when
+  the host has decided it: read the end with `module.get_switch_outcome`, or in the events.
+- A module whose switch needs the scope `admin` cannot be switched by a command yet, whatever
+  the scope of the caller: the check of that scope comes later. Until then a requirement or a
+  dependent that needs it is refused by the answer too.
+- A module cannot be reopened yet: no command asks it.
+- The facts a module needs are listed by `module.list`, not checked yet: a module waits,
+  blocked, only when its preparation says so (`PrepareContext::blocked`).
+- The copies of the settings of a module switched off stay in each world until a later
+  version takes them out.
+- A setting that has a value per world reaches `settings_changed` with its common value, at
+  the installation as at every later change, even when the world of the module has a value of
+  its own.
+- The capabilities the engine says it has are those of the launch: a module that gives one,
+  switched on or off later, does not change them yet.

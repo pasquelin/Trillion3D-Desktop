@@ -8,7 +8,7 @@
 use t3dd_base::MonotonicClock;
 use t3dd_tasks::NodeRank;
 
-use crate::change::step::one_version;
+use crate::change::step::{next_test_time, one_version};
 use crate::change::{NodeSet, VersionRange, WorldVersion};
 use crate::entity::EntityHandle;
 use crate::entity::ReflectedValues;
@@ -273,7 +273,7 @@ fn open_moved_step(
 ) -> Result<VersionRange, EcsError> {
     let keys = keys(world)?;
     let step = one_version(world.version().0.saturating_add(1));
-    world.open_step(step)?;
+    world.open_step(step, next_test_time(world))?;
     for (at, entity) in moved.iter().enumerate() {
         let shift = u16::try_from(at % 50).unwrap_or(0);
         let placement = local(

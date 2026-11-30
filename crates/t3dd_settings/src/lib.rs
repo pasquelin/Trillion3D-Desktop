@@ -41,6 +41,7 @@ mod synthetic;
 mod value;
 
 pub use address::{Address, AddressInvalid, TrackName, UserProfileId};
+pub use commands::SETTING_SETS;
 pub use containers::{KeyedSetting, SettingList};
 pub use decl::{
     BoundTexts, CombinationError, DefaultContext, DefaultOrigin, DefaultRule, Deprecation,
@@ -49,8 +50,8 @@ pub use decl::{
     TakesEffect, Writer,
 };
 pub use fact::{
-    CpuLevel, DEVICE_CLASSES, FactSet, FactValue, FactView, KNOWN_FACTS, KnownFact, Means,
-    PRESSURE_LEVELS, THERMAL_STATES,
+    CpuLevel, DEVICE_CLASSES, FactMembers, FactSet, FactValue, FactView, KNOWN_FACTS, KnownFact,
+    Means, PRESSURE_LEVELS, THERMAL_STATES, fact_names, known_fact, name_matches,
 };
 pub use index::{DeclIndex, DeclaredKey, KeyDefault, Lookup, SettingKey, Suggestions};
 pub use own::{ProfileLimitPolicy, RegistrySettings};
@@ -66,7 +67,7 @@ pub use registry::types::{
 };
 pub use registry::{
     CommandLineSetting, CompiledShape, FreezeReport, ImposedValues, KeySetFault, ProfileCompiler,
-    SettingsBuilder, SettingsError, SettingsRegistry,
+    SettingsBuilder, SettingsError, SettingsRegistry, value_before_freeze,
 };
 pub use source::{
     ConditionTest, EntryValue, FileCondition, FileEntry, FileError, FileLayer, FileLimit,

@@ -8,10 +8,10 @@ use t3dd_base::ErrorCode;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::deferred::{ApplyPoint, SystemId, apply_nodes, trim_nodes};
 use t3dd_ecs::query::QueryState;
-use t3dd_ecs::stage::{RekeyRefusal, RekeyReport};
 use t3dd_ecs::{
     BatchOrigin, ComponentKey, CreationBatch, EcsError, GraphSlot, GraphSystems, Query,
-    StorageBinding, StructureKind, SystemSetup, TestWorld, World, codes, system,
+    RekeyRefusal, RekeyReport, StorageBinding, StructureKind, SystemSetup, TestWorld, World, codes,
+    system,
 };
 use t3dd_tasks::{NodeKind, NodeRank, NodeSpec};
 
@@ -263,7 +263,7 @@ fn rekey_refused_in_a_step_or_while_changes_wait() -> Outcome {
     assert_eq!(whole(&world, since)?, before);
     world.write_queued_now()?;
     // A step open.
-    world.open_step(step_after(&world))?;
+    world.open_step(step_after(&world), crate::track::next(&world))?;
     let in_step = whole(&world, since)?;
     assert_eq!(world.rekey(&reversed).err(), Some(EcsError::StepOpen));
     assert_eq!(whole(&world, since)?, in_step);
@@ -717,7 +717,8 @@ fn a_test_world_keeps_its_systems_for_the_same_freeze_or_a_step() -> Outcome {
     assert_eq!(WATCHED.load(Ordering::Relaxed), first);
     // A step open: refused before the system is let go.
     let step = step_after(&world);
-    world.open_step(step)?;
+    let time = crate::track::next(&world);
+    world.open_step(step, time)?;
     assert_eq!(
         world.rekey(&types(&REVERSED)?).err(),
         Some(EcsError::StepOpen)

@@ -9,14 +9,14 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::error::{Error, Result};
 use crate::math_api::RUST_EXTENSION;
 use crate::workspace::repository_files;
 
 use super::maintainer_rules::TOOLCHAIN_FILES;
-use super::manifest::Package;
+use super::manifest::{MemberFolders, Package};
 use super::violation::Violation;
 
 /// The names of a file that pins a compiler.
@@ -67,16 +67,8 @@ fn check_files(
     members: &[Package],
     violations: &mut Vec<Violation>,
 ) -> Result<()> {
-    // The directory of each member, relative to the root, deepest first: a source belongs
-    // to the deepest member that holds it.
-    let mut directories: Vec<(PathBuf, &str)> = members
-        .iter()
-        .filter_map(|member| {
-            let directory = member.manifest.parent()?.strip_prefix(root).ok()?;
-            Some((directory.to_path_buf(), member.name.as_str()))
-        })
-        .collect();
-    directories.sort_by_key(|(directory, _)| std::cmp::Reverse(directory.components().count()));
+    // A source belongs to the deepest member that holds it.
+    let folders = MemberFolders::of(root, members);
 
     for &file in files {
         let path = Path::new(file);
@@ -94,10 +86,7 @@ fn check_files(
         {
             continue;
         }
-        let Some((_, member)) = directories
-            .iter()
-            .find(|(directory, _)| path.starts_with(directory))
-        else {
+        let Some(member) = folders.member_of(path) else {
             continue;
         };
         let full = root.join(path);

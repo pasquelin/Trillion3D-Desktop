@@ -94,7 +94,7 @@ fn setting_float(view: &FactView<'_>, name: &str) -> Option<f64> {
 fn frame_level_l1d(view: &FactView<'_>) -> Option<u32> {
     view.levels(LEVELS)
         .iter()
-        .find(|level| level.available.min(level.max) > 0)
+        .find(|level| level.units_in_use() > 0)
         .and_then(|level| u32::try_from(level.l1d_bytes).ok())
         .filter(|bytes| *bytes > 0)
 }
@@ -629,6 +629,7 @@ mod tests {
     use t3dd_tasks::NodeRank;
 
     use super::*;
+    use crate::change::step::next_test_time;
     use crate::change::{VersionRange, WorldVersion};
     use crate::deferred::SystemId;
     use crate::entity::EntityHandle;
@@ -1207,10 +1208,13 @@ mod tests {
     /// Closes a step of `world`: where the rows left empty are compared.
     fn close_a_step(world: &mut World) -> Result<(), EcsError> {
         let start = world.version().0.saturating_add(1);
-        world.open_step(VersionRange {
-            start: WorldVersion(start),
-            end: WorldVersion(start.saturating_add(1)),
-        })?;
+        world.open_step(
+            VersionRange {
+                start: WorldVersion(start),
+                end: WorldVersion(start.saturating_add(1)),
+            },
+            next_test_time(world),
+        )?;
         world.abandon_step();
         Ok(())
     }
@@ -1787,10 +1791,13 @@ mod tests {
     /// Opens a step of `world`.
     fn open_a_step(world: &mut World) -> Result<(), EcsError> {
         let start = world.version().0.saturating_add(1);
-        world.open_step(VersionRange {
-            start: WorldVersion(start),
-            end: WorldVersion(start.saturating_add(1)),
-        })
+        world.open_step(
+            VersionRange {
+                start: WorldVersion(start),
+                end: WorldVersion(start.saturating_add(1)),
+            },
+            next_test_time(world),
+        )
     }
 
     /// The mode that waits, read directly and read in the state of the world, says the same in
@@ -1873,10 +1880,13 @@ mod tests {
         running.log.retained_ticks = Some(window.saturating_mul(2));
         let rules = EcsRules::from_settings(&running, facts());
         let start = world.version().0.saturating_add(1);
-        world.open_step(VersionRange {
-            start: WorldVersion(start),
-            end: WorldVersion(start.saturating_add(1)),
-        })?;
+        world.open_step(
+            VersionRange {
+                start: WorldVersion(start),
+                end: WorldVersion(start.saturating_add(1)),
+            },
+            next_test_time(&world),
+        )?;
         assert_eq!(world.apply_rules(&rules).err(), Some(EcsError::StepOpen));
         let backlog = before.facts.max_backlog_ticks.saturating_mul(2);
         let step = NanoDuration(before.facts.step_nanos);

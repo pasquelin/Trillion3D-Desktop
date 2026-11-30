@@ -68,8 +68,31 @@ pub(crate) fn run_pooled(
         PooledTask::Fixed { kind, .. } => Some(kind.name),
         PooledTask::Boxed(_) => None,
     };
-    // A zone per task, named after its kind (§3.17): nothing without instrumentation. What
-    // it allocates is the scheduler's, outside every window of the probe.
+    let panicked = in_task_zone(name, move || {
+        let run = move || match task {
+            PooledTask::Fixed { kind, payload } => (kind.run)(&ctx, payload),
+            PooledTask::Boxed(body) => body(&ctx),
+        };
+        if node.is_some() {
+            std::panic::catch_unwind(core::panic::AssertUnwindSafe(run)).err()
+        } else {
+            run();
+            None
+        }
+    });
+    if let Some(waiter) = shared.pool.finish(slot) {
+        unpark_participant(shared, waiter);
+    }
+    panicked
+}
+
+/// Runs `run` as a task named `name` (`None`: a boxed task): under a zone `task.run` whose
+/// text is the name (§3.17), nothing without instrumentation, and in a window of the probe
+/// of allocation named after it (amendment 25 point 11). What the zone allocates is the
+/// scheduler's, outside every window of the probe. Inlined: no call through a pointer, and
+/// `run` stays on the stack.
+#[inline]
+pub(crate) fn in_task_zone<R>(name: Option<&'static str>, run: impl FnOnce() -> R) -> R {
     let zone = crate::probe::outside(|| {
         let zone = t3dd_profiling::cpu_zone!("task.run");
         if let Some(name) = name {
@@ -79,23 +102,11 @@ pub(crate) fn run_pooled(
     });
     #[cfg(feature = "allocation-probe")]
     let probed = crate::probe::open();
-    let run = move || match task {
-        PooledTask::Fixed { kind, payload } => (kind.run)(&ctx, payload),
-        PooledTask::Boxed(body) => body(&ctx),
-    };
-    let panicked = if node.is_some() {
-        std::panic::catch_unwind(core::panic::AssertUnwindSafe(run)).err()
-    } else {
-        run();
-        None
-    };
+    let result = run();
     #[cfg(feature = "allocation-probe")]
     crate::probe::close(probed, name.unwrap_or("boxed"));
     crate::probe::outside(|| drop(zone));
-    if let Some(waiter) = shared.pool.finish(slot) {
-        unpark_participant(shared, waiter);
-    }
-    panicked
+    result
 }
 
 /// Shows the calling worker in the profiler by its family and its place (§3.17), at its
@@ -121,8 +132,29 @@ pub(crate) fn run_inline(
         u8::try_from(band.index() + 1).unwrap_or(0),
         Ordering::AcqRel,
     );
+    let running = RunningMark {
+        running: &state.running,
+        after: before,
+    };
     run_pooled(shared, place, band, scratch, slot, None);
-    state.running.store(before, Ordering::Release);
+    drop(running);
+}
+
+/// The mark `running` of a participant, put back by its drop: when the task it frames ends,
+/// and when the task panics out to a caller that catches the panic — a wait the thread asks
+/// later is then not taken for one from inside a task. The one store it makes is the one the
+/// task's end makes anyway.
+struct RunningMark<'a> {
+    /// The mark.
+    running: &'a core::sync::atomic::AtomicU8,
+    /// What it holds once the task ended: 0, or the band of the task it ran inside.
+    after: u8,
+}
+
+impl Drop for RunningMark<'_> {
+    fn drop(&mut self) {
+        self.running.store(self.after, Ordering::Release);
+    }
 }
 
 /// The participant of place `place` leaves: what its queues hold goes to the global queues
@@ -191,6 +223,10 @@ pub(crate) fn run_found(
         u8::try_from(found.band.index() + 1).unwrap_or(0),
         Ordering::Release,
     );
+    let running = RunningMark {
+        running: &slot.state.running,
+        after: 0,
+    };
     if let Some(pooled) = found.task.pool_slot() {
         let scratch = arena.lend();
         run_pooled(shared, place, found.band, &scratch, pooled, None);
@@ -198,21 +234,24 @@ pub(crate) fn run_found(
         let scratch = arena.lend();
         crate::graph::run_task(shared, place, &scratch, &mut stage.graphs, task, found.band);
     } else if let Some(token) = found.task.as_token() {
-        // A token of L4 (amendment 21 point 4): a step of a job, a drain of a lane.
-        let scratch = arena.lend();
+        // A token (amendment 21 point 4): a step of a job, a drain of a lane, the
+        // retirement of the bodies replaced, which reads no arena.
         match token {
             Token::Job {
                 place: job,
                 generation,
             } => {
+                let scratch = arena.lend();
                 crate::job::run_step(shared, place, found.band, &scratch, job, generation);
             }
             Token::Lane { case, generation } => {
+                let scratch = arena.lend();
                 crate::lane::run_drain(shared, place, found.band, &scratch, case, generation);
             }
+            Token::Retire => crate::graph::run_retirement(shared),
         }
     }
-    slot.state.running.store(0, Ordering::Release);
+    drop(running);
     if found.blocking {
         shared.running_blocking.fetch_sub(1, Ordering::AcqRel);
     }
@@ -231,6 +270,9 @@ pub(crate) struct WorkerStart {
     pub(crate) thread_place: usize,
     /// The units `task.pin_workers` gives it; `None`: not placed.
     pub(crate) placed_on: Option<WorkerPlacement>,
+    /// The number of priming published when it took its place: it plays every enlistment up to
+    /// it before its first task.
+    pub(crate) published: u64,
 }
 
 /// Starts a worker of `family` in place `place`, through the provider.
@@ -262,14 +304,24 @@ pub(crate) fn spawn_worker(
         Family::Frame => Occupant::FrameWorker,
         Family::Service => Occupant::ServiceWorker,
     };
-    slot.state
-        .departure
-        .store(super::STAYING, Ordering::Release);
-    // Born at rest, a worker of service; a worker of frame has no mark, nothing reads it.
-    if family == Family::Service {
-        slot.state.resting.store(true, Ordering::Release);
-    }
-    slot.state.occupant.store(occupant as u8, Ordering::Release);
+    // Its number played to zero, its word of departure written whole — a request of priming
+    // left on the place is cleared, since the birth reads the number published after —, then
+    // its occupant, a barrier, and the number published read (§3.11).
+    let published = crate::priming::take_place::<Hardware>(
+        &slot.state.played,
+        || {
+            slot.state
+                .departure
+                .store(super::STAYING, Ordering::Release);
+            // Born at rest, a worker of service; a worker of frame has no mark, nothing reads it.
+            if family == Family::Service {
+                slot.state.resting.store(true, Ordering::Release);
+            }
+            shared.graphs.place_taken(place);
+            slot.state.occupant.store(occupant as u8, Ordering::Release);
+        },
+        shared.priming.published(),
+    );
     slot.state.thread_place.store(
         u64::try_from(enlisted.at).unwrap_or(0) + 1,
         Ordering::Release,
@@ -281,6 +333,7 @@ pub(crate) fn spawn_worker(
         family,
         thread_place: enlisted.at,
         placed_on,
+        published,
     };
     let spawned = shared
         .provider
@@ -298,6 +351,8 @@ pub(crate) fn spawn_worker(
 
 /// The body of a worker.
 fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
+    // Its thread never waits nor is attached (§3.10): marked once, for its life.
+    let _worker = super::caller::WorkerThread::mark();
     let place = start.place;
     let slot = &shared.slots[place];
     put_cell(&slot.thread, Some(std::thread::current()));
@@ -352,19 +407,21 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         leave(shared, place, start.thread_place);
         return;
     }
+    // Born, it plays the priming tasks published before its birth, before its first search: a
+    // worker of service is back at work already (§3.11).
+    crate::priming::play_born(shared, place, start.published);
     let mut seeker = super::Seeker::new(place, slot.occupant());
     let mut joined_epoch = 0_u64;
     let mut searching = false;
     // It kept time in its last sleep and left the role when it woke.
     let mut left_keeper = false;
-    loop {
-        // Asked to leave, it decides here, at its rest; kept by a growth meanwhile, it stays.
-        if stop_seen_at_work::<Hardware>(&shared.stopping)
-            || (slot.state.departure_asked() && slot.state.decide_to_leave())
-        {
+    'turns: loop {
+        // The look of a turn with no task in hand (its birth, a rest, a measure): a request of
+        // priming waits for its rest, so that a worker woken for a task runs it first.
+        if ends_turn(shared, slot, place, None) {
             break;
         }
-        if let Some(found) = seeker.find(shared) {
+        while let Some(found) = seeker.find(shared) {
             // The keeper of time that takes work hands the role over now, when a deadline is
             // left that nobody keeps — one it posed itself without a wake, after what was due,
             // as well — and only if it is not counted as searching at this moment: counted,
@@ -380,8 +437,13 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             if hands_over {
                 hand_over_time(shared, place, false);
             }
+            // Its band, which `run_found` keeps across the task for its count already.
+            let band = found.band;
             run_found(shared, place, &mut arena, &mut stage, found);
-            continue;
+            // The look of the next turn, right after the task, its band in hand.
+            if ends_turn(shared, slot, place, Some(band)) {
+                break 'turns;
+            }
         }
         // Nothing found: it goes to rest. Once per rest, never per task.
         if family == Family::Service {
@@ -449,7 +511,8 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             if leaves_rest_into_stop(shared, slot) {
                 break;
             }
-            serve_perf_hint(shared);
+            // The sink is called outside a task: a wait it asks is refused by its own code.
+            super::caller::outside_task(|| serve_perf_hint(shared));
             rests(shared, slot);
         }
         let spin_for =
@@ -475,12 +538,27 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             }
         }
         if searching {
+            searching = false;
             stop_searching(
                 shared,
                 family,
                 place,
                 StopSearch::Sleeping { attached: false },
             );
+        }
+        // At rest, no longer counted as searching, where the probe runs: a request of priming,
+        // its word read here once — only the worker takes its request off, so a request posed
+        // after this read is seen by the check before it sleeps. A task posted meanwhile wakes
+        // another worker. A worker of service goes back to work first — one the stop left
+        // leaves — then to rest again.
+        if super::priming_asked(slot.state.departure.load(Ordering::Relaxed)) {
+            if family == Family::Service && leaves_rest_into_stop(shared, slot) {
+                break;
+            }
+            crate::priming::play_asked(shared, place);
+            if family == Family::Service {
+                rests(shared, slot);
+            }
         }
         if family == Family::Frame {
             shared.throttle.maybe_probe(shared, place);
@@ -548,6 +626,59 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     leave(shared, place, start.thread_place);
 }
 
+/// The look of a worker at the top of a turn (§3.15, §3.11): the stop, then its word of
+/// departure read once, whole. While it is zero — no departure, no request of priming — nothing
+/// more is read nor tested: the same reads as without priming. A request of priming alone is
+/// left for its rest, decided on the word in hand without a call nor a write, unless the task it
+/// just ran was of no band of an image: its rest reads the bit again. `after` is the band of the
+/// task it just ran, `None` with no task in hand; `slot` is the place `place`, held by the loop.
+/// Whether it leaves.
+#[inline(always)]
+fn ends_turn(
+    shared: &Shared,
+    slot: &super::ParticipantSlot,
+    place: usize,
+    after: Option<Band>,
+) -> bool {
+    if stop_seen_at_work::<Hardware>(&shared.stopping) {
+        return true;
+    }
+    let word = slot.state.departure.load(Ordering::Acquire);
+    if word == 0 {
+        return false;
+    }
+    let off_image = after.is_some_and(|band| !band.is_frame());
+    (word != super::PRIMING_ASKED || off_image)
+        && asked_at_turn(shared, slot, place, word, off_image)
+}
+
+/// The word of departure of the worker of `place`, read non-zero at its look. Asked to leave, it
+/// decides here; kept by a growth meanwhile, it stays. A request of priming is played now when
+/// the task it just ran was of no band of an image (`off_image`) — a step of the background, a
+/// task of service — and otherwise at its rest, which reads the bit: never between two tasks of
+/// an image. Whether it leaves.
+#[cold]
+#[inline(never)]
+fn asked_at_turn(
+    shared: &Shared,
+    slot: &super::ParticipantSlot,
+    place: usize,
+    word: u32,
+    off_image: bool,
+) -> bool {
+    #[cfg(test)]
+    if super::priming_asked(word) {
+        shared.priming.asked_calls.fetch_add(1, Ordering::Relaxed);
+    }
+    if super::departure_of(word) != super::STAYING && slot.state.decide_to_leave() {
+        return true;
+    }
+    if super::priming_asked(word) && off_image {
+        crate::priming::play_asked(shared, place);
+    }
+    false
+}
+
 /// A worker of service leaves its rest for work (`rest::back_from_rest`): whether it must
 /// leave instead, the stop not waiting for it, having run nothing (amendment 26 point 17). A
 /// write, a barrier and a read per return from rest, never per task.
@@ -594,7 +725,9 @@ fn sleep(
     core::sync::atomic::fence(Ordering::SeqCst);
     if has_work(shared, seeker.occupant, place)
         || shared.stopping.load(Ordering::Acquire)
-        || slot.state.departure_asked()
+        // The whole word: a request of priming keeps it from sleeping, as a departure does; it
+        // plays at its next rest.
+        || slot.state.departure.load(Ordering::Acquire) != 0
         || shared.throttle.place_for(shared, joined_epoch).is_some()
         || (family == Family::Service && perf_hint_pending(shared))
     {
@@ -831,7 +964,7 @@ pub(super) mod tests {
 
     /// Tests only: holds the calling worker at a point of the tests while `ask` is set, and
     /// says so by `held` — at most `LIMIT`, so that a test that fails never leaves it hanging.
-    pub(in crate::participant) fn hold_at_point(ask: &AtomicBool, held: &AtomicBool) {
+    pub(crate) fn hold_at_point(ask: &AtomicBool, held: &AtomicBool) {
         let _ = until(|| {
             let asked = ask.load(Ordering::Acquire);
             held.store(asked, Ordering::Release);
@@ -840,10 +973,9 @@ pub(super) mod tests {
         held.store(false, Ordering::Release);
     }
 
-    /// The one wait of the tests of the participants: until `done`, `POLL` between two
-    /// looks — the test leaves the cores to what it waits for — at most `LIMIT`: whether it
-    /// came.
-    pub(in crate::participant) fn until(mut done: impl FnMut() -> bool) -> bool {
+    /// The one wait of the tests of the crate: until `done`, `POLL` between two looks — the
+    /// test leaves the cores to what it waits for — at most `LIMIT`: whether it came.
+    pub(crate) fn until(mut done: impl FnMut() -> bool) -> bool {
         let started = Instant::now();
         while !done() {
             if started.elapsed() > LIMIT {
@@ -1101,6 +1233,207 @@ pub(super) mod tests {
             woken(shared) - before,
             1,
             "a counted keeper handed its role over"
+        );
+        Ok(())
+    }
+
+    fn primed(_: crate::fixed::TaskPayload) -> Result<(), t3dd_base::ErrorCode> {
+        Ok(())
+    }
+
+    /// A priming task that does nothing.
+    static PRIMED: crate::priming::PrimingKind = crate::priming::PrimingKind {
+        name: "test.primed",
+        run: primed,
+    };
+
+    /// Its enlistment.
+    fn primed_spec() -> crate::priming::PrimingSpec {
+        crate::priming::PrimingSpec {
+            kind: &PRIMED,
+            payload: TaskPayload::default(),
+            module: t3dd_base::ModuleName("test.priming"),
+        }
+    }
+
+    /// The tasks a test of the reads posts, and those that ran.
+    static COUNTED_RAN: AtomicU64 = AtomicU64::new(0);
+
+    fn counted(_: &TaskContext<'_>, _: TaskPayload) {
+        COUNTED_RAN.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static COUNTED: TaskKind = TaskKind {
+        name: "test.counted",
+        run: counted,
+    };
+
+    /// The rounds of the test of the reads, each a burst of tasks then a rest of every worker.
+    const ROUNDS: u64 = 100;
+    /// The tasks of a round.
+    const PER_ROUND: u64 = 100;
+
+    /// Without an enlistment, nothing is read for priming beyond the word of a departure and
+    /// the number a birth reads: ten thousand tasks, a hundred rests, workers added.
+    #[test]
+    fn no_priming_reads_nothing() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 8)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let asleep = |scheduler: &Scheduler| {
+            until(|| {
+                let status = scheduler.status();
+                status.asleep.iter().sum::<u32>() == status.live_workers
+            })
+        };
+        for round in 1..=ROUNDS {
+            for at in 0..PER_ROUND {
+                let band = if at % 2 == 0 {
+                    Band::Frame
+                } else {
+                    Band::Service
+                };
+                scheduler.spawn_fixed(&COUNTED, TaskPayload::default(), band)?;
+            }
+            assert!(until(
+                || COUNTED_RAN.load(Ordering::Acquire) == round * PER_ROUND
+            ));
+            assert!(asleep(&scheduler));
+            if round == ROUNDS / 2 {
+                config.frame_workers = Count::Set(4);
+                config.service_workers = Count::Set(2);
+                scheduler.apply(&config, &topology)?;
+                assert!(until(|| scheduler.status().live_workers == 6));
+            }
+        }
+        assert_eq!(
+            scheduler.shared.priming.looks.load(Ordering::Relaxed),
+            0,
+            "a read made for priming without an enlistment"
+        );
+        Ok(())
+    }
+
+    /// Let go of the hold of the test of a request during a run.
+    static CHAIN_GO: AtomicBool = AtomicBool::new(false);
+    static CHAIN_HOLDING: AtomicBool = AtomicBool::new(false);
+    /// The tasks of the chain left to run.
+    static CHAIN_LEFT: AtomicU64 = AtomicU64::new(0);
+    /// What the last task of the chain read: the reads made for priming, plus one, the calls
+    /// out of line of the looks with a request, and whether the request was still posed on its
+    /// worker.
+    static CHAIN_LOOKS: AtomicU64 = AtomicU64::new(0);
+    static CHAIN_CALLS: AtomicU64 = AtomicU64::new(0);
+    static CHAIN_ASKED: AtomicBool = AtomicBool::new(false);
+
+    /// The tasks of an image the chain runs, each posting the next in its own queue.
+    const CHAIN: u64 = 1_000;
+
+    fn chain(ctx: &TaskContext<'_>, payload: TaskPayload) {
+        if CHAIN_LEFT.fetch_sub(1, Ordering::AcqRel) > 1 {
+            let _ = ctx.spawn_fixed(&CHAIN_KIND, payload, Band::Frame);
+        } else {
+            CHAIN_CALLS.store(
+                ctx.shared.priming.asked_calls.load(Ordering::Relaxed),
+                Ordering::Release,
+            );
+            CHAIN_LOOKS.store(
+                ctx.shared.priming.looks.load(Ordering::Relaxed) + 1,
+                Ordering::Release,
+            );
+            CHAIN_ASKED.store(
+                crate::participant::priming_asked(
+                    ctx.shared.slots[ctx.participant]
+                        .state
+                        .departure
+                        .load(Ordering::Acquire),
+                ),
+                Ordering::Release,
+            );
+        }
+    }
+
+    static CHAIN_KIND: TaskKind = TaskKind {
+        name: "test.chain",
+        run: chain,
+    };
+
+    /// Holds its worker until the test lets go, its chain posted in its own queue.
+    fn chain_hold(ctx: &TaskContext<'_>, payload: TaskPayload) {
+        let _ = ctx.spawn_fixed(&CHAIN_KIND, payload, Band::Frame);
+        CHAIN_HOLDING.store(true, Ordering::Release);
+        let _ = until(|| CHAIN_GO.load(Ordering::Acquire));
+    }
+
+    static CHAIN_HOLD: TaskKind = TaskKind {
+        name: "test.chain_hold",
+        run: chain_hold,
+    };
+
+    /// A worker of frame asked to play while it runs a chain of tasks of an image, a run open:
+    /// a thousand tasks read nothing more for priming — not the table, not the runs open — and
+    /// its request stays posed; it plays at its rest.
+    #[test]
+    fn a_frame_worker_with_a_request_reads_nothing_more_per_task() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        CHAIN_LEFT.store(CHAIN, Ordering::Release);
+        scheduler.open_frame_run();
+        scheduler.spawn_fixed(&CHAIN_HOLD, TaskPayload::default(), Band::Frame)?;
+        assert!(until(|| CHAIN_HOLDING.load(Ordering::Acquire)));
+        let priming = scheduler.enlist_priming(primed_spec())?;
+        let before = scheduler.shared.priming.looks.load(Ordering::Relaxed);
+        let calls_before = scheduler.shared.priming.asked_calls.load(Ordering::Relaxed);
+        CHAIN_GO.store(true, Ordering::Release);
+        assert!(until(|| CHAIN_LOOKS.load(Ordering::Acquire) != 0));
+        assert_eq!(
+            CHAIN_LOOKS.load(Ordering::Acquire) - 1,
+            before,
+            "a task of the chain read for priming"
+        );
+        assert_eq!(
+            CHAIN_CALLS.load(Ordering::Acquire),
+            calls_before,
+            "a task of the chain called out of line for priming"
+        );
+        assert!(
+            CHAIN_ASKED.load(Ordering::Acquire),
+            "played between two tasks of an image"
+        );
+        assert!(until(
+            || priming.state() == crate::priming::PrimingState::Played
+        ));
+        scheduler.close_frame_run();
+        Ok(())
+    }
+
+    /// The stop clears the table of priming: an enlistment is in it no more, even while the
+    /// state the scheduler shared lives on — held here through the stop.
+    #[test]
+    fn the_stop_clears_the_table_of_priming() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let priming = scheduler.enlist_priming(primed_spec())?;
+        assert!(until(
+            || priming.state() == crate::priming::PrimingState::Played
+        ));
+        let shared = std::sync::Arc::clone(&scheduler.shared);
+        let _report = scheduler.stop();
+        assert_eq!(
+            priming.state_in(&shared),
+            crate::priming::NOT_IN_TABLE,
+            "an enlistment left in the table after the stop"
         );
         Ok(())
     }

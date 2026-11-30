@@ -1,0 +1,1931 @@
+//! The board of the modules of a host: what the commands read and ask without a lock, made
+//! once when the host is built and shared with the registry of the commands and the facade.
+//!
+//! The state of each module is one atomic byte, and its demand one atomic flag, written by the
+//! host alone and read without a lock at each call of a command. What a command asks — switch
+//! a module on or off — is a whole request it deposits in the queue of the switches, which the
+//! host alone takes and decides (`ModuleBoard::request`). One word of demand for the whole board
+//! says what waits — work for node S3, facts, a recipe of graphs, a trim left unfinished, a
+//! compilation or values of the scheduler ready — which the facade reads in one atomic load at
+//! each cycle of the conductor (`ModuleBoard::demand`). Two generations of the set of modules —
+//! the one wanted, the one whose graphs are in force — tell node S3 when a module asked on may
+//! be installed.
+
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use std::num::NonZeroUsize;
+
+use t3dd_base::{EngineError, KnownModule, ModuleName, TrackId};
+use t3dd_collections::{BoundedQueue, NameId, RingReader};
+use t3dd_ecs::AuthorityCheck;
+use t3dd_settings::commands::SettingsService;
+
+use super::history::{ChangeCause, ModuleChange};
+use super::recipe::GraphRecipe;
+use super::switch_outcomes::{
+    OutcomeHead, OutcomeRecord, ReasonTable, RingFound, SwitchKind, SwitchRequest, find_outcome,
+};
+use super::switch_queue::{Deposit, Hardware, PlaceRead, PlaceUse, SwitchQueue};
+use crate::codes;
+use crate::contract::PresentModule;
+use crate::declarations::{DeclaredAccount, ModuleDeclarations};
+use crate::facts::{FactBoard, FactBox};
+use crate::state::ModuleState;
+
+/// The state of a module, as one byte: its place in `StateByte::ALL`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(crate) enum StateByte {
+    Off,
+    Starting,
+    On,
+    Stopping,
+    Blocked,
+}
+
+impl StateByte {
+    /// Fixed (structure): every state, at the place of its byte.
+    const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Starting,
+        Self::On,
+        Self::Stopping,
+        Self::Blocked,
+    ];
+
+    /// The byte read back; a byte no state writes reads off.
+    fn of(byte: u8) -> Self {
+        Self::ALL
+            .get(usize::from(byte))
+            .copied()
+            .unwrap_or(Self::Off)
+    }
+
+    /// As a state of a module, blocked by `capability`.
+    pub(crate) fn state(self, capability: &'static str) -> ModuleState {
+        match self {
+            Self::Off => ModuleState::Off,
+            Self::Starting => ModuleState::Starting,
+            Self::On => ModuleState::On,
+            Self::Stopping => ModuleState::Stopping,
+            Self::Blocked => ModuleState::Blocked { capability },
+        }
+    }
+}
+
+/// What a module declared, by name, as `module.describe` says it.
+#[derive(Debug, Default)]
+pub(crate) struct DeclaredNames {
+    pub(crate) systems: Vec<&'static str>,
+    pub(crate) commands: Vec<&'static str>,
+    pub(crate) settings: Vec<&'static str>,
+    pub(crate) channels: Vec<&'static str>,
+    pub(crate) accounts: Vec<DeclaredAccount>,
+}
+
+impl DeclaredNames {
+    /// The names of what `declarations` declares.
+    pub(crate) fn of(declarations: &ModuleDeclarations) -> Self {
+        Self {
+            systems: declarations
+                .systems()
+                .iter()
+                .map(|system| system.name)
+                .collect(),
+            commands: declarations
+                .command_sets()
+                .iter()
+                .flat_map(|set| set.commands.iter().map(|command| command.name))
+                .collect(),
+            settings: declarations
+                .setting_sets()
+                .iter()
+                .flat_map(|set| set.settings.iter().map(|setting| setting.name))
+                .collect(),
+            channels: declarations
+                .channels()
+                .iter()
+                .map(|channel| channel.name)
+                .collect(),
+            accounts: declarations.accounts().to_vec(),
+        }
+    }
+}
+
+/// One module present, on the board.
+#[derive(Debug)]
+pub(crate) struct BoardEntry {
+    pub(crate) name: ModuleName,
+    pub(crate) present: &'static PresentModule,
+    pub(crate) rank: u32,
+    pub(crate) requires: Vec<usize>,
+    pub(crate) required_by: Vec<usize>,
+    pub(crate) declared: DeclaredNames,
+    /// The box of the facts it published and that wait.
+    pub(crate) facts: FactBox,
+    /// Its published state and its demand, written by the host alone.
+    state: AtomicU8,
+    asked_on: AtomicBool,
+    /// The generation wanted when its demand last changed: it is installed once the graphs in
+    /// force reach it.
+    mark: AtomicU64,
+    /// The number of its living life, 0 for none: what its handles read.
+    alive: AtomicU32,
+    /// Whether its service was asked: cleared by node S3 just before it serves the module, or
+    /// as it posts again the preparation of a module blocked; and at the end of a life and the
+    /// beginning of the next, so that no life is served for the one before.
+    service: AtomicBool,
+    /// What it misses while it waits blocked, a pair kept without a lock: the number of the
+    /// interned name of the capability, plus one — 0 for none, or for a name the table of
+    /// names refused —, and the head of the hash of that name, which its preparation computed.
+    /// Written by node S3 alone, read by the commands.
+    blocked: SequencedPair,
+    /// The kind of the cause of its last change of state written in the history, plus one — 0
+    /// for none —: what `module.describe` says without a walk of the history.
+    last_cause: AtomicU8,
+}
+
+/// What a module waiting blocked misses, as the commands read it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct BlockedBy {
+    /// The name of the capability; `None` when the table of names refused it.
+    pub(crate) capability: Option<&'static str>,
+    /// The head of the hash of that name: the second word of `module.blocked`.
+    pub(crate) head: u64,
+}
+
+impl BoardEntry {
+    /// A module off, asked off: `present`, of `rank`, which requires and is required by the
+    /// modules at the places given, declares `declared` and gives the facts `gives`.
+    pub(crate) fn new(
+        present: &'static PresentModule,
+        rank: u32,
+        links: (Vec<usize>, Vec<usize>),
+        declared: DeclaredNames,
+        gives: Vec<&'static str>,
+    ) -> Self {
+        let (requires, required_by) = links;
+        Self {
+            name: present.name,
+            present,
+            rank,
+            requires,
+            required_by,
+            declared,
+            facts: FactBox::new(gives),
+            state: AtomicU8::new(StateByte::Off as u8),
+            asked_on: AtomicBool::new(false),
+            mark: AtomicU64::new(0),
+            alive: AtomicU32::new(0),
+            service: AtomicBool::new(false),
+            blocked: SequencedPair::new(),
+            last_cause: AtomicU8::new(0),
+        }
+    }
+
+    /// Notes `cause` as the cause of its last change of state: one atomic store, as the change
+    /// is written in the history.
+    pub(crate) fn note_cause(&self, cause: ChangeCause) {
+        let kind = u8::try_from(cause.kind_number()).unwrap_or(u8::MAX);
+        self.last_cause
+            .store(kind.saturating_add(1), Ordering::Release);
+    }
+
+    /// The cause of its last change of state, as the commands write it; empty before its first
+    /// change. One atomic load.
+    pub(crate) fn last_cause(&self) -> &'static str {
+        match self.last_cause.load(Ordering::Acquire) {
+            0 => "",
+            kind => ChangeCause::of_number(u64::from(kind - 1), 0).as_str(),
+        }
+    }
+
+    /// Notes what it misses, blocked by the capability interned as `name` — `None` when the
+    /// table of names refused it —, the head of whose hash is `head`: the pair is written before
+    /// its state says blocked, so that a reader that sees it blocked sees what it misses.
+    pub(crate) fn set_blocked(&self, name: Option<NameId>, head: u64) {
+        let word = name.map_or(0, |name| u64::from(name.raw()).saturating_add(1));
+        self.blocked.write(word, head);
+    }
+
+    /// Forgets what it missed: at its unblocking, or at the end of its life, once its state no
+    /// longer says blocked.
+    pub(crate) fn clear_blocked(&self) {
+        self.blocked.write(0, 0);
+    }
+
+    /// Its state, read once, with what it misses when it is blocked: the state, the pair, then
+    /// the state again, read anew while the state moved between — a reader never mixes the
+    /// state of one moment with the capability of another. A few atomic loads, no lock.
+    pub(crate) fn snapshot(&self) -> (StateByte, Option<BlockedBy>) {
+        loop {
+            let byte = self.byte();
+            if byte != StateByte::Blocked {
+                return (byte, None);
+            }
+            let (word, head) = self.blocked.read();
+            if self.byte() != StateByte::Blocked {
+                core::hint::spin_loop();
+                continue;
+            }
+            let capability = word
+                .checked_sub(1)
+                .and_then(|raw| u32::try_from(raw).ok())
+                .and_then(NameId::from_raw)
+                .map(NameId::text);
+            return (byte, Some(BlockedBy { capability, head }));
+        }
+    }
+
+    /// What it misses, when its state says blocked.
+    pub(crate) fn blocked_by(&self) -> Option<BlockedBy> {
+        self.snapshot().1
+    }
+
+    /// Its state, with what it misses when it is blocked — empty when the name is unknown —,
+    /// read once.
+    pub(crate) fn state(&self) -> ModuleState {
+        let (byte, blocked) = self.snapshot();
+        byte.state(blocked.and_then(|by| by.capability).unwrap_or_default())
+    }
+
+    /// Whether its service was asked: one atomic load.
+    pub(crate) fn service_asked(&self) -> bool {
+        self.service.load(Ordering::Acquire)
+    }
+
+    /// Takes the flag of its service: whether it was asked.
+    pub(crate) fn take_service(&self) -> bool {
+        self.service.swap(false, Ordering::AcqRel)
+    }
+
+    /// Whether the life `instance` is the living one: one atomic load.
+    pub(crate) fn lives(&self, instance: u32) -> bool {
+        instance != 0 && self.alive.load(Ordering::Acquire) == instance
+    }
+
+    /// Makes `instance` the living life: its handles open and publish. Its flag of service
+    /// starts down: a request of the life before, which crossed its end, serves nothing here.
+    pub(crate) fn begin_life(&self, instance: u32) {
+        self.service.store(false, Ordering::Release);
+        self.alive.store(instance, Ordering::Release);
+    }
+
+    /// Ends the living life: its handles refuse from now on. The box of its facts is emptied
+    /// under its lock, so that a publication that read the life living before is either in
+    /// the box emptied here or refused. A fence follows the revocation, paired with the one a
+    /// handle poses between arming a timer and reading the life again: the walk of the timers
+    /// that follows sees that timer, or the handle sees the life ended and disarms it.
+    /// Its flag of service goes down after the revocation: a request of the life that ended
+    /// serves nothing to the next.
+    pub(crate) fn end_life(&self) {
+        self.alive.store(0, Ordering::Release);
+        fence(Ordering::SeqCst);
+        self.service.store(false, Ordering::Release);
+        self.clear_blocked();
+        self.facts.empty();
+    }
+
+    /// Its state, one atomic load.
+    pub(crate) fn byte(&self) -> StateByte {
+        StateByte::of(self.state.load(Ordering::Acquire))
+    }
+
+    /// Publishes its state, by the host alone: released, so that a reader that sees the state
+    /// sees what the host did before. A state other than blocked forgets what it missed, after
+    /// the state is written: a reader never sees it blocked by nothing.
+    pub(crate) fn publish(&self, byte: StateByte) {
+        self.state.store(byte as u8, Ordering::Release);
+        if byte != StateByte::Blocked {
+            self.clear_blocked();
+        }
+    }
+
+    /// Whether it is asked on, as the host last published it.
+    pub(crate) fn asked_on(&self) -> bool {
+        self.asked_on.load(Ordering::Acquire)
+    }
+
+    /// Publishes its demand, by the host alone.
+    pub(crate) fn ask(&self, on: bool) {
+        self.asked_on.store(on, Ordering::Release);
+    }
+
+    /// The generation its demand was last marked with.
+    pub(crate) fn mark(&self) -> u64 {
+        self.mark.load(Ordering::Acquire)
+    }
+
+    /// Marks its demand with the generation `generation`.
+    pub(crate) fn set_mark(&self, generation: u64) {
+        self.mark.store(generation, Ordering::Release);
+    }
+}
+
+/// What waits on the board, as one word: the facade reads it in one atomic load
+/// (`ModuleBoard::demand`), and clears a bit before it empties what the bit says is ready, so
+/// that nothing is lost.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct ModuleDemand(u8);
+
+impl ModuleDemand {
+    /// Nothing waits.
+    pub const NONE: Self = Self(0);
+    /// Node S3 has work: a switch asked, a preparation ended, a service asked, graphs in force.
+    pub const WORK: Self = Self(1);
+    /// A module published facts the registry has not taken yet.
+    pub const FACTS: Self = Self(1 << 1);
+    /// A recipe of graphs waits for the facade (`ModuleBoard::take_recipe`).
+    pub const RECIPE_READY: Self = Self(1 << 2);
+    /// The trim of the modules stopped between two modules: the next lot goes on from there.
+    pub const TRIM_LEFT: Self = Self(1 << 3);
+    /// A compilation of the graphs posted its result.
+    pub const COMPILED: Self = Self(1 << 4);
+    /// Values of the settings of the scheduler wait to be applied.
+    pub const TASK_VALUES: Self = Self(1 << 5);
+
+    /// Whether nothing waits.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether every bit of `other` is set.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Both sets of bits.
+    #[must_use]
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// What `module.status` reads of the host, kept on the board: written at a change only.
+#[derive(Debug, Default)]
+pub(crate) struct HostCounts {
+    /// The lots of the main track that came without the host.
+    pub(crate) not_lent: AtomicU64,
+    /// Whether sets taken without the host are still to be told, and how many lots took some.
+    pub(crate) settings_missed: AtomicBool,
+    pub(crate) missed_lots: AtomicU64,
+    /// The steps of modules that lasted past the share of their lot.
+    pub(crate) overran: AtomicU64,
+    /// The drops of values the modules made that panicked as the host dropped them, caught.
+    pub(crate) drop_panicked: AtomicU64,
+    /// The threads of stopped modules still watched.
+    pub(crate) waiting_threads: AtomicU32,
+    /// The generation of the last recipe built.
+    pub(crate) recipe_generation: AtomicU64,
+    /// The last graphs refused: their generation, 0 for none, and the head of the hash of the
+    /// code of the refusal, a pair kept without a lock; the one writer is the host, at a
+    /// refusal (`write_refusal`, `refusal`).
+    refused: SequencedPair,
+    /// The mode of authority the main world waits for, as a byte (`authority_byte`); 0: none.
+    pub(crate) authority_waited: AtomicU8,
+    /// Whether the last compilation the facade made while a mode was waited was refused.
+    pub(crate) authority_refused: AtomicBool,
+    /// The track whose graphs came back with the mode waited, carried again by the facade, in
+    /// the high half, and the lots it carried them over, in the low half: one word, written at
+    /// each carry (`ModuleBoard::authority_carried`), so that a reader never mixes two carries.
+    authority_carried: AtomicU64,
+}
+
+/// Fixed (structure): the bit of the word of sequence of a pair that says it is being written;
+/// the writer adds it as it begins and as it ends.
+const WRITING_BIT: u64 = 1;
+
+/// Fixed (structure): where the track carried stands in the word of a carry of the mode of
+/// authority, above the lots.
+const CARRIED_TRACK_SHIFT: u32 = u32::BITS;
+
+/// Two words kept together without a lock, for one writer at a time: a word of sequence, odd
+/// while the writer writes, that a reader reads around the pair and reads again while it is odd
+/// or moved.
+#[derive(Debug, Default)]
+pub(crate) struct SequencedPair {
+    sequence: AtomicU64,
+    first: AtomicU64,
+    second: AtomicU64,
+}
+
+impl SequencedPair {
+    /// A pair of two zeros.
+    pub(crate) const fn new() -> Self {
+        Self {
+            sequence: AtomicU64::new(0),
+            first: AtomicU64::new(0),
+            second: AtomicU64::new(0),
+        }
+    }
+
+    /// Writes `first` and `second` together: four atomic stores and a fence. One writer at a
+    /// time.
+    pub(crate) fn write(&self, first: u64, second: u64) {
+        let begun = self
+            .sequence
+            .load(Ordering::Relaxed)
+            .wrapping_add(WRITING_BIT);
+        self.sequence.store(begun, Ordering::Relaxed);
+        // Paired with the fence of `read`: a reader that sees a word of the pair being written
+        // sees the sequence odd, or changed, and reads again.
+        fence(Ordering::Release);
+        self.first.store(first, Ordering::Relaxed);
+        self.second.store(second, Ordering::Relaxed);
+        self.sequence
+            .store(begun.wrapping_add(WRITING_BIT), Ordering::Release);
+    }
+
+    /// The two words, always written together. A few atomic loads, read again only while the
+    /// writer is between its stores; never a lock.
+    pub(crate) fn read(&self) -> (u64, u64) {
+        loop {
+            let before = self.sequence.load(Ordering::Acquire);
+            if before & WRITING_BIT == 0 {
+                let first = self.first.load(Ordering::Relaxed);
+                let second = self.second.load(Ordering::Relaxed);
+                fence(Ordering::Acquire);
+                if self.sequence.load(Ordering::Relaxed) == before {
+                    return (first, second);
+                }
+            }
+            core::hint::spin_loop();
+        }
+    }
+}
+
+impl HostCounts {
+    /// Writes the last refusal: the graphs of `generation`, refused with the code the head of
+    /// whose hash is `head`. At a refusal only; the host is the one writer
+    /// (`ModuleHost::graphs_refused`, which takes it mutably).
+    pub(crate) fn write_refusal(&self, generation: u64, head: u64) {
+        self.refused.write(generation, head);
+    }
+
+    /// The last refusal: its generation, 0 for none, and the head of the hash of its code,
+    /// always a pair written together.
+    pub(crate) fn refusal(&self) -> (u64, u64) {
+        self.refused.read()
+    }
+
+    /// The track the graphs of the mode of authority waited are carried on, and the lots they
+    /// were carried over: 0 and 0 for none. One atomic load.
+    pub(crate) fn authority_carried(&self) -> (u32, u32) {
+        let word = self.authority_carried.load(Ordering::Acquire);
+        let track = u32::try_from(word >> CARRIED_TRACK_SHIFT).unwrap_or(u32::MAX);
+        let lots = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+        (track, lots)
+    }
+}
+
+/// Fixed (structure): the recipes of graphs a host makes, the one of the launch and the spare
+/// (`ModuleHost::launch_recipe`): as many as the facade may give back at once.
+const RECIPES_MADE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
+
+/// Fixed (format): the byte of the mode of authority `off`; 0 is no mode.
+const AUTHORITY_OFF_BYTE: u8 = 1;
+/// Fixed (format): the byte of the mode of authority `remote`.
+const AUTHORITY_REMOTE_BYTE: u8 = 2;
+
+/// The name of the mode of authority `mode`, as `module.status` writes it.
+pub(crate) const fn authority_name(mode: AuthorityCheck) -> &'static str {
+    match mode {
+        AuthorityCheck::Off => "off",
+        AuthorityCheck::Remote => "remote",
+    }
+}
+
+/// The byte of a mode of authority, never 0.
+const fn authority_byte(mode: AuthorityCheck) -> u8 {
+    match mode {
+        AuthorityCheck::Off => AUTHORITY_OFF_BYTE,
+        AuthorityCheck::Remote => AUTHORITY_REMOTE_BYTE,
+    }
+}
+
+/// The mode of authority of `byte`; `None` for 0, no mode.
+const fn authority_of_byte(byte: u8) -> Option<AuthorityCheck> {
+    match byte {
+        AUTHORITY_OFF_BYTE => Some(AuthorityCheck::Off),
+        AUTHORITY_REMOTE_BYTE => Some(AuthorityCheck::Remote),
+        _ => None,
+    }
+}
+
+/// The board of the modules of a host.
+#[derive(Debug)]
+pub struct ModuleBoard {
+    directory: &'static [KnownModule],
+    pub(crate) entries: Vec<BoardEntry>,
+    demand: AtomicU8,
+    history: RingReader<ModuleChange>,
+    /// The wake of the conductor.
+    pub(crate) facts: FactBoard,
+    /// The generation of the set of modules wanted, and that of the graphs in force.
+    wanted: AtomicU64,
+    in_force: AtomicU64,
+    /// The recipe node S3 built for the facade, and those the facade gives back: one place for
+    /// the first, one per recipe the host makes for the others, reserved with the board. A
+    /// recipe holds the board for the node of the modules it compiles: once the host is
+    /// dropped (`recipes_closed`), the board keeps none, so that nothing holds itself alive.
+    recipe_ready: BoundedQueue<GraphRecipe>,
+    recipe_back: BoundedQueue<GraphRecipe>,
+    recipes_closed: AtomicBool,
+    /// Whether node S3 waits for a recipe given back, both being out: only then does a recipe
+    /// given back wake it.
+    recipe_awaited: AtomicBool,
+    pub(crate) counts: HostCounts,
+    /// The queue of the switches asked, which the host alone takes: none without a module
+    /// present.
+    pub(crate) switches: Option<SwitchQueue<Hardware>>,
+    /// The reader of the ring of the outcomes, which the host alone writes at each answer.
+    outcomes: RingReader<OutcomeRecord>,
+    /// The reasons of the blocks, each kept once, read by their rank.
+    pub(crate) reasons: ReasonTable,
+}
+
+/// What a board is made with besides its modules: the queue of the switches, the reader of the
+/// ring of the outcomes, and the table of the reasons of the blocks.
+pub(crate) struct SwitchBoard {
+    pub(crate) switches: Option<SwitchQueue<Hardware>>,
+    pub(crate) outcomes: RingReader<OutcomeRecord>,
+    pub(crate) reasons: ReasonTable,
+}
+
+impl ModuleBoard {
+    /// The board of `entries`, in the order of the start, with the directory of every module of
+    /// the engine, the reader of the history and what the switches take.
+    pub(crate) fn new(
+        directory: &'static [KnownModule],
+        entries: Vec<BoardEntry>,
+        history: RingReader<ModuleChange>,
+        switch: SwitchBoard,
+    ) -> Self {
+        Self {
+            switches: switch.switches,
+            outcomes: switch.outcomes,
+            reasons: switch.reasons,
+            directory,
+            entries,
+            demand: AtomicU8::new(0),
+            history,
+            facts: FactBoard::default(),
+            wanted: AtomicU64::new(0),
+            in_force: AtomicU64::new(0),
+            recipe_ready: BoundedQueue::new(NonZeroUsize::MIN),
+            recipe_back: BoundedQueue::new(RECIPES_MADE),
+            recipes_closed: AtomicBool::new(false),
+            recipe_awaited: AtomicBool::new(false),
+            counts: HostCounts::default(),
+        }
+    }
+
+    /// What waits on the board: one atomic load, what the facade reads at each cycle of the
+    /// conductor.
+    #[inline]
+    pub fn demand(&self) -> ModuleDemand {
+        ModuleDemand(self.demand.load(Ordering::Acquire))
+    }
+
+    /// Whether node S3 has work: one atomic load of the word of demand.
+    #[inline]
+    pub fn pending(&self) -> bool {
+        self.demand().contains(ModuleDemand::WORK)
+    }
+
+    /// Raises the bits `bits` of the word of demand, and wakes the conductor when the word
+    /// was empty: a producer pays one atomic or, and a wake at most once per period of
+    /// service, since the word stays up until the lot that clears it.
+    pub fn raise(&self, bits: ModuleDemand) {
+        if self.demand.fetch_or(bits.0, Ordering::AcqRel) == 0 {
+            self.wake_conductor();
+        }
+    }
+
+    /// Clears the bits `bits` of the word of demand: whether any was up. The facade clears a
+    /// bit before it empties what the bit says is ready.
+    pub fn take(&self, bits: ModuleDemand) -> bool {
+        self.demand.fetch_and(!bits.0, Ordering::AcqRel) & bits.0 != 0
+    }
+
+    /// Says node S3 has work; the conductor is woken only when the word was empty.
+    pub(crate) fn wake(&self) {
+        self.raise(ModuleDemand::WORK);
+    }
+
+    /// The generation of the set of modules wanted: raised by each switch accepted that
+    /// changes what runs, and by the host when a failure turns modules off.
+    pub fn wanted_generation(&self) -> u64 {
+        self.wanted.load(Ordering::Acquire)
+    }
+
+    /// The generation of the graphs of steps in force on the main track.
+    pub fn generation_in_force(&self) -> u64 {
+        self.in_force.load(Ordering::Acquire)
+    }
+
+    /// Raises the generation wanted by one: its new value.
+    pub(crate) fn raise_wanted(&self) -> u64 {
+        self.wanted.fetch_add(1, Ordering::AcqRel).saturating_add(1)
+    }
+
+    /// Raises the generation in force to `generation`, never lower: its value before.
+    pub(crate) fn raise_in_force(&self, generation: u64) -> u64 {
+        self.in_force.fetch_max(generation, Ordering::AcqRel)
+    }
+
+    /// The recipe of graphs node S3 built, for the facade to compile: the bit `RECIPE_READY`
+    /// is cleared first, so that a newer recipe raises it again. The facade drops a recipe
+    /// whose generation is not above `generation_in_force`, and a result of compilation older
+    /// than the generation in force; it never has two sets of graphs in flight.
+    pub fn take_recipe(&self) -> Option<GraphRecipe> {
+        self.take(ModuleDemand::RECIPE_READY);
+        self.recipe_ready.pop()
+    }
+
+    /// Gives back a recipe once compiled, for node S3 to fill again; node S3 is woken when it
+    /// waits for it (`await_recipe`), so that a recipe due while none was free is built at its
+    /// next pass. Once the host is dropped, the recipe drops here. A push, a fence and two
+    /// atomic operations, at each compilation, off the frame.
+    pub fn give_recipe_back(&self, recipe: GraphRecipe) {
+        // One place per recipe the host makes: both may come back before node S3 takes one.
+        if self.recipe_back.push(recipe).is_err() {
+            t3dd_journal::journal!(
+                error,
+                "module",
+                "a recipe of graphs given back found no place: the host made only {}",
+                RECIPES_MADE.get()
+            );
+        }
+        // Paired with the fences of `close_recipes` and `await_recipe`: either the drop of the
+        // host, or node S3 waiting, sees this recipe in its place, or this sees the host
+        // dropped, or node S3 waiting.
+        fence(Ordering::SeqCst);
+        if self.recipes_closed.load(Ordering::Relaxed) {
+            self.drop_recipes();
+            return;
+        }
+        if self.recipe_awaited.swap(false, Ordering::Relaxed) {
+            self.wake();
+        }
+    }
+
+    /// Node S3 found no recipe home: it waits for the next given back, which wakes it. A recipe
+    /// given back meanwhile, seen here, is taken at once.
+    pub(crate) fn await_recipe(&self) -> Option<GraphRecipe> {
+        self.recipe_awaited.store(true, Ordering::Relaxed);
+        fence(Ordering::SeqCst);
+        let back = self.recipe_back.pop();
+        if back.is_some() {
+            self.recipe_awaited.store(false, Ordering::Relaxed);
+        }
+        back
+    }
+
+    /// The host is dropped: the recipes the board holds drop, and those given back from now
+    /// on drop as they come.
+    pub(crate) fn close_recipes(&self) {
+        self.recipes_closed.store(true, Ordering::Relaxed);
+        fence(Ordering::SeqCst);
+        self.drop_recipes();
+    }
+
+    /// Drops every recipe the board holds.
+    fn drop_recipes(&self) {
+        while let Some(recipe) = self.recipe_ready.pop() {
+            drop(recipe);
+        }
+        while let Some(recipe) = self.recipe_back.pop() {
+            drop(recipe);
+        }
+    }
+
+    /// The main world waits for the mode of authority `mode`: node S3 builds a recipe for it
+    /// at its next pass. What the facade calls when `ServiceSource::authority_waits` is said.
+    pub fn authority_waits(&self, mode: AuthorityCheck) {
+        self.counts
+            .authority_waited
+            .store(authority_byte(mode), Ordering::Release);
+        self.counts
+            .authority_refused
+            .store(false, Ordering::Release);
+        self.forget_carried();
+        self.wake();
+    }
+
+    /// The graphs of the main world came back with the mode of authority waited, and the
+    /// facade carries them again: on `track`, over `lots` lots so far. What `module.status`
+    /// says of the mode waited. One atomic store of the word of both, at each carry.
+    pub fn authority_carried(&self, track: TrackId, lots: u32) {
+        let word = (u64::from(track.to_raw()) << CARRIED_TRACK_SHIFT) | u64::from(lots);
+        self.counts.authority_carried.store(word, Ordering::Release);
+    }
+
+    /// Forgets the carry of the graphs of a mode of authority: a new mode waited, or the mode
+    /// reached.
+    fn forget_carried(&self) {
+        self.counts.authority_carried.store(0, Ordering::Release);
+    }
+
+    /// The main world has the mode of authority it waited for: the graphs built for it are in
+    /// force. Four atomic stores, at that change only.
+    pub(crate) fn authority_reached(&self) {
+        self.counts.authority_waited.store(0, Ordering::Release);
+        self.counts
+            .authority_refused
+            .store(false, Ordering::Release);
+        self.forget_carried();
+    }
+
+    /// The mode of authority the main world waits for.
+    pub(crate) fn authority_waited(&self) -> Option<AuthorityCheck> {
+        authority_of_byte(self.counts.authority_waited.load(Ordering::Acquire))
+    }
+
+    /// Puts `recipe` in its place for the facade, and gives back the one the facade had not
+    /// taken yet, if any: the newer wins.
+    pub(crate) fn post_recipe(&self, recipe: GraphRecipe) -> Option<GraphRecipe> {
+        let older = self.recipe_ready.pop();
+        drop(self.recipe_ready.push(recipe));
+        self.raise(ModuleDemand::RECIPE_READY);
+        older
+    }
+
+    /// A recipe the facade gave back.
+    pub(crate) fn recipe_back(&self) -> Option<GraphRecipe> {
+        self.recipe_back.pop()
+    }
+
+    /// Asks the service of the life `instance` of the module at `place`: nothing for a life
+    /// that ended. One atomic load (the life), one atomic store (the flag of the module), one
+    /// atomic or (the flag of work), and a wake of the conductor only when the word was empty.
+    pub(crate) fn request_service(&self, place: usize, instance: u32) {
+        let Some(entry) = self.entries.get(place) else {
+            return;
+        };
+        if !entry.lives(instance) {
+            return;
+        }
+        // Released by the or of the word of demand that follows, which node S3 acquires
+        // before it takes the flag.
+        entry.service.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    /// What node S3 does in a lot of the main track that came without the host: counted, and
+    /// the sets `settings` changed taken, so that no pass piles up, and noted to be told — every
+    /// set, every field marked — at the first lot that lends the host. A few atomic writes, off
+    /// the steady state: a fault of the facade.
+    pub(crate) fn take_missed(&self, settings: Option<&mut SettingsService>) {
+        let counts = &self.counts;
+        // Counts that `module.status` reads alone: nothing is ordered by them.
+        counts.not_lent.fetch_add(1, Ordering::Relaxed);
+        if let Some(settings) = settings
+            && !settings.take_changed_sets().is_empty()
+        {
+            counts.settings_missed.store(true, Ordering::Release);
+            counts.missed_lots.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Takes the flag of work: whether node S3 had some.
+    pub(crate) fn take_waiting(&self) -> bool {
+        self.take(ModuleDemand::WORK)
+    }
+
+    /// The directory of every module of the engine.
+    pub(crate) fn directory(&self) -> &'static [KnownModule] {
+        self.directory
+    }
+
+    /// The place of the module present `name` in the order of the start.
+    pub fn place_of(&self, name: &str) -> Option<usize> {
+        self.entries.iter().position(|entry| entry.name.0 == name)
+    }
+
+    /// The state of the module `name`: absent when the directory knows it and the program does
+    /// not hold it; `None` when no module of the engine has this name.
+    pub fn state_of(&self, name: &str) -> Option<ModuleState> {
+        match self.place_of(name) {
+            Some(place) => self.entries.get(place).map(BoardEntry::state),
+            None => self.knows(name).then_some(ModuleState::Absent),
+        }
+    }
+
+    /// The reader of the history of the modules.
+    pub fn history(&self) -> &RingReader<ModuleChange> {
+        &self.history
+    }
+
+    /// Deposits the switch `switch` of the module `name` in the queue of the switches, and wakes
+    /// node S3: the host takes it at its next pass and decides it there, with the view of every
+    /// module. Decides nothing: only what does not depend on the state is refused here. Gives
+    /// back the receipt of the request, whose drop says nobody waits for its answer any more;
+    /// `module.get_switch_outcome` reads that answer by the invocation. A few atomic operations,
+    /// nothing allocated.
+    ///
+    /// # Errors
+    ///
+    /// `module.unknown` (no module of the engine has this name), `module.absent` (the program
+    /// does not hold it), `command.permission_denied` (the module needs the scope `admin` to be
+    /// switched, and the switch does not hold it), `command.unavailable` (a reopening, not
+    /// there yet), `module.host_stopped` (the host stopped, or was dropped),
+    /// `module.switches_busy` (every place of the reserve is held).
+    pub fn request(&self, name: &str, switch: Switch) -> Result<SwitchDeposit<'_>, EngineError> {
+        let place = self.checked_place(name, switch)?;
+        let kind = switch.sense.kind();
+        let (Some(switches), Ok(module)) = (&self.switches, u32::try_from(place)) else {
+            return Err(self.not_present(name));
+        };
+        if switches.is_closed() {
+            return Err(host_stopped(name));
+        }
+        let Some(taken) = switches.take_place() else {
+            return Err(reserve_busy(name, switches.for_commands()));
+        };
+        let word = SwitchRequest {
+            module,
+            kind,
+            admin: switch.admin,
+        }
+        .word();
+        match switches.deposit(taken, switch.invocation, word) {
+            Deposit::RefusedClosed => Err(host_stopped(name)),
+            Deposit::Queued => {
+                self.wake();
+                Ok(SwitchDeposit {
+                    board: self,
+                    used: taken,
+                    subject: module,
+                    armed: true,
+                })
+            }
+        }
+    }
+
+    /// The place of the module `name`, once what does not depend on the state is checked for
+    /// `switch`: the module present, a reopening refused until it is there, the module refused
+    /// when it needs the scope `admin` and the switch does not hold it.
+    fn checked_place(&self, name: &str, switch: Switch) -> Result<usize, EngineError> {
+        let place = self.present_place(name)?;
+        if switch.sense.kind() == SwitchKind::Reopen {
+            return Err(reopen_unavailable(name));
+        }
+        if !switch.admin
+            && self
+                .entries
+                .get(place)
+                .is_some_and(|entry| entry.present.switch_needs_admin)
+        {
+            return Err(admin_refused(name));
+        }
+        Ok(place)
+    }
+
+    /// The wait of the request whose receipt was handed as `noted` ended: the place is given
+    /// back when the host answered it, or by the host when it answers. Once per request; a
+    /// word no request holds changes nothing.
+    pub fn reader_gone(&self, noted: u64) {
+        if let Some(switches) = &self.switches {
+            switches.reader_gone(PlaceUse::of_word(noted));
+        }
+    }
+
+    /// The reader of the ring of the outcomes, which the host alone writes at each answer.
+    pub fn outcomes(&self) -> &RingReader<OutcomeRecord> {
+        &self.outcomes
+    }
+
+    /// What the switch `switch` of the module `name` would do, on the state the host published
+    /// last: the modules it would switch, in the order they would be — the order of the start
+    /// to switch on, its reverse to switch off —, or the refusal the rules would give. Asks
+    /// nothing. A walk of the links, at a command only.
+    ///
+    /// # Errors
+    ///
+    /// Those of `request` that do not depend on the state, and `module.blocked` (the module is
+    /// asked on and blocked), `module.required` (modules asked on require it, and `cascade`
+    /// is not asked: the error names them), `command.permission_denied` (a module whose demand
+    /// would change needs the scope `admin`, and the switch does not hold it).
+    pub fn plan(&self, name: &str, switch: Switch) -> Result<Vec<ModuleName>, EngineError> {
+        let place = self.checked_place(name, switch)?;
+        let places = match switch.sense {
+            SwitchSense::On | SwitchSense::Reopen => self.plan_on(place, switch.admin)?,
+            SwitchSense::Off { cascade } => self.plan_off(place, cascade, switch.admin)?,
+        };
+        Ok(places
+            .iter()
+            .filter_map(|&at| self.entries.get(at).map(|entry| entry.name))
+            .collect())
+    }
+
+    /// The plan of a switch-on of the module at `place`: nothing when it is asked on and runs;
+    /// refused when it is asked on and blocked; else the module and its requirements at any
+    /// depth whose demand is withdrawn — refused when one needs `admin` without it —, those
+    /// not running, in the order of the start.
+    fn plan_on(&self, place: usize, admin: bool) -> Result<Vec<usize>, EngineError> {
+        let entry = self
+            .entries
+            .get(place)
+            .ok_or_else(|| self.not_present(""))?;
+        let (byte, blocked) = entry.snapshot();
+        if entry.asked_on() {
+            match byte {
+                StateByte::On => return Ok(Vec::new()),
+                StateByte::Blocked => {
+                    let (capability, head) =
+                        blocked.map_or((None, 0), |by| (by.capability, by.head));
+                    return Err(blocked_refused(entry.name.0, capability, head));
+                }
+                StateByte::Off | StateByte::Starting | StateByte::Stopping => {}
+            }
+        }
+        let reached = self.reach(
+            place,
+            |entry| entry.requires.as_slice(),
+            |entry| !entry.asked_on(),
+        );
+        if !admin
+            && let Some(needs) = (0..self.entries.len()).find(|&at| {
+                reached[at]
+                    && self
+                        .entries
+                        .get(at)
+                        .is_some_and(|entry| entry.present.switch_needs_admin)
+            })
+        {
+            let name = self.entries.get(needs).map_or("", |entry| entry.name.0);
+            return Err(admin_refused(name));
+        }
+        Ok((0..self.entries.len())
+            .filter(|&at| {
+                reached[at]
+                    && self
+                        .entries
+                        .get(at)
+                        .is_some_and(|entry| entry.byte() != StateByte::On)
+            })
+            .collect())
+    }
+
+    /// The plan of a switch-off of the module at `place`: nothing when it is not asked on and
+    /// off; refused while modules asked on require it, without `cascade` (the error names
+    /// them); else the module and, under `cascade`, those dependents — refused when one whose
+    /// demand would change needs `admin` without it —, those not off, in the reverse order of
+    /// the start.
+    fn plan_off(
+        &self,
+        place: usize,
+        cascade: bool,
+        admin: bool,
+    ) -> Result<Vec<usize>, EngineError> {
+        let entry = self
+            .entries
+            .get(place)
+            .ok_or_else(|| self.not_present(""))?;
+        if !entry.asked_on() && entry.byte() == StateByte::Off {
+            return Ok(Vec::new());
+        }
+        let mut reached = self.reach(
+            place,
+            |entry| entry.required_by.as_slice(),
+            |entry| entry.asked_on(),
+        );
+        // The module itself is switched off whatever its demand.
+        if let Some(flag) = reached.get_mut(place) {
+            *flag = true;
+        }
+        // In the reverse order of the sort, as the answer names them: the order of a switch-off.
+        let dependents: Vec<usize> = (0..self.entries.len())
+            .rev()
+            .filter(|&at| at != place && reached[at])
+            .collect();
+        if !cascade && !dependents.is_empty() {
+            let names: Vec<&str> = dependents
+                .iter()
+                .filter_map(|&at| self.entries.get(at).map(|entry| entry.name.0))
+                .collect();
+            return Err(required_refused(entry.name.0, &names));
+        }
+        // Past the refusal, a switch-off without `cascade` reached its module alone.
+        if !admin
+            && let Some(needs) = (0..self.entries.len()).find(|&at| {
+                reached[at]
+                    && self.entries.get(at).is_some_and(|other| {
+                        other.present.switch_needs_admin && (at != place || other.asked_on())
+                    })
+            })
+        {
+            let name = self.entries.get(needs).map_or("", |entry| entry.name.0);
+            return Err(admin_refused(name));
+        }
+        Ok((0..self.entries.len())
+            .rev()
+            .filter(|&at| {
+                reached[at]
+                    && self
+                        .entries
+                        .get(at)
+                        .is_some_and(|entry| entry.byte() != StateByte::Off)
+            })
+            .collect())
+    }
+
+    /// The places reached from `place` by the links `next` gives, the walk starting from
+    /// `place` whatever it is and going on only through the places where `kept` holds, each
+    /// marked where `kept` holds — `place` too: one flag per place.
+    fn reach(
+        &self,
+        place: usize,
+        next: fn(&BoardEntry) -> &[usize],
+        kept: fn(&BoardEntry) -> bool,
+    ) -> Vec<bool> {
+        let mut seen = vec![false; self.entries.len()];
+        let mut reached = vec![false; self.entries.len()];
+        let mut stack = vec![place];
+        while let Some(at) = stack.pop() {
+            if seen.get(at).copied().unwrap_or(true) {
+                continue;
+            }
+            seen[at] = true;
+            let Some(entry) = self.entries.get(at) else {
+                continue;
+            };
+            let marked = kept(entry);
+            reached[at] = marked;
+            if marked || at == place {
+                stack.extend(next(entry).iter().copied());
+            }
+        }
+        reached
+    }
+
+    /// What `module.get_switch_outcome` finds for the request of `invocation`: in the places
+    /// first — each read whole between two reads of its word —, then in the ring of the
+    /// outcomes, its bits written into `named` (⌈N/64⌉ words). A walk of the places and of the
+    /// ring, at a command only; nothing allocated.
+    pub(crate) fn find_switch(&self, invocation: u64, named: &mut [u64]) -> SwitchFound {
+        if let Some(switches) = &self.switches {
+            let places = u32::try_from(switches.len()).unwrap_or(u32::MAX);
+            for rank in 0..places {
+                match switches.read_by_invocation(rank, invocation, named) {
+                    PlaceRead::Elsewhere => {}
+                    PlaceRead::Moved => break,
+                    PlaceRead::Deposited { request } => {
+                        return SwitchFound::NotApplied {
+                            module: SwitchRequest::of_word(request).module,
+                        };
+                    }
+                    PlaceRead::Taken { request } => {
+                        return SwitchFound::Waiting {
+                            module: SwitchRequest::of_word(request).module,
+                        };
+                    }
+                    PlaceRead::Answered { request, outcome } => {
+                        return SwitchFound::Answered {
+                            module: SwitchRequest::of_word(request).module,
+                            held: outcome,
+                        };
+                    }
+                }
+            }
+        }
+        match find_outcome(&self.outcomes, invocation, self.entries.len(), named) {
+            RingFound::Whole(held) => SwitchFound::Answered {
+                module: OutcomeHead::of_held(held).map_or(u32::MAX, |head| head.module),
+                held,
+            },
+            RingFound::NotFound { lost } => SwitchFound::NotFound { lost },
+        }
+    }
+
+    /// Whether a module of the engine is named `name`.
+    fn knows(&self, name: &str) -> bool {
+        self.directory.iter().any(|known| known.name.0 == name)
+    }
+
+    /// The place of the module present `name`.
+    ///
+    /// # Errors
+    ///
+    /// `module.absent` or `module.unknown`.
+    pub(crate) fn present_place(&self, name: &str) -> Result<usize, EngineError> {
+        self.place_of(name).ok_or_else(|| self.not_present(name))
+    }
+
+    /// The error of a module not present: absent when the directory knows it, unknown
+    /// otherwise.
+    pub(crate) fn not_present(&self, name: &str) -> EngineError {
+        if self.knows(name) {
+            EngineError::new(
+                codes::ABSENT,
+                t3dd_base::message!(
+                    "the module {module} is not in this program",
+                    module = name;
+                    hint = "take the module {module} in the project (project.module.add), then build the game again"
+                ),
+            )
+        } else {
+            EngineError::new(
+                codes::UNKNOWN,
+                t3dd_base::message!(
+                    "no module of the engine is named {module}",
+                    module = name;
+                    hint = "module.list gives the modules of the engine"
+                ),
+            )
+        }
+    }
+}
+
+/// What a switch of a module asks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Switch {
+    /// On, off, or open again.
+    pub sense: SwitchSense,
+    /// Whether the session that asks holds the scope `admin`.
+    pub admin: bool,
+    /// The invocation that asks, 0 for none.
+    pub invocation: u64,
+}
+
+/// The sense of a switch.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SwitchSense {
+    /// Switch the module on, with what it requires.
+    On,
+    /// Switch the module off; under `cascade`, with the modules asked on that require it.
+    Off {
+        /// Switch off as well the modules asked on that require it.
+        cascade: bool,
+    },
+    /// Open the module again, with its dependents running: refused until the reopening is
+    /// there (`command.unavailable`).
+    Reopen,
+}
+
+impl SwitchSense {
+    /// The kind a request carries.
+    const fn kind(self) -> SwitchKind {
+        match self {
+            Self::On => SwitchKind::Enable,
+            Self::Off { cascade: false } => SwitchKind::Disable,
+            Self::Off { cascade: true } => SwitchKind::DisableCascade,
+            Self::Reopen => SwitchKind::Reopen,
+        }
+    }
+}
+
+/// The receipt of a request deposited: its place, the use of that place, and the module it
+/// names. Not to clone: dropped, it says nobody waits for the answer any more, and the place
+/// comes back once the host answered; handed to a wait (`hand_to_wait`), the wait takes that
+/// duty.
+#[derive(Debug)]
+pub struct SwitchDeposit<'a> {
+    board: &'a ModuleBoard,
+    used: PlaceUse,
+    subject: u32,
+    /// Whether its drop says the reader gone: not once handed to a wait.
+    armed: bool,
+}
+
+impl SwitchDeposit<'_> {
+    /// The module the request names, by its place in the order of the start: the subject of
+    /// the events that answer it.
+    pub fn subject(&self) -> u32 {
+        self.subject
+    }
+
+    /// The receipt as one word — the rank of the place on 16 bits, its use count on 48 —,
+    /// which the wait of the command keeps and gives back by `ModuleBoard::reader_gone` at its
+    /// end, whatever the end.
+    pub fn hand_to_wait(mut self) -> u64 {
+        self.armed = false;
+        self.used.word()
+    }
+}
+
+impl Drop for SwitchDeposit<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.board.reader_gone(self.used.word());
+        }
+    }
+}
+
+/// What a search of a request by its invocation found (`module.get_switch_outcome`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SwitchFound {
+    /// Deposited, not taken by the host yet, naming the module at that place.
+    NotApplied { module: u32 },
+    /// Applied, waiting on the module at that place.
+    Waiting { module: u32 },
+    /// Answered: the four words of its outcome, its bits written into the buffer given; the
+    /// module it names, read from its place or from the head kept in the ring — `u32::MAX`
+    /// when that head does not read back.
+    Answered {
+        module: u32,
+        held: [u64; super::switch_queue::HELD_OUTCOME_WORDS],
+    },
+    /// Neither in the places nor in the ring, with the records the ring lost.
+    NotFound { lost: u64 },
+}
+
+/// The refusal of a reopening, not there yet.
+fn reopen_unavailable(name: &str) -> EngineError {
+    EngineError::new(
+        t3dd_command::codes::UNAVAILABLE,
+        t3dd_base::message!(
+            "the module {module} cannot be opened again yet: the reopening of a module is not in this engine",
+            module = name;
+            hint = "switch the module off, then on"
+        ),
+    )
+}
+
+/// The refusal of a switch of the module `name`, which needs the scope `admin`, without it.
+pub(crate) fn admin_refused(name: &str) -> EngineError {
+    EngineError::new(
+        t3dd_command::codes::PERMISSION_DENIED,
+        t3dd_base::message!(
+            "switching the module {module} needs the scope admin, which this switch does not hold: the switch is refused",
+            module = name;
+            hint = "switch the module {module} at the launch, by its initial state, or from a session that holds the scope admin"
+        ),
+    )
+}
+
+/// The refusal of a switch of the module `name`, the host of the modules being stopped.
+pub(crate) fn host_stopped(name: &str) -> EngineError {
+    EngineError::new(
+        codes::HOST_STOPPED,
+        t3dd_base::message!(
+            "the switch of the module {module} is refused: the host of the modules stopped",
+            module = name
+        ),
+    )
+}
+
+/// The refusal of a switch of the module `name`, the `places` places of the reserve held.
+fn reserve_busy(name: &str, places: usize) -> EngineError {
+    EngineError::new(
+        codes::SWITCHES_BUSY,
+        t3dd_base::message!(
+            "the switch of the module {module} is refused: the {places} places the commands take for the switches are all held, by switches not answered yet or whose answer is not read yet",
+            module = name,
+            places = places;
+            hint = "try again once the modules switching have finished"
+        ),
+    )
+}
+
+/// The refusal of a switch of the module `name` — off under `off` —, its list holding already
+/// `module.switch_requests_per_module` switches of that sense.
+pub(crate) fn list_busy(name: &str, off: bool) -> EngineError {
+    EngineError::new(
+        codes::SWITCHES_BUSY,
+        t3dd_base::message!(
+            "the switch of the module {module} is refused: as many switches {sense} as module.switch_requests_per_module allows wait on it already",
+            module = name,
+            sense = if off { "off" } else { "on" };
+            hint = "try again once the module has finished switching"
+        ),
+    )
+}
+
+/// The refusal of a switch-on of the module `name`, asked on and blocked: it misses
+/// `capability`; or, the name not kept, the capability the head of whose hash is `head`, which
+/// the journal names.
+pub(crate) fn blocked_refused(name: &str, capability: Option<&str>, head: u64) -> EngineError {
+    let message = match capability {
+        Some(capability) => t3dd_base::message!(
+            "the module {module} is asked on already and waits, blocked: it misses {capability}",
+            module = name,
+            capability = capability;
+            hint = "the journal says why; it starts once what it misses comes"
+        ),
+        None => t3dd_base::message!(
+            "the module {module} is asked on already and waits, blocked: it misses a capability whose name was not kept, the head of its hash being {head}; the journal names it",
+            module = name,
+            head = head;
+            hint = "the journal says why; it starts once what it misses comes"
+        ),
+    };
+    EngineError::new(codes::BLOCKED, message)
+}
+
+/// The refusal of a switch-off of the module `name`, required by the modules asked on `by`.
+pub(crate) fn required_refused(name: &str, by: &[&str]) -> EngineError {
+    EngineError::new(
+        codes::REQUIRED,
+        t3dd_base::message!(
+            "the module {module} is required by modules asked on: {modules}",
+            module = name,
+            modules = by.join(", ");
+            hint = "switch them off first, or ask the cascade"
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::num::NonZeroUsize;
+
+    use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, SessionSeed};
+    use t3dd_collections::SequencedRing;
+    use t3dd_command::{
+        Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder, ShippedOutput,
+    };
+
+    use super::{BoardEntry, DeclaredNames, ModuleBoard};
+    use crate::commands::{name_head, status_of};
+    use crate::contract::{
+        InitialState, ModuleDefinition, PreparedModule, PresentModule, RunningModule,
+    };
+    use crate::declarations::ModuleDeclarations;
+    use crate::fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint};
+    use crate::prepare::PrepareContext;
+
+    /// A module that is never prepared: the board alone is under test.
+    struct Unprepared;
+
+    impl ModuleDefinition for Unprepared {
+        fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+            Ok(ModuleDeclarations::new())
+        }
+
+        fn prepare(
+            &self,
+            _context: &mut PrepareContext<'_>,
+        ) -> Result<Box<dyn PreparedModule>, EngineError> {
+            Err(EngineError::new(
+                crate::codes::STEP_FAILED,
+                t3dd_base::message!("never prepared"),
+            ))
+        }
+    }
+
+    static UNPREPARED: Unprepared = Unprepared;
+
+    static PRESENT: PresentModule = PresentModule {
+        name: ModuleName("waiting_part"),
+        extra_domains: &[],
+        requires: &[],
+        hosts: HostSet::of(&[HostKind::Game]),
+        switch_needs_admin: false,
+        needs: &[],
+        initial_state: InitialState {
+            development: true,
+            shipped: true,
+        },
+        module: &UNPREPARED,
+        reloadable: false,
+        fingerprint: LoadFingerprint {
+            toolchain: [0; FINGERPRINT_PART_BYTES],
+            build_options: [0; FINGERPRINT_PART_BYTES],
+            api_catalog: [0; FINGERPRINT_PART_BYTES],
+        },
+    };
+
+    /// The ranks of the sets the core is told of, shared with the test.
+    struct ToldRanks(std::sync::Arc<std::sync::Mutex<Vec<usize>>>);
+
+    impl crate::host::CoreSettingsSink for ToldRanks {
+        fn sets_changed(&mut self, sets: &[usize], _registry: &t3dd_settings::SettingsRegistry) {
+            if let Ok(mut told) = self.0.lock() {
+                told.extend_from_slice(sets);
+            }
+        }
+    }
+
+    /// The values the hosts of the tests run with.
+    fn host_values() -> crate::host::ModuleHostValues {
+        crate::host::ModuleHostValues {
+            history_records: NonZeroUsize::MIN,
+            install_budget_fraction: 0.25,
+            prepare_warn: t3dd_base::NanoDuration(1),
+            max_dedicated_threads: 1,
+            switch_requests_per_module: 4,
+            switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(63),
+            blocked_reasons_kept: 16,
+        }
+    }
+
+    static DIAMOND_TOP: PresentModule = PresentModule {
+        name: ModuleName("diamond_top"),
+        ..PRESENT
+    };
+    static DIAMOND_LEFT: PresentModule = PresentModule {
+        name: ModuleName("diamond_left"),
+        requires: &["diamond_top"],
+        ..PRESENT
+    };
+    static DIAMOND_RIGHT: PresentModule = PresentModule {
+        name: ModuleName("diamond_right"),
+        requires: &["diamond_top"],
+        ..PRESENT
+    };
+    static DIAMOND_BOTTOM: PresentModule = PresentModule {
+        name: ModuleName("diamond_bottom"),
+        requires: &["diamond_left", "diamond_right"],
+        ..PRESENT
+    };
+    static DIAMOND_ASIDE: PresentModule = PresentModule {
+        name: ModuleName("diamond_aside"),
+        ..PRESENT
+    };
+
+    /// A switch-on that fails fails, once each, every module that requires it and waits — both
+    /// sides of a diamond and its bottom, never a module aside — in room the declaration
+    /// reserved: nothing allocated, as at a panic.
+    #[test]
+    fn a_failed_start_fails_its_dependents_without_allocation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut host = crate::host::ModuleHost::declare(
+            &[
+                &DIAMOND_TOP,
+                &DIAMOND_LEFT,
+                &DIAMOND_RIGHT,
+                &DIAMOND_BOTTOM,
+                &DIAMOND_ASIDE,
+            ],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
+        for place in 0..host.board.entries.len() {
+            host.tell(
+                crate::host::switch_rules::HostEvent::AskedByHost(place),
+                None,
+                None,
+                None,
+            );
+        }
+        let top = host
+            .board
+            .place_of("diamond_top")
+            .ok_or("the top is present")?;
+        let counted = allocation_counter::measure(|| {
+            host.fail_start(top, crate::codes::REQUIREMENT_FAILED, None, None);
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        let mut still_asked: Vec<&str> = host
+            .board
+            .entries
+            .iter()
+            .filter(|entry| entry.asked_on())
+            .map(|entry| entry.name.0)
+            .collect();
+        still_asked.sort_unstable();
+        assert_eq!(still_asked, ["diamond_aside"]);
+        Ok(())
+    }
+
+    /// The facts of the host of the tests.
+    fn host_facts() -> HostFacts {
+        HostFacts {
+            kind: HostKind::Game,
+            profile: HostProfile::Development,
+            output: ShippedOutput::Development,
+            capabilities: Capabilities::NONE,
+            caller_may_wait: true,
+            session_seed: SessionSeed(0x5e),
+            steps_per_second: 120,
+            project_fingerprint: 0x5e7,
+        }
+    }
+
+    /// A frozen registry of the commands, without a command.
+    fn empty_commands() -> Result<t3dd_command::Registry, Box<dyn std::error::Error>> {
+        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+        Ok(RegistryBuilder::new(&[], &settings, host_facts()).freeze()?)
+    }
+
+    /// An empty world, on a machine given rather than read.
+    fn test_world() -> Result<t3dd_ecs::World, Box<dyn std::error::Error>> {
+        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
+        let rules = t3dd_ecs::EcsRules::with_rules(t3dd_ecs::EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        });
+        Ok(t3dd_ecs::World::new(&types, &rules)?)
+    }
+
+    /// A module of the tests that declares the sets and the systems it is given, and is never
+    /// prepared: the test gives the host its running value.
+    struct Declaring {
+        sets: &'static [&'static t3dd_settings::SettingSetDecl],
+        systems: &'static [&'static t3dd_ecs::SystemDecl],
+    }
+
+    impl ModuleDefinition for Declaring {
+        fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+            let mut declared = ModuleDeclarations::new();
+            for &set in self.sets {
+                declared.settings(set);
+            }
+            for &system in self.systems {
+                declared.system(system);
+            }
+            Ok(declared)
+        }
+
+        fn prepare(
+            &self,
+            context: &mut PrepareContext<'_>,
+        ) -> Result<Box<dyn PreparedModule>, EngineError> {
+            UNPREPARED.prepare(context)
+        }
+    }
+
+    /// A system of the tests, never built: only its node is under test.
+    static IDLE_SYSTEM: t3dd_ecs::SystemDecl = t3dd_ecs::SystemDecl {
+        name: "systemic.idle",
+        module: "systemic",
+        build: never_built,
+        exclusive: false,
+        always: false,
+        order: &[],
+        phase: None,
+        classes: t3dd_ecs::SystemClasses {
+            predicted: false,
+            cosmetic: false,
+            derived: false,
+        },
+        family: None,
+        touches: None,
+        destroys_with: None,
+        passes: None,
+    };
+
+    fn never_built(
+        _setup: &t3dd_ecs::SystemSetup<'_>,
+    ) -> Result<t3dd_ecs::BuiltSystem, t3dd_ecs::EcsError> {
+        Err(t3dd_ecs::EcsError::Busy)
+    }
+
+    /// What a module running of the tests was told of its sets: the calls, and whether each
+    /// marked every field.
+    struct SetsTold {
+        calls: core::sync::atomic::AtomicUsize,
+        every_field: AtomicBool,
+    }
+
+    impl SetsTold {
+        const fn new() -> Self {
+            Self {
+                calls: core::sync::atomic::AtomicUsize::new(0),
+                every_field: AtomicBool::new(true),
+            }
+        }
+    }
+
+    /// A module running of the tests, given to the host by the test: it notes what it is told
+    /// of its sets.
+    struct Noting {
+        told: &'static SetsTold,
+    }
+
+    impl RunningModule for Noting {
+        fn trim(&mut self, _scope: t3dd_alloc::TrimScope, _report: &mut t3dd_alloc::TrimReport) {}
+
+        fn settings_changed(
+            &mut self,
+            set: &'static t3dd_settings::SettingSetDecl,
+            changed: &t3dd_settings::FieldBits,
+            _values: &dyn t3dd_settings::SettingSetValue,
+            _ctx: &mut crate::contract::ServiceContext<'_>,
+        ) {
+            self.told.calls.fetch_add(1, Ordering::AcqRel);
+            if changed.iter().count() != set.settings.len() {
+                self.told.every_field.store(false, Ordering::Release);
+            }
+        }
+
+        fn stop(self: Box<Self>, _context: &mut crate::output::StopContext<'_>) {}
+    }
+
+    /// Gives the host the module at `place` running `running`, as its installation leaves it:
+    /// asked on, its flag present, its state on.
+    fn run_as_installed(
+        host: &mut crate::host::ModuleHost,
+        place: usize,
+        running: Box<dyn RunningModule>,
+    ) {
+        if let Some(module) = host.modules.get_mut(place) {
+            module.phase = crate::host::Phase::On(running);
+            module.presence.set_present();
+        }
+        // The decider is told as the launch and the installation tell it.
+        host.tell(
+            crate::host::switch_rules::HostEvent::AskedByHost(place),
+            None,
+            None,
+            None,
+        );
+        host.tell(
+            crate::host::switch_rules::HostEvent::Installed(place),
+            None,
+            None,
+            None,
+        );
+    }
+
+    /// The settings of the module of the tests that keeps a set.
+    #[derive(Clone, Debug, PartialEq, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+    #[reflect(name = "keeper.settings", version = 1, default)]
+    #[settings(domain = "keeper", group = none)]
+    pub(crate) struct KeeperSettings {
+        /// A width of the tests
+        #[reflect(range(1..=64), unit = "none")]
+        #[setting(default = 8, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author, takes_effect = next_boundary)]
+        pub(crate) width: u32,
+    }
+
+    static KEEPER: Declaring = Declaring {
+        sets: &[KeeperSettings::DECL],
+        systems: &[],
+    };
+    static KEEPER_TOLD: SetsTold = SetsTold::new();
+    static KEEPER_PRESENT: PresentModule = PresentModule {
+        name: ModuleName("keeper"),
+        module: &KEEPER,
+        ..PRESENT
+    };
+    static SYSTEMIC: Declaring = Declaring {
+        sets: &[],
+        systems: &[&IDLE_SYSTEM],
+    };
+
+    /// The margin of the threads the test writes, in milliseconds: not the default.
+    const WRITTEN_GRACE_MS: u64 = 9;
+
+    /// Fixed (structure): the invocation and the source of the write of the test.
+    const WRITE_INVOCATION: u64 = 1;
+    const SAVES_SOURCE: u32 = 7;
+
+    /// A lot of the main track that came without the host loses no set: the sets changed are
+    /// taken, so that no pass piles up, and counted; the first service of the host that is lent
+    /// the registry tells the core of every set.
+    #[test]
+    fn a_lot_without_the_host_loses_no_set() -> Result<(), Box<dyn std::error::Error>> {
+        use t3dd_settings::{EntryValue, SettingTarget, SettingValue, SettingsEntry, Source};
+
+        let commands = empty_commands()?;
+        let mut builder =
+            t3dd_settings::SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        // The keys of `module.*.initial_state` first: a keyed set is refused before its keys.
+        builder.declare_keys("modules", &[]);
+        builder.add_set(
+            ModuleName("module"),
+            crate::settings::ModuleStateSettings::DECL,
+        )?;
+        builder.add_set(ModuleName("keeper"), KeeperSettings::DECL)?;
+        let (registry, _) = builder.freeze()?;
+        let compiler = registry.profile_compiler();
+        let mut service = t3dd_settings::commands::SettingsService::new(
+            registry,
+            compiler,
+            t3dd_command::CallSource::interface(SAVES_SOURCE).id(),
+        );
+        let mut host = crate::host::ModuleHost::declare(
+            &[&KEEPER_PRESENT],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
+        run_as_installed(&mut host, 0, Box::new(Noting { told: &KEEPER_TOLD }));
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        host.set_core_settings(Box::new(ToldRanks(std::sync::Arc::clone(&told))));
+        service.apply(
+            WRITE_INVOCATION,
+            SettingsEntry::Write(t3dd_settings::WriteRequest {
+                target: SettingTarget::Name(Box::from("module.thread_stop_grace_ms")),
+                value: EntryValue::Value(SettingValue::Unsigned(WRITTEN_GRACE_MS)),
+                source: Source::Session,
+                dry_run: false,
+            }),
+        );
+        service.close_pass(&commands);
+        let board = host.board();
+        board.take_missed(Some(&mut service));
+        assert!(service.take_changed_sets().is_empty(), "no pass piles up");
+        let counts = &board.counts;
+        assert!(counts.settings_missed.load(Ordering::Acquire));
+        assert_eq!(counts.missed_lots.load(Ordering::Acquire), 1);
+        assert_eq!(counts.not_lent.load(Ordering::Acquire), 1);
+        let mut world = test_world()?;
+        let mut ctx = crate::contract::ServiceContext {
+            track: t3dd_base::TrackId::from_raw(0),
+            world: &mut world,
+        };
+        let set_count = service.registry().set_count();
+        host.serve(
+            &mut ctx,
+            crate::host::ServeLent {
+                settings: Some(&mut service),
+                budget: None,
+            },
+        );
+        let told: Vec<usize> = told.lock().map(|told| told.clone()).unwrap_or_default();
+        assert_eq!(told, (0..set_count).collect::<Vec<_>>(), "every set told");
+        // The module running is told of its one set, every field marked.
+        assert_eq!(KEEPER_TOLD.calls.load(Ordering::Acquire), 1);
+        assert!(KEEPER_TOLD.every_field.load(Ordering::Acquire));
+        // The margin of the threads the lot without the host changed is in force.
+        assert_eq!(host.grace, super::super::waiting::millis(WRITTEN_GRACE_MS));
+        assert!(!counts.settings_missed.load(Ordering::Acquire));
+        Ok(())
+    }
+
+    static SYSTEMIC_TOLD: SetsTold = SetsTold::new();
+    static SYSTEMIC_PRESENT: PresentModule = PresentModule {
+        name: ModuleName("systemic"),
+        module: &SYSTEMIC,
+        ..PRESENT
+    };
+
+    /// A module stopped by node S3 plans nothing in the graphs of the recipe: the flag of
+    /// presence the recipe gives each node of the module — the one the node of the compiled
+    /// graph shares — reads absent once node S3 stopped it, present before.
+    #[test]
+    fn stopped_module_node_plans_nothing() -> Result<(), Box<dyn std::error::Error>> {
+        let mut host = crate::host::ModuleHost::declare(
+            &[&SYSTEMIC_PRESENT],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
+        let mut world = test_world()?;
+        let target = t3dd_frame::step::OwnedStepTarget {
+            world: world.id(),
+            types: std::sync::Arc::new(t3dd_ecs::TypeRegistry::new().freeze()?),
+            authority: t3dd_ecs::AuthorityCheck::Off,
+            settings: t3dd_frame::step::OwnedStepSettings {
+                index: std::sync::Arc::new(t3dd_settings::DeclIndex::default()),
+                counts: Vec::new(),
+            },
+        };
+        let recipe = host.launch_recipe(target, 0)?;
+        let carried: Vec<t3dd_tasks::ModulePresence> = recipe
+            .parts
+            .iter()
+            .flat_map(|part| part.systems.iter())
+            .filter_map(|system| system.presence.clone())
+            .collect();
+        assert_eq!(carried.len(), 1, "one node of the module");
+        run_as_installed(
+            &mut host,
+            0,
+            Box::new(Noting {
+                told: &SYSTEMIC_TOLD,
+            }),
+        );
+        assert!(carried.iter().all(t3dd_tasks::ModulePresence::is_present));
+        let off = super::Switch {
+            sense: super::SwitchSense::Off { cascade: false },
+            admin: true,
+            invocation: WRITE_INVOCATION,
+        };
+        drop(host.board.request("systemic", off)?);
+        let mut ctx = crate::contract::ServiceContext {
+            track: t3dd_base::TrackId::from_raw(0),
+            world: &mut world,
+        };
+        let report = host.serve(
+            &mut ctx,
+            crate::host::ServeLent {
+                settings: None,
+                budget: None,
+            },
+        );
+        assert_eq!(report.stopped, 1, "{report:?}");
+        assert!(carried.iter().all(|presence| !presence.is_present()));
+        Ok(())
+    }
+
+    /// The reads of the test, each while the writer writes: a bound of the test, not a value
+    /// of the engine.
+    const READS: u64 = 2_000;
+
+    /// Sets its flag as it drops: the reader is done, even when an assertion failed.
+    struct DoneOnDrop<'a>(&'a AtomicBool);
+
+    impl Drop for DoneOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    /// One thread writes, in a loop, what a blocked module misses and the last refusal of the
+    /// graphs, without a lock or an allocation, from the moment the reader started until it has
+    /// read `module.status` `READS` times: no read gives a capability whose name and head are
+    /// not of the same one written, nor a code with the generation of another refusal.
+    #[test]
+    fn blocked_capability_and_last_refusal_read_while_they_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let history = SequencedRing::new(NonZeroUsize::MIN);
+        let entry = BoardEntry::new(
+            &PRESENT,
+            0,
+            (Vec::new(), Vec::new()),
+            DeclaredNames::default(),
+            Vec::new(),
+        );
+        let ring = super::super::switch_outcomes::OutcomeRing::new(NonZeroUsize::MIN);
+        let switch = super::SwitchBoard {
+            switches: None,
+            outcomes: ring.reader(),
+            reasons: super::ReasonTable::new(1),
+        };
+        let board = ModuleBoard::new(&[], vec![entry], history.reader(), switch);
+        let registry = empty_commands()?;
+        let capabilities = [
+            (
+                "capability.first",
+                t3dd_collections::intern("capability.first")?,
+            ),
+            (
+                "capability.second",
+                t3dd_collections::intern("capability.second")?,
+            ),
+        ];
+        // What it misses written, then its state blocked, as the host does.
+        if let Some(entry) = board.entries.first() {
+            let (name, id) = capabilities[0];
+            entry.set_blocked(Some(id), name_head(name));
+            entry.publish(super::StateByte::Blocked);
+        }
+        let refusals = [
+            (3_u64, crate::codes::GRAPHS_REFUSED.as_str()),
+            (8_u64, crate::codes::PANICKED.as_str()),
+        ];
+        let started = AtomicBool::new(false);
+        let done = AtomicBool::new(false);
+        let reads = AtomicU64::new(0);
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                let Some(entry) = board.entries.first() else {
+                    return 1;
+                };
+                while !started.load(Ordering::Acquire) && !done.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                let counted = allocation_counter::measure(|| {
+                    let mut turn = 0_u64;
+                    while reads.load(Ordering::Acquire) < READS && !done.load(Ordering::Acquire) {
+                        let at = usize::from(turn % 2 == 1);
+                        let (name, id) = capabilities[at];
+                        entry.set_blocked(Some(id), name_head(name));
+                        let (generation, code) = refusals[at];
+                        board.counts.write_refusal(generation, name_head(code));
+                        turn = turn.wrapping_add(1);
+                    }
+                });
+                counted.count_total
+            });
+            let reader_done = DoneOnDrop(&done);
+            started.store(true, Ordering::Release);
+            while reads.load(Ordering::Acquire) < READS {
+                let status = status_of(&board, &registry);
+                for blocked in &status.blocked {
+                    let together = capabilities.iter().any(|(name, _)| {
+                        blocked.capability == *name && blocked.capability_head == name_head(name)
+                    });
+                    assert!(together, "a capability never written: {blocked:?}");
+                }
+                let pair = (
+                    status.refused_generation,
+                    status.refused_code.as_str(),
+                    status.refused_code_head,
+                );
+                let together = pair == (0, "", 0)
+                    || refusals
+                        .iter()
+                        .any(|&(generation, code)| pair == (generation, code, name_head(code)));
+                assert!(together, "a refusal never written together: {pair:?}");
+                reads.fetch_add(1, Ordering::AcqRel);
+            }
+            drop(reader_done);
+            assert_eq!(writer.join().ok(), Some(0), "the writer allocates nothing");
+        });
+        Ok(())
+    }
+
+    /// The refusal of a blocked module whose capability name was not kept says so, with the
+    /// head of its hash, and sends to the journal — never a capability left empty.
+    #[test]
+    fn a_block_whose_capability_name_was_not_kept_says_it() {
+        let kept = super::blocked_refused("waiting_part", Some("device.gpu"), 7).to_string();
+        assert!(kept.contains("it misses device.gpu"), "{kept}");
+        let lost = super::blocked_refused("waiting_part", None, 7).to_string();
+        assert!(lost.contains("whose name was not kept"), "{lost}");
+        assert!(lost.contains("being 7; the journal names it"), "{lost}");
+    }
+}

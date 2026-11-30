@@ -66,7 +66,7 @@ fn play(observers: bool) -> Result<Played, Box<dyn std::error::Error>> {
     };
     let mut base = 10_u64;
     for round in 0..200_u64 {
-        world.open_step(nodes(base))?;
+        world.open_step(nodes(base), crate::track::next(&world))?;
         // Node 1: every eleventh body moves, one step in three.
         world.enter_node(WorldVersion(base + 1))?;
         let mut rank = 0_u64;

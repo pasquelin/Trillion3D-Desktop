@@ -1,6 +1,7 @@
-//! `dev.hardcoded.check`: no value of behaviour written in the code of the engine
-//! (docs/design/reglages.md §3.15, docs/design/workspace.md §15.4). The step `hardcoded` of
-//! `tools/check.sh` is its call, without an argument: it reads the values of the project.
+//! `dev.hardcoded.check`: no value of behaviour written in the code of the engine, of the
+//! tooling or of the benches (docs/design/reglages.md §3.15, docs/design/workspace.md §15.4).
+//! The step `hardcoded` of `tools/check.sh` is its call, without an argument: it reads the
+//! values of the project.
 
 use t3dd_command::{command_args, command_result, command_set};
 
@@ -20,7 +21,7 @@ pub struct HardcodedArgs {
     pub allowed_literals: Option<Vec<i64>>,
     /// The paths read, relative to the root of the repository, `*` standing for any text within
     /// one part (the setting `dev.hardcoded.paths`): the value of the project, or the default
-    /// of the setting, the code of the engine, when absent.
+    /// of the setting, the code of the engine, of the tooling and of the benches, when absent.
     #[reflect(path)]
     pub paths: Option<Vec<String>>,
     /// The root of the repository to read, an absolute path: another working tree, checked by
@@ -217,7 +218,7 @@ pub mod commands {
     use crate::settings::{self, PROJECT_FILE_INVALID};
 
     t3dd_base::error_code!(
-        /// The code of the engine holds a literal the rule refuses: the result lists each one.
+        /// The code read holds a literal the rule refuses: the result lists each one.
         pub LITERALS_REFUSED = "dev.hardcoded.literals_refused"
     );
     t3dd_base::error_code!(
@@ -225,10 +226,11 @@ pub mod commands {
         pub READ_FAILED = "dev.hardcoded.read_failed"
     );
 
-    /// Check that the code of the engine holds no value of behaviour written as a literal.
+    /// Check that the code read holds no value of behaviour written as a literal.
     ///
     /// Reads, with `syn`, every file of Rust under `dev.hardcoded.paths` (by default the code
-    /// of the engine), the code of tests left out and the bodies of `macro_rules!` read, a call
+    /// of the engine, of the tooling and of the machine side of the benches), the code of tests
+    /// left out and the bodies of `macro_rules!` read, a call
     /// of a macro whose contents read as no expression (`json!`, `quote!`) read token by token,
     /// and refuses every numeric literal in the position of an expression that the rule does
     /// not admit: outside the attributes, the constants whose documentation starts with
@@ -262,7 +264,7 @@ pub mod commands {
         } else {
             Err(CommandError::new(
                 LITERALS_REFUSED,
-                t3dd_base::message!("the code of the engine holds literals the rule of the hard-coded values refuses"; hint = "name each one as a setting, or as a constant documented `Fixed (<kind>): <reason>`; the result lists them"),
+                t3dd_base::message!("the code read holds literals the rule of the hard-coded values refuses"; hint = "name each one as a setting, or as a constant documented `Fixed (<kind>): <reason>`; the result lists them"),
             ))
         }
     }

@@ -128,14 +128,16 @@ pub use decl::{
 };
 pub use endpoint::{CallSource, Grants};
 pub use envelope::{
-    Envelope, MAX_WARNINGS_DEFAULT, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST, MAX_WARNINGS_SETTING,
-    RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings,
+    Envelope, JsonMeasure, MAX_WARNINGS_DEFAULT, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST,
+    MAX_WARNINGS_SETTING, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings,
 };
 pub use error::{CommandError, RegistrationError};
 pub use events::{
     EVENT_PAYLOAD_WORDS, EventRecord, EventSorter, EventsRead, SubscriptionId, TopicId,
 };
-pub use gate::{CallArgs, CallRequest, CallTicket, MAIN_TRACK, RecordedStamp};
+pub use gate::{
+    CallArgs, CallRequest, CallTicket, MAIN_TRACK, REQUEST_KEY_MAX_BYTES, RecordedStamp,
+};
 pub use history::{
     ChangeKey, DocumentAccess, EditExpectations, HistoryBounds, HistoryOutcome, HistoryStore,
     NoDocuments, OpenDocuments, RecordedStep, Step, StepSink, TileDiff, TileTarget, UndoCtx,
@@ -146,8 +148,8 @@ pub use ids::{
     InvocationId, JobId, Revision, SourceId, StepGroup, StepNumber, StepScope,
 };
 pub use jobs::{
-    BackgroundRunner, Checkpoint, JobControl, JobInfo, JobPoll, JobState, JobTask, SpawnRefused,
-    Waiting,
+    BackgroundRunner, Checkpoint, JobControl, JobInfo, JobPoll, JobState, JobTask, NearestWait,
+    SpawnRefused, Waiting,
 };
 #[cfg(feature = "paired-tracks")]
 pub use pair_queue::{PairConsumer, PairQueue, PairSlot};

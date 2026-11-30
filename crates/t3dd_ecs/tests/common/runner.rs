@@ -291,11 +291,15 @@ impl Runner {
 pub fn open_node(last: u32, opened: impl Fn() + Send + Sync + 'static) -> NodeSpec {
     exclusive_node("test.open", move |ctx, input| {
         let world = world_of(input)?;
+        let time = crate::track::next(world);
         world
-            .open_step(VersionRange {
-                start: WorldVersion(ctx.version()),
-                end: WorldVersion(ctx.version() + u64::from(last)),
-            })
+            .open_step(
+                VersionRange {
+                    start: WorldVersion(ctx.version()),
+                    end: WorldVersion(ctx.version() + u64::from(last)),
+                },
+                time,
+            )
             .map_err(fault)?;
         opened();
         Ok(ExclusiveOutcome::Continue)

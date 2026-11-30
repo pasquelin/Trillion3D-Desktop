@@ -18,7 +18,7 @@ use crate::support::{
 #[test]
 fn storage_binding_refused_in_step() -> Outcome {
     let mut world = world(4096)?;
-    world.open_step(nodes(10))?;
+    world.open_step(nodes(10), crate::track::next(&world))?;
     assert!(matches!(
         world.storage_binding(),
         Err(EcsError::ShareInStep)
@@ -37,12 +37,18 @@ fn step_refused_while_binding_open() -> Outcome {
     let mut world = world(4096)?;
     let binding = world.storage_binding()?;
     // The step is neither played nor opened: nothing to close.
-    assert_eq!(world.open_step(nodes(10)), Err(EcsError::BindingOpen));
+    assert_eq!(
+        world.open_step(nodes(10), crate::track::next(&world)),
+        Err(EcsError::BindingOpen)
+    );
     assert_eq!(world.step(), None);
     drop(binding);
-    world.open_step(nodes(10))?;
+    world.open_step(nodes(10), crate::track::next(&world))?;
     // A step does not open twice.
-    assert_eq!(world.open_step(nodes(15)), Err(EcsError::StepOpen));
+    assert_eq!(
+        world.open_step(nodes(15), crate::track::next(&world)),
+        Err(EcsError::StepOpen)
+    );
     Ok(())
 }
 
@@ -62,9 +68,15 @@ fn abandoned_step_leaves_step_state() -> Outcome {
     assert_eq!(world.version(), WorldVersion(14));
     drop(world.storage_binding()?);
     // The next step starts after the boundary of the abandoned one, never before.
-    assert_eq!(world.open_step(nodes(12)), Err(EcsError::VersionOutOfStep));
-    assert_eq!(world.open_step(nodes(14)), Err(EcsError::VersionOutOfStep));
-    world.open_step(nodes(15))?;
+    assert_eq!(
+        world.open_step(nodes(12), crate::track::next(&world)),
+        Err(EcsError::VersionOutOfStep)
+    );
+    assert_eq!(
+        world.open_step(nodes(14), crate::track::next(&world)),
+        Err(EcsError::VersionOutOfStep)
+    );
+    world.open_step(nodes(15), crate::track::next(&world))?;
     // What the abandoned step wrote is not the next step's.
     assert!(!world.written_in(nodes(15), &executed(&[2, 3])));
     Ok(())
@@ -81,10 +93,13 @@ fn versions_never_go_back() -> Outcome {
     assert_eq!(world.version(), WorldVersion(0));
     // A step holds one version at least, after the boundary.
     assert_eq!(
-        world.open_step(step(10, 0)),
+        world.open_step(step(10, 0), crate::track::next(&world)),
         Err(EcsError::VersionOutOfStep)
     );
-    assert_eq!(world.open_step(nodes(0)), Err(EcsError::VersionOutOfStep));
+    assert_eq!(
+        world.open_step(nodes(0), crate::track::next(&world)),
+        Err(EcsError::VersionOutOfStep)
+    );
     in_node(&mut world, 10, 2)?;
     assert_eq!(
         world.enter_node(WorldVersion(11)),
@@ -111,7 +126,10 @@ fn the_boundary_keeps_its_own_version() -> Outcome {
     // marked at it, and no step holds it.
     assert_eq!(world.version(), WorldVersion(14));
     world.create_now(&mut Bundle::at(1.0))?;
-    assert_eq!(world.open_step(nodes(14)), Err(EcsError::VersionOutOfStep));
+    assert_eq!(
+        world.open_step(nodes(14), crate::track::next(&world)),
+        Err(EcsError::VersionOutOfStep)
+    );
     in_node(&mut world, 15, 1)?;
     world.create_now(&mut Bundle::at(2.0))?;
     world.written_in(nodes(15), &executed(&[1]));
@@ -124,7 +142,7 @@ fn the_boundary_keeps_its_own_version() -> Outcome {
     // silence.
     let mut base = 20;
     for _ in 0..40 {
-        world.open_step(nodes(base))?;
+        world.open_step(nodes(base), crate::track::next(&world))?;
         world.written_in(nodes(base), &executed(&[]));
         base += STRIDE;
     }
@@ -176,7 +194,7 @@ fn a_reader_at_the_boundary_misses_nothing() -> Outcome {
         cursor = boundary;
         // The next step never holds the version of the boundary, which the reader keeps.
         assert_eq!(
-            world.open_step(nodes(cursor.0)),
+            world.open_step(nodes(cursor.0), crate::track::next(&world)),
             Err(EcsError::VersionOutOfStep)
         );
         base = cursor.0 + 1;
@@ -200,7 +218,7 @@ fn written_in_cases() -> Outcome {
     let mut base = 10;
 
     // Nothing runs: no.
-    world.open_step(nodes(base))?;
+    world.open_step(nodes(base), crate::track::next(&world))?;
     assert!(!world.written_in(nodes(base), &executed(&[])));
     base += STRIDE;
 
@@ -268,7 +286,7 @@ fn written_in_cases() -> Outcome {
     base += STRIDE;
 
     // Nothing again: no; the writes of the steps before are not this step's.
-    world.open_step(nodes(base))?;
+    world.open_step(nodes(base), crate::track::next(&world))?;
     assert!(!world.written_in(nodes(base), &executed(&[2, 3])));
     Ok(())
 }
@@ -292,9 +310,10 @@ fn written_in_allocates_nothing() -> Outcome {
         base += STRIDE;
     }
     let mut outcome: Result<bool, EcsError> = Ok(false);
+    let time = crate::track::next(&world);
     let allocations = allocation_counter::measure(|| {
         outcome = world
-            .open_step(nodes(base))
+            .open_step(nodes(base), time)
             .map(|()| world.written_in(nodes(base), &ran));
     })
     .count_total;
@@ -365,7 +384,7 @@ fn log_readers_see_every_record_of_their_window() -> Outcome {
     // Without the request, the window of the rule only: an older reader receives a gap,
     // counted.
     world.require_log_window(LogReaderId("test.replay"), 0)?;
-    world.open_step(nodes(base))?;
+    world.open_step(nodes(base), crate::track::next(&world))?;
     world.written_in(nodes(base), &executed(&[]));
     let read = world.log_since(WorldVersion(9), &mut |_, _| {})?;
     assert!(read.gap.is_some());
@@ -387,7 +406,7 @@ fn the_window_counts_the_steps_finished() -> Outcome {
         base += STRIDE;
     }
     // The step under way does not count: the two steps finished are kept whole.
-    world.open_step(nodes(base))?;
+    world.open_step(nodes(base), crate::track::next(&world))?;
     let read = world.log_since(WorldVersion(9), &mut |_, _| {})?;
     assert_eq!(read.gap, None);
     assert_eq!(read.records, 2);
@@ -395,7 +414,7 @@ fn the_window_counts_the_steps_finished() -> Outcome {
     // stay whole.
     world.written_in(nodes(base), &executed(&[]));
     base += STRIDE;
-    world.open_step(nodes(base))?;
+    world.open_step(nodes(base), crate::track::next(&world))?;
     let read = world.log_since(WorldVersion(9), &mut |_, _| {})?;
     assert!(read.gap.is_some_and(|gap| gap.contains(WorldVersion(13))));
     assert_eq!(read.records, 1);
@@ -495,7 +514,7 @@ fn a_step_past_the_bound_is_counted_and_read_at_the_boundary() -> Outcome {
     assert!(read.records > 60_000, "{} records", read.records);
     assert_eq!(last, Some(boundary));
     // Counted once: the next step does not count it again.
-    world.open_step(nodes(15))?;
+    world.open_step(nodes(15), crate::track::next(&world))?;
     world.written_in(nodes(15), &executed(&[]));
     assert_eq!(world.status()?.log_oversized_steps, 1);
     Ok(())
@@ -545,7 +564,7 @@ fn a_change_past_the_bound_out_of_a_step_never_grows_the_log_past_it() -> Outcom
     let mut world = small_log_world()?;
     let holds = world.types().key_of::<Holds>().ok_or("holds")?;
     // A step gone: the boundary is at 14, and a reader of the last node reads from 13.
-    world.open_step(nodes(10))?;
+    world.open_step(nodes(10), crate::track::next(&world))?;
     world.written_in(nodes(10), &executed(&[]));
     let since = WorldVersion(13);
     // A target held by 33 000 sources: its destruction undoes 33 000 links at once, 66 001
@@ -615,7 +634,7 @@ fn a_gap_said_at_the_boundary_is_never_withdrawn() -> Outcome {
     // At the boundary, a destruction of 66 001 records, past the bound: the oldest of them
     // are lost; then the next step opens, and the older segments go.
     world.destroy_now(target)?;
-    world.open_step(nodes(15))?;
+    world.open_step(nodes(15), crate::track::next(&world))?;
     // A reader of the last node of the step before is told it lost versions, counted: the
     // gap the boundary said is never withdrawn by a segment that goes later.
     let read = world.log_since(WorldVersion(13), &mut |_, _| {})?;

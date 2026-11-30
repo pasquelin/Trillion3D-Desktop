@@ -247,6 +247,8 @@ struct InFlight {
     id: Value,
     number: u64,
     cancelled: Weak<AtomicBool>,
+    /// Cancelled by the loss of its connection, not by its client: no job is cancelled for it.
+    lost: bool,
 }
 
 /// How a call in flight ended.
@@ -420,6 +422,7 @@ pub(crate) fn perform(host: &dyn McpHost, call: &PreparedCall) -> Vec<u8> {
     };
     let mut host_call = HostCall::new(name, args);
     host_call.trace = call.trace.as_ref();
+    host_call.cancelled = Some(&call.cancelled);
     host.call(&host_call)
 }
 
@@ -1109,6 +1112,7 @@ impl McpServer {
             id: call.id.clone(),
             number: call.number,
             cancelled: Arc::downgrade(&call.cancelled),
+            lost: false,
         });
     }
 
@@ -1134,8 +1138,10 @@ impl McpServer {
             .find_map(|call| call.cancelled.upgrade());
         if let Some(cancelled) = marked {
             cancelled.store(true, Ordering::Release);
-            // A thread or a task that waits for a place for it leaves the line.
+            // A thread or a task that waits for a place for it leaves the line; a host that
+            // holds it lets it go.
             self.places.wake_waiters();
+            self.host.call_cancelled(&cancelled);
             return None;
         }
         if self.subscriptions.end(id) {
@@ -1144,21 +1150,44 @@ impl McpServer {
         self.take_followed(id)
     }
 
-    /// Takes `call` out of the table of the calls in flight; whether its client cancelled it.
-    fn end(&mut self, call: &PreparedCall) -> bool {
-        if let Some(rank) = self
+    /// The connection ended without its own end (its input or its output failed): every call
+    /// in flight is cancelled, so that none keeps a place or a thread for an answer no one
+    /// reads. A call its client had not cancelled already is marked lost, and the host told:
+    /// its job, if it launched one, is not cancelled, since only a cancellation the client sent
+    /// cancels a job. One already cancelled keeps that cancellation, its job with it, and the
+    /// mark it had; the host is not told again (it was told by the cancellation, or the call
+    /// never passed the gate).
+    pub(crate) fn cancel_every_call(&mut self) {
+        let mut any = false;
+        for in_flight in &mut self.calls {
+            if let Some(cancelled) = in_flight.cancelled.upgrade()
+                && !cancelled.swap(true, Ordering::AcqRel)
+            {
+                in_flight.lost = true;
+                self.host.call_cancelled(&cancelled);
+                any = true;
+            }
+        }
+        if any {
+            self.places.wake_waiters();
+        }
+    }
+
+    /// Takes `call` out of the table of the calls in flight: whether it was cancelled, and
+    /// whether by the loss of its connection rather than by its client.
+    fn end(&mut self, call: &PreparedCall) -> (bool, bool) {
+        let lost = self
             .calls
             .iter()
             .position(|in_flight| in_flight.number == call.number)
-        {
-            self.calls.swap_remove(rank);
-        }
-        call.is_cancelled()
+            .is_some_and(|rank| self.calls.swap_remove(rank).lost);
+        (call.is_cancelled(), lost)
     }
 
     /// Ends `call`, which the host `answered` (`None` when its call failed, or did not happen):
     /// its outcome; for a call its client cancelled, no answer built, and the job this call
-    /// launched alone, to cancel.
+    /// launched alone, to cancel (none for a call its connection lost:
+    /// [`Self::cancel_every_call`]).
     pub(crate) fn complete(
         &mut self,
         call: &PreparedCall,
@@ -1172,8 +1201,11 @@ impl McpServer {
                 .is_some_and(|(uri, _)| self.subscriptions.withdrawn(uri)),
             _ => false,
         };
-        if self.end(call) {
-            return Completion::Cancelled(answered.as_deref().and_then(launched_job));
+        let (cancelled, lost) = self.end(call);
+        if cancelled {
+            return Completion::Cancelled(
+                answered.as_deref().filter(|_| !lost).and_then(launched_job),
+            );
         }
         Completion::Answer(match answered {
             Some(answered) => self.finish(call, &answered, withdrawn),
@@ -1667,6 +1699,39 @@ pub(crate) mod tests {
         fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
             DONE.to_vec()
         }
+    }
+
+    #[test]
+    fn a_call_its_client_cancelled_keeps_its_cancellation_when_its_connection_is_lost()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut server = McpServer::new(Box::new(One), McpSettings::default());
+        let params = json!({"name": "garden.water.run", "arguments": {}});
+        let mut begun = |id: u64| -> Result<PreparedCall, String> {
+            let mut call = server
+                .prepare(&Value::from(id), &params)
+                .map_err(|error| error.message)?;
+            server.begin(&mut call);
+            Ok(call)
+        };
+        let (cancelled, lost) = (begun(1)?, begun(2)?);
+        // The client cancels the first; then the connection is lost, with both in flight.
+        assert_eq!(server.cancel(&Value::from(1)), None);
+        server.cancel_every_call();
+        // Told twice, the loss leaves each mark as it was.
+        server.cancel_every_call();
+        // Both launched a job: the one the client cancelled has its job cancelled, the other
+        // keeps its own.
+        let launched = br#"{"status": "pending", "job": "1v1"}"#.to_vec();
+        let ended = |completion: Completion| match completion {
+            Completion::Cancelled(job) => Ok(job),
+            Completion::Answer(_) => Err("an answer to a cancelled call"),
+        };
+        assert_eq!(
+            ended(server.complete(&cancelled, Some(launched.clone())))?,
+            Some("1v1".to_owned())
+        );
+        assert_eq!(ended(server.complete(&lost, Some(launched)))?, None);
+        Ok(())
     }
 
     #[test]

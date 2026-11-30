@@ -75,11 +75,18 @@ pub struct HardcodedSettings {
     pub allowed_literals: SettingList<i64>,
 
     /// The paths of the code the check reads, relative to the root of the repository, `*`
-    /// standing for any text within one part: by default the code of the crates of the
-    /// engine; the tests, the benches and the tooling have their own data.
+    /// standing for any text within one part: by default the code of the crates of the engine,
+    /// of the tooling (`xtask`, every program of `tools/`) and of the machine side of the
+    /// benches; the tests have their own data. The example of `examples/` and the sources of
+    /// the benches themselves are not read by default.
     #[reflect(length(1..=256), path)]
-    #[setting(default = SettingList::of(&[String::from("crates/*/src")]), machine = none,
-              origin = "reasoning: rule n°4 aims at the engine; the tests, the benches and the tooling have their own data (docs/design/reglages.md §9)",
+    #[setting(default = SettingList::of(&[
+                  String::from("crates/*/src"),
+                  String::from("xtask/src"),
+                  String::from("tools/*/src"),
+                  String::from("bench/shared/src"),
+              ]), machine = none,
+              origin = "reasoning: rule n°4 holds for the engine, the tooling and the machine side of the benches, a program added under tools/ read with no change; the tests have their own data (docs/design/reglages.md §9, docs/design/workspace.md §15.4)",
               sources = "project, session", writer = author)]
     pub paths: SettingList<String>,
 
@@ -226,13 +233,17 @@ fn bench_load_limit_rule(view: &FactView<'_>) -> SettingValue {
     SettingValue::Unsigned(bench_runner::load_limit_rule(&cores))
 }
 
-/// The whole number the machine side of the benches writes as the default of `setting`, read at
-/// compile time: a default that is no whole number stops the compilation, never a 0 in silence.
+/// The whole number the machine side of the benches writes as the default of `setting`, in 32
+/// bits, read at compile time by `bench_runner::whole_default`: a default that is no whole
+/// number stops the compilation, never a 0 in silence.
 const fn machine_number(setting: &bench_runner::SettingName) -> u32 {
-    match u32::from_str_radix(setting.default, 10) {
-        Ok(value) => value,
-        Err(_) => panic!("a default of the machine side of the benches is no whole number"),
-    }
+    machine_bound(bench_runner::whole_default(*setting))
+}
+
+/// The text the machine side of the benches writes as the default of `setting`, read at compile
+/// time by `bench_runner::text_default`: a default that is no text stops the compilation.
+const fn machine_text(setting: &bench_runner::SettingName) -> &'static str {
+    bench_runner::text_default(*setting)
 }
 
 /// The default of `dev.bench.wait_limit_seconds`, that of the machine side.
@@ -249,6 +260,15 @@ const LISTED_DEFAULT: u32 = machine_number(&bench_runner::LISTED);
 
 /// The default of `dev.bench.thermal_pressure_limit`, that of the machine side.
 const THERMAL_LIMIT_DEFAULT: u32 = machine_number(&bench_runner::THERMAL_LIMIT);
+
+/// The default of `dev.bench.same_level_percent`, that of the machine side.
+const SAME_LEVEL_DEFAULT: u32 = machine_number(&bench_runner::SAME_LEVEL);
+
+/// The default of `dev.bench.clock_step_changes`, that of the machine side.
+const CLOCK_STEP_CHANGES_DEFAULT: u32 = machine_number(&bench_runner::CLOCK_STEP_CHANGES);
+
+/// The default of `dev.bench.noise_iqr_permille`, that of the machine side.
+const NOISE_IQR_DEFAULT: u32 = machine_number(&bench_runner::NOISE_IQR);
 
 /// The bound `bound` of a setting of the machine side of the benches, in 32 bits: its width
 /// checked at compile time, so that the conversion never cuts it.
@@ -269,18 +289,47 @@ const POLL_LEAST: u32 = machine_bound(bench_runner::LEAST_POLL_SECONDS);
 /// The most of `dev.bench.thermal_pressure_limit`, that of the machine side.
 const THERMAL_LIMIT_MOST: u32 = machine_bound(bench_runner::MOST_THERMAL_PRESSURE_LIMIT);
 
+/// The most of `dev.bench.same_level_percent`, that of the machine side.
+const SAME_LEVEL_MOST: u32 = machine_bound(bench_runner::MOST_SAME_LEVEL_PERCENT);
+
+/// The least of `dev.bench.clock_step_changes`, that of the machine side.
+const CLOCK_STEP_CHANGES_LEAST: u32 = machine_bound(bench_runner::LEAST_CLOCK_STEP_CHANGES);
+
+/// The least of `dev.bench.noise_iqr_permille`, that of the machine side.
+const NOISE_IQR_LEAST: u32 = machine_bound(bench_runner::LEAST_NOISE_IQR_PERMILLE);
+
+/// The most of `dev.bench.noise_iqr_permille`, that of the machine side.
+const NOISE_IQR_MOST: u32 = machine_bound(bench_runner::MOST_NOISE_IQR_PERMILLE);
+
+/// The most of `dev.bench.clock_step_changes`, that of the machine side.
+const CLOCK_STEP_CHANGES_MOST: u32 = machine_bound(bench_runner::MOST_CLOCK_STEP_CHANGES);
+
 /// The least of `dev.bench.listed_processes`, that of the machine side.
 const LISTED_LEAST: u32 = machine_bound(bench_runner::LEAST_LISTED_PROCESSES);
 
-/// The default of `dev.conformity.threads`, the constant of the conformity check, in 32 bits:
-/// its width checked at compile time, so that the conversion never cuts it.
-const CONFORMITY_THREADS_DEFAULT: u32 = {
+/// A count the conformity check writes, as a default or a bound of one of its settings, in 32
+/// bits: its width checked at compile time, so that the conversion never cuts it.
+const fn conformity_count(count: usize) -> u32 {
     assert!(
-        conformity_check::DEFAULT_THREADS <= u32::MAX as usize,
-        "the default threads of the conformity check hold in 32 bits"
+        count <= u32::MAX as usize,
+        "a count of the conformity check holds in 32 bits"
     );
-    conformity_check::DEFAULT_THREADS as u32
-};
+    count as u32
+}
+
+/// The default of `dev.conformity.threads`, that of the conformity check.
+const CONFORMITY_THREADS_DEFAULT: u32 = conformity_count(conformity_check::DEFAULT_THREADS);
+
+/// The default of `dev.conformity.files_per_batch`, that of the conformity check.
+const FILES_PER_BATCH_DEFAULT: u32 =
+    conformity_count(conformity_check::DEFAULT_FILES_PER_BATCH.get());
+
+/// The least of `dev.conformity.files_per_batch`, that of the conformity check.
+const FILES_PER_BATCH_LEAST: u32 = conformity_count(conformity_check::LEAST_FILES_PER_BATCH);
+
+/// The default of `dev.conformity.header_stem_chars`, that of the conformity check.
+const HEADER_STEM_CHARS_DEFAULT: u32 =
+    conformity_count(conformity_check::DEFAULT_HEADER_STEM_CHARS);
 
 /// The value of the setting `setting` of the machine side as its variable holds it, from the
 /// settings `bench` resolved in `resolved`: the load limit as the rule `auto` when the rule
@@ -318,6 +367,12 @@ pub fn machine_value(
         bench.listed_processes.to_string()
     } else if *setting == bench_runner::THERMAL_LIMIT {
         bench.thermal_pressure_limit.to_string()
+    } else if *setting == bench_runner::SAME_LEVEL {
+        bench.same_level_percent.to_string()
+    } else if *setting == bench_runner::CLOCK_STEP_CHANGES {
+        bench.clock_step_changes.to_string()
+    } else if *setting == bench_runner::NOISE_IQR {
+        bench.noise_iqr_permille.to_string()
     } else {
         return Err(crate::error::Error::Failed {
             message: format!(
@@ -332,7 +387,7 @@ pub fn machine_value(
 
 /// The names the machine side of the benches writes as the default of `setting`.
 fn machine_names(setting: &bench_runner::SettingName) -> SettingList<String> {
-    SettingList::of(&listed_names(setting.default))
+    SettingList::of(&listed_names(machine_text(setting)))
 }
 
 /// The names of the list `text`, as the machine side writes one: an empty text, or an empty
@@ -374,8 +429,11 @@ pub struct BenchSettings {
               sources = "project, session", writer = author)]
     pub poll_seconds: u32,
 
-    /// The pause for the chip to cool after the builds of a bench, before the wait; read by
-    /// the benches of `bench-runner`, not by a series, which builds nothing before its wait.
+    /// The pause for the chip to cool after the builds of a bench, before the wait. A bench
+    /// run by hand reads only its variable of the machine side, `T3DD_BENCH_COOLDOWN_SECONDS`:
+    /// no command of the tool runs a bench with the settings resolved yet, so the value the
+    /// project file gives here does not reach it. Never read by a series, which builds nothing
+    /// before its wait.
     #[reflect(range(0..=u32::MAX), unit = "s")]
     #[setting(default = COOLDOWN_DEFAULT, machine = none,
               origin = "reasoning: the pause of the benches of bench-runner (bench/shared/README.md, « Réglages »)",
@@ -383,7 +441,7 @@ pub struct BenchSettings {
     pub cooldown_seconds: u32,
 
     /// Whether a compiler running is allowed beside a measure; the result says so (DEC-103).
-    #[setting(default = t3dd_base::same_text(bench_runner::ALLOW_COMPILERS.default.as_bytes(),
+    #[setting(default = t3dd_base::same_text(machine_text(&bench_runner::ALLOW_COMPILERS).as_bytes(),
                                                 bench_runner::ALLOWED.as_bytes()),
               machine = none,
               origin = "reasoning: a compiler that runs beside a measure takes its cores (DEC-103)",
@@ -423,6 +481,42 @@ pub struct BenchSettings {
               origin = "standard: the levels of the thermal pressure the systems give, com.apple.system.thermalpressurelevel on macOS, the passive trip points of the thermal zones on Linux and Android (bench/shared/src/thermal.rs)",
               sources = "project, session", writer = author)]
     pub thermal_pressure_limit: u32,
+
+    /// How close, in percent, a value read for a core (its capacity, its highest frequency)
+    /// must be to the greatest of a level to be of that level, where the system gives a value
+    /// for each core rather than its level (Linux, Android): the levels the rule of the load
+    /// limit reads.
+    #[reflect(range(0..=SAME_LEVEL_MOST), unit = "percent")]
+    #[setting(default = SAME_LEVEL_DEFAULT, machine = none,
+              origin = "reasoning: the favoured cores of a chip boost a few percent higher than their level, the levels of a hybrid chip differ by a fifth and over (bench/shared/src/load_limit.rs)",
+              sources = "project, session", writer = author)]
+    pub same_level_percent: u32,
+
+    /// The changes of the clock a bench reads for the step of its clock, in every process of a
+    /// run: read by `prep-ecs`, by the measured programs of `prep-memoire`, `prep-pistes` and
+    /// `prep-temps-rationnel`, by the probe of the benches of the commands, and as the default of
+    /// their own count by `prep-frame-attente` and `prep-reglages-lecture`; the probe of
+    /// `prep-ordonnanceur` keeps its own count. A bench run by hand reads only its variable of the
+    /// machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`: no command of the tool runs a bench with the
+    /// settings resolved yet, so the value the project file gives here does not reach it. Never
+    /// read by a series, which reads no step.
+    #[reflect(range(CLOCK_STEP_CHANGES_LEAST..=CLOCK_STEP_CHANGES_MOST), unit = "count(changes)")]
+    #[setting(default = CLOCK_STEP_CHANGES_DEFAULT, machine = none,
+              origin = "reasoning: enough changes to see both readings of a step that is not a whole number of nanoseconds many times over, read once, out of what is measured (bench/shared/src/clock.rs)",
+              sources = "project", writer = author)]
+    pub clock_step_changes: u32,
+
+    /// The factor of the noise rule of every verdict a bench gives, in thousandths of the
+    /// larger interquartile range of the two values: a gap is read only past it. Read once by
+    /// each process of a bench, and written in the rule of each result. A bench run by hand
+    /// reads only its variable of the machine side, `T3DD_BENCH_NOISE_IQR_PERMILLE`: no command
+    /// of the tool runs a bench with the settings resolved yet, so the value the project file
+    /// gives here does not reach it. Never read by a series, which gives no verdict of the rule.
+    #[reflect(range(NOISE_IQR_LEAST..=NOISE_IQR_MOST), unit = "count(thousandths)")]
+    #[setting(default = NOISE_IQR_DEFAULT, machine = none,
+              origin = "reasoning: the common rule of the reports, two interquartile ranges, so that every report reads verdicts of one rule (DEC-103)",
+              sources = "project", writer = author)]
+    pub noise_iqr_permille: u32,
 }
 
 /// The settings of `dev.conformity.check`.
@@ -437,6 +531,40 @@ pub struct ConformitySettings {
               origin = "reasoning: 0 is the rule, one thread per core read on the machine (docs/design/workspace.md, amendment 15, point 11)",
               sources = "project, session", writer = author)]
     pub threads: u32,
+
+    /// How many files a thread takes from the list at a time: it changes how the work is
+    /// shared, never what the check finds.
+    #[reflect(range(FILES_PER_BATCH_LEAST..=u32::MAX), unit = "count(files)")]
+    #[setting(default = FILES_PER_BATCH_DEFAULT, machine = none,
+              origin = "reasoning: few enough that the threads end together, whatever the sizes of the files, enough that taking them costs nothing (docs/design/workspace.md §15.7)",
+              sources = "project, session", writer = author)]
+    pub files_per_batch: u32,
+
+    /// How many letters, digits or `_` a name needs before `.h` for the documentation to read
+    /// it as the name of a C header. It changes what the check finds, so no project file gives
+    /// it: the step `conformity` of `tools/check.sh`, which reads no file of settings, and the
+    /// command give one verdict at its default; another value is given by the argument of the
+    /// command, for a check by hand, and is seen in the command typed.
+    #[reflect(range(0..=u32::MAX), unit = "count(characters)")]
+    #[setting(default = HEADER_STEM_CHARS_DEFAULT, machine = none,
+              origin = "reasoning: a shorter name (`x.h`) is more often a variable or an abbreviation of a text than a header (docs/design/workspace.md §15.7)",
+              sources = "session", writer = author)]
+    pub header_stem_chars: u32,
+}
+
+impl ConformitySettings {
+    /// The settings of the conformity check these values give.
+    pub fn check_settings(&self) -> crate::error::Result<conformity_check::Settings> {
+        let count = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
+        Ok(conformity_check::Settings {
+            threads: count(self.threads),
+            // The range of the setting refuses 0 when it is resolved; the type of the check
+            // holds the same bound, and a value of none that came by another way is said here.
+            files_per_batch: std::num::NonZeroUsize::new(count(self.files_per_batch))
+                .ok_or_else(|| out_of_bounds(Self::FILES_PER_BATCH))?,
+            header_stem_chars: count(self.header_stem_chars),
+        })
+    }
 }
 
 /// The settings of `dev.check.run`.
@@ -736,16 +864,24 @@ mod tests {
             hardcoded.allowed_literals.iter().collect::<Vec<_>>(),
             [0, 1]
         );
-        assert_eq!(super::texts(&hardcoded.paths), ["crates/*/src"]);
+        assert_eq!(
+            super::texts(&hardcoded.paths),
+            [
+                "crates/*/src",
+                "xtask/src",
+                "tools/*/src",
+                "bench/shared/src"
+            ]
+        );
         let check: CheckSettings = resolved.set();
         assert_eq!(check.shell, crate::commands::check::SHELL_AUTO);
         // The machine side takes the defaults of `bench_runner`, written once there: each of
         // its settings, a setting added later with them; one the tool does not hold is refused.
         let bench: BenchSettings = resolved.set();
-        for setting in &bench_runner::SETTINGS {
+        for setting in bench_runner::SETTINGS {
             assert_eq!(
                 super::machine_value(&resolved, &bench, setting)?,
-                setting.default,
+                setting.default.written(),
                 "{}",
                 setting.variable
             );
@@ -753,7 +889,7 @@ mod tests {
         let unknown = bench_runner::SettingName {
             variable: "T3DD_BENCH_UNKNOWN",
             key: "unknown",
-            default: "1",
+            default: bench_runner::MachineDefault::Whole(1),
         };
         assert!(super::machine_value(&resolved, &bench, &unknown).is_err());
         assert!(resolved.is_rule(BenchSettings::LOAD_LIMIT_PERCENT));
@@ -776,11 +912,11 @@ mod tests {
             super::texts(&graph.game_workspaces),
             [crate::settings_coverage::DEFAULT_GAME]
         );
-        // The threads of the conformity check: the default of the check, written once there.
+        // The settings of the conformity check: the defaults of the check, written once there.
         let conformity: super::ConformitySettings = resolved.set();
         assert_eq!(
-            usize::try_from(conformity.threads).ok(),
-            Some(conformity_check::DEFAULT_THREADS)
+            conformity.check_settings()?,
+            conformity_check::Settings::default()
         );
         Ok(())
     }
@@ -830,9 +966,11 @@ mod tests {
             Some(t3dd_settings::SettingList::of(&[String::from("x")])),
         );
         assert!(resolve(root.path(), &session).is_err());
-        // A project file with an unknown setting, or that does not read.
+        // A project file with an unknown setting, with a setting that takes no project value
+        // (the gate and the command would give two verdicts), or that does not read.
         for text in [
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.absent.setting\" = 1\n",
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.conformity.header_stem_chars\" = 4\n",
             "this is not toml",
         ] {
             root.write(PROJECT_FILE, text)?;
@@ -935,7 +1073,12 @@ mod tests {
             );
         }
         // Every setting of the tooling is in the table: named by a row, or in a group whose
-        // sources are its own.
+        // sources are its own. A group covers only the settings of the machine side that are an
+        // argument of a series, said in the table of the series; any other has a row of its own,
+        // and a row taken away fails here.
+        let series_keys: BTreeSet<&str> = crate::build_time::series::series_machine_settings()
+            .map(|setting| setting.key)
+            .collect();
         let ours: BTreeSet<&str> = (0..resolved.registry().decl_index().len())
             .filter_map(|at| u32::try_from(at).ok().map(SettingKey))
             .map(|key| resolved.registry().decl_index().name(key))
@@ -943,8 +1086,10 @@ mod tests {
             .collect();
         let mut in_table: BTreeSet<&str> = named.clone();
         for name in ours.iter().copied().filter(|name| !named.contains(name)) {
-            let Some((_, sources)) = grouped.iter().find(|(prefix, _)| name.starts_with(prefix))
-            else {
+            let Some((_, sources)) = grouped.iter().find(|(prefix, _)| {
+                name.strip_prefix(prefix)
+                    .is_some_and(|key| series_keys.contains(key))
+            }) else {
                 continue;
             };
             assert_eq!(
@@ -994,6 +1139,24 @@ mod tests {
                 0,
                 bench_runner::MOST_THERMAL_PRESSURE_LIMIT,
             ),
+            (
+                bench_runner::SAME_LEVEL,
+                BenchSettings::SAME_LEVEL_PERCENT,
+                0,
+                bench_runner::MOST_SAME_LEVEL_PERCENT,
+            ),
+            (
+                bench_runner::CLOCK_STEP_CHANGES,
+                BenchSettings::CLOCK_STEP_CHANGES,
+                bench_runner::LEAST_CLOCK_STEP_CHANGES,
+                bench_runner::MOST_CLOCK_STEP_CHANGES,
+            ),
+            (
+                bench_runner::NOISE_IQR,
+                BenchSettings::NOISE_IQR_PERMILLE,
+                bench_runner::LEAST_NOISE_IQR_PERMILLE,
+                bench_runner::MOST_NOISE_IQR_PERMILLE,
+            ),
         ] {
             for value in [
                 Some(least),
@@ -1007,9 +1170,14 @@ mod tests {
                 let text = value.to_string();
                 let lookup = |name: &str| Ok((name == setting.variable).then(|| text.clone()));
                 let bench_takes = bench_runner::MachineSettings::read(&lookup).is_ok();
-                let mut session = Session::new();
-                session.give(key, u32::try_from(value).ok());
-                let tool_takes = resolve(root.path(), &session).is_ok();
+                // Given by the project file, the one source every setting of the machine side
+                // declares.
+                let name = key.decl().map_or("", |decl| decl.name);
+                root.write(
+                    PROJECT_FILE,
+                    &format!("format = \"t3dd.settings.v1\"\n\n[values]\n\"{name}\" = {value}\n"),
+                )?;
+                let tool_takes = resolve(root.path(), &Session::new()).is_ok();
                 assert_eq!(tool_takes, bench_takes, "{} = {value}", setting.variable);
                 assert_eq!(
                     bench_takes,

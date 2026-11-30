@@ -3,8 +3,9 @@
 
 use std::env;
 use std::ffi::{OsStr, OsString};
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ChildStdout, Command, ExitStatus, Stdio};
 
 use bench_runner::GIT_REDIRECTING_VARIABLES;
 
@@ -30,6 +31,46 @@ const GIT_PROGRAM: &str = "git";
 /// when the variable is not set.
 fn program_of(variable: &str, default: &str) -> OsString {
     env::var_os(variable).unwrap_or_else(|| OsString::from(default))
+}
+
+/// Writes one line on `progress`, the stream on which a command of the tool says what it does.
+pub fn say(progress: &mut dyn Write, line: &str) -> Result<()> {
+    writeln!(progress, "{line}").map_err(Error::io("write", "the progress stream"))
+}
+
+/// Runs `command` to its end, its standard input closed and its standard output given to `read`
+/// as it comes: what `read` gave, and the status the command ended with. When the output cannot
+/// be read, the command is stopped and waited for before the error: it never runs on behind the
+/// tool, holding the lock of a build directory.
+pub fn run_reading<T>(
+    command: &mut Command,
+    read: impl FnOnce(BufReader<ChildStdout>) -> Result<T>,
+) -> Result<(T, ExitStatus)> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(spawn_error(command))?;
+    let read = child
+        .stdout
+        .take()
+        .ok_or_else(|| Error::Failed {
+            message: format!("{} gave no output to read", describe(command)),
+        })
+        .and_then(|output| read(BufReader::new(output)));
+    let read = match read {
+        Ok(read) => read,
+        Err(error) => {
+            // Stopped or already ended, the command is waited for; the error read is the one said.
+            let _stopped = child.kill().is_ok();
+            let _waited = child.wait().is_ok();
+            return Err(error);
+        }
+    };
+    let status = child
+        .wait()
+        .map_err(Error::io("wait for", describe(command)))?;
+    Ok((read, status))
 }
 
 /// The Cargo which started the tool, or the one found on the path.
@@ -188,6 +229,30 @@ pub fn shell_words(line: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a command writes is given to the reading as it comes, and the status of its end
+    /// comes back with what the reading gave; a reading that fails is the error said.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_is_read_to_its_end() -> Result<()> {
+        use std::io::BufRead as _;
+
+        let mut writes = Command::new("printf");
+        writes.arg("one\\ntwo\\n");
+        let (lines, status) = run_reading(&mut writes, |output| Ok(output.lines().count()))?;
+        assert_eq!(lines, 2);
+        assert!(status.success());
+        let mut fails = Command::new("false");
+        let ((), status) = run_reading(&mut fails, |_| Ok(()))?;
+        assert!(!status.success());
+        let refused = run_reading(&mut Command::new("true"), |_| -> Result<()> {
+            Err(Error::Failed {
+                message: "unread".to_owned(),
+            })
+        });
+        assert!(matches!(refused, Err(Error::Failed { message }) if message == "unread"));
+        Ok(())
+    }
 
     #[test]
     fn describes_a_command_line() {
