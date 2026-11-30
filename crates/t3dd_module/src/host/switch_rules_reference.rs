@@ -494,6 +494,9 @@ pub(super) struct TestHost {
     /// The published state, as the changes the decider gives say it (I2).
     table: Vec<StateByte>,
     out: Effects,
+    /// The letters played since the host was made, its start included: what a failed check
+    /// says, so that the suite that found it reads at once.
+    played: Vec<Letter>,
 }
 
 /// Fixed (test): the most passes and outcomes the rest takes before the test says it never
@@ -558,6 +561,7 @@ impl TestHost {
             asked: BTreeMap::new(),
             table: vec![StateByte::Off; count],
             out: Effects::with_room(places, count),
+            played: Vec::new(),
         }
     }
 
@@ -568,6 +572,7 @@ impl TestHost {
 
     /// Plays `letter`.
     pub(super) fn play(&mut self, letter: Letter) {
+        self.played.push(letter);
         match letter {
             Letter::Ask {
                 module,
@@ -630,7 +635,8 @@ impl TestHost {
         };
         assert!(
             self.said.insert(invocation, said).is_none(),
-            "a request is never answered twice: {invocation}"
+            "a request is never answered twice: {invocation}, after {:?}",
+            self.played
         );
     }
 
@@ -722,17 +728,20 @@ impl TestHost {
         };
         assert!(
             self.said.insert(invocation, said).is_none(),
-            "a request is never answered twice: {invocation}"
+            "a request is never answered twice: {invocation}, after {:?}",
+            self.played
         );
         self.asked.remove(&invocation);
         self.free.push(place);
     }
 
-    /// At each step: D, then I6.
+    /// At each step: D — seen here when the decider's own assertion is not compiled —, then
+    /// I6.
     fn check_steps(&self) {
         assert!(
             self.rules.demands_hold(),
-            "a module asked on has its requirements asked on"
+            "a module asked on has its requirements asked on, seen by the test, after {:?}",
+            self.played
         );
         for (at, held) in self.held.iter().enumerate() {
             if held.phase == RulePhase::On {
@@ -740,7 +749,8 @@ impl TestHost {
                     self.requires[at]
                         .iter()
                         .all(|&required| self.held[required].phase == RulePhase::On),
-                    "no module runs without its requirements"
+                    "no module runs without its requirements: {at}, after {:?}",
+                    self.played
                 );
             }
         }
@@ -889,7 +899,8 @@ impl TestHost {
             steps += 1;
             assert!(
                 steps < REST_STEPS,
-                "nothing waits for ever: the rest never comes"
+                "nothing waits for ever: the rest never comes, after {:?}",
+                self.played
             );
             if self.has_work() {
                 self.pass();
@@ -916,39 +927,40 @@ impl TestHost {
 
     /// At rest: I3, I2, I4, I5.
     fn check_rest(&self) {
+        let played = &self.played;
         assert!(
             self.queue.is_empty(),
-            "nothing waits for ever: a request is still queued"
+            "nothing waits for ever: a request is still queued, after {played:?}"
         );
         for (&invocation, &target) in &self.asked {
             assert!(
                 !self.closed && self.behind_blocked(target),
-                "nothing waits for ever: {invocation} has no answer"
+                "nothing waits for ever: {invocation} has no answer, after {played:?}"
             );
         }
         for module in 0..self.held.len() {
             assert!(
                 !self.rules.has_waiting(module) || self.behind_blocked(module),
-                "nothing waits for ever: a list waits on {module}"
+                "nothing waits for ever: a list waits on {module}, after {played:?}"
             );
         }
         for module in 0..self.held.len() {
             assert_eq!(
                 self.table[module],
                 self.rules.published(module),
-                "the state published is the state: {module}"
+                "the state published is the state: {module}, after {played:?}"
             );
         }
         for module in 0..self.held.len() {
             assert_eq!(
                 self.rules.asked(module),
                 self.reference.demand[module],
-                "the demands are those of the reference: {module}"
+                "the demands are those of the reference: {module}, after {played:?}"
             );
         }
         assert_eq!(
             self.said, self.reference.answers,
-            "each answer is that of the reference"
+            "each answer is that of the reference, after {played:?}"
         );
     }
 }

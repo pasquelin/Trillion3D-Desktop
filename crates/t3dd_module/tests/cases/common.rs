@@ -12,7 +12,7 @@ use std::time::Instant;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
-    NanoDuration, SessionSeed, TickIndex, TrackId,
+    NanoDuration, Nanos, SessionSeed, TickIndex, TrackId,
 };
 use t3dd_collections::ContentHash;
 use t3dd_command::{
@@ -24,6 +24,7 @@ use t3dd_command::{
 };
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::{EcsFacts, EcsRules, SystemDecl, TypeRegistry, World};
+use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_module::{
     ChangeCause, HeldResource, InitialState, LeftOver, LoadFingerprint, ModuleBoard,
@@ -1294,6 +1295,29 @@ pub fn serve_lent(
     host.graphs_in_force(wanted);
     host.serve(ctx, lent)
 }
+
+/// A service point lent the budget `budget` and no settings service.
+pub fn serve_in(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    budget: LotBudget,
+) -> ServeReport {
+    serve_lent(
+        host,
+        ctx,
+        ServeLent {
+            settings: None,
+            budget: Some(budget),
+        },
+    )
+}
+
+/// A lot whose budget ended long before node S3: it began at the origin of the clock and
+/// lasted one nanosecond. A pass under it does one unit of work, and puts off the rest.
+pub const SPENT_LOT: LotBudget = LotBudget {
+    started: Nanos(0),
+    duration: NanoDuration(1),
+};
 
 /// A service point of the tests lent the settings service `service`, without a budget.
 pub fn serve_with(

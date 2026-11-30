@@ -8,9 +8,9 @@ use core::time::Duration;
 use std::time::Instant;
 
 use super::common::{
-    KeptOpener, Log, Outcome, Step, TRACK, Witness, ask, closed, commands, install_launch,
-    prepared_host, prepared_host_on, present, result, said_host, scheduler, serve, serve_lent,
-    until, witness, world,
+    KeptOpener, Log, Outcome, SPENT_LOT, Step, TRACK, Witness, ask, closed, commands,
+    install_launch, prepared_host, prepared_host_on, present, result, said_host, scheduler, serve,
+    serve_in, until, witness, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos};
@@ -18,8 +18,8 @@ use t3dd_frame::conductor::LotBudget;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleDemand, ModuleHost, ModuleState,
-    PrepareContext, PreparedModule, PresentModule, RunningModule, ServeLent, ServiceContext,
-    StartOutput, StopContext,
+    PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
+    StopContext,
 };
 
 /// Asks every module of `names` off, for the invocation `invocation`.
@@ -29,29 +29,6 @@ fn ask_off(host: &ModuleHost, names: &[&str], invocation: u64) -> Outcome {
     }
     Ok(())
 }
-
-/// A service point lent the budget `budget` and no settings service.
-fn serve_in(
-    host: &mut ModuleHost,
-    ctx: &mut ServiceContext<'_>,
-    budget: LotBudget,
-) -> t3dd_module::ServeReport {
-    serve_lent(
-        host,
-        ctx,
-        ServeLent {
-            settings: None,
-            budget: Some(budget),
-        },
-    )
-}
-
-/// A lot whose budget ended long before node S3: it began at the origin of the clock and
-/// lasted one nanosecond.
-const SPENT_LOT: LotBudget = LotBudget {
-    started: Nanos(0),
-    duration: NanoDuration(1),
-};
 
 static LOADED_LOG: Log = Log::new();
 static LOADED_A: Witness = witness("loaded_a", &LOADED_LOG);

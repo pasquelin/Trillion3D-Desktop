@@ -2127,6 +2127,12 @@ impl ModuleHost {
                 _ => self.say_answer(answered),
             }
         }
+        // An entry played by an act — the acts of the entry around it taken, their room with
+        // them — gives no act: the copy below never grows a buffer during a pass.
+        debug_assert!(
+            self.acts.capacity() > 0 || self.effects.acts.is_empty(),
+            "an entry played by an act gives no act"
+        );
         let mut acts = core::mem::take(&mut self.acts);
         acts.clear();
         acts.extend_from_slice(&self.effects.acts);

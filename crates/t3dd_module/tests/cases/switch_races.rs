@@ -7,8 +7,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::common::{
     CAUSE_COMMAND, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener, Latch, LatchHeld,
-    Latched, Outcome, StepHold, TRACK, UNCHANGED, ask, closed, head_of, place, present, rest,
-    result, said_host, scheduler, serve, serve_until, switch_of, switch_when_entered, until, world,
+    Latched, Outcome, SPENT_LOT, StepHold, TRACK, UNCHANGED, ask, closed, head_of, history, place,
+    present, rest, result, said_host, scheduler, serve, serve_in, serve_until, switch_of,
+    switch_when_entered, until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
@@ -595,19 +596,24 @@ fn the_stop_of_the_host_answers_every_switch_asked() -> Outcome {
 
 static P_STOPS_FIRST: PresentModule = present("stops_first", &[], &PLAIN);
 static P_STOPS_ABOVE: PresentModule = present("stops_above", &["stops_first"], &PLAIN);
+static P_STOPS_LATER: PresentModule = present("stops_later", &["stops_above"], &PLAIN);
 
 /// A switch-off of a module whose dependent stops already is done, whatever the passes: the
-/// dependent asked off (111), then the module (112) in the same pass, then the same with a pass
-/// between them (114, 115): each time, both stop, the dependent first.
+/// dependent asked off (111), then the module (112) in the same pass; then the dependent asked
+/// off (114) at a pass whose lot is spent, its stop put off behind the stop of its own
+/// dependent (116), and the module asked off (115) while the dependent, withdrawn, still runs:
+/// each time, both stop, the dependent first.
 #[test]
 fn disable_while_a_dependent_stops_already_is_done() -> Outcome {
     let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_STOPS_FIRST, &P_STOPS_ABOVE], true, &scheduler)?;
+    let present = [&P_STOPS_FIRST, &P_STOPS_ABOVE, &P_STOPS_LATER];
+    let (mut host, commands) = said_host(&present, false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
     };
+    ask(&host, "stops_above", true, 110)?;
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -617,11 +623,30 @@ fn disable_while_a_dependent_stops_already_is_done() -> Outcome {
     let first = place(&host, "stops_first")?;
     let above = place(&host, "stops_above")?;
     let mut heard = Heard::of(&commands, &TOPICS)?;
-    for (dependent_off, module_off, pass_between) in [(111, 112, false), (114, 115, true)] {
+    for (dependent_off, module_off, put_off) in [(111, 112, false), (114, 115, true)] {
+        if put_off {
+            ask(&host, "stops_later", true, dependent_off - 1)?;
+            assert!(serve_until(
+                &mut host,
+                &mut ctx,
+                "stops_later",
+                ModuleState::On
+            ));
+        }
         let before = heard.switches(&commands).len();
+        if put_off {
+            // The stop of the dependent's own dependent takes the one unit of the spent lot:
+            // the stop of the dependent is put off, the dependent withdrawn and still running.
+            ask(&host, "stops_later", false, dependent_off + 2)?;
+        }
         ask(&host, "stops_above", false, dependent_off)?;
-        if pass_between {
-            serve(&mut host, &mut ctx);
+        if put_off {
+            serve_in(&mut host, &mut ctx, SPENT_LOT);
+            assert_eq!(host.board().state_of("stops_later"), Some(ModuleState::Off));
+            assert_eq!(
+                host.board().state_of("stops_above"),
+                Some(ModuleState::Stopping)
+            );
         }
         ask(&host, "stops_first", false, module_off)?;
         assert!(rest(&mut host, &mut ctx));
@@ -638,7 +663,7 @@ fn disable_while_a_dependent_stops_already_is_done() -> Outcome {
             .switches(&commands)
             .iter()
             .skip(before)
-            .filter(|said| said.topic == STOPPED)
+            .filter(|said| said.topic == STOPPED && [above, first].contains(&said.place))
             .map(|said| said.place)
             .collect();
         assert_eq!(stops, [above, first]);
@@ -1248,7 +1273,9 @@ static P_STOPPED_TOP: PresentModule = present("stopped_top", &["stopped_base"], 
 
 /// A pass that answers a switch-off by the stops it asks allocates nothing: B requires A, both
 /// running; `module.disable A` with the cascade stops B then A in the pass, and is said done
-/// by the event of the last stop — measured once a first round has warmed what it fills.
+/// by the event of the last stop — measured once a first round has warmed what it fills. The
+/// switch-on between two rounds posts the preparation of B, whose job is boxed once per module
+/// posted, a cost the design admits: it is outside the measure.
 #[test]
 fn a_pass_that_answers_a_cascade_by_its_stops_allocates_nothing() -> Outcome {
     let scheduler = scheduler()?;
@@ -1322,9 +1349,11 @@ static P_SPELLED_5: PresentModule = present(
 /// A pass that walks the requirements of a module all written out allocates nothing: each
 /// module requires every module before it, the first needs `admin`; `module.enable` of the
 /// last, without `admin`, walks the five below it and is refused at its pass, naming the first
-/// — measured once a first round on a shorter part of the graph has warmed what it fills. (A
-/// switch-on that goes on posts the preparation of each module it asks, a job handed to the
-/// scheduler: outside this measure.)
+/// — measured once a first round on a shorter part of the graph has warmed what it fills. The
+/// mechanics of the requests allocate nothing; the switch-on of a module keeps one cost, which
+/// the design admits: the post of its preparation boxes the job handed to the scheduler, once
+/// per module posted, outside an image. A refused switch-on posts nothing: the measure stops
+/// before any post.
 #[test]
 fn a_pass_that_walks_requirements_written_out_allocates_nothing() -> Outcome {
     let scheduler = scheduler()?;
@@ -1374,6 +1403,139 @@ fn a_pass_that_walks_requirements_written_out_allocates_nothing() -> Outcome {
     // anything it could have warmed.
     round(&mut host, &mut ctx, ("spelled_2", 222))?;
     assert_eq!(round(&mut host, &mut ctx, ("spelled_5", 223))?, 0);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static TORN_BASE: Held = Held {
+    hold: None,
+    trim_panics: true,
+};
+static P_TORN_BASE: PresentModule = present("torn_base", &[], &TORN_BASE);
+static P_TORN_LEFT: PresentModule = present("torn_left", &["torn_base"], &PLAIN);
+static P_TORN_RIGHT: PresentModule = present("torn_right", &["torn_base"], &PLAIN);
+static P_TORN_TOP: PresentModule = present("torn_top", &["torn_left", "torn_right"], &PLAIN);
+
+/// A pass that tears down a module whose trim panicked allocates nothing: a diamond — two
+/// modules require the base, a fourth requires both — all running; the trim of the base panics,
+/// outside the measure (the panic carries its own payload); the pass that follows stops the
+/// three dependents in the reverse order and tears the base down, its walk of the dependents
+/// and its acts included — measured once a first round has warmed what it fills, the diamond
+/// switched on again between the rounds, outside the measure.
+#[test]
+fn a_pass_that_tears_down_a_panic_allocates_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let present = [&P_TORN_BASE, &P_TORN_LEFT, &P_TORN_RIGHT, &P_TORN_TOP];
+    let (mut host, commands) = said_host(&present, false, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let round =
+        |host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, invocation: u64| -> Outcome<u64> {
+            ask(host, "torn_top", true, invocation)?;
+            assert!(serve_until(host, ctx, "torn_top", ModuleState::On));
+            assert!(rest(host, ctx));
+            let mut trimmed = TrimReport::new();
+            host.trim(TrimScope::All, &mut trimmed, None);
+            let counted = allocation_counter::measure(|| {
+                serve(host, ctx);
+            });
+            for name in ["torn_base", "torn_left", "torn_right", "torn_top"] {
+                assert_eq!(
+                    host.board().state_of(name),
+                    Some(ModuleState::Off),
+                    "{name}"
+                );
+            }
+            Ok(counted.count_total)
+        };
+    round(&mut host, &mut ctx, 231)?;
+    assert_eq!(round(&mut host, &mut ctx, 232)?, 0);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static OTHER_BASE_LATCH: Latch = Latch::new();
+static OTHER_BASE: Latched = Latched {
+    latch: &OTHER_BASE_LATCH,
+    shapes_graphs: false,
+};
+static P_OTHER_BASE: PresentModule = present("other_base", &[], &OTHER_BASE);
+static P_OTHER_TOP: PresentModule = present("other_top", &["other_base"], &PLAIN);
+
+/// A requirement asked on by the switch-on of another module (10), both withdrawn while the
+/// preparation of the requirement runs — the module (11), then the requirement (12) —: that
+/// switch-on is said cancelled once on each module, on the module by its own answer, on the
+/// requirement, on which nothing waits, by the host alone; at the outcome of the requirement,
+/// its switch-off is said stopped, and its end is recorded once, for the command that
+/// withdrew it.
+#[test]
+fn a_requirement_asked_by_another_says_its_cancelled_start() -> Outcome {
+    let scheduler = scheduler()?;
+    let latch = OTHER_BASE_LATCH.held();
+    let (mut host, commands) = said_host(&[&P_OTHER_BASE, &P_OTHER_TOP], false, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let mut heard = Heard::of(&commands, &TOPICS)?;
+    let (base, top) = (place(&host, "other_base")?, place(&host, "other_top")?);
+    let before = history(&host).len();
+    ask(&host, "other_top", true, 10)?;
+    serve(&mut host, &mut ctx);
+    assert!(until(|| OTHER_BASE_LATCH.prepared() == 1));
+    ask(&host, "other_top", false, 11)?;
+    ask(&host, "other_base", false, 12)?;
+    serve(&mut host, &mut ctx);
+    latch.open();
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "other_base",
+        ModuleState::Off
+    ));
+    assert!(rest(&mut host, &mut ctx));
+    let cancelled = head_of(codes::START_CANCELLED.as_str());
+    let mut failed: Vec<(u64, u64, u64)> = heard
+        .switches(&commands)
+        .iter()
+        .filter(|said| said.topic == START_FAILED)
+        .map(|said| (said.place, said.invocation, said.code))
+        .collect();
+    failed.sort_unstable();
+    let mut expected = vec![(base, 10, cancelled), (top, 10, cancelled)];
+    expected.sort_unstable();
+    assert_eq!(failed, expected, "each cancelled start said once");
+    assert_eq!(invocations(&mut heard, &commands, STOPPED, base), [12]);
+    assert_eq!(invocations(&mut heard, &commands, STOPPED, top), [11]);
+    let answered = outcome(&commands, 10)?;
+    assert_eq!(
+        (answered.status.as_str(), answered.code.as_str()),
+        ("failed", codes::START_CANCELLED.as_str())
+    );
+    let recorded: Vec<ChangeCause> = history(&host)
+        .iter()
+        .skip(before)
+        .filter(|(at, _)| u64::from(*at) == base)
+        .map(|(_, cause)| *cause)
+        .collect();
+    assert_eq!(recorded, [ChangeCause::Command { invocation: 12 }]);
+    for name in ["other_base", "other_top"] {
+        assert_eq!(
+            host.board().state_of(name),
+            Some(ModuleState::Off),
+            "{name}"
+        );
+    }
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);

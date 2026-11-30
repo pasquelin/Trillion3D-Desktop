@@ -875,7 +875,7 @@ fn a_work_flag_lowered_after_the_last_take_is_found() {
 }
 
 #[test]
-#[should_panic(expected = "each wait gives the outcome of its request")]
+#[should_panic(expected = "each wait gives the outcome of its request: it got none")]
 fn an_outcome_written_after_its_event_is_found() {
     the_answer_crosses_the_wait(Fault::EmittedBeforeAnswer);
 }
@@ -887,19 +887,19 @@ fn a_rank_freed_before_its_word_is_found() {
 }
 
 #[test]
-#[should_panic(expected = "each place comes back once")]
+#[should_panic(expected = "each place comes back once: 0 is given back twice")]
 fn a_place_freed_before_its_reader_is_found() {
     a_place_taken_again_under_a_late_reader(Fault::FreedBeforeReader);
 }
 
 #[test]
-#[should_panic(expected = "each place comes back once")]
+#[should_panic(expected = "each place comes back once: 0 is given back twice")]
 fn a_place_freed_on_a_plain_read_is_found() {
     a_place_taken_again_under_a_late_reader(Fault::FreedOnPlainRead);
 }
 
 #[test]
-#[should_panic(expected = "each wait gives the outcome of its request")]
+#[should_panic(expected = "read another's")]
 fn a_late_read_without_its_second_word_is_found() {
     a_place_taken_again_under_a_late_reader(Fault::LateReadWithoutSecondWord);
 }

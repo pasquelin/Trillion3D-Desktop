@@ -713,6 +713,11 @@ impl<A: QueueAtomics> SwitchQueue<A> {
                 return PlaceRead::Elsewhere;
             }
             let read = place.invocation.load(Ordering::Acquire);
+            if read != invocation {
+                // Another's request, at this count or a later one: whatever the word says
+                // next, the place does not hold this invocation — nothing more is read.
+                return PlaceRead::Elsewhere;
+            }
             let request = place.request.load(Ordering::Acquire);
             let outcome = (first.state() == PlaceState::Answered).then(|| {
                 self.outcome_of(
@@ -725,16 +730,7 @@ impl<A: QueueAtomics> SwitchQueue<A> {
             });
             let second = place.word(Ordering::Acquire);
             if second.count() != first.count() {
-                return if read == invocation {
-                    PlaceRead::Moved
-                } else {
-                    PlaceRead::Elsewhere
-                };
-            }
-            // The invocation is written before the deposit of its count: at one count, it
-            // does not change.
-            if read != invocation {
-                return PlaceRead::Elsewhere;
+                return PlaceRead::Moved;
             }
             if second.state() != first.state() {
                 first = second;
