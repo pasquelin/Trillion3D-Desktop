@@ -302,7 +302,6 @@ impl ModuleDefinition for InputModule {
             max_events: values.inject.max_events,
             time_window_ms: values.inject.time_window_ms,
             max_motion: values.inject.max_motion,
-            os_timestamp: values.base.os_timestamp,
             kit_paths: self
                 .platform
                 .iter()
@@ -403,7 +402,6 @@ impl PreparedModule for Prepared {
 /// here.
 fn apply(state: &mut InputState, values: &dyn SettingSetValue) {
     if let Some(base) = value_as::<InputBaseSettings>(values) {
-        state.os_timestamp = base.os_timestamp;
         state.read_retries = base.read_retries;
         state
             .shared

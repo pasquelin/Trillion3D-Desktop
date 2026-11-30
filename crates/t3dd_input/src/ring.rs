@@ -150,6 +150,12 @@ impl StampRules {
         self.use_system.store(use_system, Ordering::Relaxed);
     }
 
+    /// Whether a producer dates its events by the system's time, `input.os_timestamp = auto`,
+    /// as `input.status` says it: one relaxed load, off the frame.
+    pub(crate) fn uses_system(&self) -> bool {
+        self.use_system.load(Ordering::Relaxed)
+    }
+
     /// Changes `input.timestamp.max_skew_ms`, as the module reads it at the service point that
     /// receives it: a producer dates its next event by it. One atomic write.
     pub(crate) fn set_max_skew_ms(&self, max_skew_ms: u32) {

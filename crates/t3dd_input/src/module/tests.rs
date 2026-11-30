@@ -1346,7 +1346,6 @@ fn state_over(records: u32, inject: InputInjectSettings) -> Outcome<(InputRings,
         max_events: values.inject.max_events,
         time_window_ms: values.inject.time_window_ms,
         max_motion: values.inject.max_motion,
-        os_timestamp: values.base.os_timestamp,
         kit_paths: Box::new([]),
     };
     Ok((rings, state))

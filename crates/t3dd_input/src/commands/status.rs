@@ -15,7 +15,6 @@ use crate::inject::InjectionPort;
 use crate::producer::ProducerKind;
 use crate::record::InputKind;
 use crate::ring::{InputShared, set_bits};
-use crate::settings::OsTimestamp;
 
 /// The name of the state of the module, as its installation registers it: its stable name.
 pub(crate) const STATE_RESOURCE: &str = <InputState as Resource>::DECL.desc.stable_name;
@@ -39,9 +38,6 @@ pub(crate) struct InputState {
     pub(crate) time_window_ms: u32,
     /// `input.inject.max_motion`.
     pub(crate) max_motion: u32,
-    /// `input.os_timestamp`, which `input.status` says.
-    #[reflect(skip)]
-    pub(crate) os_timestamp: OsTimestamp,
     /// The name of the path of each producer of the kit of a console, as its maker gives it.
     #[reflect(skip)]
     pub(crate) kit_paths: Box<[&'static str]>,
@@ -273,9 +269,11 @@ pub(crate) fn id_text(id: InputDeviceId) -> String {
 impl InputState {
     /// What `input.status` answers.
     pub(crate) fn status(&self) -> InputStatus {
-        let time_source = match self.os_timestamp {
-            OsTimestamp::Auto => "auto",
-            OsTimestamp::Reception => "reception",
+        // `input.os_timestamp`, read where the producers read it.
+        let time_source = if self.shared.stamps.uses_system() {
+            "auto"
+        } else {
+            "reception"
         };
         // At most one producer per number of a byte: the counts are kept for no more.
         let producers = (0..=u8::MAX)
