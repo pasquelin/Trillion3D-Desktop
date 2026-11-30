@@ -46,6 +46,11 @@ impl SessionToken {
     pub fn draw() -> Result<Self, NoRandom> {
         let mut bytes = [0_u8; TOKEN_BYTES];
         getrandom::fill(&mut bytes).map_err(|_| NoRandom)?;
+        Ok(Self::from_bytes(bytes))
+    }
+
+    /// The token of `bytes`: their digits of base 16, the high one first, in small letters.
+    fn from_bytes(bytes: [u8; TOKEN_BYTES]) -> Self {
         let mut text = [0_u8; TOKEN_TEXT_BYTES];
         for ([high, low], byte) in text
             .as_chunks_mut::<DIGITS_PER_BYTE>()
@@ -56,7 +61,7 @@ impl SessionToken {
             *high = HEX_DIGITS[usize::from(byte >> DIGIT_BITS)];
             *low = HEX_DIGITS[usize::from(byte & LOW_DIGIT)];
         }
-        Ok(Self(text))
+        Self(text)
     }
 
     /// The token of `text`, its 64 digits of base 16 in small letters; `None` for any other
@@ -116,8 +121,44 @@ mod tests {
         };
         assert!(!token.matches(&other));
         assert!(!token.matches(&text.as_bytes()[1..]));
-        assert!(SessionToken::from_text(&text.to_uppercase().replace('A', "G")).is_none());
+        assert!(SessionToken::from_text(&text.to_uppercase()).is_none());
         assert!(!token.matches(SessionToken::draw()?.to_text().as_bytes()));
+        Ok(())
+    }
+
+    /// Fixed (structure): bytes known to the test, every digit of base 16 among them.
+    const KNOWN: [u8; TOKEN_BYTES] = [
+        0x00, 0x01, 0x0f, 0x10, 0x7f, 0x80, 0xab, 0xff, 0x23, 0x45, 0x67, 0x89, 0xcd, 0xef, 0x9a,
+        0xbc, 0xde, 0xf0, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf1, 0x02, 0x13, 0x24, 0x35,
+        0x46, 0x57,
+    ];
+
+    /// Fixed (structure): the text of `KNOWN`, written out.
+    const KNOWN_TEXT: &str = "00010f107f80abff23456789cdef9abcdef0123456789abcdef1021324354657";
+
+    /// Fixed (structure): the draws compared at each place: the chance that all of them write
+    /// the same digit at one of the 64 places is 64 times one in 16 to the 15th, about 5e-17.
+    const DRAWS: usize = 16;
+
+    #[test]
+    fn a_token_is_the_hex_of_its_bytes() -> Result<(), NoRandom> {
+        let token = SessionToken::from_bytes(KNOWN);
+        assert_eq!(token.to_text(), KNOWN_TEXT);
+        assert!(token.matches(KNOWN_TEXT.as_bytes()));
+        // Other bytes of the same length: refused.
+        let mut other = KNOWN;
+        other[TOKEN_BYTES - 1] ^= LOW_DIGIT;
+        assert!(!token.matches(SessionToken::from_bytes(other).to_text().as_bytes()));
+        // Each byte drawn reaches the text: at each place, the draws do not all agree.
+        let draws = (0..DRAWS)
+            .map(|_| SessionToken::draw().map(|token| token.to_text().into_bytes()))
+            .collect::<Result<Vec<_>, _>>()?;
+        for place in 0..TOKEN_TEXT_BYTES {
+            assert!(
+                draws.iter().any(|draw| draw[place] != draws[0][place]),
+                "every draw writes the same digit at {place}"
+            );
+        }
         Ok(())
     }
 }

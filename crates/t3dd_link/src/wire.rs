@@ -205,8 +205,8 @@ fn flag(map: &Map<String, Value>, key: &'static str) -> Result<bool, WireFault> 
     }
 }
 
-/// What a client greets the host with.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a client greets the host with. Its `Debug` says nothing of the token.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Hello {
     /// The wire the client speaks.
     pub wire: String,
@@ -218,6 +218,18 @@ pub struct Hello {
     pub terminal: bool,
     /// The number of a source it held before a cut, to take its keys of request back.
     pub resume: Option<u32>,
+}
+
+impl std::fmt::Debug for Hello {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hello")
+            .field("wire", &self.wire)
+            .field("token", &"…")
+            .field("client", &self.client)
+            .field("terminal", &self.terminal)
+            .field("resume", &self.resume)
+            .finish()
+    }
 }
 
 /// A call, as its header gives it.
@@ -560,5 +572,19 @@ mod tests {
         let length = write_call(&mut long, 0, &call, 8).err();
         assert!(long.is_empty() && length.is_some_and(|length| length > 8));
         Ok(())
+    }
+
+    #[test]
+    fn a_greeting_hides_its_token_in_debug() {
+        // Neither its `Debug` nor the one of the message that holds it says the token.
+        let hello = Hello {
+            wire: WIRE.to_owned(),
+            token: "0123456789abcdef".repeat(4),
+            client: String::new(),
+            terminal: false,
+            resume: None,
+        };
+        assert!(!format!("{hello:?}").contains(&hello.token));
+        assert!(!format!("{:?}", ToHost::Hello(hello.clone())).contains(&hello.token));
     }
 }

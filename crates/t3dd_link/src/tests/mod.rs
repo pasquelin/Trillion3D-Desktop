@@ -451,6 +451,15 @@ fn link_rejects_bad_token() -> Outcome {
     }
     assert!(!format!("{refused:?}").contains(&served.token.to_text()));
     assert_eq!(served.handle.status().tokens_refused, 1);
+    // The file of the token holds its text, exactly: 64 digits of base 16, in small letters.
+    let held = std::fs::read(&served.announcement.token_file)?;
+    assert_eq!(held, served.token.to_text().into_bytes());
+    assert!(
+        held.len() == crate::TOKEN_TEXT_BYTES
+            && held
+                .iter()
+                .all(|digit| digit.is_ascii_digit() || (b'a'..=b'f').contains(digit))
+    );
     // Another wire is refused too, and the right token still opens.
     let mut raw = served.raw()?;
     let mut other = Vec::new();
