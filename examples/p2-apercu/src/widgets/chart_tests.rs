@@ -189,6 +189,66 @@ fn a_vector_changes_one_value_and_with_its_padlock_keeps_the_proportions() {
 }
 
 #[test]
+fn a_color_typed_then_undone_or_validated_unreadable_comes_back_to_the_color_of_before() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(10, 10, 220, look.control);
+    let before = rgb(0x33, 0x36, 0x3b);
+    let hex_point = ((10 + look.swatch.0 + look.gap + 10) as f32, 20.0);
+    for ending in [Event::Key(Key::Escape, NONE), Event::Text("1")] {
+        let mut field = ColorField::new(before, None);
+        let mut play = |event| field.event_field(event, rect, &look, &text);
+        play(Event::Down(hex_point, NONE));
+        play(Event::Up(hex_point, NONE));
+        play(Event::Key(Key::Letter('a'), COMMAND));
+        assert_eq!(
+            play(Event::Text("#ff0000")),
+            ColorIntent::Changed(rgb(255, 0, 0))
+        );
+        let last = match ending {
+            Event::Key(..) => play(ending),
+            _ => {
+                play(ending);
+                play(Event::Key(Key::Enter, NONE))
+            }
+        };
+        assert_eq!(last, ColorIntent::Cancelled(before), "after {ending:?}");
+        assert_eq!(field.color(), before, "after {ending:?}");
+    }
+}
+
+#[test]
+fn a_drag_in_the_picker_cut_by_the_loss_of_the_focus_ends_with_its_color() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(20, 20, 200, look.control);
+    let mut field = ColorField::new(rgb(40, 80, 160), None);
+    let swatch = Rect::new(rect.x, rect.y, look.swatch.0, rect.h);
+    let [down, up] = click(center(swatch));
+    field.event_field(down, rect, &look, &text);
+    field.event_field(up, rect, &look, &text);
+    let Some(surface) = field.surface(&look, rect) else {
+        panic!("open");
+    };
+    let size = surface.size;
+    let middle = ((size.0 / 2) as f32, (look.gap + 40) as f32);
+    let corner = ((size.0 - look.gap - 1) as f32, look.gap as f32);
+    field.event_surface(Event::Down(middle, NONE), (&text, &look), size);
+    let ColorIntent::Changed(dragged) =
+        field.event_surface(Event::Move(corner, NONE), (&text, &look), size)
+    else {
+        panic!("the drag changes the color");
+    };
+    assert_eq!(
+        field.event_surface(Event::FocusLost, (&text, &look), size),
+        ColorIntent::Committed(dragged),
+        "the color dragged is kept, as the setting will be"
+    );
+    assert!(
+        field.surface(&look, rect).is_none(),
+        "and the picker closes"
+    );
+}
+
+#[test]
 fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let bounds = Rect::new(0, 0, 800, 600);

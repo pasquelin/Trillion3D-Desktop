@@ -45,6 +45,8 @@ pub(crate) enum ColorIntent {
     Changed(Pixel),
     /// The color is final: one step of undo.
     Committed(Pixel),
+    /// The edit was undone: the color before it, to put back.
+    Cancelled(Pixel),
 }
 
 /// What is dragged in the picker.
@@ -88,6 +90,8 @@ pub(crate) struct ColorField {
     open: bool,
     /// What is dragged in the picker.
     drag: Option<Drag>,
+    /// The color before the value in hexadecimal began to be typed, while it is.
+    typed_from: Option<Pixel>,
     /// The fields of red, green and blue of the picker.
     channels: [NumberField; 3],
     /// The picture of the square, and the hue and the size it was made for.
@@ -112,6 +116,7 @@ impl ColorField {
             reset: ResetButton::default(),
             open: false,
             drag: None,
+            typed_from: None,
             channels: [red, green, blue].map(|channel| NumberField::new(f64::from(channel))),
             square: (Vec::new(), u32::MAX, (0, 0)),
             disabled: false,
@@ -327,29 +332,31 @@ impl ColorField {
         }
         match self.hex.event(event, hex_rect, look, text) {
             Intent::Submitted => {
+                let typed_from = self.typed_from.take();
                 return match parse_hex(self.hex.text()) {
                     Some(color) => {
                         self.take(color);
                         ColorIntent::Committed(color)
                     }
-                    None => {
-                        self.sync();
-                        ColorIntent::None
-                    }
+                    // Validated unreadable: the color of before the typing comes back.
+                    None => self.put_back(typed_from),
                 };
             }
             Intent::Edited => {
                 return match parse_hex(self.hex.text()) {
                     Some(color) => {
+                        self.typed_from.get_or_insert(self.color);
+                        // The text typed stays as typed: the color and its hue follow it.
                         self.color = color;
+                        self.keep_hue(to_hsv(color));
                         ColorIntent::Changed(color)
                     }
                     None => ColorIntent::None,
                 };
             }
             Intent::Reverted => {
-                self.sync();
-                return ColorIntent::None;
+                let typed_from = self.typed_from.take();
+                return self.put_back(typed_from);
             }
             _ => {}
         }
@@ -435,10 +442,28 @@ impl ColorField {
         ColorIntent::Changed(self.color)
     }
 
-    /// Closes the picker.
+    /// Puts back `before`, the color of before an edit, if it changed since: gives
+    /// [`ColorIntent::Cancelled`]; the value shown is the color's again either way.
+    fn put_back(&mut self, before: Option<Pixel>) -> ColorIntent {
+        match before {
+            Some(before) if before != self.color => {
+                self.take(before);
+                ColorIntent::Cancelled(before)
+            }
+            _ => {
+                self.sync();
+                ColorIntent::None
+            }
+        }
+    }
+
+    /// Closes the picker; a drag cut short by the loss of the focus ends with the color it
+    /// reached, as its release would.
     fn close(&mut self) -> ColorIntent {
         self.open = false;
-        self.drag = None;
+        if self.drag.take().is_some() {
+            return ColorIntent::Committed(self.color);
+        }
         ColorIntent::Closed
     }
 
