@@ -150,7 +150,8 @@ next launch:
   of its wait: a switch that finds every place of the commands held, by switches not answered
   yet or whose answer is not read yet, is refused `module.switches_busy`. A value that would make the reserve larger than 65 536
   places is refused when the host is born (`module.reserve_too_large`), the message giving the
-  largest value admitted.
+  largest value admitted — or, past the modules present that even the least value admits (13 107
+  at 2), saying that no value admits that many.
 - `module.switch_outcomes_kept` (1 024, from 64 to 1 048 576): the records the ring of the
   outcomes keeps for `module.get_switch_outcome`; an outcome takes one record, plus one for
   each slice of 192 modules present begun (two records up to 192 modules). The ring always

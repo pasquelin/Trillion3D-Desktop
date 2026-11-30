@@ -605,11 +605,12 @@ const RESERVE_HALVES: usize = 2;
 
 /// The refusal of a host whose reserve of places, for `modules` modules present and `bound`
 /// switches of one sense per module, passes what a receipt can name: the largest bound admitted
-/// said, and the setting to lower.
+/// said, and the setting to lower; or, that largest bound under the least value the setting
+/// admits, that no value of the setting admits that many modules.
 fn reserve_too_large(modules: usize, bound: u32) -> EngineError {
     let most = MOST_PLACES.saturating_sub(modules) / modules.saturating_mul(RESERVE_HALVES).max(1);
-    EngineError::new(
-        codes::RESERVE_TOO_LARGE,
+    let least = least_switch_requests();
+    let message = if u64::try_from(most).is_ok_and(|most| most >= least) {
         t3dd_base::message!(
             "the host of the modules is not born: {modules} modules present with module.switch_requests_per_module = {bound} make a reserve of switches past the {places} places a receipt can name; the largest value admitted for {modules} modules is {most}",
             modules = modules,
@@ -617,8 +618,41 @@ fn reserve_too_large(modules: usize, bound: u32) -> EngineError {
             places = MOST_PLACES,
             most = most;
             hint = "lower module.switch_requests_per_module to {most} or less"
-        ),
-    )
+        )
+    } else {
+        t3dd_base::message!(
+            "the host of the modules is not born: {modules} modules present make a reserve of switches past the {places} places a receipt can name whatever module.switch_requests_per_module, whose least value {least} admits {most_modules} modules at most",
+            modules = modules,
+            places = MOST_PLACES,
+            least = least,
+            most_modules = modules_admitted(least);
+            hint = "present fewer modules"
+        )
+    };
+    EngineError::new(codes::RESERVE_TOO_LARGE, message)
+}
+
+/// The least value `module.switch_requests_per_module` admits, read in its declaration; 0 when
+/// it declares no range.
+fn least_switch_requests() -> u64 {
+    let desc = <crate::settings::ModuleStateSettings as t3dd_reflect::Reflected>::TYPE_DESC;
+    desc.field_rank("switch_requests_per_module")
+        .and_then(|rank| desc.fields.get(rank))
+        .and_then(|field| match field.range {
+            Some(t3dd_reflect::NumericRange::Unsigned { min, .. }) => Some(min),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+/// The most modules present whose reserve, at `bound` switches of one sense per module, fits
+/// in what a receipt can name.
+fn modules_admitted(bound: u64) -> usize {
+    let per_module = usize::try_from(bound)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(RESERVE_HALVES)
+        .saturating_add(1);
+    MOST_PLACES / per_module
 }
 
 /// The words of bits a place holds for the modules an outcome names: one bit per module.
@@ -887,3 +921,33 @@ fn family_provider(family: &str) -> Option<&'static str> {
 
 /// What a refusal names as the provider of a family whose lines name several.
 const SEVERAL_PROVIDERS: &str = "several modules";
+
+#[cfg(test)]
+mod tests {
+    use super::{least_switch_requests, modules_admitted, reserve_too_large};
+
+    /// A reserve too large says the largest value admitted while one the setting admits
+    /// exists; past the most modules its least value admits, it never advises a value the
+    /// setting refuses: it says that no value admits that many modules.
+    #[test]
+    fn a_reserve_too_large_never_advises_a_value_refused() {
+        let least = least_switch_requests();
+        assert!(least > 0, "the setting declares its least value");
+        let most_modules = modules_admitted(least);
+        let admitted = reserve_too_large(most_modules, u32::MAX).to_string();
+        assert!(
+            admitted.contains(&format!(
+                "the largest value admitted for {most_modules} modules is {least}"
+            )),
+            "{admitted}"
+        );
+        let past = reserve_too_large(most_modules + 1, u32::MAX).to_string();
+        assert!(
+            past.contains(&format!(
+                "whatever module.switch_requests_per_module, whose least value {least} admits {most_modules} modules at most"
+            )),
+            "{past}"
+        );
+        assert!(!past.contains("largest value admitted"), "{past}");
+    }
+}
