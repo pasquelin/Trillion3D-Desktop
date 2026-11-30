@@ -704,6 +704,7 @@ mod tests {
     use crate::epoch::BatchKind;
     use crate::queue::ApiPath;
     use crate::test_support::{Must, metal4_adapter, wait_until};
+    use core::time::Duration;
     use objc2_metal::MTLSharedEvent;
 
     /// `pools_are_reserved_without_allocation` (F15, P115): two workers whose
@@ -1027,6 +1028,154 @@ mod tests {
             Some(place),
             "the place given back with the parts"
         );
+    }
+
+    /// A device of the tests of the guard, opened with `close_wait`, whose guard holds one set of
+    /// parts let go in flight: its guard, the event that holds the GPU on their batch, and their
+    /// objects.
+    struct LetGoInFlight {
+        opened: crate::device::OpenedDevice,
+        guard: Arc<InFlightParts>,
+        held: objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn MTLSharedEvent>>,
+        watched: Vec<objc2::rc::Weak<objc2::runtime::AnyObject>>,
+    }
+
+    /// Opens a device on `api` with `close_wait`, sends a batch the GPU holds, and lets its pool
+    /// go with its parts home: they go to the guard, counted once.
+    fn let_go_in_flight(adapter: u64, api: ApiPath, close_wait: Duration) -> LetGoInFlight {
+        let opened = open(
+            adapter,
+            &OpenOptions {
+                close_wait,
+                ..options(api)
+            },
+        )
+        .must();
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let guard = device.pool_home().in_flight_parts();
+        let mut pool = device.create_pool(queue).must();
+        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let held = batch.hold_on_gpu(device);
+        let mut batches = vec![batch];
+        let mut spent = Vec::with_capacity(batches.len());
+        device.submit(&mut batches, &[], &mut spent).must();
+        let spent = spent.pop().must();
+        let watched = spent.watch();
+        pool.recycle(spent).must();
+        drop(pool);
+        assert_eq!(guard.sets(), 1, "{api:?}: let go in flight, into the guard");
+        LetGoInFlight {
+            opened,
+            guard,
+            held,
+            watched,
+        }
+    }
+
+    /// `guard_emptied_at_the_destruction` (§3.10, P4, P209): the destruction of a device empties
+    /// its guard of the parts awaiting their return after its one wait, and nothing of it twice.
+    /// The wait reached (the GPU let go by another thread once the destruction began, so that the
+    /// parts are not free before the wait): what the guard held is given back, nothing kept. The
+    /// deadline passed: what it held is kept until the end of the process, once, and the last
+    /// count of the guard keeps nothing more. A set pushed after the emptying (a push that read
+    /// the destruction not begun yet; the test puts one back by hand): the last count of the
+    /// guard keeps it. Each counted once in play as a set let go in flight, never at close. Each
+    /// wait for a fact, bounded only by the delay of a fault. On each path.
+    #[test]
+    fn guard_emptied_at_the_destruction() {
+        use crate::encode::commands_kept_on_this_thread;
+        for (adapter, api) in paths() {
+            // The wait reached.
+            let LetGoInFlight {
+                opened,
+                guard,
+                held,
+                watched,
+            } = let_go_in_flight(adapter, api, FAULT_DELAY);
+            let crate::device::OpenedDevice {
+                device,
+                watcher,
+                service,
+            } = opened;
+            let commands = commands_kept_on_this_thread();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    wait_until("the destruction never began", || {
+                        guard.closing.load(Ordering::Relaxed)
+                    });
+                    held.setSignaledValue(1);
+                });
+                drop(device);
+            });
+            assert_eq!(
+                commands_kept_on_this_thread() - commands,
+                0,
+                "{api:?}: kept by a close whose wait was reached"
+            );
+            for object in &watched {
+                wait_until("held by the guard past the destruction", || {
+                    object.load().is_none()
+                });
+            }
+            assert_eq!(guard.sets(), 1, "{api:?}: a close counted as a fault");
+            drop((watcher, service, held));
+
+            // The deadline passed.
+            let LetGoInFlight {
+                opened,
+                guard,
+                held,
+                watched,
+            } = let_go_in_flight(adapter, api, Duration::ZERO);
+            let commands = commands_kept_on_this_thread();
+            drop(opened);
+            assert_eq!(
+                commands_kept_on_this_thread() - commands,
+                1,
+                "{api:?}: what the guard held, kept at close"
+            );
+            assert!(watched.iter().all(|object| object.load().is_some()));
+            assert_eq!(guard.sets(), 1, "{api:?}: a close counted as a fault");
+            drop(guard);
+            assert_eq!(
+                commands_kept_on_this_thread() - commands,
+                1,
+                "{api:?}: kept twice"
+            );
+            held.setSignaledValue(1);
+            // Nothing written says a queue retains the event it waits on, and the device that
+            // would await it is gone: the event is kept.
+            let _kept = objc2::rc::Retained::into_raw(held);
+
+            // A set pushed after the emptying.
+            let LetGoInFlight {
+                opened,
+                guard,
+                held,
+                watched,
+            } = let_go_in_flight(adapter, api, Duration::ZERO);
+            let late = guard.awaiting.pop().must();
+            let commands = commands_kept_on_this_thread();
+            drop(opened);
+            assert_eq!(
+                commands_kept_on_this_thread() - commands,
+                0,
+                "{api:?}: the guard, emptied at close, held nothing"
+            );
+            assert!(guard.awaiting.push(late).is_ok());
+            assert_eq!(Arc::strong_count(&guard), 1, "the last count of the guard");
+            drop(guard);
+            assert_eq!(
+                commands_kept_on_this_thread() - commands,
+                1,
+                "{api:?}: the set pushed late, kept by the last count of the guard"
+            );
+            assert!(watched.iter().all(|object| object.load().is_some()));
+            held.setSignaledValue(1);
+            // As above: the event is kept.
+            let _kept = objc2::rc::Retained::into_raw(held);
+        }
     }
 
     /// `pool_of_a_dead_thread_returns_to_its_reservoir` (§3.10): a thread that dies
