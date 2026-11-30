@@ -53,6 +53,7 @@
 //! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event_form` → `FormIntent`; `value`; `draw`; its list: `surface`, `event_surface`, `draw_surface`; its picker, in a window of its own: `picker`, `event_picker`, `draw_picker`, `close_picker` |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
 //! | `SettingLine` | a line of a window of settings | `SettingLine::at`, then its control and reset |
+//! | `AlertLine` | a line of alert with a button that acts on it (a shortcut held: replace it) | under a setting at `SettingLine::alert_row`; `event` → `Pressed`; `draw`; `parts` |
 //! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
 //! | `TabStrip`, `NavList` | tabs; the categories of a window, two levels, scrolling | `event` → `TabIntent`; `Chosen`; `event_pages` → `NavIntent` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
@@ -152,8 +153,8 @@ pub(crate) use number::{NumberField, NumberSpec, Shown};
 pub(crate) use palette::Palette;
 pub(crate) use progress::{draw_progress, draw_spinner, draw_task};
 pub(crate) use property::{
-    PropertyLine, ResetButton, draw_alert, draw_block, draw_help, draw_legend, draw_readout,
-    legend_height,
+    AlertLine, PropertyLine, ResetButton, draw_alert, draw_block, draw_help, draw_legend,
+    draw_readout, legend_height,
 };
 pub(crate) use sash::{Sash, SashAxis, SashSpec};
 pub(crate) use scroll::ScrollBar;

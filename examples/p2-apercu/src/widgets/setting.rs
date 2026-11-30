@@ -70,6 +70,28 @@ impl SettingLine {
         }
     }
 
+    /// The row of a line of alert ([`super::AlertLine`]) at `rect`, under a line of setting: from
+    /// the start of the name to the end of the control, a control high from the top of `rect`, so
+    /// that its button ends under the end of the control above.
+    pub(crate) fn alert_row(text: &Text, look: &Look, rect: Rect) -> Rect {
+        let line = Self::at(
+            text,
+            look,
+            Rect::new(
+                rect.x,
+                rect.y - look.setting_padding,
+                rect.w,
+                rect.h + look.setting_padding,
+            ),
+        );
+        Rect::new(
+            line.label.x,
+            line.control.y,
+            line.control.right() - line.label.x,
+            line.control.h,
+        )
+    }
+
     /// Draws the name of the line, its mark if `modified`, the words that explain if any, and its
     /// rule.
     pub(crate) fn draw(
