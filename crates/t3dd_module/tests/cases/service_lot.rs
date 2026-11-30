@@ -8,18 +8,18 @@ use core::time::Duration;
 use std::time::Instant;
 
 use super::common::{
-    Log, Outcome, Step, TRACK, Witness, ask, commands, install_launch, prepared_host,
-    prepared_host_on, present, result, said_host, scheduler, serve, serve_lent, until, witness,
-    world,
+    KeptOpener, Log, Outcome, Step, TRACK, Witness, ask, closed, commands, install_launch,
+    prepared_host, prepared_host_on, present, result, said_host, scheduler, serve, serve_lent,
+    until, witness, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleDemand, ModuleHost, ModuleOpener,
-    ModuleState, PrepareContext, PreparedModule, PresentModule, RunningModule, ServeLent,
-    ServiceContext, StartOutput, StopContext,
+    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleDemand, ModuleHost, ModuleState,
+    PrepareContext, PreparedModule, PresentModule, RunningModule, ServeLent, ServiceContext,
+    StartOutput, StopContext,
 };
 
 /// Asks every module of `names` off, for the invocation `invocation`.
@@ -99,6 +99,7 @@ fn module_work_advances_under_a_loaded_lot() -> Outcome {
         ["loaded_c", "loaded_b", "loaded_a"]
     );
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -151,6 +152,7 @@ fn module_deadline_counts_from_its_own_start() -> Outcome {
     assert!(!report.unfinished, "{report:?}");
     assert_eq!(OWN_LOG.of(Step::Stop), ["own_c", "own_b", "own_a"]);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -159,7 +161,7 @@ fn module_deadline_counts_from_its_own_start() -> Outcome {
 const OVERLONG_SERVE: Duration = Duration::from_millis(1);
 
 /// The opener the overlong module was handed.
-static OVERLONG_OPENER: std::sync::Mutex<Option<ModuleOpener>> = std::sync::Mutex::new(None);
+static OVERLONG_OPENER: KeptOpener = KeptOpener::new();
 
 /// A module whose service lasts `OVERLONG_SERVE`.
 struct Overlong;
@@ -173,9 +175,7 @@ impl ModuleDefinition for Overlong {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *OVERLONG_OPENER
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(context.opener().clone());
+        OVERLONG_OPENER.keep(context.opener());
         Ok(Box::new(Overlong))
     }
 }
@@ -221,12 +221,7 @@ fn an_overlong_unit_is_said_and_counted() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    OVERLONG_OPENER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
-        .ok_or("the overlong module kept no opener")?
-        .request_service();
+    OVERLONG_OPENER.take()?.request_service();
     let lot = LotBudget {
         started: Nanos(0),
         duration: SHORT_LOT,
@@ -237,6 +232,8 @@ fn an_overlong_unit_is_said_and_counted() -> Outcome {
     assert_eq!(status.service_overran, 1);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -286,6 +283,7 @@ fn module_trim_resumes_at_its_cursor() -> Outcome {
     assert_eq!(TRIM_LOG.of(Step::Trim).len(), 6);
     assert_eq!(host.board().state_of("trim_a"), Some(ModuleState::On));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -294,6 +292,9 @@ static SKIP_OFF: Witness = witness("skip_off", &SKIP_LOG);
 static SKIP_ON: Witness = witness("skip_on", &SKIP_LOG);
 static P_SKIP_OFF: PresentModule = present("skip_off", &[], &SKIP_OFF);
 static P_SKIP_ON: PresentModule = present("skip_on", &[], &SKIP_ON);
+
+/// The invocation that asks the first module off.
+const SKIP_OFF_INVOCATION: u64 = 41;
 
 /// A trim whose lot ended passes a module off without a look at the clock: the module running
 /// after it is trimmed, and the trim, finished, says nothing left.
@@ -308,15 +309,13 @@ fn a_trim_passes_a_module_off_without_counting_it() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    ask_off(&host, &["skip_off"], SKIP_OFF_INVOCATION)?;
+    ask(&host, "skip_off", false, SKIP_OFF_INVOCATION)?;
     assert_eq!(serve(&mut host, &mut ctx).stopped, 1);
     let mut report = TrimReport::new();
     assert!(host.trim(TrimScope::All, &mut report, Some(SPENT_LOT.end())));
     assert_eq!(SKIP_LOG.of(Step::Trim), ["skip_on"]);
     assert!(!host.board().demand().contains(ModuleDemand::TRIM_LEFT));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
-
-/// The invocation that asks the first module off.
-const SKIP_OFF_INVOCATION: u64 = 41;

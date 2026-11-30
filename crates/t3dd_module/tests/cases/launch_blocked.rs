@@ -5,7 +5,8 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Fault, Log, Outcome, Step, Witness, commands, present, scheduler, values, witness,
+    DIRECTORY, Fault, Log, Outcome, Step, Witness, closed, commands, present, scheduler, values,
+    witness,
 };
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
@@ -85,5 +86,6 @@ fn a_failed_launch_ends_the_modules_blocked_before() -> Outcome {
     );
     assert_eq!(BLOCKED_DROPS.load(Ordering::Relaxed), 1);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

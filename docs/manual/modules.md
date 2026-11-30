@@ -11,7 +11,7 @@ A module is a crate that exposes `pub static MODULE`, whose type implements
 
 | Step | Where it runs | What it does |
 |------|---------------|--------------|
-| `declare` | at the start of the program | says, by data, everything the module may bring: commands, settings, components, memory accounts, journal channels, systems, facts it gives and reads, capabilities, offers; pure, two calls give the same value |
+| `declare` | at the start of the program | says, by data, everything the module may bring: commands, settings and sets of setting keys, components, the sets of resources its commands read, memory accounts, journal channels, error codes, systems, facts it gives and reads, capabilities, offers, and the setting that gives its threads their time to end after its stop; pure, two calls give the same value |
 | `prepare` | in the background, never with the world | reads files, builds tables, opens threads and timers; gives back its own prepared value |
 | `install` | at the service point of the frame | places in the world what `prepare` built |
 | `settings_changed` | at the service point | one of its sets of settings changed |
@@ -79,9 +79,9 @@ was, and is said: `module.start_failed` with the code `module.start_cancelled`, 
 `module.stop_cancelled`. Every switch-on that fails — its preparation, its installation, its
 graphs, a module it requires — is said by `module.start_failed`, with the number of the
 command that asked it (0 at the launch) and its code; the modules that require it go off
-with it (`module.requirement_failed`). A module whose switch needs the scope `admin` (the
-module `link`, for one) is refused by `module.enable` and `module.disable`, dry runs
-included, with `command.permission_denied`: switch it at the launch, by its initial state.
+with it (`module.requirement_failed`). A module whose switch needs the scope `admin` is
+refused by `module.enable` and `module.disable`, dry runs included, with
+`command.permission_denied`: switch it at the launch, by its initial state.
 
 **Following a switch.** `module.started` and `module.stopped` say each change: the place of
 the module, the head of the hash of its name, the number of the command that asked it, the
@@ -135,6 +135,8 @@ nothing is stopped.
   `module.started` or `module.start_failed`.
 - A module whose switch needs the scope `admin` cannot be switched by a command yet, whatever
   the scope of the caller: the check of that scope comes later.
+- The facts a module needs are listed by `module.list`, not checked yet: a module waits,
+  blocked, only when its preparation says so (`PrepareContext::blocked`).
 - The copies of the settings of a module switched off stay in each world until a later
   version takes them out.
 - The capabilities the engine says it has are those of the launch: a module that gives one,

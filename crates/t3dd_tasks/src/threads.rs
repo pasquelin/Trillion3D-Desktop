@@ -772,48 +772,20 @@ mod enlist_tests {
     }
 }
 
+/// The wait of the tests the dedicated threads of the tests take.
+#[cfg(test)]
+use crate::participant::until;
+
+/// The dedicated threads of the tests, shared with the tests beside the crate.
+#[cfg(test)]
+#[path = "../tests/thread_bodies/mod.rs"]
+mod thread_bodies;
+
 #[cfg(test)]
 mod stop_tests {
-    use std::sync::mpsc;
-
-    use super::{CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread};
-    use crate::participant::{given_machine, until};
+    use super::thread_bodies::{ended, spec, until_asked, until_released};
+    use crate::participant::given_machine;
     use crate::{Count, Scheduler, SchedulerConfig, TaskError};
-
-    /// The body of a dedicated thread of the tests.
-    type Body = Box<dyn FnOnce(&DedicatedContext) + Send>;
-
-    /// The spec of a dedicated thread of the tests named `name`, of the role of service.
-    fn spec(name: &'static str) -> DedicatedSpec {
-        DedicatedSpec {
-            name,
-            role: DedicatedRole::Service,
-            class: None,
-            stack_bytes: None,
-            occupancy: CoreOccupancy::Sleeping,
-        }
-    }
-
-    /// A body that returns once asked to stop, or past the bound of a wait of the tests.
-    fn until_asked() -> Body {
-        Box::new(|context| {
-            let _ = until(|| context.should_stop());
-        })
-    }
-
-    /// A body that returns only once `release` is dropped, asked to stop or not.
-    fn until_released() -> (mpsc::Sender<()>, Body) {
-        let (release, released) = mpsc::channel::<()>();
-        let body: Body = Box::new(move |_context| {
-            let _ = released.recv();
-        });
-        (release, body)
-    }
-
-    /// Whether `thread` ended within the bound of a wait of the tests.
-    fn ended(thread: &DedicatedThread) -> bool {
-        until(|| thread.is_finished())
-    }
 
     /// The word of the stop of a place only rises, and each thread reads it against its own
     /// generation, in every order of the race: the first thread of a place is born not asked; a

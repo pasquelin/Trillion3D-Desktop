@@ -6,12 +6,14 @@
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 
 use super::common::{
-    DIRECTORY, Inert, Outcome, SERVICE_POINTS_AT_REST, TRACK, ask, commands, install_launch,
-    prepared_host, present, scheduler, serve, serve_until, switch_and_serve, until, values, world,
+    DIRECTORY, Heard, Inert, LONG_GRACE_MS, Outcome, SHORT_GRACE_MS, TRACK, ask, behind, closed,
+    commands, grace_service, head_of, install_launch, open_thread, past, points_with_work,
+    prepared_host, present, said_host, scheduler, serve, serve_until, serve_until_with, serve_with,
+    switch_and_serve, switch_and_serve_with, until, values, world,
 };
-use super::opener::open_thread;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
@@ -124,12 +126,23 @@ impl RunningModule for Leasing {
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
-/// A module that takes `RING` from `from`, leaves its mark, and keeps the lease — in its
-/// running state, or on a thread of its own under `on_thread`.
+/// Where a taker keeps its lease.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Keeps {
+    /// In its running state.
+    Running,
+    /// On a thread of the module, which the host watches.
+    ModuleThread,
+    /// On a thread outside the module, which the host does not watch.
+    OutsideThread,
+}
+
+/// A module that takes `RING` from `from`, leaves its mark, and keeps the lease where `keeps`
+/// says.
 pub(super) struct Taker {
     pub(super) from: &'static str,
     pub(super) seen: &'static Seen,
-    pub(super) on_thread: bool,
+    pub(super) keeps: Keeps,
 }
 
 impl ModuleDefinition for Taker {
@@ -158,25 +171,30 @@ impl ModuleDefinition for Taker {
             !self.seen.panics.swap(false, Ordering::Relaxed),
             "the taker panics on purpose"
         );
-        if self.on_thread {
-            let (release, released) = channel();
-            *self
-                .seen
-                .release
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(release);
-            // The lease stays on the thread until `released` closes.
-            let thread = open_thread(
-                context.opener(),
-                "test-holder",
-                Box::new(move |_context| {
-                    let _ = released.recv();
-                    drop(lease);
-                }),
-            )?;
-            return Ok(Box::new(Holder { _thread: thread }));
+        if self.keeps == Keeps::Running {
+            return Ok(Box::new(Leasing { _lease: lease }));
         }
-        Ok(Box::new(Leasing { _lease: lease }))
+        let (release, released) = channel::<()>();
+        *self
+            .seen
+            .release
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(release);
+        // The lease stays on the thread until `released` closes.
+        let hold = move || {
+            let _ = released.recv();
+            drop(lease);
+        };
+        if self.keeps == Keeps::OutsideThread {
+            std::thread::spawn(hold);
+            return Ok(Box::new(Inert));
+        }
+        let thread = open_thread(
+            context.opener(),
+            "test-holder",
+            Box::new(move |_context| hold()),
+        )?;
+        Ok(Box::new(Holder { _thread: thread }))
     }
 }
 
@@ -206,7 +224,7 @@ static REACH_OFFERER: Offerer = Offerer { seen: &REACH_SEEN };
 static REACH_TAKER: Taker = Taker {
     from: "reach_ring",
     seen: &REACH_SEEN,
-    on_thread: false,
+    keeps: Keeps::Running,
 };
 static P_REACH_OFFERER: PresentModule = present("reach_ring", &[], &REACH_OFFERER);
 static P_REACH_TAKER: PresentModule = present("reach_window", &["reach_ring"], &REACH_TAKER);
@@ -231,6 +249,7 @@ fn an_offer_reaches_the_module_that_requires_it() -> Outcome {
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(REACH_SEEN.found(), [Vec::<u32>::new()]);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -239,7 +258,7 @@ static BACK_OFFERER: Offerer = Offerer { seen: &BACK_SEEN };
 static BACK_TAKER: Taker = Taker {
     from: "back_ring",
     seen: &BACK_SEEN,
-    on_thread: false,
+    keeps: Keeps::Running,
 };
 static P_BACK_OFFERER: PresentModule = present("back_ring", &[], &BACK_OFFERER);
 static P_BACK_TAKER: PresentModule = present("back_window", &["back_ring"], &BACK_TAKER);
@@ -267,6 +286,7 @@ fn an_offer_comes_back_when_its_taker_stops() -> Outcome {
     assert_eq!(BACK_SEEN.found(), [vec![], vec![0]]);
     assert_eq!(BACK_SEEN.dropped.load(Ordering::Relaxed), 0);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -275,13 +295,14 @@ static THREAD_OFFERER: Offerer = Offerer { seen: &THREAD_SEEN };
 static THREAD_TAKER: Taker = Taker {
     from: "thread_ring",
     seen: &THREAD_SEEN,
-    on_thread: true,
+    keeps: Keeps::ModuleThread,
 };
 static P_THREAD_OFFERER: PresentModule = present("thread_ring", &[], &THREAD_OFFERER);
 static P_THREAD_TAKER: PresentModule = present("thread_window", &["thread_ring"], &THREAD_TAKER);
 
 /// A lease kept on a thread of the taker comes back when that thread ends, after the stop of
-/// the taker: switched on again, the taker finds the value, with its mark.
+/// the taker, within the time its stop gives it: switched on again, the taker finds the value,
+/// with its mark.
 #[test]
 fn an_offer_comes_back_when_a_thread_holding_it_ends() -> Outcome {
     let scheduler = scheduler()?;
@@ -292,18 +313,27 @@ fn an_offer_comes_back_when_a_thread_holding_it_ends() -> Outcome {
         &scheduler,
         &commands,
     )?;
+    let mut service = grace_service(LONG_GRACE_MS, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
     };
-    install_launch(&mut host, &mut ctx)?;
-    switch_and_serve(&mut host, &mut ctx, "thread_window", false)?;
+    let window = "thread_window";
+    assert!(serve_until_with(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        window,
+        ModuleState::On
+    ));
+    switch_and_serve_with(&mut host, &mut ctx, &mut service, window, false)?;
     THREAD_SEEN.release();
-    switch_and_serve(&mut host, &mut ctx, "thread_window", true)?;
+    switch_and_serve_with(&mut host, &mut ctx, &mut service, window, true)?;
     assert_eq!(THREAD_SEEN.found(), [vec![], vec![0]]);
     THREAD_SEEN.release();
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -312,7 +342,7 @@ static WAIT_OFFERER: Offerer = Offerer { seen: &WAIT_SEEN };
 static WAIT_TAKER: Taker = Taker {
     from: "wait_ring",
     seen: &WAIT_SEEN,
-    on_thread: true,
+    keeps: Keeps::ModuleThread,
 };
 static P_WAIT_OFFERER: PresentModule = present("wait_ring", &[], &WAIT_OFFERER);
 static P_WAIT_TAKER: PresentModule = present("wait_window", &["wait_ring"], &WAIT_TAKER);
@@ -330,16 +360,25 @@ fn a_taker_restarted_waits_for_its_offer() -> Outcome {
         &scheduler,
         &commands,
     )?;
+    let mut service = grace_service(LONG_GRACE_MS, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
     };
-    install_launch(&mut host, &mut ctx)?;
-    switch_and_serve(&mut host, &mut ctx, "wait_window", false)?;
+    assert!(serve_until_with(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        "wait_window",
+        ModuleState::On
+    ));
+    switch_and_serve_with(&mut host, &mut ctx, &mut service, "wait_window", false)?;
     ask(&host, "wait_window", true, 6)?;
-    serve(&mut host, &mut ctx);
-    serve(&mut host, &mut ctx);
+    serve_with(&mut host, &mut ctx, &mut service);
+    serve_with(&mut host, &mut ctx, &mut service);
+    // A preparation posted by these passes would have run before this job.
+    assert!(behind(&scheduler)?);
     assert_eq!(
         WAIT_SEEN.found().len(),
         1,
@@ -351,13 +390,14 @@ fn a_taker_restarted_waits_for_its_offer() -> Outcome {
     );
     WAIT_SEEN.release();
     assert!(until(|| {
-        serve(&mut host, &mut ctx);
+        serve_with(&mut host, &mut ctx, &mut service);
         host.board().state_of("wait_window") != Some(ModuleState::Starting)
     }));
     assert_eq!(host.board().state_of("wait_window"), Some(ModuleState::On));
     assert_eq!(WAIT_SEEN.found().len(), 2);
     WAIT_SEEN.release();
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -366,7 +406,7 @@ static PANIC_OFFERER: Offerer = Offerer { seen: &PANIC_SEEN };
 static PANIC_TAKER: Taker = Taker {
     from: "panic_ring",
     seen: &PANIC_SEEN,
-    on_thread: false,
+    keeps: Keeps::Running,
 };
 static P_PANIC_OFFERER: PresentModule = present("panic_ring", &[], &PANIC_OFFERER);
 static P_PANIC_TAKER: PresentModule = present("panic_window", &["panic_ring"], &PANIC_TAKER);
@@ -399,6 +439,7 @@ fn a_panicking_taker_gives_its_offer_back() -> Outcome {
     switch_and_serve(&mut host, &mut ctx, "panic_window", true)?;
     assert_eq!(PANIC_SEEN.found().last(), Some(&vec![0]));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -407,7 +448,7 @@ static DIES_OFFERER: Offerer = Offerer { seen: &DIES_SEEN };
 static DIES_TAKER: Taker = Taker {
     from: "dies_ring",
     seen: &DIES_SEEN,
-    on_thread: false,
+    keeps: Keeps::Running,
 };
 static P_DIES_OFFERER: PresentModule = present("dies_ring", &[], &DIES_OFFERER);
 static P_DIES_TAKER: PresentModule = present("dies_window", &["dies_ring"], &DIES_TAKER);
@@ -438,19 +479,25 @@ fn an_offer_dies_with_its_offerer() -> Outcome {
         invocation: 3,
     };
     host.board().request("dies_ring", off)?;
-    assert!(serve_until(&mut host, &mut ctx, "dies_ring", ModuleState::Off));
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "dies_ring",
+        ModuleState::Off
+    ));
     assert_eq!(host.board().state_of("dies_window"), Some(ModuleState::Off));
     // The job of a preparation that took the offer may still hold its place a moment, until
     // its worker drops it: the value drops then.
     assert!(until(|| DIES_SEEN.dropped.load(Ordering::Relaxed) == 1));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
 static UNREQUIRED: Taker = Taker {
     from: "lonely_ring",
     seen: &DIES_SEEN,
-    on_thread: false,
+    keeps: Keeps::Running,
 };
 static P_LONELY_OFFERER: PresentModule = present("lonely_ring", &[], &DIES_OFFERER);
 static P_UNREQUIRED: PresentModule = present("unrequired", &[], &UNREQUIRED);
@@ -473,7 +520,7 @@ fn an_offer_from_an_unrequired_module_is_refused() {
 static FIRST_TAKER: Taker = Taker {
     from: "shared_ring",
     seen: &DIES_SEEN,
-    on_thread: false,
+    keeps: Keeps::Running,
 };
 static P_SHARED_OFFERER: PresentModule = present("shared_ring", &[], &DIES_OFFERER);
 static P_FIRST_TAKER: PresentModule = present("first_window", &["shared_ring"], &FIRST_TAKER);
@@ -521,7 +568,7 @@ static STUCK_OFFERER: BlockedOfferer = BlockedOfferer;
 static STUCK_TAKER: Taker = Taker {
     from: "stuck_ring",
     seen: &STUCK_SEEN,
-    on_thread: false,
+    keeps: Keeps::Running,
 };
 static P_STUCK_OFFERER: PresentModule = present("stuck_ring", &[], &STUCK_OFFERER);
 static P_STUCK_TAKER: PresentModule = present("stuck_window", &["stuck_ring"], &STUCK_TAKER);
@@ -561,19 +608,158 @@ fn a_taker_waiting_for_a_blocked_supplier_lets_the_node_rest() -> Outcome {
         }
         serve(&mut host, &mut ctx);
     }
-    let mut lots_with_work = 0;
-    for _ in 0..SERVICE_POINTS_AT_REST {
-        if host.board().pending() {
-            lots_with_work += 1;
-        }
-        serve(&mut host, &mut ctx);
-    }
-    assert_eq!(lots_with_work, 0);
+    assert_eq!(points_with_work(&mut host, &mut ctx, serve), 0);
     assert_eq!(
         host.board().state_of("stuck_window"),
         Some(ModuleState::Starting)
     );
     assert!(STUCK_SEEN.found().is_empty(), "never prepared");
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static OUTSIDE_SEEN: Seen = Seen::new();
+static OUTSIDE_OFFERER: Offerer = Offerer {
+    seen: &OUTSIDE_SEEN,
+};
+static OUTSIDE_TAKER: Taker = Taker {
+    from: "outside_ring",
+    seen: &OUTSIDE_SEEN,
+    keeps: Keeps::OutsideThread,
+};
+static P_OUTSIDE_OFFERER: PresentModule = present("outside_ring", &[], &OUTSIDE_OFFERER);
+static P_OUTSIDE_TAKER: PresentModule =
+    present("outside_window", &["outside_ring"], &OUTSIDE_TAKER);
+
+/// The service points a test of a lease held serves while it waits.
+const SERVICE_POINTS_HELD: usize = 3;
+
+/// A taker switched on again while a thread the host does not watch still holds the lease of
+/// its earlier life waits for the lease itself, unprepared and the work of the board kept up,
+/// within the time its stop gives; the lease comes back, and the taker is prepared and runs.
+#[test]
+fn a_taker_waits_for_a_lease_held_outside_its_threads() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(
+        &[&P_OUTSIDE_OFFERER, &P_OUTSIDE_TAKER],
+        true,
+        &scheduler,
+        &commands,
+    )?;
+    let mut service = grace_service(LONG_GRACE_MS, &[])?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let window = "outside_window";
+    assert!(serve_until_with(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        window,
+        ModuleState::On
+    ));
+    switch_and_serve_with(&mut host, &mut ctx, &mut service, window, false)?;
+    ask(&host, window, true, 91)?;
+    for _ in 0..SERVICE_POINTS_HELD {
+        serve_with(&mut host, &mut ctx, &mut service);
+        assert_eq!(host.board().state_of(window), Some(ModuleState::Starting));
+        assert!(
+            host.board().pending(),
+            "the wait for a lease is served again"
+        );
+    }
+    // A preparation posted by these passes would have run before this job.
+    assert!(behind(&scheduler)?);
+    assert_eq!(
+        OUTSIDE_SEEN.found().len(),
+        1,
+        "prepared while its lease is out"
+    );
+    OUTSIDE_SEEN.release();
+    assert!(serve_until_with(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        window,
+        ModuleState::On
+    ));
+    assert_eq!(OUTSIDE_SEEN.found(), [vec![], vec![0]]);
+    OUTSIDE_SEEN.release();
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static PAST_SEEN: Seen = Seen::new();
+static PAST_OFFERER: Offerer = Offerer { seen: &PAST_SEEN };
+static PAST_TAKER: Taker = Taker {
+    from: "past_ring",
+    seen: &PAST_SEEN,
+    keeps: Keeps::OutsideThread,
+};
+static P_PAST_OFFERER: PresentModule = present("past_ring", &[], &PAST_OFFERER);
+static P_PAST_TAKER: PresentModule = present("past_window", &["past_ring"], &PAST_TAKER);
+
+/// The invocation that asks the taker whose lease stays out on again.
+const PAST_INVOCATION: u64 = 92;
+
+/// A lease still out past the time the stop of its taker gives fails the switch-on of the
+/// taker: `module.start_failed` says the invocation and `module.offer_held`, and the taker
+/// stays off, never prepared again.
+#[test]
+fn a_lease_held_past_its_time_fails_the_start() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_PAST_OFFERER, &P_PAST_TAKER], true, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.start_failed"])?;
+    let mut service = grace_service(SHORT_GRACE_MS, &[])?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let window = "past_window";
+    assert!(serve_until_with(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        window,
+        ModuleState::On
+    ));
+    switch_and_serve_with(&mut host, &mut ctx, &mut service, window, false)?;
+    ask(&host, window, true, PAST_INVOCATION)?;
+    // The first pass starts the wait for the lease; the next, past its time, ends it.
+    serve_with(&mut host, &mut ctx, &mut service);
+    let waited = Instant::now();
+    assert_eq!(host.board().state_of(window), Some(ModuleState::Starting));
+    assert!(past(waited, SHORT_GRACE_MS));
+    let report = serve_with(&mut host, &mut ctx, &mut service);
+    assert_eq!(report.failed, 1, "{report:?}");
+    assert_eq!(host.board().state_of(window), Some(ModuleState::Off));
+    let place = u64::try_from(host.board().place_of(window).ok_or("the taker")?)?;
+    let said: Vec<[u64; 4]> = heard
+        .said(&commands)
+        .iter()
+        .map(|(_, words)| [words[0], words[1], words[2], words[3]])
+        .collect();
+    assert_eq!(
+        said,
+        [[
+            place,
+            head_of(window),
+            PAST_INVOCATION,
+            head_of(codes::OFFER_HELD.as_str())
+        ]]
+    );
+    assert!(behind(&scheduler)?);
+    assert_eq!(PAST_SEEN.found().len(), 1, "never prepared again");
+    PAST_SEEN.release();
+    scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

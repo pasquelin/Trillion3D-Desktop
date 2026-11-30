@@ -6,10 +6,9 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Fault, Log, Outcome, TRACK, Witness, ask, commands, prepared_host, present,
-    scheduler, serve, serve_until, until, values, witness, world,
+    DIRECTORY, Fault, Latch, Log, Outcome, TRACK, Witness, ask, closed, commands, prepared_host,
+    present, scheduler, serve, serve_until, until, values, witness, world,
 };
-use super::held::HeldGate;
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
@@ -44,7 +43,7 @@ impl PreparedModule for Bomb {
 
 /// A module whose preparation, behind its gate when it has one, gives a `Bomb`.
 struct Fused {
-    gate: Option<&'static HeldGate>,
+    gate: Option<&'static Latch>,
     began: &'static AtomicBool,
     drops: &'static AtomicUsize,
 }
@@ -66,7 +65,7 @@ impl ModuleDefinition for Fused {
     }
 }
 
-static LATE_GATE: HeldGate = HeldGate::new();
+static LATE_GATE: Latch = Latch::new();
 static LATE_BEGAN: AtomicBool = AtomicBool::new(false);
 static LATE_DROPS: AtomicUsize = AtomicUsize::new(0);
 static LATE: Fused = Fused {
@@ -102,6 +101,7 @@ fn a_drop_that_panics_at_an_outcome_is_caught() -> Outcome {
     ));
     assert_eq!(LATE_DROPS.load(Ordering::Relaxed), 1);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -142,6 +142,7 @@ fn a_drop_that_panics_at_a_switch_on_cancelled_is_caught() -> Outcome {
     );
     assert_eq!(CANCELLED_DROPS.load(Ordering::Relaxed), 1);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -182,5 +183,6 @@ fn a_drop_that_panics_at_a_failed_launch_is_caught() -> Outcome {
     assert_eq!(FIRST_DROPS.load(Ordering::Relaxed), 1);
     assert_eq!(host.board().state_of("fused_first"), Some(ModuleState::Off));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

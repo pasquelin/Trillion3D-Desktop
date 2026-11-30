@@ -3,22 +3,17 @@
 //! switch-on posts no second preparation; a requirement that fails fails its dependents with
 //! their own code; and the recipe of the launch, generation 1, compiles without the host.
 
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Fault, Heard, Inert, Log, Outcome, TRACK, Witness, ask, behind, commands, head_of,
-    history, launch_target, prepared_host, present, said_host, scheduler,
-    scheduler_refusing_preparations, serve, until, values, witness, world,
+    CAUSE_COMMAND, Fault, Heard, Latch, Latched, Log, Outcome, TRACK, UNCHANGED, Witness, ask,
+    behind, closed, commands, head_of, history, launch_target, prepared_host, present, said_host,
+    scheduler, serve, serve_only, serve_until, until, witness, world,
 };
-use t3dd_base::{EngineError, ModuleName, MonotonicClock};
+use t3dd_base::{ModuleName, MonotonicClock};
 use t3dd_frame::service::{CompiledService, ServicePlace, ServiceTemplate};
 use t3dd_frame::step::StepTemplate;
-use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
-    PrepareInputs, PreparedModule, PresentModule, ServeLent, ServiceContext, codes,
-};
-use t3dd_settings::FactSet;
+use t3dd_module::{ChangeCause, ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler, TaskContext, TaskFault};
 
 static FAILING_LOG: Log = Log::new();
@@ -65,70 +60,17 @@ fn start_failure_is_said_with_its_invocation() -> Outcome {
     );
     assert_eq!(host.board().state_of("failing"), Some(ModuleState::Off));
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
-/// What a gated module of the tests counts, and the gate its preparation waits for.
-struct Gate {
-    open: AtomicBool,
-    prepared: AtomicUsize,
-}
-
-impl Gate {
-    const fn new() -> Self {
-        Self {
-            open: AtomicBool::new(false),
-            prepared: AtomicUsize::new(0),
-        }
-    }
-
-    fn open(&self) {
-        self.open.store(true, Ordering::Release);
-    }
-
-    fn prepared(&self) -> usize {
-        self.prepared.load(Ordering::Relaxed)
-    }
-}
-
-/// A module whose preparation waits until its gate opens: while it waits, its preparation is
-/// in flight, whatever the speed of the machine.
-struct Gated {
-    gate: &'static Gate,
-}
-
-impl ModuleDefinition for Gated {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
-
-    fn prepare(
-        &self,
-        _context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        self.gate.prepared.fetch_add(1, Ordering::Relaxed);
-        // Bounded: a test that fails before it opens the gate ends, its worker freed.
-        if !until(|| self.gate.open.load(Ordering::Acquire)) {
-            t3dd_base::error_code!(SHUT = "witness.gate_shut");
-            return Err(EngineError::new(
-                SHUT,
-                t3dd_base::message!("the gate of the test never opened"),
-            ));
-        }
-        Ok(Box::new(Inert))
-    }
-}
-
-static CROSSED_GATE: Gate = Gate::new();
-static CROSSED: Gated = Gated {
-    gate: &CROSSED_GATE,
+static CROSSED_LATCH: Latch = Latch::new();
+static CROSSED: Latched = Latched {
+    latch: &CROSSED_LATCH,
+    shapes_graphs: false,
 };
 static P_CROSSED: PresentModule = present("crossed", &[], &CROSSED);
-
-/// The kind of the cause « command » in the fifth word of an event of a change, and the bit
-/// that says the state did not change.
-const CAUSE_COMMAND: u64 = 1;
-const UNCHANGED: u64 = 1 << 8;
 
 /// The invocations that ask the crossed module on, then off.
 const CROSSED_ON: u64 = 32;
@@ -149,10 +91,10 @@ fn disable_during_preparation_says_both() -> Outcome {
     };
     ask(&host, "crossed", true, CROSSED_ON)?;
     serve(&mut host, &mut ctx);
-    assert!(until(|| CROSSED_GATE.prepared() == 1));
+    assert!(until(|| CROSSED_LATCH.prepared() == 1));
     ask(&host, "crossed", false, CROSSED_OFF)?;
     serve(&mut host, &mut ctx);
-    CROSSED_GATE.open();
+    CROSSED_LATCH.open();
     assert!(until(|| {
         serve(&mut host, &mut ctx);
         heard.said(&commands).len() >= 2
@@ -162,50 +104,32 @@ fn disable_during_preparation_says_both() -> Outcome {
         serve(&mut host, &mut ctx);
         !host.board().pending()
     }));
-    assert_eq!(heard.said(&commands).len(), 2);
     assert_eq!(host.board().state_of("crossed"), Some(ModuleState::Off));
     let head = head_of("crossed");
+    let cancelled = head_of(codes::START_CANCELLED.as_str());
     // Two topics: the sorter of the events does not order them between each other.
-    let mut said: Vec<(usize, [u64; 4])> = heard
-        .said(&commands)
-        .iter()
-        .map(|(topic, said)| (*topic, [said[0], said[1], said[2], said[3]]))
-        .collect();
+    let mut said = heard.said(&commands);
     said.sort_unstable_by_key(|(topic, _)| *topic);
+    // Exactly one failure and one stop.
     let [(0, failed), (1, stopped)] = said.as_slice() else {
         return Err(format!("a failure and a stop: {said:?}").into());
     };
-    assert_eq!(
-        failed,
-        &[
-            0,
-            head,
-            CROSSED_ON,
-            head_of(codes::START_CANCELLED.as_str())
-        ]
-    );
+    assert_eq!(failed[..4], [0, head, CROSSED_ON, cancelled]);
     assert_eq!(stopped[..3], [0, head, CROSSED_OFF]);
-    let words = heard
-        .said(&commands)
-        .iter()
-        .find(|(topic, _)| *topic == 1)
-        .map(|(_, words)| [words[4], words[5]])
-        .ok_or("the stop")?;
     // A command, the state unchanged: it had not run; the code of the switch-on cancelled.
-    assert_eq!(
-        words,
-        [
-            CAUSE_COMMAND | UNCHANGED,
-            head_of(codes::START_CANCELLED.as_str())
-        ]
-    );
-    assert_eq!(CROSSED_GATE.prepared(), 1);
+    assert_eq!(stopped[4..6], [CAUSE_COMMAND | UNCHANGED, cancelled]);
+    assert_eq!(CROSSED_LATCH.prepared(), 1);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
-static NEXT_GATE: Gate = Gate::new();
-static NEXT: Gated = Gated { gate: &NEXT_GATE };
+static NEXT_LATCH: Latch = Latch::new();
+static NEXT: Latched = Latched {
+    latch: &NEXT_LATCH,
+    shapes_graphs: false,
+};
 static P_NEXT: PresentModule = present("next_service", &[], &NEXT);
 
 /// A switch-on accepted by a command is prepared at the next service point, never before: no
@@ -222,20 +146,26 @@ fn preparation_is_posted_at_the_next_service() -> Outcome {
     };
     ask(&host, "next_service", true, 37)?;
     assert!(behind(&scheduler)?);
-    assert_eq!(NEXT_GATE.prepared(), 0, "prepared before node S3");
+    assert_eq!(NEXT_LATCH.prepared(), 0, "prepared before node S3");
     serve(&mut host, &mut ctx);
-    assert!(until(|| NEXT_GATE.prepared() == 1));
-    NEXT_GATE.open();
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        host.board().state_of("next_service") == Some(ModuleState::On)
-    }));
+    assert!(until(|| NEXT_LATCH.prepared() == 1));
+    NEXT_LATCH.open();
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "next_service",
+        ModuleState::On
+    ));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
-static TWICE_GATE: Gate = Gate::new();
-static TWICE: Gated = Gated { gate: &TWICE_GATE };
+static TWICE_LATCH: Latch = Latch::new();
+static TWICE: Latched = Latched {
+    latch: &TWICE_LATCH,
+    shapes_graphs: false,
+};
 static P_TWICE: PresentModule = present("twice", &[], &TWICE);
 
 /// A module asked off then on again while its preparation runs posts no second preparation:
@@ -254,12 +184,12 @@ fn a_second_enable_posts_no_second_preparation() -> Outcome {
     };
     ask(&host, "twice", true, 34)?;
     serve(&mut host, &mut ctx);
-    assert!(until(|| TWICE_GATE.prepared() == 1));
+    assert!(until(|| TWICE_LATCH.prepared() == 1));
     // Off, then on again, while the preparation runs: the board takes the switch-on again.
     ask(&host, "twice", false, 35)?;
     ask(&host, "twice", true, 36)?;
     serve(&mut host, &mut ctx);
-    TWICE_GATE.open();
+    TWICE_LATCH.open();
     // A job posted after anything this pass posted, as a preparation is: once it ran, any
     // second preparation would have run before it.
     assert!(behind(&scheduler)?);
@@ -270,41 +200,9 @@ fn a_second_enable_posts_no_second_preparation() -> Outcome {
     }));
     // Nor posted by the pass that installed it.
     assert!(behind(&scheduler)?);
-    assert_eq!((TWICE_GATE.prepared(), installed), (1, 1));
+    assert_eq!((TWICE_LATCH.prepared(), installed), (1, 1));
     scheduler.stop();
-    Ok(())
-}
-
-static REFUSED_LAUNCH_LOG: Log = Log::new();
-static REFUSED_LAUNCH: Witness = witness("refused_launch", &REFUSED_LAUNCH_LOG);
-static P_REFUSED_LAUNCH: PresentModule = present("refused_launch", &[], &REFUSED_LAUNCH);
-
-/// A preparation the scheduler refuses at the launch fails the launch and leaves its module
-/// off, never starting.
-#[test]
-fn a_preparation_refused_at_the_launch_leaves_its_module_off() -> Outcome {
-    let scheduler = scheduler_refusing_preparations()?;
-    let commands = commands()?;
-    let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_REFUSED_LAUNCH], DIRECTORY, values(), clock)?;
-    let launched = host.prepare_all(
-        &scheduler.job_spawner(),
-        &scheduler.task_opener(),
-        &|_| true,
-        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
-        &mut |_| {},
-    );
-    assert!(launched.is_err());
-    assert_eq!(
-        host.board().state_of("refused_launch"),
-        Some(ModuleState::Off)
-    );
-    assert!(
-        REFUSED_LAUNCH_LOG
-            .of(super::common::Step::Prepare)
-            .is_empty()
-    );
-    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -313,8 +211,11 @@ static PARENT: Witness = Witness {
     fault: Fault::Prepare,
     ..witness("parent", &PARENT_LOG)
 };
-static KID_GATE: Gate = Gate::new();
-static KID: Gated = Gated { gate: &KID_GATE };
+static KID_LATCH: Latch = Latch::new();
+static KID: Latched = Latched {
+    latch: &KID_LATCH,
+    shapes_graphs: false,
+};
 static P_PARENT: PresentModule = present("parent", &[], &PARENT);
 static P_KID: PresentModule = present("kid", &["parent"], &KID);
 
@@ -342,10 +243,10 @@ fn a_failed_requirement_fails_its_dependents() -> Outcome {
         serve(&mut host, &mut ctx);
         off(&host, "parent") && !host.board().pending()
     }));
-    // The preparation of the kid runs behind its gate: once open, its outcome comes and one
+    // The preparation of the kid runs behind its latch: once open, its outcome comes and one
     // pass takes it.
-    assert!(until(|| KID_GATE.prepared() == 1));
-    KID_GATE.open();
+    assert!(until(|| KID_LATCH.prepared() == 1));
+    KID_LATCH.open();
     assert!(until(|| host.board().pending()));
     serve(&mut host, &mut ctx);
     assert!(off(&host, "kid"));
@@ -373,6 +274,8 @@ fn a_failed_requirement_fails_its_dependents() -> Outcome {
     expected.sort_unstable();
     assert_eq!(said, expected);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -398,19 +301,16 @@ fn the_launch_recipe_is_generation_one() -> Outcome {
         world: &mut world,
     };
     // Prepared, its graphs not in force yet: not installed.
-    let early = host.serve(
-        &mut ctx,
-        ServeLent {
-            settings: None,
-            budget: None,
-        },
-    );
+    let early = serve_only(&mut host, &mut ctx);
     assert_eq!(early.installed, 0, "{early:?}");
     assert_eq!(serve(&mut host, &mut ctx).installed, 1);
     assert_eq!(host.board().generation_in_force(), 1);
     let late = host.launch_recipe(target, 0).err().map(|error| error.code);
     assert_eq!(late, Some(codes::LAUNCH_RECIPE_LATE));
     scheduler.stop();
+    drop(commands);
+    drop(launch);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -484,10 +384,12 @@ fn an_undone_request_ends_its_waits() -> Outcome {
         world: &mut world,
     };
     ask(&host, "undone_on", true, 71)?;
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        host.board().state_of("undone_on") == Some(ModuleState::On)
-    }));
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "undone_on",
+        ModuleState::On
+    ));
     let mut heard = Heard::of(&commands, &["module.started", "module.stopped"])?;
     ask(&host, "undone_on", false, 72)?;
     ask(&host, "undone_on", true, 73)?;
@@ -517,6 +419,8 @@ fn an_undone_request_ends_its_waits() -> Outcome {
     assert_eq!(host.board().state_of("undone_on"), Some(ModuleState::On));
     assert_eq!(host.board().state_of("undone_off"), Some(ModuleState::Off));
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -541,13 +445,15 @@ impl ExclusiveTask for Later {
     }
 }
 
-/// Fixed (format): the name of the node of the tests before the trim, and the names of the
-/// nodes of the modules and of the trim of the frame, as the graphs of service carry them.
+/// Fixed (format): the name of the node of the tests before the trim.
 const LATER_NODE: &str = "test.later";
+/// Fixed (format): the name of node S3, as the graphs of service carry it.
 const SERVICE_NODE: &str = "module.service";
+/// Fixed (format): the name of the trim of the modules, as the graphs of service carry it.
 const MODULE_TRIM_NODE: &str = "module.trim";
+/// Fixed (format): the name of the trim of the frame, as the graphs of service carry it.
 const FRAME_TRIM_NODE: &str = "frame.service.trim";
-/// The rank of the node of the tests before the trim: past the first.
+/// Fixed (structure): the rank of the node of the tests before the trim: past the first.
 const LATER_RANK: u8 = 1;
 
 /// The template of service of the main track, with the node of the tests before the trim.
@@ -611,11 +517,9 @@ fn module_nodes_only_in_the_main_service_graph() -> Outcome {
     let (service, later) = (at(SERVICE_NODE), at(LATER_NODE));
     assert!(service.is_some() && later.is_some(), "{names:?}");
     assert_eq!(service.map(|at| at + 1), later, "{names:?}");
-    assert_eq!(
-        at(FRAME_TRIM_NODE).map(|at| at + 1),
-        at(MODULE_TRIM_NODE),
-        "{names:?}"
-    );
+    let (frame_trim, module_trim) = (at(FRAME_TRIM_NODE), at(MODULE_TRIM_NODE));
+    assert!(frame_trim.is_some() && module_trim.is_some(), "{names:?}");
+    assert_eq!(frame_trim.map(|at| at + 1), module_trim, "{names:?}");
     let frame: Vec<&str> = names
         .iter()
         .copied()
@@ -633,5 +537,8 @@ fn module_nodes_only_in_the_main_service_graph() -> Outcome {
         .map(|error| error.code);
     assert_eq!(other, Some(codes::RECIPE_NOT_MAIN));
     scheduler.stop();
+    drop(commands);
+    drop(recipe);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

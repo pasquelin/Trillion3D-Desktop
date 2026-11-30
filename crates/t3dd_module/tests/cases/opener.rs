@@ -7,8 +7,9 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    Inert, Outcome, TRACK, ask, commands, install_launch, prepared_host, prepared_host_on, present,
-    scheduler, scheduler_with, serve, switch_and_serve, until, world,
+    Inert, KeptOpener, Outcome, TRACK, ask, closed, commands, install_launch, prepared_host,
+    prepared_host_on, present, scheduler, scheduler_with, serve, switch_and_serve, thread_spec,
+    until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos};
@@ -18,9 +19,8 @@ use t3dd_module::{
     StopContext,
 };
 use t3dd_tasks::{
-    Band, CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, LaneSpec,
-    NativeThreads, Scheduler, TaskContext, TaskError, TaskKind, TaskPayload, ThreadProvider,
-    TimerSpec,
+    Band, DedicatedContext, DedicatedThread, LaneSpec, NativeThreads, Scheduler, TaskContext,
+    TaskError, TaskKind, TaskPayload, ThreadProvider, TimerSpec,
 };
 
 /// The name of the thread the keeper opens at its installation.
@@ -28,33 +28,6 @@ const AT_INSTALL: &str = "test-keeper-install";
 
 /// What the openings of the keeper at its installation answered.
 static OPENED: Mutex<Vec<Result<(), TaskError>>> = Mutex::new(Vec::new());
-
-/// The spec of a thread named `name` of a module of the tests: a thread of service, which
-/// sleeps.
-fn spec(name: &'static str) -> DedicatedSpec {
-    DedicatedSpec {
-        name,
-        role: DedicatedRole::Service,
-        class: None,
-        stack_bytes: None,
-        occupancy: CoreOccupancy::Sleeping,
-    }
-}
-
-/// Opens through `opener` the thread `name` of a module of the tests, running `body`: a refusal
-/// is the error of the preparation that opened it.
-pub(super) fn open_thread(
-    opener: &ModuleOpener,
-    name: &'static str,
-    body: Box<dyn FnOnce(&DedicatedContext) + Send>,
-) -> Result<DedicatedThread, EngineError> {
-    opener.spawn_dedicated(spec(name), body).map_err(|error| {
-        EngineError::new(
-            t3dd_base::HasErrorCode::code(&error),
-            t3dd_base::message!("a thread of a module of the tests did not start"),
-        )
-    })
-}
 
 /// Whether `scheduler` lists a thread named `name`.
 fn listed(scheduler: &Scheduler, name: &str) -> bool {
@@ -98,7 +71,9 @@ impl PreparedModule for KeptHandle {
         _ctx: &mut ServiceContext<'_>,
         _output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
-        let opened = self.opener.spawn_dedicated(spec(AT_INSTALL), until_asked());
+        let opened = self
+            .opener
+            .spawn_dedicated(thread_spec(AT_INSTALL), until_asked());
         let (answer, thread) = match opened {
             Ok(thread) => (Ok(()), Some(thread)),
             Err(error) => (Err(error), None),
@@ -143,6 +118,7 @@ fn opening_at_the_service_node_is_allowed() -> Outcome {
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     assert!(until(|| !listed(&scheduler, AT_INSTALL)));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -151,24 +127,15 @@ struct ServerSeen {
     /// The calls of its `serve`.
     served: AtomicUsize,
     /// The opener of its last preparation.
-    opener: Mutex<Option<ModuleOpener>>,
+    opener: KeptOpener,
 }
 
 impl ServerSeen {
     const fn new() -> Self {
         Self {
             served: AtomicUsize::new(0),
-            opener: Mutex::new(None),
+            opener: KeptOpener::new(),
         }
-    }
-
-    /// The opener its last preparation was given.
-    fn opener(&self) -> Outcome<ModuleOpener> {
-        self.opener
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .ok_or_else(|| "the server kept no opener".into())
     }
 
     fn served(&self) -> usize {
@@ -192,11 +159,7 @@ impl ModuleDefinition for Server {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *self
-            .seen
-            .opener
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(context.opener().clone());
+        self.seen.opener.keep(context.opener());
         if self.ask_at_prepare {
             context.opener().request_service();
         }
@@ -259,11 +222,14 @@ fn serve_is_not_called_at_rest() -> Outcome {
         assert_eq!(serve(&mut host, &mut ctx).served, 0);
         assert!(!host.board().pending());
     }
-    NEIGHBOUR_SEEN.opener()?.request_service();
+    NEIGHBOUR_SEEN.opener.take()?.request_service();
     assert_eq!(serve(&mut host, &mut ctx).served, 1);
     assert_eq!(NEIGHBOUR_SEEN.served(), 1);
     assert_eq!(AT_REST_SEEN.served(), 0);
     scheduler.stop();
+    drop(commands);
+    drop(AT_REST_SEEN.opener.take()?);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -286,12 +252,13 @@ fn serve_is_called_when_asked() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    ASKED_SEEN.opener()?.request_service();
+    ASKED_SEEN.opener.take()?.request_service();
     assert!(host.board().pending());
     assert_eq!(serve(&mut host, &mut ctx).served, 1);
     assert_eq!(serve(&mut host, &mut ctx).served, 0);
     assert_eq!(ASKED_SEEN.served(), 1);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -316,7 +283,7 @@ fn a_command_requests_its_module_service() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    let requester = COMMANDED_SEEN.opener()?.service_requester();
+    let requester = COMMANDED_SEEN.opener.take()?.service_requester();
     std::thread::scope(|scope| {
         scope.spawn(|| {
             requester.request();
@@ -330,6 +297,9 @@ fn a_command_requests_its_module_service() -> Outcome {
     requester.request();
     assert!(!host.board().pending(), "a stopped life asked a service");
     scheduler.stop();
+    drop(commands);
+    drop(requester);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -361,6 +331,9 @@ fn a_request_during_preparation_is_not_lost() -> Outcome {
     assert_eq!(report.served, 1, "{report:?}");
     assert_eq!(EARLY_SEEN.served(), 1);
     scheduler.stop();
+    drop(commands);
+    drop(EARLY_SEEN.opener.take()?);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -412,7 +385,7 @@ fn a_module_clock_reads_the_engine_clock() -> Outcome {
 
 /// A module that hands out the opener of its preparation, and does nothing else.
 struct Lender {
-    lent: &'static Mutex<Option<ModuleOpener>>,
+    lent: &'static KeptOpener,
 }
 
 impl ModuleDefinition for Lender {
@@ -424,17 +397,9 @@ impl ModuleDefinition for Lender {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *self.lent.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.opener().clone());
+        self.lent.keep(context.opener());
         Ok(Box::new(Inert))
     }
-}
-
-/// The opener `lent` holds.
-fn lent(lent: &Mutex<Option<ModuleOpener>>) -> Outcome<ModuleOpener> {
-    lent.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .ok_or_else(|| "the module lent no opener".into())
 }
 
 /// The name of every opening of the test of a revoked opener.
@@ -456,7 +421,7 @@ fn until_asked() -> Box<dyn FnOnce(&DedicatedContext) + Send> {
     })
 }
 
-static REVOKED_LENT: Mutex<Option<ModuleOpener>> = Mutex::new(None);
+static REVOKED_LENT: KeptOpener = KeptOpener::new();
 static REVOKED: Lender = Lender {
     lent: &REVOKED_LENT,
 };
@@ -475,7 +440,7 @@ fn opener_refused_after_stop() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    let opener = lent(&REVOKED_LENT)?;
+    let opener = REVOKED_LENT.take()?;
     host.stop_all(&mut ctx, ChangeCause::HostStop);
 
     let lane = opener.open_lane(LaneSpec {
@@ -485,9 +450,9 @@ fn opener_refused_after_stop() -> Outcome {
         band: Band::Deferred,
     });
     assert!(matches!(lane, Err(TaskError::OwnerRevoked)));
-    let thread = opener.spawn_dedicated(spec(REVOKED_NAME), until_asked());
+    let thread = opener.spawn_dedicated(thread_spec(REVOKED_NAME), until_asked());
     assert!(matches!(thread, Err(TaskError::OwnerRevoked)));
-    let indexed = opener.spawn_dedicated_indexed(spec(REVOKED_NAME), 1, until_asked());
+    let indexed = opener.spawn_dedicated_indexed(thread_spec(REVOKED_NAME), 1, until_asked());
     assert!(matches!(indexed, Err(TaskError::OwnerRevoked)));
     let timer = opener.arm_timer(TimerSpec {
         name: REVOKED_NAME,
@@ -521,6 +486,9 @@ fn opener_refused_after_stop() -> Outcome {
             .any(|reading| reading.name == REVOKED_NAME)
     );
     scheduler.stop();
+    drop(commands);
+    drop(opener);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -566,7 +534,7 @@ impl ThreadProvider for HoldingProvider {
     }
 }
 
-static RACER_LENT: Mutex<Option<ModuleOpener>> = Mutex::new(None);
+static RACER_LENT: KeptOpener = KeptOpener::new();
 static RACER: Lender = Lender { lent: &RACER_LENT };
 static P_RACER: PresentModule = present("racer", &[], &RACER);
 
@@ -590,10 +558,10 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    let opener = lent(&RACER_LENT)?;
+    let opener = RACER_LENT.take()?;
     let racer = std::thread::spawn(move || {
         opener
-            .spawn_dedicated(spec(RACING), until_asked())
+            .spawn_dedicated(thread_spec(RACING), until_asked())
             .map(drop)
     });
     assert!(until(|| gate.entered.load(Ordering::Acquire)));
@@ -605,13 +573,14 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
     assert_eq!(opened, Err(TaskError::OwnerRevoked));
     assert!(until(|| !listed(&scheduler, RACING)));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
 /// The name of the timer the forgetful module leaves armed.
 const FORGOTTEN_TIMER: &str = "test.forgotten_timer";
 
-static FORGETFUL_LENT: Mutex<Option<ModuleOpener>> = Mutex::new(None);
+static FORGETFUL_LENT: KeptOpener = KeptOpener::new();
 static FORGETFUL: Lender = Lender {
     lent: &FORGETFUL_LENT,
 };
@@ -630,7 +599,7 @@ fn a_forgotten_timer_is_disarmed_and_counted() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    let opener = lent(&FORGETFUL_LENT)?;
+    let opener = FORGETFUL_LENT.take()?;
     opener.arm_timer(TimerSpec {
         name: FORGOTTEN_TIMER,
         module: ModuleName("forgetful"),
@@ -651,6 +620,9 @@ fn a_forgotten_timer_is_disarmed_and_counted() -> Outcome {
     assert_eq!(left.timers, 1, "{left:?}");
     assert!(!armed(&scheduler), "the forgotten timer is still armed");
     scheduler.stop();
+    drop(commands);
+    drop(opener);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -674,7 +646,7 @@ fn a_request_of_a_dead_life_serves_nothing() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    DEAD_SEEN.opener()?.request_service();
+    DEAD_SEEN.opener.take()?.request_service();
     for on in [false, true] {
         switch_and_serve(&mut host, &mut ctx, "dead_request", on)?;
     }
@@ -687,5 +659,8 @@ fn a_request_of_a_dead_life_serves_nothing() -> Outcome {
         "the next life was served for the one before"
     );
     scheduler.stop();
+    drop(commands);
+    drop(DEAD_SEEN.opener.take()?);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

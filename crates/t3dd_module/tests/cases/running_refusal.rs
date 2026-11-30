@@ -2,7 +2,7 @@
 //! of the refusal itself, as at the launch, whatever the length of the name of its module.
 
 use super::common::{
-    Heard, Log, Outcome, Step, TRACK, Witness, ask, head_of, history, present, said_host,
+    Heard, Log, Outcome, Step, TRACK, Witness, ask, closed, head_of, history, present, said_host,
     scheduler_refusing_preparations, serve, witness, world,
 };
 use t3dd_module::{ChangeCause, ModuleState, PresentModule, ServiceContext};
@@ -58,5 +58,7 @@ fn a_preparation_refused_while_running_says_the_code_of_the_scheduler() -> Outco
     assert_eq!(history(&host), [(place, ChangeCause::Failure)]);
     assert!(LONG_LOG.of(Step::Prepare).is_empty());
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

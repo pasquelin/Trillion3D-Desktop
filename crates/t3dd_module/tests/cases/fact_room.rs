@@ -3,7 +3,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use super::common::{Inert, Outcome, commands, prepared_host, present, scheduler};
+use super::common::{Inert, Outcome, closed, commands, prepared_host, present, scheduler};
 use t3dd_base::EngineError;
 use t3dd_module::{
     FactOutbox, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
@@ -75,7 +75,8 @@ fn a_box_that_republishes_keeps_its_room() -> Outcome {
         gathered.get(ROOM_FACT),
         &FactValue::Text(Box::from("again"))
     );
-    drop(outbox);
+    drop((outbox, board));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

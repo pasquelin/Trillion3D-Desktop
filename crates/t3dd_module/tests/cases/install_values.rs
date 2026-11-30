@@ -5,10 +5,10 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::common::{
-    Outcome, TRACK, ask, behind, commands, launch_target, prepared_host, present, scheduler,
-    serve_with, settings_service, world, write_setting,
+    Latch, Outcome, TRACK, ask, behind, closed, commands, launch_target, prepared_host, present,
+    scheduler, serve_with, settings_service, world, write_setting,
 };
-use super::held::HeldGate;
+
 use super::settings::TunedSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
@@ -21,10 +21,10 @@ use t3dd_settings::{FactSet, FieldBits, SettingSetDecl, SettingSetValue, Setting
 /// The width the test writes while the module prepares.
 const WRITTEN_WIDTH: u64 = 12;
 
-/// A module that declares the set of the tuned module, whose preparation waits for its gate,
+/// A module that declares the set of the tuned module, whose preparation waits for its latch,
 /// and that keeps the last width it is told.
 struct HeldTuned {
-    gate: &'static HeldGate,
+    latch: &'static Latch,
     width: &'static AtomicU64,
 }
 
@@ -39,9 +39,9 @@ impl ModuleDefinition for HeldTuned {
         &self,
         _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        self.gate.pass()?;
+        self.latch.pass()?;
         Ok(Box::new(Self {
-            gate: self.gate,
+            latch: self.latch,
             width: self.width,
         }))
     }
@@ -75,10 +75,10 @@ impl RunningModule for HeldTuned {
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
-static HELD_GATE: HeldGate = HeldGate::new();
+static HELD_LATCH: Latch = Latch::new();
 static HELD_WIDTH: AtomicU64 = AtomicU64::new(0);
 static HELD: HeldTuned = HeldTuned {
-    gate: &HELD_GATE,
+    latch: &HELD_LATCH,
     width: &HELD_WIDTH,
 };
 static P_HELD: PresentModule = present("tuned", &[], &HELD);
@@ -113,7 +113,7 @@ fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
     // The pass of the change: the module still prepares, nothing is told.
     serve_with(&mut host, &mut ctx, &mut service);
     assert_eq!(host.board().state_of("tuned"), Some(ModuleState::Starting));
-    HELD_GATE.open();
+    HELD_LATCH.open();
     // The preparation ran, its outcome given: the next pass installs it, no set changed.
     assert!(behind(&scheduler)?);
     let report = serve_with(&mut host, &mut ctx, &mut service);
@@ -121,5 +121,9 @@ fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
     assert_eq!(report.settings_told, 0, "{report:?}");
     assert_eq!(HELD_WIDTH.load(Ordering::Relaxed), WRITTEN_WIDTH);
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    drop(_launch);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

@@ -5,8 +5,8 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::common::{
-    CAUSE_FAILURE, Heard, Outcome, TRACK, head_of, install_launch, present, said_host, scheduler,
-    serve, world,
+    CAUSE_FAILURE, Heard, Outcome, TRACK, closed, head_of, install_launch, present, said_host,
+    scheduler, serve, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
@@ -106,5 +106,7 @@ fn two_panics_in_one_trim_tear_down_both() -> Outcome {
     );
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

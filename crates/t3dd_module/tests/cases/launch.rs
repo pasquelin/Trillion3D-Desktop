@@ -3,31 +3,16 @@
 //! of the launch stays prepared or running; the switch-on refused fails with the code of the
 //! refusal itself.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, commands, head_of, present,
-    scheduler, scheduler_refusing_preparations, until, values, witness,
+    DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, closed, commands, head_of,
+    hold_job_places, present, scheduler, scheduler_refusing_preparations, until, values, witness,
 };
 use t3dd_base::MonotonicClock;
-use t3dd_command::{JobPriority, JobStep};
 use t3dd_module::{ModuleHost, ModuleState, PrepareInputs, PresentModule, codes};
 use t3dd_settings::FactSet;
-use t3dd_tasks::{JobTraits, SteppedJob, TaskContext};
-
-/// A job of the background that holds its place of the table of the jobs until it is let go.
-struct Holder {
-    go: Arc<AtomicBool>,
-}
-
-impl SteppedJob for Holder {
-    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
-        // Bounded: a test that fails before it lets go ends, its worker freed.
-        let _ = until(|| self.go.load(Ordering::Acquire));
-        JobStep::Done
-    }
-}
 
 static FIRST_LOG: Log = Log::new();
 static FIRST: Witness = witness("first_of_rank", &FIRST_LOG);
@@ -47,20 +32,8 @@ fn a_launch_refusal_waits_for_the_preparations_already_posted() -> Outcome {
     let spawner = scheduler.job_spawner();
     // Every place of the table of the jobs but one is held: the first preparation takes the
     // last, behind the holders on the one worker of service; the second is refused.
-    let go = Arc::new(AtomicBool::new(false));
     let places = scheduler.status().jobs.stepped_places;
-    let traits = JobTraits {
-        priority: JobPriority::Normal,
-        blocking: true,
-    };
-    for _ in 1..places {
-        spawner.spawn_job(
-            Box::new(Holder {
-                go: Arc::clone(&go),
-            }),
-            traits,
-        )?;
-    }
+    let go = hold_job_places(&scheduler, places.saturating_sub(1))?;
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_FIRST, &P_SECOND], DIRECTORY, values(), clock)?;
     let board = host.board();
@@ -94,6 +67,9 @@ fn a_launch_refusal_waits_for_the_preparations_already_posted() -> Outcome {
     assert_eq!(board.state_of("first_of_rank"), Some(ModuleState::Off));
     assert_eq!(board.state_of("second_of_rank"), Some(ModuleState::Off));
     scheduler.stop();
+    drop(commands);
+    drop(board);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -108,9 +84,10 @@ static P_LONG: PresentModule = present(
     &LONG,
 );
 
-/// A preparation the scheduler refuses at the launch fails its switch-on with the code of the
-/// refusal itself, whatever the length of the name of its module: the change it records —
-/// `module.stopped` — says the head of that code, not of a code that wraps it in a message.
+/// A preparation the scheduler refuses at the launch fails the launch and its switch-on with the
+/// code of the refusal itself, whatever the length of the name of its module: the change it
+/// records — `module.stopped` — says the head of that code, not of a code that wraps it in a
+/// message; the module stays off, never prepared.
 #[test]
 fn a_launch_refusal_says_the_code_of_the_scheduler() -> Outcome {
     let scheduler = scheduler_refusing_preparations()?;
@@ -139,7 +116,14 @@ fn a_launch_refusal_says_the_code_of_the_scheduler() -> Outcome {
         said,
         [head_of(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER.as_str())]
     );
+    assert_eq!(
+        host.board()
+            .state_of("a_module_whose_name_is_long_enough_to_cut_a_message"),
+        Some(ModuleState::Off)
+    );
     assert!(LONG_LOG.of(Step::Prepare).is_empty());
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

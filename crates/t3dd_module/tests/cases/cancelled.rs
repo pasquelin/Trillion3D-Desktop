@@ -1,45 +1,16 @@
 //! The end kept for a preparation that failed while it ran: recorded at the stop of the host
 //! when its outcome has not come, rather than the stop itself.
 
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use super::common::{
-    CAUSE_FAILURE, Heard, Inert, Outcome, TRACK, UNCHANGED, ask, head_of, history, present,
-    said_host, scheduler, until, world,
+    CAUSE_FAILURE, Heard, Latch, Latched, Outcome, TRACK, UNCHANGED, ask, closed, head_of, history,
+    present, said_host, scheduler, serve_only, until, world,
 };
-use super::held::HeldGate;
-use t3dd_base::EngineError;
-use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
-    PresentModule, ServeLent, ServiceContext, codes,
-};
+use t3dd_module::{ChangeCause, PresentModule, ServiceContext, codes};
 
-/// A module whose preparation says it began, then waits behind its gate.
-struct HeldBack {
-    gate: &'static HeldGate,
-    began: &'static AtomicBool,
-}
-
-impl ModuleDefinition for HeldBack {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
-
-    fn prepare(
-        &self,
-        _context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        self.began.store(true, Ordering::Release);
-        self.gate.pass()?;
-        Ok(Box::new(Inert))
-    }
-}
-
-static STOPPED_GATE: HeldGate = HeldGate::new();
-static STOPPED_BEGAN: AtomicBool = AtomicBool::new(false);
-static STOPPED: HeldBack = HeldBack {
-    gate: &STOPPED_GATE,
-    began: &STOPPED_BEGAN,
+static STOPPED_LATCH: Latch = Latch::new();
+static STOPPED: Latched = Latched {
+    latch: &STOPPED_LATCH,
+    shapes_graphs: false,
 };
 static P_STOPPED: PresentModule = present("held_back", &[], &STOPPED);
 
@@ -58,18 +29,12 @@ fn the_stop_of_the_host_records_the_failure_kept_for_a_preparation() -> Outcome 
     let place = u32::try_from(host.board().place_of("held_back").ok_or("the module")?)?;
     ask(&host, "held_back", true, 41)?;
     // A lot with no graphs said in force: the switch-on waits for those the test refuses.
-    host.serve(
-        &mut ctx,
-        ServeLent {
-            settings: None,
-            budget: None,
-        },
-    );
-    assert!(until(|| STOPPED_BEGAN.load(Ordering::Acquire)));
+    serve_only(&mut host, &mut ctx);
+    assert!(until(|| STOPPED_LATCH.prepared() == 1));
     host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
     let mut heard = Heard::of(&commands, &["module.stopped"])?;
     host.stop_all(&mut ctx, ChangeCause::HostStop);
-    STOPPED_GATE.open();
+    STOPPED_LATCH.open();
     assert_eq!(history(&host).last(), Some(&(place, ChangeCause::Failure)));
     let said: Vec<[u64; 2]> = heard
         .said(&commands)
@@ -84,6 +49,8 @@ fn the_stop_of_the_host_records_the_failure_kept_for_a_preparation() -> Outcome 
             head_of(codes::GRAPHS_REFUSED.as_str())
         ]]
     );
+    drop((heard, commands));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

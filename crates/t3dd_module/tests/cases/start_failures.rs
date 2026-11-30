@@ -2,23 +2,18 @@
 //! first notice of its settings panics is a failure, not an installation; a preparation the
 //! scheduler refuses ends a life that keeps saying the facts of the life before it absent.
 
-use core::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-
 use super::common::{
-    Inert, Outcome, TRACK, ask, commands, prepared_host, present, scheduler, serve, serve_until,
-    serve_with, settings_service, until, world,
+    Inert, Outcome, TRACK, ask, closed, commands, hold_job_places, prepared_host, present,
+    scheduler, serve, serve_until, serve_with, settings_service, world,
 };
 use super::settings::TunedSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
-use t3dd_command::{JobPriority, JobStep};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleState, PrepareContext, PreparedModule,
     PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_settings::{FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetValue};
-use t3dd_tasks::{JobTraits, SteppedJob, TaskContext};
 
 /// A module that declares the set of the tuned module, and whose notice of its settings panics.
 struct Touchy;
@@ -85,20 +80,8 @@ fn an_installation_whose_first_notice_panics_is_a_failure() -> Outcome {
     assert_eq!((report.installed, report.failed), (0, 1), "{report:?}");
     assert_eq!(host.board().state_of("tuned"), Some(ModuleState::Off));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
-}
-
-/// A job of the background that holds its place of the table of the jobs until it is let go.
-struct Holder {
-    go: Arc<AtomicBool>,
-}
-
-impl SteppedJob for Holder {
-    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
-        // Bounded: a test that fails before it lets go ends, its worker freed.
-        let _ = until(|| self.go.load(Ordering::Acquire));
-        JobStep::Done
-    }
 }
 
 /// The fact the module of the test gives, one the engine knows.
@@ -146,28 +129,16 @@ fn a_refused_preparation_keeps_the_absences_of_the_life_before() -> Outcome {
     ask(&host, "facade", false, 71)?;
     assert!(serve_until(&mut host, &mut ctx, "facade", ModuleState::Off));
     // Every place of the table of the jobs held: the next preparation is refused.
-    let go = Arc::new(AtomicBool::new(false));
-    let spawner = scheduler.job_spawner();
-    let traits = JobTraits {
-        priority: JobPriority::Normal,
-        blocking: true,
-    };
-    for _ in 0..scheduler.status().jobs.stepped_places {
-        spawner.spawn_job(
-            Box::new(Holder {
-                go: Arc::clone(&go),
-            }),
-            traits,
-        )?;
-    }
+    let go = hold_job_places(&scheduler, scheduler.status().jobs.stepped_places)?;
     ask(&host, "facade", true, 72)?;
     let report = serve(&mut host, &mut ctx);
-    go.store(true, Ordering::Release);
+    go.store(true, core::sync::atomic::Ordering::Release);
     assert_eq!(report.failed, 1, "{report:?}");
     let mut gathered = FactSet::new();
     host.board().take_facts(&mut gathered);
     assert_eq!(gathered.get(GIVEN), &FactValue::Absent);
     assert_eq!(gathered.len(), 1);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

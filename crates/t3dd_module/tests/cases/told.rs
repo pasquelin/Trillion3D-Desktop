@@ -9,16 +9,17 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, ask, commands, prepared_host, present, put_facts, scheduler,
-    serve_with, settings_service, until, values, world, write_setting,
+    DIRECTORY, Outcome, TRACK, ask, closed, commands, installed, prepared_host, present, put_facts,
+    scheduler, serve_with, settings_service, until, values, world, write_setting,
 };
-use super::settings::{TunedSettings, installed};
+use super::settings::TunedSettings;
 use super::threads::LingerSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput,
+    StopContext,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
@@ -237,6 +238,7 @@ fn a_host_without_modules_applies_a_core_setting() -> Outcome {
     assert_eq!(ranks, [vec![rank]]);
     assert_eq!(ALONE_CORE.width.load(Ordering::Relaxed), WRITTEN_WIDTH);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -284,6 +286,7 @@ fn core_settings_told_before_the_modules() -> Outcome {
         .clone();
     assert_eq!(order, ["core", "tuned"]);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -332,6 +335,7 @@ fn a_set_change_tells_only_its_module() -> Outcome {
     assert_eq!(OWN_TUNED_TOLD.settings(), tuned + 1);
     assert_eq!(OWN_LINGER_TOLD.settings(), linger);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -386,6 +390,7 @@ fn a_module_is_told_the_facts_it_reads() -> Outcome {
     assert_eq!(report.facts_told, 1, "{report:?}");
     assert_eq!(READER_TOLD.facts(), [(vec![READ_FACT], warm)]);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -420,6 +425,7 @@ fn a_fact_it_does_not_read_tells_it_nothing() -> Outcome {
     assert_eq!(report.facts_told, 0, "{report:?}");
     assert!(DEAF_TOLD.facts().is_empty());
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -461,11 +467,12 @@ fn a_family_member_change_tells_its_pattern() -> Outcome {
         .collect();
     assert_eq!(told, [vec![FAMILY]]);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
 /// A module that reads the fact read and the family, and counts what it is told without an
-/// allocation of its own.
+/// allocation of its own: declared, prepared, then running.
 struct QuietReader {
     told: &'static AtomicUsize,
 }
@@ -482,16 +489,11 @@ impl ModuleDefinition for QuietReader {
         &self,
         _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(QuietReading { told: self.told }))
+        Ok(Box::new(QuietReader { told: self.told }))
     }
 }
 
-/// A quiet reader prepared, then running.
-struct QuietReading {
-    told: &'static AtomicUsize,
-}
-
-impl PreparedModule for QuietReading {
+impl PreparedModule for QuietReader {
     fn install(
         self: Box<Self>,
         _ctx: &mut ServiceContext<'_>,
@@ -501,7 +503,7 @@ impl PreparedModule for QuietReading {
     }
 }
 
-impl RunningModule for QuietReading {
+impl RunningModule for QuietReader {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
 
     fn facts_changed(
@@ -542,7 +544,7 @@ fn telling_a_changed_fact_allocates_nothing() -> Outcome {
     for (what, facts) in changes {
         put_facts(&mut service, &commands, facts);
         let told = QUIET_TOLD.load(Ordering::Relaxed);
-        let mut report = t3dd_module::ServeReport::default();
+        let mut report = ServeReport::default();
         let counted = allocation_counter::measure(|| {
             report = serve_with(&mut host, &mut ctx, &mut service);
         });
@@ -551,6 +553,7 @@ fn telling_a_changed_fact_allocates_nothing() -> Outcome {
         assert_eq!(counted.count_total, 0, "{what}: {counted:?}");
     }
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -594,6 +597,7 @@ fn a_fact_changed_during_preparation_is_told_at_install() -> Outcome {
     let report = installing.ok_or("installed")?;
     assert_eq!(report.facts_told, 0, "told by the installation: {report:?}");
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -649,6 +653,7 @@ fn facts_of_a_stopped_module_go_absent() -> Outcome {
         [(GIVEN, &FactValue::Absent), (MEMBER, &FactValue::Absent)]
     );
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -722,6 +727,7 @@ fn facts_of_a_module_stopped_without_the_registry_go_absent() -> Outcome {
         );
     }
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -805,5 +811,6 @@ fn a_later_rank_sees_facts_of_an_earlier_one() -> Outcome {
         .clone();
     assert_eq!(saw, Some(FactValue::Text(Box::from(PUBLISHED_OS))));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

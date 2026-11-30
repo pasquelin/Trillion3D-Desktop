@@ -1338,7 +1338,8 @@ fn place_commands(world: &mut World, commands: Option<BoundaryCommands>) {
 
 #[cfg(test)]
 mod tests {
-    use super::topological;
+    use super::{StepTarget, StepTemplate, topological};
+    use crate::step::tests::{Outcome, scheduler, world};
 
     /// The order of the items, as the walk of every item at each step gave it before the file
     /// of the items ready: kept here only, to show the file gives the same order.
@@ -1402,12 +1403,6 @@ mod tests {
             );
         }
     }
-}
-
-#[cfg(test)]
-mod compile_tests {
-    use super::{StepTarget, StepTemplate};
-    use crate::step::tests::{Outcome, scheduler, world};
 
     /// The graph of steps compiled by the handle of compilation holds what the handle reads of
     /// its scheduler: a lane for each place of a participant, and the clock of the scheduler.

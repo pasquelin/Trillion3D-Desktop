@@ -4,13 +4,14 @@
 //! waits, its life ends and what it kept drops.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use core::time::Duration;
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    Heard, Inert, Log, Outcome, TRACK, Witness, ask, commands, head_of, install_launch,
-    prepared_host, present, result, said_host, scheduler, serve, serve_until, until, witness,
-    world,
+    Heard, Inert, Log, Outcome, TRACK, Witness, ask, closed, commands, head_of, install_launch,
+    open_thread, prepared_host, present, result, said_host, scheduler, serve, serve_until, until,
+    witness, world,
 };
 use t3dd_base::EngineError;
 use t3dd_command::EVENT_PAYLOAD_WORDS;
@@ -19,10 +20,13 @@ use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleState, PrepareContext, PreparedModule,
     PresentModule, ServiceContext,
 };
-use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec};
 
 /// What the capability the tests miss is named.
 const CARD: &str = "test_card";
+
+/// How long a watching thread waits for its card before it looks at its stop again: it sleeps
+/// meanwhile, as its thread says.
+const WATCH_PAUSE: Duration = Duration::from_millis(1);
 
 /// What a blocked module keeps: a number, and a count of its drops.
 struct Kept {
@@ -111,32 +115,21 @@ impl ModuleDefinition for Watcher {
             .unwrap_or_else(PoisonError::into_inner) = Some(arrive);
         let opener = context.opener().clone();
         let seen = self.seen;
-        context
-            .opener()
-            .spawn_dedicated(
-                DedicatedSpec {
-                    name: "test-card-watch",
-                    role: DedicatedRole::Service,
-                    class: None,
-                    stack_bytes: None,
-                    occupancy: CoreOccupancy::Sleeping,
-                },
-                Box::new(move |thread| {
-                    while !thread.should_stop() {
-                        if arrived.try_recv().is_ok() {
-                            opener.request_service();
-                        }
-                        std::thread::yield_now();
+        open_thread(
+            context.opener(),
+            "test-card-watch",
+            Box::new(move |thread| {
+                while !thread.should_stop() {
+                    match arrived.recv_timeout(WATCH_PAUSE) {
+                        Ok(()) => opener.request_service(),
+                        Err(RecvTimeoutError::Timeout) => {}
+                        // No card can come any more: it waits for its stop alone.
+                        Err(RecvTimeoutError::Disconnected) => std::thread::sleep(WATCH_PAUSE),
                     }
-                    seen.watchers_ended.fetch_add(1, Ordering::Relaxed);
-                }),
-            )
-            .map_err(|error| {
-                EngineError::new(
-                    t3dd_base::HasErrorCode::code(&error),
-                    t3dd_base::message!("the watching thread did not start"),
-                )
-            })?;
+                }
+                seen.watchers_ended.fetch_add(1, Ordering::Relaxed);
+            }),
+        )?;
         Err(context.blocked(
             CARD,
             t3dd_base::message!("no card of the tests yet"),
@@ -190,6 +183,7 @@ fn a_blocked_preparation_restarts_on_request() -> Outcome {
         .load(Ordering::Relaxed)
         > 0));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -229,6 +223,7 @@ fn a_blocked_module_disabled_closes_what_it_kept() -> Outcome {
         "the watching thread never ended"
     );
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -300,6 +295,12 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
     assert_eq!(said, [(0, blocked_words), (1, unblocked_words)]);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    // Its watching thread holds the opener of its life until it ends.
+    assert!(until(
+        || SAYING_SEEN.watchers_ended.load(Ordering::Relaxed) > 0
+    ));
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -357,5 +358,7 @@ fn unblocked_is_not_said_for_a_life_never_blocked() -> Outcome {
     assert!(heard.said(&commands).is_empty());
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

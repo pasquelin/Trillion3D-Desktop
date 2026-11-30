@@ -7,6 +7,7 @@
 
 mod l4_common;
 mod poll;
+mod thread_bodies;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ use t3dd_tasks::{
     OrderConstraint, OwnedReport, RunInput, Scheduler, TaskContext, TaskError, TaskFault, TaskKind,
     TaskOpener, TaskOwner, TaskPayload, TaskTraits, ThreadKind, TimerHandle, TimerSpec,
 };
+use thread_bodies::{ended, spec, until_asked, until_released};
 
 /// How far after the test a timer of the test is due: an hour, in nanoseconds.
 const FAR_AHEAD_NS: u64 = 3_600_000_000_000;
@@ -58,37 +60,6 @@ fn life(module: &'static str, instance: u32) -> TaskOwner {
     }
 }
 
-fn spec(name: &'static str) -> DedicatedSpec {
-    DedicatedSpec {
-        name,
-        role: DedicatedRole::Service,
-        class: None,
-        stack_bytes: None,
-        occupancy: CoreOccupancy::Sleeping,
-    }
-}
-
-/// The body of a dedicated thread of the tests.
-type Body = Box<dyn FnOnce(&DedicatedContext) + Send>;
-
-/// A body that returns once asked to stop.
-fn until_asked() -> Body {
-    Box::new(|context| {
-        while !context.should_stop() {
-            std::thread::yield_now();
-        }
-    })
-}
-
-/// A body that returns only once `release` is dropped, asked to stop or not.
-fn until_released() -> (mpsc::Sender<()>, Body) {
-    let (release, released) = mpsc::channel::<()>();
-    let body: Body = Box::new(move |_context| {
-        let _ = released.recv();
-    });
-    (release, body)
-}
-
 /// The names of the timers armed now.
 fn armed(scheduler: &Scheduler) -> Vec<&'static str> {
     scheduler
@@ -96,11 +67,6 @@ fn armed(scheduler: &Scheduler) -> Vec<&'static str> {
         .iter()
         .map(|reading| reading.name)
         .collect()
-}
-
-/// Waits for `thread` to end.
-fn ended(thread: &DedicatedThread) -> bool {
-    until(|| thread.is_finished())
 }
 
 /// After the stop of a module: its two timers disarmed; its thread nobody asked, asked and

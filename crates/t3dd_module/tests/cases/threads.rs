@@ -6,30 +6,26 @@
 //! suffices.
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use super::common::{
-    Heard, Inert, Outcome, TRACK, ask, commands, head_of, history, prepared_host,
-    prepared_host_with, present, result, said_host, scheduler, serve, serve_with, settings_service,
-    until, values, world,
+    Heard, LONG_GRACE_MS, Outcome, SHORT_GRACE_MS, TRACK, ask, behind, closed, commands,
+    grace_service, head_of, history, open_thread, past, prepared_host_with, present, result,
+    said_host, scheduler, serve, serve_until_with, serve_with, until, values, world,
 };
-use super::opener::open_thread;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
 use t3dd_command::Registry;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
-    ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleHostValues,
-    ModuleState, ModuleStateSettings, PrepareContext, PreparedModule, PresentModule, RunningModule,
-    ServeReport, ServiceContext, StartOutput, StopContext, codes,
+    ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHostValues, ModuleState,
+    PrepareContext, PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
+    StartOutput, StopContext, codes,
 };
 use t3dd_reflect::Reflect;
+use t3dd_settings::Settings;
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{
-    CommandLineSetting, EntryValue, FactSet, SettingSetDecl, SettingValue, Settings,
-};
 use t3dd_tasks::ThreadWatch;
 
 /// The settings of the lingering modules of the tests.
@@ -155,40 +151,13 @@ impl RunningModule for Holding {
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
-/// The margin of the tests where a thread must outlive it: the least the setting admits.
-const SHORT_GRACE_MS: u64 = 1;
-/// The margin of the tests where no thread may outlive it: the most the setting admits.
-const LONG_GRACE_MS: u64 = 600_000;
-
-/// The settings service of the lingering modules: their set and the host's, the margin given
-/// on the command line as the launch gives it.
+/// The settings service of the lingering modules, the margin `grace_ms`.
 fn service(grace_ms: u64) -> Outcome<SettingsService> {
-    let sets: [(&'static str, &'static SettingSetDecl); 2] = [
-        ("linger", LingerSettings::DECL),
-        ("module", ModuleStateSettings::DECL),
-    ];
-    let grace = CommandLineSetting {
-        target: Box::from("module.thread_stop_grace_ms"),
-        value: EntryValue::Value(SettingValue::Unsigned(grace_ms)),
-        argument: 0,
-    };
-    // No module of the tests is switched on by its key: the keys of `module.*` are none.
-    settings_service(&sets, &[("modules", &[])], FactSet::new(), &[grace])
+    grace_service(grace_ms, &[("linger", LingerSettings::DECL)])
 }
 
-/// Serves, lent `service`, until `name` is in `state`.
-fn serve_until(
-    host: &mut ModuleHost,
-    ctx: &mut ServiceContext<'_>,
-    service: &mut SettingsService,
-    name: &str,
-    state: ModuleState,
-) -> bool {
-    until(|| {
-        serve_with(host, ctx, service);
-        host.board().state_of(name) == Some(state)
-    })
-}
+/// Fixed (format): the kind `module.stop_left_over` says of a thread that outlived its stop.
+const THREAD_OUTLIVED: &str = "thread_outlived_stop";
 
 /// The threads of stopped modules the host watches, as `module.status` says.
 fn watched(commands: &Registry) -> Outcome<u32> {
@@ -201,14 +170,9 @@ fn outlived(heard: &mut Heard, commands: &Registry) -> u64 {
     heard
         .said(commands)
         .iter()
-        .filter(|(_, words)| words[2] == head_of("thread_outlived_stop"))
+        .filter(|(_, words)| words[2] == head_of(THREAD_OUTLIVED))
         .map(|(_, words)| words[3])
         .sum()
-}
-
-/// Waits until `margin` has passed since `since`.
-fn past(since: Instant, margin_ms: u64) -> bool {
-    until(|| since.elapsed() > Duration::from_millis(margin_ms))
 }
 
 static CLOSED_SEEN: Lingers = Lingers::new();
@@ -231,7 +195,7 @@ fn a_thread_ending_after_its_channel_closes_is_not_counted() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    assert!(serve_until(
+    assert!(serve_until_with(
         &mut host,
         &mut ctx,
         &mut service,
@@ -249,6 +213,9 @@ fn a_thread_ending_after_its_channel_closes_is_not_counted() -> Outcome {
     assert_eq!(CLOSED_SEEN.ended.load(Ordering::Relaxed), 1);
     assert_eq!(outlived(&mut heard, &commands), 0);
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -275,7 +242,7 @@ fn stop_wait_extends_the_grace() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    assert!(serve_until(
+    assert!(serve_until_with(
         &mut host,
         &mut ctx,
         &mut service,
@@ -294,6 +261,9 @@ fn stop_wait_extends_the_grace() -> Outcome {
     EXTENDED_SEEN.release();
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -317,7 +287,7 @@ fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    assert!(serve_until(
+    assert!(serve_until_with(
         &mut host,
         &mut ctx,
         &mut service,
@@ -339,12 +309,15 @@ fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
         .collect();
     assert_eq!(
         said,
-        [[place, head_of("thread_outlived_stop"), 1]],
+        [[place, head_of(THREAD_OUTLIVED), 1]],
         "said once, with its module, its kind and its count"
     );
     assert_eq!(watched(&commands)?, 0);
     OUTLIVING_SEEN.release();
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -367,7 +340,7 @@ fn a_restart_sees_the_earlier_thread_end() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    assert!(serve_until(
+    assert!(serve_until_with(
         &mut host,
         &mut ctx,
         &mut service,
@@ -388,13 +361,15 @@ fn a_restart_sees_the_earlier_thread_end() -> Outcome {
             "the wait for a thread is served again"
         );
     }
+    // A preparation posted by these passes would have run before this job.
+    assert!(behind(&scheduler)?);
     assert_eq!(
         RESTART_SEEN.prepared(),
         1,
         "prepared while its earlier thread runs"
     );
     RESTART_SEEN.release();
-    assert!(serve_until(
+    assert!(serve_until_with(
         &mut host,
         &mut ctx,
         &mut service,
@@ -405,6 +380,9 @@ fn a_restart_sees_the_earlier_thread_end() -> Outcome {
     assert_eq!(watched(&commands)?, 0);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -432,7 +410,7 @@ fn a_restart_past_its_delay_fails() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    assert!(serve_until(
+    assert!(serve_until_with(
         &mut host,
         &mut ctx,
         &mut service,
@@ -468,6 +446,9 @@ fn a_restart_past_its_delay_fails() -> Outcome {
     );
     LATE_SEEN.release();
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -478,20 +459,20 @@ static QUIET: Lingering = Lingering {
 };
 static P_QUIET: PresentModule = present("quiet_stop", &[], &QUIET);
 
-/// A stop at node S3 whose thread outlives it allocates nothing: the watch of the thread goes
-/// in the room the host reserved.
+/// A stop at node S3 whose thread outlives it allocates nothing, the stop said by its event:
+/// the watch of the thread goes in the room the host reserved.
 #[test]
 fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
     let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_QUIET], true, &scheduler, &commands)?;
+    let (mut host, commands) = said_host(&[&P_QUIET], true, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.stopped"])?;
     let mut service = service(LONG_GRACE_MS)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
     };
-    assert!(serve_until(
+    assert!(serve_until_with(
         &mut host,
         &mut ctx,
         &mut service,
@@ -510,8 +491,13 @@ fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
         "the thread outlives the stop"
     );
     assert_eq!(counted.count_total, 0, "{counted:?}");
+    assert_eq!(heard.said(&commands).len(), 1, "the stop is said");
+    assert_eq!(watched(&commands)?, 1, "its thread is watched");
     QUIET_SEEN.release();
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -525,6 +511,35 @@ struct Stalls {
     stop_seen: AtomicBool,
     /// Whether its thread may end.
     release: AtomicBool,
+    /// The drops of the value its preparation gave.
+    dropped: AtomicUsize,
+}
+
+/// The value the stalling module prepared: it counts its drop.
+struct Stalled {
+    seen: &'static Stalls,
+}
+
+impl Drop for Stalled {
+    fn drop(&mut self) {
+        self.seen.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl PreparedModule for Stalled {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for Stalled {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
 /// A module whose preparation opens a thread, then waits for the test: the stop of the host
@@ -558,7 +573,7 @@ impl ModuleDefinition for Stalling {
         drop(thread);
         seen.opened.store(true, Ordering::Release);
         until(|| seen.go.load(Ordering::Acquire));
-        Ok(Box::new(Inert))
+        Ok(Box::new(Stalled { seen }))
     }
 }
 
@@ -567,6 +582,7 @@ static STALLS: Stalls = Stalls {
     go: AtomicBool::new(false),
     stop_seen: AtomicBool::new(false),
     release: AtomicBool::new(false),
+    dropped: AtomicUsize::new(0),
 };
 static STALLING: Stalling = Stalling { seen: &STALLS };
 static P_STALLING: PresentModule = present("stalling", &[], &STALLING);
@@ -576,7 +592,8 @@ const STALLING_INVOCATION: u64 = 51;
 
 /// The stop of the host while a module prepares closes its life: its switch-on is said
 /// cancelled for the stop of the host, the thread its preparation opened is asked to stop and
-/// watched, and the outcome that comes later drops, recording nothing more.
+/// watched, and the outcome that comes later drops — the value prepared with it —, recording
+/// nothing more.
 #[test]
 fn stop_all_during_a_preparation_closes_its_life() -> Outcome {
     let scheduler = scheduler()?;
@@ -611,14 +628,19 @@ fn stop_all_during_a_preparation_closes_its_life() -> Outcome {
     assert_eq!(history(&host), [(0, ChangeCause::HostStop)]);
     assert_eq!(watched(&commands)?, 1, "its thread is watched");
     assert!(until(|| STALLS.stop_seen.load(Ordering::Acquire)));
-    // The preparation ends: its outcome comes, and drops.
+    // The preparation ends on the one worker of service: its outcome is given before this job
+    // runs, and the next pass takes it.
     STALLS.go.store(true, Ordering::Release);
-    assert!(until(|| host.board().pending()));
+    assert!(behind(&scheduler)?);
     serve(&mut host, &mut ctx);
+    assert!(!host.board().pending(), "the late outcome is taken");
+    assert_eq!(STALLS.dropped.load(Ordering::Relaxed), 1, "the value drops");
     assert_eq!(host.board().state_of("stalling"), Some(ModuleState::Off));
     assert_eq!(history(&host), [(0, ChangeCause::HostStop)]);
     STALLS.release.store(true, Ordering::Release);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -659,7 +681,7 @@ fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    assert!(serve_until(
+    assert!(serve_until_with(
         &mut host,
         &mut ctx,
         &mut service,
@@ -681,5 +703,6 @@ fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
     assert_eq!(counted.count_total, 0, "{counted:?}");
     SECOND_SEEN.release();
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

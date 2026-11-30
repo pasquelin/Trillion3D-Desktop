@@ -5,10 +5,9 @@
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    Outcome, TRACK, ask, behind, commands, launch_target, prepared_host, present, scheduler,
-    serve_with, settings_service, world, write_setting,
+    Latch, Outcome, TRACK, ask, behind, closed, commands, launch_target, prepared_host, present,
+    scheduler, serve_with, settings_service, world, write_setting,
 };
-use super::held::HeldGate;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
 use t3dd_module::{
@@ -23,7 +22,7 @@ use t3dd_settings::{
 /// A module that declares the set of its setting `width`, whose preparation waits for its
 /// gate, and that keeps every width it is told, in order.
 struct HeldWidth {
-    gate: &'static HeldGate,
+    gate: &'static Latch,
     width: SettingRef,
     told: &'static Mutex<Vec<u64>>,
 }
@@ -106,7 +105,7 @@ const TRACK_WIDTH: u64 = 20;
 /// The common width the test writes in the pass that installs the module.
 const COMMON_WIDTH: u64 = 12;
 
-static TRACKWISE_GATE: HeldGate = HeldGate::new();
+static TRACKWISE_GATE: Latch = Latch::new();
 static TRACKWISE_TOLD: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static TRACKWISE: HeldWidth = HeldWidth {
     gate: &TRACKWISE_GATE,
@@ -138,7 +137,7 @@ fn a_set_per_world_is_told_the_same_at_install_and_by_the_pass() -> Outcome {
     );
     let mut host = prepared_host(&[&P_TRACKWISE], false, &scheduler, &commands)?;
     let set_count = service.registry().set_count();
-    let _launch = host.launch_recipe(launch_target(&world)?, set_count)?;
+    let launch = host.launch_recipe(launch_target(&world)?, set_count)?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -158,5 +157,7 @@ fn a_set_per_world_is_told_the_same_at_install_and_by_the_pass() -> Outcome {
     assert_eq!(report.settings_told, 1, "{report:?}");
     assert_eq!(TRACKWISE.told(), [COMMON_WIDTH, COMMON_WIDTH]);
     scheduler.stop();
+    drop(launch);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

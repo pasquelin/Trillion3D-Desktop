@@ -4,30 +4,16 @@
 //! generation in force never goes down; graphs refused fail the switch-ons that wait for them;
 //! a switch undone before node S3 restores the state.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Inert, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, ask, behind,
-    board_registry, commands, journal_lines_after, launch_target, prepared_host, present, result,
-    scheduler, until, values, witness, world,
+    DIRECTORY, Latch, Latched, Log, Outcome, Step, TRACK, Witness, ask, behind, board_registry,
+    closed, commands, journal_lines_after, launch_target, points_with_work, prepared_host, present,
+    result, scheduler, serve_only, until, values, witness, world,
 };
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::MonotonicClock;
 use t3dd_ecs::AuthorityCheck;
-use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, ServeLent, ServeReport, ServiceContext, codes,
-};
-
-/// A service point without the facade: nothing said in force.
-fn serve_only(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
-    host.serve(
-        ctx,
-        ServeLent {
-            settings: None,
-            budget: None,
-        },
-    )
-}
+use t3dd_module::{ModuleHost, ModuleState, PresentModule, ServeReport, ServiceContext, codes};
 
 /// Serves until the outcome of the preparation of `log`'s module, asked on, is taken: the pass
 /// that posts the preparation, then, once its outcome is given — the log written, the outcome
@@ -53,6 +39,8 @@ static EARLY_LOG: Log = Log::new();
 static EARLY: Witness = witness("early", &EARLY_LOG);
 static P_EARLY: PresentModule = present("early", &[], &EARLY);
 
+/// A module asked on whose preparation ends before the graphs of its generation waits for them,
+/// without a lot at work, and is installed by the pass after they come in force.
 #[test]
 fn enable_installs_when_the_preparation_ends_before_the_graphs() -> Outcome {
     let scheduler = scheduler()?;
@@ -74,6 +62,7 @@ fn enable_installs_when_the_preparation_ends_before_the_graphs() -> Outcome {
     assert_eq!(serve_only(&mut host, &mut ctx).installed, 1);
     assert_eq!(host.board().state_of("early"), Some(ModuleState::On));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -81,6 +70,8 @@ static LATE_LOG: Log = Log::new();
 static LATE: Witness = witness("late", &LATE_LOG);
 static P_LATE: PresentModule = present("late", &[], &LATE);
 
+/// A module asked on whose graphs come in force before its preparation is even posted is
+/// installed once its preparation ends.
 #[test]
 fn enable_installs_when_graphs_come_before_the_preparation_ends() -> Outcome {
     let scheduler = scheduler()?;
@@ -94,12 +85,10 @@ fn enable_installs_when_graphs_come_before_the_preparation_ends() -> Outcome {
     ask(&host, "late", true, 6)?;
     // The graphs of its generation are in force before its preparation is even posted.
     host.graphs_in_force(host.board().wanted_generation());
-    assert!(until(|| {
-        serve_only(&mut host, &mut ctx);
-        host.board().state_of("late") == Some(ModuleState::On)
-    }));
+    assert!(serve_only_until_on(&mut host, &mut ctx, "late"));
     assert_eq!(LATE_LOG.of(Step::Install), ["late"]);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -107,6 +96,8 @@ static OFF_LOG: Log = Log::new();
 static OFF: Witness = witness("off_one", &OFF_LOG);
 static P_OFF: PresentModule = present("off_one", &[], &OFF);
 
+/// A module asked off stops at the next pass, no graph said in force, and the generation in
+/// force stays.
 #[test]
 fn disable_stops_without_waiting_for_graphs() -> Outcome {
     let scheduler = scheduler()?;
@@ -126,9 +117,11 @@ fn disable_stops_without_waiting_for_graphs() -> Outcome {
     assert_eq!(host.board().state_of("off_one"), Some(ModuleState::Off));
     assert_eq!(host.board().generation_in_force(), in_force);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
+/// Graphs of an older generation said in force after a newer one leave the newer in force.
 #[test]
 fn an_older_compilation_never_lowers_the_generation() -> Outcome {
     let mut host = ModuleHost::declare(&[], DIRECTORY, values(), MonotonicClock::start())?;
@@ -142,6 +135,8 @@ static REFUSED_LOG: Log = Log::new();
 static REFUSED: Witness = witness("refused", &REFUSED_LOG);
 static P_REFUSED: PresentModule = present("refused", &[], &REFUSED);
 
+/// The graphs of its generation refused, a module prepared that waits for them goes off at once,
+/// node S3 woken for the set without it; graphs said in force later install nothing.
 #[test]
 fn a_failed_compilation_fails_its_starts() -> Outcome {
     let scheduler = scheduler()?;
@@ -166,6 +161,7 @@ fn a_failed_compilation_fails_its_starts() -> Outcome {
     serve_only(&mut host, &mut ctx);
     assert!(REFUSED_LOG.of(Step::Install).is_empty());
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -173,6 +169,8 @@ static UNDONE_LOG: Log = Log::new();
 static UNDONE: Witness = witness("undone", &UNDONE_LOG);
 static P_UNDONE: PresentModule = present("undone", &[], &UNDONE);
 
+/// A switch-on undone before node S3, on a host without the recipe of the launch, leaves the
+/// module off and prepares nothing; nothing is left to do.
 #[test]
 fn an_undone_request_restores_the_state() -> Outcome {
     let scheduler = scheduler()?;
@@ -196,6 +194,7 @@ fn an_undone_request_restores_the_state() -> Outcome {
     assert!(UNDONE_LOG.of(Step::Prepare).is_empty());
     assert!(!host.board().pending());
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -273,11 +272,11 @@ fn enabling_a_module_without_systems_compiles_nothing() -> Outcome {
     );
     assert_eq!(BARE_LOG.of(Step::Install), ["bare"]);
     scheduler.stop();
+    drop(commands);
+    drop(launch);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
-
-/// The service points the tests of the rest serve, each looked at.
-const SERVICE_POINTS_AT_REST: usize = 100;
 
 static PATIENT_LOG: Log = Log::new();
 static PATIENT: Witness = witness("patient", &PATIENT_LOG);
@@ -298,14 +297,7 @@ fn waiting_for_graphs_runs_no_empty_lot() -> Outcome {
     };
     ask(&host, "patient", true, 12)?;
     assert!(serve_until_prepared(&mut host, &mut ctx, &PATIENT_LOG));
-    let mut lots_with_work = 0;
-    for _ in 0..SERVICE_POINTS_AT_REST {
-        if host.board().pending() {
-            lots_with_work += 1;
-        }
-        assert_eq!(serve_only(&mut host, &mut ctx), ServeReport::default());
-    }
-    assert_eq!(lots_with_work, 0);
+    assert_eq!(points_with_work(&mut host, &mut ctx, serve_only), 0);
     assert_eq!(
         host.board().state_of("patient"),
         Some(ModuleState::Starting)
@@ -314,6 +306,7 @@ fn waiting_for_graphs_runs_no_empty_lot() -> Outcome {
     assert!(host.board().pending());
     assert_eq!(serve_only(&mut host, &mut ctx).installed, 1);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -321,8 +314,9 @@ static CHANGED_MIND_LOG: Log = Log::new();
 static CHANGED_MIND: Witness = witness("changed_mind", &CHANGED_MIND_LOG);
 static P_CHANGED_MIND: PresentModule = present("changed_mind", &[], &CHANGED_MIND);
 
-/// A switch-on undone before node S3 leaves the set wanted as the set in force: no recipe is
-/// built, and the generation in force rises to the one wanted, so that nothing waits.
+/// A switch-on undone before node S3, on a host that has its recipes, runs one lot: it leaves
+/// the set wanted as the set in force, so no recipe is built, the generation in force rises to
+/// the one wanted by the shortcut, nothing waits, and no other lot is asked.
 #[test]
 fn an_undone_request_compiles_nothing() -> Outcome {
     let scheduler = scheduler()?;
@@ -337,8 +331,14 @@ fn an_undone_request_compiles_nothing() -> Outcome {
     };
     ask(&host, "changed_mind", true, 13)?;
     ask(&host, "changed_mind", false, 14)?;
+    assert!(host.board().pending(), "the switches ask a lot");
     let report = serve_only(&mut host, &mut ctx);
     assert!(!report.recipe_built, "{report:?}");
+    assert!(!host.board().pending(), "the shortcut asks another lot");
+    assert_eq!(
+        host.board().state_of("changed_mind"),
+        Some(ModuleState::Off)
+    );
     assert!(host.board().take_recipe().is_none());
     assert_eq!(
         host.board().generation_in_force(),
@@ -347,6 +347,9 @@ fn an_undone_request_compiles_nothing() -> Outcome {
     assert!(behind(&scheduler)?);
     assert!(CHANGED_MIND_LOG.of(Step::Prepare).is_empty());
     scheduler.stop();
+    drop(commands);
+    drop(launch);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -380,7 +383,7 @@ fn building_a_recipe_allocates_nothing() -> Outcome {
             host.board().give_recipe_back(compiled);
         }
         // The types of the main world changed: a recipe is due.
-        host.types_changed(std::sync::Arc::clone(&target.types));
+        host.types_changed(Arc::clone(&target.types));
         let mut report = ServeReport::default();
         let counted = allocation_counter::measure(|| {
             report = serve_only(&mut host, &mut ctx);
@@ -394,6 +397,7 @@ fn building_a_recipe_allocates_nothing() -> Outcome {
         assert_eq!(built.generation(), host.board().wanted_generation());
     }
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -436,6 +440,13 @@ fn a_quick_off_then_on_keeps_the_module_systems() -> Outcome {
         built |= serve_only(&mut host, &mut ctx).recipe_built;
         QUICK_LOG.of(Step::Prepare).len() >= 3 && !host.board().pending()
     }));
+    // Its preparation gave its outcome before this job ran; one pass takes it.
+    assert!(behind(&scheduler)?);
+    built |= serve_only(&mut host, &mut ctx).recipe_built;
+    assert!(
+        !host.board().pending(),
+        "the outcome of the preparation is taken"
+    );
     assert!(built, "a recipe that carries the module is built");
     let with = host
         .board()
@@ -452,6 +463,9 @@ fn a_quick_off_then_on_keeps_the_module_systems() -> Outcome {
     host.graphs_in_force(with.generation());
     assert!(serve_only_until_on(&mut host, &mut ctx, "quick_top"));
     scheduler.stop();
+    drop(commands);
+    drop((without, with));
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -486,32 +500,16 @@ fn a_refusal_spares_a_module_whose_graphs_are_in_force() -> Outcome {
     assert_eq!(host.board().state_of("spared"), Some(ModuleState::Starting));
     assert!(serve_only_until_on(&mut host, &mut ctx, "spared"));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
+static HELD_LATCH: Latch = Latch::new();
 /// A module with a system whose preparation waits for the test.
-struct Held {
-    go: &'static AtomicBool,
-}
-
-impl ModuleDefinition for Held {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.system(&WITNESS_SYSTEM);
-        Ok(declared)
-    }
-
-    fn prepare(
-        &self,
-        _context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        until(|| self.go.load(Ordering::Acquire));
-        Ok(Box::new(Inert))
-    }
-}
-
-static HELD_GO: AtomicBool = AtomicBool::new(false);
-static HELD: Held = Held { go: &HELD_GO };
+static HELD: Latched = Latched {
+    latch: &HELD_LATCH,
+    shapes_graphs: true,
+};
 static P_HELD: PresentModule = present("held", &[], &HELD);
 static NEXT_LOG: Log = Log::new();
 static NEXT: Witness = witness("held_next", &NEXT_LOG);
@@ -559,7 +557,7 @@ fn a_request_during_preparation_is_in_the_next_recipe() -> Outcome {
     assert!(serve_only(&mut host, &mut ctx).recipe_built);
     let with = compile_posted(&host)?;
     assert!(with > without);
-    HELD_GO.store(true, Ordering::Release);
+    HELD_LATCH.open();
     host.graphs_in_force(without);
     assert!(until(|| {
         serve_only(&mut host, &mut ctx);
@@ -569,6 +567,7 @@ fn a_request_during_preparation_is_in_the_next_recipe() -> Outcome {
     host.graphs_in_force(with);
     assert!(serve_only_until_on(&mut host, &mut ctx, "held"));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -614,11 +613,15 @@ fn the_awaited_authority_clears_once_in_force() -> Outcome {
         !serve_only(&mut host, &mut ctx).recipe_built,
         "nothing more is due"
     );
-    host.types_changed(std::sync::Arc::clone(&target.types));
+    host.types_changed(Arc::clone(&target.types));
     assert!(serve_only(&mut host, &mut ctx).recipe_built);
     let next = host.board().take_recipe().ok_or("the next recipe")?;
     assert_eq!(next.authority(), None);
     scheduler.stop();
+    drop(commands);
+    drop(registry);
+    drop(next);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -659,6 +662,7 @@ fn a_newer_generation_still_installs() -> Outcome {
     }));
     assert_eq!(host.board().generation_in_force(), second);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -681,16 +685,17 @@ fn two_recipes_given_back_are_both_kept() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.types_changed(std::sync::Arc::clone(&target.types));
+    host.types_changed(Arc::clone(&target.types));
     assert!(serve_only(&mut host, &mut ctx).recipe_built);
     let spare = host.board().take_recipe().ok_or("the spare recipe")?;
     host.board().give_recipe_back(launch);
     host.board().give_recipe_back(spare);
     for round in ["the first given back", "the second given back"] {
-        host.types_changed(std::sync::Arc::clone(&target.types));
+        host.types_changed(Arc::clone(&target.types));
         assert!(serve_only(&mut host, &mut ctx).recipe_built, "{round}");
         host.board().take_recipe().ok_or(round)?;
     }
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
