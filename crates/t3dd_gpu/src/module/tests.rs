@@ -36,12 +36,12 @@ use crate::commands::status::{
     AdapterList, CapabilityEntry, CapabilityList, ChoiceFallback, GPU_RESOURCES, GpuStatus,
 };
 use crate::model::capability::GpuCapabilities;
-use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
+use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo, GpuApiLevel};
 use crate::reference::{
     ALL_LINKS, REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceBackend, simulated_adapter,
     simulated_profile,
 };
-use crate::settings::base::HeadlessChoice;
+use crate::settings::base::{HeadlessChoice, MetalApi};
 
 /// What a test gives back: a failure is said by its message.
 type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -697,10 +697,16 @@ fn a_host_without_a_window_under_none_withholds_the_gpu() -> Outcome {
     Ok(())
 }
 
-/// Two cards and an adapter on the processor; one card under the floor.
+/// Fixed (format): a family of its own, the name of no generation of API.
+const OWN_FAMILY: &str = "own_family";
+
+/// Two cards and an adapter on the processor; one card under the floor. The card the module
+/// opens has a family of its own.
 fn two_cards_and_the_processor(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    let mut opened = adapter(0x1f, AdapterKind::Discrete, FloorVerdict::Meets);
+    opened.profile.family = OWN_FAMILY;
     backend_of(vec![
-        adapter(0x1f, AdapterKind::Discrete, FloorVerdict::Meets),
+        opened,
         adapter(0x2a, AdapterKind::Discrete, BELOW),
         adapter(0x3c, AdapterKind::Software, FloorVerdict::Meets),
     ])
@@ -734,9 +740,10 @@ fn the_facts_of_the_device_are_published_once_it_is_open() -> Outcome {
             FactValue::Unsigned(count),
             "{allow_software}"
         );
-        // The generation spoken under the reference backend, and its family.
+        // The generation spoken under the reference backend, and the family of the card, each
+        // its own.
         assert_eq!(fact("gpu.api"), FactValue::Text("reference".into()));
-        assert_eq!(fact("gpu.family"), FactValue::Text("reference".into()));
+        assert_eq!(fact("gpu.family"), FactValue::Text(OWN_FAMILY.into()));
         assert_eq!(fact("gpu.unified_memory"), FactValue::Bool(true));
         assert_eq!(fact("gpu.tile_based"), FactValue::Bool(false));
         // Under Direct3D 12 only: published absent.
@@ -755,6 +762,50 @@ fn the_facts_of_the_device_are_published_once_it_is_open() -> Outcome {
             FactValue::Unsigned(u64::MAX)
         );
     }
+    scheduler.stop();
+    Ok(())
+}
+
+/// A card of the column of Metal that carries Metal 4.
+fn metal4_card(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    let mut card = adapter(0x1f, AdapterKind::Discrete, FloorVerdict::Meets);
+    card.profile = simulated_profile(ApiFamily::Metal, ALL_LINKS);
+    card.driver.api = GpuApiLevel::Metal4;
+    backend_of(vec![card])
+}
+
+static SPEAKS: GpuModule = GpuModule::new(
+    &[Realization {
+        backend: BackendChoice::Metal,
+        make: metal4_card,
+    }],
+    None,
+);
+static P_SPEAKS: PresentModule = present(&SPEAKS);
+
+#[test]
+fn the_generation_spoken_is_not_the_one_the_adapter_carries() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let start = Start::on(vec![Box::new(GpuMetalSettings {
+        api: MetalApi::Metal3,
+    })]);
+    let mut host = host_of(&P_SPEAKS, &start, &scheduler, &commands)?;
+    let mut world = new_world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    // Asked to speak Metal 3, the device speaks it: the fact and the status say it, and the
+    // list of the adapters still says what the card carries.
+    let mut published = FactSet::new();
+    host.board().take_facts(&mut published);
+    assert_eq!(published.get("gpu.api"), &FactValue::Text("metal3".into()));
+    assert_eq!(status(ctx.world)?.api, "metal3");
+    let listed = ctx.world.resource::<GpuState>()?.adapters.adapters.clone();
+    assert_eq!(listed[0].api, "metal4");
+    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
 }
