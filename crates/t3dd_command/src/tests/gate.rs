@@ -1223,6 +1223,53 @@ fn an_expired_confirmation_is_said_resolved() -> Outcome {
 }
 
 #[test]
+fn a_shrunk_table_tells_an_approved_call_the_truth() -> Outcome {
+    let registry = registry()?;
+    let resolved = registry.topic("confirmation.resolved").ok_or("the topic")?;
+    registry
+        .subscribe(crate::ids::SourceId::live(1), &[resolved])
+        .ok_or("subscribed")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut agent = agent_under_confirmation();
+    let (asked, token) = park_removal(&registry, &mut agent, "shrunk")?;
+    // A person approves; the table shrinks before its source takes it again.
+    let mut person = interface();
+    let approved = ready(registry.call(
+        &mut person,
+        CallRequest::json(
+            "confirmation.approve",
+            &format!("{{\"token\":\"{token:x}\"}}"),
+        ),
+    ))?;
+    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    let mut let_go = Vec::new();
+    registry.confirmations.resize(0, &mut let_go);
+    registry.tell_expired(let_go);
+    // Its caller reads that nothing ran, worth calling again; its approval is said once.
+    let answered = remember_all(&registry, &mut agent);
+    let told = answered
+        .iter()
+        .find(|envelope| envelope.invocation == asked.invocation)
+        .ok_or("its caller is told")?;
+    assert_eq!(told.error_code(), Some(codes::UNAVAILABLE), "{told:?}");
+    assert!(told.error.as_ref().is_some_and(|error| error.0.retryable));
+    registry.sort_events(&mut sorter);
+    let said: Vec<u64> = registry
+        .read_events(&[resolved], 0, 64)
+        .events
+        .iter()
+        .filter(|event| event.payload[0] == token)
+        .map(|event| event.payload[1])
+        .collect();
+    assert_eq!(said, [1]);
+    // Nothing ran, its key let go: a call again asks a person again.
+    registry.confirmations.resize(1, &mut Vec::new());
+    let (again, _) = park_removal(&registry, &mut agent, "shrunk")?;
+    assert_ne!(again.invocation, asked.invocation);
+    Ok(())
+}
+
+#[test]
 fn a_key_longer_than_its_bound_is_refused_before_any_copy() -> Outcome {
     let registry = registry()?;
     let _track = Track::open(&registry, MAIN)?;

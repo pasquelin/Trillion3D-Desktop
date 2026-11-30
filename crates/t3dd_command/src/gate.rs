@@ -197,10 +197,12 @@ const RESOLVED_APPROVED: u64 = 1;
 const RESOLVED_EXPIRED: u64 = 2;
 
 /// A call no person confirmed in time, or let go by a smaller table: its caller is told, and
-/// `confirmation.resolved` says it, by its token.
+/// `confirmation.resolved` says it, by its token, when it still waited for a person.
 pub(crate) struct Expired {
     token: u64,
     call: Box<Envelope>,
+    /// A person approved it before a smaller table let it go: its resolution was said already.
+    approved: bool,
 }
 
 #[derive(Default)]
@@ -302,6 +304,7 @@ impl Confirmations {
                 out.push(Expired {
                     token: parked.token,
                     call: parked.call,
+                    approved: false,
                 });
             }
         }
@@ -454,6 +457,7 @@ impl Confirmations {
                     .map(|parked| Expired {
                         token: parked.token,
                         call: parked.call,
+                        approved: parked.approved,
                     }),
             );
             self.approved_gone(approved);
@@ -894,9 +898,27 @@ impl Registry {
     }
 
     /// Tells the callers of the calls a person did not confirm in time, and says each resolved
-    /// as expired (`confirmation.resolved`).
+    /// as expired (`confirmation.resolved`). A call a person approved, let go by a smaller table
+    /// before its source took it, keeps the resolution said at its approval: its caller is told
+    /// that nothing ran, worth calling again.
     pub(crate) fn tell_expired(&self, expired: Vec<Expired>) {
-        for Expired { token, mut call } in expired {
+        for Expired {
+            token,
+            mut call,
+            approved,
+        } in expired
+        {
+            if approved {
+                call.fail(
+                    CommandError::new(
+                        codes::UNAVAILABLE,
+                        t3dd_base::message!("the call was approved, but the table of confirmations shrank before it ran: nothing ran; call it again"),
+                    )
+                    .worth_retrying(),
+                );
+                self.deliver(call);
+                continue;
+            }
             self.emit_core(
                 crate::events::CoreTopic::ConfirmationResolved,
                 call.track,
