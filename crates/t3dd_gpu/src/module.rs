@@ -237,7 +237,7 @@ impl GpuModule {
 }
 
 /// Says in the journal of the module that `realization` lists no adapter, and why: `reason`.
-/// Off the frame, as a preparation skips it.
+/// Off the frame, as a preparation skips it or blocks.
 fn say_lists_none(realization: BackendChoice, reason: &str) {
     journal!(
         warn,
