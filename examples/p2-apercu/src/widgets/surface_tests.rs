@@ -886,7 +886,7 @@ fn a_list_of_files_opened_again_allocates_nothing() {
 
 const GRADES: [&str; 3] = ["Basse", "Moyenne", "Haute"];
 
-const FORM: [FormField<'static>; 2] = [
+const FORM: [FormField<'static>; 3] = [
     FormField {
         name: "Qualité",
         kind: FormKind::Choice(&GRADES),
@@ -899,10 +899,19 @@ const FORM: [FormField<'static>; 2] = [
         required: false,
         default: FormValue::Color([40, 80, 160, 255]),
     },
+    FormField {
+        name: "Lueur",
+        kind: FormKind::Color,
+        required: false,
+        default: FormValue::Color([200, 180, 20, 255]),
+    },
 ];
 
+/// The words of the two buttons of the window of a picker.
+const PICKER: (&str, &str) = ("Valider", "Annuler");
+
 #[test]
-fn a_form_opens_the_list_or_the_picker_of_a_field_in_a_surface_of_its_own() {
+fn a_form_opens_its_list_in_a_surface_and_its_picker_in_a_window_one_at_a_time() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     let place = (Rect::new(0, 0, 360, 200), 0);
     let line = |index: i64| {
@@ -921,42 +930,61 @@ fn a_form_opens_the_list_or_the_picker_of_a_field_in_a_surface_of_its_own() {
         window.bytes() == closed.bytes(),
         "nothing of its list in its window"
     );
-    let Some(surface) = form.surface((&text, &look), place, &FORM) else {
+    let Some(surface) = form.surface((&text, &look), &FORM) else {
         panic!("the list of the choice is open");
     };
     let placed = surface.place(WORK);
     assert_eq!(placed.y, line(0).bottom() + look.menu_gap);
     let size = (placed.w, placed.h);
     let [down, up] = click(line_middle(&look, 2));
-    form.event_surface(down, (&text, &look), &FORM, size);
+    form.event_surface(down, &look, &FORM, size);
     assert_eq!(
-        form.event_surface(up, (&text, &look), &FORM, size),
+        form.event_surface(up, &look, &FORM, size),
         FormIntent::Committed(0)
     );
     assert_eq!(form.value(0), Some(FormValue::Choice(2)));
-    assert!(
-        form.surface((&text, &look), place, &FORM).is_none(),
-        "closed"
-    );
-    // The swatch of the color opens its picker, which takes the keys.
-    let swatch = Rect::new(line(1).x, line(1).y, look.swatch.0, look.control);
-    for event in click(center(swatch)) {
+    assert!(form.surface((&text, &look), &FORM).is_none(), "closed");
+    // The swatch of a color opens its picker in a window of its own: no surface; a press
+    // elsewhere in the form leaves it open.
+    let swatch = |index: i64| Rect::new(line(index).x, line(index).y, look.swatch.0, look.control);
+    for event in click(center(swatch(1))) {
         form.event_form(event, (&text, &look), place, &FORM);
     }
-    let Some(picker) = form.surface((&text, &look), place, &FORM) else {
-        panic!("the picker is open");
-    };
-    assert_eq!(picker.keys, SurfaceKeys::Takes);
+    assert_eq!(form.picker(), Some(1));
+    assert!(form.surface((&text, &look), &FORM).is_none());
     form.event_form(
         Event::Down((390.0, 390.0), NONE),
         (&text, &look),
         place,
         &FORM,
     );
-    assert!(
-        form.surface((&text, &look), place, &FORM).is_some(),
-        "a press elsewhere leaves the picker of a color open"
-    );
+    assert_eq!(form.picker(), Some(1), "a press elsewhere leaves it open");
+    // A drag in its square, in the pixels of its window, changes the color as it goes.
+    let window = (ColorField::window_size(&look), PICKER);
+    let corner = ((look.gap + 200) as f32, (look.gap + 1) as f32);
+    let intents: Vec<FormIntent> = drag(center(Rect::new(0, 0, 100, 100)), corner, NONE)
+        .into_iter()
+        .map(|event| form.event_picker(event, (&text, &look), window))
+        .collect();
+    assert!(intents.contains(&FormIntent::Changed(1)), "{intents:?}");
+    let Some(FormValue::Color(changed)) = form.value(1) else {
+        panic!("a color");
+    };
+    // The picker of another field closes the first, keeping its color in one step.
+    let mut opened = FormIntent::None;
+    for event in click(center(swatch(2))) {
+        let intent = form.event_form(event, (&text, &look), place, &FORM);
+        if intent != FormIntent::None {
+            opened = intent;
+        }
+    }
+    assert_eq!(opened, FormIntent::Committed(1));
+    assert_eq!(form.value(1), Some(FormValue::Color(changed)));
+    assert_ne!(changed, [40, 80, 160, 255], "the drag changed it");
+    assert_eq!(form.picker(), Some(2), "one picker open at a time");
+    // Its window closed by the system: closed, nothing changed, no step.
+    assert_eq!(form.close_picker(), FormIntent::None);
+    assert_eq!(form.picker(), None);
 }
 
 /// Three models to choose from, the last refused.
