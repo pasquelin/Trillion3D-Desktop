@@ -1512,6 +1512,23 @@ impl Log {
         self.version += 1;
     }
 
+    /// Writes a line of `parts` parted by a dot, `refused` or not: what the editor did without a
+    /// command (a box of the system answered).
+    pub(crate) fn noted(&mut self, parts: [&str; 3], refused: bool) {
+        let line = &mut self.lines[self.next];
+        line.text.clear();
+        line.refused = refused;
+        for (rank, part) in parts.iter().enumerate() {
+            if rank > 0 {
+                line.text.push_str(" · ");
+            }
+            line.text.push_str(part);
+        }
+        self.next = (self.next + 1) % LOG_LINES;
+        self.count = (self.count + 1).min(LOG_LINES);
+        self.version += 1;
+    }
+
     /// The lines written, oldest first.
     pub(crate) fn lines(&self) -> impl Iterator<Item = &LogLine> {
         let start = (self.next + LOG_LINES - self.count) % LOG_LINES;

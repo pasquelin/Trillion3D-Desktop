@@ -743,6 +743,9 @@ pub(crate) enum Label {
     // The warning of a combination of keys another command holds, and its button.
     ShortcutTaken,
     ShortcutReplace,
+    // The rows of the menu File that ask a box of files of the system.
+    ImportFiles,
+    SaveSceneAs,
 }
 
 impl Label {
@@ -1284,6 +1287,8 @@ impl Label {
             L::TilesLarger => ["Agrandir les vignettes", "Larger thumbnails", "Größere Miniaturen", "Agrandar las miniaturas", "बड़े थंबनेल", "Perbesar gambar mini", "Ingrandisci le miniature", "サムネイルを大きく", "더 큰 섬네일", "Miniaturas maiores", "Увеличить миниатюры", "Küçük resimleri büyüt", "Tăng cỡ ảnh thu nhỏ", "增大缩略图", "تكبير المصغّرات"],
             L::CollectionNew => ["Nouvelle collection", "New collection", "Neue Sammlung", "Nueva colección", "नया कलेक्शन", "Koleksi baru", "Nuova collezione", "新規コレクション", "새 컬렉션", "Nova coleção", "Новая коллекция", "Yeni koleksiyon", "Bộ sưu tập mới", "新建集合", "مجموعة جديدة"],
             L::ShortcutTaken => ["Déjà employé par « {} »", "Already used by “{}”", "Bereits belegt durch „{}“", "Ya lo usa «{}»", "पहले से “{}” द्वारा उपयोग में", "Sudah dipakai oleh “{}”", "Già usata da «{}»", "「{}」で使用中", "“{}”에서 이미 사용 중", "Já usado por “{}”", "Уже занято: «{}»", "Zaten “{}” kullanıyor", "Đã được “{}” dùng", "已被“{}”使用", "مستخدم بالفعل في «{}»"],
+            L::ImportFiles => ["Importer des fichiers…", "Import files…", "Dateien importieren…", "Importar archivos…", "फ़ाइलें आयात करें…", "Impor berkas…", "Importa file…", "ファイルを読み込む…", "파일 가져오기…", "Importar arquivos…", "Импортировать файлы…", "Dosyaları içe aktar…", "Nhập tệp…", "导入文件…", "استيراد ملفات…"],
+            L::SaveSceneAs => ["Enregistrer la scène sous…", "Save the scene as…", "Szene speichern unter…", "Guardar la escena como…", "दृश्य को इस रूप में सहेजें…", "Simpan adegan sebagai…", "Salva la scena come…", "シーンに名前を付けて保存…", "다른 이름으로 장면 저장…", "Salvar a cena como…", "Сохранить сцену как…", "Sahneyi farklı kaydet…", "Lưu cảnh thành…", "场景另存为…", "حفظ المشهد باسم…"],
             L::ShortcutReplace => ["Remplacer", "Replace", "Ersetzen", "Reemplazar", "बदलें", "Ganti", "Sostituisci", "置き換え", "바꾸기", "Substituir", "Заменить", "Değiştir", "Thay thế", "替换", "استبدال"],
         }
     }

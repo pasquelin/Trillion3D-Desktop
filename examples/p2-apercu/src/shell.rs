@@ -30,6 +30,10 @@ pub(crate) enum Row {
     Pause,
     /// The window of settings opened on the page of the shortcuts.
     Shortcuts,
+    /// The system's box to choose files to import.
+    Import,
+    /// The system's box to choose where to save the scene.
+    SaveAs,
     /// Not in the engine yet: dim, it does nothing.
     Inert(Label),
     /// A rule between two groups.
@@ -45,6 +49,8 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
             Row::Inert(Label::OpenProject),
             Row::Separator,
             Row::Inert(Label::Save),
+            Row::SaveAs,
+            Row::Import,
             Row::Inert(Label::ExportGame),
             Row::Separator,
             Row::Act(Action::Settings(true)),
@@ -135,7 +141,8 @@ impl Row {
             Self::Pause => Some(Action::TogglePause),
             // The window of settings, whose page the menu chooses first.
             Self::Shortcuts => Some(Action::Settings(true)),
-            Self::Inert(_) | Self::Separator => None,
+            // A box of the system, which the menu asks.
+            Self::Import | Self::SaveAs | Self::Inert(_) | Self::Separator => None,
         }
     }
 
@@ -149,6 +156,8 @@ impl Row {
             Self::Tool(true) => Label::ToolMove,
             Self::Pause => Label::PauseWorld,
             Self::Shortcuts => Label::Shortcuts,
+            Self::Import => Label::ImportFiles,
+            Self::SaveAs => Label::SaveSceneAs,
             Self::Inert(label) => label,
             Self::Separator => Label::Brand,
         }
@@ -628,8 +637,12 @@ mod tests {
         for (menu, (_, rows)) in MENUS.iter().enumerate() {
             for (place, row) in rows.iter().enumerate() {
                 let Some(action) = row.action(&session.editor) else {
+                    // A box of the system is asked, not a command played.
                     assert!(
-                        matches!(row, Row::Inert(_) | Row::Separator),
+                        matches!(
+                            row,
+                            Row::Inert(_) | Row::Separator | Row::Import | Row::SaveAs
+                        ),
                         "the row {place} of the menu {menu} plays nothing"
                     );
                     continue;
