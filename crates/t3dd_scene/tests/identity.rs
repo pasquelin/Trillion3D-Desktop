@@ -368,7 +368,7 @@ fn golden_files_open_into_a_document_and_stay_put() -> Outcome {
     Ok(())
 }
 
-// ---- values graved, not inherited ----
+// ---- values written, not inherited ----
 
 /// A glow, as the code first declares it: each default the derived one.
 #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]

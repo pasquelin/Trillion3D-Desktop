@@ -268,7 +268,9 @@ fn reversed_types() -> Result<FrozenTypes, EcsError> {
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// The default of `scene.composition.max_depth`.
-const MAX_DEPTH: u32 = 32;
+fn max_depth() -> u32 {
+    ResolveLimits::default().max_depth
+}
 
 /// The identity `<session>-<rank>` of the tests.
 fn id(session: u64, rank: u64) -> StableId {
@@ -284,16 +286,13 @@ struct Open {
     keep_ratio: u32,
 }
 
-/// The default of `scene.composition.decoded_keep_ratio`.
-const KEEP_RATIO: u32 = 1;
-
 impl Open {
     fn new() -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self {
             types: types()?,
             migrations: MigrationRegistry::new(),
             documents: Vec::new(),
-            keep_ratio: KEEP_RATIO,
+            keep_ratio: ResolveLimits::default().decoded_keep_ratio,
         })
     }
 
@@ -355,7 +354,7 @@ impl Open {
 
     fn resolve(&self, root: DocumentKey) -> Result<Resolution, ComposeError> {
         let mut out = Resolution::new();
-        self.resolve_with(root, MAX_DEPTH, &[], &mut Resolver::new(), &mut out)?;
+        self.resolve_with(root, max_depth(), &[], &mut Resolver::new(), &mut out)?;
         Ok(out)
     }
 
@@ -1235,7 +1234,7 @@ fn a_composition_that_contains_itself_is_refused_with_its_chain() -> Outcome {
     for document in &open.documents {
         graph.add_links_of(document);
     }
-    let refused = graph.check(key_of(0x5555), MAX_DEPTH);
+    let refused = graph.check(key_of(0x5555), max_depth());
     assert_eq!(
         refused,
         Err(ComposeError::Cycle {
@@ -1260,7 +1259,7 @@ fn a_composition_that_contains_itself_is_refused_with_its_chain() -> Outcome {
     let mut resolver = Resolver::new();
     let refused = open.resolve_with(
         key_of(0x6666),
-        MAX_DEPTH,
+        max_depth(),
         &[],
         &mut resolver,
         &mut Resolution::new(),
@@ -1451,7 +1450,7 @@ order = "a1"
     // Projected on demand: the source is needed now.
     let wing = [id(0xabab_0000_0000_0000, 0x10)];
     let mut out = Resolution::new();
-    open.resolve_with(key, MAX_DEPTH, &wing, &mut Resolver::new(), &mut out)?;
+    open.resolve_with(key, max_depth(), &wing, &mut Resolver::new(), &mut out)?;
     assert_eq!(
         out.missing()
             .map(|missing| missing.document)
@@ -1459,7 +1458,7 @@ order = "a1"
         vec![BOARD_KEY]
     );
     open.open(BOARD)?;
-    open.resolve_with(key, MAX_DEPTH, &wing, &mut Resolver::new(), &mut out)?;
+    open.resolve_with(key, max_depth(), &wing, &mut Resolver::new(), &mut out)?;
     assert_eq!(
         out.len(),
         5,
@@ -2202,7 +2201,7 @@ fn an_override_of_a_deferred_object_waits() -> Outcome {
     let mut out = Resolution::new();
     open.resolve_with(
         key,
-        MAX_DEPTH,
+        max_depth(),
         &[derived_id(&[holder], board())],
         &mut Resolver::new(),
         &mut out,
@@ -2253,7 +2252,13 @@ fn an_object_added_under_a_removed_or_deferred_object_follows_it() -> Outcome {
     assert_eq!(resolution.held(), &[tag]);
     // Projected, the nail takes it.
     let mut out = Resolution::new();
-    open.resolve_with(key, MAX_DEPTH, &[nail_seen], &mut Resolver::new(), &mut out)?;
+    open.resolve_with(
+        key,
+        max_depth(),
+        &[nail_seen],
+        &mut Resolver::new(),
+        &mut out,
+    )?;
     let object = out
         .object(out.find(tag).ok_or("the tag")?)
         .ok_or("an object")?;
@@ -2542,7 +2547,7 @@ fn an_empty_graph_has_no_chain() -> Outcome {
     for document in &open.documents {
         graph.add_links_of(document);
     }
-    assert!(graph.check(key_of(0x5555), MAX_DEPTH).is_err());
+    assert!(graph.check(key_of(0x5555), max_depth()).is_err());
     assert!(!graph.chain().is_empty());
     graph.clear();
     assert!(graph.chain().is_empty());
@@ -2558,11 +2563,11 @@ fn warm_allocations(
     out: &mut Resolution,
 ) -> Result<u64, Box<dyn std::error::Error>> {
     for _ in 0..4 {
-        open.resolve_with(key, MAX_DEPTH, &[], resolver, out)?;
+        open.resolve_with(key, max_depth(), &[], resolver, out)?;
     }
     let mut result = Ok(());
     let counted = allocation_counter::measure(|| {
-        result = open.resolve_with(key, MAX_DEPTH, &[], resolver, out);
+        result = open.resolve_with(key, max_depth(), &[], resolver, out);
     })
     .count_total;
     result?;
@@ -2637,7 +2642,7 @@ fn an_override_changed_is_decoded_again() -> Outcome {
     let mut open = three_levels()?;
     let mut resolver = Resolver::new();
     let mut out = Resolution::new();
-    open.resolve_with(ROOM_KEY, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    open.resolve_with(ROOM_KEY, max_depth(), &[], &mut resolver, &mut out)?;
     let board_seen = derived_id(&[room_shelf(), shelf_board()], board());
     let nail_seen = derived_id(&[room_shelf(), shelf_board()], nail());
     let label = |open: &Open, out: &Resolution| -> Result<String, Box<dyn std::error::Error>> {
@@ -2659,7 +2664,7 @@ fn an_override_changed_is_decoded_again() -> Outcome {
             &mut KeysReplaced::default(),
         )?;
     }
-    open.resolve_with(ROOM_KEY, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    open.resolve_with(ROOM_KEY, max_depth(), &[], &mut resolver, &mut out)?;
     assert_eq!(label(&open, &out)?, "hall", "read again");
     let nail = open
         .crate_of(&out, nail_seen, &mut Handles::default())?
@@ -2668,11 +2673,11 @@ fn an_override_changed_is_decoded_again() -> Outcome {
     // Back to the first text: the value kept for it.
     open.close(ROOM_KEY);
     open.open(ROOM)?;
-    open.resolve_with(ROOM_KEY, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    open.resolve_with(ROOM_KEY, max_depth(), &[], &mut resolver, &mut out)?;
     assert_eq!(label(&open, &out)?, "room");
     // Resolved again: every value kept, nothing read.
     let reads = out.decoded_reads();
-    open.resolve_with(ROOM_KEY, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    open.resolve_with(ROOM_KEY, max_depth(), &[], &mut resolver, &mut out)?;
     assert_eq!(out.decoded_reads(), reads, "kept, not read again");
     // The same types frozen again in another order, in the same place: other keys, as many
     // types. Every value read again (amendment 16 point 1, the review's point 17).
@@ -2690,7 +2695,7 @@ fn an_override_changed_is_decoded_again() -> Outcome {
         let document = reread(&open, text)?;
         open.documents.push(document);
     }
-    open.resolve_with(ROOM_KEY, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    open.resolve_with(ROOM_KEY, max_depth(), &[], &mut resolver, &mut out)?;
     assert!(out.decoded_reads() > reads, "read again");
     assert_eq!(label(&open, &out)?, "room");
     let nail = open
@@ -2840,7 +2845,7 @@ impl Detaching {
         let mut resolution = Resolution::new();
         open.resolve_with(
             key,
-            MAX_DEPTH,
+            max_depth(),
             expanded,
             &mut Resolver::new(),
             &mut resolution,
@@ -3213,7 +3218,7 @@ value = 4.0
     )?;
     let mut resolver = Resolver::new();
     let mut out = Resolution::new();
-    open.resolve_with(key, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    open.resolve_with(key, max_depth(), &[], &mut resolver, &mut out)?;
     let state = |out: &Resolution| out.overrides().map(|view| view.state).collect::<Vec<_>>();
     assert_eq!(
         state(&out),
@@ -3225,7 +3230,7 @@ value = 4.0
     // Another registry, in the same place, of as many steps.
     open.migrations = MigrationRegistry::new();
     open.migrations.declare(CRATE_WEIGHT_IS_MASS)?;
-    open.resolve_with(key, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    open.resolve_with(key, max_depth(), &[], &mut resolver, &mut out)?;
     assert_eq!(out.decoded_reads(), reads + 1, "read again");
     assert_eq!(state(&out), vec![OverrideState::Applied]);
     let value = open
@@ -3268,7 +3273,7 @@ fn the_decoded_values_stay_bounded_and_a_compaction_reads_nothing() -> Outcome {
             let aimed = id(0x9c22_0000_0000_0000, 0x100 + turn);
             open.close(key);
             open.open(&user_changing(aimed))?;
-            open.resolve_with(key, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+            open.resolve_with(key, max_depth(), &[], &mut resolver, &mut out)?;
             assert_eq!(
                 out.decoded_reads(),
                 steady + 1 + turn,
@@ -3830,7 +3835,7 @@ value = "kept"
     )?;
     let mut resolver = Resolver::new();
     let mut out = Resolution::new();
-    open.resolve_with(key, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    open.resolve_with(key, max_depth(), &[], &mut resolver, &mut out)?;
     let crate_before = open.key::<Crate>()?;
     // The early thing takes the rank the crate had, whose column holds a crate.
     let texts: Vec<String> = open
@@ -3845,7 +3850,7 @@ value = "kept"
         let document = reread(&open, text)?;
         open.documents.push(document);
     }
-    open.resolve_with(key, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    open.resolve_with(key, max_depth(), &[], &mut resolver, &mut out)?;
     let states: Vec<OverrideState> = out.overrides().map(|view| view.state).collect();
     assert_eq!(states, vec![OverrideState::Applied, OverrideState::Applied]);
     let index = out
@@ -4021,7 +4026,7 @@ fn a_detachment_says_the_replaced_overrides_it_drops() -> Outcome {
     open.open(BASE)?;
     let key = open.open(&user)?;
     let mut resolution = Resolution::new();
-    open.resolve_with(key, MAX_DEPTH, &[], &mut Resolver::new(), &mut resolution)?;
+    open.resolve_with(key, max_depth(), &[], &mut Resolver::new(), &mut resolution)?;
     let mut ids = IdSource::new(SessionSeed(0x0bad_cafe), 1)?;
     let mut plan = DetachPlan::new();
     let document = open.document(key).ok_or("the user")?;
@@ -4176,7 +4181,7 @@ fn no_override_keeps_a_row_moved_by_a_compaction() -> Outcome {
     for turn in 0..8 {
         open.close(key);
         open.open(&room(turn))?;
-        open.resolve_with(key, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+        open.resolve_with(key, max_depth(), &[], &mut resolver, &mut out)?;
         if out.decoded_kept() < kept {
             compacted = true;
             break;
@@ -4236,7 +4241,7 @@ fn a_warm_compaction_allocates_nothing() -> Outcome {
         open.open(&user_changing(id(0x9c22_0000_0000_0000, 0x100 + turn)))?;
         let mut result = Ok(());
         let counted = allocation_counter::measure(|| {
-            result = open.resolve_with(key, MAX_DEPTH, &[], &mut resolver, &mut out);
+            result = open.resolve_with(key, max_depth(), &[], &mut resolver, &mut out);
         })
         .count_total;
         result?;
@@ -4754,7 +4759,7 @@ fn a_waiting_override_without_references_is_kept_as_nothing() -> Outcome {
         let mut resolver = Resolver::new();
         let mut out = Resolution::new();
         for _ in 0..3 {
-            open.resolve_with(key, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+            open.resolve_with(key, max_depth(), &[], &mut resolver, &mut out)?;
         }
         Ok((out.decoded_kept(), out.decoded_reads()))
     };
