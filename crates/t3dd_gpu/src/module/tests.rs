@@ -590,6 +590,10 @@ fn processor_only(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
     )])
 }
 
+/// One realization under the floor, one without a driver, one on the processor. Used by one
+/// test only: the journal is shared by every test of the binary running at once, and the lines
+/// that test counts are its own because no other module has the realizations `console` and
+/// `d3d12`, nor gives its counts; another test that prepared it would make those counts wrong.
 static MIXED: GpuModule = GpuModule::new(
     &[
         Realization {
