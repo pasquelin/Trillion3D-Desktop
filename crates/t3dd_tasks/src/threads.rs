@@ -939,6 +939,11 @@ mod priming_tests {
         TaskOwner, TaskPayload,
     };
 
+    /// The workers of frame of the scheduler of the test: each plays the enlistment once.
+    const FRAME_WORKERS: u32 = 1;
+    /// Its workers of service: each plays the enlistment once.
+    const SERVICE_WORKERS: u32 = 1;
+
     /// The plays of the priming task of the module thread.
     static MODULE_PLAYS: AtomicU32 = AtomicU32::new(0);
 
@@ -999,8 +1004,8 @@ mod priming_tests {
     fn a_module_thread_enlists_a_priming() -> Result<(), TaskError> {
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
+        config.frame_workers = Count::Set(FRAME_WORKERS);
+        config.service_workers = Count::Set(SERVICE_WORKERS);
         let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
         let owner = TaskOwner {
             module: ModuleName("test.thread_module"),
@@ -1019,7 +1024,7 @@ mod priming_tests {
             priming.state()
         );
         assert!(
-            MODULE_PLAYS.load(Ordering::Relaxed) >= 2,
+            MODULE_PLAYS.load(Ordering::Relaxed) >= FRAME_WORKERS + SERVICE_WORKERS,
             "a worker missed it"
         );
         drop(priming);
