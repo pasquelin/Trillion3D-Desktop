@@ -583,6 +583,55 @@ static NO_DRIVER: GpuModule = GpuModule::new(
     None,
 );
 
+/// Fixed (structure): the drains a search of the journal waits for, each one not overlapping
+/// another: the second starts after the first has ended, past any record written before the
+/// search.
+const DRAINS_BEFORE_SEARCH: u32 = 2;
+
+/// The messages of the channel of the module that hold a text.
+struct TextSearch<'a> {
+    text: &'a str,
+    found: usize,
+}
+
+impl t3dd_journal::JournalSink for TextSearch<'_> {
+    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+        let mut message = String::new();
+        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
+            self.found += 1;
+        }
+    }
+
+    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
+}
+
+/// The records of the channel of the module numbered past `after` that hold `text`, once every
+/// record written before this call is in the history. Waits for drains, never for a time.
+fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
+    let start = Instant::now();
+    let mut drained = 0;
+    while drained < DRAINS_BEFORE_SEARCH {
+        if start.elapsed() > WAIT_LIMIT {
+            return Err("the journal was never drained".into());
+        }
+        if t3dd_journal::drain().busy {
+            std::thread::yield_now();
+        } else {
+            drained += 1;
+        }
+    }
+    let filter = t3dd_journal::JournalFilter {
+        channel: Some(GPU_CHANNEL),
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    let mut search = TextSearch { text, found: 0 };
+    t3dd_journal::read_after(after, &filter, &mut search);
+    Ok(search.found)
+}
+
+/// What the journal says of the realization without a driver as a preparation skips it.
+const NO_DRIVER_SAID: &str = "the realization metal lists no adapter";
+
 #[test]
 fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
     let values = Values {
@@ -598,7 +647,9 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
         Ok(_) => Err(String::from("blocked, not opened")),
     };
     // One realization lists a card under the floor, one has no driver, one lists an adapter on
-    // the processor that is refused: the reason adds up what each saw.
+    // the processor that is refused: the reason adds up what each saw, and the refusal of the
+    // one without a driver is in the journal of the module.
+    let before = t3dd_journal::newest_sequence();
     assert_eq!(
         reason(&MIXED)?,
         GpuError::NoUsableAdapter {
@@ -607,7 +658,10 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
             software_refused: 1,
         }
     );
-    // No realization that makes its backend: blocked all the same, having listed nothing.
+    assert_eq!(journal_lines_after(before, NO_DRIVER_SAID)?, 1);
+    // No realization that makes its backend: blocked all the same, having listed nothing, its
+    // refusal in the journal.
+    let before = t3dd_journal::newest_sequence();
     assert_eq!(
         reason(&NO_DRIVER)?,
         GpuError::NoUsableAdapter {
@@ -616,6 +670,7 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
             software_refused: 0,
         }
     );
+    assert_eq!(journal_lines_after(before, NO_DRIVER_SAID)?, 1);
     Ok(())
 }
 
