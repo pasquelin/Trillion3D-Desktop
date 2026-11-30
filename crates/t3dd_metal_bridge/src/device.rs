@@ -68,7 +68,7 @@ const APPLE_TEXTURE_2D_SIDE_BY_FAMILY: [(AppleFamily, u32); 4] = [
 /// §13.4; `docs/design/gpu.md` §9).
 const APPLE_FAMILY_FLOOR: AppleFamily = AppleFamily::Apple7;
 
-/// The systems of Apple, as the floor names them; iPadOS is iOS to the compiler.
+/// The systems of Apple, as a [`SystemFloor`] names them; iPadOS is iOS to the compiler.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppleSystem {
@@ -78,8 +78,9 @@ enum AppleSystem {
     VisionOs,
 }
 
-/// The floor of the systems of Apple, its numbers written once: the decision of production, and
-/// the table of the tests.
+/// The first versions of the systems of Apple that have something (the floor of the systems, the
+/// messages of Metal 4), its numbers written once: the decision of production, and the table of
+/// the tests.
 struct SystemFloor {
     /// Whether the running system meets it: one call of `objc2::available!`, which takes only
     /// written numbers and compares the version of the running system with the entry of the system
@@ -87,12 +88,12 @@ struct SystemFloor {
     /// carries); the version read once per process (`objc2` keeps it in an atomic word), then one
     /// atomic read per call. The crate has no comparison of versions of its own.
     meets: fn() -> bool,
-    /// The floor of each system, as the decision reads it.
+    /// The first version of each system, as the decision reads it.
     #[cfg(test)]
     table: &'static [(AppleSystem, u16)],
 }
 
-/// Makes the [`SystemFloor`] of its numbers, each written once.
+/// Makes a [`SystemFloor`] of its numbers, the first version of each system, each written once.
 macro_rules! apple_system_floor {
     ($($system:ident: $name:ident = $major:literal),+ $(,)?) => {
         SystemFloor {
@@ -738,7 +739,8 @@ impl BridgeDevice {
         mut wait: impl FnMut(Instant) -> bool,
     ) -> bool {
         let Some(deadline) = deadline else {
-            // A deadline already passed reads once, at once.
+            // Each step reads the facts once, at a deadline of now, then sleeps `close_step`:
+            // without an end.
             while !wait(Instant::now()) {
                 std::thread::sleep(self.close_step);
             }
