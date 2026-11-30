@@ -2,13 +2,15 @@
 //! (`loom`), as the end of a node is in `model`. It runs the engine's own moves, over the
 //! checker's atomics (`crate::atomics`): the announcement of a rest (`announce`), its look at
 //! the list after a strong fence (`rest_posts`), the flag raised by an installation
-//! (`raise_posted`) and lowered by an exchange at each turn of the task (`lower_posted`), the
-//! second look of the task once its bodies are put back (`round_again`). The list is a word of
+//! (`raise_posted`) and lowered by an exchange once per task, at its start (`lower_posted`),
+//! the second look of the task once its bodies are put back (`round_again`). The list is a word of
 //! the model: a bit per installation whose body is listed; the task looks at its count first,
 //! as the engine reads the length of the list, then takes every body out and puts back those
-//! a participant still holds. What the protocol did before — no second look, no fences, the
-//! flag lowered by a plain write — is a reconstruction, written here and named so, kept to
-//! show the checker finds each fault.
+//! a participant still holds. Every post counts a token waiting, and a task takes one: two
+//! never wait at once, which the list of resumes that keeps a token refused relies on. What
+//! the protocol did before — no second look, no fences, the flag lowered by a plain write or at
+//! every turn — is a reconstruction, written here and named so, kept to show the checker finds
+//! each fault.
 //!
 //! The play: the body of installation 1 is listed and its task posted; two participants
 //! behind it rest, one installation lists the body of installation 2, and the task runs, all
@@ -38,6 +40,8 @@ struct Rules {
     fences: bool,
     /// The task lowers its flag by an exchange.
     exchange: bool,
+    /// The task lowers its flag at every turn, not once at its start.
+    lower_each_turn: bool,
 }
 
 /// The rules of the engine.
@@ -45,6 +49,7 @@ const ENGINE: Rules = Rules {
     second_look: true,
     fences: true,
     exchange: true,
+    lower_each_turn: false,
 };
 
 /// What the participants, the installation and the task share.
@@ -57,7 +62,8 @@ struct Retirement {
     posted: AtomicBool,
     /// Per participant: the installation its cache is clean of, at its last rest.
     announced: [AtomicU64; PARTICIPANTS],
-    /// The tasks posted by the play, run once it is over.
+    /// The tokens of retirement posted and not taken yet: their tasks run once the play is
+    /// over.
     posts: AtomicU32,
     rules: Rules,
 }
@@ -94,7 +100,26 @@ impl Retirement {
             raise_posted::<Explored>(&self.posted, listed)
         };
         if posts {
-            self.posts.fetch_add(1, Ordering::AcqRel);
+            self.post();
+        }
+    }
+
+    /// A token of retirement posted: no other may wait.
+    fn post(&self) {
+        assert_eq!(
+            self.posts.fetch_add(1, Ordering::AcqRel),
+            0,
+            "two tasks of retirement wait at once"
+        );
+    }
+
+    /// The task lowers its flag.
+    fn lower(&self) {
+        if self.rules.exchange {
+            lower_posted::<Explored>(&self.posted);
+        } else {
+            // A reconstruction: the flag lowered by a plain write.
+            self.posted.store(false, Ordering::Release);
         }
     }
 
@@ -102,19 +127,20 @@ impl Retirement {
     fn install(&self) {
         let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         self.listed.fetch_or(1 << epoch, Ordering::AcqRel);
-        if raise_posted::<Explored>(&self.posted, || self.listed.load(Ordering::Acquire) != 0) {
-            self.posts.fetch_add(1, Ordering::AcqRel);
+        if raise_posted::<Explored>(&self.posted, || true) {
+            self.post();
         }
     }
 
     /// The task of retirement: the turns of `retire_now`.
     fn task(&self) {
+        if !self.rules.lower_each_turn {
+            self.lower();
+        }
         loop {
-            if self.rules.exchange {
-                lower_posted::<Explored>(&self.posted);
-            } else {
-                // A reconstruction: the flag lowered by a plain write.
-                self.posted.store(false, Ordering::Release);
+            if self.rules.lower_each_turn {
+                // A reconstruction: the flag lowered at every turn.
+                self.lower();
             }
             let clean = self.clean();
             // The length read first: a list that looks empty is not taken.
@@ -234,6 +260,19 @@ fn retire_with_a_plain_write_of_the_flag_is_found() {
     checker().check(|| {
         play(Rules {
             exchange: false,
+            ..ENGINE
+        });
+    });
+}
+
+/// Lowered at every turn, the flag raised for a token that waits is lowered by a turn that
+/// comes again, and the next installation posts a second token while the first still waits.
+#[test]
+#[should_panic(expected = "two tasks of retirement wait at once")]
+fn retire_lowered_at_every_turn_is_found() {
+    checker().check(|| {
+        play(Rules {
+            lower_each_turn: true,
             ..ENGINE
         });
     });
