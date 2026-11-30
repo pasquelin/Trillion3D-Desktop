@@ -1,9 +1,9 @@
 //! What the opener opens for a module, and closes after its stop (docs/design/ordonnanceur.md
 //! §3.11, §3.12, §4): the timers of the module disarmed, its threads never asked to stop
 //! asked, a watch of those asked before; nothing of another module touched; a watch reads the
-//! thread of its handle, and a stop asked for a thread that ended never reaches the one that
-//! takes its place. What a module posted and that still waits never outlives the stop of the
-//! scheduler.
+//! thread of its handle. What a module posted and that still waits never outlives the stop of
+//! the scheduler. That a stop asked for a thread that ended never reaches the one that takes its
+//! place is proven beside the list of the threads, where the place of each thread is read.
 
 mod l4_common;
 mod poll;
@@ -247,58 +247,6 @@ fn thread_watch_reads_the_same_thread() {
         assert!(watch.stop_requested());
         assert!(ended(&thread));
         assert!(watch.is_finished() && other.is_finished());
-        let _ = scheduler.stop();
-        Ok(())
-    })
-    .unwrap_or_else(|error| panic!("{error}"));
-}
-
-/// The word of the stop of a place only rises, and each thread reads it against its own
-/// generation, in every order of the race: the first thread of a place is born not asked; a
-/// thread asked, then ended, leaves its successor in the same place not asked; a stop asked late
-/// for an ended thread, before the stop of its successor, does not stop the successor, and,
-/// after it, does not erase it.
-#[test]
-fn stop_requests_in_every_order_reach_only_their_thread() {
-    within(|| -> Result<(), TaskError> {
-        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
-        let opener = scheduler.task_opener();
-        let (release, body) = until_released();
-        let first = opener.spawn_dedicated(spec("test-first"), body)?;
-        assert!(
-            !first.watch().stop_requested(),
-            "the first thread of a place was born asked to stop"
-        );
-        first.request_stop();
-        assert!(first.watch().stop_requested());
-        drop(release);
-        assert!(ended(&first));
-
-        let (release, body) = until_released();
-        let second = opener.spawn_dedicated(spec("test-second"), body)?;
-        assert!(
-            !second.watch().stop_requested(),
-            "the stop of the thread before reached the one in its place"
-        );
-        drop(release);
-        assert!(ended(&second));
-
-        let successor = opener.spawn_dedicated(spec("test-successor"), until_asked())?;
-        first.request_stop();
-        second.watch().request_stop();
-        assert!(
-            !successor.watch().stop_requested(),
-            "a late stop of an ended thread reached the one in its place"
-        );
-        assert!(!successor.is_finished());
-        successor.request_stop();
-        first.request_stop();
-        second.request_stop();
-        assert!(
-            successor.watch().stop_requested(),
-            "a late stop of an ended thread erased the stop of the one in its place"
-        );
-        assert!(ended(&successor));
         let _ = scheduler.stop();
         Ok(())
     })

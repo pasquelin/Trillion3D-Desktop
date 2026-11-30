@@ -773,6 +773,108 @@ mod enlist_tests {
 }
 
 #[cfg(test)]
+mod stop_tests {
+    use std::sync::mpsc;
+
+    use super::{CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread};
+    use crate::participant::{given_machine, until};
+    use crate::{Count, Scheduler, SchedulerConfig, TaskError};
+
+    /// The body of a dedicated thread of the tests.
+    type Body = Box<dyn FnOnce(&DedicatedContext) + Send>;
+
+    fn spec(name: &'static str) -> DedicatedSpec {
+        DedicatedSpec {
+            name,
+            role: DedicatedRole::Service,
+            class: None,
+            stack_bytes: None,
+            occupancy: CoreOccupancy::Sleeping,
+        }
+    }
+
+    /// A body that returns once asked to stop, or past the bound of a wait of the tests.
+    fn until_asked() -> Body {
+        Box::new(|context| {
+            let _ = until(|| context.should_stop());
+        })
+    }
+
+    /// A body that returns only once `release` is dropped, asked to stop or not.
+    fn until_released() -> (mpsc::Sender<()>, Body) {
+        let (release, released) = mpsc::channel::<()>();
+        let body: Body = Box::new(move |_context| {
+            let _ = released.recv();
+        });
+        (release, body)
+    }
+
+    /// Whether `thread` ended within the bound of a wait of the tests.
+    fn ended(thread: &DedicatedThread) -> bool {
+        until(|| thread.is_finished())
+    }
+
+    /// The word of the stop of a place only rises, and each thread reads it against its own
+    /// generation, in every order of the race: the first thread of a place is born not asked; a
+    /// thread asked, then ended, leaves its successor in the same place not asked; a stop asked
+    /// late for an ended thread, before the stop of its successor, does not stop the successor,
+    /// and, after it, does not erase it. Each successor is checked to sit in the place of the
+    /// thread before it.
+    #[test]
+    fn stop_requests_in_every_order_reach_only_their_thread() -> Result<(), TaskError> {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
+        let opener = scheduler.task_opener();
+        let (release, body) = until_released();
+        let first = opener.spawn_dedicated(spec("test-first"), body)?;
+        assert!(
+            !first.watch().stop_requested(),
+            "the first thread of a place was born asked to stop"
+        );
+        first.request_stop();
+        assert!(first.watch().stop_requested());
+        drop(release);
+        assert!(ended(&first));
+
+        let (release, body) = until_released();
+        let second = opener.spawn_dedicated(spec("test-second"), body)?;
+        assert_eq!(second.place.at, first.place.at, "another place was taken");
+        assert!(
+            !second.watch().stop_requested(),
+            "the stop of the thread before reached the one in its place"
+        );
+        drop(release);
+        assert!(ended(&second));
+
+        let successor = opener.spawn_dedicated(spec("test-successor"), until_asked())?;
+        assert_eq!(
+            successor.place.at, first.place.at,
+            "another place was taken"
+        );
+        first.request_stop();
+        second.watch().request_stop();
+        assert!(
+            !successor.watch().stop_requested(),
+            "a late stop of an ended thread reached the one in its place"
+        );
+        assert!(!successor.is_finished());
+        successor.request_stop();
+        first.request_stop();
+        second.request_stop();
+        assert!(
+            successor.watch().stop_requested(),
+            "a late stop of an ended thread erased the stop of the one in its place"
+        );
+        assert!(ended(&successor));
+        let _ = scheduler.stop();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod role_tests {
     use super::DedicatedRole;
 
