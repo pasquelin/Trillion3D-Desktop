@@ -19,6 +19,11 @@
 //! a zone spills over the image or two overlap, at any size; a click does not do what its button
 //! says, or does something when released off it; or the bridge refuses anything.
 //!
+//! It checks the images the preview composes, not what the screen shows: while another window
+//! covers this one, the system asks it no drawing and gives it no image to present, so the loop
+//! composes each image itself and does not present it; the test checks it all the same. Only a
+//! window minimized or hidden composes nothing.
+//!
 //! This module decides, from values; the loop of events applies its orders and reports to it.
 
 use std::time::{Duration, Instant};
@@ -429,8 +434,8 @@ impl SelfTest {
         (self.step, self.steps.len())
     }
 
-    /// What to do now, at a turn of the loop of events; `showing` says whether the window shows
-    /// anything.
+    /// What to do now, at a turn of the loop of events; `showing` says whether the window is open
+    /// (not minimized, not hidden), covered or not.
     pub(crate) fn next(&mut self, now: Instant, showing: bool) -> Next {
         if let Some(reason) = self.failure.take() {
             return Next::Failed(reason);
@@ -492,8 +497,7 @@ impl SelfTest {
                     if showing {
                         ""
                     } else {
-                        "; the system says the window cannot be seen (covered by another \
-                         window, or hidden): it gives it no image meanwhile"
+                        "; the window is minimized or hidden: nothing is composed meanwhile"
                     }
                 ))
             }
@@ -501,8 +505,9 @@ impl SelfTest {
         }
     }
 
-    /// An image presented, and what the loop of events saw as it was made.
-    pub(crate) fn presented(&mut self, seen: &Seen) {
+    /// An image composed (presented, or not presented because the window is covered), and what
+    /// the loop of events saw as it was made.
+    pub(crate) fn composed(&mut self, seen: &Seen) {
         self.misses_in_a_row = 0;
         let (composed, surface, window) = (seen.composed, seen.surface, seen.window);
         if composed != surface || surface != window {
@@ -668,7 +673,7 @@ mod tests {
         let now = Instant::now();
         let mut test = SelfTest::new(START, 2.0, 5, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
-        test.presented(&seen_at(PhysicalSize::new(2560, 1598)));
+        test.composed(&seen_at(PhysicalSize::new(2560, 1598)));
         assert!(matches!(test.next(now, true), Next::Failed(_)));
     }
 
@@ -681,7 +686,7 @@ mod tests {
         };
         let mut test = SelfTest::new(START, 2.0, 5, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
-        test.presented(&seen);
+        test.composed(&seen);
         assert!(matches!(test.next(now, true), Next::Failed(_)));
     }
 
@@ -716,7 +721,7 @@ mod tests {
         let now = Instant::now();
         let mut test = SelfTest::new(START, 2.0, 5, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
-        test.presented(&seen_at(START));
+        test.composed(&seen_at(START));
         let later = now + SETTLE_TIMEOUT;
         assert!(matches!(test.next(later, true), Next::Failed(_)));
     }

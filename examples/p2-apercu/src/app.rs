@@ -18,7 +18,7 @@ use t3dd_metal_bridge::{ApiPath, LayerExtent, MainThreadMarker, main_thread};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{
-    DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
+    ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NativeKey, PhysicalKey};
@@ -328,14 +328,26 @@ struct Running {
 }
 
 impl Running {
-    /// Whether the window shows anything: seen, not minimized, not of size zero.
+    /// Whether the window shows anything: open, and not covered by another window.
     fn showing(&self) -> bool {
+        !self.occluded && self.open()
+    }
+
+    /// Whether the window is open on the screen, covered or not: not minimized, not hidden, not
+    /// of size zero.
+    fn open(&self) -> bool {
         let size = self.window.inner_size();
-        !self.occluded
-            && size.width > 0
+        size.width > 0
             && size.height > 0
             && self.window.is_minimized() != Some(true)
             && self.window.is_visible() != Some(false)
+    }
+
+    /// Whether an image is composed now: when the window shows it; and, while the self-test runs
+    /// (`checking`), when the window is open but covered, since the test checks the image
+    /// composed, not what the screen shows.
+    fn composes(&self, checking: bool) -> bool {
+        self.showing() || (checking && self.open())
     }
 
     /// Why the view is drawn image after image now, if it is (EX-3): the world moves, or a world
@@ -1134,7 +1146,8 @@ impl App {
         let began = Instant::now();
         running.boundary(event_loop);
         running.take_made_world()?;
-        if !running.showing() {
+        let on_screen = running.showing();
+        if !running.composes(self.self_test.is_some()) {
             return Ok(());
         }
         let window_size = running.window.inner_size();
@@ -1262,7 +1275,12 @@ impl App {
             .self_test
             .is_some()
             .then(|| space::fingerprint(&running.frame, view));
-        let shown = running.presenter.present(running.frame.bytes())?;
+        // A window covered is given no image by the system: the image composed is not presented.
+        let shown = if on_screen {
+            Some(running.presenter.present(running.frame.bytes())?)
+        } else {
+            None
+        };
         let presented = Instant::now();
         for (part, time) in running.parts.iter_mut().zip([
             painted - began,
@@ -1275,7 +1293,8 @@ impl App {
         running.parts_count += 1;
         if let Some(test) = self.self_test.as_mut() {
             match shown {
-                Shown::Presented => {
+                // Presented, or composed while the window is covered: checked all the same.
+                Some(Shown::Presented) | None => {
                     let surface = running.presenter.extent();
                     let look = test
                         .watched()
@@ -1285,11 +1304,11 @@ impl App {
                         panels[panel.index()] =
                             running.zones.of(panel).is_some() && running.session.editor.open(panel);
                     }
-                    test.presented(&Seen {
+                    test.composed(&Seen {
                         composed: PhysicalSize::new(running.frame.width(), running.frame.height()),
                         surface: PhysicalSize::new(surface.width, surface.height),
                         window: window_size,
-                        showing: running.showing(),
+                        showing: running.open(),
                         entities: running.session.swarm.entities(),
                         making: running.making.is_some(),
                         paused: running.session.swarm.paused(),
@@ -1308,12 +1327,14 @@ impl App {
                         rows: running.ui.rows(),
                     });
                 }
-                Shown::NoImage => test.missed(),
-                Shown::InFlight => {}
+                Some(Shown::NoImage) => test.missed(),
+                Some(Shown::InFlight) => {}
             }
         }
         let now = Instant::now();
-        if let Some(interval) = self.stats.count(shown, now) {
+        if let Some(shown) = shown
+            && let Some(interval) = self.stats.count(shown, now)
+        {
             running.readout_intervals += 1;
             running.readout_total += interval;
         }
@@ -1592,7 +1613,7 @@ impl App {
         let (Some(test), Some(running)) = (self.self_test.as_mut(), self.running.as_ref()) else {
             return None;
         };
-        match test.next(now, running.showing()) {
+        match test.next(now, running.open()) {
             // Once an order is given, the test looks again at once: the loop must not wait for an
             // event that a window covered would never get.
             Next::Apply(Order::Gesture(gesture)) => {
@@ -1862,7 +1883,7 @@ impl App {
         let size = PhysicalSize::new(running.frame.width(), running.frame.height());
         match test.check_end(size) {
             Ok(()) => {
-                let (steps, _) = test.progress();
+                let (_, steps) = test.progress();
                 println!(
                     "p2-apercu: self-test passed: {steps} steps, {} sizes shown and checked \
                      image by image, minimized and restored, hidden and shown, the swarm made and \
@@ -1994,10 +2015,10 @@ fn look_in(ui: &Ui, frame: &Canvas, action: Action) -> Option<Look> {
 }
 
 impl ApplicationHandler<Wake> for App {
-    /// The mouse of the machine moved, wherever it is: macOS says so even to a window hidden.
-    /// Nothing to do; the self-test does not count that turn as a spin.
-    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, _: DeviceEvent) {
-        if let Some(test) = self.self_test.as_mut() {
+    /// A turn of the loop begins. One that an event from outside woke (the mouse or the keys of a
+    /// person at the machine, the system, a menu) is not a spin: the self-test does not count it.
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if let (StartCause::WaitCancelled { .. }, Some(test)) = (cause, self.self_test.as_mut()) {
             test.woken_by_the_machine();
         }
     }
@@ -2142,9 +2163,15 @@ impl ApplicationHandler<Wake> for App {
             return;
         };
         let live = running.live_reason().is_some() || testing;
-        if wants_image(running.woken, live, running.showing()) {
+        if wants_image(running.woken, live, running.composes(testing)) {
             event_loop.set_control_flow(ControlFlow::Poll);
-            running.window.request_redraw();
+            if running.showing() {
+                running.window.request_redraw();
+            } else {
+                // Covered while the self-test runs: the system asks no drawing of the window, so
+                // the image the test checks is composed here.
+                self.draw_or_fail(event_loop);
+            }
             if !live {
                 self.stats.pause();
             }
