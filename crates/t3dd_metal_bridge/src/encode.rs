@@ -894,8 +894,12 @@ impl CommandPool {
 /// ```
 #[derive(Debug)]
 pub struct NativeBatch {
-    guard: EpochGuard,
+    /// Declared first, so dropped first (fields drop in their order): a batch let go open ends its
+    /// encoder and its command buffer before its guard gives its epoch back, as
+    /// [`CommandPool::discard`] does, so that no object an open encoder names may be given back
+    /// before it is ended.
     parts: Box<BatchParts>,
+    guard: EpochGuard,
 }
 
 /// The parts of a submitted batch, given back to its pool by [`CommandPool::recycle`]. Let go, or
