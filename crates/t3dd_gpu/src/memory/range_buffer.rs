@@ -12,8 +12,9 @@
 //! What a send pays: per node listed, at most three spans handed, the one leaving and then the
 //! fresh one, cut in two around what the one leaving just sent; per span, one indirect call
 //! and one comparison (the bytes taken against the span); and, when the span leaving left
-//! whole, a `min`, a `max` and a test of each piece for no byte, for that cut, so that no
-//! byte leaves twice in one send. A span the image does not hold whole leaves in pieces: its
+//! whole, a `min`, a `max` and three tests of a piece for no byte (one per piece for its empty
+//! state, one more before the piece after leaves), for that cut, so that no byte leaves twice
+//! in one send. A span the image does not hold whole leaves in pieces: its
 //! start only moves on, no mark widens it (marks go to the fresh span), and, at the head of a
 //! send and once it took a byte, its place is put last in the list, so that it never holds
 //! back the spans after it; a head that took nothing keeps its place, and that send changes
@@ -479,12 +480,10 @@ impl RangeBuffer {
         // reached further on, the room of the image spent before it, keeps its place, which is
         // then the head. So every useful send that does not serve a range moves one node at
         // least from before it.
-        if in_part_took
-            && done == 0
-            && let Some(rest) = self.marked.get_mut(done..)
-        {
-            // Its place put last, those after it one ahead: within the list, nothing allocated.
-            rest.rotate_left(1);
+        if in_part_took && done == 0 {
+            // The head put last, those after it one ahead: within the list, nothing allocated;
+            // the list holds the head, so it is not empty.
+            self.marked.rotate_left(1);
         }
         self.marked.drain(..done);
         outcome

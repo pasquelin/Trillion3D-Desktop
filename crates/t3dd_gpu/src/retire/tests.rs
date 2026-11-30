@@ -1872,13 +1872,14 @@ fn bytes_of(received: &[u8], range: RangeId) -> &[u8] {
 }
 
 /// That every byte of `range` in `received` arrived, as `image_bytes` writes it, at image
-/// `image` written at most `most` images ago.
-fn assert_arrived_within(received: &[u8], range: RangeId, image: u64, most: u64) {
+/// `image` written less than `bound` images ago: a range rewritten at every image and sent
+/// within `bound` sends, one a image, has an age of at most `bound` less one.
+fn assert_arrived_within(received: &[u8], range: RangeId, image: u64, bound: u64) {
     for (at, &byte) in (0..).zip(bytes_of(received, range)) {
         let written = image_of(byte, at, range.bytes())
             .unwrap_or_else(|| panic!("byte {at} of {range:?} never arrived, at image {image}"));
         assert!(
-            image.checked_sub(written).is_some_and(|age| age <= most),
+            image.checked_sub(written).is_some_and(|age| age < bound),
             "byte {at} of {range:?}, of image {written} at image {image}"
         );
     }
@@ -1939,12 +1940,11 @@ const REWRITTEN_RANGES: u64 = 2;
 fn a_range_rewritten_every_image_arrives_whole() {
     let device = device(&DeviceOptions::default());
     let (mut ranges, [(large, _), (small, _)]) = large_then_small(&device);
-    // The bound, in sends: (k + 1) × ⌈L ÷ R⌉, k the other ranges listed, R the fewest bytes a
-    // send gives the large range, the small one leaving before it.
-    let fewest = REGION_BYTES - SMALL_RANGE_BYTES;
-    let bound = REWRITTEN_RANGES * LARGE_RANGE_BYTES.div_ceil(fewest);
+    // The bound, in sends: (k + 1) × ⌈L ÷ R⌉, k the other ranges listed, R the room a send
+    // gives the large range at its head, a room of an image.
+    let bound = REWRITTEN_RANGES * LARGE_RANGE_BYTES.div_ceil(REGION_BYTES);
     // The same bound for the small range, which a send holds whole: two images.
-    let small_bound = REWRITTEN_RANGES * SMALL_RANGE_BYTES.div_ceil(fewest);
+    let small_bound = REWRITTEN_RANGES * SMALL_RANGE_BYTES.div_ceil(REGION_BYTES);
     let mut received = vec![0; usize::try_from(PIECES_BUFFER_BYTES).unwrap_or(0)];
     let last = 2 * bound + 1;
     // `image_of` reads the image modulo the period of the bytes: every image must be under it.
@@ -1957,13 +1957,12 @@ fn a_range_rewritten_every_image_arrives_whole() {
                 .unwrap_or_else(|error| panic!("written: {error}"));
         }
         send_within(&mut ranges, REGION_BYTES, &mut received);
-        if image <= bound {
-            continue;
-        }
-        // Every byte of each range arrived, the end of the large one too, written at most its
-        // bound ago.
-        for (range, most) in [(large, bound), (small, small_bound)] {
-            assert_arrived_within(&received, range, image, most);
+        // Every byte of each range arrived once its bound passed, the end of the large one
+        // too, written less than its bound ago.
+        for (range, range_bound) in [(large, bound), (small, small_bound)] {
+            if image >= range_bound {
+                assert_arrived_within(&received, range, image, range_bound);
+            }
         }
     }
     // Written once and never again: each byte leaves once, none twice.
@@ -2047,11 +2046,14 @@ fn a_range_reached_without_room_keeps_its_place() {
                 .unwrap_or_else(|error| panic!("written: {error}"));
         }
         send_within(&mut ranges, REGION_BYTES, &mut received);
-        if image < bound {
-            continue;
+        // Every byte of each range arrived once its bound passed, written less than its bound
+        // ago: the long one, and the two others, of a room each.
+        for range in [first, long, third] {
+            let range_bound = u64::from(LISTED_RANGES) * range.bytes().div_ceil(REGION_BYTES);
+            if image >= range_bound {
+                assert_arrived_within(&received, range, image, range_bound);
+            }
         }
-        // Every byte of the long range arrived, written at most the bound ago.
-        assert_arrived_within(&received, long, image, bound);
     }
 }
 
@@ -2105,7 +2107,7 @@ fn two_ranges_with_the_ring_full_every_other_image_both_arrive() {
         }
         // Every byte of both arrived, written less than the bound ago.
         for range in both {
-            assert_arrived_within(&received, range, image, bound - 1);
+            assert_arrived_within(&received, range, image, bound);
         }
     }
 }
