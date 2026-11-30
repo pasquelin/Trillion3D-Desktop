@@ -95,8 +95,8 @@ pub trait OutputStage: Send {
     /// leave without `image_due` while the lockstep, the beats of an external clock or the host
     /// lead it; the conductor's own mark then answers the request, and the stage's mark waits
     /// for its next `image_due`, which may draw one image more when that lead ends. The stage is
-    /// called all the same: were it not, a request served while it is led, the lead ending
-    /// before the led image leaves, would find no mark of its own to draw for.
+    /// called all the same: were it not, a request served while it is led would be lost when
+    /// the lead ends before the led image leaves.
     fn system_image_requested(&mut self) {}
 }
 
