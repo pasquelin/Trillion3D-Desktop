@@ -398,11 +398,11 @@ fn own_bytes(device: &GpuDevice) -> u64 {
 /// texels reach its threshold.
 fn own_texture(device: &GpuDevice) -> TextureDesc {
     let threshold = device.objects.dedicated_min_bytes();
-    let mut desc = texture_desc(1);
-    while desc.packed_bytes() < threshold {
-        desc = texture_desc(desc.width * 2);
-    }
-    desc
+    // At most one doubling per bit of a side: past them, no side reaches the threshold.
+    (0..u32::BITS)
+        .map(|power| texture_desc(1 << power))
+        .find(|desc| desc.packed_bytes() >= threshold)
+        .unwrap_or_else(|| panic!("no side of a texture reaches {threshold} bytes"))
 }
 
 /// Sends every span `ranges` marked to `seen`, none refused.
@@ -2373,32 +2373,36 @@ fn fill(bound: u32, mut make: impl FnMut() -> Result<(), GpuError>) -> (u32, Gpu
 
 #[test]
 fn every_table_fills_to_its_own_bound() {
+    // Each table at the lowest bound of its own setting; what the device took is read back,
+    // a limit of the card being able to bring a table under its bound.
     let mut options = DeviceOptions::default();
-    let handles = *GpuHandleSettings::MAX_BUFFERS_RANGE.start();
-    let resource_slots = *GpuTableSettings::RESOURCE_SLOTS_RANGE.start();
-    let sampler_slots = *GpuTableSettings::SAMPLER_SLOTS_RANGE.start();
-    options.objects.objects.max_buffers = Some(handles);
-    options.objects.objects.max_textures = Some(handles);
-    options.objects.objects.max_heaps = Some(handles);
-    options.objects.table.resource_slots = Some(resource_slots);
-    options.objects.table.sampler_slots = Some(sampler_slots);
+    let objects = &mut options.objects;
+    objects.objects.max_buffers = Some(*GpuHandleSettings::MAX_BUFFERS_RANGE.start());
+    objects.objects.max_textures = Some(*GpuHandleSettings::MAX_TEXTURES_RANGE.start());
+    objects.objects.max_heaps = Some(*GpuHandleSettings::MAX_HEAPS_RANGE.start());
+    objects.table.resource_slots = Some(*GpuTableSettings::RESOURCE_SLOTS_RANGE.start());
+    objects.table.sampler_slots = Some(*GpuTableSettings::SAMPLER_SLOTS_RANGE.start());
     let device = device(&options);
+    let sizes = device.objects.sizes;
+    let (buffers_bound, textures_bound, heaps_bound) =
+        (sizes.max_buffers, sizes.max_textures, sizes.max_heaps);
+    let (resource_slots, sampler_slots) = (sizes.resource_slots, sizes.sampler_slots);
     let full = |refused: GpuError, setting: &str| match refused {
         GpuError::TableFull { setting: named, .. } => assert_eq!(named, setting),
         other => panic!("{other} instead of the table of {setting}"),
     };
     // Every table at its bound together, the blocks of the device's own among the heaps.
     let mut buffers = Vec::new();
-    let (made, refused) = fill(handles, || {
+    let (made, refused) = fill(buffers_bound, || {
         buffers.push(device.create_buffer(&buffer_desc(4_096), None)?);
         Ok(())
     });
-    assert_eq!(made, handles);
+    assert_eq!(made, buffers_bound);
     full(refused, "gpu.objects.max_buffers");
-    let (made, refused) = fill(handles, || {
+    let (made, refused) = fill(textures_bound, || {
         device.create_texture(&texture_desc(16), None).map(|_| ())
     });
-    assert_eq!(made, handles);
+    assert_eq!(made, textures_bound);
     full(refused, "gpu.objects.max_textures");
     let blocks = device.memory_report().blocks;
     let heap = HeapDesc {
@@ -2407,8 +2411,8 @@ fn every_table_fills_to_its_own_bound() {
         account: test_account(),
         name: test_name(),
     };
-    let (made, refused) = fill(handles, || device.create_heap(&heap).map(|_| ()));
-    assert_eq!(made + blocks, handles);
+    let (made, refused) = fill(heaps_bound, || device.create_heap(&heap).map(|_| ()));
+    assert_eq!(made + blocks, heaps_bound);
     full(refused, "gpu.objects.max_heaps");
     let resource = ViewResource::Buffer(buffers[0]);
     let (made, refused) = fill(resource_slots, || {
