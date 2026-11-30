@@ -264,7 +264,9 @@ pub struct ConductorStatus {
     pub births_refused: u64,
     /// The graphs of steps a lot of service bound that the scheduler refused to install.
     pub step_graphs_refused: u64,
-    /// The cycles that found images asked by the system, and called the stages asked.
+    /// The cycles that found the summary of the image requests raised: a request of the
+    /// system, an image asked again after the scheduler refused it, or an empty pass, the flag
+    /// taken by the cycle before. Never a cycle without a request.
     pub system_image_requests: u64,
     /// The requests of an image by the system that woke the conductor at rest; in play, a
     /// request wakes nothing.
