@@ -459,7 +459,8 @@ pub(crate) struct Look {
     pub(crate) drag_threshold: f32,
     /// How much Shift multiplies a step.
     pub(crate) shift_factor: f64,
-    /// The decimal separator shown (a comma in French); a field reads both.
+    /// The decimal sign of the language (a comma in French), shown and read by a field of a number;
+    /// set by the host from the language after [`Look::chart`].
     pub(crate) decimal: char,
     /// The delay before a tooltip opens, in milliseconds.
     pub(crate) tooltip_delay: u64,
@@ -747,6 +748,43 @@ impl std::fmt::Write for Small {
         self.len = end;
         Ok(())
     }
+}
+
+/// Fixed (format): the most decimals of a number written with its exponent (one too long to be
+/// written whole), so that it fits in a [`Small`].
+const EXPONENT_DIGITS: usize = 16;
+
+/// Writes `value` with `places` decimals into `out`, its decimal sign `sign`: the one writing of a
+/// number shown, whatever holds it (a [`Small`], a `String`). Never a negative zero (`-0,00`
+/// reads as a value below zero); a number too long for a [`Small`] is written with its exponent.
+/// No allocation but what `out` makes.
+pub(crate) fn write_number(
+    out: &mut dyn std::fmt::Write,
+    value: f64,
+    places: usize,
+    sign: char,
+) -> std::fmt::Result {
+    use std::fmt::Write as _;
+    let mut written = Small::new();
+    if write!(written, "{value:.places$}").is_err() {
+        written = Small::new();
+        write!(written, "{value:.*e}", places.min(EXPONENT_DIGITS))?;
+    }
+    let mut digits = written.as_str();
+    if let Some(unsigned) = digits.strip_prefix('-')
+        && unsigned.bytes().all(|byte| byte == b'0' || byte == b'.')
+    {
+        digits = unsigned;
+    }
+    let mut parts = digits.split('.');
+    if let Some(whole) = parts.next() {
+        out.write_str(whole)?;
+    }
+    for part in parts {
+        out.write_char(sign)?;
+        out.write_str(part)?;
+    }
+    Ok(())
 }
 
 impl std::fmt::Debug for Small {

@@ -16,7 +16,7 @@ use super::{
     ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField, ToolButton, ToolHost, paint,
 };
 use crate::canvas::{Canvas, Pixel};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Text};
 
 /// Fixed (format): the bytes a search holds.
@@ -308,7 +308,7 @@ impl AssetField {
         if self.pointer.click(event, field)
             || matches!(event, Event::Key(Key::Enter | Key::Space, _))
         {
-            self.search.set("");
+            self.search.replace("");
             self.search.start(search, look, text, search.x as f32);
             self.list.open_under(search, None);
             return AssetIntent::Opened;
@@ -330,7 +330,7 @@ impl AssetField {
         paint::field_frame(canvas, look, field, disabled, None);
         let side = look.glyph_row;
         let mut x = field.x + look.field_padding;
-        icons::draw(
+        text.icon(
             canvas,
             spec.kind.0,
             x,
@@ -341,7 +341,7 @@ impl AssetField {
         x += side + look.gap;
         let chevron = look.glyph_small;
         let chevron_x = field.right() - look.field_padding - chevron;
-        icons::draw(
+        text.icon(
             canvas,
             Icon::ChevronDown,
             chevron_x,
@@ -381,9 +381,9 @@ impl AssetField {
         for (index, button) in self.buttons.iter().enumerate() {
             let mut state = *button;
             state.disabled = disabled || !spec.playable[index];
-            ToolButton::draw(
+            ToolButton::draw_kept(
                 canvas,
-                look,
+                (text, look),
                 (ToolHost::Row, BUTTONS[index]),
                 (buttons[index].x, buttons[index].y),
                 &state,

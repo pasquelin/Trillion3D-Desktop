@@ -206,6 +206,72 @@ fn a_tree_of_twenty_thousand_rows_reads_only_those_in_view() {
 }
 
 #[test]
+fn a_row_pressed_keeps_the_pointer_until_released_and_a_loss_of_the_focus_lets_it_go() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let mut tree = ScrolledTree::default();
+    // The eye of the second row (shown: it is not a fifth).
+    let eye = |row: i64| {
+        let end = rect.w - look.scroll_room - look.tab_padding - look.control_inline / 2;
+        (end as f32, on_row(&look, rect, row).1)
+    };
+    let mut play = |event| tree.event(event, &look, rect, &forest);
+    play(Event::Down(eye(1), NONE));
+    play(Event::Move(eye(2), NONE));
+    play(Event::Move(eye(1), NONE));
+    assert_eq!(
+        play(Event::Up(eye(1), NONE)),
+        TreeIntent::Row(1, RowIntent::Show(false)),
+        "out and back over the eye pressed, released on it: it toggles"
+    );
+    play(Event::Down(eye(1), NONE));
+    play(Event::Move(eye(2), NONE));
+    assert_eq!(
+        play(Event::Up(eye(2), NONE)),
+        TreeIntent::None,
+        "pressed on one eye, released on another: neither toggles"
+    );
+    // The chevron of the first row (a branch open), pressed, out to the next row and back.
+    let chevron = (
+        (rect.x + look.tab_padding + look.glyph_small / 2) as f32,
+        on_row(&look, rect, 0).1,
+    );
+    play(Event::Down(chevron, NONE));
+    play(Event::Move(on_row(&look, rect, 1), NONE));
+    play(Event::Move(chevron, NONE));
+    assert_eq!(
+        play(Event::Up(chevron, NONE)),
+        TreeIntent::Row(0, RowIntent::Fold(false))
+    );
+    play(Event::Down(eye(1), NONE));
+    play(Event::FocusLost);
+    assert_eq!(
+        play(Event::Up(eye(1), NONE)),
+        TreeIntent::None,
+        "a release with no press since the focus was lost plays on nothing"
+    );
+}
+
+#[test]
+fn the_empty_room_of_the_chevron_of_a_leaf_chooses_its_row() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let mut tree = ScrolledTree::default();
+    // The third row is a leaf two deep.
+    let start = rect.x + look.tab_padding + 2 * look.indent;
+    let chevron_room = (
+        (start + look.glyph_small / 2) as f32,
+        on_row(&look, rect, 2).1,
+    );
+    assert!(matches!(
+        tree.event(Event::Down(chevron_room, NONE), &look, rect, &forest),
+        TreeIntent::Row(2, RowIntent::Choose { .. })
+    ));
+}
+
+#[test]
 fn a_tree_walks_by_its_arrows_into_a_branch_and_back_to_its_parent() {
     let look = Look::chart(1.0);
     let rect = tree_rect(&look);
@@ -1236,6 +1302,13 @@ fn a_drop_over_a_row_lands_before_into_or_after_it() {
     );
     // The rule of insertion starts at the level aimed at.
     let mut canvas = canvas(200, 200);
+    // A row with no width left draws nothing and never stops the editor.
+    DropZone::draw_landing(
+        &mut canvas,
+        &look,
+        (Rect::new(50, 0, -8, 20), 60),
+        Landing::After,
+    );
     DropZone::draw_landing(&mut canvas, &look, (row, 60), Landing::After);
     let y = row.bottom() - 1;
     assert_eq!(canvas.pixel(100, y), Some(look.accent));
@@ -1452,6 +1525,43 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
     assert_eq!(form.value(4), Some(FormValue::Choice(2)));
     // The keys go only to the field pressed last.
     assert_eq!(form.value(3), Some(FormValue::Text("Sol")));
+}
+
+#[test]
+fn a_form_gives_back_the_end_of_the_field_left_and_escape_as_a_cancel() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = (Rect::new(0, 0, 400, 600), 0);
+    let mut form = Form::new(&FIELDS, &[], &look);
+    let play = |form: &mut Form, event| form.event_form(event, (&text, &look), rect, &FIELDS);
+    // A name typed, then a press on another line: the name is final, never lost.
+    for event in click(center(form_line(&look, 3).control)) {
+        play(&mut form, event);
+    }
+    play(&mut form, Event::Text("Sol"));
+    let seed = form_line(&look, 2).control;
+    let start = ((seed.x + 6) as f32, center(seed).1);
+    assert_eq!(
+        play(&mut form, Event::Down(start, NONE)),
+        FormIntent::Committed(3)
+    );
+    play(&mut form, Event::Up(start, NONE));
+    // A number typed then Escape: put back, a cancel, never a step of undo.
+    play(&mut form, Event::Key(Key::Letter('a'), COMMAND));
+    assert_eq!(play(&mut form, Event::Text("42")), FormIntent::Changed(2));
+    assert_eq!(
+        play(&mut form, Event::Key(Key::Escape, NONE)),
+        FormIntent::Cancelled(2)
+    );
+    assert_eq!(form.value(2), Some(FormValue::Number(0.0)));
+    // A text typed then Escape: the same.
+    for event in click(center(form_line(&look, 3).control)) {
+        play(&mut form, event);
+    }
+    play(&mut form, Event::Text("x"));
+    assert_eq!(
+        play(&mut form, Event::Key(Key::Escape, NONE)),
+        FormIntent::Cancelled(3)
+    );
 }
 
 #[test]
@@ -1859,8 +1969,33 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
         CaptureIntent::Captured(Key::Letter('k'), COMMAND)
     );
     assert!(!capture.is_waiting());
+    // A key of one letter (as the move, turn and scale tools have) comes as the text it types.
+    for (typed, wanted) in [
+        ("g", (Key::Letter('g'), NONE)),
+        (
+            "G",
+            (
+                Key::Letter('g'),
+                Mods {
+                    shift: true,
+                    ..NONE
+                },
+            ),
+        ),
+        ("5", (Key::Letter('5'), NONE)),
+    ] {
+        capture.event(down, rect);
+        capture.event(up, rect);
+        assert_eq!(
+            capture.event(Event::Text(typed), rect),
+            CaptureIntent::Captured(wanted.0, wanted.1),
+            "{typed}"
+        );
+    }
     capture.event(down, rect);
     capture.event(up, rect);
+    assert_eq!(capture.event(Event::Text("ab"), rect), CaptureIntent::None);
+    assert_eq!(capture.event(Event::Text(" "), rect), CaptureIntent::None);
     assert_eq!(
         capture.event(Event::Key(Key::Escape, NONE), rect),
         CaptureIntent::Cancelled

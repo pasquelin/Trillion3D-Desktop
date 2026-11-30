@@ -57,6 +57,10 @@ impl KeyCapture {
         let ends = match event {
             Event::Key(Key::Escape, _) | Event::FocusLost => Some(CaptureIntent::Cancelled),
             Event::Key(key, mods) => Some(CaptureIntent::Captured(key, mods)),
+            // A key of one character pressed alone or with Shift comes as the text it types.
+            Event::Text(typed) => {
+                single_key(typed).map(|(key, mods)| CaptureIntent::Captured(key, mods))
+            }
             Event::Down(point, _) if !rect.contains(point) => Some(CaptureIntent::Cancelled),
             _ => None,
         };
@@ -93,6 +97,26 @@ impl KeyCapture {
             draw_combination(canvas, (text, look), (x, rect), (key, mods), words);
         }
     }
+}
+
+/// The key `typed` stands for, if it is one character that is not a space nor a control: the
+/// letter in its small case, Shift held when it was typed in capitals.
+fn single_key(typed: &str) -> Option<(Key, Mods)> {
+    let mut characters = typed.chars();
+    let character = characters.next()?;
+    if characters.next().is_some() || character.is_whitespace() || character.is_control() {
+        return None;
+    }
+    let mut small = character.to_lowercase();
+    let letter = match (small.next(), small.next()) {
+        (Some(letter), None) => letter,
+        _ => character,
+    };
+    let mods = Mods {
+        shift: letter != character,
+        ..Mods::default()
+    };
+    Some((Key::Letter(letter), mods))
 }
 
 /// Draws the combination `key` with `mods`, named by `words`, from `x` in the middle of `row`:

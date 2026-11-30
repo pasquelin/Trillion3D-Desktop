@@ -6,7 +6,7 @@ use super::menu::{Level, Lines, Menu};
 use super::surface::Surface;
 use super::{Button, ButtonKind, ButtonState, Event, Intent, Look, Rect, ToolButton, ToolHost};
 use crate::canvas::Canvas;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Text};
 
 /// The state of a button with a menu, kept by the caller.
@@ -168,7 +168,7 @@ impl MenuButton {
             Cut::End,
         );
         let ink = look.faded(look.muted, self.button.disabled);
-        icons::draw(
+        text.icon(
             canvas,
             Icon::ChevronDown,
             chevron,

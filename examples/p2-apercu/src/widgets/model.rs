@@ -12,7 +12,7 @@ use super::surface::{Closes, Side, Surface, SurfaceKeys};
 use super::tile::draw_tile_line;
 use super::{ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField, TileSpec, paint};
 use crate::canvas::Canvas;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::Text;
 
 /// The models to choose from, read one by one: no list is built for them.
@@ -384,7 +384,7 @@ impl ModelChoice {
             },
         );
         draw_tile_line(canvas, (text, look), room, &spec, (false, false));
-        icons::draw(
+        text.icon(
             canvas,
             Icon::ChevronDown,
             chevron,

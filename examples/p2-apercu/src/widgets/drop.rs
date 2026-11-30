@@ -157,7 +157,7 @@ impl DropZone {
         landing: Landing,
     ) {
         let rule = look.drop_edge.1;
-        let start = indent.clamp(row.x, row.right());
+        let start = indent.min(row.right()).max(row.x);
         let y = match landing {
             Landing::Into => {
                 paint::rounded(

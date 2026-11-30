@@ -27,7 +27,13 @@ pub(crate) fn draw_progress(canvas: &mut Canvas, look: &Look, rect: Rect, done: 
 
 /// Writes `done` (0 to 1) as a percentage into `into`.
 pub(crate) fn percent(into: &mut Small, done: f32) {
-    let _ = write!(into, "{} %", (done.clamp(0.0, 1.0) * 100.0).round());
+    // Never `-0 %` nor `NaN %`: what is not a share done reads as none.
+    let share = if done.is_nan() {
+        0.0
+    } else {
+        done.clamp(0.0, 1.0)
+    };
+    let _ = write!(into, "{} %", (share * 100.0).round() + 0.0);
 }
 
 /// Draws the line of a task at `row`: its `name`, then its bar and its percentage at its end.

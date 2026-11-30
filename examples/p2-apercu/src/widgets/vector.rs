@@ -34,6 +34,9 @@ pub(crate) struct VectorField {
     pub(crate) locked: bool,
     /// The padlock, if the field has one.
     lock: Option<ButtonState>,
+    /// The values at the start of the gesture or the typing on an axis while the proportions
+    /// are kept: what the other axes follow, until it ends.
+    base: Option<[f64; 3]>,
 }
 
 impl VectorField {
@@ -44,6 +47,7 @@ impl VectorField {
             fields: values.map(NumberField::new),
             locked: false,
             lock: with_lock.then(ButtonState::default),
+            base: None,
         }
     }
 
@@ -101,6 +105,7 @@ impl VectorField {
             && state.event(event, lock_rect) == Intent::Pressed
         {
             self.locked = !self.locked;
+            self.base = None;
             return VectorIntent::Locked(self.locked);
         }
         let before = self.values();
@@ -112,16 +117,30 @@ impl VectorField {
                 meant = VectorIntent::Axis(axis, intent);
             }
         }
-        if self.locked
-            && let VectorIntent::Axis(axis, Intent::Changed(value) | Intent::Committed(value)) =
-                meant
-            && before[axis] != 0.0
-        {
-            let ratio = value / before[axis];
+        if let (true, VectorIntent::Axis(axis, intent)) = (self.locked, meant) {
+            // The others follow the values at the start of the gesture or of the typing, never
+            // the last step: no rounding piles up, a value passing by zero loses nothing, and
+            // Escape puts them back.
+            let base = *self.base.get_or_insert(before);
+            let scaled = |other: usize, value: f64| {
+                if base[axis] == 0.0 {
+                    base[other]
+                } else {
+                    spec.constrain(base[other] * value / base[axis])
+                }
+            };
+            let follow = match intent {
+                Intent::Changed(value) | Intent::Committed(value) => Some(value),
+                Intent::Cancelled(_) => None,
+                _ => return meant,
+            };
             for (other, field) in self.fields.iter_mut().enumerate() {
                 if other != axis {
-                    field.set(spec.constrain(before[other] * ratio));
+                    field.set(follow.map_or(base[other], |value| scaled(other, value)));
                 }
+            }
+            if !matches!(intent, Intent::Changed(_)) {
+                self.base = None;
             }
         }
         meant
@@ -152,9 +171,9 @@ impl VectorField {
             } else {
                 Icon::LockOpen
             };
-            ToolButton::draw(
+            ToolButton::draw_kept(
                 canvas,
-                look,
+                (text, look),
                 (ToolHost::Row, icon),
                 (lock_rect.x, lock_rect.y),
                 state,

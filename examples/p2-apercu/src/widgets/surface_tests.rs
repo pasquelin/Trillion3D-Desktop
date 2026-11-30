@@ -476,6 +476,37 @@ fn a_field_that_proposes_opens_its_list_in_a_surface_and_keeps_the_text_typed() 
 }
 
 #[test]
+fn a_field_that_proposes_copies_and_cuts_and_a_drag_from_it_never_chooses() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let command = super::test_kit::COMMAND;
+    let rect = Rect::new(20, 20, 200, look.control);
+    let mut combo = Combo::new(FieldKind::Text, "", 64);
+    let typing = |combo: &mut Combo, event| combo.event_field(event, (&text, &look), rect, &NAMES);
+    for event in click(center(rect)) {
+        typing(&mut combo, event);
+    }
+    typing(&mut combo, Event::Text("pierre"));
+    typing(&mut combo, Event::Key(Key::Letter('a'), command));
+    assert_eq!(
+        typing(&mut combo, Event::Key(Key::Letter('c'), command)),
+        ComboIntent::Copy
+    );
+    assert_eq!(combo.clip(), "pierre");
+    assert_eq!(
+        typing(&mut combo, Event::Key(Key::Letter('x'), command)),
+        ComboIntent::Cut
+    );
+    assert_eq!((combo.clip(), combo.text()), ("pierre", ""));
+    assert!(combo.is_open(), "the list follows the text cut");
+    // A press in the field dragged down over where its list hangs, then released: the field
+    // selects, no line is chosen.
+    let below = (center(rect).0, (rect.bottom() + 2 * look.control) as f32);
+    for event in drag(center(rect), below, NONE) {
+        assert!(!matches!(typing(&mut combo, event), ComboIntent::Chosen(_)));
+    }
+}
+
+#[test]
 fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     let (side, least) = (look.control, look.header_search.1);
@@ -518,6 +549,17 @@ fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
     assert!(
         bar.surface((&text, &look), lay, shown).is_none(),
         "Escape closes it"
+    );
+    // Open, then the window widened from its edge: « ⋯ » is gone, its menu too, never frozen.
+    for event in click(more) {
+        bar.event_bar(event, (&text, &look), lay, shown);
+    }
+    let wide = (Rect::new(0, 0, 2000, look.control), BarLay::Inline);
+    assert!(bar.surface((&text, &look), wide, shown).is_none());
+    bar.event_bar(Event::Move((5.0, 5.0), NONE), (&text, &look), wide, shown);
+    assert!(
+        bar.surface((&text, &look), lay, shown).is_none(),
+        "closed once its button is gone"
     );
 }
 
@@ -715,6 +757,19 @@ fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
         play(&mut asset, Event::Down((390.0, 390.0), NONE)),
         AssetIntent::Closed
     );
+    // A search typed then Escape: opened again, the list starts with no search.
+    for event in click(center(field)) {
+        play(&mut asset, event);
+    }
+    play(&mut asset, Event::Text("sa"));
+    play(&mut asset, Event::Key(Key::Escape, NONE));
+    for event in click(center(field)) {
+        play(&mut asset, event);
+    }
+    let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
+        panic!("open");
+    };
+    assert_eq!(surface.size.1, head + lines, "the four files, never « sa »");
 }
 
 #[test]

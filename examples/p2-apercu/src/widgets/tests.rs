@@ -129,6 +129,48 @@ fn a_press_under_the_threshold_is_a_click_that_edits() {
 }
 
 #[test]
+fn a_number_is_read_with_the_decimal_sign_of_the_language() {
+    let text = text(1.0);
+    let spec = NumberSpec {
+        exact_typing: true,
+        ..NumberSpec::new(1.0, 2)
+    };
+    let inside = (40.0, 20.0);
+    let typed = |look: &Look, typed: &str| {
+        let mut field = NumberField::new(3.0);
+        let events = [
+            Event::Down(inside, NONE),
+            Event::Up(inside, NONE),
+            Event::Key(Key::Letter('a'), COMMAND),
+            Event::Text(typed),
+            Event::Key(Key::Enter, NONE),
+        ];
+        play_number(&mut field, &events, &spec, look, &text)
+    };
+    let mut english = Look::chart(1.0);
+    english.decimal = '.';
+    // In English a comma parts thousands: never 1.
+    assert_eq!(
+        typed(&english, "1,000"),
+        [Intent::Changed(1000.0), Intent::Committed(1000.0)]
+    );
+    assert_eq!(
+        typed(&english, "1.5"),
+        [Intent::Changed(1.5), Intent::Committed(1.5)]
+    );
+    // In French the comma is the decimal sign; a point still reads as one.
+    let french = Look::chart(1.0);
+    assert_eq!(
+        typed(&french, "1,5"),
+        [Intent::Changed(1.5), Intent::Committed(1.5)]
+    );
+    assert_eq!(
+        typed(&french, "2.25"),
+        [Intent::Changed(2.25), Intent::Committed(2.25)]
+    );
+}
+
+#[test]
 fn a_number_emptied_then_validated_comes_back_to_its_value_of_before() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let spec = NumberSpec::new(0.1, 2);
@@ -276,8 +318,19 @@ fn a_number_is_written_with_the_separator_of_the_look() {
     assert_eq!(number::format(7.17, &spec, &look).as_str(), "7,17");
     assert_eq!(number::format(-0.0, &spec, &look).as_str(), "0,00");
     assert_eq!(number::format(0.0, &spec, &look).as_str(), "0,00");
+    // A value that rounds to zero is no negative zero either.
+    assert_eq!(number::format(-0.001, &spec, &look).as_str(), "0,00");
+    assert_eq!(number::format(-0.004, &spec, &look).as_str(), "0,00");
+    assert_eq!(number::format(-0.01, &spec, &look).as_str(), "-0,01");
     look.decimal = '.';
     assert_eq!(number::format(5.24, &spec, &look).as_str(), "5.24");
+    // The one writing of a number, whatever holds it, with the sign it is given.
+    let mut out = String::from("x = ");
+    write_number(&mut out, 2.614, 2, ',').ok();
+    assert_eq!(out, "x = 2,61");
+    out.clear();
+    write_number(&mut out, -2.614, 1, '.').ok();
+    assert_eq!(out, "-2.6");
     let half = NumberSpec::new(0.5, 1).within(-1.0, 1.0);
     assert_eq!(
         (half.snap(0.74), half.constrain(0.74), half.snap(9.0)),
@@ -666,6 +719,67 @@ fn a_button_is_pressed_by_a_click_on_it_and_not_when_it_cannot_be() {
     state.event(Event::Down(inside, NONE), rect);
     assert_eq!(state.event(Event::Up(inside, NONE), rect), Intent::None);
     assert_eq!(state.cursor(), Cursor::NotAllowed);
+}
+
+#[test]
+fn a_button_of_a_glyph_kept_draws_as_drawn_and_again_with_no_allocation() {
+    let (look, text) = (Look::chart(2.0), text(2.0));
+    let state = ButtonState::default();
+    let at = (4, 4);
+    let mut drawn = canvas(80, 80);
+    ToolButton::draw(
+        &mut drawn,
+        &look,
+        (ToolHost::Bar, crate::icons::Icon::Settings),
+        at,
+        &state,
+        (true, false, None),
+    );
+    let mut kept = canvas(80, 80);
+    let draw = |canvas: &mut Canvas| {
+        ToolButton::draw_kept(
+            canvas,
+            (&text, &look),
+            (ToolHost::Bar, crate::icons::Icon::Settings),
+            at,
+            &state,
+            (true, false, None),
+        );
+    };
+    draw(&mut kept);
+    assert!(kept.bytes() == drawn.bytes());
+    let counted = allocation_counter::measure(|| draw(&mut kept));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+#[test]
+fn a_share_done_is_written_as_a_percentage_never_below_zero_nor_unread() {
+    let written = |done: f32| {
+        let mut into = Small::new();
+        progress::percent(&mut into, done);
+        into
+    };
+    assert_eq!(written(0.374).as_str(), "37 %");
+    assert_eq!(written(-0.0).as_str(), "0 %");
+    assert_eq!(written(-0.2).as_str(), "0 %");
+    assert_eq!(written(f32::NAN).as_str(), "0 %");
+    assert_eq!(written(3.0).as_str(), "100 %");
+}
+
+#[test]
+fn a_slow_move_of_a_touchpad_scrolls_by_its_fractions() {
+    let look = Look::chart(1.0);
+    let view = Rect::new(0, 0, 200, 100);
+    let mut scroller = scroll::Scroller::default();
+    // Ten moves of 0.3 pixel: three pixels, never none.
+    for _ in 0..10 {
+        scroller.event(Event::Wheel((50.0, 50.0), 0.3), &look, view, 400);
+    }
+    assert_eq!(scroller.offset, 3);
+    // Moved from outside, it starts again from there.
+    scroller.offset = 40;
+    scroller.event(Event::Wheel((50.0, 50.0), 1.4), &look, view, 400);
+    assert_eq!(scroller.offset, 41);
 }
 
 #[test]

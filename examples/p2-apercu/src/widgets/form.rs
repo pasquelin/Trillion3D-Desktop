@@ -68,6 +68,9 @@ pub(crate) enum FormIntent {
     Changed(usize),
     /// The field at the index is final: one step of undo.
     Committed(usize),
+    /// The field at the index is put back to its value of before (Escape, a value validated
+    /// unreadable): read it again; the step of undo opened by its changes closes with no step.
+    Cancelled(usize),
 }
 
 /// The control of a field, holding its value.
@@ -290,19 +293,15 @@ impl Form {
             }
             (Some(Control::Color(color)), _) => {
                 match color.event_surface(event, (text, look), size) {
-                    // Put back: its value is read again, as it changed.
-                    ColorIntent::Changed(_) | ColorIntent::Cancelled(_) => Intent::Changed(0.0),
+                    ColorIntent::Changed(_) => Intent::Changed(0.0),
+                    ColorIntent::Cancelled(_) => Intent::Cancelled(0.0),
                     ColorIntent::Committed(_) => Intent::Committed(0.0),
                     _ => Intent::None,
                 }
             }
             _ => Intent::None,
         };
-        match intent {
-            Intent::Changed(_) => FormIntent::Changed(index),
-            Intent::Committed(_) => FormIntent::Committed(index),
-            _ => FormIntent::None,
-        }
+        Self::meant(index, intent)
     }
 
     /// Draws the list or the picker of the field with the focus at (0, 0) of the canvas of its
@@ -338,13 +337,17 @@ impl Form {
         bounds: Option<Rect>,
     ) -> FormIntent {
         let rows = self.rows(look, (rect, offset), fields);
+        // What the field left ends with (a text or a number typed is validated): given when the
+        // press on the other line means nothing itself; when it does (a slider that jumps), the
+        // field left is final all the same and the caller reads every value at the release.
+        let mut left_with = FormIntent::None;
         if let Event::Down(point, _) = event
             && let Some(index) = rows.at(point)
         {
             if self.focus != Some(index)
                 && let Some(left) = self.focus
             {
-                self.play(
+                left_with = self.play(
                     left,
                     Event::FocusLost,
                     (text, look),
@@ -354,6 +357,24 @@ impl Form {
             }
             self.focus = Some(index);
         }
+        let meant = self.take_focused(event, (text, look), (&rows, fields), bounds);
+        if meant == FormIntent::None {
+            left_with
+        } else {
+            meant
+        }
+    }
+
+    /// Takes `event` once the focus is where it goes: the keys to the field with the focus, the
+    /// pointer to what floats first, then to the lines in view.
+    fn take_focused(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (rows, fields): (&Rows, &[FormField<'_>]),
+        bounds: Option<Rect>,
+    ) -> FormIntent {
+        let rows = *rows;
         if !event.is_pointer() {
             return match self.focus {
                 Some(index) => self.play(index, event, (text, look), (&rows, fields), bounds),
@@ -438,7 +459,8 @@ impl Form {
                 intent
             }
             (Control::Text(field), _) => match field.event(event, rect, look, text) {
-                Intent::Edited | Intent::Reverted => Intent::Changed(0.0),
+                Intent::Edited => Intent::Changed(0.0),
+                Intent::Reverted => Intent::Cancelled(0.0),
                 Intent::Submitted => Intent::Committed(0.0),
                 other => other,
             },
@@ -460,15 +482,22 @@ impl Form {
                 Some(bounds) => color.event(event, rect, look, text, bounds),
                 None => color.event_field(event, rect, look, text),
             } {
-                ColorIntent::Changed(_) | ColorIntent::Cancelled(_) => Intent::Changed(0.0),
+                ColorIntent::Changed(_) => Intent::Changed(0.0),
+                ColorIntent::Cancelled(_) => Intent::Cancelled(0.0),
                 ColorIntent::Committed(_) => Intent::Committed(0.0),
                 _ => Intent::None,
             },
             _ => Intent::None,
         };
+        Self::meant(index, intent)
+    }
+
+    /// What `intent` of the control of the field at `index` means for the form.
+    fn meant(index: usize, intent: Intent) -> FormIntent {
         match intent {
             Intent::Changed(_) => FormIntent::Changed(index),
-            Intent::Committed(_) | Intent::Cancelled(_) => FormIntent::Committed(index),
+            Intent::Committed(_) => FormIntent::Committed(index),
+            Intent::Cancelled(_) => FormIntent::Cancelled(index),
             _ => FormIntent::None,
         }
     }

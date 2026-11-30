@@ -91,6 +91,11 @@ pub(crate) enum ComboIntent {
     Submitted,
     /// It is put back as it was.
     Reverted,
+    /// Its selection is to be put on the clipboard ([`Combo::clip`]).
+    Copy,
+    /// Its selection is to be put on the clipboard ([`Combo::clip`]) and is cut out of its text
+    /// (the list follows, as for [`ComboIntent::Edited`]).
+    Cut,
 }
 
 /// The state of a field that proposes, kept by the caller.
@@ -114,6 +119,11 @@ impl Combo {
     /// Its text.
     pub(crate) fn text(&self) -> &str {
         self.field.text()
+    }
+
+    /// What a copy or a cut put on the clipboard.
+    pub(crate) fn clip(&self) -> &str {
+        self.field.clip()
     }
 
     /// Whether its list is open.
@@ -266,11 +276,16 @@ impl Combo {
         rect: Rect,
     ) -> ComboIntent {
         match self.field.event(event, rect, look, text) {
-            Intent::Edited => {
+            intent @ (Intent::Edited | Intent::Cut) => {
                 // Other words, other lines: none lit, from the top.
                 self.list.open_under(rect, None);
-                ComboIntent::Edited
+                if intent == Intent::Cut {
+                    ComboIntent::Cut
+                } else {
+                    ComboIntent::Edited
+                }
             }
+            Intent::Copy => ComboIntent::Copy,
             Intent::Submitted => {
                 self.list.close();
                 ComboIntent::Submitted

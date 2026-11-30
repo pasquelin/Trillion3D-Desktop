@@ -11,13 +11,18 @@
 //! take the surface under the pointer.
 //!
 //! A press on a tab chooses it; a click on its button closes it; a right click asks for its menu.
+//! Tabs that do not all fit stay within their band: as many as fit, the one chosen always among
+//! them, and at the end of the band the button of the overflow, whose menu lists every tab.
 
 use super::choice::{Answer, Choice};
+use super::menu::{Level, Lines, MenuEntry, MenuItem};
+use super::menu_button::MenuButton;
 use super::name::draw_document_name;
 use super::scroll::{Rows, Scroller};
-use super::{Event, Intent, Key, Look, Rect, paint};
+use super::surface::Surface;
+use super::{Event, Intent, Key, Look, Rect, ToolButton, ToolHost, paint};
 use crate::canvas::Canvas;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
 /// A tab.
@@ -65,6 +70,8 @@ pub(crate) struct TabStrip {
     hover: Option<(usize, bool)>,
     /// The tab the main button went down on, and whether on its button.
     down: Option<(usize, bool)>,
+    /// The button of its overflow and its menu of every tab, when they do not all fit.
+    more: MenuButton,
 }
 
 /// Where a tab lies, and its button.
@@ -76,31 +83,118 @@ struct Place {
     close: Option<Rect>,
 }
 
+/// The tabs of a band as the lines of the menu of its overflow, the one chosen ticked.
+struct TabLines<'a> {
+    /// The tabs.
+    tabs: &'a [Tab<'a>],
+    /// The tab chosen.
+    chosen: usize,
+}
+
+impl Lines for TabLines<'_> {
+    fn count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    fn entry(&self, index: usize) -> MenuEntry<'_> {
+        let Some(tab) = self.tabs.get(index) else {
+            return MenuEntry::Item(MenuItem::new(""));
+        };
+        MenuEntry::Item(MenuItem {
+            icon: tab.icon.map(|icon| (icon, None)),
+            tick: Some(index == self.chosen),
+            ..MenuItem::new(tab.label)
+        })
+    }
+}
+
+/// How a band lays its tabs: the leading ones that fit, the one chosen after them when it lies
+/// further, and the button of its overflow when they do not all fit.
+#[derive(Clone, Copy, Debug)]
+struct Lay {
+    /// The count of leading tabs shown.
+    leading: usize,
+    /// The button of the overflow, if some tabs are not shown.
+    overflow: Option<Rect>,
+    /// Where the tabs end: before the button of the overflow, or at the end of the band.
+    limit: i64,
+}
+
 impl TabStrip {
-    /// The place of each tab of `tabs` in the band at `band`, one after the other.
+    /// The width of `tab` with its whole name.
+    fn width(text: &Text, look: &Look, tab: &Tab<'_>) -> i64 {
+        let glyph = tab.icon.map_or(0, |_| look.glyph_row + look.gap / 2);
+        let close = if tab.closable {
+            look.gap / 2 + look.tab_close
+        } else {
+            0
+        };
+        let mark = if tab.unsaved {
+            look.modified_mark + look.gap / 2
+        } else {
+            0
+        };
+        2 * look.tab_padding + glyph + text.width(Style::Row, tab.label) + mark + close
+    }
+
+    /// How the band at `band` lays `tabs`, `chosen` always among those shown: as many leading
+    /// tabs as fit, the one chosen after them if it lies further, the button of the overflow at
+    /// the end of the band when they do not all fit. No allocation.
+    fn lay(text: &Text, look: &Look, band: Rect, (tabs, chosen): (&[Tab<'_>], usize)) -> Lay {
+        let across = look.tab_margin.1;
+        let start = band.x + look.gutter;
+        let step = |tab: &Tab<'_>| Self::width(text, look, tab) + 2 * across;
+        let total: i64 = tabs.iter().map(step).sum();
+        if start + total <= band.right() {
+            let limit = band.right();
+            return Lay {
+                leading: tabs.len(),
+                overflow: None,
+                limit,
+            };
+        }
+        let side = ToolButton::sizes(look, ToolHost::Row).0;
+        let button = Rect::new(
+            band.right() - across - side,
+            band.y + (band.h - side) / 2,
+            side,
+            side,
+        );
+        let limit = button.x - across;
+        let chosen_step = tabs.get(chosen).map_or(0, step);
+        let mut leading = 0;
+        let mut x = start;
+        for (index, tab) in tabs.iter().enumerate() {
+            // Room is kept for the one chosen when it lies further.
+            let kept = if index < chosen { chosen_step } else { 0 };
+            x += step(tab);
+            if x + kept > limit {
+                break;
+            }
+            leading = index + 1;
+        }
+        Lay {
+            leading,
+            overflow: Some(button),
+            limit,
+        }
+    }
+
+    /// The place of each tab shown of `tabs` in the band at `band` laid as `lay`, one after the
+    /// other, `chosen` among them; a tab wider than the room left is narrowed to it.
     fn places<'t>(
         text: &'t Text,
         look: &'t Look,
-        band: Rect,
-        tabs: &'t [Tab<'t>],
+        (band, lay): (Rect, Lay),
+        (tabs, chosen): (&'t [Tab<'t>], usize),
     ) -> impl Iterator<Item = (usize, Place)> + 't {
         let (down, across) = look.tab_margin;
         let mut x = band.x + look.gutter;
-        tabs.iter().enumerate().map(move |(index, tab)| {
-            let glyph = tab.icon.map_or(0, |_| look.glyph_row + look.gap / 2);
-            let close = if tab.closable {
-                look.gap / 2 + look.tab_close
-            } else {
-                0
-            };
-            let mark = if tab.unsaved {
-                look.modified_mark + look.gap / 2
-            } else {
-                0
-            };
-            let width =
-                2 * look.tab_padding + glyph + text.width(Style::Row, tab.label) + mark + close;
-            let rect = Rect::new(x + across, band.y + down, width, band.h - 2 * down);
+        let further = (chosen >= lay.leading && chosen < tabs.len()).then_some(chosen);
+        (0..lay.leading).chain(further).map(move |index| {
+            let tab = &tabs[index];
+            let width = Self::width(text, look, tab).min(lay.limit - across - (x + across));
+            let rect = Rect::new(x + across, band.y + down, width.max(0), band.h - 2 * down);
             x = rect.right() + across;
             let close = tab.closable.then(|| {
                 Rect::new(
@@ -114,15 +208,18 @@ impl TabStrip {
         })
     }
 
-    /// The tab of `tabs` under `point`, and whether over its button.
+    /// The tab shown of `tabs` under `point` in the band at `band` laid as `lay`, and whether
+    /// over its button: never one past the band.
     fn under(
-        text: &Text,
-        look: &Look,
-        band: Rect,
-        tabs: &[Tab<'_>],
+        (text, look): (&Text, &Look),
+        (band, lay): (Rect, Lay),
+        shown: (&[Tab<'_>], usize),
         point: (f32, f32),
     ) -> Option<(usize, bool)> {
-        Self::places(text, look, band, tabs)
+        if !band.contains(point) {
+            return None;
+        }
+        Self::places(text, look, (band, lay), shown)
             .find(|(_, place)| place.tab.contains(point))
             .map(|(index, place)| {
                 (
@@ -132,35 +229,48 @@ impl TabStrip {
             })
     }
 
-    /// Takes `event` for the band at `band` of `tabs`.
+    /// Takes `event` for the band at `band` of `tabs`, `chosen` the one visible; the menu of its
+    /// overflow, when open, in a surface of its own ([`TabStrip::surface`]).
     pub(crate) fn event(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
         band: Rect,
-        tabs: &[Tab<'_>],
+        (tabs, chosen): (&[Tab<'_>], usize),
     ) -> TabIntent {
+        let lay = Self::lay(text, look, band, (tabs, chosen));
+        let lines = TabLines { tabs, chosen };
+        match lay.overflow {
+            Some(button) => match self.more.event_button(event, button, &lines) {
+                Intent::Chosen(index) => return TabIntent::Choose(index),
+                _ if self.more.is_open() => return TabIntent::None,
+                _ => {}
+            },
+            // All fit again: its menu has no button left to close it.
+            None => {
+                self.more.close();
+            }
+        }
+        let under = |point| Self::under((text, look), (band, lay), (tabs, chosen), point);
         match event {
             Event::Move(point, _) => {
-                self.hover = Self::under(text, look, band, tabs, point);
+                self.hover = under(point);
                 TabIntent::None
             }
             Event::Down(point, _) => {
-                self.down = Self::under(text, look, band, tabs, point);
+                self.down = under(point);
                 match self.down {
                     Some((index, false)) => TabIntent::Choose(index),
                     _ => TabIntent::None,
                 }
             }
-            Event::Up(point, _) => {
-                match (self.down.take(), Self::under(text, look, band, tabs, point)) {
-                    (Some((index, true)), Some((under, true))) if index == under => {
-                        TabIntent::Close(index)
-                    }
-                    _ => TabIntent::None,
+            Event::Up(point, _) => match (self.down.take(), under(point)) {
+                (Some((index, true)), Some((over, true))) if index == over => {
+                    TabIntent::Close(index)
                 }
-            }
-            Event::Secondary(point, _) => match Self::under(text, look, band, tabs, point) {
+                _ => TabIntent::None,
+            },
+            Event::Secondary(point, _) => match under(point) {
                 Some((index, _)) => TabIntent::Menu(index, (point.0 as i64, point.1 as i64)),
                 None => TabIntent::None,
             },
@@ -172,7 +282,52 @@ impl TabStrip {
         }
     }
 
-    /// Draws the band at `band` of `tabs` of `kind`, the tab `chosen` visible.
+    /// What the open menu of its overflow (every tab, the one chosen ticked) opens over the
+    /// content, hanging from its button, if open.
+    pub(crate) fn surface(
+        &self,
+        (text, look): (&Text, &Look),
+        (tabs, chosen): (&[Tab<'_>], usize),
+    ) -> Option<Surface> {
+        let lines = TabLines { tabs, chosen };
+        self.more
+            .surface((Level::List, Rect::default()), (text, look), &lines)
+    }
+
+    /// Takes `event`, in the pixels of the surface of the menu of its overflow (`size` large):
+    /// a line chosen chooses its tab.
+    pub(crate) fn event_surface(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        (tabs, chosen): (&[Tab<'_>], usize),
+        size: (i64, i64),
+    ) -> TabIntent {
+        let lines = TabLines { tabs, chosen };
+        match self
+            .more
+            .event_surface((Level::List, event), look, &lines, size)
+        {
+            Intent::Chosen(index) => TabIntent::Choose(index),
+            _ => TabIntent::None,
+        }
+    }
+
+    /// Draws the menu of its overflow at (0, 0) of the canvas of its surface, `size` large.
+    pub(crate) fn draw_surface(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (tabs, chosen): (&[Tab<'_>], usize),
+        size: (i64, i64),
+    ) {
+        let lines = TabLines { tabs, chosen };
+        self.more
+            .draw_surface((Level::List, canvas), (text, look), &lines, size);
+    }
+
+    /// Draws the band at `band` of `tabs` of `kind`, the tab `chosen` visible: those that fit,
+    /// within the band, then the button of the overflow if some do not.
     pub(crate) fn draw(
         &self,
         canvas: &mut Canvas,
@@ -184,7 +339,29 @@ impl TabStrip {
         if matches!(kind, TabKind::Documents { .. }) {
             canvas.fill(band.x, band.y, band.w, band.h, look.panel);
         }
-        for (index, place) in Self::places(text, look, band, tabs) {
+        let lay = Self::lay(text, look, band, (tabs, chosen));
+        if let Some(button) = lay.overflow {
+            self.more.draw_glyph(
+                canvas,
+                look,
+                (ToolHost::Row, Icon::More),
+                (button.x, button.y),
+            );
+        }
+        let before = paint::clip(canvas, band);
+        self.draw_tabs(canvas, (text, look), (band, lay, kind), (tabs, chosen));
+        canvas.restore(before);
+    }
+
+    /// Draws the tabs shown of `tabs` of `kind` in the band at `band` laid as `lay`.
+    fn draw_tabs(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (band, lay, kind): (Rect, Lay, TabKind),
+        (tabs, chosen): (&[Tab<'_>], usize),
+    ) {
+        for (index, place) in Self::places(text, look, (band, lay), (tabs, chosen)) {
             let tab = &tabs[index];
             let is_chosen = index == chosen;
             let hovered = self.hover.is_some_and(|(over, _)| over == index);
@@ -202,7 +379,7 @@ impl TabStrip {
             let mut x = place.tab.x + look.tab_padding;
             if let Some(icon) = tab.icon {
                 let side = look.glyph_row;
-                icons::draw(
+                text.icon(
                     canvas,
                     icon,
                     x,
@@ -236,7 +413,7 @@ impl TabStrip {
                 paint::disc(canvas, center, close.w as f32 / 2.0, look.elevated);
             }
             let side = look.glyph_small;
-            icons::draw(
+            text.icon(
                 canvas,
                 Icon::Close,
                 close.x + (close.w - side) / 2,
@@ -522,13 +699,13 @@ impl NavList {
                     Icon::ChevronRight
                 };
                 let side = look.glyph_small;
-                icons::draw(canvas, icon, x, line.y + (line.h - side) / 2, side, ink);
+                text.icon(canvas, icon, x, line.y + (line.h - side) / 2, side, ink);
                 x += side + look.gap / 2;
             }
             let (icon, label) = page.answer;
             if let Some(icon) = icon {
                 let side = look.glyph_row;
-                icons::draw(canvas, icon, x, line.y + (line.h - side) / 2, side, ink);
+                text.icon(canvas, icon, x, line.y + (line.h - side) / 2, side, ink);
                 x += side + look.gap;
             }
             let top = text.centred(Style::Row, line.y, line.h);

@@ -9,7 +9,7 @@
 use super::progress::{draw_progress, percent};
 use super::{Look, Rect, Small};
 use crate::canvas::{Canvas, Pixel, mix};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Style, Text};
 
 /// The empty state of a panel.
@@ -34,7 +34,7 @@ impl EmptyState {
         let height = side + look.gap + lines + progress;
         let mut y = rect.y + (rect.h - height) / 2;
         let glyph = mix(look.panel, look.muted, opacity);
-        icons::draw(canvas, icon, rect.x + (rect.w - side) / 2, y, side, glyph);
+        text.icon(canvas, icon, rect.x + (rect.w - side) / 2, y, side, glyph);
         y += side + look.gap;
         let room = (
             (rect.x + (rect.w - look.empty_width) / 2, y),

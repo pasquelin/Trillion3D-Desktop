@@ -11,7 +11,7 @@
 use super::scroll::Rows;
 use super::{Event, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
 /// A column of a table.
@@ -99,7 +99,8 @@ impl ColumnHead {
             if others(&shown) + first_least <= width {
                 break;
             }
-            for (index, column) in columns.iter().enumerate() {
+            // The first column, that of the names, is never let go, whatever its rank.
+            for (index, column) in columns.iter().enumerate().skip(1) {
                 if column.drops == rank {
                     shown[index] = false;
                 }
@@ -210,7 +211,7 @@ impl ColumnHead {
                     Order::Up => Icon::ChevronUp,
                     Order::Down => Icon::ChevronDown,
                 };
-                icons::draw(
+                text.icon(
                     canvas,
                     icon,
                     end + look.gap / 2,
@@ -237,6 +238,17 @@ impl Table {
         (head, rows)
     }
 
+    /// The offset that brings the row chosen wholly into view, the table at `rect` of `rows`
+    /// scrolled down by `offset`, moving as little as it can: the caller's offset after a key
+    /// chose a row.
+    pub(crate) fn revealed(&self, look: &Look, place: (Rect, i64), rows: usize) -> i64 {
+        let (_, lines) = Self::parts(look, place, rows);
+        match self.chosen.filter(|row| *row < rows) {
+            Some(row) => lines.reveal(row),
+            None => lines.within(),
+        }
+    }
+
     /// Takes `event` for the table at `rect` (its head the first line) of `columns` and `cells`,
     /// scrolled down by `offset` pixels.
     pub(crate) fn event<C: Cells + ?Sized>(
@@ -247,6 +259,8 @@ impl Table {
         (columns, cells): (&[Column<'_>], &C),
     ) -> TableIntent {
         let (head, rows) = Self::parts(look, place, cells.rows());
+        // A source that shrank: no row past its end stays chosen.
+        self.chosen = self.chosen.filter(|row| *row < rows.count);
         if let Some(sort) = self.head.event(event, head, columns) {
             return TableIntent::Sort(sort);
         }

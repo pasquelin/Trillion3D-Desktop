@@ -7,7 +7,7 @@ use super::menu::{Choices, Level, Lines, Menu};
 use super::surface::Surface;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Text};
 
 /// The state of a select, kept by the caller with the index chosen.
@@ -193,7 +193,7 @@ impl Select {
         paint::field_frame(canvas, look, rect, disabled, None);
         let side = look.glyph_small;
         let chevron_x = rect.right() - look.button_padding - side;
-        icons::draw(
+        text.icon(
             canvas,
             Icon::ChevronDown,
             chevron_x,

@@ -201,9 +201,9 @@ impl FloatingWindow {
             (end.x - look.gap - left).max(0),
             Cut::End,
         );
-        ToolButton::draw(
+        ToolButton::draw_kept(
             canvas,
-            look,
+            (text, look),
             (ToolHost::Header, Icon::Close),
             (close.x, close.y),
             &self.close,
@@ -429,9 +429,9 @@ impl WindowHead {
         for (index, (state, (_, icon))) in self.buttons.iter().zip(BUTTONS).enumerate() {
             if let Some(rect) = self.button_rect(look, width, index) {
                 let host = (ToolHost::Header, icon);
-                ToolButton::draw(
+                ToolButton::draw_kept(
                     canvas,
-                    look,
+                    (text, look),
                     host,
                     (rect.x, rect.y),
                     state,

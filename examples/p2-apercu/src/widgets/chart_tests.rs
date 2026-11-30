@@ -189,6 +189,36 @@ fn a_vector_changes_one_value_and_with_its_padlock_keeps_the_proportions() {
 }
 
 #[test]
+fn a_locked_vector_keeps_its_proportions_step_by_step_through_zero_and_after_escape() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.01, 2);
+    let rect = Rect::new(0, 0, 330, look.control);
+    let mut vector = VectorField::new([1.0, 0.5, 2.0], true);
+    vector.locked = true;
+    let play = |vector: &mut VectorField, event| vector.event(event, rect, &spec, &look, &text);
+    // A slow drag, a point at a time: 1 to 1.2, the second follows to 0.6, never stuck at 0.5.
+    let from = (30.0, 10.0);
+    play(&mut vector, Event::Down(from, NONE));
+    for step in 1..=20 {
+        play(&mut vector, Event::Move((from.0 + step as f32, 10.0), NONE));
+    }
+    play(&mut vector, Event::Up((from.0 + 20.0, 10.0), NONE));
+    assert_eq!(vector.values(), [1.2, 0.6, 2.4]);
+    // Typed: « 0 » then « 0.5 »: the others never stay at zero.
+    let [down, up] = click(from);
+    play(&mut vector, down);
+    play(&mut vector, up);
+    play(&mut vector, Event::Key(Key::Letter('a'), COMMAND));
+    play(&mut vector, Event::Text("0"));
+    assert_eq!(vector.values(), [0.0, 0.0, 0.0]);
+    play(&mut vector, Event::Text(",6"));
+    assert_eq!(vector.values(), [0.6, 0.3, 1.2]);
+    // Escape: all three come back.
+    play(&mut vector, Event::Key(Key::Escape, NONE));
+    assert_eq!(vector.values(), [1.2, 0.6, 2.4]);
+}
+
+#[test]
 fn a_color_typed_then_undone_or_validated_unreadable_comes_back_to_the_color_of_before() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = Rect::new(10, 10, 220, look.control);
@@ -502,11 +532,74 @@ fn the_cross_of_a_tab_shows_without_the_pointer_and_its_mark_not_saved_follows_i
 }
 
 #[test]
+fn tabs_that_do_not_fit_stay_in_their_band_the_chosen_shown_the_rest_in_the_menu_of_the_overflow() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    // Room for about one tab and the button of the overflow.
+    let band = Rect::new(0, 0, 150, look.tab_band);
+    let mut wide = canvas(600, look.tab_band as u32);
+    wide.fill(0, 0, 600, look.tab_band, crate::theme::CHASSIS);
+    let mut strip = TabStrip::default();
+    // The last tab chosen: it is shown, nothing is drawn past the band.
+    strip.draw(
+        &mut wide,
+        &text,
+        &look,
+        (band, TabKind::Documents { focused: true }),
+        (&TABS, 2),
+    );
+    let past = (band.right()..600)
+        .any(|x| (0..look.tab_band).any(|y| wide.pixel(x, y) != Some(crate::theme::CHASSIS)));
+    assert!(!past, "nothing past the band");
+    let middle = look.tab_band / 2;
+    assert!(
+        (band.x..band.right()).any(|x| wide.pixel(x, middle) == Some(look.elevated)),
+        "the tab chosen, the last, is shown with its ground"
+    );
+    let play = |strip: &mut TabStrip, event| strip.event(event, (&text, &look), band, (&TABS, 2));
+    // Nothing chosen past the band either.
+    assert_eq!(
+        play(&mut strip, Event::Down((300.0, 20.0), NONE)),
+        TabIntent::None
+    );
+    // The button of the overflow at the end of the band opens the menu of every tab.
+    let side = look.control_inline;
+    let button = (
+        (band.right() - look.tab_margin.1 - side / 2) as f32,
+        (band.h / 2) as f32,
+    );
+    for event in click(button) {
+        play(&mut strip, event);
+    }
+    let Some(surface) = strip.surface((&text, &look), (&TABS, 2)) else {
+        panic!("the menu of the overflow is open");
+    };
+    let lines = 3 * look.control + 2 * look.menu_gap + 2 * look.menu_padding;
+    assert_eq!(surface.size.1, lines, "every tab");
+    let size = surface.size;
+    let first = (
+        (size.0 / 2) as f32,
+        (look.menu_padding + look.control / 2) as f32,
+    );
+    strip.event_surface(Event::Down(first, NONE), &look, (&TABS, 2), size);
+    assert_eq!(
+        strip.event_surface(Event::Up(first, NONE), &look, (&TABS, 2), size),
+        TabIntent::Choose(0)
+    );
+    // Wide enough again: no overflow, every tab where it was.
+    let roomy = Rect::new(0, 0, 600, look.tab_band);
+    let second = (look.gutter as f32 + 140.0, 20.0);
+    assert_eq!(
+        strip.event(Event::Down(second, NONE), (&text, &look), roomy, (&TABS, 2)),
+        TabIntent::Choose(1)
+    );
+}
+
+#[test]
 fn a_tab_is_chosen_closed_on_its_button_and_asks_its_menu() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let band = Rect::new(0, 0, 600, look.title_bar);
     let mut strip = TabStrip::default();
-    let play = |strip: &mut TabStrip, event| strip.event(event, (&text, &look), band, &TABS);
+    let play = |strip: &mut TabStrip, event| strip.event(event, (&text, &look), band, (&TABS, 0));
     // The second tab: past the gutter and the first tab; its button at its end.
     let second = (look.gutter as f32 + 140.0, 20.0);
     assert_eq!(
@@ -707,6 +800,54 @@ fn a_table_sorts_by_its_heads_chooses_opens_and_lets_go_of_columns_when_narrow()
         play(&mut table, narrow, Event::Up(end, NONE)),
         TableIntent::Sort(Some((1, Order::Up)))
     );
+}
+
+/// The first of [`FILES`] alone: the source of a table that shrank.
+struct OneFile;
+
+impl Cells for OneFile {
+    fn rows(&self) -> usize {
+        1
+    }
+
+    fn cell(&self, row: usize, column: usize) -> &str {
+        FILES[row][column]
+    }
+}
+
+#[test]
+fn a_table_that_shrank_never_gives_a_row_past_its_end_and_brings_the_choice_into_view() {
+    let look = Look::chart(1.0);
+    let mut table = Table::default();
+    // A view of the head and one row: the third row chosen lies below it.
+    let short = Rect::new(0, 0, 400, 2 * look.control);
+    table.chosen = Some(2);
+    assert_eq!(table.revealed(&look, (short, 0), 3), 2 * look.control);
+    assert_eq!(
+        table.event(
+            Event::Key(Key::Enter, NONE),
+            &look,
+            (short, 0),
+            (&COLUMNS, &OneFile)
+        ),
+        TableIntent::None,
+        "the row chosen is gone"
+    );
+    table.chosen = Some(2);
+    assert_eq!(
+        table.event(
+            Event::Key(Key::Up, NONE),
+            &look,
+            (short, 0),
+            (&COLUMNS, &OneFile)
+        ),
+        TableIntent::Choose(0)
+    );
+    // A first column given a rank by mistake is kept all the same.
+    let mut ranked = COLUMNS;
+    ranked[0].drops = 3;
+    let spans = ColumnHead::spans(&ranked, Rect::new(0, 0, 60, 200));
+    assert!(spans[0].is_some(), "the column of the names stays");
 }
 
 #[test]
@@ -1144,7 +1285,7 @@ fn the_sheet_of_the_components_of_the_windows() {
         Event::Move(first, NONE),
         (&text, &look),
         Rect::new(0, 0, 800, look.title_bar),
-        &TABS,
+        (&TABS, 0),
     );
     draw_panels(&mut canvas, &text, &look, &mut state);
     keep_sheet(&canvas, "P2_APERCU_PANELS_SHEET");
@@ -1855,6 +1996,50 @@ fn a_grid_of_tiles_chooses_opens_and_moves_by_rows() {
     // In lines, the fourth line lies four heights down.
     let line = Tiles::place(&text, &look, (rect, 0), TileLay::Lines, 3);
     assert_eq!(line.y, 3 * look.tile_row);
+}
+
+#[test]
+fn the_keys_of_tiles_start_from_the_first_stay_in_the_source_and_bring_the_choice_into_view() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let side = look.tile.1;
+    // Three to a row: rows 0 1 2, 3 4; a view one row high.
+    let lay = TileLay::Grid(side);
+    let wide = Rect::new(0, 0, 3 * side + 2 * look.gap, 0);
+    let pitch = Tiles::place(&text, &look, (wide, 0), lay, 3).y;
+    let rect = Rect { h: pitch, ..wide };
+    let play = |tiles: &mut Tiles, event, count| {
+        tiles.event(event, (&text, &look), (rect, 0), (lay, count))
+    };
+    let key = |key| Event::Key(key, NONE);
+    let mut tiles = Tiles::default();
+    assert_eq!(
+        play(&mut tiles, key(Key::Right), 5),
+        TileIntent::Choose(0, false),
+        "the first key takes the first tile, never the second"
+    );
+    assert_eq!(
+        play(&mut tiles, key(Key::Up), 5),
+        TileIntent::Choose(0, false),
+        "up on the first row stays"
+    );
+    play(&mut tiles, key(Key::Right), 5);
+    play(&mut tiles, key(Key::Right), 5);
+    assert_eq!(
+        play(&mut tiles, key(Key::Down), 5),
+        TileIntent::Choose(4, false),
+        "down over a shorter last row takes its last tile"
+    );
+    // The tile chosen is on the second row, below a view one row high: brought into view.
+    let revealed = tiles.revealed((&text, &look), (rect, 0), (lay, 5));
+    assert_eq!(revealed, pitch, "the second row brought to the top");
+    // The source shrank to two: Enter never opens a tile past its end.
+    assert_eq!(play(&mut tiles, key(Key::Enter), 2), TileIntent::None);
+    let mut none = Tiles::default();
+    assert_eq!(
+        play(&mut none, key(Key::Left), 5),
+        TileIntent::Choose(4, false),
+        "back from none takes the last"
+    );
 }
 
 /// The second group drawn: once seen, drawn again with no allocation.

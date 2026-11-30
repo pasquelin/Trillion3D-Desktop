@@ -257,6 +257,9 @@ pub(crate) fn bounded(offset: i64, content: i64, height: i64) -> i64 {
 pub(crate) struct Scroller {
     /// The pixels it is scrolled down.
     pub(crate) offset: i64,
+    /// The place to the fraction of a pixel the wheel left it at (a slow move of a touchpad adds
+    /// less than a pixel at a time); `offset` is it rounded, unless set from outside.
+    exact: f64,
     /// Its bar.
     bar: ScrollBar,
 }
@@ -272,8 +275,15 @@ impl Scroller {
         content: i64,
     ) -> bool {
         self.offset = bounded(self.offset, content, view.h);
-        let place = (content as f64, self.offset as f64);
-        if let Intent::Scrolled(place) = self.bar.event(event, look, view, place) {
+        // The fraction kept, unless the offset was moved from outside (revealed, set back).
+        let exact = if self.exact.round() as i64 == self.offset {
+            self.exact
+        } else {
+            self.offset as f64
+        };
+        if let Intent::Scrolled(place) = self.bar.event(event, look, view, (content as f64, exact))
+        {
+            self.exact = place;
             self.offset = place.round() as i64;
             return true;
         }

@@ -218,6 +218,60 @@ fn the_digits_of_a_readout_share_one_advance() {
 }
 
 #[test]
+fn a_cut_inside_the_capitals_of_one_letter_never_keeps_a_letter_more() {
+    // « aßb » in capitals is « ASSB »: its byte 2 lies between the two S of « ß ».
+    let text = "aßb";
+    assert_eq!(source_index(text, 2, (Case::Capitals, Cut::End)), 1);
+    assert_eq!(source_index(text, 2, (Case::Capitals, Cut::Start)), 3);
+    assert_eq!(source_index(text, 3, (Case::Capitals, Cut::End)), 3);
+    assert_eq!(source_index(text, 1, (Case::AsWritten, Cut::End)), 1);
+}
+
+#[test]
+fn a_separator_of_lines_takes_no_room_and_breaks_no_line() {
+    let Some(text) = system_text(1.0) else {
+        return;
+    };
+    for separator in ['\u{2028}', '\u{2029}'] {
+        let mut name = String::from("Sol");
+        name.push(separator);
+        name.push_str("Ciel");
+        assert_eq!(
+            text.width(Style::Row, &name),
+            text.width(Style::Row, "SolCiel")
+        );
+    }
+}
+
+#[test]
+fn a_font_in_a_collection_is_read() {
+    let collection = Path::new(DEFAULT_MONO_FONTS[1]);
+    if !collection.exists() {
+        eprintln!(
+            "skipped: no collection of fonts at {}",
+            collection.display()
+        );
+        return;
+    }
+    let mut fonts = FontContext::new();
+    assert!(register(&mut fonts, collection).is_ok());
+}
+
+#[test]
+fn a_text_from_right_to_left_cut_at_its_end_has_its_ellipsis_at_its_left() {
+    let Some(text) = system_text(1.0) else {
+        return;
+    };
+    let arabic = "مرحبا بالعالم في المحرر";
+    let fitted = text.fit_cut(Style::Row, arabic, 60, Cut::End);
+    assert!(fitted.is_cut());
+    assert_eq!(fitted.pieces[0], ELLIPSIS, "{:?}", fitted.pieces);
+    assert!(arabic.starts_with(fitted.kept()));
+    let latin = text.fit_cut(Style::Row, "Projets/Demo/assets", 60, Cut::End);
+    assert_eq!(latin.pieces[1], ELLIPSIS);
+}
+
+#[test]
 fn a_text_too_wide_is_cut_with_an_ellipsis_at_its_end_or_its_start() {
     let Some(text) = system_text(2.0) else {
         return;

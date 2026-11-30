@@ -17,7 +17,7 @@ use super::pointer::Pointer;
 use super::scroll::{Rows, Scroller};
 use super::{ButtonState, Event, Intent, Key, Look, Rect, TextField, ToolButton, ToolHost, paint};
 use crate::canvas::{Canvas, Pixel};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
 /// What a row shows.
@@ -173,7 +173,7 @@ impl TreeRow {
         match event {
             Event::Down(point, mods)
                 if rect.contains(point)
-                    && !parts.chevron.contains(point)
+                    && !(spec.branch.is_some() && parts.chevron.contains(point))
                     && !parts.eye.is_some_and(|eye| eye.contains(point))
                     && !parts.action.is_some_and(|button| button.contains(point)) =>
             {
@@ -232,7 +232,7 @@ impl TreeRow {
             } else {
                 Icon::ChevronRight
             };
-            icons::draw(
+            text.icon(
                 canvas,
                 chevron,
                 parts.chevron.x,
@@ -247,7 +247,7 @@ impl TreeRow {
             } else {
                 tint.unwrap_or(look.muted)
             };
-            icons::draw(
+            text.icon(
                 canvas,
                 icon,
                 parts.glyph.x,
@@ -294,9 +294,9 @@ impl TreeRow {
         }
         if let (Some(eye), Some(shown)) = (parts.eye, spec.shown) {
             let icon = if shown { Icon::Eye } else { Icon::EyeOff };
-            ToolButton::draw(
+            ToolButton::draw_kept(
                 canvas,
-                look,
+                (text, look),
                 (ToolHost::Row, icon),
                 (eye.x, eye.y),
                 &self.eye,
@@ -304,9 +304,9 @@ impl TreeRow {
             );
         }
         if let (Some(button), Some(icon)) = (parts.action, action) {
-            ToolButton::draw(
+            ToolButton::draw_kept(
                 canvas,
-                look,
+                (text, look),
                 (ToolHost::Row, icon),
                 (button.x, button.y),
                 &self.action,
@@ -417,6 +417,13 @@ impl ScrolledTree {
         if event.is_pointer() {
             return self.point(event, look, rows, branches);
         }
+        if event == Event::FocusLost {
+            // A press cut by the loss of the focus: no row keeps the pointer, and a release
+            // without a new press plays on nothing.
+            self.pressed = false;
+            self.under = None;
+            return TreeIntent::None;
+        }
         self.lead = self.lead.filter(|at| *at < rows.count);
         let Event::Key(key, mods) = event else {
             return TreeIntent::None;
@@ -481,7 +488,11 @@ impl ScrolledTree {
             }
             _ => {}
         }
-        self.pressed = matches!(event, Event::Down(..)) && at.is_some();
+        match event {
+            Event::Down(..) => self.pressed = at.is_some(),
+            Event::Up(..) => self.pressed = false,
+            _ => {}
+        }
         let Some((index, mut row)) = self.under.filter(|(index, _)| *index < rows.count) else {
             return TreeIntent::None;
         };
