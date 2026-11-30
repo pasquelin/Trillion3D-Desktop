@@ -157,6 +157,11 @@ t3dd_base::error_code!(
     /// The recipe of the launch asked once the host was lent: every later recipe comes from node S3.
     pub LAUNCH_RECIPE_LATE = "module.launch_recipe_late"
 );
+t3dd_base::error_code!(
+    /// A node of the modules received an input that is not the lot of a track: a fault of the
+    /// graph that holds it.
+    pub NOT_A_TRACK_LOT = "module.not_a_track_lot"
+);
 
 /// Every code of the domain `module`.
 pub static ALL: &[&ErrorCode] = &[
@@ -194,4 +199,17 @@ pub static ALL: &[&ErrorCode] = &[
     &PANICKED,
     &EARLIER_THREAD_ALIVE,
     &LAUNCH_RECIPE_LATE,
+    &NOT_A_TRACK_LOT,
 ];
+
+#[cfg(test)]
+mod tests {
+    /// Each code of the list is in the domain `module`, and none is there twice.
+    #[test]
+    fn codes_are_distinct_and_in_the_domain_module() {
+        for (at, code) in super::ALL.iter().enumerate() {
+            assert_eq!(code.domain(), "module", "{}", code.as_str());
+            assert!(super::ALL[at + 1..].iter().all(|other| other != code));
+        }
+    }
+}

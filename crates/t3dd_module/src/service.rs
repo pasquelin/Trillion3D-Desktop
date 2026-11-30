@@ -25,18 +25,13 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 use crate::contract::ServiceContext;
 use crate::host::{ModuleBoard, ModuleHost, ServeLent};
 
-t3dd_base::error_code!(
-    /// A node of the modules received an input that is not the lot of a track.
-    pub NOT_A_TRACK_LOT = "module.not_a_track_lot"
-);
-
 /// The lot of a track, from the input of a run.
 fn lot_of(input: &mut dyn RunInput) -> Result<&mut TrackLot, TaskFault> {
     input
         .as_any_mut()
         .downcast_mut::<TrackLot>()
         .ok_or(TaskFault {
-            code: NOT_A_TRACK_LOT,
+            code: crate::codes::NOT_A_TRACK_LOT,
         })
 }
 
