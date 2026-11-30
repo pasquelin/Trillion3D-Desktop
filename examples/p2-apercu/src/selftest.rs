@@ -896,8 +896,15 @@ impl SelfTest {
                 Gesture::CloseWindowBySystem(WindowKind::Licences),
                 Expect::Window(WindowKind::Licences, false),
             ),
-            step(Gesture::SystemMenu(Row::Pause), Expect::Paused(true)),
-            step(Gesture::SystemMenu(Row::Pause), Expect::Paused(false)),
+            // Window › a panel closed at the opening: the row opens it, then closes it again.
+            step(
+                Gesture::SystemMenu(Row::Panel(PanelId::History)),
+                Expect::Panel(PanelId::History, true),
+            ),
+            step(
+                Gesture::SystemMenu(Row::Panel(PanelId::History)),
+                Expect::Panel(PanelId::History, false),
+            ),
             // The language applied changes the window, and « System » gives the first back.
             step(
                 Gesture::Setting("general.language", Some("2")),

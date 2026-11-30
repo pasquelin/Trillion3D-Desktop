@@ -1158,7 +1158,7 @@ pub(crate) fn window_row(kind: WindowKind) -> Label {
 }
 
 /// The title of `panel`.
-pub(crate) fn panel_title(panel: PanelId) -> Label {
+pub(crate) const fn panel_title(panel: PanelId) -> Label {
     match panel {
         PanelId::Palette => Label::PanelPlace,
         PanelId::SceneTree => Label::PanelOutline,

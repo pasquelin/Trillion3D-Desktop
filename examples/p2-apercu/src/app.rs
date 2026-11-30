@@ -44,7 +44,7 @@ use crate::presenter::{self, Gpu, Presenter, Shown};
 use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
 use crate::session::{Host, PanelId, PanelZone, Session, WindowKind};
-use crate::shell::{self, FrameState, MENUS};
+use crate::shell::{self, FrameState};
 use crate::snapshot;
 use crate::space::{self, Shot, Space};
 use crate::surfaces::{Owner, SurfaceHost};
@@ -909,8 +909,7 @@ impl Running {
         }
         self.follow_settings(event_loop);
         self.follow_windows(event_loop);
-        self.system_menu
-            .follow(&self.session.editor, self.session.swarm.paused());
+        self.system_menu.follow(&self.session.editor);
     }
 
     /// Opens the window of settings when a command asked it, closes it when one asked that, and
@@ -1841,7 +1840,7 @@ impl Running {
         self.layer_stale = true;
         self.woken = true;
         self.window.set_title(TITLE.text(asked));
-        match SystemMenu::install(asked, &self.session.editor, self.session.swarm.paused()) {
+        match SystemMenu::install(asked, &self.session.editor) {
             Ok(menu) => self.system_menu = menu,
             Err(message) => eprintln!("p2-apercu: {message}"),
         }
@@ -1870,8 +1869,7 @@ impl Running {
 
     /// A row of a menu of the system was clicked: its command plays.
     fn menu_event(&mut self, event: &muda::MenuEvent) {
-        let row = sysmenu::place_of(event)
-            .and_then(|(menu, row)| MENUS.get(menu).and_then(|(_, rows)| rows.get(row)).copied());
+        let row = sysmenu::line_of(event).map(|line| line.row);
         // The page of the shortcuts: chosen in the window open, or the one it opens on.
         if row == Some(shell::Row::Shortcuts) {
             match self.config.as_mut() {
@@ -2977,7 +2975,7 @@ impl App {
             rate_hz.filter(|hz| *hz > 0).unwrap_or(ASSUMED_RATE_HZ),
             self.options.history,
         )?;
-        let system_menu = SystemMenu::install(language, &session.editor, false)?;
+        let system_menu = SystemMenu::install(language, &session.editor)?;
         let text_bytes = || String::with_capacity(TEXT_BYTES);
         Ok(Running {
             presenter,

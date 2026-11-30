@@ -1,65 +1,80 @@
 //! The menus of the editor, always the menus of the system: built from the one table of the
 //! menus (`shell::MENUS`) through `muda`, never drawn in the window. A row clicked gives the place
-//! of its menu and of its row; the window plays the command of that row through the registry.
+//! of its menu, of its row and, in a row that hangs to the right, of its own row; the window
+//! plays the command of that row through the registry.
 //!
 //! On each system the bar is the system's own, given to it by [`attach`]: on macOS the bar of
-//! menus at the top of the screen, whose menu of the application holds About, the settings (⌘,)
-//! and Quit. Elsewhere the same table goes to the native bar of the window: on Windows `muda`
-//! attaches it to the handle of the window, a call its authors mark as unsafe, so it belongs to the
-//! boundary crate of the Win32 window and not to this file; on Linux `muda` takes a GTK window,
-//! which the windows of `winit` are not, so the bar goes to the desktop through that same boundary.
-//! The preview runs on macOS alone: only the first is compiled here.
+//! menus at the top of the screen, whose menu of the application holds About and Quit. Elsewhere
+//! the same table goes to the native bar of the window: on Windows `muda` attaches it to the
+//! handle of the window, a call its authors mark as unsafe, so it belongs to the boundary crate of
+//! the Win32 window and not to this file; on Linux `muda` takes a GTK window, which the windows of
+//! `winit` are not, so the bar goes to the desktop through that same boundary. The preview runs on
+//! macOS alone: only the first is compiled here.
 
 use muda::accelerator::Accelerator;
 use muda::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
-use crate::command::Action;
 use crate::labels::{Label, Language};
 use crate::session::Editor;
-use crate::shell::{MENUS, Row};
+use crate::shell::{Line, MENUS, Row};
+
+/// The keys a field of text edits with (cut, copy, paste, all): the bar never holds them while
+/// the engine plays none of their rows, so that they reach the field that has the keyboard.
+const FIELD_KEYS: [&str; 4] = ["Meta+KeyX", "Meta+KeyC", "Meta+KeyV", "Meta+KeyA"];
 
 /// The bar of menus of the system, and its rows that tick.
 pub(crate) struct SystemMenu {
     /// Kept alive while the bar shows it.
     _bar: Menu,
-    /// The rows that tick: the place of their menu and of their row, and the row.
-    ticks: Vec<(usize, usize, CheckMenuItem)>,
+    /// The rows that tick, and the row of the table each one is.
+    ticks: Vec<(&'static Line, CheckMenuItem)>,
 }
 
-/// The identity of the row `row` of the menu `menu`.
-fn id_of(menu: usize, row: usize) -> String {
-    format!("{menu}.{row}")
+/// The identity of the row at `place`: the menu, the row, and the row within it if it hangs.
+fn id_of(menu: usize, row: usize, within: Option<usize>) -> String {
+    match within {
+        Some(within) => format!("{menu}.{row}.{within}"),
+        None => format!("{menu}.{row}"),
+    }
 }
 
-/// The place of the menu and of the row an event of the bar names, if it names one.
-pub(crate) fn place_of(event: &MenuEvent) -> Option<(usize, usize)> {
-    let (menu, row) = event.id.0.split_once('.')?;
-    Some((menu.parse().ok()?, row.parse().ok()?))
+/// The row of the table an event of the bar names, if it names one.
+pub(crate) fn line_of(event: &MenuEvent) -> Option<&'static Line> {
+    let mut parts = event.id.0.split('.');
+    let menu: usize = parts.next()?.parse().ok()?;
+    let row: usize = parts.next()?.parse().ok()?;
+    let line = MENUS.get(menu)?.1.get(row)?;
+    match (parts.next(), line.row) {
+        (None, _) => Some(line),
+        (Some(within), Row::Sub(lines)) => lines.get(within.parse::<usize>().ok()?),
+        (Some(_), _) => None,
+    }
 }
 
 /// The event the system gives when `row` of the menus is clicked, if the menus hold it.
 pub(crate) fn event_of(row: Row) -> Option<MenuEvent> {
-    MENUS.iter().enumerate().find_map(|(menu, (_, rows))| {
-        let place = rows.iter().position(|known| *known == row)?;
-        Some(MenuEvent {
-            id: muda::MenuId(id_of(menu, place)),
+    MENUS.iter().enumerate().find_map(|(menu, (_, lines))| {
+        lines.iter().enumerate().find_map(|(place, line)| {
+            let within = match line.row {
+                Row::Sub(hung) => Some(hung.iter().position(|one| one.row == row)?),
+                known if known == row => None,
+                _ => return None,
+            };
+            Some(MenuEvent {
+                id: muda::MenuId(id_of(menu, place, within)),
+            })
         })
     })
 }
 
-/// The shortcut the bar of the system shows and plays for `row`: those with Command alone,
-/// which the system keeps for its menus.
-fn accelerator(row: Row) -> Option<Accelerator> {
-    let keys = match row {
-        Row::Act(Action::Quit) => "CmdOrCtrl+KeyQ",
-        Row::Act(Action::Settings(true)) => "CmdOrCtrl+Comma",
-        Row::Act(Action::Undo) => "CmdOrCtrl+KeyZ",
-        Row::Act(Action::Redo) => "CmdOrCtrl+Shift+KeyZ",
-        // The shortcut of the system for the full screen.
-        Row::Fullscreen => "Ctrl+Super+KeyF",
-        _ => return None,
-    };
-    keys.parse().ok()
+/// The shortcut the bar of the system shows and plays for `line`: those held with Command, which
+/// the system keeps for its menus; a key alone, or with Option, Shift or Control only, stays the
+/// window's, where a field of text types it.
+fn accelerator(line: &Line) -> Option<Accelerator> {
+    if !line.keys.split('+').any(|part| part == "Meta") || FIELD_KEYS.contains(&line.keys) {
+        return None;
+    }
+    line.keys.parse().ok()
 }
 
 /// Gives `bar` to the system: on macOS, the bar of menus of the application.
@@ -67,88 +82,68 @@ fn attach(bar: &Menu) {
     bar.init_for_nsapp();
 }
 
+/// The item of the bar for `line`, at `place`, in `language`, ticked as `editor` stands; the rows
+/// that tick are kept in `ticks`.
+fn item_of(
+    line: &'static Line,
+    (menu, row, within): (usize, usize, Option<usize>),
+    (language, editor): (Language, &Editor),
+    ticks: &mut Vec<(&'static Line, CheckMenuItem)>,
+) -> Result<Box<dyn IsMenuItem>, muda::Error> {
+    let words = line.text(language);
+    let id = id_of(menu, row, within);
+    Ok(match line.row {
+        Row::Separator => Box::new(PredefinedMenuItem::separator()),
+        Row::About => Box::new(PredefinedMenuItem::about(
+            Some(&words),
+            Some(muda::AboutMetadata {
+                name: Some(Label::Brand.text(language).to_owned()),
+                version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+                ..muda::AboutMetadata::default()
+            }),
+        )),
+        // Greyed as the editor of the style greys a row it cannot play; a heading greyed too,
+        // the system's menus having no heading of their own.
+        Row::Inert | Row::Heading => {
+            Box::new(MenuItem::with_id(id, words, false, accelerator(line)))
+        }
+        Row::Switch(on) => Box::new(CheckMenuItem::with_id(
+            id,
+            words,
+            false,
+            on,
+            accelerator(line),
+        )),
+        Row::Sub(lines) => {
+            let hung = Submenu::new(words, true);
+            for (place, one) in lines.iter().enumerate() {
+                let item = item_of(one, (menu, row, Some(place)), (language, editor), ticks)?;
+                hung.append(item.as_ref())?;
+            }
+            Box::new(hung)
+        }
+        _ => match line.row.ticked(editor) {
+            Some(on) => {
+                let check = CheckMenuItem::with_id(id, words, true, on, accelerator(line));
+                ticks.push((line, check.clone()));
+                Box::new(check)
+            }
+            None => Box::new(MenuItem::with_id(id, words, true, accelerator(line))),
+        },
+    })
+}
+
 impl SystemMenu {
     /// Puts the menus in the bar of the system, in `language`, ticked as `editor` stands.
-    pub(crate) fn install(
-        language: Language,
-        editor: &Editor,
-        paused: bool,
-    ) -> Result<Self, String> {
+    pub(crate) fn install(language: Language, editor: &Editor) -> Result<Self, String> {
         let failed = |error: muda::Error| format!("the bar of menus of the system: {error}");
         let bar = Menu::new();
-        let brand = Submenu::new(Label::Brand.text(language), true);
-        brand
-            .append(&PredefinedMenuItem::about(
-                Some(Label::About.text(language)),
-                Some(muda::AboutMetadata {
-                    name: Some(Label::Brand.text(language).to_owned()),
-                    version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-                    ..muda::AboutMetadata::default()
-                }),
-            ))
-            .map_err(failed)?;
-        brand
-            .append(&PredefinedMenuItem::separator())
-            .map_err(failed)?;
-        // The settings, where the system keeps them: in the menu of the application (⌘,).
-        let settings = Row::Act(Action::Settings(true));
-        if let Some(place) = MENUS[0].1.iter().position(|row| *row == settings) {
-            brand
-                .append(&MenuItem::with_id(
-                    id_of(0, place),
-                    format!("{}…", Label::SetTitle.text(language)),
-                    true,
-                    accelerator(settings),
-                ))
-                .map_err(failed)?;
-            brand
-                .append(&PredefinedMenuItem::separator())
-                .map_err(failed)?;
-        }
-        brand
-            .append(&MenuItem::with_id(
-                id_of(0, MENUS[0].1.len() - 1),
-                Label::Quit.text(language),
-                true,
-                accelerator(Row::Act(Action::Quit)),
-            ))
-            .map_err(failed)?;
-        bar.append(&brand).map_err(failed)?;
         let mut ticks = Vec::new();
-        for (menu, (title, rows)) in MENUS.iter().enumerate() {
+        for (menu, (title, lines)) in MENUS.iter().enumerate() {
             let submenu = Submenu::new(title.text(language), true);
-            for (place, row) in rows.iter().enumerate() {
-                // Quit and the settings are in the menu of the application, where the system
-                // keeps them.
-                if matches!(*row, Row::Act(Action::Quit | Action::Settings(true))) {
-                    continue;
-                }
-                let words = row.label().text(language);
-                let item: Box<dyn IsMenuItem> = match row {
-                    Row::Separator => Box::new(PredefinedMenuItem::separator()),
-                    // Greyed as the editor of the style greys a row it cannot play; a heading
-                    // greyed too, the system's menus having no heading of their own.
-                    Row::Inert(_) | Row::Heading(_) => Box::new(MenuItem::new(words, false, None)),
-                    _ => match row.ticked(editor, paused) {
-                        Some(on) => {
-                            let check = CheckMenuItem::with_id(
-                                id_of(menu, place),
-                                words,
-                                true,
-                                on,
-                                accelerator(*row),
-                            );
-                            ticks.push((menu, place, check.clone()));
-                            Box::new(check)
-                        }
-                        None => Box::new(MenuItem::with_id(
-                            id_of(menu, place),
-                            words,
-                            true,
-                            accelerator(*row),
-                        )),
-                    },
-                };
+            for (row, line) in lines.iter().enumerate() {
+                let item = item_of(line, (menu, row, None), (language, editor), &mut ticks)
+                    .map_err(failed)?;
                 submenu.append(item.as_ref()).map_err(failed)?;
             }
             bar.append(&submenu).map_err(failed)?;
@@ -158,13 +153,302 @@ impl SystemMenu {
     }
 
     /// Ticks the rows as `editor` stands.
-    pub(crate) fn follow(&self, editor: &Editor, paused: bool) {
-        for (menu, place, check) in &self.ticks {
-            if let Some(on) = MENUS[*menu].1[*place].ticked(editor, paused)
+    pub(crate) fn follow(&self, editor: &Editor) {
+        for (line, check) in &self.ticks {
+            if let Some(on) = line.row.ticked(editor)
                 && check.is_checked() != on
             {
                 check.set_checked(on);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::MENU_COUNT;
+
+    /// Each menu as the editor of the style lists it with the scene in front, in French: a rule
+    /// is `—`, a heading starts with `#`, a row that hangs is indented under its parent, a
+    /// greyed row ends with `(grey)`, and the keys follow in brackets.
+    const WEB: [&[&str]; MENU_COUNT] = [
+        &[
+            "À propos de Trillion3D Editor",
+            "—",
+            "Raccourcis clavier",
+            "—",
+            "Quitter [Meta+KeyQ]",
+        ],
+        &[
+            "Nouveau…",
+            "Nouveau projet… (grey) [Alt+Meta+KeyN]",
+            "Nouveau fichier",
+            "  Scène (grey)",
+            "  Interface (grey)",
+            "  Carte de contrôles (grey)",
+            "  Graphe d’animation (grey)",
+            "  Séquence (grey)",
+            "  Type de feuillage (grey)",
+            "  Ciel (grey)",
+            "  Image (grey)",
+            "  Matière (grey)",
+            "  Système de particules (grey)",
+            "  Table de données (grey)",
+            "  Couche HLOD (grey)",
+            "  Avatar (grey)",
+            "  Script (grey)",
+            "—",
+            "Ouvrir un projet… (grey) [Meta+KeyO]",
+            "Ouvrir un dossier du disque… (grey)",
+            "Importer un projet (.zip)… (grey)",
+            "—",
+            "Enregistrer (grey) [Meta+KeyS]",
+            "Enregistrer la scène sous… [Shift+Meta+KeyS]",
+            "—",
+            "Importer des fichiers… [Meta+KeyI]",
+            "—",
+            "Réglages [Meta+Comma]",
+            "Fermer le projet (grey)",
+        ],
+        &[
+            "Annuler [Meta+KeyZ]",
+            "Rétablir [Shift+Meta+KeyZ]",
+            "—",
+            "Couper (grey) [Meta+KeyX]",
+            "Copier (grey) [Meta+KeyC]",
+            "Coller (grey) [Meta+KeyV]",
+            "Dupliquer (grey) [Meta+KeyD]",
+            "Grouper (grey) [Meta+KeyG]",
+            "Dégrouper (grey) [Shift+Meta+KeyG]",
+            "Séparer en morceaux (grey)",
+            "Attacher au dernier choisi (grey) [Alt+KeyB]",
+            "Poser au sol (grey) [End]",
+            "Placer à la caméra (grey)",
+            "Verrouiller le déplacement (grey)",
+            "Supprimer [Delete]",
+            "—",
+            "Tout sélectionner (grey) [Meta+KeyA]",
+            "Sélectionner les enfants (grey) [Ctrl+Alt+KeyD]",
+            "Sélectionner tous les descendants (grey) [Shift+Meta+KeyD]",
+            "Sélectionner la même sorte (grey) [Shift+Meta+KeyA]",
+            "Désélectionner [Escape]",
+            "Rechercher dans le navigateur de contenu (grey) [Meta+KeyB]",
+            "—",
+            "Modules…",
+        ],
+        &[
+            "# Formes",
+            "Cube",
+            "Sphère (grey)",
+            "Cylindre (grey)",
+            "Cône (grey)",
+            "Tore (grey)",
+            "Plan (grey)",
+            "Capsule (grey)",
+            "# Lumières",
+            "Directionnelle (soleil) (grey)",
+            "Ponctuelle (grey)",
+            "Projecteur (grey)",
+            "Rectangulaire (grey)",
+            "Ambiante (grey)",
+            "Ciel (hémisphère) (grey)",
+            "# Jeu",
+            "Départ du joueur (grey)",
+            "Déclencheur (grey)",
+            "Caméra (grey)",
+            "Groupe (grey)",
+            "# Effets visuels",
+            "Effet de particules (grey)",
+            "# Audio",
+            "Son ambiant (grey)",
+            "Volume audio (grey)",
+            "# Cinématique",
+            "Lecteur de séquence (grey)",
+            "Rail de caméra (grey)",
+            "Grue de caméra (grey)",
+        ],
+        &[
+            "☐ Placer des acteurs",
+            "☐ Détails",
+            "☐ Génération",
+            "☐ Organiseur",
+            "☐ Qualité du rendu",
+            "☐ Mode de jeu",
+            "☐ Navigateur de contenu",
+            "☐ Bibliothèque",
+            "☐ Journal de sortie",
+            "☐ Problèmes",
+            "☐ Historique d’annulation",
+            "—",
+            "Cadrer la sélection (grey) [KeyF]",
+            "○ Suivre la sélection (grey) [Shift+KeyF]",
+            "Piloter l’acteur (grey) [Shift+Meta+KeyP]",
+            "○ Projection (grey) [KeyO]",
+            "Isoler la sélection (grey) [Slash]",
+            "Masquer la sélection (grey) [KeyH]",
+            "Tout afficher (grey) [Alt+KeyH]",
+            "Sélectionner [KeyV]",
+            "Déplacer [KeyG]",
+            "Pivoter (grey) [KeyR]",
+            "Échelle (grey) [KeyS]",
+            "○ Repère local (grey) [KeyL]",
+            "○ Magnétisme (grey) [KeyM]",
+            "○ Son en temps réel (grey)",
+            "○ Animations en temps réel (grey)",
+            "Afficher",
+            "  ○ Vue jeu (grey) [Shift+KeyG]",
+            "  ○ Vue immersive (grey) [Ctrl+F11]",
+            "  ○ Agrandir la vue (grey) [Shift+Space]",
+            "  ✓ Grille (grey)",
+            "  ○ Statistiques du moteur (grey)",
+            "  ✓ Icônes (grey)",
+            "  ✓ Volumes (grey)",
+            "  ○ Boîtes englobantes (grey)",
+            "  ✓ Brouillard (grey)",
+            "  ✓ Post-traitement (grey)",
+            "  ✓ Axes de la vue (grey)",
+            "Placer un signet",
+            "  Placer le signet 1 (grey) [Ctrl+Digit1]",
+            "  Placer le signet 2 (grey) [Ctrl+Digit2]",
+            "  Placer le signet 3 (grey) [Ctrl+Digit3]",
+            "  Placer le signet 4 (grey) [Ctrl+Digit4]",
+            "  Placer le signet 5 (grey) [Ctrl+Digit5]",
+            "  Placer le signet 6 (grey) [Ctrl+Digit6]",
+            "  Placer le signet 7 (grey) [Ctrl+Digit7]",
+            "  Placer le signet 8 (grey) [Ctrl+Digit8]",
+            "  Placer le signet 9 (grey) [Ctrl+Digit9]",
+            "  Placer le signet 0 (grey) [Ctrl+Digit0]",
+            "Aller au signet",
+            "  Aller au signet 1 (grey) [Digit1]",
+            "  Aller au signet 2 (grey) [Digit2]",
+            "  Aller au signet 3 (grey) [Digit3]",
+            "  Aller au signet 4 (grey) [Digit4]",
+            "  Aller au signet 5 (grey) [Digit5]",
+            "  Aller au signet 6 (grey) [Digit6]",
+            "  Aller au signet 7 (grey) [Digit7]",
+            "  Aller au signet 8 (grey) [Digit8]",
+            "  Aller au signet 9 (grey) [Digit9]",
+            "  Aller au signet 0 (grey) [Digit0]",
+            "  Effacer les signets (grey)",
+            "—",
+            "Réinitialiser la disposition (grey)",
+        ],
+        &[
+            "Jouer (grey) [Meta+Enter]",
+            "Arrêter (grey)",
+            "Vérifier les scripts (grey)",
+            "—",
+            "Connecter une IA (MCP)… (grey)",
+            "Copier la liste des actions (grey)",
+        ],
+        &[
+            "Exporter le jeu (HTML/JS)… (grey) [Shift+Meta+KeyE]",
+            "Exporter le jeu dans un dossier… (grey)",
+            "Exporter le projet (.zip) (grey)",
+        ],
+        &[
+            "Apprendre Trillion3D (grey)",
+            "Référence de l’API (grey)",
+            "Exemples (grey)",
+            "Bac à sable (grey)",
+            "—",
+            "Raccourcis clavier",
+            "—",
+            "Licences",
+        ],
+    ];
+
+    /// The titles of the bar, in the order of the editor of the style.
+    const TITLES: [&str; MENU_COUNT] = [
+        "Trillion3D",
+        "Fichier",
+        "Édition",
+        "Acteur",
+        "Fenêtre",
+        "Outils",
+        "Construire",
+        "Aide",
+    ];
+
+    /// How the test writes `line`, `indent` before it.
+    fn written(line: &Line, indent: &str, out: &mut Vec<String>) {
+        let words = line.text(Language::French);
+        let mut text = match line.row {
+            Row::Separator => "—".to_owned(),
+            Row::Heading => format!("# {words}"),
+            Row::Inert => format!("{indent}{words} (grey)"),
+            Row::Switch(true) => format!("{indent}✓ {words} (grey)"),
+            Row::Switch(false) => format!("{indent}○ {words} (grey)"),
+            Row::Panel(_) => format!("{indent}☐ {words}"),
+            _ => format!("{indent}{words}"),
+        };
+        if !line.keys.is_empty() {
+            text.push_str(&format!(" [{}]", line.keys));
+        }
+        out.push(text);
+        if let Row::Sub(lines) = line.row {
+            for one in lines {
+                written(one, "  ", out);
+            }
+        }
+    }
+
+    #[test]
+    fn each_menu_lists_the_rows_of_the_editor_of_the_style() {
+        for (menu, (title, lines)) in MENUS.iter().enumerate() {
+            assert_eq!(title.text(Language::French), TITLES[menu]);
+            let mut out = Vec::new();
+            for line in *lines {
+                written(line, "", &mut out);
+            }
+            assert_eq!(out, WEB[menu], "menu {}", TITLES[menu]);
+        }
+    }
+
+    #[test]
+    fn every_key_the_bar_holds_is_read_by_the_system() {
+        let mut held = 0;
+        for (_, lines) in &MENUS {
+            for line in *lines {
+                let hung: &[Line] = match line.row {
+                    Row::Sub(lines) => lines,
+                    _ => std::slice::from_ref(line),
+                };
+                for one in hung {
+                    if one.keys.split('+').any(|part| part == "Meta")
+                        && !FIELD_KEYS.contains(&one.keys)
+                    {
+                        assert!(accelerator(one).is_some(), "{}", one.keys);
+                        held += 1;
+                    } else {
+                        assert!(accelerator(one).is_none(), "{}", one.keys);
+                    }
+                }
+            }
+        }
+        assert!(held > 0);
+    }
+
+    #[test]
+    fn a_row_clicked_names_its_row_again() {
+        for row in [
+            Row::Shortcuts,
+            Row::Import,
+            Row::SaveAs,
+            Row::Act(crate::command::Action::Undo),
+            Row::Panel(crate::session::PanelId::History),
+        ] {
+            let named = event_of(row).and_then(|event| line_of(&event).map(|line| line.row));
+            assert_eq!(named, Some(row));
+        }
+        // File › New file › the first kind.
+        let hung = MenuEvent {
+            id: muda::MenuId(id_of(1, 2, Some(0))),
+        };
+        assert_eq!(
+            line_of(&hung).map(|line| line.words),
+            Some(Label::SceneRoot)
+        );
     }
 }
