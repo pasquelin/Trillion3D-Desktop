@@ -7,17 +7,19 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    Fault, Heard, Inert, Log, Outcome, TRACK, Witness, ask, commands, head_of, launch_target,
-    prepared_host, present, said_host, scheduler, serve, until, witness, world,
+    DIRECTORY, Fault, Heard, Inert, Log, Outcome, TRACK, Witness, ask, commands, head_of,
+    launch_target, prepared_host, present, said_host, scheduler, scheduler_refusing_preparations,
+    serve, until, values, witness, world,
 };
 use t3dd_base::{EngineError, ModuleName, MonotonicClock};
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_frame::service::{CompiledService, ServicePlace, ServiceTemplate};
 use t3dd_frame::step::StepTemplate;
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, ServeLent, ServiceContext, codes,
+    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
+    PreparedModule, PresentModule, ServeLent, ServiceContext, codes,
 };
+use t3dd_settings::FactSet;
 use t3dd_tasks::{
     ExclusiveOutcome, ExclusiveTask, JobTraits, RunInput, Scheduler, SteppedJob, TaskContext,
     TaskFault,
@@ -302,6 +304,39 @@ fn a_second_enable_posts_no_second_preparation() -> Outcome {
     // Nor posted by the pass that installed it.
     assert!(behind(&scheduler)?);
     assert_eq!((TWICE_GATE.prepared(), installed), (1, 1));
+    scheduler.stop();
+    Ok(())
+}
+
+static REFUSED_LAUNCH_LOG: Log = Log::new();
+static REFUSED_LAUNCH: Witness = witness("refused_launch", &REFUSED_LAUNCH_LOG);
+static P_REFUSED_LAUNCH: PresentModule = present("refused_launch", &[], &REFUSED_LAUNCH);
+
+/// A preparation the scheduler refuses at the launch fails the launch and leaves its module
+/// off, never starting.
+#[test]
+fn a_preparation_refused_at_the_launch_leaves_its_module_off() -> Outcome {
+    let scheduler = scheduler_refusing_preparations()?;
+    let commands = commands()?;
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[&P_REFUSED_LAUNCH], DIRECTORY, values(), clock)?;
+    let launched = host.prepare_all(
+        &scheduler.job_spawner(),
+        &scheduler.task_opener(),
+        &|_| true,
+        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
+        &mut |_| {},
+    );
+    assert!(launched.is_err());
+    assert_eq!(
+        host.board().state_of("refused_launch"),
+        Some(ModuleState::Off)
+    );
+    assert!(
+        REFUSED_LAUNCH_LOG
+            .of(super::common::Step::Prepare)
+            .is_empty()
+    );
     scheduler.stop();
     Ok(())
 }

@@ -156,8 +156,9 @@ fn a_failed_compilation_fails_its_starts() -> Outcome {
     assert!(serve_until_prepared(&mut host, &mut ctx, &REFUSED_LOG));
     let wanted = host.board().wanted_generation();
     host.graphs_refused(wanted, codes::GRAPHS_REFUSED);
-    // Prepared, it waited for these graphs: off at once.
+    // Prepared, it waited for these graphs: off at once, and node S3 woken for the set left.
     assert_eq!(host.board().state_of("refused"), Some(ModuleState::Off));
+    assert!(host.board().pending());
     // The module left the set wanted: a generation without it is wanted now.
     assert!(host.board().wanted_generation() > wanted);
     // Graphs said in force later install nothing: the switch-on is over.
