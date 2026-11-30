@@ -327,8 +327,7 @@ pub(crate) struct FeedbackDelay {
     pub(crate) armed: AtomicBool,
     /// Raised by the test: the block writes its mark.
     pub(crate) let_go: AtomicBool,
-    /// Raised by a reading of the feedback of the queue that finds this mark awaited (the wait of
-    /// the destruction of the device, in the test that delays it).
+    /// Raised by the wait of the destruction of the device when it reads this mark awaited.
     pub(crate) seen_awaited: AtomicBool,
 }
 
@@ -530,30 +529,32 @@ impl QueueTimelines {
     }
 
     /// Whether Metal gave the feedback of every commit of `queue` up to `value`: every mark is
-    /// returned, or armed past `value` (a mark is armed again only once returned); none under
-    /// Metal 3, which has no marks. Read by the one wait of the destruction, up to the last value
-    /// submitted ([`Self::all_feedback_came`]), and by the tests, once the GPU reached `value`.
-    /// Off the image: two atomic reads per place, stopped at the first awaited.
+    /// returned, or armed past `value` (a mark is armed again only once returned). For the tests,
+    /// which wait for it once the GPU reached `value`.
+    #[cfg(test)]
     pub(crate) fn feedback_up_to(&self, queue: NativeQueue, value: u64) -> bool {
         self.queues.get(queue.0).is_none_or(|timeline| {
             timeline.marks.iter().all(|mark| {
                 let armed = mark.armed.load(Ordering::Acquire);
-                let came = armed > value || mark.returned(armed);
-                #[cfg(test)]
-                if !came {
-                    mark.delay.seen_awaited.store(true, Ordering::SeqCst);
-                }
-                came
+                armed > value || mark.returned(armed)
             })
         })
     }
 
-    /// Whether Metal gave the feedback of every commit of every queue, up to the last value
-    /// submitted on each ([`Self::feedback_up_to`]): for the one wait of the destruction.
+    /// Whether Metal gave the feedback of every commit of every queue: no mark awaits one (none
+    /// under Metal 3, which has no marks), the commits armed passing no value submitted. For the
+    /// one wait of the destruction, off the image: the two atomic reads of each place's mark,
+    /// stopped at the first awaited.
     pub(crate) fn all_feedback_came(&self) -> bool {
-        (0..self.count()).all(|index| {
-            let queue = NativeQueue(index);
-            self.feedback_up_to(queue, self.submitted(queue))
+        self.queues.iter().all(|timeline| {
+            timeline.marks.iter().all(|mark| {
+                let awaited = mark.awaits_feedback();
+                #[cfg(test)]
+                if awaited {
+                    mark.delay.seen_awaited.store(true, Ordering::SeqCst);
+                }
+                !awaited
+            })
         })
     }
 
