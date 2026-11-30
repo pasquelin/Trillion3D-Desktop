@@ -365,12 +365,16 @@ pub(crate) struct HostCounts {
     pub(crate) authority_refused: AtomicBool,
 }
 
-/// The byte of a mode of authority, 0 being none.
+/// Fixed (structure): the modes of authority, each at the place its byte names, less one.
+const AUTHORITY_MODES: [AuthorityCheck; 2] = [AuthorityCheck::Off, AuthorityCheck::Remote];
+
+/// The byte of a mode of authority: one more than its place, 0 being none.
 fn authority_byte(mode: AuthorityCheck) -> u8 {
-    match mode {
-        AuthorityCheck::Off => 1,
-        AuthorityCheck::Remote => 2,
-    }
+    AUTHORITY_MODES
+        .iter()
+        .position(|known| *known == mode)
+        .and_then(|place| u8::try_from(place).ok())
+        .map_or(0, |place| place.saturating_add(1))
 }
 
 /// The board of the modules of a host.
@@ -498,7 +502,7 @@ impl ModuleBoard {
     /// The mode of authority the main world waits for.
     pub(crate) fn authority_waited(&self) -> Option<AuthorityCheck> {
         let byte = self.counts.authority_waited.load(Ordering::Acquire);
-        [AuthorityCheck::Off, AuthorityCheck::Remote]
+        AUTHORITY_MODES
             .into_iter()
             .find(|&mode| authority_byte(mode) == byte)
     }

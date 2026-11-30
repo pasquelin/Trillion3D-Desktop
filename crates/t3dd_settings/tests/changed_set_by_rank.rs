@@ -89,11 +89,11 @@ fn a_changed_set_is_read_by_its_rank() {
     };
     assert_eq!(second.depth, 9);
     // The same reading the walk of every changed set gives.
-    let walked: Vec<*const SettingSetDecl> = registry
+    let walked: Vec<&str> = registry
         .changed_sets()
-        .map(|(decl, _, _)| core::ptr::from_ref(decl))
+        .map(|(walked, _, _)| walked.type_name)
         .collect();
-    assert_eq!(walked, [core::ptr::from_ref(decl)]);
+    assert_eq!(walked, [decl.type_name]);
     // Ranks of a set that did not change, and past the last set, read nothing.
     for other in 0..=registry.set_count() {
         if other != *rank {
