@@ -11,7 +11,7 @@
 mod l2_common;
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use t3dd_base::{
     HostKind, HostProfile, NanoDuration, Nanos, Rate, SessionSeed, TickIndex, TrackId,
@@ -25,14 +25,18 @@ use t3dd_frame::commands::{
     FRAME_SET, FrameStatus, StatusBoard, StatusReader, TrackEntry, TrackList,
 };
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorWaiter, FrameSettings, LatenessReader, LatenessWindow, LotKind,
-    MAIN_OUTPUT, OutputId, ParkWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle,
+    ConductorDrive, ConductorWaiter, FrameSettings, ImageReport, ImageRequest, ImageRequestHandle,
+    LatenessReader, LatenessWindow, LotKind, MAIN_OUTPUT, OutputId, OutputStage, ParkWaiter,
+    WaitMethod, WaitPrecision, WakeCause, WakeHandle,
 };
 use t3dd_frame::track::{SimTrack, TrackGroup, TrackState, codes as track_codes};
+use t3dd_settings::PublishedCopies;
+use t3dd_tasks::GraphSlot;
 
+use l2_common::settings::key;
 use l2_common::{
-    ImageProbe, MS, Probe, Rig, STEP_120, TestStage, config, idle_service, image_graph, wakes,
-    within,
+    INNER_LIMIT, ImageProbe, MS, Probe, Rig, STEP_120, TestStage, config, idle_service,
+    image_graph, wakes, within, within_alone,
 };
 
 /// The steps each track plays before the state is read.
@@ -80,6 +84,83 @@ impl ConductorWaiter for OutsideWaiter {
     fn lateness(&self) -> LatenessReader {
         self.window.reader(WaitMethod::Park)
     }
+}
+
+/// What the waits of the conductor's own loop say, read from the test's other thread.
+#[derive(Default)]
+struct Waits {
+    /// Inside a wait without a deadline: at rest, or waiting for a lot.
+    resting: AtomicBool,
+}
+
+/// A park of the conductor's thread that says when it waits without a deadline.
+struct RestWaiter {
+    inner: ParkWaiter,
+    waits: Arc<Waits>,
+}
+
+impl ConductorWaiter for RestWaiter {
+    fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
+        self.waits
+            .resting
+            .store(deadline.is_none(), Ordering::Release);
+        let cause = self.inner.wait_until(deadline);
+        self.waits.resting.store(false, Ordering::Release);
+        cause
+    }
+
+    fn wake_handle(&self) -> WakeHandle {
+        self.inner.wake_handle()
+    }
+
+    fn precision(&self) -> WaitPrecision {
+        self.inner.precision()
+    }
+
+    fn lateness(&self) -> LatenessReader {
+        self.inner.lateness()
+    }
+}
+
+/// A stage that draws only when the system asks it and, once armed, asks the system's route
+/// for an image of every stage while the conductor asks it for its own: a request after the
+/// cycle read the summary, before the conductor goes to rest.
+struct Relay {
+    graph: GraphSlot,
+    requests: ImageRequestHandle,
+    armed: Arc<AtomicBool>,
+    pending: bool,
+}
+
+impl OutputStage for Relay {
+    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
+        if self.armed.swap(false, Ordering::AcqRel) {
+            self.requests.request_all();
+        }
+        core::mem::take(&mut self.pending).then_some(ImageRequest {
+            redraw: true,
+            ..ImageRequest::at(now)
+        })
+    }
+
+    fn next_due(&self) -> Option<Nanos> {
+        // Due at once while asked; otherwise only on news.
+        self.pending.then_some(Nanos(0))
+    }
+
+    fn system_image_requested(&mut self) {
+        self.pending = true;
+    }
+
+    fn rate(&self) -> Option<Rate> {
+        None
+    }
+
+    fn graph(&self) -> GraphSlot {
+        self.graph
+    }
+
+    fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
 }
 
 /// The facts of the host of the tests.
@@ -570,9 +651,12 @@ fn says_what_the_conductor_holds(
     }
 }
 
+/// Every change of a track, of a stage and of the conductor is seen by `frame.status`; the
+/// conductor's own loop at rest runs alone, so that no record of another test in the journal
+/// wakes it.
 #[test]
 fn status_board_sees_every_change() {
-    within(|| {
+    within_alone(|| {
         let mut scene = Scene::new();
         let registry = registry(Some(scene.reader.clone()));
         let [first, second] = scene.grouped;
@@ -679,5 +763,90 @@ fn status_board_sees_every_change() {
             "{\"track\":\"l6.paused\"}",
         );
         assert_eq!(gone.error_code(), Some(track_codes::UNKNOWN_TRACK));
+        says_the_counts_of_the_rest();
     });
+}
+
+/// The two counts of the conductor's own loop at rest, each moved by its path, as
+/// `frame.status` says them: a request of an image that wakes the conductor at rest, and a
+/// sleep skipped because the system asked for an image between the cycle's reading of the
+/// requests and the rest.
+fn says_the_counts_of_the_rest() {
+    let waits = Arc::new(Waits::default());
+    let settings = FrameSettings::default();
+    let window = wakes(settings.wait_precision_window);
+    let waiter_waits = Arc::clone(&waits);
+    let mut rig = Rig::with_waiter(
+        &config(2, None),
+        &settings,
+        ConductorDrive::Owned,
+        move |scheduler| {
+            Box::new(RestWaiter {
+                inner: ParkWaiter::new(scheduler.clock(), NanoDuration(0), window),
+                waits: waiter_waits,
+            })
+        },
+    );
+    let (board, reader) = StatusBoard::new();
+    rig.conductor.set_status_board(Some(Box::new(board)));
+    let registry = registry(Some(reader));
+    // One paused track: at rest from the start.
+    let probe = Arc::new(Probe::default());
+    let service = idle_service(&rig.scheduler);
+    rig.add_track("l6.resting", Rate::whole(120), true, &probe, service);
+    let images = Arc::new(ImageProbe::default());
+    let armed = Arc::new(AtomicBool::new(false));
+    let relay = Relay {
+        graph: rig.install(image_graph(&rig.scheduler, &images)),
+        requests: rig.conductor.image_requests(),
+        armed: Arc::clone(&armed),
+        pending: false,
+    };
+    if let Err(error) =
+        rig.conductor
+            .add_output_stage(&rig.scheduler, key("relay"), Box::new(relay))
+    {
+        panic!("the relay was not added: {error}");
+    }
+    let requests = rig.conductor.image_requests();
+    let step = Arc::new(AtomicU8::new(0));
+    let said = Arc::clone(&step);
+    let drawn = Arc::clone(&images);
+    // The image the first request asks is held until the loop waits for it: the request of
+    // the relay then comes at a cycle with nothing out, the cycle that takes that image back.
+    images.hold.store(true, Ordering::Release);
+    rig.run_until(INNER_LIMIT / 2, move || {
+        match said.load(Ordering::Acquire) {
+            // At rest: a request of the system wakes the conductor.
+            0 if waits.resting.load(Ordering::Acquire) => {
+                requests.request_all();
+                said.store(1, Ordering::Release);
+            }
+            // The image it asked drawn and held, the loop waiting for it: the relay armed,
+            // the image let go.
+            1 if drawn.images_count() >= 1 && waits.resting.load(Ordering::Acquire) => {
+                armed.store(true, Ordering::Release);
+                drawn.hold.store(false, Ordering::Release);
+                said.store(2, Ordering::Release);
+            }
+            // The image the relay asked drawn too.
+            2 if drawn.done.load(Ordering::Acquire) >= 2 => said.store(3, Ordering::Release),
+            _ => {}
+        }
+        said.load(Ordering::Acquire) == 3
+    });
+    assert_eq!(
+        step.load(Ordering::Acquire),
+        3,
+        "the test stopped before its end: a request never served"
+    );
+    // A cycle by hand, once the loop ended, writes the board after its last sleep.
+    let now = rig.conductor.time();
+    rig.settle(now);
+    let status = rig.conductor.status();
+    assert_eq!(status.system_image_wakes, 1, "the request at rest woke it");
+    assert!(status.sleeps_skipped >= 1, "{status:?}");
+    let said: FrameStatus = result(&registry, "frame.status", "{}");
+    assert_eq!(said.conductor.system_image_wakes, status.system_image_wakes);
+    assert_eq!(said.conductor.sleeps_skipped, status.sleeps_skipped);
 }

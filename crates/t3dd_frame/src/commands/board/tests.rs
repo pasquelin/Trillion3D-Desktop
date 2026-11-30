@@ -242,7 +242,7 @@ fn status_board_reads_only_touched_tracks() -> Outcome {
 }
 
 /// A track taken back, then launched again, cycle after cycle: the record of the conductor is
-/// not written again, and the seven counts of the cycle move on.
+/// not written again, and the eight counts of the cycle move on.
 #[test]
 fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
     let mut rig = Rig::new()?;
@@ -385,6 +385,7 @@ fn records_read_back_as_written() {
         clock_reloads: 40,
         clock_reloads_refused: 41,
         system_image_requests: 42,
+        system_image_wakes: 43,
     };
     assert_eq!(again(&conductor), conductor);
     // Absent values read back absent.

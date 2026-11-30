@@ -290,6 +290,9 @@ mod set {
         pub wakes_at_deadline: u64,
         /// Its wakes before a deadline, by a lot that came back or a command.
         pub wakes_woken: u64,
+        /// The sleeps it skipped because a lot was already back, or, at rest, because the
+        /// system had asked for an image already: a cycle followed at once.
+        pub sleeps_skipped: u64,
         /// The lots in flight.
         pub in_flight: u64,
         /// The lots of steps the scheduler refused, tried again (`frame.run_refused`).
@@ -370,6 +373,9 @@ mod set {
         /// The cycles that found an image asked by the system: a request, an image asked again
         /// after the scheduler refused it, or an empty pass. Never a cycle without a request.
         pub system_image_requests: u64,
+        /// The requests of an image by the system that woke it at rest; in play, a request
+        /// wakes nothing.
+        pub system_image_wakes: u64,
     }
 
     impl ConductorEntry {
@@ -382,6 +388,7 @@ mod set {
                 cycles: cycle.cycles,
                 wakes_at_deadline: cycle.wakes_at_deadline,
                 wakes_woken: cycle.wakes_woken,
+                sleeps_skipped: cycle.sleeps_skipped,
                 in_flight: cycle.in_flight,
                 step_lots_refused: of_kind(&record.run_refused, LotKind::Step),
                 service_lots_refused: of_kind(&record.run_refused, LotKind::Service),
@@ -424,6 +431,7 @@ mod set {
                 clock_reloads: record.clock_reloads,
                 clock_reloads_refused: record.clock_reloads_refused,
                 system_image_requests: record.system_image_requests,
+                system_image_wakes: record.system_image_wakes,
             }
         }
     }

@@ -570,11 +570,14 @@ pub struct ConductorRecord {
     pub clock_reloads_refused: u64,
     /// The cycles that found an image asked by the system.
     pub system_image_requests: u64,
+    /// The requests of an image by the system that woke the conductor at rest: never in play,
+    /// so never on an ordinary cycle.
+    pub system_image_wakes: u64,
 }
 
 impl FixedRecord for ConductorRecord {
     /// Fixed (format): the words of the record of the conductor, one per field.
-    const WORDS: usize = 36;
+    const WORDS: usize = 37;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
@@ -616,6 +619,7 @@ impl FixedRecord for ConductorRecord {
         out.put(self.clock_reloads);
         out.put(self.clock_reloads_refused);
         out.put(self.system_image_requests);
+        out.put(self.system_image_wakes);
     }
 
     fn from_words(words: &[u64]) -> Self {
@@ -663,6 +667,7 @@ impl FixedRecord for ConductorRecord {
             clock_reloads: words.take(),
             clock_reloads_refused: words.take(),
             system_image_requests: words.take(),
+            system_image_wakes: words.take(),
         }
     }
 }
@@ -686,6 +691,9 @@ pub(crate) struct CycleCounts {
     pub(crate) in_flight: u64,
     /// The beats of the external source received.
     pub(crate) source_beats: u64,
+    /// The sleeps skipped because a lot was already back, or, at rest, because the system had
+    /// asked for an image already: moved in play, by a lot back before the sleep.
+    pub(crate) sleeps_skipped: u64,
 }
 
 /// The words of `CycleCounts`, one each.
@@ -698,10 +706,11 @@ struct CycleWords {
     wakes_woken: AtomicU64,
     in_flight: AtomicU64,
     source_beats: AtomicU64,
+    sleeps_skipped: AtomicU64,
 }
 
 impl CycleWords {
-    /// Writes `counts`: seven relaxed stores, no barrier.
+    /// Writes `counts`: eight relaxed stores, no barrier.
     fn store(&self, counts: &CycleCounts) {
         self.now.store(counts.now, Ordering::Relaxed);
         self.deadline.store(opt(counts.deadline), Ordering::Relaxed);
@@ -713,6 +722,8 @@ impl CycleWords {
         self.in_flight.store(counts.in_flight, Ordering::Relaxed);
         self.source_beats
             .store(counts.source_beats, Ordering::Relaxed);
+        self.sleeps_skipped
+            .store(counts.sleeps_skipped, Ordering::Relaxed);
     }
 
     /// Reads them, each on its own.
@@ -725,6 +736,7 @@ impl CycleWords {
             wakes_woken: self.wakes_woken.load(Ordering::Relaxed),
             in_flight: self.in_flight.load(Ordering::Relaxed),
             source_beats: self.source_beats.load(Ordering::Relaxed),
+            sleeps_skipped: self.sleeps_skipped.load(Ordering::Relaxed),
         }
     }
 }
@@ -1171,6 +1183,7 @@ fn cycle_counts(conductor: &FrameConductor, now: Nanos, deadline: Option<Nanos>)
         wakes_woken: status.wakes_woken,
         in_flight: u64::try_from(conductor.in_flight()).unwrap_or(u64::MAX),
         source_beats: conductor.clock_source().map_or(0, |state| state.beats),
+        sleeps_skipped: status.sleeps_skipped,
     }
 }
 
@@ -1243,6 +1256,7 @@ fn conductor_record(
         clock_reloads: status.clock_reloads,
         clock_reloads_refused: status.clock_reloads_refused,
         system_image_requests: status.system_image_requests,
+        system_image_wakes: status.system_image_wakes,
     }
 }
 
