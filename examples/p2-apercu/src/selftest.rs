@@ -1,7 +1,8 @@
 //! The self-test (`--self-test`): the preview changes its own window, through the window
 //! library, as a person would by hand, and checks what it shows. Several rounds of sizes (smaller,
-//! larger, odd in pixels, very small, back to the start), then minimized and restored, hidden and
-//! shown, then the starting size again.
+//! larger, odd in points, very small, back to the start), then minimized and restored, hidden and
+//! shown, then ten times the entities of the world and back, made off the image while the images
+//! go on, then the starting size again.
 //!
 //! It fails, and the preview ends with a code other than 0, when: an image is composed or presented
 //! at another size than the window's; a size asked is not reached in time; the surface gives no
@@ -39,6 +40,12 @@ const HOLD_IMAGES: u32 = 30;
 /// How long a size asked may take to be reached, or the images to come back.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How long a world of other entities may take to be made and taken.
+const WORLD_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The factor of the entities the test asks.
+const ENTITY_FACTOR: u64 = 10;
+
 /// How long the window stays minimized or hidden.
 const HIDDEN_HOLD: Duration = Duration::from_millis(1500);
 
@@ -57,6 +64,8 @@ pub(crate) enum Order {
     Minimize(bool),
     /// Shows the window, or hides it.
     Show(bool),
+    /// Makes a world of this many entities, as the keys `+` and `-` do.
+    Entities(u64),
 }
 
 /// What a step waits for once its order is given.
@@ -68,6 +77,8 @@ enum Expect {
     Hidden,
     /// Images presented again.
     Shown,
+    /// Images presented with a world of this many entities.
+    Entities(u64),
 }
 
 /// One step: an order, and what it waits for.
@@ -114,9 +125,9 @@ pub(crate) struct SelfTest {
 }
 
 impl SelfTest {
-    /// The test of a window of `start` pixels at `scale` pixels to the point. Off the image: it
-    /// allocates its list of steps once.
-    pub(crate) fn new(start: PhysicalSize<u32>, scale: f64, now: Instant) -> Self {
+    /// The test of a window of `start` pixels at `scale` pixels to the point, its world of
+    /// `entities` entities. Off the image: it allocates its list of steps once.
+    pub(crate) fn new(start: PhysicalSize<u32>, scale: f64, entities: u64, now: Instant) -> Self {
         let pixels =
             |(width, height): (f64, f64)| LogicalSize::new(width, height).to_physical::<u32>(scale);
         let resize_points = |points: (f64, f64)| Step {
@@ -146,6 +157,13 @@ impl SelfTest {
             steps.push(Step {
                 order: show,
                 expect: Expect::Shown,
+            });
+        }
+        let more = entities.saturating_mul(ENTITY_FACTOR);
+        for count in [more, entities] {
+            steps.push(Step {
+                order: Order::Entities(count),
+                expect: Expect::Entities(count),
             });
         }
         steps.push(back);
@@ -226,19 +244,27 @@ impl SelfTest {
             Expect::Shown if elapsed >= SETTLE_TIMEOUT && self.held == 0 => {
                 Next::Failed("the images did not come back once the window showed".to_owned())
             }
+            Expect::Entities(count) if elapsed >= WORLD_TIMEOUT && self.held < HOLD_IMAGES => {
+                Next::Failed(format!(
+                    "a world of {count} entities was not shown in time ({} images with it)",
+                    self.held
+                ))
+            }
             Expect::Size(_) | Expect::Shown => Next::WaitUntil(self.since + SETTLE_TIMEOUT),
+            Expect::Entities(_) => Next::WaitUntil(self.since + WORLD_TIMEOUT),
         }
     }
 
     /// An image presented: `composed` the size of the image composed, `surface` the size of the
     /// images of the surface, `window` the inner size of the window, all in pixels, read as the
-    /// image was made.
+    /// image was made; `entities` the entities of the world drawn in it.
     pub(crate) fn presented(
         &mut self,
         composed: PhysicalSize<u32>,
         surface: PhysicalSize<u32>,
         window: PhysicalSize<u32>,
         showing: bool,
+        entities: u64,
     ) {
         self.misses_in_a_row = 0;
         if composed != surface || surface != window {
@@ -277,7 +303,13 @@ impl SelfTest {
                     self.advance();
                 }
             }
-            Expect::Size(_) | Expect::Hidden => {}
+            Expect::Entities(count) if count == entities => {
+                self.held += 1;
+                if self.held >= HOLD_IMAGES {
+                    self.advance();
+                }
+            }
+            Expect::Size(_) | Expect::Hidden | Expect::Entities(_) => {}
         }
     }
 
@@ -324,9 +356,10 @@ mod tests {
     #[test]
     fn a_window_that_obeys_passes() {
         let mut now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, now);
+        let mut test = SelfTest::new(START, 2.0, 400, now);
         let mut size = START;
         let mut showing = true;
+        let mut entities = 400;
         for _ in 0..10_000 {
             now += Duration::from_millis(8);
             match test.next(now, showing) {
@@ -334,10 +367,11 @@ mod tests {
                 Next::Apply(Order::Resize(Size::Logical(asked))) => size = asked.to_physical(2.0),
                 Next::Apply(Order::Minimize(hidden)) => showing = !hidden,
                 Next::Apply(Order::Show(shown)) => showing = shown,
+                Next::Apply(Order::Entities(count)) => entities = count,
                 // Shown, an image per turn; hidden, the loop sleeps until the instant given.
                 Next::WaitUntil(until) => {
                     if showing {
-                        test.presented(size, size, size, showing);
+                        test.presented(size, size, size, showing, entities);
                     } else {
                         now = until;
                     }
@@ -345,6 +379,7 @@ mod tests {
                 Next::Passed => {
                     assert_eq!(test.sizes_reached(), (ROUNDS * 5 + 1) as u32);
                     assert_eq!(test.check_end(size), Ok(()));
+                    assert_eq!(entities, 400);
                     return;
                 }
                 Next::Failed(reason) => panic!("{reason}"),
@@ -356,18 +391,18 @@ mod tests {
     #[test]
     fn an_image_of_the_wrong_size_fails() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, now);
+        let mut test = SelfTest::new(START, 2.0, 400, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
-        test.presented(START, START, PhysicalSize::new(2560, 1598), true);
+        test.presented(START, START, PhysicalSize::new(2560, 1598), true, 400);
         assert!(matches!(test.next(now, true), Next::Failed(_)));
     }
 
     #[test]
     fn a_size_never_reached_fails() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, now);
+        let mut test = SelfTest::new(START, 2.0, 400, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
-        test.presented(START, START, START, true);
+        test.presented(START, START, START, true, 400);
         let later = now + SETTLE_TIMEOUT;
         assert!(matches!(test.next(later, true), Next::Failed(_)));
     }
@@ -375,7 +410,7 @@ mod tests {
     #[test]
     fn refused_images_in_a_row_fail() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, now);
+        let mut test = SelfTest::new(START, 2.0, 400, now);
         for _ in 0..=MAX_MISSES_IN_A_ROW {
             test.missed();
         }
@@ -384,7 +419,7 @@ mod tests {
 
     #[test]
     fn the_end_must_be_the_starting_size() {
-        let test = SelfTest::new(START, 2.0, Instant::now());
+        let test = SelfTest::new(START, 2.0, 400, Instant::now());
         assert!(test.check_end(START).is_ok());
         assert!(test.check_end(PhysicalSize::new(1, 1)).is_err());
     }

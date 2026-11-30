@@ -1,7 +1,14 @@
-//! A swarm of a few hundred entities in a world of the engine's ECS (`t3dd_ecs`): each has a
-//! position and a velocity, moves by one fixed step of the world per image, bounces on the edges
-//! of the image, and is drawn as a small square. The world plays one step per image, as the
-//! track of a game would, on the rate of the screen.
+//! A swarm of entities in a world of the engine's ECS (`t3dd_ecs`): each has a position and a
+//! velocity, moves by one fixed step of the world per image, bounces on the edges of the image, and
+//! is drawn as a small square. The world plays one step per image, as the track of a game would, on
+//! the rate of the screen, unless paused. A world is made off the image (on a thread of its own,
+//! by the loop of events), never during an image.
+//!
+//! The step is one walk on one thread (an exclusive node): the preview does not run the engine's
+//! scheduler, which would spread the walk over the workers. The squares are drawn on the
+//! processor, one by one: past some ten thousand entities, they cost more than the world.
+
+use std::time::{Duration, Instant};
 
 use t3dd_alloc::rules::memory_budget_rule;
 use t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES;
@@ -16,11 +23,15 @@ use t3dd_reflect::Reflect;
 
 use crate::canvas::{Canvas, Pixel, rgb};
 
-/// The entities of the swarm.
-pub(crate) const ENTITIES: u32 = 400;
+/// The entities of the swarm at the start.
+pub(crate) const BASE_ENTITIES: u64 = 400;
 
-/// The side of the square of an entity, in points.
+/// The side of the square of an entity, in points, for [`BASE_ENTITIES`] entities: with more, the
+/// squares shrink so that they cover about the same area, down to one pixel.
 const SQUARE_POINTS: f64 = 6.0;
+
+/// Fixed (unit): milliseconds in a second.
+const MILLIS_PER_SECOND: f64 = 1000.0;
 
 /// The fastest an entity moves, in widths (or heights) of the image per step.
 const MAX_SPEED: f32 = 0.004;
@@ -77,6 +88,17 @@ static SWARM: ComponentSet = component_set!(apercu: Position, Velocity);
 /// The swarm: its world, the walks it runs at each step, and the count of its steps.
 pub(crate) struct Swarm {
     world: World,
+    entities: u64,
+    /// Whether the world stands still: drawn, not stepped.
+    paused: bool,
+    /// The time of the steps and of the drawings since the last reading, and their count.
+    step_time: Duration,
+    draw_time: Duration,
+    timed: u32,
+    /// The same, over the whole life of the world.
+    all_step_time: Duration,
+    all_draw_time: Duration,
+    all_timed: u32,
     movement: QueryState<(&'static mut Position, &'static mut Velocity)>,
     reading: QueryState<(&'static Position, &'static Velocity)>,
     /// The nodes of a step: none, the walks run as one exclusive node; made once.
@@ -86,10 +108,10 @@ pub(crate) struct Swarm {
 }
 
 impl Swarm {
-    /// A world of [`ENTITIES`] entities, at places and speeds drawn from [`SEED`], its steps
+    /// A world of `entities` entities, at places and speeds drawn from [`SEED`], its steps
     /// numbered at `rate_hz` steps a second (the rate of the screen). Off the image: it
-    /// allocates.
-    pub(crate) fn new(rate_hz: Option<u32>) -> Result<Self, String> {
+    /// allocates, and takes a while for millions of entities.
+    pub(crate) fn new(entities: u64, rate_hz: Option<u32>) -> Result<Self, String> {
         let rate_hz = rate_hz.filter(|hz| *hz > 0).unwrap_or(ASSUMED_RATE_HZ);
         let memory = t3dd_alloc::read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES);
         let facts = EcsFacts {
@@ -114,7 +136,7 @@ impl Swarm {
                 .wrapping_add(GENERATOR_INCREMENT);
             (state >> 8) as f32 / (1u32 << 24) as f32
         };
-        for _ in 0..ENTITIES {
+        for _ in 0..entities {
             let position = Position {
                 x: draw(),
                 y: draw(),
@@ -137,6 +159,14 @@ impl Swarm {
         let reading = QueryState::new(world.types()).map_err(failed)?;
         Ok(Self {
             world,
+            entities,
+            paused: false,
+            step_time: Duration::ZERO,
+            draw_time: Duration::ZERO,
+            timed: 0,
+            all_step_time: Duration::ZERO,
+            all_draw_time: Duration::ZERO,
+            all_timed: 0,
             movement,
             reading,
             no_nodes: NodeSet::with_capacity(0),
@@ -147,15 +177,67 @@ impl Swarm {
 
     /// The entities of the world.
     pub(crate) fn entities(&self) -> u64 {
-        u64::from(ENTITIES)
+        self.entities
     }
 
-    /// Plays one step of the world: every entity moves by its velocity, and bounces on the
-    /// edges. Then draws every entity on `canvas`, `scale` pixels to the point.
+    /// Whether the world stands still.
+    pub(crate) fn paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Stops the world, or starts it again.
+    pub(crate) fn toggle_pause(&mut self) {
+        self.paused = !self.paused;
+    }
+
+    /// The mean time of a step of the world and of the drawing of its squares since the last
+    /// reading, in milliseconds; the times start again.
+    pub(crate) fn take_times_ms(&mut self) -> (f64, f64) {
+        let count = f64::from(self.timed.max(1));
+        let times = (
+            self.step_time.as_secs_f64() * MILLIS_PER_SECOND / count,
+            self.draw_time.as_secs_f64() * MILLIS_PER_SECOND / count,
+        );
+        self.step_time = Duration::ZERO;
+        self.draw_time = Duration::ZERO;
+        self.timed = 0;
+        times
+    }
+
+    /// The mean time of a step of the world and of the drawing of its squares over its whole
+    /// life, in milliseconds.
+    pub(crate) fn mean_times_ms(&self) -> (f64, f64) {
+        let count = f64::from(self.all_timed.max(1));
+        (
+            self.all_step_time.as_secs_f64() * MILLIS_PER_SECOND / count,
+            self.all_draw_time.as_secs_f64() * MILLIS_PER_SECOND / count,
+        )
+    }
+
+    /// Plays one step of the world, unless paused: every entity moves by its velocity, and
+    /// bounces on the edges. Then draws every entity on `canvas`, `scale` pixels to the point.
     ///
-    /// Cost: one step of the world, one walk that writes and one that reads, over
-    /// [`ENTITIES`] rows; one square per entity. No allocation once the walks have run once.
+    /// Cost: one step of the world, one walk that writes and one that reads, over every row; one
+    /// square per entity; four reads of the clock. No allocation once the walks have run once.
     pub(crate) fn step_and_draw(&mut self, canvas: &mut Canvas, scale: f64) -> Result<(), String> {
+        let began = Instant::now();
+        if !self.paused {
+            self.step()?;
+        }
+        let stepped = Instant::now();
+        self.draw(canvas, scale)?;
+        let (step_time, draw_time) = (stepped - began, stepped.elapsed());
+        self.step_time += step_time;
+        self.draw_time += draw_time;
+        self.timed += 1;
+        self.all_step_time += step_time;
+        self.all_draw_time += draw_time;
+        self.all_timed += 1;
+        Ok(())
+    }
+
+    /// One step of the world.
+    fn step(&mut self) -> Result<(), String> {
         let failed = |error: EcsError| format!("a step of the swarm: {error:?}");
         let start = self.world.version().0 + 1;
         let step = VersionRange {
@@ -188,8 +270,17 @@ impl Swarm {
         self.world.written_in(step, &self.no_nodes);
         moved.map_err(failed)?;
         self.steps += 1;
+        Ok(())
+    }
 
-        let side = (SQUARE_POINTS * scale).round().max(1.0) as i64;
+    /// Draws every entity as a square.
+    fn draw(&mut self, canvas: &mut Canvas, scale: f64) -> Result<(), String> {
+        let failed = |error: EcsError| format!("a drawing of the swarm: {error:?}");
+        // Ten times the entities, squares of a third of the side: about the same area covered.
+        let shrink = (self.entities as f64 / BASE_ENTITIES as f64)
+            .sqrt()
+            .max(1.0);
+        let side = (SQUARE_POINTS * scale / shrink).round().max(1.0) as i64;
         // The squares stay inside the edge of the image, which the pattern frames.
         let room = |length: u32| (i64::from(length) - side - 2).max(0) as f64;
         let (width, height) = (room(canvas.width()), room(canvas.height()));
@@ -213,13 +304,20 @@ mod tests {
 
     #[test]
     fn the_swarm_moves_and_is_drawn() -> Result<(), String> {
-        let mut swarm = Swarm::new(Some(120))?;
+        let mut swarm = Swarm::new(BASE_ENTITIES, Some(120))?;
         let mut canvas = Canvas::with_capacity(200 * 100);
         canvas.resize(200, 100);
         for _ in 0..3 {
             swarm.step_and_draw(&mut canvas, 1.0)?;
         }
         assert_eq!(swarm.steps, 3);
+        swarm.toggle_pause();
+        swarm.step_and_draw(&mut canvas, 1.0)?;
+        assert_eq!(swarm.steps, 3, "a paused world does not step");
+        assert!(swarm.paused());
+        let (step_ms, draw_ms) = swarm.take_times_ms();
+        assert!(step_ms >= 0.0 && draw_ms > 0.0);
+        assert_eq!(swarm.timed, 0);
         let drawn = canvas
             .bytes()
             .as_chunks::<4>()

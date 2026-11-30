@@ -10,9 +10,24 @@ cargo run --release -p p2-apercu
 cargo run --release -p p2-apercu -- --seconds 5 --snapshot /path/to/image.bmp
 ```
 
-`--help` lists the arguments. Escape, Cmd+Q or the close button closes the window; Space changes
-the pattern (the test card, or a field of colors under a grid of single-pixel lines); a click
-leaves a mark.
+`--help` lists the arguments. The keys:
+
+| Key | What it does |
+|---|---|
+| Escape, Cmd+Q, the close button | closes the window |
+| Space | the next pattern (the test card, or a field of colors under a grid of single-pixel lines) |
+| `+` (or `=`), the `+` of the keypad, the up arrow | ten times the entities of the world, up to 4 000 000 |
+| `-`, the `-` of the keypad, the down arrow | a tenth of the entities, down to 400 |
+| P | stops the world, or starts it again |
+| a click | leaves a mark where the mouse is |
+
+A world of other entities is made on a thread of its own, while the images go on; it takes the
+place of the one before once ready, and the one before ends on a thread of its own too. The banner
+says the entities, the world being made, and what a step of the world and the drawing of its
+squares cost. The step is one walk on one thread: the preview does not run the engine's scheduler.
+The squares are drawn by the processor, one by one, and cost about three times the world at every
+number of entities: that is a limit of the preview, not of the engine. `--entities <n>` opens with
+another number.
 
 At the top of the image, a status banner: the name, the graphics adapter, the generation of
 Metal, the size of the image, the images per second, the mean and the worst time of an image over

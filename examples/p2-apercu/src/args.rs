@@ -12,6 +12,12 @@ const DEFAULT_WIDTH_POINTS: f64 = 1280.0;
 /// Default: the height of the window at its opening, in points (logical pixels).
 const DEFAULT_HEIGHT_POINTS: f64 = 800.0;
 
+/// Default: the entities of the world at the opening.
+const DEFAULT_ENTITIES: u64 = 400;
+
+/// The most entities `--entities` takes: a world beyond would not fit the memory of a machine.
+const MAX_ENTITIES_ARGUMENT: f64 = 100_000_000.0;
+
 /// The help the preview prints for `--help`.
 const USAGE: &str = "\
 p2-apercu: a window that shows a test card drawn on the processor and presented through Metal.
@@ -24,6 +30,8 @@ Options:
   --width <points>   width of the window at its opening, in points (default 1280)
   --height <points>  height of the window at its opening, in points (default 800)
   --pattern <name>   the pattern at the opening: card (default) or field
+  --entities <n>     the entities of the world at the opening (default 400; keys + and - change
+                     them by ten times)
   --self-test        resize, minimize, hide the window by itself, check every image, then close
                      (exit code 0 if every check passed)
   --help             print this help
@@ -45,6 +53,8 @@ pub(crate) struct Options {
     pub(crate) pattern: Pattern,
     /// Whether to run the self-test.
     pub(crate) self_test: bool,
+    /// The entities of the world at the opening.
+    pub(crate) entities: u64,
 }
 
 /// What the command line asks.
@@ -70,6 +80,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         height_points: DEFAULT_HEIGHT_POINTS,
         pattern: Pattern::Card,
         self_test: false,
+        entities: DEFAULT_ENTITIES,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -77,6 +88,15 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         match name.as_str() {
             "--help" | "-h" => return Ok(Parsed::Help),
             "--self-test" => options.self_test = true,
+            "--entities" => {
+                let value = positive(&name, arguments.next())?;
+                if value.fract() != 0.0 || value > MAX_ENTITIES_ARGUMENT {
+                    return Err(format!(
+                        "{name} needs a whole number up to {MAX_ENTITIES_ARGUMENT}"
+                    ));
+                }
+                options.entities = value as u64;
+            }
             "--seconds" => options.seconds = Some(positive(&name, arguments.next())?),
             "--width" => options.width_points = positive(&name, arguments.next())?,
             "--height" => options.height_points = positive(&name, arguments.next())?,
@@ -141,6 +161,12 @@ mod tests {
             panic!("the self-test is read");
         };
         assert!(options.self_test);
+        assert_eq!(options.entities, DEFAULT_ENTITIES);
+        let Ok(Parsed::Run(options)) = parse(words("--entities 40000")) else {
+            panic!("the entities are read");
+        };
+        assert_eq!(options.entities, 40_000);
+        assert!(parse(words("--entities 1.5")).is_err());
     }
 
     #[test]

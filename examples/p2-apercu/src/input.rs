@@ -11,6 +11,13 @@ pub(crate) enum Action {
     Quit,
     /// Show the next pattern: Space.
     NextPattern,
+    /// Ten times the entities: `+` (or `=`, its key without Shift), the `+` of the keypad, the
+    /// up arrow.
+    MoreEntities,
+    /// A tenth of the entities: `-`, the `-` of the keypad, the down arrow.
+    FewerEntities,
+    /// Stop the world, or start it again: P.
+    TogglePause,
     /// Nothing.
     Nothing,
 }
@@ -29,8 +36,28 @@ pub(crate) fn key_action(
         Action::Quit
     } else if *logical == Key::Named(NamedKey::Space) {
         Action::NextPattern
+    } else if *logical == Key::Named(NamedKey::ArrowUp)
+        || physical == PhysicalKey::Code(KeyCode::NumpadAdd)
+        || is_character(logical, &["+", "="])
+    {
+        Action::MoreEntities
+    } else if *logical == Key::Named(NamedKey::ArrowDown)
+        || physical == PhysicalKey::Code(KeyCode::NumpadSubtract)
+        || is_character(logical, &["-"])
+    {
+        Action::FewerEntities
+    } else if physical == PhysicalKey::Code(KeyCode::KeyP) {
+        Action::TogglePause
     } else {
         Action::Nothing
+    }
+}
+
+/// Whether `key` gives one of `characters`.
+fn is_character(key: &Key, characters: &[&str]) -> bool {
+    match key {
+        Key::Character(text) => characters.contains(&text.as_str()),
+        _ => false,
     }
 }
 
@@ -78,6 +105,29 @@ mod tests {
         assert_eq!(
             key_action(&q, q_place, ModifiersState::CONTROL),
             Action::Nothing
+        );
+        for more in [
+            key_action(&Key::Character("+".into()), elsewhere, none),
+            key_action(&Key::Character("=".into()), elsewhere, none),
+            key_action(&Key::Named(NamedKey::ArrowUp), elsewhere, none),
+            key_action(&q, PhysicalKey::Code(KeyCode::NumpadAdd), none),
+        ] {
+            assert_eq!(more, Action::MoreEntities);
+        }
+        for fewer in [
+            key_action(&Key::Character("-".into()), elsewhere, none),
+            key_action(&Key::Named(NamedKey::ArrowDown), elsewhere, none),
+            key_action(&q, PhysicalKey::Code(KeyCode::NumpadSubtract), none),
+        ] {
+            assert_eq!(fewer, Action::FewerEntities);
+        }
+        assert_eq!(
+            key_action(
+                &Key::Character("p".into()),
+                PhysicalKey::Code(KeyCode::KeyP),
+                none
+            ),
+            Action::TogglePause
         );
         // Space goes through the patterns and comes back.
         assert_eq!(Pattern::Card.next(), Pattern::Field);

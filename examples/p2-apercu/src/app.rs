@@ -5,6 +5,7 @@
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
+use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
 
 use raw_window_handle::HasWindowHandle;
@@ -25,7 +26,7 @@ use crate::overlay::Overlay;
 use crate::presenter::{self, Presenter, Shown};
 use crate::selftest::{Next, Order, SelfTest};
 use crate::snapshot;
-use crate::swarm::Swarm;
+use crate::swarm::{BASE_ENTITIES, Swarm};
 
 /// The title of the window, before the figures.
 const TITLE: &str = "Trillion3D Desktop";
@@ -42,6 +43,15 @@ const TITLE_BYTES: usize = 256;
 /// The period of the screen assumed until the screen gives its own (60 images a second), in
 /// milliseconds: it only sets the scale of the graph.
 const ASSUMED_PERIOD_MS: f32 = 1000.0 / 60.0;
+
+/// The factor between two numbers of entities, at a key.
+const ENTITY_FACTOR: u64 = 10;
+
+/// The most entities a key asks for: four million. On the machine of measure (M2 Max, under a load
+/// of 75), a world of that size is made in about a second off the image, its step takes 7 ms on one
+/// thread and the drawing of its squares by the processor 23 ms: about 31 images a second. Ten times
+/// more would show three images a second.
+const MAX_ENTITIES: u64 = 4_000_000;
 
 /// Fixed (unit): millihertz in a hertz, and milliseconds in a second.
 const MILLI: f32 = 1000.0;
@@ -192,6 +202,10 @@ struct Running {
     overlay: Overlay,
     /// The world of the swarm, one step per image.
     swarm: Swarm,
+    /// The world being made on a thread of its own, if one is: its entities, and where it comes.
+    making: Option<(u64, Receiver<Result<Swarm, String>>)>,
+    /// The rate of the screen, which a world numbers its steps at.
+    rate_hz: Option<u32>,
     /// The period of the screen of the window, in milliseconds.
     period_ms: f32,
     title: Title,
@@ -212,6 +226,57 @@ impl Running {
             && size.height > 0
             && self.window.is_minimized() != Some(true)
             && self.window.is_visible() != Some(false)
+    }
+
+    /// Starts making a world of the entities of this one, times `times`, divided by `divided`,
+    /// between [`BASE_ENTITIES`] and [`MAX_ENTITIES`], on a thread of its own: off the image, never
+    /// during one. One at a time; the same number, nothing.
+    fn make_world(&mut self, times: u64, divided: u64) {
+        if self.making.is_some() {
+            return;
+        }
+        let entities = (self.swarm.entities().saturating_mul(times) / divided)
+            .clamp(BASE_ENTITIES, MAX_ENTITIES);
+        if entities == self.swarm.entities() {
+            return;
+        }
+        let (sender, receiver) = sync_channel(1);
+        let rate_hz = self.rate_hz;
+        let started = std::thread::Builder::new()
+            .name("swarm-maker".to_owned())
+            .spawn(move || {
+                let _ = sender.send(Swarm::new(entities, rate_hz));
+            });
+        match started {
+            Ok(_) => self.making = Some((entities, receiver)),
+            Err(error) => eprintln!("p2-apercu: a world of {entities} entities: {error}"),
+        }
+    }
+
+    /// Takes the world made, if it is ready, in place of this one, which ends on a thread of its
+    /// own (the end of millions of entities takes a while). One receive, which never waits.
+    fn take_made_world(&mut self) -> Result<(), String> {
+        let Some((_, receiver)) = &self.making else {
+            return Ok(());
+        };
+        let made = match receiver.try_recv() {
+            Err(TryRecvError::Empty) => return Ok(()),
+            Err(TryRecvError::Disconnected) => Err("the maker of a world stopped".to_owned()),
+            Ok(made) => made,
+        };
+        self.making = None;
+        let mut made = made?;
+        if self.swarm.paused() {
+            made.toggle_pause();
+        }
+        let before = std::mem::replace(&mut self.swarm, made);
+        let ended = std::thread::Builder::new()
+            .name("swarm-ender".to_owned())
+            .spawn(move || drop(before));
+        if let Err(error) = ended {
+            eprintln!("p2-apercu: the end of a world: {error}");
+        }
+        Ok(())
     }
 
     /// The size of the image composed last, in pixels.
@@ -235,6 +300,7 @@ impl Running {
         } else {
             (0.0, 0.0)
         };
+        let (world_ms, squares_ms) = self.swarm.take_times_ms();
         let extent = self.presenter.extent();
         self.title.text.clear();
         let _ = write!(
@@ -252,7 +318,10 @@ impl Running {
             mean_ms,
             worst_ms: millis(self.title.worst),
             entities: self.swarm.entities(),
-            paused: false,
+            making: self.making.as_ref().map(|(entities, _)| *entities),
+            world_ms,
+            squares_ms,
+            paused: self.swarm.paused(),
         };
         self.banner.update(BANNER_NAME, &figures);
         self.title.since = now;
@@ -345,7 +414,7 @@ impl App {
             .current_monitor()
             .and_then(|monitor| monitor.refresh_rate_millihertz())
             .map(|millihertz| (millihertz as f32 / MILLI).round() as u32);
-        let swarm = Swarm::new(rate_hz)?;
+        let swarm = Swarm::new(self.options.entities, rate_hz)?;
         Ok(Running {
             presenter,
             window,
@@ -356,6 +425,8 @@ impl App {
             frame: Canvas::with_capacity(largest_pixels),
             overlay: Overlay::new(),
             swarm,
+            making: None,
+            rate_hz,
             period_ms,
             title: Title {
                 since: Instant::now(),
@@ -399,6 +470,7 @@ impl App {
             running.card_drawn = true;
         }
         running.frame.copy_from(&running.card);
+        running.take_made_world()?;
         running.swarm.step_and_draw(&mut running.frame, scale)?;
         running
             .overlay
@@ -413,6 +485,7 @@ impl App {
                     PhysicalSize::new(surface.width, surface.height),
                     window_size,
                     running.showing(),
+                    running.swarm.entities(),
                 ),
                 Shown::NoImage => test.missed(),
                 Shown::InFlight => {}
@@ -431,7 +504,8 @@ impl App {
         Ok(())
     }
 
-    /// A key pressed: Escape or Cmd+Q closes, Space changes the pattern.
+    /// A key pressed: Escape or Cmd+Q closes, Space changes the pattern, `+` and `-` (and the
+    /// arrows up and down) change the entities by ten times, P pauses the world.
     fn key(&mut self, event_loop: &ActiveEventLoop, logical: &Key, physical: PhysicalKey) {
         let Some(running) = self.running.as_mut() else {
             return;
@@ -442,6 +516,9 @@ impl App {
                 running.pattern = running.pattern.next();
                 running.card_drawn = false;
             }
+            Action::MoreEntities => running.make_world(ENTITY_FACTOR, 1),
+            Action::FewerEntities => running.make_world(1, ENTITY_FACTOR),
+            Action::TogglePause => running.swarm.toggle_pause(),
             Action::Nothing => {}
         }
     }
@@ -456,10 +533,21 @@ impl App {
     /// A turn of the self-test, if one runs: its order given to the window, its end, or its
     /// failure. Gives the instant it waits for, if any.
     fn self_test_turn(&mut self, event_loop: &ActiveEventLoop, now: Instant) -> Option<Instant> {
+        // Passed or failed, the test says it once; the loop then ends.
+        if self.self_test_passed || self.failure.is_some() {
+            return None;
+        }
         let (Some(test), Some(running)) = (self.self_test.as_mut(), self.running.as_ref()) else {
             return None;
         };
         match test.next(now, running.showing()) {
+            Next::Apply(Order::Entities(entities)) => {
+                if let Some(running) = self.running.as_mut() {
+                    let current = running.swarm.entities();
+                    running.make_world(entities, current);
+                }
+                None
+            }
             Next::Apply(order) => {
                 apply(&running.window, order);
                 None
@@ -472,7 +560,7 @@ impl App {
                         println!(
                             "p2-apercu: self-test passed: {steps} steps, {} sizes shown and \
                              checked image by image, minimized and restored, hidden and shown, \
-                             back to {}x{} pixels",
+                             ten times the entities and back, back to {}x{} pixels",
                             test.sizes_reached(),
                             test.start_size().width,
                             test.start_size().height,
@@ -520,13 +608,15 @@ impl App {
             }
         }
         let extent = running.presenter.extent();
+        let (world_ms, squares_ms) = running.swarm.mean_times_ms();
         let span = self.stats.span().as_secs_f64();
         let per_second = self.stats.per_second();
         println!(
             "p2-apercu: {} images presented in {span:.2} s ({per_second:.1} per second); \
              frame time mean {:.2} ms, worst {:.2} ms; screen period {:.2} ms; \
              image {}x{} pixels; adapter {}; {}; \
-             skipped {} (GPU still reading), {} (no image from the surface)",
+             skipped {} (GPU still reading), {} (no image from the surface); \
+             {} entities, world step {world_ms:.2} ms, squares {squares_ms:.2} ms",
             self.stats.presented,
             millis(self.stats.mean()),
             millis(self.stats.worst),
@@ -537,6 +627,7 @@ impl App {
             api_name(running.presenter.api()),
             self.stats.in_flight,
             self.stats.no_image,
+            running.swarm.entities(),
         );
         drop(running);
     }
@@ -557,7 +648,8 @@ impl ApplicationHandler for App {
                 if self.options.self_test {
                     let size = running.window.inner_size();
                     let scale = running.window.scale_factor();
-                    self.self_test = Some(SelfTest::new(size, scale, now));
+                    let entities = running.swarm.entities();
+                    self.self_test = Some(SelfTest::new(size, scale, entities, now));
                 }
                 self.running = Some(running);
             }
@@ -665,6 +757,8 @@ fn apply(window: &Window, order: Order) {
         }
         Order::Minimize(minimized) => window.set_minimized(minimized),
         Order::Show(visible) => window.set_visible(visible),
+        // Given to the swarm by the turn of the self-test, not to the window.
+        Order::Entities(_) => {}
     }
 }
 
