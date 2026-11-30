@@ -322,17 +322,15 @@ impl GpuDevice {
 
 impl MemoryGroup {
     /// Its key, in the order the groups are kept: the rank of the kind, the number of the
-    /// account, the handle of the heap.
-    fn key(&self) -> (u8, u64) {
+    /// account, the handle of the heap. The groups of one call are of one grouping, so the
+    /// keys of two groupings are never compared.
+    fn key(&self) -> u64 {
         match self {
-            Self::Kind(kind, _) => (0, u64::try_from(kind.rank()).unwrap_or(u64::MAX)),
-            Self::Account(account, _) => (1, u64::from(account.raw())),
+            Self::Kind(kind, _) => u64::try_from(kind.rank()).unwrap_or(u64::MAX),
+            Self::Account(account, _) => u64::from(account.raw()),
             Self::Heap(heap, _) => {
                 let raw = heap.raw();
-                (
-                    2,
-                    u64::from(raw.index()) << u32::BITS | u64::from(raw.generation().get()),
-                )
+                u64::from(raw.index()) << u32::BITS | u64::from(raw.generation().get())
             }
         }
     }
