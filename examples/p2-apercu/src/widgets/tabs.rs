@@ -721,7 +721,8 @@ impl NavList {
             let ground = if index == chosen {
                 Some(look.accent_soft)
             } else {
-                (self.choice.hover() == Some(index)).then_some(look.surface)
+                // Under the pointer, the ground of a panel: darker than the window's.
+                (self.choice.hover() == Some(index)).then_some(look.panel)
             };
             if let Some(ground) = ground {
                 paint::rounded(canvas, line, look.radius_small, Some(ground), None);

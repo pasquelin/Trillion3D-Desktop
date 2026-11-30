@@ -863,8 +863,15 @@ fn a_list_of_a_window_shows_its_choice_soft_and_the_glyph_of_each_kind_in_its_co
         [(Some(Icon::Cube), "Scène"), (Some(Icon::Cube), "Matière")];
     let tint = rgb(0xcb, 0x8f, 0xde);
     let mut canvas = canvas(look.nav.0 as u32, 200);
-    canvas.fill(0, 0, look.nav.0, 200, look.panel);
-    NavList::default().draw_tinted(
+    canvas.fill(0, 0, look.nav.0, 200, look.chassis);
+    // The pointer over the second line: its ground darkens to the panel's.
+    let mut nav = NavList::default();
+    let over = (
+        (look.nav.0 / 2) as f32,
+        (look.nav.1 + look.control + look.menu_gap + look.control / 2) as f32,
+    );
+    nav.event(Event::Move(over, NONE), &look, rect, (&items, 0));
+    nav.draw_tinted(
         &mut canvas,
         (&text, &look),
         rect,
@@ -883,6 +890,11 @@ fn a_list_of_a_window_shows_its_choice_soft_and_the_glyph_of_each_kind_in_its_co
     let tinted = (x..x + look.nav.0 / 3)
         .any(|px| (second..second + look.control).any(|py| canvas.pixel(px, py) == Some(tint)));
     assert!(tinted, "the glyph in the color of its kind");
+    assert_eq!(
+        canvas.pixel(x + look.nav.0 - 3 * look.nav.1, second + look.control / 2),
+        Some(look.panel),
+        "under the pointer"
+    );
 }
 
 #[test]
