@@ -26,11 +26,9 @@ pub(crate) const VIEWPORT_LINE_MAJOR: Pixel = rgb(0x5a, 0x5e, 0x66);
 /// Text, and text that names or helps (a label, the status bar, what is at rest).
 pub(crate) const TEXT: Pixel = rgb(0xdf, 0xe1, 0xe5);
 pub(crate) const MUTED: Pixel = rgb(0x91, 0x95, 0x9b);
-/// Text of what cannot be played now: the text at 40 % over a control.
-pub(crate) const DISABLED: Pixel = rgb(0x6c, 0x6e, 0x71);
 
 /// The accent: what is chosen in the view, a lit control; text on it.
-pub(crate) const ACCENT: Pixel = rgb(0x34, 0x6e, 0xf2);
+pub(crate) const ACCENT: Pixel = rgb(0x35, 0x74, 0xf0);
 pub(crate) const ACCENT_CONTENT: Pixel = rgb(0xff, 0xff, 0xff);
 /// The row chosen in a list: the accent at 55 % over a panel, never a second opaque blue.
 pub(crate) const ACCENT_SOFT: Pixel = rgb(0x28, 0x48, 0x92);
@@ -67,6 +65,92 @@ pub(crate) const BUTTON_PADDING: f64 = 12.0;
 pub(crate) const RADIUS_SMALL: f64 = 4.0;
 pub(crate) const RADIUS_MIDDLE: f64 = 6.0;
 pub(crate) const RADIUS_LARGE: f64 = 10.0;
+
+/// The colour of the one button that creates (the « + » of the rail), and of the text on it.
+pub(crate) const CREATE: Pixel = rgb(0x12, 0xb6, 0x00);
+pub(crate) const CREATE_CONTENT: Pixel = rgb(0x12, 0x18, 0x0f);
+
+/// The tints of the kinds, carried by their icons alone (§2.4): 3D and scenes, the files of
+/// code and data, audio, effects, controls, animation; the light, the camera, the player.
+pub(crate) const TINT_SCENE: Pixel = rgb(0xca, 0x9f, 0x47);
+pub(crate) const TINT_DATA: Pixel = rgb(0xa2, 0xbc, 0xd5);
+pub(crate) const TINT_AUDIO: Pixel = rgb(0x37, 0xbe, 0x37);
+pub(crate) const TINT_EFFECTS: Pixel = rgb(0xff, 0xbe, 0xd5);
+pub(crate) const TINT_CONTROLS: Pixel = rgb(0x65, 0xa7, 0xfd);
+pub(crate) const TINT_ANIMATION: Pixel = rgb(0x91, 0xf6, 0xa1);
+pub(crate) const TINT_LIGHT: Pixel = rgb(0xe8, 0xb8, 0x3a);
+pub(crate) const TINT_CAMERA: Pixel = rgb(0xe0, 0x5a, 0x4f);
+pub(crate) const TINT_PLAYER: Pixel = rgb(0x5b, 0x8d, 0xef);
+pub(crate) const TINT_TRIGGER: Pixel = rgb(0x3f, 0xb9, 0x8a);
+pub(crate) const TINT_GROUP: Pixel = rgb(0xa0, 0xa4, 0xab);
+/// The tile under the icon of a row of the palette: the tint at this share over the panel.
+pub(crate) const TILE_SHARE: u8 = 40;
+
+/// The sky of the view, at its top and at its horizon.
+pub(crate) const SKY_TOP: Pixel = rgb(0x3d, 0x55, 0x75);
+pub(crate) const SKY_HORIZON: Pixel = rgb(0x8c, 0x9c, 0xb0);
+/// The light of everywhere, and of the sun, on a face of a box.
+pub(crate) const AMBIENT: f32 = 0.38;
+pub(crate) const DIFFUSE: f32 = 0.62;
+
+/// The row of the header (the line of the title of the window and its gutter).
+pub(crate) const HEADER_ROW: f64 = 46.0;
+/// The room the three buttons of the window take at the start of the header, when the header is
+/// the bar of the title of the window (macOS).
+pub(crate) const WINDOW_BUTTONS: f64 = 78.0;
+/// A rail of icons, its button, and the size of its icons.
+pub(crate) const RAIL: f64 = 44.0;
+pub(crate) const RAIL_BUTTON: f64 = 32.0;
+pub(crate) const RAIL_ICON: f64 = 20.0;
+/// The columns: the left one, the right one; the height of the low zone.
+pub(crate) const LEFT_COLUMN: f64 = 295.0;
+pub(crate) const RIGHT_COLUMN: f64 = 422.0;
+pub(crate) const LOW_ZONE: f64 = 220.0;
+/// The least a column or the low zone takes once resized.
+pub(crate) const COLUMN_LEAST: f64 = 140.0;
+/// The share of the right column its top half takes.
+pub(crate) const RIGHT_SPLIT: f64 = 0.5;
+/// The band of the tabs of documents.
+pub(crate) const TAB: f64 = 36.0;
+/// A row of a name and a line under it (the palette), and the tile of its icon.
+pub(crate) const ROW_STACKED: f64 = 46.0;
+pub(crate) const TILE: f64 = 28.0;
+/// One step of the indent of a tree.
+pub(crate) const INDENT: f64 = 12.0;
+/// A button in a row of a list (the eye).
+pub(crate) const CONTROL_INLINE: f64 = 20.0;
+/// Icons: in a menu or a row, on a button of a toolbar, on a tile.
+pub(crate) const ICON_SMALL: f64 = 14.0;
+pub(crate) const ICON_BAR: f64 = 16.0;
+pub(crate) const ICON_TINY: f64 = 12.0;
+/// An empty panel: its icon.
+pub(crate) const ICON_EMPTY: f64 = 32.0;
+/// A menu: its least width.
+pub(crate) const MENU_LEAST: f64 = 176.0;
+/// The space inside a menu, around its rows; inside a toolbar.
+pub(crate) const MENU_PADDING: f64 = 4.0;
+/// A search in a line of title, at most.
+pub(crate) const HEADER_SEARCH: f64 = 260.0;
+/// The column of the folders of the files.
+pub(crate) const FOLDER_COLUMN: f64 = 200.0;
+/// The columns of the list of the files, from the right: modified, size, type.
+pub(crate) const FILE_COLUMNS: [f64; 3] = [100.0, 60.0, 300.0];
+/// The tripod of the axes of the view: half its size, its arms, the ball at the end of an arm.
+pub(crate) const TRIPOD_HALF: f64 = 24.0;
+pub(crate) const TRIPOD_ARM: f64 = 16.0;
+pub(crate) const TRIPOD_BALL: f64 = 5.5;
+/// The lists to choose from in the bars: the category of the palette, the order of the tree,
+/// the order of the files.
+pub(crate) const CATEGORY_WIDTH: f64 = 100.0;
+pub(crate) const ORDER_WIDTH: f64 = 140.0;
+pub(crate) const SORT_WIDTH: f64 = 120.0;
+/// The tick of a row of a menu that is on.
+pub(crate) const TICK_DOT: f64 = 6.0;
+/// A switch: its width and its height.
+pub(crate) const TOGGLE_WIDTH: f64 = 26.0;
+pub(crate) const TOGGLE_HEIGHT: f64 = 14.0;
+/// What is at rest stays dim: the share of a grey control that is not in the engine yet.
+pub(crate) const DIM_SHARE: u8 = 102;
 
 /// The width of an edge or a rule, in pixels.
 pub(crate) const EDGE_PIXELS: i64 = 1;

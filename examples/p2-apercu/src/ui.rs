@@ -1,0 +1,595 @@
+//! The pieces every panel of the window is drawn with, in the style of the editor
+//! (`docs/references/trillion3d-interface.md`, §2 to §4): the card of a panel and its line of
+//! title (§3.1), a button with an icon (§4.1), a search and a list to choose from as they look at
+//! rest (§4.2), the head of a section (§4.4), a switch, a rule. Drawn at once into a canvas, in
+//! points turned into pixels at the density; every piece the mouse can play is noted with what
+//! it plays ([`Hit`]), so that what is clicked is what is drawn.
+
+use t3dd_ecs::EntityHandle;
+
+use crate::canvas::{Canvas, Pixel, mix};
+use crate::command::Action;
+use crate::icons::{self, Icon};
+use crate::labels::{Label, Language};
+use crate::session::PanelId;
+use crate::text::{Cut, Style, Text};
+use crate::theme;
+
+/// A rectangle of the image, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Rect {
+    pub(crate) x: i64,
+    pub(crate) y: i64,
+    pub(crate) width: i64,
+    pub(crate) height: i64,
+}
+
+impl Rect {
+    pub(crate) const fn new(x: i64, y: i64, width: i64, height: i64) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// Its right edge, outside it.
+    pub(crate) fn right(&self) -> i64 {
+        self.x + self.width
+    }
+
+    /// Its bottom edge, outside it.
+    pub(crate) fn bottom(&self) -> i64 {
+        self.y + self.height
+    }
+
+    /// Whether the point `x`, `y` of the image, in pixels, is in it.
+    pub(crate) fn contains(&self, x: f64, y: f64) -> bool {
+        let (x, y) = (x.floor(), y.floor());
+        x >= self.x as f64
+            && x < self.right() as f64
+            && y >= self.y as f64
+            && y < self.bottom() as f64
+    }
+
+    /// Whether it lies within `outer`.
+    pub(crate) fn within(&self, outer: &Self) -> bool {
+        self.x >= outer.x
+            && self.y >= outer.y
+            && self.right() <= outer.right()
+            && self.bottom() <= outer.bottom()
+    }
+
+    /// Whether it and `other` share a pixel.
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
+        self.x < other.right()
+            && other.x < self.right()
+            && self.y < other.bottom()
+            && other.y < self.bottom()
+    }
+
+    /// Its middle, in pixels.
+    pub(crate) fn middle(&self) -> (f64, f64) {
+        (
+            self.x as f64 + self.width as f64 / 2.0,
+            self.y as f64 + self.height as f64 / 2.0,
+        )
+    }
+
+    /// It, less `inset` pixels on every side.
+    pub(crate) fn inset(&self, inset: i64) -> Self {
+        Self::new(
+            self.x + inset,
+            self.y + inset,
+            (self.width - 2 * inset).max(0),
+            (self.height - 2 * inset).max(0),
+        )
+    }
+
+    /// Its band of `height` pixels from its top, and the rest under it.
+    pub(crate) fn split_top(&self, height: i64) -> (Self, Self) {
+        let height = height.clamp(0, self.height);
+        (
+            Self::new(self.x, self.y, self.width, height),
+            Self::new(self.x, self.y + height, self.width, self.height - height),
+        )
+    }
+}
+
+/// A section that folds, in a panel: the panel and the section's place in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Fold {
+    pub(crate) panel: PanelId,
+    pub(crate) section: u8,
+}
+
+/// What a piece the mouse can play does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Hit {
+    /// Calls a command.
+    Act(Action),
+    /// Opens the menu of this place in the bar of menus.
+    Menu(usize),
+    /// Plays the row of this place in the menu open.
+    MenuRow(usize),
+    /// Folds or unfolds a section.
+    Fold(Fold),
+    /// Chooses an entity of the tree, or unfolds the root of the tree.
+    Row(EntityHandle),
+    RootFold,
+    /// Drags the edge of a zone to resize it.
+    Edge(Edge),
+}
+
+/// An edge between zones that a drag moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Edge {
+    /// The right edge of the left column.
+    Left,
+    /// The left edge of the right column.
+    Right,
+    /// The top edge of the low zone.
+    Low,
+    /// The edge between the two halves of the right column.
+    Split,
+}
+
+/// How a button looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Look {
+    /// At rest.
+    Resting,
+    /// Under the mouse.
+    Hovered,
+    /// Held down under the mouse.
+    Pressed,
+}
+
+/// The pieces drawn that the mouse can play, the one under it, and the one held.
+#[derive(Debug)]
+pub(crate) struct Ui {
+    /// The pieces of the layer, and those drawn over the view (its bars, an open menu): the
+    /// latter are over the former.
+    under: Vec<(Rect, Hit)>,
+    over: Vec<(Rect, Hit)>,
+    pub(crate) hovered: Option<Hit>,
+    pub(crate) pressed: Option<Hit>,
+}
+
+/// The pieces a layer holds at most: room reserved once.
+const HITS: usize = 512;
+
+impl Ui {
+    pub(crate) fn new() -> Self {
+        Self {
+            under: Vec::with_capacity(HITS),
+            over: Vec::with_capacity(HITS),
+            hovered: None,
+            pressed: None,
+        }
+    }
+
+    /// The layer is painted again: its pieces are noted again.
+    pub(crate) fn begin_under(&mut self) {
+        self.under.clear();
+    }
+
+    /// The pieces over the view are drawn again.
+    pub(crate) fn begin_over(&mut self) {
+        self.over.clear();
+    }
+
+    /// The piece under the point `at`, if any: those over the view first, the last drawn first.
+    pub(crate) fn at(&self, (x, y): (f64, f64)) -> Option<Hit> {
+        self.over
+            .iter()
+            .rev()
+            .chain(self.under.iter().rev())
+            .find(|(rect, _)| rect.contains(x, y))
+            .map(|(_, hit)| *hit)
+    }
+
+    /// Where the piece `hit` is drawn, if it is.
+    pub(crate) fn rect_of(&self, hit: Hit) -> Option<Rect> {
+        self.over
+            .iter()
+            .chain(self.under.iter())
+            .find(|(_, drawn)| *drawn == hit)
+            .map(|(rect, _)| *rect)
+    }
+
+    /// The row of rank `rank` among the rows of the tree drawn, and its entity.
+    pub(crate) fn rect_of_row(&self, rank: usize) -> Option<(Rect, EntityHandle)> {
+        self.under
+            .iter()
+            .filter_map(|(rect, hit)| match hit {
+                Hit::Row(entity) => Some((*rect, *entity)),
+                _ => None,
+            })
+            .nth(rank)
+    }
+
+    /// How the piece `hit` looks now.
+    pub(crate) fn look(&self, hit: Hit) -> Look {
+        match (self.hovered == Some(hit), self.pressed == Some(hit)) {
+            (true, true) => Look::Pressed,
+            (true, false) => Look::Hovered,
+            (false, _) => Look::Resting,
+        }
+    }
+}
+
+/// Where a piece is drawn: under the view's bars (the layer) or over them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layer {
+    Under,
+    Over,
+}
+
+/// What draws: the canvas, the text, the density, the language, and the pieces noted.
+pub(crate) struct Paint<'a> {
+    pub(crate) canvas: &'a mut Canvas,
+    pub(crate) text: &'a Text,
+    pub(crate) scale: f64,
+    pub(crate) language: Language,
+    pub(crate) ui: &'a mut Ui,
+    pub(crate) layer: Layer,
+}
+
+/// The state of a button with an icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Tool {
+    /// Its tool is armed, or its panel open: a raised ground.
+    pub(crate) active: bool,
+    /// Filled with the accent.
+    pub(crate) accented: bool,
+    /// Not in the engine yet: dim, and the mouse does nothing on it.
+    pub(crate) inert: bool,
+}
+
+impl Paint<'_> {
+    /// The pixels of `points` points.
+    pub(crate) fn p(&self, points: f64) -> i64 {
+        theme::px(points, self.scale)
+    }
+
+    /// The words of `label`.
+    pub(crate) fn word(&self, label: Label) -> &'static str {
+        label.text(self.language)
+    }
+
+    /// Notes `rect` as playing `hit`.
+    pub(crate) fn note(&mut self, rect: Rect, hit: Hit) {
+        match self.layer {
+            Layer::Under => self.ui.under.push((rect, hit)),
+            Layer::Over => self.ui.over.push((rect, hit)),
+        }
+    }
+
+    pub(crate) fn fill(&mut self, rect: Rect, color: Pixel) {
+        self.canvas
+            .fill(rect.x, rect.y, rect.width, rect.height, color);
+    }
+
+    /// Fills `rect` rounded by `radius` points.
+    pub(crate) fn round(&mut self, rect: Rect, radius: f64, color: Pixel) {
+        let radius = self.p(radius);
+        self.canvas
+            .fill_rounded((rect.x, rect.y, rect.width, rect.height), radius, color);
+    }
+
+    /// Fills `rect` rounded by `radius` points with an edge of one pixel of `edge`.
+    pub(crate) fn edged(&mut self, rect: Rect, radius: f64, ground: Pixel, edge: Pixel) {
+        self.round(rect, radius, edge);
+        let inner = rect.inset(theme::EDGE_PIXELS);
+        let radius = (self.p(radius) - theme::EDGE_PIXELS).max(0);
+        self.canvas.fill_rounded(
+            (inner.x, inner.y, inner.width, inner.height),
+            radius,
+            ground,
+        );
+    }
+
+    /// A rule across, one pixel high.
+    pub(crate) fn rule(&mut self, x: i64, y: i64, width: i64) {
+        self.canvas
+            .fill(x, y, width, theme::EDGE_PIXELS, theme::BORDER);
+    }
+
+    /// `icon` of `size` points, its top left at `x`, `y`.
+    pub(crate) fn icon(&mut self, icon: Icon, (x, y): (i64, i64), size: f64, color: Pixel) {
+        let size = self.p(size);
+        icons::draw(self.canvas, icon, x, y, size, color);
+    }
+
+    /// `icon` of `size` points in the middle of `rect`.
+    pub(crate) fn icon_in(&mut self, icon: Icon, rect: Rect, size: f64, color: Pixel) {
+        let side = self.p(size);
+        let at = (
+            rect.x + (rect.width - side) / 2,
+            rect.y + (rect.height - side) / 2,
+        );
+        icons::draw(self.canvas, icon, at.0, at.1, side, color);
+    }
+
+    /// Writes `words` in `style` from `x`, in the middle of the band `y`, `height` high, within
+    /// `room` pixels (an ellipsis past it); where it ends.
+    pub(crate) fn write(
+        &mut self,
+        (x, y, height): (i64, i64, i64),
+        style: Style,
+        color: Pixel,
+        words: &str,
+        room: i64,
+    ) -> i64 {
+        let top = self.text.centred(style, y, height);
+        self.text.draw_within(
+            self.canvas,
+            (x, top),
+            style,
+            color,
+            words,
+            room.max(0),
+            Cut::End,
+        )
+    }
+
+    /// Writes `words` ending at `right`, in the middle of the band `y`, `height` high.
+    pub(crate) fn write_right(
+        &mut self,
+        (right, y, height): (i64, i64, i64),
+        style: Style,
+        color: Pixel,
+        words: &str,
+    ) -> i64 {
+        let top = self.text.centred(style, y, height);
+        let x = right - self.text.width(style, words);
+        self.text.draw(self.canvas, (x, top), style, color, words);
+        x
+    }
+
+    /// The width of `words` in `style`, in pixels.
+    pub(crate) fn width(&self, style: Style, words: &str) -> i64 {
+        self.text.width(style, words)
+    }
+
+    /// A square button with an icon (§4.1, `ToolButton`) at `rect`, playing `hit` unless inert:
+    /// transparent and `muted` at rest; `elevated` and `text` under the mouse or active; the
+    /// accent when accented or held.
+    pub(crate) fn tool(&mut self, rect: Rect, hit: Hit, icon: Icon, size: f64, state: Tool) {
+        let look = if state.inert {
+            Look::Resting
+        } else {
+            self.note(rect, hit);
+            self.ui.look(hit)
+        };
+        let (ground, ink) = if state.accented || look == Look::Pressed {
+            (Some(theme::ACCENT), theme::ACCENT_CONTENT)
+        } else if state.active || look == Look::Hovered {
+            (Some(theme::ELEVATED), theme::TEXT)
+        } else {
+            (None, theme::MUTED)
+        };
+        if let Some(ground) = ground {
+            self.round(rect, theme::RADIUS_MIDDLE, ground);
+        }
+        let ink = if state.inert {
+            self.dim(ink, rect)
+        } else {
+            ink
+        };
+        self.icon_in(icon, rect, size, ink);
+    }
+
+    /// `ink` at the share of what is not in the engine yet, over the ground at the middle of
+    /// `rect`.
+    pub(crate) fn dim(&self, ink: Pixel, rect: Rect) -> Pixel {
+        let (x, y) = rect.middle();
+        let ground = self
+            .canvas
+            .pixel(rect.x, y as i64)
+            .or_else(|| self.canvas.pixel(x as i64, y as i64))
+            .unwrap_or(theme::PANEL);
+        mix(ground, ink, theme::DIM_SHARE)
+    }
+
+    /// The card of a panel at `rect` and its line of title (§3.1): the title in 13 points
+    /// semibold, its buttons at the end (fold, close), no rule under it. The body under the
+    /// line of title.
+    pub(crate) fn panel(&mut self, rect: Rect, panel: PanelId, title: Label, fold: bool) -> Rect {
+        self.round(rect, theme::RADIUS_LARGE, theme::PANEL);
+        let (head, body) = rect.split_top(self.p(theme::HEADER));
+        let button = self.p(theme::CONTROL);
+        let end = self.p(theme::INSET) - self.p(2.0);
+        let close = Rect::new(
+            head.right() - end - button,
+            head.y + (head.height - button) / 2,
+            button,
+            button,
+        );
+        self.tool(
+            close,
+            Hit::Act(Action::Panel(panel, false)),
+            Icon::Close,
+            theme::ICON_SMALL,
+            Tool::default(),
+        );
+        let mut buttons_left = close.x;
+        if fold {
+            let collapse = Rect::new(close.x - button, close.y, button, button);
+            self.tool(
+                collapse,
+                Hit::Fold(Fold {
+                    panel,
+                    section: u8::MAX,
+                }),
+                Icon::Collapse,
+                theme::ICON_SMALL,
+                Tool::default(),
+            );
+            buttons_left = collapse.x;
+        }
+        let start = head.x + self.p(theme::HEADER_START);
+        let words = self.word(title);
+        self.write(
+            (start, head.y, head.height),
+            Style::Title,
+            theme::TEXT,
+            words,
+            buttons_left - start,
+        );
+        body
+    }
+
+    /// A field of search at `rect` as it looks at rest (§4.2): `surface`, an edge, its
+    /// placeholder in `muted`.
+    pub(crate) fn search(&mut self, rect: Rect) {
+        self.edged(rect, theme::RADIUS_SMALL, theme::SURFACE, theme::BORDER);
+        let words = self.word(Label::Search);
+        let pad = self.p(theme::BUTTON_PADDING) + self.p(theme::INSET);
+        self.write(
+            (rect.x + pad, rect.y, rect.height),
+            Style::Label,
+            theme::MUTED,
+            words,
+            rect.width - 2 * pad,
+        );
+    }
+
+    /// A list to choose from at `rect`, closed (§4.2): `surface`, an edge, its value, a chevron
+    /// at its end; dim when it is not in the engine yet.
+    pub(crate) fn select(&mut self, rect: Rect, words: &str, inert: bool) {
+        self.edged(rect, theme::RADIUS_SMALL, theme::SURFACE, theme::BORDER);
+        let pad = self.p(theme::INSET) + self.p(2.0);
+        let chevron = self.p(theme::ICON_TINY);
+        let ink = if inert {
+            self.dim(theme::TEXT, rect)
+        } else {
+            theme::TEXT
+        };
+        let muted = if inert {
+            self.dim(theme::MUTED, rect)
+        } else {
+            theme::MUTED
+        };
+        self.write(
+            (rect.x + pad, rect.y, rect.height),
+            Style::Label,
+            ink,
+            words,
+            rect.width - 3 * pad - chevron,
+        );
+        let at = (
+            rect.right() - pad - chevron,
+            rect.y + (rect.height - chevron) / 2,
+        );
+        self.icon(Icon::ChevronDown, at, theme::ICON_TINY, muted);
+    }
+
+    /// The head of a section (§4.4) at `rect`: a chevron, its title in capitals 11 points
+    /// medium; a switch at its end when it has one. Plays `hit`.
+    pub(crate) fn section(
+        &mut self,
+        rect: Rect,
+        hit: Hit,
+        title: Label,
+        open: bool,
+        switch: Option<bool>,
+    ) {
+        self.note(rect, hit);
+        let pad = self.p(theme::INSET);
+        let chevron = if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        let side = self.p(theme::ICON_SMALL);
+        self.icon(
+            chevron,
+            (rect.x + pad, rect.y + (rect.height - side) / 2),
+            theme::ICON_SMALL,
+            theme::MUTED,
+        );
+        let x = rect.x + pad + side + pad;
+        let words = self.word(title);
+        let mut room = rect.right() - x - pad;
+        if let Some(on) = switch {
+            let toggle = self.toggle_rect(rect);
+            room = toggle.x - x - pad;
+            self.toggle(toggle, on, true);
+        }
+        self.write(
+            (x, rect.y, rect.height),
+            Style::Section,
+            theme::TEXT,
+            words,
+            room,
+        );
+    }
+
+    /// Where the switch of a line at `rect` goes: at its end.
+    fn toggle_rect(&self, rect: Rect) -> Rect {
+        let width = self.p(theme::TOGGLE_WIDTH);
+        let height = self.p(theme::TOGGLE_HEIGHT);
+        Rect::new(
+            rect.right() - self.p(theme::INSET) - width,
+            rect.y + (rect.height - height) / 2,
+            width,
+            height,
+        )
+    }
+
+    /// A switch at `rect`, on or off, dim when not in the engine yet (it does nothing then).
+    pub(crate) fn toggle(&mut self, rect: Rect, on: bool, inert: bool) {
+        let radius = rect.height as f64 / 2.0 / self.scale;
+        let ground = if on { theme::TEXT } else { theme::ELEVATED };
+        let ground = if inert {
+            self.dim(ground, rect)
+        } else {
+            ground
+        };
+        self.edged(rect, radius, ground, theme::BORDER);
+        let knob = rect.height - 2 * self.p(3.0);
+        let x = if on {
+            rect.right() - self.p(3.0) - knob
+        } else {
+            rect.x + self.p(3.0)
+        };
+        let ink = if on { theme::PANEL } else { theme::MUTED };
+        self.round(
+            Rect::new(x, rect.y + self.p(3.0), knob, knob),
+            knob as f64 / 2.0 / self.scale,
+            ink,
+        );
+    }
+
+    /// A line of property (§3.3) at `rect`: its name in `muted` in a column of 30 % (200 points
+    /// at most) with a rule at its end; the room of its control, after it.
+    pub(crate) fn property(&mut self, rect: Rect, name: Label) -> Rect {
+        let label_width =
+            ((rect.width as f64 * theme::LABEL_SHARE) as i64).min(self.p(theme::LABEL_MAX));
+        let gap = self.p(theme::GAP);
+        let words = self.word(name);
+        self.write(
+            (rect.x, rect.y, rect.height),
+            Style::Label,
+            theme::MUTED,
+            words,
+            label_width - gap,
+        );
+        self.canvas.fill(
+            rect.x + label_width,
+            rect.y,
+            theme::EDGE_PIXELS,
+            rect.height,
+            theme::BORDER,
+        );
+        Rect::new(
+            rect.x + label_width + gap,
+            rect.y,
+            rect.width - label_width - gap,
+            rect.height,
+        )
+    }
+}

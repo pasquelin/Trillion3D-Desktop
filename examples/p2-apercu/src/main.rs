@@ -1,6 +1,7 @@
-//! A preview, provisional: a real window that shows the world of the engine's ECS in 3D, composed
-//! on the processor (the engine has no renderer yet) and presented through the engine's bridge to
-//! Metal (`t3dd_metal_bridge`). It lives on a branch of
+//! A preview, provisional: a real window laid out as the editor, that shows a scene of the
+//! engine's ECS in 3D, composed on the processor (the engine has no renderer yet) and presented
+//! through the engine's bridge to Metal (`t3dd_metal_bridge`); every action is a command of the
+//! engine's registry (`t3dd_command`). It lives on a branch of
 //! its own and gives way to the example of the window of P2 once that one exists.
 //!
 //! Its values are named constants and arguments of its command line: it does not go through the
@@ -10,8 +11,6 @@
 mod app;
 #[cfg(target_os = "macos")]
 mod args;
-#[cfg(target_os = "macos")]
-mod browser;
 #[cfg(target_os = "macos")]
 mod canvas;
 #[cfg(target_os = "macos")]
@@ -27,27 +26,33 @@ mod icons;
 #[cfg(target_os = "macos")]
 mod input;
 #[cfg(target_os = "macos")]
-mod panel;
+mod labels;
+#[cfg(target_os = "macos")]
+mod panels;
 #[cfg(target_os = "macos")]
 mod presenter;
 #[cfg(target_os = "macos")]
-mod press;
-#[cfg(target_os = "macos")]
 mod selftest;
+#[cfg(target_os = "macos")]
+mod session;
+#[cfg(target_os = "macos")]
+mod shell;
 #[cfg(target_os = "macos")]
 mod snapshot;
 #[cfg(target_os = "macos")]
 mod space;
 #[cfg(target_os = "macos")]
-mod status;
-#[cfg(target_os = "macos")]
 mod swarm;
+#[cfg(target_os = "macos")]
+mod sysmenu;
 #[cfg(target_os = "macos")]
 mod text;
 #[cfg(target_os = "macos")]
 mod theme;
 #[cfg(target_os = "macos")]
-mod toolbar;
+mod ui;
+#[cfg(target_os = "macos")]
+mod viewbar;
 
 use std::process::ExitCode;
 

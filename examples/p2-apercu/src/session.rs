@@ -1,0 +1,330 @@
+//! The session of the editor and its host of commands: what every command reads and writes (the
+//! world of the scene, the state of the editor) and the engine's registry of commands
+//! (`t3dd_command`) that plays them. The window is a client of the registry: a key, a button, a
+//! row of a menu or a gesture of the mouse calls a command by its name (`Host::call`); the
+//! command is applied at the boundary of the next image (`Host::boundary`), on the session; its
+//! answer comes back in an envelope the log of the window reads (`Host::answers`).
+
+use std::any::{Any, TypeId};
+use std::num::NonZeroU32;
+
+use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex};
+use t3dd_command::{
+    AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin, CallRequest, CallSource,
+    CallTicket, Capabilities, CommandSettingsValues, Envelope, Grants, HostFacts, MAIN_TRACK,
+    NoDocuments, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
+    TrackCommands, WorldAccess, WorldRead,
+};
+use t3dd_ecs::EntityHandle;
+use t3dd_reflect::Reflect;
+
+use crate::command;
+use crate::history::History;
+use crate::space::Camera;
+use crate::swarm::Swarm;
+
+/// The module of the commands of the preview, as the registry knows it.
+pub(crate) const MODULE: &str = "preview";
+
+/// The modules the registry knows: the preview's.
+static DIRECTORY: &[KnownModule] = &[KnownModule {
+    name: ModuleName(MODULE),
+    extra_domains: &[],
+    hosts: HostSet::of(&HostKind::ALL),
+}];
+
+/// Fixed (identity): the seed of the session and the fingerprint of the project the registry is
+/// told; the preview has neither, these name it.
+const SESSION_SEED: u64 = 0x0a9e_2c00;
+const PROJECT_FINGERPRINT: u64 = 0x0a9e_2c01;
+
+/// The memory the settings of the registry may take, in bytes, at most.
+const SETTINGS_MEMORY_BYTES: u64 = 1 << 30;
+
+/// The number of the window, as a source of calls.
+const WINDOW_SOURCE: u32 = 1;
+
+/// The panels of the window, by their places in [`Editor::panels`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelId {
+    /// The palette of what to place, top of the left column.
+    Palette,
+    /// The tree of the scene, top of the right column.
+    SceneTree,
+    /// The properties of what is chosen, bottom of the right column.
+    Properties,
+    /// The files of the project, in the low zone.
+    Files,
+    /// The log of the commands, in the low zone in turn with the files.
+    Log,
+}
+
+impl PanelId {
+    /// Every panel, in the order of [`Editor::panels`].
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Palette,
+        Self::SceneTree,
+        Self::Properties,
+        Self::Files,
+        Self::Log,
+    ];
+
+    /// Its place.
+    pub(crate) fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|panel| *panel == self)
+            .unwrap_or_default()
+    }
+
+    /// The panel of place `index`.
+    pub(crate) fn of(index: u32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(index).ok()?).copied()
+    }
+}
+
+/// The state of the editor, which the commands change and the window reads.
+#[derive(Debug)]
+pub(crate) struct Editor {
+    /// The entity chosen, if one is.
+    pub(crate) chosen: Option<EntityHandle>,
+    /// Whether the tool of the mouse moves the entity chosen (else it chooses): it does at the
+    /// opening, as in the editor of the style.
+    pub(crate) moving: bool,
+    /// The camera of the view.
+    pub(crate) camera: Camera,
+    /// The edits that can be undone and redone.
+    pub(crate) history: History,
+    /// The boxes made by a command so far: the number of the next one.
+    pub(crate) made: u32,
+    /// The panels open, by [`PanelId::index`].
+    pub(crate) panels: [bool; 5],
+    /// The first row the tree of the scene shows.
+    pub(crate) tree_first: usize,
+    /// The folder chosen in the files, by its row, and whether its list is sorted from Z to A.
+    pub(crate) folder: Option<u32>,
+    pub(crate) descending: bool,
+    /// Whether the window fills the screen.
+    pub(crate) fullscreen: bool,
+    /// Whether the window is asked to close.
+    pub(crate) closing: bool,
+    /// A world of this many boxes in its swarm, asked of the window (which makes it on a thread
+    /// of its own), and the one being made, if any.
+    pub(crate) asked_world: Option<u64>,
+    pub(crate) making: Option<u64>,
+    /// The step of a position changed by a key or by the fields, in metres.
+    pub(crate) grid_step: f32,
+}
+
+/// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
+/// and the files; not the log.
+const OPENING_PANELS: [bool; 5] = [true, true, true, true, false];
+
+/// The step of a position changed by a key, in metres, at the opening.
+pub(crate) const GRID_STEP: f32 = 0.5;
+
+impl Editor {
+    /// The editor at the opening, its history keeping `depth` edits.
+    pub(crate) fn new(depth: usize) -> Self {
+        Self {
+            chosen: None,
+            moving: true,
+            camera: Camera::START,
+            history: History::new(depth),
+            made: 0,
+            panels: OPENING_PANELS,
+            tree_first: 0,
+            folder: None,
+            descending: false,
+            fullscreen: false,
+            closing: false,
+            asked_world: None,
+            making: None,
+            grid_step: GRID_STEP,
+        }
+    }
+
+    /// Whether `panel` is open.
+    pub(crate) fn open(&self, panel: PanelId) -> bool {
+        self.panels[panel.index()]
+    }
+}
+
+/// What every command reads and writes: the world of the scene, the state of the editor, and
+/// the tables the boundary of the registry keeps in the world of its track.
+pub(crate) struct Session {
+    pub(crate) swarm: Swarm,
+    pub(crate) editor: Editor,
+    reads: BoundaryReads,
+    players: PlayerTable,
+    documents: OpenDocuments,
+}
+
+impl WorldRead for Session {
+    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        let resource: &dyn Any = if id == TypeId::of::<BoundaryReads>() {
+            &self.reads
+        } else if id == TypeId::of::<PlayerTable>() {
+            &self.players
+        } else if id == TypeId::of::<OpenDocuments>() {
+            &self.documents
+        } else if id == TypeId::of::<Editor>() {
+            &self.editor
+        } else {
+            return false;
+        };
+        f(resource);
+        true
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl WorldAccess for Session {
+    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
+        let resource: &mut dyn Any = if id == TypeId::of::<BoundaryReads>() {
+            &mut self.reads
+        } else if id == TypeId::of::<PlayerTable>() {
+            &mut self.players
+        } else if id == TypeId::of::<OpenDocuments>() {
+            &mut self.documents
+        } else if id == TypeId::of::<Editor>() {
+            &mut self.editor
+        } else {
+            return false;
+        };
+        f(resource);
+        true
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// The engine's registry of commands, and what its boundary keeps: the window calls through it.
+pub(crate) struct Host {
+    registry: Registry,
+    source: CallSource,
+    track: TrackCommands,
+    limits: PlayLimits,
+    budget: BoundaryBudget,
+    steps: NoDocuments,
+    tick: u64,
+}
+
+impl Host {
+    /// The registry of the commands of the preview and of the engine's own, its main track
+    /// opened at `rate_hz` steps a second, and the session its commands play on: the world of
+    /// `swarm`, an editor keeping `depth` edits. At the opening: it allocates.
+    pub(crate) fn open(
+        swarm: Swarm,
+        rate_hz: u32,
+        depth: usize,
+    ) -> Result<(Self, Session), String> {
+        let failed = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
+        let settings = CommandSettingsValues::with_rules(None, SETTINGS_MEMORY_BYTES);
+        let mut builder = RegistryBuilder::new(
+            DIRECTORY,
+            &settings,
+            HostFacts {
+                kind: HostKind::Editor,
+                profile: HostProfile::Development,
+                output: ShippedOutput::Development,
+                capabilities: Capabilities::NONE,
+                caller_may_wait: false,
+                session_seed: SessionSeed(SESSION_SEED),
+                steps_per_second: rate_hz,
+                project_fingerprint: PROJECT_FINGERPRINT,
+            },
+        );
+        builder
+            .add_set(&t3dd_command::CORE_SET)
+            .map_err(|error| failed("the commands of the engine", &error))?;
+        builder
+            .add_set(&command::preview::SET)
+            .map_err(|error| failed("the commands of the preview", &error))?;
+        let registry = builder
+            .freeze()
+            .map_err(|error| failed("the registry of commands", &error))?;
+        let steps = NonZeroU32::new(rate_hz).ok_or("a rate of zero steps a second")?;
+        let limits = PlayLimits::with_rules(steps);
+        let track = registry
+            .open_track(MAIN_TRACK, &limits)
+            .map_err(|error| failed("the main track", &error))?;
+        let players = PlayerTable::new(&limits).map_err(|error| failed("the players", &error))?;
+        let session = Session {
+            swarm,
+            editor: Editor::new(depth),
+            reads: BoundaryReads::new(&track),
+            players,
+            documents: OpenDocuments::default(),
+        };
+        let source = CallSource::new(
+            WINDOW_SOURCE,
+            CallOrigin::Local,
+            Grants::NONE.grant_all(),
+            (AuthorKind::Person, 0),
+            false,
+        );
+        Ok((
+            Self {
+                registry,
+                source,
+                track,
+                budget: BoundaryBudget::with_defaults(1_000_000_000 / u64::from(rate_hz)),
+                limits,
+                steps: NoDocuments,
+                tick: 0,
+            },
+            session,
+        ))
+    }
+
+    /// Calls the command `name` with `args`: applied at the next boundary. A call refused at
+    /// once (an unknown name, arguments out of their bounds) gives its envelope at once.
+    pub(crate) fn call(&mut self, name: &str, args: Box<dyn Reflect>) -> Option<Box<Envelope>> {
+        match self
+            .registry
+            .call(&mut self.source, CallRequest::value(name, args))
+        {
+            CallTicket::Ready(envelope) => Some(envelope),
+            CallTicket::Queued(_) => None,
+        }
+    }
+
+    /// The boundary of the main track: the calls waiting are applied on `session`; how many.
+    pub(crate) fn boundary(&mut self, session: &mut Session) -> u32 {
+        let report = t3dd_command::apply_surface_writes(
+            &self.registry,
+            BoundaryInput {
+                world: session,
+                steps: &mut self.steps,
+                tick: TickIndex(self.tick),
+                opens_step: true,
+                track: MAIN_TRACK,
+                budget: self.budget,
+                play_limits: self.limits,
+                commands: &mut self.track,
+                hook: None,
+            },
+        );
+        self.tick += 1;
+        report.applied
+    }
+
+    /// The next answer of a command applied, if any.
+    pub(crate) fn answer(&self) -> Option<Box<Envelope>> {
+        self.registry.take_outbound()
+    }
+
+    /// The name of the command an envelope answers.
+    pub(crate) fn name_of(&self, envelope: &Envelope) -> &'static str {
+        envelope
+            .command
+            .and_then(|id| self.registry.decl(id))
+            .map_or("", |decl| decl.name)
+    }
+}

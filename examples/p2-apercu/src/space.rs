@@ -1,8 +1,9 @@
-//! The view in space: the world of the swarm seen in perspective, from a camera that turns around
-//! it. **Drawn on the processor** into the image the bridge presents, not by a renderer of the
-//! engine, which is not written yet: a floor of lines, the three axes at the origin, and each
-//! entity as a cube of its colour, its faces lit by one fixed light, hidden behind one another by
-//! a buffer of depth.
+//! The view in space: the scene seen in perspective, from a camera that turns around it. **Drawn
+//! on the processor** into the image the bridge presents, not by a renderer of the engine, which
+//! is not written yet: a sky in a gradient, a grid of lines, the three axes at the origin, and
+//! each entity that has a shape as a box of its size and colour, its faces lit by the light of
+//! the sun of the scene (the direction its entity gives) and by the light of everywhere, hidden
+//! behind one another by a buffer of depth.
 //!
 //! The maths are the engine's (`t3dd_math`): the rotation of the camera is a quaternion, the view a
 //! rigid transform and its inverse, the projection the engine's perspective without a far plane,
@@ -22,25 +23,25 @@ use t3dd_math::transcendental::{pow_f32, tan_f32};
 use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4};
 
 use crate::canvas::{Canvas, Pixel};
-use crate::swarm::{CUBE_HALF, Swarm, Tint};
+use crate::swarm::Swarm;
 use crate::text::{Style, Text};
 use crate::theme;
 
-/// The vertical field of view of the camera, in radians (about 57 degrees).
-const FIELD_OF_VIEW: f32 = 1.0;
+/// The vertical field of view of the camera, in radians (50 degrees).
+pub(crate) const FIELD_OF_VIEW: f32 = 0.872_664_6;
 
 /// The distance of the near plane, in metres: what is nearer is cut.
 const NEAR: f32 = 0.1;
 
 /// The point the camera turns around and looks at, in metres: the middle of the box of the
 /// world, a little above the floor.
-const TARGET: Vec3 = Vec3::new(0.0, 1.5, 0.0);
+const TARGET: Vec3 = Vec3::new(0.0, 0.5, 0.0);
 
 /// The camera at the start: its turn around the vertical axis, its height as an angle above the
 /// floor (both in radians), and its distance to the target, in metres.
 const START_YAW: f32 = 0.65;
-const START_PITCH: f32 = 0.42;
-const START_DISTANCE: f32 = 28.0;
+const START_PITCH: f32 = 0.38;
+const START_DISTANCE: f32 = 12.0;
 
 /// The highest and lowest the camera goes, in radians: never straight above nor below, where its
 /// turn around the vertical axis would have no meaning.
@@ -50,9 +51,6 @@ const MIN_PITCH: f32 = -1.45;
 /// The nearest and farthest the camera goes from its target, in metres.
 const MIN_DISTANCE: f32 = 0.5;
 const MAX_DISTANCE: f32 = 150.0;
-
-/// The turn of a key press, in radians.
-const KEY_TURN: f32 = 0.1;
 
 /// The turn of a drag of the mouse, in radians per point moved.
 const DRAG_TURN_PER_POINT: f32 = 0.006;
@@ -93,9 +91,13 @@ const AXES: [(Vec3, Pixel); 3] = [
 /// Where the fixed light comes from (towards it), in the world; made of unit length at its use.
 const LIGHT_TOWARDS: Vec3 = Vec3::new(0.35, 1.0, 0.55);
 
+/// Half the side of a box with no size of its own, for the tests.
+#[cfg(test)]
+const CUBE_HALF: f32 = crate::swarm::CUBE_HALF;
+
 /// The light every face receives, and the share the fixed light adds to a face that faces it.
-const AMBIENT: f32 = 0.35;
-const DIFFUSE: f32 = 0.65;
+const AMBIENT: f32 = theme::AMBIENT;
+const DIFFUSE: f32 = theme::DIFFUSE;
 
 /// Past this many entities, each is drawn as a dot rather than a cube: the cubes of millions of
 /// entities, filled by the processor, would take seconds an image.
@@ -103,13 +105,6 @@ const CUBES_AT_MOST: u64 = 40_000;
 
 /// The side of the dot of an entity, in points.
 const DOT_ENTITY_POINTS: f64 = 1.0;
-
-/// The words in the view, top left: how to move the camera and choose an entity.
-const HINT: &str =
-    "Drag or A D W S: turn · wheel or Z X: closer, farther · click: choose · C: camera back";
-
-/// The space between the edge of the view and its words, in points.
-const HINT_MARGIN_POINTS: f64 = 8.0;
 
 /// The outline of the entity chosen, and its thickness in points; the length of its axes, in
 /// metres, and their thickness in points.
@@ -120,7 +115,6 @@ const CHOSEN_AXIS_POINTS: f64 = 3.0;
 
 /// The axes in the bottom left corner of the view, which turn with the camera: their length and
 /// their distance to the corner, in points; their thickness, in points.
-const CORNER_AXIS_POINTS: f64 = 30.0;
 const CORNER_MARGIN_POINTS: f64 = 20.0;
 const CORNER_LINE_POINTS: f64 = 2.0;
 
@@ -146,6 +140,7 @@ const MIN_AREA: f32 = 1.0e-6;
 
 /// Fixed (math): a half, and the square root of three (the half diagonal of a cube of half side 1).
 const HALF: f32 = 0.5;
+#[cfg(test)]
 const SQRT_3: f32 = 1.732_050_8;
 
 /// Fixed (format): the vertices of a polygon of four once cut by one plane, at most.
@@ -224,9 +219,9 @@ impl Camera {
             (self.distance * pow_f32(ZOOM_FACTOR, -steps)).clamp(MIN_DISTANCE, MAX_DISTANCE);
     }
 
-    /// The turn of a key press, as `turn` takes it: `(across, up)` in steps of a key.
-    pub(crate) fn turn_by_keys(&mut self, across: f32, up: f32) {
-        self.turn(across * KEY_TURN, up * KEY_TURN);
+    /// Its turn around the vertical axis and its height, in radians.
+    pub(crate) fn yaw_pitch(&self) -> (f32, f32) {
+        (self.yaw, self.pitch)
     }
 
     /// Its rotation: raised, then turned around the vertical axis.
@@ -583,27 +578,26 @@ pub(crate) struct Scene {
     view: Affine,
     eye: Vec3,
     viewport: Viewport,
-    /// The offsets of the corners of a cube from its centre, in the view.
-    corners: [Vec3; CORNERS],
+    /// The axes of the world, in the view: a corner of a box is its centre plus each, times
+    /// its half size on that axis and its side.
+    basis: [Vec3; 3],
     /// The light of each face of [`CUBE_FACES`].
     shades: [f32; FACES],
 }
 
 impl Scene {
     /// The scene of `camera` on `viewport`.
-    pub(crate) fn new(camera: &Camera, viewport: Viewport) -> Self {
+    pub(crate) fn new(camera: &Camera, viewport: Viewport, towards_light: Option<Vec3>) -> Self {
         let aspect = viewport.width.max(1) as f32 / viewport.height.max(1) as f32;
         let view = camera.view();
-        let light = LIGHT_TOWARDS.normalize();
+        let light = towards_light.unwrap_or(LIGHT_TOWARDS.normalize());
         Self {
             projection: perspective_infinite_reverse(FIELD_OF_VIEW, aspect, NEAR),
             view,
             eye: camera.eye(),
             viewport,
-            corners: std::array::from_fn(|corner| {
-                view.transform_vector(corner_offset(corner).to_aligned())
-                    .store()
-            }),
+            basis: [Vec3::X, Vec3::Y, Vec3::Z]
+                .map(|axis| view.transform_vector(axis.to_aligned()).store()),
             shades: CUBE_FACES.map(|face| AMBIENT + DIFFUSE * face.normal.dot(light).max(0.0)),
         }
     }
@@ -641,12 +635,15 @@ impl Scene {
 
     /// The outline of the cube of the entity chosen, at `at`, and its three axes, over
     /// everything.
-    fn chosen(&self, target: &mut Target<'_>, at: Vec3, scale: f64) {
+    fn chosen(&self, target: &mut Target<'_>, (at, half): (Vec3, Vec3), scale: f64) {
         let size = to_pixels(CHOSEN_POINTS, scale);
         for corner in 0..CORNERS {
             for bit in [1, 2, 4] {
                 if corner & bit == 0 {
-                    let edge = (at + corner_offset(corner), at + corner_offset(corner | bit));
+                    let edge = (
+                        at + corner_offset(corner) * half,
+                        at + corner_offset(corner | bit) * half,
+                    );
                     self.segment(target, edge, CHOSEN_INK, size, true);
                 }
             }
@@ -663,32 +660,54 @@ impl Scene {
         }
     }
 
-    /// The three axes in the bottom left corner of the view, turned as the camera sees them, and
-    /// their letters, over everything.
-    fn corner_axes(&self, target: &mut Target<'_>, text: &Text, scale: f64) {
-        let length = to_pixels(CORNER_AXIS_POINTS, scale) as f32;
+    /// The tripod of the axes in the bottom right corner of the view (§5.7), turned as the camera
+    /// sees them: an arm and a ball per axis, its letter on the ball; `readout` on its left.
+    fn tripod(&self, target: &mut Target<'_>, text: &Text, scale: f64, readout: &str) {
+        let half = to_pixels(theme::TRIPOD_HALF, scale) as f32;
+        let arm = to_pixels(theme::TRIPOD_ARM, scale) as f32;
+        let ball = to_pixels(theme::TRIPOD_BALL, scale);
         let margin = to_pixels(CORNER_MARGIN_POINTS, scale) as f32;
         let origin = ScreenPoint {
-            x: self.viewport.left as f32 + margin + length,
-            y: self.viewport.bottom() as f32 - margin - length,
+            x: self.viewport.right() as f32 - margin - half,
+            y: self.viewport.bottom() as f32 - margin - half,
             depth: ON_TOP,
         };
-        let gap = to_pixels(CORNER_LINE_POINTS, scale);
+        let line = to_pixels(CORNER_LINE_POINTS, scale);
         for ((axis, ink), letter) in AXES.into_iter().zip(AXIS_LETTERS) {
             let seen = self.view.transform_vector(axis.to_aligned()).store();
             let end = ScreenPoint {
-                x: origin.x + seen.x * length,
-                y: origin.y - seen.y * length,
+                x: origin.x + seen.x * arm,
+                y: origin.y - seen.y * arm,
                 depth: ON_TOP,
             };
-            target.line(origin, end, ink, to_pixels(CORNER_LINE_POINTS, scale));
-            let (x, y) = (
-                end.x as i64 + gap,
-                end.y as i64 - text.line_height(Style::Mini) / 2,
+            target.line(origin, end, ink, line);
+            target.plot(end.x as i64, end.y as i64, ON_TOP, ink, ball * 2);
+            let width = text.width(Style::Mini, letter);
+            let at = (
+                end.x as i64 - width / 2 + ball,
+                end.y as i64 - text.line_height(Style::Mini) / 2 + ball,
             );
-            if self.viewport.contains((x as f64, y as f64)) {
-                text.draw(target.canvas, (x, y), Style::Mini, ink, letter);
+            if self.viewport.contains((at.0 as f64, at.1 as f64)) {
+                text.draw(
+                    target.canvas,
+                    at,
+                    Style::Mini,
+                    theme::ACCENT_CONTENT,
+                    letter,
+                );
             }
+        }
+        let bottom = self.viewport.bottom() - to_pixels(CORNER_MARGIN_POINTS, scale) / 2;
+        let right = (origin.x - half) as i64;
+        let top = bottom - text.line_height(Style::Readout);
+        if top > self.viewport.top {
+            text.draw_right(
+                target.canvas,
+                (right, top),
+                Style::Readout,
+                theme::TEXT,
+                readout,
+            );
         }
     }
 
@@ -712,15 +731,18 @@ impl Scene {
 
     /// The cube of an entity at `at`, of colour `tint`: its faces turned to the eye, lit, cut at
     /// the near plane. Nothing when the eye is inside it.
-    pub(crate) fn cube(&self, target: &mut Target<'_>, at: Vec3, tint: Pixel) {
+    pub(crate) fn cube(&self, target: &mut Target<'_>, (at, half): (Vec3, Vec3), tint: Pixel) {
         let centre = self.in_view(at);
         let near = near_plane();
-        let reach = CUBE_HALF * SQRT_3;
+        let reach = half.length();
         let distance = near.signed_distance(centre);
         if distance < -reach {
             return;
         }
-        let corners: [Vec3; CORNERS] = std::array::from_fn(|corner| centre + self.corners[corner]);
+        let corners: [Vec3; CORNERS] = std::array::from_fn(|corner| {
+            let offset = corner_offset(corner) * half;
+            centre + self.basis[0] * offset.x + self.basis[1] * offset.y + self.basis[2] * offset.z
+        });
         let whole = distance >= reach;
         let projected: [Option<ScreenPoint>; CORNERS] = if whole {
             corners.map(|corner| project(&self.projection, self.viewport, corner))
@@ -730,7 +752,7 @@ impl Scene {
         let from_eye = self.eye - at;
         for (face, shade) in CUBE_FACES.iter().zip(self.shades) {
             // Turned to the eye: the eye is on the outer side of the plane of the face.
-            if from_eye.dot(face.normal) <= CUBE_HALF {
+            if from_eye.dot(face.normal) <= half.dot(face.normal.abs()) {
                 continue;
             }
             let color = shaded(tint, shade);
@@ -802,8 +824,8 @@ pub(crate) fn ray_through(camera: &Camera, viewport: Viewport, (x, y): (f64, f64
 
 /// How far from the start of `ray` is the centre of the cube of an entity at `at`, if the ray meets
 /// the cube: of two met, the nearer is the one seen.
-pub(crate) fn hit(ray: &Ray, at: Vec3) -> Option<f32> {
-    let cube = Aabb::from_center_half_extent(at, Vec3::splat(CUBE_HALF));
+pub(crate) fn hit(ray: &Ray, (at, half): (Vec3, Vec3)) -> Option<f32> {
+    let cube = Aabb::from_center_half_extent(at, half);
     ray.hits_aabb(&cube).then(|| (at - ray.origin()).length())
 }
 
@@ -868,97 +890,58 @@ pub(crate) fn along_axis(ray: &Ray, origin: Vec3, axis: Vec3) -> Option<f32> {
     Some((across * direction.dot(between) - facing * axis.dot(between)) / denominator)
 }
 
-/// The offset of the corner `corner` of a cube from its centre, in the world.
+/// The side of the corner `corner` of a box on each axis, minus or plus one: times the half
+/// size of the box, its offset from its centre.
 fn corner_offset(corner: usize) -> Vec3 {
-    let side = |bit: usize| {
-        if corner & bit == 0 {
-            -CUBE_HALF
-        } else {
-            CUBE_HALF
-        }
-    };
+    let side = |bit: usize| if corner & bit == 0 { -1.0 } else { 1.0 };
     Vec3::new(side(1), side(2), side(4))
 }
 
-/// The view in space: its camera, the mouse that turns it, and the buffer of depth.
+/// What the view draws, besides the world: the camera, the entity chosen (its centre and half
+/// size), the direction towards the sun, the text and the readout of the camera.
+pub(crate) struct Shot<'a> {
+    pub(crate) camera: &'a Camera,
+    pub(crate) chosen: Option<(Vec3, Vec3)>,
+    pub(crate) towards_light: Option<Vec3>,
+    pub(crate) text: &'a Text,
+    pub(crate) readout: &'a str,
+}
+
+/// The view in space: the buffer of depth, reserved once for the largest screen.
 pub(crate) struct Space {
-    camera: Camera,
-    /// Where the mouse was when a drag that turns the camera last moved, if one is under way.
-    drag: Option<(f64, f64)>,
-    /// The depth of each pixel of the view, reserved once for the largest screen.
     depth: Vec<f32>,
 }
 
 impl Space {
-    /// A view at the start, its buffer of depth holding `largest_pixels` pixels. Off the image.
+    /// A view whose buffer of depth holds `largest_pixels` pixels. Off the image.
     pub(crate) fn new(largest_pixels: usize) -> Self {
         Self {
-            camera: Camera::START,
-            drag: None,
             depth: Vec::with_capacity(largest_pixels),
         }
     }
 
-    /// The camera.
-    pub(crate) fn camera(&self) -> &Camera {
-        &self.camera
-    }
-
-    /// The camera, to move it.
-    pub(crate) fn camera_mut(&mut self) -> &mut Camera {
-        &mut self.camera
-    }
-
-    /// A drag starts at `at`, in pixels.
-    pub(crate) fn begin_drag(&mut self, at: (f64, f64)) {
-        self.drag = Some(at);
-    }
-
-    /// The mouse moved to `at` during a drag, `scale` pixels to the point: the camera turns.
-    pub(crate) fn drag_to(&mut self, at: (f64, f64), scale: f64) {
-        if let Some(from) = self.drag.replace(at) {
-            let (across, up) = drag_turn(from, at, scale);
-            self.camera.turn(across, up);
-        }
-    }
-
-    /// The drag ends, if one was under way.
-    pub(crate) fn end_drag(&mut self) {
-        self.drag = None;
-    }
-
-    /// Whether a drag is under way.
-    pub(crate) fn dragging(&self) -> bool {
-        self.drag.is_some()
-    }
-
-    /// The scene of the camera on `viewport`: to place a point of the world in the view.
-    pub(crate) fn scene(&self, viewport: Viewport) -> Scene {
-        Scene::new(&self.camera, viewport)
-    }
-
     /// Draws the world of `swarm` into the `viewport` of `canvas`, `scale` pixels to the point:
-    /// the floor, the axes, an entity per cube (or per dot past [`CUBES_AT_MOST`]), the entity
-    /// chosen (at the point `chosen`) outlined with its axes, the axes of the corner, and the
-    /// words of the view. No allocation: the buffer of depth is within its storage.
+    /// the sky, the grid, the axes, every entity shown that has a shape as a box (a dot past
+    /// [`CUBES_AT_MOST`]), the entity chosen outlined with its axes, the tripod of the axes and
+    /// the readout of the camera. No allocation: the buffer of depth is within its storage.
     pub(crate) fn draw(
         &mut self,
         canvas: &mut Canvas,
         viewport: Viewport,
         scale: f64,
         swarm: &mut Swarm,
-        (chosen, text): (Option<Vec3>, &Text),
+        shot: &Shot<'_>,
     ) -> Result<(), String> {
         let pixels = usize::try_from(viewport.width.max(0) * viewport.height.max(0)).unwrap_or(0);
         // Within the storage reserved for the largest screen: no allocation.
         if self.depth.len() < pixels {
             self.depth.resize(pixels, FAR);
         }
-        let scene = Scene::new(&self.camera, viewport);
+        sky(canvas, viewport);
+        let scene = Scene::new(shot.camera, viewport, shot.towards_light);
         let Some(mut target) = Target::new(canvas, &mut self.depth, viewport) else {
             return Ok(());
         };
-
         let extent = GRID_LINES as f32 * GRID_STEP;
         let size = to_pixels(GRID_POINTS, scale);
         for line in -GRID_LINES..=GRID_LINES {
@@ -970,18 +953,18 @@ impl Space {
             };
             for edge in [
                 (
-                    Vec3::new(along, 0.0, -extent),
-                    Vec3::new(along, 0.0, extent),
+                    Vec3::new(along, AXIS_LIFT, -extent),
+                    Vec3::new(along, AXIS_LIFT, extent),
                 ),
                 (
-                    Vec3::new(-extent, 0.0, along),
-                    Vec3::new(extent, 0.0, along),
+                    Vec3::new(-extent, AXIS_LIFT, along),
+                    Vec3::new(extent, AXIS_LIFT, along),
                 ),
             ] {
                 scene.segment(&mut target, edge, ink, size, false);
             }
         }
-        let origin = Vec3::new(0.0, AXIS_LIFT, 0.0);
+        let origin = Vec3::new(0.0, AXIS_LIFT * 2.0, 0.0);
         let size = to_pixels(AXIS_POINTS, scale);
         for (axis, ink) in AXES {
             scene.segment(
@@ -992,28 +975,33 @@ impl Space {
                 false,
             );
         }
-
         let as_dots = swarm.entities() > CUBES_AT_MOST;
         let dot = to_pixels(DOT_ENTITY_POINTS, scale);
-        swarm.visit(|_, at, tint: Tint| {
+        swarm.visit(|_, seen| {
+            if !seen.shown || !seen.kind.has_shape() {
+                return;
+            }
             if as_dots {
-                scene.dot(&mut target, at, tint.pixel(), dot);
+                scene.dot(&mut target, seen.at, seen.tint.pixel(), dot);
             } else {
-                scene.cube(&mut target, at, tint.pixel());
+                scene.cube(&mut target, (seen.at, seen.half), seen.tint.pixel());
             }
         })?;
-        if let Some(at) = chosen {
-            scene.chosen(&mut target, at, scale);
+        if let Some(chosen) = shot.chosen {
+            scene.chosen(&mut target, chosen, scale);
         }
-        scene.corner_axes(&mut target, text, scale);
-
-        let margin = to_pixels(HINT_MARGIN_POINTS, scale);
-        if margin + text.line_height(Style::Mini) <= viewport.height {
-            let hint = text.fit(Style::Mini, HINT, viewport.width - 2 * margin);
-            let at = (viewport.left + margin, viewport.top + margin);
-            text.draw(canvas, at, Style::Mini, theme::MUTED, hint);
-        }
+        scene.tripod(&mut target, shot.text, scale, shot.readout);
         Ok(())
+    }
+}
+
+/// Paints the sky of the view: a gradient from its top to its horizon, row by row.
+fn sky(canvas: &mut Canvas, viewport: Viewport) {
+    let height = viewport.height.max(1);
+    for row in 0..viewport.height {
+        let share = (row * i64::from(u8::MAX) / height).clamp(0, i64::from(u8::MAX));
+        let color = crate::canvas::mix(theme::SKY_TOP, theme::SKY_HORIZON, share as u8);
+        canvas.fill(viewport.left, viewport.top + row, viewport.width, 1, color);
     }
 }
 
@@ -1217,7 +1205,7 @@ mod tests {
     fn the_camera_turns_comes_closer_and_keeps_its_bounds() {
         let mut camera = Camera::START;
         assert!(near((camera.eye() - TARGET).length(), START_DISTANCE));
-        camera.turn_by_keys(1.0, 0.0);
+        camera.turn(0.1, 0.0);
         assert_ne!(camera.eye(), Camera::START.eye());
         camera.turn(0.0, 10.0);
         assert_eq!(camera.pitch, MAX_PITCH);
@@ -1228,7 +1216,7 @@ mod tests {
         camera = Camera::START;
         assert_eq!(camera, Camera::START);
         // The target is straight ahead: in the middle of the view.
-        let scene = Scene::new(&camera, VIEW);
+        let scene = Scene::new(&camera, VIEW, None);
         let Some(middle) = project(&scene.projection, VIEW, scene.in_view(TARGET)) else {
             panic!("in front");
         };
@@ -1243,14 +1231,14 @@ mod tests {
         // Some five metres away: the cube some twenty pixels wide.
         let mut camera = Camera::START;
         camera.approach(15.0);
-        let scene = Scene::new(&camera, VIEW);
+        let scene = Scene::new(&camera, VIEW, None);
         let mut image = canvas();
         let mut depth = vec![FAR; 200 * 100];
         let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
             panic!("a view");
         };
         let white = rgb(200, 200, 200);
-        scene.cube(&mut target, TARGET, white);
+        scene.cube(&mut target, (TARGET, Vec3::splat(CUBE_HALF)), white);
         let drawn = image
             .bytes()
             .as_chunks::<4>()
@@ -1276,13 +1264,13 @@ mod tests {
         // nothing outside the view.
         let mut close = Camera::START;
         close.approach(1000.0);
-        let scene = Scene::new(&close, VIEW);
+        let scene = Scene::new(&close, VIEW, None);
         let mut image = canvas();
         let mut depth = vec![FAR; 200 * 100];
         let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
             panic!("a view");
         };
-        scene.cube(&mut target, scene.eye, white);
+        scene.cube(&mut target, (scene.eye, Vec3::splat(CUBE_HALF)), white);
         assert!(
             depth.iter().all(|value| *value == FAR),
             "inside a cube, nothing"
@@ -1293,7 +1281,7 @@ mod tests {
         // Its centre just past the reach of its side, the near plane through its corners.
         let ahead =
             scene.eye + (TARGET - scene.eye).normalize() * (CUBE_HALF * SQRT_3 + NEAR * HALF);
-        scene.cube(&mut target, ahead, white);
+        scene.cube(&mut target, (ahead, Vec3::splat(CUBE_HALF)), white);
         for y in 0..140 {
             for x in 0..240 {
                 let drawn = image.pixel(x, y) != Some(Pixel::default());
@@ -1312,20 +1300,35 @@ mod tests {
         let middle = VIEW.middle();
         let ray = ray_through(&camera, VIEW, middle);
         // Through the middle of the view: the target, straight ahead.
-        let Some(at_target) = hit(&ray, TARGET) else {
+        let Some(at_target) = hit(&ray, (TARGET, Vec3::splat(CUBE_HALF))) else {
             panic!("the target is met");
         };
         assert!(near(at_target, START_DISTANCE));
         let nearer = TARGET + (camera.eye() - TARGET).normalize() * 3.0;
-        assert!(hit(&ray, nearer).is_some_and(|distance| distance < at_target));
+        assert!(
+            hit(&ray, (nearer, Vec3::splat(CUBE_HALF)))
+                .is_some_and(|distance| distance < at_target)
+        );
         // A point of the world, placed in the view, is met by the ray through its place.
-        let scene = Scene::new(&camera, VIEW);
+        let scene = Scene::new(&camera, VIEW, None);
         let aside = Vec3::new(4.0, 1.0, -2.0);
         let Some(place) = scene.screen_of(aside) else {
             panic!("in front");
         };
-        assert!(hit(&ray_through(&camera, VIEW, place), aside).is_some());
-        assert_eq!(hit(&ray_through(&camera, VIEW, (12.0, 22.0)), TARGET), None);
+        assert!(
+            hit(
+                &ray_through(&camera, VIEW, place),
+                (aside, Vec3::splat(CUBE_HALF))
+            )
+            .is_some()
+        );
+        assert_eq!(
+            hit(
+                &ray_through(&camera, VIEW, (12.0, 22.0)),
+                (TARGET, Vec3::splat(CUBE_HALF))
+            ),
+            None
+        );
     }
 
     #[test]
@@ -1345,7 +1348,7 @@ mod tests {
         );
         // The mouse at the place of a point of the axis gives that point back.
         let camera = Camera::START;
-        let scene = Scene::new(&camera, VIEW);
+        let scene = Scene::new(&camera, VIEW, None);
         let origin = Vec3::new(1.0, 2.0, -1.0);
         for (axis, step) in AXIS_DIRECTIONS.into_iter().zip([2.0, -1.5, 3.0]) {
             let Some(place) = scene.screen_of(origin + axis * step) else {

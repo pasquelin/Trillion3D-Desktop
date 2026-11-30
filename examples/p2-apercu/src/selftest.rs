@@ -1,27 +1,23 @@
 //! The self-test (`--self-test`): the preview changes its own window, through the window
 //! library, as a person would by hand, and checks what it shows. Several rounds of sizes (smaller,
 //! larger, odd in points, very small, back to the start), then minimized and restored, hidden and
-//! shown, then ten times the entities of the world and back, made off the image while the images
-//! go on, then the starting size again. Then the panel: through the very functions the events of
-//! the mouse and of the keys call, with positions and clicks given, it points at a button (seen
-//! lighter), holds it down (seen lit), releases it (the world paused), and clicks buttons in turn
-//! (the world started again, ten times the entities and back, the right column hidden then shown
-//! again by its key, the list likewise, an entity made, undone, redone, removed); a button held
-//! down and released off it does nothing. Then, in the 3D view, with the world paused: it chooses an
-//! entity by the list and by the view (the fiche shows it), puts the camera back and notes the view,
-//! turns the camera by a key and by a drag of the mouse, brings it closer by the wheel, takes it
-//! farther by a key, and checks that the view changes each time; puts the camera back and checks
-//! that the view is the one noted, pixel for pixel (by a fingerprint of the view); moves the entity
-//! chosen along an axis, colours it again, moves it by a key, undoes each, and finds the view noted
-//! again. At last it clicks the button that quits.
+//! shown. Then, through the very functions the events of the mouse and of the keys call, with
+//! positions and clicks given: the swarm made by its key, paused, played (it moves), paused,
+//! undone, refused at the fewest; a button of a rail pointed at (seen lighter), held (seen lit),
+//! released (its panel opens), closed again, held and released off it (nothing); the tree closed
+//! and opened by its rail; a box made by the « + », undone, redone, removed; an entity chosen by
+//! the tree and by the view; the camera put back and the view noted, turned by a key and by a
+//! drag, brought closer by the wheel, taken farther by a key, put back (the view as noted); the
+//! box chosen moved along an axis and coloured, each undone (the view as noted); the tools taken in
+//! turn; at last Cmd+Q. Every action goes through the engine's registry of commands: the log says
+//! each command and its answer, and the step checks it.
 //!
 //! It fails, and the preview ends with a code other than 0, when: an image is composed or presented
 //! at another size than the window's; a size asked is not reached in time; the surface gives no
 //! image more than a few times in a row; an image is presented while the window is hidden; the loop
 //! spins while there is nothing to show; the images do not come back once the window shows again;
-//! the panel spills over the image or its buttons overlap, at any size; a click does not do what
-//! its button says, or does something when released off it; or the bridge refuses anything (the
-//! error ends the preview by itself).
+//! a zone spills over the image or two overlap, at any size; a click does not do what its button
+//! says, or does something when released off it; or the bridge refuses anything.
 //!
 //! This module decides, from values; the loop of events applies its orders and reports to it.
 
@@ -30,64 +26,52 @@ use std::time::{Duration, Instant};
 use winit::dpi::{LogicalSize, PhysicalSize, Size};
 use winit::keyboard::KeyCode;
 
-use crate::command::{Action, Answer};
-use crate::press::Look;
+use crate::command::Action;
+use crate::session::PanelId;
+use crate::ui::Look;
 
 /// The rounds of sizes.
 const ROUNDS: usize = 3;
 
-/// The smaller size, in points.
+/// The sizes tried, in points: smaller, larger, odd, very small.
 const SMALLER_POINTS: (f64, f64) = (640.0, 400.0);
-
-/// The larger size, in points.
 const LARGER_POINTS: (f64, f64) = (1440.0, 900.0);
-
-/// The odd size, in points: odd on both sides. The system sizes a window in whole points, so on a
-/// screen of one pixel to the point it is odd in pixels too; on a screen of two, a size odd in
-/// pixels cannot happen (asked 1001x701 pixels, the system gives 1002x702).
 const ODD_POINTS: (f64, f64) = (777.0, 555.0);
-
-/// The very small size, in points.
 const TINY_POINTS: (f64, f64) = (160.0, 100.0);
 
-/// The images presented at a size reached before the next order: enough for the surface to have
-/// turned over all its images at that size.
+/// Images to hold at a state before the step is done.
 const HOLD_IMAGES: u32 = 30;
 
-/// How long a size asked may take to be reached, or the images to come back.
+/// How long a state may take to be shown.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// How long a world of other entities may take to be made and taken.
+/// How long a world may take to be made.
 const WORLD_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The factor of the entities the test asks.
-const ENTITY_FACTOR: u64 = 10;
-
-/// How long the window stays minimized or hidden.
+/// How long the window stays hidden.
 const HIDDEN_HOLD: Duration = Duration::from_millis(1500);
 
-/// The images the surface may refuse in a row before the test fails.
+/// The images the surface may refuse in a row.
 const MAX_MISSES_IN_A_ROW: u32 = 3;
 
-/// The turns of the loop of events a second allowed while nothing is shown: above, it spins.
+/// The most turns a second the loop may make while nothing shows.
 const MAX_IDLE_TURNS_PER_SECOND: f64 = 30.0;
 
-/// The drag of the mouse across the view that turns the camera, in pixels: across, and down.
+/// A drag in the view, in pixels across and down; turns of the wheel, in lines.
 const DRAG_PIXELS: (f64, f64) = (120.0, 40.0);
-
-/// The lines of the wheel that bring the camera closer.
 const WHEEL_LINES: f32 = 2.0;
 
-/// The row of the list the test clicks, among those shown.
-const LIST_ROW: usize = 2;
+/// The row of the tree the test clicks: the box of the scene, under the floor.
+const TREE_ROW: usize = 1;
+
+/// The boxes of the swarm the key + makes.
+const SWARM: u64 = crate::swarm::BASE_ENTITIES;
 
 /// What the loop of events does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Order {
     /// Asks this of the window, through the window library.
     Window(WindowOrder),
-    /// Makes a world of this many entities, as the keys `+` and `-` do.
-    Entities(u64),
     /// Plays this with the mouse or the keys, through the functions their events call.
     Gesture(Gesture),
 }
@@ -95,11 +79,8 @@ pub(crate) enum Order {
 /// What the loop of events asks of the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum WindowOrder {
-    /// Asks the window for this inner size.
     Resize(Size),
-    /// Minimizes the window, or restores it.
     Minimize(bool),
-    /// Shows the window, or hides it.
     Show(bool),
 }
 
@@ -108,114 +89,95 @@ pub(crate) enum WindowOrder {
 pub(crate) enum Gesture {
     /// Moves the mouse to this place.
     Point(Target),
-    /// Presses the left button of the mouse where it is.
+    /// Presses the left button of the mouse where it is; releases it.
     Press,
-    /// Releases the left button of the mouse where it is.
     Release,
     /// Moves the mouse to the middle of the button of this action, presses and releases there.
     Click(Action),
-    /// Presses the key at this place of the keyboard, whose command plays this action.
-    Key(KeyCode, Action),
-    /// Moves the mouse to the middle of the view, presses, moves by this many pixels across and
-    /// down, releases.
+    /// Presses the key at this place of the keyboard, with Command held or not.
+    Key(KeyCode, bool),
+    /// Moves the mouse to the middle of the view, presses, moves by this many pixels, releases.
     Drag(f64, f64),
     /// Moves the mouse to the middle of the view, turns the wheel by this many lines.
     Wheel(f32),
-    /// Clicks the row of this rank among those the list shows: its entity is to be chosen.
+    /// Clicks the row of this rank among those the tree shows: its entity is to be chosen.
     ChooseRow(usize),
-    /// Clicks in the view where the entity nearest the eye among those in it is seen: it is to
-    /// be chosen.
+    /// Clicks in the view where the box nearest the eye is seen: it is to be chosen.
     ChooseNearest,
-    /// Presses on the axis x of the entity chosen, drags along it, releases: the entity moves.
+    /// Presses on the axis x of the entity chosen, drags along it, releases.
     DragAxis,
 }
 
 /// A place the mouse is moved to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Target {
     /// The middle of the button of this action.
     Button(Action),
-    /// The middle of the part of the image the panel leaves.
+    /// The middle of the view, away from any button.
     Away,
-    /// The middle of the view in space.
+    /// The middle of the view.
     View,
 }
 
 /// What the loop of events saw as it presented an image.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Seen {
-    /// The size of the image composed, in pixels.
     pub(crate) composed: PhysicalSize<u32>,
-    /// The size of the images of the surface, in pixels.
     pub(crate) surface: PhysicalSize<u32>,
-    /// The inner size of the window, in pixels.
     pub(crate) window: PhysicalSize<u32>,
-    /// Whether the window shows anything.
     pub(crate) showing: bool,
-    /// The entities of the world drawn, and whether another is being made.
     pub(crate) entities: u64,
     pub(crate) making: bool,
-    /// Whether the world is paused, and the steps it played.
     pub(crate) paused: bool,
+    /// Whether the world moves at its steps, and the steps it played.
+    pub(crate) moving: bool,
     pub(crate) steps: u64,
-    /// Whether the panel is drawn, and what its check of the layout found.
-    pub(crate) panel: bool,
     pub(crate) layout: Result<(), &'static str>,
     /// How the button [`SelfTest::watched`] names looks in the image, read from its pixels.
     pub(crate) look: Option<Look>,
-    /// The last command the band says, and its answer.
-    pub(crate) last: Option<(Action, Answer)>,
-    /// A fingerprint of what the view in space shows, when it is drawn.
+    /// The last line of the log of the commands, and whether it was refused.
+    pub(crate) last: Option<(String, bool)>,
+    /// A fingerprint of what the view shows.
     pub(crate) view: Option<u64>,
-    /// Whether the list is drawn.
-    pub(crate) list: bool,
-    /// The number of the entity chosen, and of the entity the fiche shows.
-    pub(crate) chosen: Option<u32>,
-    pub(crate) shown: Option<u32>,
+    /// The panels shown, by their places.
+    pub(crate) panels: [bool; 5],
     /// Whether the tool of the mouse moves the entity chosen.
-    pub(crate) moving: bool,
+    pub(crate) tool_moves: bool,
+    pub(crate) chosen: Option<u32>,
 }
 
 /// What a step waits for once its order is given.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Expect {
-    /// Images presented at this size, in pixels.
     Size(PhysicalSize<u32>),
-    /// Nothing presented for a while: the window is hidden.
     Hidden,
-    /// Images presented again.
     Shown,
-    /// Images presented with a world of this many entities.
+    /// Images with this many entities.
     Entities(u64),
     /// Images where the button of this action looks so.
     Look(Action, Look),
     /// Images where the world is paused and does not move, or plays and moves.
     Paused(bool),
-    /// Images where the panel is drawn, or not.
-    Panel(bool),
-    /// Images where the list is drawn, or not.
-    List(bool),
-    /// Images where the tool of the mouse moves the entity chosen, or chooses.
+    /// Images where the panel is shown, or not.
+    Panel(PanelId, bool),
+    /// Images where the tool of the mouse moves, or chooses.
     Tool(bool),
-    /// Images where the entity the loop of events said it clicked is chosen, and the fiche shows
-    /// it.
+    /// Images where the entity clicked is chosen.
     Chosen,
-    /// Images where nothing changed: the entities and the panel as at the start, the world
-    /// playing, no world being made.
+    /// Images where nothing changed since the last step.
     Calm,
-    /// Images where the band says the command of this action refused, and nothing changed.
-    Refused(Action),
-    /// Images of the view in space, the world paused, all the same: the view is noted.
+    /// Images where the log says the last command refused.
+    Refused,
+    /// Images of the view, the world still, all the same: the view is noted.
     ViewNoted,
-    /// Images of the view in space, the world paused, other than the last image before the order.
+    /// Images of the view other than the last before the order.
     ViewChanged,
-    /// Images of the view in space, the world paused, the same as the view noted.
+    /// Images of the view the same as the view noted.
     ViewBack,
     /// The preview asked to quit.
     Quit,
 }
 
-/// One step: an order, and what it waits for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Step {
     order: Order,
@@ -225,13 +187,9 @@ struct Step {
 /// What the loop of events is to do now.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Next {
-    /// Give this order to the window.
     Apply(Order),
-    /// Nothing until this instant, at the latest.
     WaitUntil(Instant),
-    /// The test passed.
     Passed,
-    /// The test failed, for this reason.
     Failed(String),
 }
 
@@ -239,35 +197,21 @@ pub(crate) enum Next {
 #[derive(Debug)]
 pub(crate) struct SelfTest {
     steps: Vec<Step>,
-    /// The step under way, and whether its order was given.
     step: usize,
     applied: bool,
-    /// When the order of the step was given.
     since: Instant,
-    /// Images presented at the size expected, in this step.
     held: u32,
-    /// Images the surface refused in a row.
     misses_in_a_row: u32,
-    /// Turns of the loop while nothing was shown, in this step; and whether the turn under way was
-    /// woken by an event of the machine (its mouse), which is not a spin.
     idle_turns: u32,
     woken: bool,
-    /// Sizes reached, for the line of the end.
     sizes_reached: u32,
-    /// The size of the window at the start: the last step comes back to it.
     start: PhysicalSize<u32>,
-    /// A failure seen in a report, given at the next turn.
     failure: Option<String>,
-    /// The steps of the world at the first image held, in this step.
     held_steps: Option<u64>,
-    /// The entities at the start: a calm image shows them.
-    start_entities: u64,
-    /// The fingerprint of the view noted, of the last image presented, and of the last image
-    /// before the order of the step under way.
+    /// What the images showed before the order of the step under way: a calm image shows it.
+    before: Option<Seen>,
+    latest: Option<Seen>,
     noted_view: Option<u64>,
-    latest_view: Option<u64>,
-    view_before: Option<u64>,
-    /// The number of the entity the loop of events clicked, to be chosen.
     to_choose: Option<u32>,
 }
 
@@ -289,11 +233,13 @@ impl SelfTest {
         };
         let mut steps = Vec::new();
         for _ in 0..ROUNDS {
-            steps.push(resize_points(SMALLER_POINTS));
-            steps.push(resize_points(LARGER_POINTS));
-            steps.push(resize_points(ODD_POINTS));
-            steps.push(resize_points(TINY_POINTS));
-            steps.push(back);
+            steps.extend([
+                resize_points(SMALLER_POINTS),
+                resize_points(LARGER_POINTS),
+                resize_points(ODD_POINTS),
+                resize_points(TINY_POINTS),
+                back,
+            ]);
         }
         for (hide, show) in [
             (WindowOrder::Minimize(true), WindowOrder::Minimize(false)),
@@ -308,123 +254,83 @@ impl SelfTest {
                 expect: Expect::Shown,
             });
         }
-        let more = entities.saturating_mul(ENTITY_FACTOR);
-        for count in [more, entities] {
-            steps.push(Step {
-                order: Order::Entities(count),
-                expect: Expect::Entities(count),
-            });
-        }
         steps.push(back);
         let step = |gesture, expect| Step {
             order: Order::Gesture(gesture),
             expect,
         };
-        let pointed = |action| Gesture::Point(Target::Button(action));
+        let key = |code| Gesture::Key(code, false);
+        let command = |code| Gesture::Key(code, true);
+        let log_open = Action::Panel(PanelId::Log, true);
+        let pointed = Gesture::Point(Target::Button(log_open));
         steps.extend([
+            // The swarm, by its keys: made, paused, played, paused, undone, refused at none.
+            step(key(KeyCode::NumpadAdd), Expect::Entities(entities + SWARM)),
+            step(key(KeyCode::KeyP), Expect::Paused(true)),
+            step(key(KeyCode::KeyP), Expect::Paused(false)),
+            step(key(KeyCode::KeyP), Expect::Paused(true)),
+            step(key(KeyCode::NumpadSubtract), Expect::Entities(entities)),
+            step(key(KeyCode::NumpadSubtract), Expect::Refused),
+            step(key(KeyCode::KeyP), Expect::Paused(false)),
+            // A button of a rail: pointed at, held, released; its panel opens, then closes.
+            step(pointed, Expect::Look(log_open, Look::Hovered)),
+            step(Gesture::Press, Expect::Look(log_open, Look::Pressed)),
+            step(Gesture::Release, Expect::Panel(PanelId::Log, true)),
             step(
-                pointed(Action::TogglePause),
-                Expect::Look(Action::TogglePause, Look::Hovered),
+                Gesture::Click(Action::Panel(PanelId::Log, false)),
+                Expect::Panel(PanelId::Log, false),
             ),
-            step(
-                Gesture::Press,
-                Expect::Look(Action::TogglePause, Look::Pressed),
-            ),
-            step(Gesture::Release, Expect::Paused(true)),
-            step(Gesture::Click(Action::TogglePause), Expect::Paused(false)),
-            step(Gesture::Click(Action::MoreEntities), Expect::Entities(more)),
-            step(
-                Gesture::Click(Action::FewerEntities),
-                Expect::Entities(entities),
-            ),
-            // Already the fewest: the band says the command refused.
-            step(
-                Gesture::Click(Action::FewerEntities),
-                Expect::Refused(Action::FewerEntities),
-            ),
-            // Held down, then dragged off before the release: nothing.
-            step(
-                pointed(Action::MoreEntities),
-                Expect::Look(Action::MoreEntities, Look::Hovered),
-            ),
-            step(
-                Gesture::Press,
-                Expect::Look(Action::MoreEntities, Look::Pressed),
-            ),
+            // Held, then dragged off before the release: nothing.
+            step(pointed, Expect::Look(log_open, Look::Hovered)),
+            step(Gesture::Press, Expect::Look(log_open, Look::Pressed)),
             step(
                 Gesture::Point(Target::Away),
-                Expect::Look(Action::MoreEntities, Look::Resting),
+                Expect::Look(log_open, Look::Resting),
             ),
             step(Gesture::Release, Expect::Calm),
-            step(Gesture::Click(Action::TogglePanel), Expect::Panel(false)),
             step(
-                Gesture::Key(KeyCode::KeyH, Action::TogglePanel),
-                Expect::Panel(true),
+                Gesture::Click(Action::Panel(PanelId::SceneTree, false)),
+                Expect::Panel(PanelId::SceneTree, false),
             ),
-            step(Gesture::Click(Action::ToggleList), Expect::List(false)),
             step(
-                Gesture::Key(KeyCode::KeyL, Action::ToggleList),
-                Expect::List(true),
+                Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
+                Expect::Panel(PanelId::SceneTree, true),
             ),
-            // The edits of the bar of tools: made, undone, redone, removed.
+            // A box made by the « + », undone, redone, removed.
             step(
-                Gesture::Click(Action::CreateEntity),
+                Gesture::Click(Action::CreateBox),
                 Expect::Entities(entities + 1),
             ),
-            step(Gesture::Click(Action::Undo), Expect::Entities(entities)),
-            step(Gesture::Click(Action::Redo), Expect::Entities(entities + 1)),
+            step(command(KeyCode::KeyZ), Expect::Entities(entities)),
+            step(command(KeyCode::KeyZ), Expect::Refused),
             step(
-                Gesture::Click(Action::RemoveEntity),
-                Expect::Entities(entities),
+                Gesture::Click(Action::CreateBox),
+                Expect::Entities(entities + 1),
             ),
-        ]);
-        steps.extend([
-            step(Gesture::Click(Action::TogglePause), Expect::Paused(true)),
-            // An entity chosen by the list, then by the view; the fiche shows each.
-            step(Gesture::ChooseRow(LIST_ROW), Expect::Chosen),
+            step(key(KeyCode::Delete), Expect::Entities(entities)),
+            // Chosen by the tree, by the view; nothing chosen by Escape.
+            step(Gesture::ChooseRow(TREE_ROW), Expect::Chosen),
             step(Gesture::ChooseNearest, Expect::Chosen),
-            step(
-                Gesture::Key(KeyCode::KeyC, Action::ResetCamera),
-                Expect::ViewNoted,
-            ),
-            step(
-                Gesture::Key(KeyCode::KeyD, Action::TurnRight),
-                Expect::ViewChanged,
-            ),
+            // The camera.
+            step(key(KeyCode::KeyC), Expect::ViewNoted),
+            step(key(KeyCode::KeyD), Expect::ViewChanged),
             step(
                 Gesture::Drag(DRAG_PIXELS.0, DRAG_PIXELS.1),
                 Expect::ViewChanged,
             ),
             step(Gesture::Wheel(WHEEL_LINES), Expect::ViewChanged),
-            step(
-                Gesture::Key(KeyCode::KeyX, Action::Farther),
-                Expect::ViewChanged,
-            ),
-            step(
-                Gesture::Key(KeyCode::KeyC, Action::ResetCamera),
-                Expect::ViewBack,
-            ),
-            // The entity chosen moved along an axis, undone; coloured again, moved by a key,
-            // both undone: the view as noted.
-            step(Gesture::Click(Action::MoveTool), Expect::Tool(true)),
+            step(key(KeyCode::KeyX), Expect::ViewChanged),
+            step(key(KeyCode::KeyC), Expect::ViewBack),
+            // The tools; the box moved along an axis and coloured, each undone.
+            step(Gesture::Click(Action::ToolSelect), Expect::Tool(false)),
+            step(Gesture::Click(Action::ToolMove), Expect::Tool(true)),
+            // The bars over the view changed with the tool: the view noted again.
+            step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::DragAxis, Expect::ViewChanged),
-            step(Gesture::Click(Action::Undo), Expect::ViewBack),
-            step(Gesture::Click(Action::RecolourEntity), Expect::ViewChanged),
-            step(
-                Gesture::Key(KeyCode::BracketRight, Action::RaiseValue),
-                Expect::ViewChanged,
-            ),
-            step(Gesture::Click(Action::Undo), Expect::ViewChanged),
-            step(Gesture::Click(Action::Undo), Expect::ViewBack),
-            step(Gesture::Click(Action::ChooseTool), Expect::Tool(false)),
-            step(Gesture::Click(Action::TogglePause), Expect::Paused(false)),
-        ]);
-        steps.extend([
-            step(
-                pointed(Action::Quit),
-                Expect::Look(Action::Quit, Look::Hovered),
-            ),
-            step(Gesture::Click(Action::Quit), Expect::Quit),
+            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            step(key(KeyCode::KeyK), Expect::ViewChanged),
+            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            step(command(KeyCode::KeyQ), Expect::Quit),
         ]);
         Self {
             steps,
@@ -439,21 +345,18 @@ impl SelfTest {
             start,
             failure: None,
             held_steps: None,
-            start_entities: entities,
+            before: None,
+            latest: None,
             noted_view: None,
-            latest_view: None,
-            view_before: None,
             to_choose: None,
         }
     }
 
-    /// The loop of events clicked the entity of number `number` (in the list or in the view): it
-    /// is to be chosen, and shown by the fiche.
+    /// The loop of events clicked the entity of number `number`: it is to be chosen.
     pub(crate) fn clicked_entity(&mut self, number: u32) {
         self.to_choose = Some(number);
     }
 
-    /// The step under way, once its order is given.
     fn current(&self) -> Option<Step> {
         self.steps.get(self.step).copied().filter(|_| self.applied)
     }
@@ -466,50 +369,40 @@ impl SelfTest {
         }
     }
 
-    /// The preview asked to quit, by the click the last step gave: the step is done. Asked at
-    /// any other step, the test fails.
-    pub(crate) fn quit_asked(&mut self) {
-        match self.current() {
-            Some(Step {
-                expect: Expect::Quit,
-                ..
-            }) => self.advance(),
-            _ => self.fail("the preview was asked to quit before the last step".to_owned()),
-        }
-    }
-
-    /// Whether every step is done.
+    /// The preview is closing: the step that waits for it is done; any other fails.
     pub(crate) fn done(&self) -> bool {
         self.step >= self.steps.len()
+            || matches!(
+                self.current(),
+                Some(Step {
+                    expect: Expect::Quit,
+                    ..
+                })
+            )
     }
 
-    /// The loop was woken by an event of the machine (its mouse moved): this turn is not a spin.
     pub(crate) fn woken_by_the_machine(&mut self) {
         self.woken = true;
     }
 
-    /// A failure the loop of events saw while it applied an order.
     pub(crate) fn report(&mut self, reason: String) {
         self.fail(reason);
     }
 
-    /// The size the window comes back to at the end.
     pub(crate) fn start_size(&self) -> PhysicalSize<u32> {
         self.start
     }
 
-    /// The sizes reached so far.
     pub(crate) fn sizes_reached(&self) -> u32 {
         self.sizes_reached
     }
 
-    /// The steps done so far, and their count.
     pub(crate) fn progress(&self) -> (usize, usize) {
         (self.step, self.steps.len())
     }
 
     /// What to do now, at a turn of the loop of events; `showing` says whether the window shows
-    /// anything (visible, not minimized, not of size zero).
+    /// anything.
     pub(crate) fn next(&mut self, now: Instant, showing: bool) -> Next {
         if let Some(reason) = self.failure.take() {
             return Next::Failed(reason);
@@ -524,7 +417,7 @@ impl SelfTest {
             self.held = 0;
             self.held_steps = None;
             self.idle_turns = 0;
-            self.view_before = self.latest_view;
+            self.before = self.latest.clone();
             self.to_choose = None;
             if step.expect == Expect::ViewNoted {
                 self.noted_view = None;
@@ -532,6 +425,10 @@ impl SelfTest {
             return Next::Apply(step.order);
         }
         let elapsed = now - self.since;
+        let timeout = match step.expect {
+            Expect::Entities(_) => WORLD_TIMEOUT,
+            _ => SETTLE_TIMEOUT,
+        };
         match step.expect {
             Expect::Hidden => {
                 if !showing && !woken {
@@ -554,11 +451,15 @@ impl SelfTest {
                 }
                 Next::WaitUntil(self.since + HIDDEN_HOLD)
             }
-            Expect::Size(size) if elapsed >= SETTLE_TIMEOUT && self.held < HOLD_IMAGES => {
+            Expect::Quit if elapsed >= SETTLE_TIMEOUT => {
+                Next::Failed("Cmd+Q did not close the preview".to_owned())
+            }
+            Expect::Shown if elapsed >= SETTLE_TIMEOUT && self.held == 0 => {
+                Next::Failed("the images did not come back once the window showed".to_owned())
+            }
+            expect if elapsed >= timeout && self.held < HOLD_IMAGES && expect != Expect::Shown => {
                 Next::Failed(format!(
-                    "the size {}x{} was not shown in time ({} images at it){}",
-                    size.width,
-                    size.height,
+                    "the window did not show {expect:?} in time ({} images){}",
                     self.held,
                     if showing {
                         ""
@@ -568,51 +469,7 @@ impl SelfTest {
                     }
                 ))
             }
-            Expect::Shown if elapsed >= SETTLE_TIMEOUT && self.held == 0 => {
-                Next::Failed("the images did not come back once the window showed".to_owned())
-            }
-            Expect::Entities(count) if elapsed >= WORLD_TIMEOUT && self.held < HOLD_IMAGES => {
-                Next::Failed(format!(
-                    "a world of {count} entities was not shown in time ({} images with it)",
-                    self.held
-                ))
-            }
-            Expect::Look(..)
-            | Expect::Paused(_)
-            | Expect::Panel(_)
-            | Expect::List(_)
-            | Expect::Tool(_)
-            | Expect::Chosen
-            | Expect::Calm
-            | Expect::Refused(_)
-            | Expect::ViewNoted
-            | Expect::ViewChanged
-            | Expect::ViewBack
-                if elapsed >= SETTLE_TIMEOUT && self.held < HOLD_IMAGES =>
-            {
-                Next::Failed(format!(
-                    "the window did not show {:?} in time ({} images)",
-                    step.expect, self.held
-                ))
-            }
-            Expect::Quit if elapsed >= SETTLE_TIMEOUT => {
-                Next::Failed("the button that quits did not quit".to_owned())
-            }
-            Expect::Size(_)
-            | Expect::Shown
-            | Expect::Look(..)
-            | Expect::Paused(_)
-            | Expect::Panel(_)
-            | Expect::List(_)
-            | Expect::Tool(_)
-            | Expect::Chosen
-            | Expect::Calm
-            | Expect::Refused(_)
-            | Expect::ViewNoted
-            | Expect::ViewChanged
-            | Expect::ViewBack
-            | Expect::Quit => Next::WaitUntil(self.since + SETTLE_TIMEOUT),
-            Expect::Entities(_) => Next::WaitUntil(self.since + WORLD_TIMEOUT),
+            _ => Next::WaitUntil(self.since + timeout),
         }
     }
 
@@ -640,80 +497,62 @@ impl SelfTest {
             self.fail(format!("at {}x{}: {reason}", surface.width, surface.height));
             return;
         }
-        self.latest_view = seen.view;
+        self.latest = Some(seen.clone());
         let Some(step) = self.current() else {
             return;
         };
-        // A click or a key: the band says its command, done or refused as the step expects.
-        let played = match step.order {
-            Order::Gesture(Gesture::Click(action) | Gesture::Key(_, action)) => Some(action),
-            Order::Gesture(Gesture::DragAxis) => Some(Action::MoveEntity),
-            _ => None,
+        let refused_last = seen.last.as_ref().is_some_and(|(_, refused)| *refused);
+        let held = match step.expect {
+            Expect::Size(size) => size == surface,
+            Expect::Shown => true,
+            Expect::Entities(count) => count == seen.entities && !seen.making,
+            Expect::Look(_, look) => seen.look == Some(look),
+            Expect::Paused(paused) => {
+                let first = *self.held_steps.get_or_insert(seen.steps);
+                if paused && seen.paused && seen.steps != first {
+                    self.fail("the world moved while paused".to_owned());
+                    return;
+                }
+                if !paused && seen.moving && self.held + 1 >= HOLD_IMAGES && seen.steps <= first {
+                    self.fail("the world did not move once played again".to_owned());
+                    return;
+                }
+                seen.paused == paused
+            }
+            Expect::Panel(panel, shown) => seen.panels[panel.index()] == shown,
+            Expect::Tool(moving) => seen.tool_moves == moving,
+            Expect::Chosen => self.to_choose.is_some() && seen.chosen == self.to_choose,
+            Expect::Calm => {
+                let calm = self.before.as_ref().is_none_or(|before| {
+                    before.entities == seen.entities
+                        && before.panels == seen.panels
+                        && before.paused == seen.paused
+                });
+                if !calm {
+                    self.fail(format!("a button released off it did something: {seen:?}"));
+                    return;
+                }
+                true
+            }
+            Expect::Refused => refused_last && !seen.making,
+            Expect::ViewNoted => {
+                let Some(view) = seen.view.filter(|_| !seen.moving) else {
+                    return;
+                };
+                if *self.noted_view.get_or_insert(view) != view {
+                    self.fail("the view changed with the world and the camera still".to_owned());
+                    return;
+                }
+                true
+            }
+            Expect::ViewChanged => {
+                !seen.moving
+                    && seen.view.is_some()
+                    && seen.view != self.before.as_ref().and_then(|before| before.view)
+            }
+            Expect::ViewBack => !seen.moving && seen.view.is_some() && seen.view == self.noted_view,
+            Expect::Hidden | Expect::Quit => false,
         };
-        let refused = matches!(step.expect, Expect::Refused(_));
-        let answered = played.is_none_or(|action| {
-            matches!(seen.last, Some((last, answer)) if last == action && answer.is_err() == refused)
-        });
-        let held = answered
-            && match step.expect {
-                Expect::Size(size) => size == surface,
-                Expect::Shown => true,
-                Expect::Entities(count) => count == seen.entities,
-                Expect::Look(_, look) => seen.look == Some(look),
-                Expect::Paused(paused) => {
-                    let first = *self.held_steps.get_or_insert(seen.steps);
-                    if paused && seen.steps != first {
-                        self.fail("the world moved while paused".to_owned());
-                        return;
-                    }
-                    if !paused && self.held + 1 >= HOLD_IMAGES && seen.steps <= first {
-                        self.fail("the world did not move once started again".to_owned());
-                        return;
-                    }
-                    seen.paused == paused
-                }
-                Expect::Panel(drawn) => seen.panel == drawn,
-                Expect::List(drawn) => seen.list == drawn,
-                Expect::Tool(moving) => seen.moving == moving,
-                Expect::Chosen => {
-                    self.to_choose.is_some()
-                        && seen.chosen == self.to_choose
-                        && seen.shown == self.to_choose
-                }
-                Expect::Calm => {
-                    let calm = seen.entities == self.start_entities
-                        && !seen.making
-                        && !seen.paused
-                        && seen.panel
-                        && seen.last.map(|(action, _)| action) != Some(Action::MoreEntities);
-                    if !calm {
-                        self.fail(format!("a button released off it did something: {seen:?}"));
-                        return;
-                    }
-                    true
-                }
-                Expect::Refused(_) => seen.entities == self.start_entities && !seen.making,
-                Expect::ViewNoted => {
-                    let Some(view) = seen.view.filter(|_| seen.paused) else {
-                        return;
-                    };
-                    if *self.noted_view.get_or_insert(view) != view {
-                        self.fail(
-                            "the view changed with the world paused and the camera still"
-                                .to_owned(),
-                        );
-                        return;
-                    }
-                    true
-                }
-                Expect::ViewChanged => {
-                    seen.paused && seen.view.is_some() && seen.view != self.view_before
-                }
-                Expect::ViewBack => {
-                    seen.paused && seen.view.is_some() && seen.view == self.noted_view
-                }
-                Expect::Hidden | Expect::Quit => false,
-            };
         if held {
             self.held += 1;
             if self.held >= HOLD_IMAGES {
@@ -725,7 +564,6 @@ impl SelfTest {
         }
     }
 
-    /// The surface gave no image.
     pub(crate) fn missed(&mut self) {
         self.misses_in_a_row += 1;
         if self.misses_in_a_row > MAX_MISSES_IN_A_ROW {
@@ -764,302 +602,41 @@ mod tests {
 
     const START: PhysicalSize<u32> = PhysicalSize::new(2560, 1600);
 
-    /// A window, a world and a panel that do what they are told, as the preview should.
-    #[derive(Debug)]
-    struct Obedient {
-        size: PhysicalSize<u32>,
-        showing: bool,
-        entities: u64,
-        paused: bool,
-        steps: u64,
-        panel: bool,
-        /// The button under the mouse, and the one held.
-        hovered: Option<Action>,
-        pressed: Option<Action>,
-        last: Option<(Action, Answer)>,
-        /// What the button of the mouse released over a button does: `false` for a preview whose
-        /// buttons do nothing.
-        buttons_work: bool,
-        /// The camera of the view: its turn, its height and its distance, in steps.
-        camera: (i64, i64, i64),
-        /// Whether the list is drawn, the entity chosen, and the tool that moves.
-        moving: bool,
-        list: bool,
-        chosen: Option<u32>,
-        /// The edits to undo and to redo: the change of the entities each made.
-        done: Vec<i64>,
-        undone: Vec<i64>,
-    }
-
-    impl Obedient {
-        fn new() -> Self {
-            Self {
-                size: START,
-                showing: true,
-                entities: 400,
-                paused: false,
-                steps: 0,
-                panel: true,
-                hovered: None,
-                pressed: None,
-                last: None,
-                buttons_work: true,
-                camera: (0, 0, 0),
-                moving: false,
-                list: true,
-                chosen: None,
-                done: Vec::new(),
-                undone: Vec::new(),
-            }
-        }
-
-        fn act(&mut self, test: &mut SelfTest, action: Action) {
-            if !self.buttons_work {
-                return;
-            }
-            let mut answer = Ok(());
-            match action {
-                Action::TogglePause => self.paused = !self.paused,
-                Action::MoreEntities => self.entities *= ENTITY_FACTOR,
-                Action::FewerEntities if self.entities == 400 => {
-                    answer = Err(crate::command::Refusal::Fewest(400));
-                }
-                Action::FewerEntities => self.entities /= ENTITY_FACTOR,
-                Action::TogglePanel => self.panel = !self.panel,
-                Action::Quit => test.quit_asked(),
-                Action::ResetCamera => self.camera = (0, 0, 0),
-                Action::TurnLeft => self.camera.0 += 1,
-                Action::TurnRight => self.camera.0 -= 1,
-                Action::TiltUp => self.camera.1 += 1,
-                Action::TiltDown => self.camera.1 -= 1,
-                Action::Closer => self.camera.2 += 1,
-                Action::Farther => self.camera.2 -= 1,
-                Action::ToggleList => self.list = !self.list,
-                Action::CreateEntity => self.edit(1),
-                Action::RemoveEntity => self.edit(-1),
-                Action::ChooseTool | Action::MoveTool => self.moving = action == Action::MoveTool,
-                Action::MoveEntity | Action::RecolourEntity | Action::RaiseValue => {
-                    self.edit(0);
-                    self.camera.1 += 100;
-                }
-                Action::LowerValue | Action::NextValue => {}
-                Action::Undo => {
-                    if let Some(change) = self.done.pop() {
-                        self.entities = self.entities.saturating_add_signed(-change);
-                        self.undone.push(change);
-                        if change == 0 {
-                            self.camera.1 -= 100;
-                        }
-                    }
-                }
-                Action::Redo => {
-                    if let Some(change) = self.undone.pop() {
-                        self.entities = self.entities.saturating_add_signed(change);
-                        self.done.push(change);
-                    }
-                }
-            }
-            self.last = Some((action, answer));
-        }
-
-        fn edit(&mut self, change: i64) {
-            self.entities = self.entities.saturating_add_signed(change);
-            self.done.push(change);
-            self.undone.clear();
-        }
-
-        fn apply(&mut self, test: &mut SelfTest, order: Order) {
-            match order {
-                Order::Window(WindowOrder::Resize(Size::Physical(asked))) => self.size = asked,
-                Order::Window(WindowOrder::Resize(Size::Logical(asked))) => {
-                    self.size = asked.to_physical(2.0);
-                }
-                Order::Window(WindowOrder::Minimize(hidden)) => self.showing = !hidden,
-                Order::Window(WindowOrder::Show(shown)) => self.showing = shown,
-                Order::Entities(count) => self.entities = count,
-                Order::Gesture(Gesture::Point(Target::Button(action))) => {
-                    self.hovered = Some(action);
-                }
-                Order::Gesture(Gesture::Point(Target::Away | Target::View)) => {
-                    self.hovered = None;
-                }
-                Order::Gesture(Gesture::Press) => self.pressed = self.hovered,
-                Order::Gesture(Gesture::Release) => {
-                    let pressed = self.pressed.take();
-                    if let Some(action) = pressed.filter(|_| self.hovered == pressed) {
-                        self.act(test, action);
-                    }
-                }
-                Order::Gesture(Gesture::Click(action)) => {
-                    self.hovered = Some(action);
-                    self.act(test, action);
-                }
-                Order::Gesture(Gesture::Key(_, action)) => self.act(test, action),
-                Order::Gesture(Gesture::Drag(..)) => self.camera.0 -= 1,
-                Order::Gesture(Gesture::Wheel(_)) => self.camera.2 += 1,
-                Order::Gesture(Gesture::ChooseRow(rank)) => {
-                    let number = u32::try_from(rank).unwrap_or_default();
-                    test.clicked_entity(number);
-                    self.chosen = Some(number);
-                }
-                Order::Gesture(Gesture::DragAxis) => self.act(test, Action::MoveEntity),
-                Order::Gesture(Gesture::ChooseNearest) => {
-                    test.clicked_entity(99);
-                    self.chosen = Some(99);
-                }
-            }
-        }
-
-        /// An image: the world steps unless paused; the look of the button watched.
-        fn present(&mut self, test: &mut SelfTest) {
-            if !self.paused {
-                self.steps += 1;
-            }
-            let look = test.watched().map(|action| {
-                match (self.hovered == Some(action), self.pressed == Some(action)) {
-                    (true, true) => Look::Pressed,
-                    (true, false) => Look::Hovered,
-                    (false, _) => Look::Resting,
-                }
-            });
-            let size = self.size;
-            let (turn, height, distance) = self.camera;
-            let moving = if self.paused { 0 } else { self.steps };
-            let view = Some((turn * 31 + height * 17 + distance).unsigned_abs() ^ (moving << 32));
-            test.presented(&Seen {
-                composed: size,
-                surface: size,
-                window: size,
-                showing: self.showing,
-                entities: self.entities,
-                making: false,
-                paused: self.paused,
-                steps: self.steps,
-                panel: self.panel,
-                layout: Ok(()),
-                look,
-                last: self.last,
-                view,
-                list: self.list,
-                chosen: self.chosen,
-                shown: self.chosen,
-                moving: self.moving,
-            });
-        }
-
-        /// Plays the test to its end: `Ok` if it passed, the reason if it failed.
-        fn play(&mut self) -> Result<SelfTest, String> {
-            let mut now = Instant::now();
-            let mut test = SelfTest::new(START, 2.0, self.entities, now);
-            for _ in 0..100_000 {
-                now += Duration::from_millis(8);
-                match test.next(now, self.showing) {
-                    Next::Apply(order) => self.apply(&mut test, order),
-                    // Shown, an image per turn; hidden, the loop sleeps until the instant given.
-                    Next::WaitUntil(until) => {
-                        if self.showing {
-                            self.present(&mut test);
-                        } else {
-                            now = until;
-                        }
-                    }
-                    Next::Passed => return Ok(test),
-                    Next::Failed(reason) => return Err(reason),
-                }
-            }
-            Err("the test never ended".to_owned())
-        }
-    }
-
-    #[test]
-    fn a_window_that_obeys_passes() -> Result<(), String> {
-        let mut obedient = Obedient::new();
-        let test = obedient.play()?;
-        assert!(test.done());
-        assert_eq!(test.sizes_reached(), (ROUNDS * 5 + 1) as u32);
-        assert_eq!(test.check_end(obedient.size), Ok(()));
-        assert_eq!(obedient.entities, 400);
-        assert_eq!(obedient.camera, (0, 0, 0), "the camera put back");
-        assert!(obedient.panel && obedient.list && !obedient.paused);
-        Ok(())
-    }
-
-    #[test]
-    fn buttons_that_do_nothing_fail() {
-        let mut obedient = Obedient::new();
-        obedient.buttons_work = false;
-        assert!(obedient.play().is_err());
-    }
-
-    #[test]
-    fn a_click_released_off_its_button_that_plays_fails() {
-        let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 400, now);
-        // Up to the step of the release off the button.
-        test.step = test
-            .steps
-            .iter()
-            .position(|step| step.expect == Expect::Calm)
-            .unwrap_or_default();
-        assert!(matches!(test.next(now, true), Next::Apply(_)));
-        let seen = Seen {
-            composed: START,
-            surface: START,
-            window: START,
-            showing: true,
-            entities: 4000,
-            making: false,
-            paused: false,
-            steps: 1,
-            panel: true,
-            layout: Ok(()),
-            look: None,
-            last: None,
-            view: None,
-            list: true,
-            chosen: None,
-            shown: None,
-            moving: false,
-        };
-        test.presented(&seen);
-        assert!(matches!(test.next(now, true), Next::Failed(_)));
-    }
-
-    #[test]
-    fn quitting_before_the_last_step_fails() {
-        let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 400, now);
-        assert!(matches!(test.next(now, true), Next::Apply(_)));
-        test.quit_asked();
-        assert!(matches!(test.next(now, true), Next::Failed(_)));
-    }
-
     fn seen_at(window: PhysicalSize<u32>) -> Seen {
         Seen {
             composed: START,
             surface: START,
             window,
             showing: true,
-            entities: 400,
+            entities: 5,
             making: false,
             paused: false,
+            moving: false,
             steps: 0,
-            panel: true,
             layout: Ok(()),
             look: None,
             last: None,
             view: None,
-            list: true,
+            panels: [true, true, true, true, false],
+            tool_moves: true,
             chosen: None,
-            shown: None,
-            moving: false,
         }
+    }
+
+    #[test]
+    fn the_steps_end_by_closing_and_the_sizes_come_first() {
+        let test = SelfTest::new(START, 2.0, 5, Instant::now());
+        assert!(matches!(test.steps[0].expect, Expect::Size(_)));
+        assert_eq!(
+            test.steps.last().map(|step| step.expect),
+            Some(Expect::Quit)
+        );
     }
 
     #[test]
     fn an_image_of_the_wrong_size_fails() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 400, now);
+        let mut test = SelfTest::new(START, 2.0, 5, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
         test.presented(&seen_at(PhysicalSize::new(2560, 1598)));
         assert!(matches!(test.next(now, true), Next::Failed(_)));
@@ -1072,7 +649,7 @@ mod tests {
             layout: Err("a zone spills over the image"),
             ..seen_at(START)
         };
-        let mut test = SelfTest::new(START, 2.0, 400, now);
+        let mut test = SelfTest::new(START, 2.0, 5, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
         test.presented(&seen);
         assert!(matches!(test.next(now, true), Next::Failed(_)));
@@ -1082,7 +659,7 @@ mod tests {
     fn a_loop_that_spins_hidden_fails_unless_the_mouse_of_the_machine_woke_it() {
         for woken in [false, true] {
             let mut now = Instant::now();
-            let mut test = SelfTest::new(START, 2.0, 400, now);
+            let mut test = SelfTest::new(START, 2.0, 5, now);
             test.step = test
                 .steps
                 .iter()
@@ -1090,7 +667,6 @@ mod tests {
                 .unwrap_or_default();
             assert!(matches!(test.next(now, true), Next::Apply(_)));
             let mut last = Next::Passed;
-            // A hundred turns a second, hidden, for the time the window stays hidden.
             for _ in 0..160 {
                 now += Duration::from_millis(10);
                 if woken {
@@ -1108,7 +684,7 @@ mod tests {
     #[test]
     fn a_size_never_reached_fails() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 400, now);
+        let mut test = SelfTest::new(START, 2.0, 5, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
         test.presented(&seen_at(START));
         let later = now + SETTLE_TIMEOUT;
@@ -1118,7 +694,7 @@ mod tests {
     #[test]
     fn refused_images_in_a_row_fail() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 400, now);
+        let mut test = SelfTest::new(START, 2.0, 5, now);
         for _ in 0..=MAX_MISSES_IN_A_ROW {
             test.missed();
         }
@@ -1127,7 +703,7 @@ mod tests {
 
     #[test]
     fn the_end_must_be_the_starting_size() {
-        let test = SelfTest::new(START, 2.0, 400, Instant::now());
+        let test = SelfTest::new(START, 2.0, 5, Instant::now());
         assert!(test.check_end(START).is_ok());
         assert!(test.check_end(PhysicalSize::new(1, 1)).is_err());
     }

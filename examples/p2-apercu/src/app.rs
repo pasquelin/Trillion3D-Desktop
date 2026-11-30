@@ -1,7 +1,12 @@
 //! The window and its loop of events (`winit`, on the main thread, as macOS asks): it opens the
-//! window, laid out as an editor (`editor.rs`), composes each image on the processor and gives it
-//! to the presenter, follows the size and the density of the window, the mouse and the keys, plays
-//! the commands on the world, and closes by its button, by Escape and by Cmd+Q.
+//! window, laid out as the editor (`editor.rs`), turns the mouse, the keys and the rows of the
+//! menus into calls of the engine's registry of commands (`session.rs`), applies them at the
+//! boundary of the next image, composes that image on the processor and gives it to the presenter.
+//!
+//! At rest it draws nothing (EX-2, EX-3): an image is asked by an event (an input, a command, a
+//! world made, a change of the window); the view is drawn image after image only while the world
+//! moves (its swarm plays) or a world is being made — a demand that has its reason and ends with
+//! it ([`Running::live_reason`]).
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
@@ -15,76 +20,73 @@ use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{
     DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
 };
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NativeKey, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::platform::macos::WindowAttributesExtMacOS;
+use winit::window::{Fullscreen, Window, WindowId};
 
 use t3dd_ecs::EntityHandle;
 use t3dd_math::Vec3;
 
 use crate::args::{self, Options, Parsed};
-use crate::browser::{self, EntityList, Inspector, Value};
 use crate::canvas::{Canvas, pixel_count};
-use crate::command::{self, Action, Answer, Band, Refusal, Source};
-use crate::editor::{self, Columns, Zones};
-use crate::history::{Edit, History};
+use crate::command::{self, Action, Log, Source};
+use crate::editor::{self, Sizes, Zones};
 use crate::input;
-use crate::panel::{Panel, Rect};
+use crate::labels::{self, Label, Language};
+use crate::panels::{self, DetailTexts, Folds, Project, TreeRows};
 use crate::presenter::{self, Presenter, Shown};
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
+use crate::session::{Host, PanelId, Session};
+use crate::shell::{self, FrameState, MENUS};
 use crate::snapshot;
-use crate::space::{self, Camera, Space};
-use crate::status::{Figures, Status};
-use crate::swarm::{self, BASE_ENTITIES, EntityValues, Swarm};
+use crate::space::{self, Shot, Space};
+use crate::swarm::{self, EntityKind, EntityValues, Swarm};
+use crate::sysmenu::{self, SystemMenu};
 use crate::text::Text;
-use crate::toolbar::{ToolState, Toolbar};
+use crate::ui::{Edge, Hit, Layer, Look, Paint, Rect, Ui};
+use crate::viewbar::{self, BarState};
 
-/// The title of the window, before the figures.
-const TITLE: &str = "Trillion3D Desktop";
+/// The title of the window: the mark alone; the figures are in the header.
+const TITLE: Label = Label::Brand;
 
-/// The columns shown at the opening: both.
-const OPENING_COLUMNS: Columns = Columns {
-    list: true,
-    right: true,
-};
-
-/// The tools of the mouse in the view, as the status bar names them: the one that chooses (a click
-/// chooses the entity under it, a drag turns the camera), and the one that moves (a drag along an
-/// axis of the entity chosen moves it along that axis; elsewhere, as the one that chooses).
-const CHOOSE_TOOL_NAME: &str = "choose";
-const MOVE_TOOL_NAME: &str = "move";
-
-/// The step of a coordinate changed by a key, in metres.
-const POSITION_STEP: f32 = 0.5;
-
-/// How far the mouse may move between the press and the release of a click in the view, in
-/// pixels, and still be a click rather than a drag.
-const CLICK_SLOP_PIXELS: f64 = 4.0;
-
-/// How often the figures of the title are written: twice a second, never at every image.
-const TITLE_PERIOD: Duration = Duration::from_millis(500);
-
-/// The room reserved for the title, in bytes: written again in place, never grown.
-const TITLE_BYTES: usize = 256;
+/// How often the readout of the header is written while images are drawn: twice a second.
+const READOUT_PERIOD: Duration = Duration::from_millis(500);
 
 /// The period of the screen assumed until the screen gives its own (60 images a second), in
 /// milliseconds: what the line written at the end says of it.
 const ASSUMED_PERIOD_MS: f32 = 1000.0 / 60.0;
 
-/// The factor between two numbers of entities, at a key.
-const ENTITY_FACTOR: u64 = 10;
+/// The rate the world's steps are numbered at when the screen gives none, in steps a second.
+const ASSUMED_RATE_HZ: u32 = 60;
 
-/// The most entities a key asks for: four million. On the machine of measure (M2 Max, under a load
-/// of 75), a world of that size is made in about a second off the image, its step takes 7 ms on one
-/// thread and the drawing of its squares by the processor 23 ms: about 31 images a second. Ten times
-/// more would show three images a second.
-const MAX_ENTITIES: u64 = 4_000_000;
+/// How far the mouse may move between the press and the release of a click in the view, in
+/// pixels, and still be a click rather than a drag.
+const CLICK_SLOP_PIXELS: f64 = 4.0;
 
-/// The move of the wheel of a trackpad, in points, that counts as one step of the camera closer.
+/// The move of the wheel of a trackpad, in points, that counts as one line.
 const WHEEL_POINTS_PER_STEP: f64 = 40.0;
+
+/// Where the self-test points away from any button and from the box of the scene: these shares
+/// of the view across and down.
+const AWAY_SHARE: (f64, f64) = (0.3, 0.8);
+
+/// The room of a text of the frame, in bytes.
+const TEXT_BYTES: usize = 128;
 
 /// Fixed (unit): millihertz in a hertz, and milliseconds in a second.
 const MILLI: f32 = 1000.0;
+
+/// Fixed (unit): degrees in a radian.
+const DEGREES: f32 = 180.0 / std::f32::consts::PI;
+
+/// What wakes the loop besides the window: a row of the bar of menus of the system, a world made
+/// on its thread.
+#[derive(Debug)]
+pub(crate) enum Wake {
+    Menu(muda::MenuEvent),
+    WorldMade,
+}
 
 /// Runs the preview: reads the command line, opens the window, runs its loop until it closes.
 pub(crate) fn run() -> ExitCode {
@@ -99,16 +101,22 @@ pub(crate) fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let event_loop = match EventLoop::new() {
+    let event_loop = match EventLoop::<Wake>::with_user_event().build() {
         Ok(event_loop) => event_loop,
         Err(error) => {
             eprintln!("p2-apercu: the loop of events: {error}");
             return ExitCode::FAILURE;
         }
     };
-    // Never waiting for an event: the wait is the surface's, for its next image.
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new(options);
+    // At rest the loop waits for an event; it turns without waiting only while something asks
+    // for images (`about_to_wait`).
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let proxy = event_loop.create_proxy();
+    let menu_proxy = proxy.clone();
+    muda::MenuEvent::set_event_handler(Some(move |event| {
+        let _ = menu_proxy.send_event(Wake::Menu(event));
+    }));
+    let mut app = App::new(options, proxy);
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("p2-apercu: the loop of events: {error}");
         return ExitCode::FAILURE;
@@ -116,33 +124,23 @@ pub(crate) fn run() -> ExitCode {
     app.exit_code()
 }
 
-/// The counts of the images, for the title and the line written at the end.
+/// The counts of the images, for the readout and the line written at the end.
 #[derive(Debug, Default)]
 struct Stats {
-    /// Images presented.
     presented: u64,
-    /// Images skipped, the GPU still reading what they would reuse.
     in_flight: u64,
-    /// Images skipped, the surface giving none.
     no_image: u64,
-    /// When the first image was presented.
     first: Option<Instant>,
-    /// When the last image was presented.
     latest: Option<Instant>,
-    /// When the last image was presented, unless the window was hidden since: the start of the
-    /// next time between two images.
+    /// When the last image was presented, while images follow one another: the start of the
+    /// next time between two images. At rest, none: a pause is not the time of an image.
     last: Option<Instant>,
-    /// The times between two images presented, counted.
     intervals: u64,
-    /// The sum of the times between two images presented.
     total: Duration,
-    /// The longest time between two images presented.
     worst: Duration,
 }
 
 impl Stats {
-    /// Counts what became of one image, at `now`; gives the time since the image presented
-    /// before, for an image presented after another, the window shown in between.
     fn count(&mut self, shown: Shown, now: Instant) -> Option<Duration> {
         match shown {
             Shown::Presented => {
@@ -169,13 +167,10 @@ impl Stats {
         }
     }
 
-    /// Nothing is shown for a while: the next image presented starts the times again, the time
-    /// hidden is not the time of an image.
     fn pause(&mut self) {
         self.last = None;
     }
 
-    /// The mean time between two images presented.
     fn mean(&self) -> Duration {
         match u32::try_from(self.intervals) {
             Ok(intervals) if intervals > 0 => self.total / intervals,
@@ -183,7 +178,6 @@ impl Stats {
         }
     }
 
-    /// The images presented per second, the window shown.
     fn per_second(&self) -> f64 {
         let seconds = self.total.as_secs_f64();
         if seconds > 0.0 {
@@ -193,7 +187,6 @@ impl Stats {
         }
     }
 
-    /// The time from the first image presented to the last.
     fn span(&self) -> Duration {
         match (self.first, self.latest) {
             (Some(first), Some(latest)) => latest - first,
@@ -202,17 +195,38 @@ impl Stats {
     }
 }
 
-/// The figures of the title, written again every [`TITLE_PERIOD`].
-#[derive(Debug)]
-struct Title {
-    /// When they were last written.
-    since: Instant,
-    /// The times between two images presented since then: their count, their sum, the longest.
-    intervals: u32,
-    total: Duration,
-    worst: Duration,
-    /// The text, its room reserved once.
-    text: String,
+/// A drag under way.
+#[derive(Debug, Clone, Copy)]
+enum Drag {
+    /// The camera turns: where the mouse was last.
+    Camera((f64, f64)),
+    /// The entity chosen moves along an axis: the entity, the axis, where it was, where along
+    /// the axis the mouse took it.
+    Axis {
+        entity: EntityHandle,
+        axis: usize,
+        from: Vec3,
+        grab: f32,
+    },
+    /// The edge of a zone moves: which, and where the mouse was last.
+    Edge(Edge, (f64, f64)),
+}
+
+/// A world being made on a thread of its own: its boxes, the handles of the entities it
+/// carries over, and where it comes.
+type Making = (
+    u64,
+    Vec<EntityHandle>,
+    Receiver<Result<(Swarm, Vec<EntityHandle>), String>>,
+);
+
+/// The texts of the frame, written in their rooms when what they say changes.
+struct Texts {
+    readout: String,
+    counts: String,
+    camera: String,
+    bar: [String; 5],
+    items: String,
 }
 
 /// The open window and what draws into it. The presenter is first, so that the surface ends
@@ -221,66 +235,55 @@ struct Running {
     presenter: Presenter,
     window: Window,
     adapter_name: String,
-    /// The layer the images are copied from: the background and the zones around the view,
-    /// painted again only where something changed.
+    /// The layer the images are copied from: the frame and the panels, painted again when what
+    /// they show changed.
     layer: Canvas,
-    /// Whether the layer is drawn at the size of the surface.
-    layer_drawn: bool,
-    /// The image composed at each image: the layer, then the view drawn over it.
+    layer_stale: bool,
+    /// The image composed: the layer, then the view and its bars drawn over it.
     frame: Canvas,
-    /// The text of the window: the font, and its glyphs at the density of the screen.
     text: Text,
-    /// The world of the swarm, one step per image.
-    swarm: Swarm,
-    /// The view in space: its camera, the drag of the mouse that turns it, its buffer of depth.
+    /// The registry of commands and the session its commands play on.
+    host: Host,
+    session: Session,
     space: Space,
-    /// The zones of the window in the image last composed, and those painted in the layer.
     zones: Zones,
-    painted_zones: Option<Zones>,
-    /// The columns asked.
-    columns: Columns,
-    /// The bar of tools, the list of the entities, the fiche of the entity chosen, the status bar.
-    toolbar: Toolbar,
-    list: EntityList,
-    inspector: Inspector,
-    status: Status,
-    /// The entity chosen, if one is.
-    chosen: Option<EntityHandle>,
-    /// The edits of the world that can be undone and redone.
-    history: History,
-    /// The entities made by a command: the colour of the next one.
-    made: u64,
-    /// Where a press of the mouse in the view in space started: a release near it is a click.
+    sizes: Sizes,
+    ui: Ui,
+    folds: Folds,
+    open_menu: Option<usize>,
+    tree_rows: TreeRows,
+    details: DetailTexts,
+    texts: Texts,
+    project: Project,
+    log: Log,
+    language: Language,
+    menus_in_window: bool,
+    title_bar: bool,
+    zoom: f64,
+    system_menu: Option<SystemMenu>,
+    /// Whether an image is asked: an event came, a command plays, the window changed.
+    woken: bool,
+    /// Images composed since the opening.
+    composed: u64,
+    drag: Option<Drag>,
     pressed_at: Option<(f64, f64)>,
-    /// Whether the tool of the mouse moves the entity chosen (else it chooses).
-    moving: bool,
-    /// The drag along an axis of the entity chosen under way, if one is.
-    axis_drag: Option<AxisDrag>,
-    /// The move a drag along an axis made, for the command that records it.
-    finished_move: Option<(EntityHandle, Vec3, Vec3)>,
-    /// The value of the entity chosen that the keys change.
-    editing: Value,
-    /// The world being made on a thread of its own, if one is: its entities, and where it comes.
-    making: Option<(u64, Receiver<Result<Swarm, String>>)>,
-    /// The rate of the screen, which a world numbers its steps at.
+    /// The world being made on a thread of its own, if one is: its boxes, the handles of the
+    /// entities it carries over, and where it comes.
+    making: Option<Making>,
     rate_hz: Option<u32>,
-    /// The period of the screen of the window, in milliseconds.
     period_ms: f32,
-    title: Title,
-    /// The panel of commands, in the right column under the fiche.
-    panel: Panel,
-    /// The band at the bottom of the image: the last command played and its answer.
-    band: Band,
-    /// The mouse, in pixels of the image, if over the window.
+    /// The images since the readout was written: their count, their sum, the longest.
+    readout_since: Instant,
+    readout_intervals: u32,
+    readout_total: Duration,
     cursor: Option<(f64, f64)>,
     modifiers: ModifiersState,
-    /// Whether the system says the window cannot be seen (minimized, hidden, covered).
     occluded: bool,
+    proxy: EventLoopProxy<Wake>,
 }
 
 impl Running {
-    /// Whether the window shows anything: seen, not minimized, not of size zero. When it does
-    /// not, nothing is composed nor presented, and the loop sleeps.
+    /// Whether the window shows anything: seen, not minimized, not of size zero.
     fn showing(&self) -> bool {
         let size = self.window.inner_size();
         !self.occluded
@@ -290,41 +293,97 @@ impl Running {
             && self.window.is_visible() != Some(false)
     }
 
-    /// Starts making a world of the entities of this one, times `times`, divided by `divided`,
-    /// between [`BASE_ENTITIES`] and [`MAX_ENTITIES`], on a thread of its own: off the image, never
-    /// during one. One at a time; the same number, refused.
-    fn make_world(&mut self, times: u64, divided: u64) -> Answer {
-        if let Some((making, _)) = &self.making {
-            return Err(Refusal::Making(*making));
+    /// Why the view is drawn image after image now, if it is (EX-3): the world moves, or a world
+    /// is being made. `None`: images only on an event.
+    fn live_reason(&self) -> Option<&'static str> {
+        if self.session.swarm.moving() {
+            Some("the swarm moves")
+        } else if self.making.is_some() {
+            Some("a world is being made")
+        } else {
+            None
         }
-        let current = self.swarm.entities();
-        let entities = (current.saturating_mul(times) / divided).clamp(BASE_ENTITIES, MAX_ENTITIES);
-        if entities == current {
-            return Err(if times > divided {
-                Refusal::Most(current)
-            } else {
-                Refusal::Fewest(current)
-            });
+    }
+
+    /// The density of the interface: the screen's, times the zoom.
+    fn scale(&self) -> f64 {
+        self.window.scale_factor() * self.zoom
+    }
+
+    /// Calls the command of `action`, played by `source`: applied at the next boundary; an image
+    /// is asked for it. A call refused at once is written in the log at once.
+    fn call(&mut self, action: Action, source: Source) {
+        let (name, args) = action.request(self.session.swarm.paused());
+        self.log.called(source);
+        if let Some(envelope) = self.host.call(name, args) {
+            self.log.answered(name, &envelope, self.language);
         }
+        self.woken = true;
+    }
+
+    /// The boundary of the image: the calls waiting are applied on the session; their answers
+    /// are written in the log; what the commands asked of the window is done.
+    fn boundary(&mut self, event_loop: &ActiveEventLoop) {
+        let applied = self.host.boundary(&mut self.session);
+        while let Some(envelope) = self.host.answer() {
+            let name = self.host.name_of(&envelope);
+            self.log.answered(name, &envelope, self.language);
+        }
+        if applied == 0 {
+            return;
+        }
+        self.layer_stale = true;
+        let editor = &mut self.session.editor;
+        if editor.closing {
+            event_loop.exit();
+        }
+        let fullscreen = self.window.fullscreen().is_some();
+        if editor.fullscreen != fullscreen {
+            self.window
+                .set_fullscreen(editor.fullscreen.then_some(Fullscreen::Borderless(None)));
+        }
+        if let Some(asked) = editor.asked_world.take() {
+            self.make_world(asked);
+        }
+        if let Some(menu) = &self.system_menu {
+            menu.follow(&self.session.editor, self.session.swarm.paused());
+        }
+    }
+
+    /// Starts making a world of the entities that do not move and `boxes` boxes in its swarm, on
+    /// a thread of its own: off the image. One at a time.
+    fn make_world(&mut self, boxes: u64) {
+        let still = match self.session.swarm.still() {
+            Ok(still) => still,
+            Err(message) => {
+                eprintln!("p2-apercu: {message}");
+                return;
+            }
+        };
+        let (handles, values): (Vec<EntityHandle>, Vec<EntityValues>) = still.into_iter().unzip();
         let (sender, receiver) = sync_channel(1);
         let rate_hz = self.rate_hz;
+        let proxy = self.proxy.clone();
         let started = std::thread::Builder::new()
-            .name("swarm-maker".to_owned())
+            .name("world-maker".to_owned())
             .spawn(move || {
-                let _ = sender.send(Swarm::new(entities, rate_hz));
+                let _ = sender.send(Swarm::carrying(&values, boxes, rate_hz));
+                let _ = proxy.send_event(Wake::WorldMade);
             });
         match started {
-            Ok(_) => self.making = Some((entities, receiver)),
-            Err(error) => eprintln!("p2-apercu: a world of {entities} entities: {error}"),
+            Ok(_) => {
+                self.session.editor.making = Some(boxes);
+                self.making = Some((boxes, handles, receiver));
+            }
+            Err(error) => eprintln!("p2-apercu: a world of {boxes} boxes: {error}"),
         }
-        Ok(())
     }
 
     /// Takes the world made, if it is ready, in place of this one, which ends on a thread of its
-    /// own (the end of millions of entities takes a while). One receive, which never waits. The
-    /// entity chosen and the edits belonged to the world before: forgotten.
+    /// own. The entities carried over keep their edits and the choice, under their new handles;
+    /// the edits of the others are forgotten, and the log says how many.
     fn take_made_world(&mut self) -> Result<(), String> {
-        let Some((_, receiver)) = &self.making else {
+        let Some((_, _, receiver)) = &self.making else {
             return Ok(());
         };
         let made = match receiver.try_recv() {
@@ -332,46 +391,46 @@ impl Running {
             Err(TryRecvError::Disconnected) => Err("the maker of a world stopped".to_owned()),
             Ok(made) => made,
         };
-        self.making = None;
-        let mut made = made?;
-        if self.swarm.paused() {
+        let Some((_, old, _)) = self.making.take() else {
+            return Ok(());
+        };
+        self.session.editor.making = None;
+        let (mut made, new) = made?;
+        if self.session.swarm.paused() {
             made.toggle_pause();
         }
-        let before = std::mem::replace(&mut self.swarm, made);
+        let renamed = |entity: EntityHandle| {
+            old.iter()
+                .position(|known| *known == entity)
+                .and_then(|place| new.get(place).copied())
+        };
+        let editor = &mut self.session.editor;
+        let forgotten = editor.history.carry_over(renamed);
+        editor.chosen = editor.chosen.and_then(renamed);
+        if forgotten > 0 {
+            eprintln!("p2-apercu: {forgotten} edits of boxes no longer there forgotten");
+        }
+        let before = std::mem::replace(&mut self.session.swarm, made);
         let ended = std::thread::Builder::new()
-            .name("swarm-ender".to_owned())
+            .name("world-ender".to_owned())
             .spawn(move || drop(before));
         if let Err(error) = ended {
             eprintln!("p2-apercu: the end of a world: {error}");
         }
-        self.history.clear();
-        self.choose(None);
+        self.layer_stale = true;
+        self.woken = true;
         Ok(())
     }
 
-    /// Chooses `entity`, or none; the fiche says it at once.
-    fn choose(&mut self, entity: Option<EntityHandle>) {
-        self.chosen = entity;
-        self.refresh_inspector();
-    }
-
-    /// The fiche reads the entity chosen again in the ECS; an entity gone is no longer chosen.
-    fn refresh_inspector(&mut self) {
-        let read = self
-            .chosen
-            .and_then(|entity| self.swarm.read(entity).map(|values| (entity, values)));
-        if read.is_none() {
-            self.chosen = None;
-        }
-        self.inspector.update(read, self.editing);
-    }
-
-    /// The entity whose cube is under `point` of the view, the nearer of those met, if any.
+    /// The entity whose box is under `point` of the view, the nearer of those met, if any.
     fn pick(&mut self, point: (f64, f64)) -> Option<EntityHandle> {
-        let ray = space::ray_through(self.space.camera(), self.zones.view(), point);
+        let ray = space::ray_through(&self.session.editor.camera, self.zones.viewport(), point);
         let mut nearest: Option<(f32, EntityHandle)> = None;
-        let walked = self.swarm.visit(|entity, at, _| {
-            if let Some(distance) = space::hit(&ray, at)
+        let walked = self.session.swarm.visit(|entity, seen| {
+            if !seen.shown || !seen.kind.has_shape() {
+                return;
+            }
+            if let Some(distance) = space::hit(&ray, (seen.at, seen.half))
                 && nearest.is_none_or(|(best, _)| distance < best)
             {
                 nearest = Some((distance, entity));
@@ -383,17 +442,23 @@ impl Running {
         nearest.map(|(_, entity)| entity)
     }
 
-    /// With the tool that moves, the axis of the entity chosen under the mouse pressed at `at`
-    /// (`scale` pixels to the point), taken to drag the entity along it; else none.
-    fn take_axis(&mut self, at: (f64, f64), scale: f64) -> Option<AxisDrag> {
-        let entity = self.chosen.filter(|_| self.moving)?;
-        let from = self.swarm.read(entity)?.position.at;
-        let view = self.zones.view();
-        let (centre, ends) = self.space.scene(view).axis_handles(from)?;
-        let axis = space::axis_under(centre, ends, at, scale)?;
-        let ray = space::ray_through(self.space.camera(), view, at);
+    /// With the tool that moves, the axis of the entity chosen under the mouse pressed at `at`,
+    /// taken to drag the entity along it; else none.
+    fn take_axis(&mut self, at: (f64, f64)) -> Option<Drag> {
+        let editor = &self.session.editor;
+        let entity = editor.chosen.filter(|_| editor.moving)?;
+        let values = self.session.swarm.read(entity)?;
+        if !EntityKind::of(values.kind).has_shape() {
+            return None;
+        }
+        let from = values.position.at;
+        let view = self.zones.viewport();
+        let camera = self.session.editor.camera;
+        let (centre, ends) = space::Scene::new(&camera, view, None).axis_handles(from)?;
+        let axis = space::axis_under(centre, ends, at, self.scale())?;
+        let ray = space::ray_through(&camera, view, at);
         let grab = space::along_axis(&ray, from, space::AXIS_DIRECTIONS[axis])?;
-        Some(AxisDrag {
+        Some(Drag::Axis {
             entity,
             axis,
             from,
@@ -401,26 +466,29 @@ impl Running {
         })
     }
 
-    /// The mouse moved to `at` during `drag`: the entity follows it along the axis taken.
-    fn follow_axis(&mut self, drag: AxisDrag, at: (f64, f64)) {
-        let direction = space::AXIS_DIRECTIONS[drag.axis];
-        let ray = space::ray_through(self.space.camera(), self.zones.view(), at);
-        if let Some(along) = space::along_axis(&ray, drag.from, direction) {
-            self.swarm
-                .place(drag.entity, drag.from + direction * (along - drag.grab));
-        }
+    /// Where the drag of an axis puts its entity, the mouse at `at`.
+    fn axis_point(&self, (axis, from, grab): (usize, Vec3, f32), at: (f64, f64)) -> Option<Vec3> {
+        let direction = space::AXIS_DIRECTIONS[axis];
+        let ray = space::ray_through(&self.session.editor.camera, self.zones.viewport(), at);
+        space::along_axis(&ray, from, direction).map(|along| from + direction * (along - grab))
     }
 
-    /// Of the entities whose middle the view shows, the one nearest the eye, and where it is in
-    /// the view: no other cube can hide it there. For the self-test.
+    /// Of the entities with a shape whose middle the view shows, the one nearest the eye, and
+    /// where it is in the view. For the self-test.
     fn nearest_in_view(&mut self) -> Option<((f64, f64), EntityHandle)> {
-        let view = self.zones.view();
-        let scene = self.space.scene(view);
-        let eye = self.space.camera().eye();
+        let view = self.zones.viewport();
+        let camera = self.session.editor.camera;
+        let scene = space::Scene::new(&camera, view, None);
+        let eye = camera.eye();
         let mut nearest: Option<(f32, (f64, f64), EntityHandle)> = None;
-        let walked = self.swarm.visit(|entity, at, _| {
-            let distance = (at - eye).length();
-            if let Some(point) = scene.screen_of(at).filter(|point| view.contains(*point))
+        let walked = self.session.swarm.visit(|entity, seen| {
+            if seen.kind != EntityKind::Cube || !seen.shown {
+                return;
+            }
+            let distance = (seen.at - eye).length();
+            if let Some(point) = scene
+                .screen_of(seen.at)
+                .filter(|point| view.contains(*point))
                 && nearest.is_none_or(|(best, _, _)| distance < best)
             {
                 nearest = Some((distance, point, entity));
@@ -430,317 +498,251 @@ impl Running {
         nearest.map(|(_, point, entity)| (point, entity))
     }
 
-    /// Gives the mouse to the bar of tools and to the panel.
-    fn follow_cursor(&mut self) {
-        self.toolbar.pointer_moved(self.cursor);
-        self.panel.pointer_moved(self.cursor);
-    }
-
-    /// The size of the image composed last, in pixels.
-    fn composed_size(&self) -> PhysicalSize<u32> {
-        PhysicalSize::new(self.frame.width(), self.frame.height())
-    }
-
-    /// Writes the figures in the title, the status bar and the panel, reads the entity chosen
-    /// again for the fiche, and reads the period of the screen again (the window may have moved to
-    /// another screen), once every [`TITLE_PERIOD`]. Off the image: the texts are written in their
-    /// reserved rooms.
-    fn update_title(&mut self, now: Instant) {
-        let elapsed = now - self.title.since;
-        if elapsed < TITLE_PERIOD {
-            return;
-        }
-        self.period_ms = screen_period_ms(&self.window);
-        let seconds = self.title.total.as_secs_f64();
-        let (per_second, mean_ms) = if self.title.intervals > 0 && seconds > 0.0 {
-            let images = f64::from(self.title.intervals);
-            (images / seconds, seconds * f64::from(MILLI) / images)
-        } else {
-            (0.0, 0.0)
+    /// The mouse is at `cursor`: the piece under it is lit; the layer is painted again if that
+    /// changed.
+    fn hover(&mut self) {
+        let under = self.cursor.and_then(|at| self.ui.at(at));
+        let under = match under {
+            // An open menu stays open while the mouse goes over the other titles: they open in
+            // turn.
+            Some(Hit::Menu(index)) if self.open_menu.is_some() && index < MENUS.len() => {
+                if self.open_menu != Some(index) {
+                    self.open_menu = Some(index);
+                    self.layer_stale = true;
+                }
+                under
+            }
+            other => other,
         };
-        let (world_ms, drawing_ms) = self.swarm.take_times_ms();
-        let panel_ms = self.panel.take_time_ms();
-        let extent = self.presenter.extent();
-        self.title.text.clear();
-        let _ = write!(
-            self.title.text,
-            "{TITLE} | {} | {}x{} | {per_second:.1} images/s | {mean_ms:.2} ms",
-            self.adapter_name, extent.width, extent.height,
-        );
-        self.window.set_title(&self.title.text);
-        let figures = Figures {
-            adapter: &self.adapter_name,
-            api: api_name(self.presenter.api()),
-            width: extent.width,
-            height: extent.height,
-            per_second,
-            mean_ms,
-            worst_ms: millis(self.title.worst),
-            entities: self.swarm.entities(),
-            making: self.making.as_ref().map(|(entities, _)| *entities),
-            world_ms,
-            drawing_ms,
-            panel_ms,
-            paused: self.swarm.paused(),
-            chosen: self.chosen.map(swarm::number),
-            tool: if self.moving {
-                MOVE_TOOL_NAME
+        if under != self.ui.hovered {
+            self.ui.hovered = under;
+            self.layer_stale = true;
+            self.woken = true;
+        }
+    }
+
+    /// Writes the readout of the header, the counts of the status bar, the readout of the
+    /// camera and the values of the bar of the view, in their rooms.
+    fn write_texts(&mut self, now: Instant) {
+        let language = self.language;
+        let texts = &mut self.texts;
+        if now - self.readout_since >= READOUT_PERIOD || texts.readout.is_empty() {
+            texts.readout.clear();
+            let seconds = self.readout_total.as_secs_f64();
+            if self.readout_intervals > 0 && seconds > 0.0 {
+                let images = f64::from(self.readout_intervals);
+                labels::decimal(&mut texts.readout, images / seconds, 0, language);
+                let _ = write!(texts.readout, " {} · ", Label::PerSecond.text(language));
+                labels::decimal(
+                    &mut texts.readout,
+                    seconds * f64::from(MILLI) / images,
+                    1,
+                    language,
+                );
+                let _ = write!(texts.readout, " {}", Label::Milliseconds.text(language));
             } else {
-                CHOOSE_TOOL_NAME
-            },
-        };
-        self.status.update(&figures);
-        self.panel.update(&figures);
-        self.refresh_inspector();
-        self.title.since = now;
-        self.title.intervals = 0;
-        self.title.total = Duration::ZERO;
-        self.title.worst = Duration::ZERO;
-    }
-
-    /// What the bar of tools shows of the state of the window.
-    fn tool_state(&self) -> ToolState {
-        let (undo, redo) = self.history.counts();
-        ToolState {
-            paused: self.swarm.paused(),
-            chosen: self.chosen.is_some(),
-            undo: undo > 0,
-            redo: redo > 0,
-            list: self.zones.list.is_some(),
-            right: self.zones.right.is_some(),
-            moving: self.moving,
+                let _ = write!(
+                    texts.readout,
+                    "– {} · {}",
+                    Label::PerSecond.text(language),
+                    Label::AtRest.text(language)
+                );
+            }
+            self.readout_since = now;
+            self.readout_intervals = 0;
+            self.readout_total = Duration::ZERO;
+            self.period_ms = screen_period_ms(&self.window);
         }
+        texts.counts.clear();
+        let entities = self.session.swarm.entities().to_string();
+        let chosen = if self.session.editor.chosen.is_some() {
+            "1"
+        } else {
+            "0"
+        };
+        labels::fill(
+            &mut texts.counts,
+            Label::ActorsSelected.text(language),
+            &[&entities, chosen],
+        );
+        let camera = &self.session.editor.camera;
+        let eye = camera.eye();
+        let (yaw, pitch) = camera.yaw_pitch();
+        texts.camera.clear();
+        for (letter, value) in [("X", eye.x), ("Y", eye.y), ("Z", eye.z)] {
+            if letter != "X" {
+                texts.camera.push_str(" · ");
+            }
+            let _ = write!(texts.camera, "{letter} ");
+            labels::decimal(&mut texts.camera, f64::from(value), 2, language);
+        }
+        let _ = write!(
+            texts.camera,
+            " {}   {} {:.0}° · {} {:.0}°",
+            Label::Metres.text(language),
+            Label::Yaw.text(language),
+            yaw * DEGREES,
+            Label::Pitch.text(language),
+            -pitch * DEGREES
+        );
+        let [speed, field, grid, angle, scale] = &mut texts.bar;
+        for text in [
+            &mut *speed,
+            &mut *field,
+            &mut *grid,
+            &mut *angle,
+            &mut *scale,
+        ] {
+            text.clear();
+        }
+        let _ = write!(speed, "– m/s");
+        let _ = write!(field, "{:.0}°", space::FIELD_OF_VIEW * DEGREES);
+        labels::decimal(grid, f64::from(self.session.editor.grid_step), 1, language);
+        let _ = write!(grid, " {}", Label::Metres.text(language));
+        let _ = write!(angle, "–°");
+        let _ = write!(scale, "×–");
     }
 
-    /// Places every zone for an image of `width` by `height` pixels at `scale`: the bar of tools,
-    /// the list, the fiche and the panel under it; the glyphs of the text are made for the
-    /// density if it changed; the mouse follows.
-    fn place(&mut self, width: u32, height: u32, scale: f64) {
+    /// Places the zones for an image of `width` by `height` pixels; the glyphs of the text are
+    /// made for the density if it changed.
+    fn place(&mut self, width: u32, height: u32) {
+        let scale = self.scale();
         self.text.prepare(scale);
-        let zones = editor::arrange(width, height, scale, self.columns);
-        self.zones = zones;
-        self.toolbar.place(zones.top, scale, &self.text);
-        self.list
-            .place(zones.list.map(|list| body(&zones, list)), scale);
-        let below_fiche = self.inspector_area(scale).and_then(|fiche| {
-            let right = body(&zones, zones.right?);
-            let top = fiche.bottom();
-            (right.bottom() > top).then_some(Rect {
-                y: top,
-                height: right.bottom() - top,
-                ..right
-            })
-        });
-        self.panel.place(below_fiche, scale, &self.text);
-        self.follow_cursor();
+        let zones = editor::arrange((width, height), scale, &self.session.editor, self.sizes);
+        if zones != self.zones {
+            self.zones = zones;
+            self.layer_stale = true;
+        }
     }
 
-    /// Where the fiche goes: the top of the right panel, under its title, if shown.
-    fn inspector_area(&self, scale: f64) -> Option<Rect> {
-        let right = body(&self.zones, self.zones.right?);
-        Some(Rect {
-            height: browser::inspector_height(scale).min(right.height),
-            ..right
-        })
-    }
-
-    /// Paints into the layer the zones that changed: all of them over the frame painted again
-    /// when the layout changed.
-    fn paint_layer(&mut self, scale: f64) -> Result<(), String> {
+    /// Paints the layer again, whole: the frame, the rails, the panels, the band of tabs.
+    fn paint_layer(&mut self) -> Result<(), String> {
+        let (width, height) = (
+            self.presenter.extent().width,
+            self.presenter.extent().height,
+        );
+        self.layer.resize(width, height);
+        self.ui.begin_under();
+        let scale = self.scale();
         let zones = self.zones;
-        if !self.layer_drawn || self.painted_zones != Some(zones) {
-            self.layer.resize(self.frame_width(), self.frame_height());
-            editor::paint_frame(&mut self.layer, &zones, &self.text, scale);
-            self.panel.layer_redrawn();
-            self.band.layer_redrawn();
-            self.toolbar.layer_redrawn();
-            self.list.layer_redrawn();
-            self.inspector.layer_redrawn();
-            self.status.layer_redrawn();
-            self.layer_drawn = true;
-            self.painted_zones = Some(zones);
-        }
-        let state = self.tool_state();
-        let text = &self.text;
-        self.toolbar
-            .paint(&mut self.layer, (zones.top, scale), text, state);
-        self.panel.paint(&mut self.layer, text, self.swarm.paused());
-        self.list
-            .paint(&mut self.layer, text, &mut self.swarm, self.chosen)?;
-        if let Some(area) = self.inspector_area(scale) {
-            self.inspector
-                .paint(&mut self.layer, &self.text, area, scale);
-        }
-        self.band
-            .paint(&mut self.layer, &self.text, zones.band, scale);
-        self.status
-            .paint(&mut self.layer, &self.text, zones.status, scale);
-        Ok(())
-    }
-
-    /// The size of the surface, in pixels.
-    fn frame_width(&self) -> u32 {
-        self.presenter.extent().width
-    }
-
-    fn frame_height(&self) -> u32 {
-        self.presenter.extent().height
-    }
-
-    /// Puts `entity` from `from` at `to` (within the box), and keeps the move to undo: the one code
-    /// of a move, by a drag or by a key.
-    fn move_entity(&mut self, entity: EntityHandle, from: Vec3, to: Vec3) -> Answer {
-        if !self.swarm.place(entity, to) {
-            return Err(Refusal::Gone);
-        }
-        let to = self
-            .swarm
-            .read(entity)
-            .map_or(to, |values| values.position.at);
-        self.history.record(Edit::Moved(entity, from, to));
-        self.refresh_inspector();
-        Ok(())
-    }
-
-    /// Gives `entity` the colour `steps` places along the palette from its own, and keeps the
-    /// change to undo.
-    fn recolour_entity(&mut self, entity: EntityHandle, steps: i64) -> Answer {
-        let from = self.swarm.read(entity).ok_or(Refusal::Gone)?.tint;
-        let to = from.shifted(steps);
-        self.swarm.paint(entity, to);
-        self.history.record(Edit::Recoloured(entity, from, to));
-        self.refresh_inspector();
-        Ok(())
-    }
-
-    /// Plays an edit of the world asked by a command: makes an entity, removes, moves or colours
-    /// again the one chosen, undoes or redoes the last edit. The entity chosen follows; the edit is
-    /// kept to undo.
-    fn edit(&mut self, action: Action) -> Answer {
-        if let Some((making, _)) = &self.making {
-            return Err(Refusal::Making(*making));
-        }
-        let failed = |message: String| {
-            eprintln!("p2-apercu: {message}");
-            Refusal::Gone
+        let texts = std::mem::replace(
+            &mut self.texts,
+            Texts {
+                readout: String::new(),
+                counts: String::new(),
+                camera: String::new(),
+                bar: Default::default(),
+                items: String::new(),
+            },
+        );
+        self.layer.fill(
+            0,
+            0,
+            i64::from(width),
+            i64::from(height),
+            crate::theme::CHASSIS,
+        );
+        let state = FrameState {
+            editor: &self.session.editor,
+            paused: self.session.swarm.paused(),
+            readout: &texts.readout,
+            project: &self.project.name,
+            scene: panels::SCENE_NAME,
+            counts: &texts.counts,
+            menus_in_window: self.menus_in_window,
+            title_bar: self.title_bar,
+            open_menu: self.open_menu,
         };
-        match action {
-            Action::CreateEntity => {
-                let values = EntityValues::newborn(self.made);
-                self.made += 1;
-                let entity = self.swarm.create(&values).map_err(failed)?;
-                self.history.record(Edit::Made(values, entity));
-                self.choose(Some(entity));
-            }
-            Action::RemoveEntity => {
-                let entity = self.chosen.ok_or(Refusal::NoneChosen)?;
-                let values = self
-                    .swarm
-                    .remove(entity)
-                    .map_err(failed)?
-                    .ok_or(Refusal::Gone)?;
-                self.history.record(Edit::Removed(values, entity));
-                self.choose(None);
-            }
-            Action::Undo => {
-                let edit = self.history.undo().ok_or(Refusal::NothingToUndo)?;
-                let undone = self.play_back(edit, true).map_err(failed)?;
-                self.history.undone(undone);
-            }
-            Action::Redo => {
-                let edit = self.history.redo().ok_or(Refusal::NothingToRedo)?;
-                let redone = self.play_back(edit, false).map_err(failed)?;
-                self.history.redone(redone);
-            }
-            Action::MoveEntity => {
-                let (entity, from, to) = self.finished_move.take().ok_or(Refusal::NoneChosen)?;
-                return self.move_entity(entity, from, to);
-            }
-            Action::RecolourEntity => {
-                let entity = self.chosen.ok_or(Refusal::NoneChosen)?;
-                return self.recolour_entity(entity, 1);
-            }
-            Action::RaiseValue | Action::LowerValue => {
-                let entity = self.chosen.ok_or(Refusal::NoneChosen)?;
-                let sign = if action == Action::RaiseValue { 1 } else { -1 };
-                let Some(axis) = self.editing.axis() else {
-                    return self.recolour_entity(entity, sign);
-                };
-                let from = self.swarm.read(entity).ok_or(Refusal::Gone)?.position.at;
-                let step = space::AXIS_DIRECTIONS[axis] * (POSITION_STEP * sign as f32);
-                return self.move_entity(entity, from, from + step);
-            }
-            _ => {}
+        let mut paint = Paint {
+            canvas: &mut self.layer,
+            text: &self.text,
+            scale,
+            language: self.language,
+            ui: &mut self.ui,
+            layer: Layer::Under,
+        };
+        shell::header(&mut paint, zones.header, zones.left_rail.width, &state);
+        shell::rails(
+            &mut paint,
+            (zones.left_rail, zones.right_rail),
+            &self.session.editor,
+        );
+        shell::status(&mut paint, zones.status, &state);
+        viewbar::tabs(&mut paint, zones.document, zones.view, panels::SCENE_NAME);
+        if let Some(rect) = zones.palette {
+            panels::palette(&mut paint, rect, &self.folds);
         }
-        Ok(())
-    }
-
-    /// Plays `edit` backwards (`undo`) or again: the edit as it now stands (an entity made again
-    /// has a new handle). The entity chosen follows what is played.
-    fn play_back(&mut self, edit: Edit, undo: bool) -> Result<Edit, String> {
-        Ok(match (edit, undo) {
-            // Made, then undone; or removed, then redone: the entity goes.
-            (Edit::Made(values, entity), true) | (Edit::Removed(values, entity), false) => {
-                self.swarm.remove(entity)?;
-                if self.chosen == Some(entity) {
-                    self.choose(None);
-                }
-                if undo {
-                    Edit::Made(values, entity)
-                } else {
-                    Edit::Removed(values, entity)
-                }
+        let mut items = texts.items;
+        if let Some(rect) = zones.low {
+            if self.session.editor.open(PanelId::Log) {
+                panels::log(&mut paint, rect, &self.log);
+            } else {
+                panels::files(&mut paint, rect, &self.project, &self.session, &mut items);
             }
-            // Removed, then undone; or made, then redone: the entity comes back, chosen.
-            (Edit::Removed(values, old), true) | (Edit::Made(values, old), false) => {
-                let entity = self.swarm.create(&values)?;
-                self.history.rename(old, entity);
-                self.choose(Some(entity));
-                if undo {
-                    Edit::Removed(values, entity)
-                } else {
-                    Edit::Made(values, entity)
-                }
-            }
-            (Edit::Moved(entity, from, to), undo) => {
-                if !self.swarm.place(entity, if undo { from } else { to }) {
-                    return Err("an entity moved is gone".to_owned());
-                }
-                self.choose(Some(entity));
-                Edit::Moved(entity, from, to)
-            }
-            (Edit::Recoloured(entity, from, to), undo) => {
-                if !self.swarm.paint(entity, if undo { from } else { to }) {
-                    return Err("an entity coloured again is gone".to_owned());
-                }
-                self.choose(Some(entity));
-                Edit::Recoloured(entity, from, to)
-            }
-        })
+        }
+        let mut result = Ok(());
+        if let Some(rect) = zones.tree {
+            result = panels::tree(&mut paint, rect, &mut self.session, &mut self.tree_rows);
+        }
+        if let Some(rect) = zones.properties {
+            panels::details(
+                &mut paint,
+                rect,
+                &mut self.session,
+                &self.folds,
+                &mut self.details,
+            );
+        }
+        // The edges a drag moves: in the gutters.
+        let gutter = paint.p(crate::theme::GUTTER);
+        if let Some(palette) = zones.palette {
+            paint.note(
+                Rect::new(palette.right(), palette.y, gutter, palette.height),
+                Hit::Edge(Edge::Left),
+            );
+        }
+        if let Some(tree) = zones.tree.or(zones.properties) {
+            paint.note(
+                Rect::new(tree.x - gutter, tree.y, gutter, zones.left_rail.height),
+                Hit::Edge(Edge::Right),
+            );
+        }
+        if let (Some(tree), Some(_)) = (zones.tree, zones.properties) {
+            paint.note(
+                Rect::new(tree.x, tree.bottom(), tree.width, gutter),
+                Hit::Edge(Edge::Split),
+            );
+        }
+        if let Some(low) = zones.low {
+            paint.note(
+                Rect::new(low.x, low.y - gutter, low.width, gutter),
+                Hit::Edge(Edge::Low),
+            );
+        }
+        self.texts = Texts { items, ..texts };
+        self.layer_stale = false;
+        result
     }
 }
 
 /// The preview.
 struct App {
     options: Options,
+    proxy: EventLoopProxy<Wake>,
     running: Option<Running>,
     stats: Stats,
-    /// When the preview closes by itself, for `--seconds`.
     deadline: Option<Instant>,
-    /// The first failure, which ends the preview.
     failure: Option<String>,
-    /// Whether the end was written already.
     finished: bool,
-    /// The self-test, when asked.
     self_test: Option<SelfTest>,
-    /// Whether the self-test passed.
     self_test_passed: bool,
 }
 
 impl App {
-    fn new(options: Options) -> Self {
+    fn new(options: Options, proxy: EventLoopProxy<Wake>) -> Self {
         Self {
             options,
+            proxy,
             running: None,
             stats: Stats::default(),
             deadline: None,
@@ -759,23 +761,29 @@ impl App {
         }
     }
 
-    /// Ends the preview on `message`.
     fn fail(&mut self, event_loop: &ActiveEventLoop, message: String) {
         eprintln!("p2-apercu: {message}");
         self.failure.get_or_insert(message);
         event_loop.exit();
     }
 
-    /// Opens the window, the device and the surface.
+    /// Opens the window, the device, the surface, the registry and the session.
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
         let main = main_marker()?;
+        let language = self.options.language.unwrap_or_else(Language::of_system);
+        // On macOS the header is the bar of the title of the window: its buttons at its start,
+        // its title hidden, the content under it (winit says so without `unsafe`).
+        let title_bar = cfg!(target_os = "macos");
         let attributes = Window::default_attributes()
-            .with_title(TITLE)
+            .with_title(TITLE.text(language))
             .with_inner_size(LogicalSize::new(
                 self.options.width_points,
                 self.options.height_points,
             ))
-            .with_resizable(true);
+            .with_resizable(true)
+            .with_titlebar_transparent(title_bar)
+            .with_title_hidden(title_bar)
+            .with_fullsize_content_view(title_bar);
         let window = event_loop
             .create_window(attributes)
             .map_err(|error| format!("the window: {error}"))?;
@@ -783,8 +791,6 @@ impl App {
         let opened = presenter::open_device(&adapter)?;
         let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
-        // The upload ring and the images hold an image of the largest screen without being made
-        // again.
         let largest_pixels = event_loop
             .available_monitors()
             .map(|monitor| {
@@ -803,60 +809,79 @@ impl App {
             .current_monitor()
             .and_then(|monitor| monitor.refresh_rate_millihertz())
             .map(|millihertz| (millihertz as f32 / MILLI).round() as u32);
-        let swarm = Swarm::new(self.options.entities, rate_hz)?;
+        let swarm = Swarm::new(self.options.swarm, rate_hz)?;
+        let (host, session) = Host::open(
+            swarm,
+            rate_hz.filter(|hz| *hz > 0).unwrap_or(ASSUMED_RATE_HZ),
+            self.options.history,
+        )?;
+        let system_menu = if self.options.menus_in_window {
+            None
+        } else {
+            Some(SystemMenu::install(language, &session.editor, false)?)
+        };
+        let text_bytes = || String::with_capacity(TEXT_BYTES);
         Ok(Running {
             presenter,
             window,
             adapter_name: adapter.name,
             layer: Canvas::with_capacity(largest_pixels),
-            text: Text::load(&self.options.font),
-            layer_drawn: false,
+            layer_stale: true,
             frame: Canvas::with_capacity(largest_pixels),
+            text: Text::load(&self.options.font),
+            host,
+            session,
             space: Space::new(largest_pixels),
-            zones: editor::arrange(0, 0, 1.0, OPENING_COLUMNS),
-            painted_zones: None,
-            columns: OPENING_COLUMNS,
-            toolbar: Toolbar::new(),
-            list: EntityList::new(),
-            inspector: Inspector::new(),
-            status: Status::new(),
-            chosen: None,
-            history: History::new(),
-            made: 0,
+            zones: Zones::default(),
+            sizes: Sizes::OPENING,
+            ui: Ui::new(),
+            folds: Folds::OPENING,
+            open_menu: None,
+            tree_rows: TreeRows::new(),
+            details: DetailTexts::new(),
+            texts: Texts {
+                readout: text_bytes(),
+                counts: text_bytes(),
+                camera: text_bytes(),
+                bar: std::array::from_fn(|_| text_bytes()),
+                items: text_bytes(),
+            },
+            project: Project::read(&self.options.project),
+            log: Log::new(),
+            language,
+            menus_in_window: self.options.menus_in_window,
+            title_bar,
+            zoom: self.options.zoom,
+            system_menu,
+            woken: true,
+            composed: 0,
+            drag: None,
             pressed_at: None,
-            moving: false,
-            axis_drag: None,
-            finished_move: None,
-            editing: Value::default(),
-            swarm,
             making: None,
             rate_hz,
             period_ms,
-            title: Title {
-                since: Instant::now(),
-                intervals: 0,
-                total: Duration::ZERO,
-                worst: Duration::ZERO,
-                text: String::with_capacity(TITLE_BYTES),
-            },
-            panel: Panel::new(),
-            band: Band::new(),
+            readout_since: Instant::now(),
+            readout_intervals: 0,
+            readout_total: Duration::ZERO,
             cursor: None,
             modifiers: ModifiersState::empty(),
             occluded: false,
+            proxy: self.proxy.clone(),
         })
     }
 
-    /// Composes and presents one image.
+    /// Applies the commands waiting, then composes and presents one image.
     ///
-    /// Cost: the zones placed again (a few sums), the layer painted again where something in it
-    /// changed, its copy into the image composed, the view or the swarm drawn over it, the
-    /// presentation. No allocation, no file, no change of the title but every [`TITLE_PERIOD`].
-    fn draw(&mut self) -> Result<(), String> {
+    /// Cost: the boundary of the commands; the layer painted again when what it shows changed;
+    /// its copy into the image; the view, its bars and an open menu drawn over it; the
+    /// presentation. Nothing at rest: this runs only when an image is asked.
+    fn draw(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let Some(running) = self.running.as_mut() else {
             return Ok(());
         };
-        // A window hidden, minimized or shrunk to nothing shows nothing: nothing is composed.
+        running.woken = false;
+        running.boundary(event_loop);
+        running.take_made_world()?;
         if !running.showing() {
             return Ok(());
         }
@@ -866,25 +891,73 @@ impl App {
         };
         if extent != running.presenter.extent() {
             running.presenter.resize(extent, main_marker()?)?;
-            running.layer_drawn = false;
+            running.layer_stale = true;
         }
-        let scale = running.window.scale_factor();
-        running.take_made_world()?;
-        running.place(extent.width, extent.height, scale);
-        running.paint_layer(scale)?;
+        let now = Instant::now();
+        running.write_texts(now);
+        running.place(extent.width, extent.height);
+        // The readout changes twice a second while images follow one another.
+        if running.live_reason().is_some() || running.layer_stale {
+            running.paint_layer()?;
+        }
         running.frame.copy_from(&running.layer);
-        let view = running.zones.view();
-        let frame = &mut running.frame;
-        let chosen_at = running
+        let scale = running.scale();
+        let view = running.zones.viewport();
+        let chosen = running
+            .session
+            .editor
             .chosen
-            .and_then(|entity| running.swarm.read(entity))
-            .map(|values| values.position.at);
+            .and_then(|entity| running.session.swarm.read(entity))
+            .filter(|values| EntityKind::of(values.kind).has_shape())
+            .map(|values| (values.position.at, values.extent.half));
+        let towards_light = running.session.swarm.towards_sun();
+        let camera = running.session.editor.camera;
+        let shot = Shot {
+            camera: &camera,
+            chosen,
+            towards_light,
+            text: &running.text,
+            readout: &running.texts.camera,
+        };
+        let frame = &mut running.frame;
         let space = &mut running.space;
-        let text = &running.text;
         running
+            .session
             .swarm
-            .step_and_draw(|swarm| space.draw(frame, view, scale, swarm, (chosen_at, text)))?;
-        // What the view shows, for the self-test alone.
+            .step_and_draw(|swarm| space.draw(frame, view, scale, swarm, &shot))?;
+        running.ui.begin_over();
+        let mut paint = Paint {
+            canvas: &mut running.frame,
+            text: &running.text,
+            scale,
+            language: running.language,
+            ui: &mut running.ui,
+            layer: Layer::Over,
+        };
+        let [speed, field, grid, angle, size] = &running.texts.bar;
+        viewbar::bars(
+            &mut paint,
+            running.zones.view,
+            &BarState {
+                moving: running.session.editor.moving,
+                values: [speed, field, grid, angle, size],
+            },
+        );
+        if let Some(menu) = running.open_menu {
+            let state = FrameState {
+                editor: &running.session.editor,
+                paused: running.session.swarm.paused(),
+                readout: "",
+                project: "",
+                scene: "",
+                counts: "",
+                menus_in_window: running.menus_in_window,
+                title_bar: running.title_bar,
+                open_menu: running.open_menu,
+            };
+            shell::menu(&mut paint, menu, &state);
+        }
+        running.composed += 1;
         let fingerprint = self
             .self_test
             .is_some()
@@ -894,31 +967,34 @@ impl App {
             match shown {
                 Shown::Presented => {
                     let surface = running.presenter.extent();
-                    let layout = running
-                        .zones
-                        .check(extent.width, extent.height, scale)
-                        .and_then(|()| running.panel.drawn_layout().map_or(Ok(()), |l| l.check()));
                     let look = test
                         .watched()
-                        .and_then(|action| running.panel.look_in(&running.frame, action));
+                        .and_then(|action| look_in(&running.ui, &running.frame, action));
+                    let mut panels = [false; 5];
+                    for panel in PanelId::ALL {
+                        panels[panel.index()] =
+                            running.zones.of(panel).is_some() && running.session.editor.open(panel);
+                    }
                     test.presented(&Seen {
-                        composed: running.composed_size(),
+                        composed: PhysicalSize::new(running.frame.width(), running.frame.height()),
                         surface: PhysicalSize::new(surface.width, surface.height),
                         window: window_size,
                         showing: running.showing(),
-                        entities: running.swarm.entities(),
+                        entities: running.session.swarm.entities(),
                         making: running.making.is_some(),
-                        paused: running.swarm.paused(),
-                        steps: running.swarm.steps(),
-                        panel: running.panel.drawn(),
-                        layout,
+                        paused: running.session.swarm.paused(),
+                        moving: running.session.swarm.moving(),
+                        steps: running.session.swarm.steps(),
+                        layout: running.zones.check(extent.width, extent.height),
                         look,
-                        last: running.band.last(),
+                        last: running
+                            .log
+                            .last()
+                            .map(|line| (line.text.clone(), line.refused)),
                         view: fingerprint,
-                        list: running.zones.list.is_some(),
-                        moving: running.moving,
-                        chosen: running.chosen.map(swarm::number),
-                        shown: running.inspector.shown(),
+                        panels,
+                        tool_moves: running.session.editor.moving,
+                        chosen: running.session.editor.chosen.map(swarm::number),
                     });
                 }
                 Shown::NoImage => test.missed(),
@@ -927,110 +1003,82 @@ impl App {
         }
         let now = Instant::now();
         if let Some(interval) = self.stats.count(shown, now) {
-            running.title.intervals += 1;
-            running.title.total += interval;
-            running.title.worst = running.title.worst.max(interval);
+            running.readout_intervals += 1;
+            running.readout_total += interval;
         }
-        running.update_title(now);
         Ok(())
     }
 
-    /// Plays `action`, whether a key, a button of the panel or a button of the bar of tools asks
-    /// it, `source` saying which: one code per action. The band says its command and its answer.
-    fn perform(&mut self, event_loop: &ActiveEventLoop, action: Action, source: Source) {
+    /// A key pressed: the command that has it plays (see the keys of `command.rs`); Escape
+    /// closes an open menu first.
+    fn key(&mut self, logical: &Key, physical: PhysicalKey) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        let answer = match action {
-            Action::Quit => {
-                if let Some(test) = self.self_test.as_mut() {
-                    test.quit_asked();
-                }
-                event_loop.exit();
-                Ok(())
-            }
-            Action::MoreEntities => running.make_world(ENTITY_FACTOR, 1),
-            Action::FewerEntities => running.make_world(1, ENTITY_FACTOR),
-            Action::TogglePause => {
-                running.swarm.toggle_pause();
-                Ok(())
-            }
-            Action::TogglePanel => {
-                running.columns.right = !running.columns.right;
-                Ok(())
-            }
-            Action::ToggleList => {
-                running.columns.list = !running.columns.list;
-                Ok(())
-            }
-            Action::CreateEntity
-            | Action::RemoveEntity
-            | Action::Undo
-            | Action::Redo
-            | Action::MoveEntity
-            | Action::RecolourEntity
-            | Action::RaiseValue
-            | Action::LowerValue => running.edit(action),
-            Action::ChooseTool | Action::MoveTool => {
-                running.moving = action == Action::MoveTool;
-                running.axis_drag = None;
-                Ok(())
-            }
-            Action::NextValue => {
-                running.editing = running.editing.next();
-                running.refresh_inspector();
-                Ok(())
-            }
-            Action::ResetCamera => {
-                *running.space.camera_mut() = Camera::START;
-                Ok(())
-            }
-            // The same turn as a drag of the mouse to the left, to the right, down, up.
-            Action::TurnLeft => turn_camera(&mut running.space, 1.0, 0.0),
-            Action::TurnRight => turn_camera(&mut running.space, -1.0, 0.0),
-            Action::TiltUp => turn_camera(&mut running.space, 0.0, 1.0),
-            Action::TiltDown => turn_camera(&mut running.space, 0.0, -1.0),
-            Action::Closer => {
-                running.space.camera_mut().approach(1.0);
-                Ok(())
-            }
-            Action::Farther => {
-                running.space.camera_mut().approach(-1.0);
-                Ok(())
-            }
-        };
-        running.band.record(action, source, answer);
+        if running.open_menu.is_some() && *logical == Key::Named(winit::keyboard::NamedKey::Escape)
+        {
+            running.open_menu = None;
+            running.layer_stale = true;
+            running.woken = true;
+            return;
+        }
+        if let Some(action) = command::key_action(logical, physical, running.modifiers) {
+            running.call(action, Source::Key);
+        }
     }
 
-    /// A key pressed: the command that has it plays (see the table of `command.rs`).
-    fn key(&mut self, event_loop: &ActiveEventLoop, logical: &Key, physical: PhysicalKey) {
-        let Some(running) = self.running.as_ref() else {
+    /// The mouse moved to `cursor`, in pixels of the image, or left the window (`None`). A drag
+    /// under way follows it.
+    fn cursor_moved(&mut self, cursor: Option<(f64, f64)>) {
+        let Some(running) = self.running.as_mut() else {
             return;
         };
-        if let Some(action) = command::key_action(logical, physical, running.modifiers) {
-            self.perform(event_loop, action, Source::Key);
-        }
-    }
-
-    /// The mouse moved to `cursor`, in pixels of the image, or left the window (`None`). During
-    /// a drag in the view in space, the camera turns.
-    fn cursor_moved(&mut self, cursor: Option<(f64, f64)>) {
-        if let Some(running) = self.running.as_mut() {
-            running.cursor = cursor;
-            if let (Some(at), Some(drag)) = (cursor, running.axis_drag) {
-                running.follow_axis(drag, at);
-            } else if let Some(at) = cursor
-                && running.space.dragging()
-            {
-                let scale = running.window.scale_factor();
-                running.space.drag_to(at, scale);
+        running.cursor = cursor;
+        match (running.drag, cursor) {
+            (Some(Drag::Camera(from)), Some(at)) => {
+                let (across, up) = space::drag_turn(from, at, running.scale());
+                running.drag = Some(Drag::Camera(at));
+                running.call(Action::Camera(across, up, 0.0), Source::Mouse);
             }
-            running.follow_cursor();
+            (
+                Some(Drag::Axis {
+                    entity,
+                    axis,
+                    from,
+                    grab,
+                }),
+                Some(at),
+            ) => {
+                if let Some(point) = running.axis_point((axis, from, grab), at) {
+                    running.call(Action::Place(entity, point), Source::Mouse);
+                }
+            }
+            (Some(Drag::Edge(edge, from)), Some(at)) => {
+                let scale = running.scale();
+                let points = |pixels: f64| pixels / scale;
+                let sizes = &mut running.sizes;
+                match edge {
+                    Edge::Left => sizes.left += points(at.0 - from.0),
+                    Edge::Right => sizes.right -= points(at.0 - from.0),
+                    Edge::Low => sizes.low -= points(at.1 - from.1),
+                    Edge::Split => {
+                        let height = running.zones.left_rail.height.max(1) as f64;
+                        sizes.split += (at.1 - from.1) / height;
+                    }
+                }
+                sizes.left = sizes.left.max(crate::theme::COLUMN_LEAST);
+                sizes.right = sizes.right.max(crate::theme::COLUMN_LEAST);
+                sizes.low = sizes.low.max(crate::theme::COLUMN_LEAST);
+                sizes.split = sizes.split.clamp(0.1, 0.9);
+                running.drag = Some(Drag::Edge(edge, at));
+                running.woken = true;
+            }
+            _ => running.hover(),
         }
     }
 
-    /// The wheel of the mouse, or two fingers on a trackpad, moved by `delta`: over the list, it
-    /// scrolls; over the view in space, the camera comes closer (or goes farther).
+    /// The wheel of the mouse, or two fingers on a trackpad: over the tree, it scrolls; over the
+    /// view, the camera comes closer (or goes farther).
     fn wheel(&mut self, delta: MouseScrollDelta) {
         let Some(running) = self.running.as_mut() else {
             return;
@@ -1046,75 +1094,83 @@ impl App {
         };
         if running
             .zones
-            .list
-            .is_some_and(|list| list.contains(cursor.0, cursor.1))
+            .tree
+            .is_some_and(|tree| tree.contains(cursor.0, cursor.1))
         {
-            let entities = running.swarm.entities();
-            running.list.scroll(lines, entities);
-        } else if running.zones.view().contains(cursor) {
-            running.space.camera_mut().approach(lines);
+            running.call(Action::Scroll(lines), Source::Mouse);
+        } else if running.zones.viewport().contains(cursor) {
+            running.call(Action::Camera(0.0, 0.0, lines), Source::Mouse);
         }
     }
 
-    /// The left button of the mouse went down or up. Down on a button of the bar of tools or of
-    /// the panel, it holds it; on a row of the list, it chooses its entity; on the view in space,
-    /// it starts a drag that turns the camera, or a click that chooses (with the tool that moves,
-    /// on an axis of the entity chosen, a drag that moves it). Up, the drag ends, a click in the view chooses the entity under it, and the
-    /// button held plays its action if the mouse is still over it.
-    fn left_button(&mut self, event_loop: &ActiveEventLoop, state: ElementState) {
+    /// The left button of the mouse went down or up. Down on a piece that plays, it is held;
+    /// on the view, a drag starts (the camera turns, or with the tool that moves an axis of the
+    /// entity chosen drags it); on an edge, the edge follows. Up, the piece held plays if the
+    /// mouse is still over it, a click in the view chooses, a drag of an axis is one move.
+    fn left_button(&mut self, state: ElementState) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        running.woken = true;
         match state {
             ElementState::Pressed => {
-                if running.toolbar.hovered().is_some() {
-                    running.toolbar.press();
-                    return;
-                }
-                if running.panel.hovered().is_some() {
-                    running.panel.press();
-                    return;
-                }
                 let Some(at) = running.cursor else {
                     return;
                 };
-                if let Some(entity) = running.list.entity_at(at) {
-                    running.choose(Some(entity));
+                let under = running.ui.at(at);
+                if let Some(Hit::Edge(edge)) = under {
+                    running.drag = Some(Drag::Edge(edge, at));
                     return;
                 }
-                if !running.zones.view().contains(at) {
+                if under.is_some() {
+                    running.ui.pressed = under;
+                    running.layer_stale = true;
                     return;
                 }
-                let scale = running.window.scale_factor();
-                running.axis_drag = running.take_axis(at, scale);
-                if running.axis_drag.is_none() {
-                    running.space.begin_drag(at);
-                    running.pressed_at = Some(at);
+                if running.open_menu.take().is_some() {
+                    running.layer_stale = true;
+                    return;
                 }
+                if !running.zones.viewport().contains(at) {
+                    return;
+                }
+                running.drag = running.take_axis(at).or(Some(Drag::Camera(at)));
+                running.pressed_at = Some(at);
             }
             ElementState::Released => {
-                running.space.end_drag();
-                if let Some(drag) = running.axis_drag.take() {
+                let drag = running.drag.take();
+                if let Some(Drag::Axis {
+                    entity,
+                    axis,
+                    from,
+                    grab,
+                }) = drag
+                {
+                    // Where the mouse leaves the entity: the moves of the gesture are applied at
+                    // the next boundary, the world does not hold them yet.
                     let to = running
-                        .swarm
-                        .read(drag.entity)
-                        .map(|values| values.position.at);
-                    if let Some(to) = to.filter(|to| *to != drag.from) {
-                        running.finished_move = Some((drag.entity, drag.from, to));
-                        self.perform(event_loop, Action::MoveEntity, Source::Mouse);
+                        .cursor
+                        .and_then(|at| running.axis_point((axis, from, grab), at));
+                    if let Some(to) = to.filter(|to| *to != from) {
+                        running.call(Action::Move(entity, from, to), Source::Mouse);
                     }
+                    running.pressed_at = None;
                     return;
                 }
                 if let (Some(from), Some(to)) = (running.pressed_at.take(), running.cursor)
                     && (to.0 - from.0).hypot(to.1 - from.1) <= CLICK_SLOP_PIXELS
                 {
                     let picked = running.pick(to);
-                    running.choose(picked);
+                    let action = picked.map_or(Action::ChooseNone, Action::Choose);
+                    running.call(action, Source::Mouse);
                 }
-                if let Some(action) = running.toolbar.release() {
-                    self.perform(event_loop, action, Source::Tool);
-                } else if let Some(action) = running.panel.release() {
-                    self.perform(event_loop, action, Source::Button);
+                let pressed = running.ui.pressed.take();
+                running.layer_stale = true;
+                if pressed.is_none() || pressed != running.ui.hovered {
+                    return;
+                }
+                if let Some(hit) = pressed {
+                    play(running, hit);
                 }
             }
         }
@@ -1122,7 +1178,7 @@ impl App {
 
     /// Draws at once, and ends the preview on a failure.
     fn draw_or_fail(&mut self, event_loop: &ActiveEventLoop) {
-        if let Err(message) = self.draw() {
+        if let Err(message) = self.draw(event_loop) {
             self.fail(event_loop, message);
         }
     }
@@ -1130,7 +1186,6 @@ impl App {
     /// A turn of the self-test, if one runs: its order given to the window, its end, or its
     /// failure. Gives the instant it waits for, if any.
     fn self_test_turn(&mut self, event_loop: &ActiveEventLoop, now: Instant) -> Option<Instant> {
-        // Passed or failed, the test says it once; the loop then ends.
         if self.self_test_passed || self.failure.is_some() {
             return None;
         }
@@ -1138,17 +1193,8 @@ impl App {
             return None;
         };
         match test.next(now, running.showing()) {
-            Next::Apply(Order::Entities(entities)) => {
-                if let Some(running) = self.running.as_mut() {
-                    let current = running.swarm.entities();
-                    if let Err(refusal) = running.make_world(entities, current) {
-                        self.fail(event_loop, format!("self-test: {refusal:?}"));
-                    }
-                }
-                None
-            }
             Next::Apply(Order::Gesture(gesture)) => {
-                if let Err(reason) = self.play_as_a_person(event_loop, gesture)
+                if let Err(reason) = self.play_as_a_person(gesture)
                     && let Some(test) = self.self_test.as_mut()
                 {
                     test.report(reason);
@@ -1176,31 +1222,26 @@ impl App {
     }
 
     /// Plays an order of the self-test for the mouse or the keys through the very functions the
-    /// events call, with the positions and the clicks given; checks on the way that the button
-    /// pointed at is under the mouse, and held once pressed.
-    fn play_as_a_person(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        gesture: Gesture,
-    ) -> Result<(), String> {
+    /// events call, with the positions and the clicks given.
+    fn play_as_a_person(&mut self, gesture: Gesture) -> Result<(), String> {
         match gesture {
             Gesture::Point(target) => self.point_at(target),
             Gesture::Press => {
-                self.left_button(event_loop, ElementState::Pressed);
+                self.left_button(ElementState::Pressed);
                 Ok(())
             }
             Gesture::Release => {
-                self.left_button(event_loop, ElementState::Released);
+                self.left_button(ElementState::Released);
                 Ok(())
             }
             Gesture::Drag(across, down) => {
-                self.point_at(Target::View)?;
-                self.left_button(event_loop, ElementState::Pressed);
+                self.point_at(Target::Away)?;
+                self.left_button(ElementState::Pressed);
                 let start = self.running.as_ref().and_then(|running| running.cursor);
                 if let Some((x, y)) = start {
                     self.cursor_moved(Some((x + across, y + down)));
                 }
-                self.left_button(event_loop, ElementState::Released);
+                self.left_button(ElementState::Released);
                 Ok(())
             }
             Gesture::Wheel(lines) => {
@@ -1210,125 +1251,133 @@ impl App {
             }
             Gesture::Click(action) => {
                 self.point_at(Target::Button(action))?;
-                self.left_button(event_loop, ElementState::Pressed);
-                let held = self.running.as_ref().and_then(|running| {
-                    running
-                        .panel
-                        .pressed()
-                        .or_else(|| running.toolbar.pressed())
-                });
-                if held != Some(action) {
+                self.left_button(ElementState::Pressed);
+                let held = self.running.as_ref().and_then(|running| running.ui.pressed);
+                if held != Some(Hit::Act(action)) {
                     return Err(format!("{action:?} not held once pressed ({held:?} held)"));
                 }
-                self.left_button(event_loop, ElementState::Released);
+                self.left_button(ElementState::Released);
                 Ok(())
             }
             Gesture::ChooseRow(rank) => {
-                let row = self
-                    .running
-                    .as_ref()
-                    .and_then(|running| running.list.row(rank));
-                let (point, entity) = row.ok_or_else(|| format!("no row {rank} in the list"))?;
-                self.click_entity_at(event_loop, point, entity);
+                let row = self.running.as_ref().and_then(|running| {
+                    running
+                        .ui
+                        .rect_of_row(rank)
+                        .map(|(rect, entity)| (rect.middle(), entity))
+                });
+                let (point, entity) = row.ok_or_else(|| format!("no row {rank} in the tree"))?;
+                self.click_entity_at(point, entity);
                 Ok(())
             }
-            Gesture::DragAxis => self.drag_axis(event_loop),
+            Gesture::DragAxis => self.drag_axis(),
             Gesture::ChooseNearest => {
                 let nearest = self.running.as_mut().and_then(Running::nearest_in_view);
-                let (point, entity) = nearest.ok_or("no entity in the view")?;
-                self.click_entity_at(event_loop, point, entity);
+                let (point, entity) = nearest.ok_or("no box in the view")?;
+                self.click_entity_at(point, entity);
                 Ok(())
             }
-            // By its place on the keyboard, as the keys of the panel and of the pause are read.
-            Gesture::Key(code, _) => {
+            Gesture::Key(code, command_held) => {
+                if let Some(running) = self.running.as_mut() {
+                    running.modifiers = if command_held {
+                        ModifiersState::SUPER
+                    } else {
+                        ModifiersState::empty()
+                    };
+                }
                 self.key(
-                    event_loop,
                     &Key::Unidentified(NativeKey::Unidentified),
                     PhysicalKey::Code(code),
                 );
+                if let Some(running) = self.running.as_mut() {
+                    running.modifiers = ModifiersState::empty();
+                }
                 Ok(())
             }
         }
     }
 
-    /// Moves the mouse to `target`, as the event of a move would; checks the button under it.
+    /// Moves the mouse to `target`, as the event of a move would; checks the piece under it.
     fn point_at(&mut self, target: Target) -> Result<(), String> {
         let Some(running) = self.running.as_ref() else {
             return Ok(());
         };
         let point = match target {
             Target::Button(action) => running
-                .panel
-                .middle_of(action)
-                .or_else(|| running.toolbar.middle_of(action))
-                .ok_or_else(|| format!("no button {action:?}: neither the panel nor the bar"))?,
-            Target::Away | Target::View => running.zones.view().middle(),
+                .ui
+                .rect_of(Hit::Act(action))
+                .map(|rect| rect.middle())
+                .ok_or_else(|| format!("no button plays {action:?}"))?,
+            Target::View => running.zones.viewport().middle(),
+            // Off the middle, where the box of the scene and its axes are: on the floor.
+            Target::Away => {
+                let view = running.zones.view;
+                (
+                    view.x as f64 + view.width as f64 * AWAY_SHARE.0,
+                    view.y as f64 + view.height as f64 * AWAY_SHARE.1,
+                )
+            }
         };
         self.cursor_moved(Some(point));
-        let hovered = self.running.as_ref().and_then(|running| {
-            running
-                .panel
-                .hovered()
-                .or_else(|| running.toolbar.hovered())
-        });
-        let expected = match target {
-            Target::Button(action) => Some(action),
-            Target::Away | Target::View => None,
-        };
-        if hovered == expected {
-            Ok(())
-        } else {
-            Err(format!("{expected:?} not under the mouse ({hovered:?} is)"))
+        let hovered = self.running.as_ref().and_then(|running| running.ui.hovered);
+        match target {
+            Target::Button(action) if hovered != Some(Hit::Act(action)) => {
+                Err(format!("{action:?} not under the mouse ({hovered:?} is)"))
+            }
+            _ => Ok(()),
         }
     }
 
-    /// Presses on the axis x of the entity chosen, two thirds along it, drags along it by half its
-    /// length on the screen, releases.
-    fn drag_axis(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+    /// Presses on the axis x of the entity chosen, two thirds along it, drags along it by half
+    /// its length on the screen, releases.
+    fn drag_axis(&mut self) -> Result<(), String> {
         let handles = self.running.as_mut().and_then(|running| {
-            let at = running.swarm.read(running.chosen?)?.position.at;
-            running.space.scene(running.zones.view()).axis_handles(at)
+            let at = running
+                .session
+                .swarm
+                .read(running.session.editor.chosen?)?
+                .position
+                .at;
+            space::Scene::new(
+                &running.session.editor.camera,
+                running.zones.viewport(),
+                None,
+            )
+            .axis_handles(at)
         });
         let Some((centre, [Some(end), ..])) = handles else {
             return Err("no axis x of an entity chosen in the view".to_owned());
         };
         let along = (end.0 - centre.0, end.1 - centre.1);
-        let (start_x, start_y) = (
+        let start = (
             centre.0 + along.0 * 2.0 / 3.0,
             centre.1 + along.1 * 2.0 / 3.0,
         );
-        self.cursor_moved(Some((start_x, start_y)));
-        self.left_button(event_loop, ElementState::Pressed);
-        if self
+        self.cursor_moved(Some(start));
+        self.left_button(ElementState::Pressed);
+        if !self
             .running
             .as_ref()
-            .is_none_or(|running| running.axis_drag.is_none())
+            .is_some_and(|running| matches!(running.drag, Some(Drag::Axis { .. })))
         {
             return Err("the axis x was not taken".to_owned());
         }
-        self.cursor_moved(Some((start_x + along.0 / 2.0, start_y + along.1 / 2.0)));
-        self.left_button(event_loop, ElementState::Released);
+        self.cursor_moved(Some((start.0 + along.0 / 2.0, start.1 + along.1 / 2.0)));
+        self.left_button(ElementState::Released);
         Ok(())
     }
 
     /// Moves the mouse to `point`, presses and releases there, and tells the self-test that the
     /// entity seen there is `entity`.
-    fn click_entity_at(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        point: (f64, f64),
-        entity: EntityHandle,
-    ) {
+    fn click_entity_at(&mut self, point: (f64, f64), entity: EntityHandle) {
         self.cursor_moved(Some(point));
-        self.left_button(event_loop, ElementState::Pressed);
-        self.left_button(event_loop, ElementState::Released);
+        self.left_button(ElementState::Pressed);
+        self.left_button(ElementState::Released);
         if let Some(test) = self.self_test.as_mut() {
             test.clicked_entity(swarm::number(entity));
         }
     }
 
-    /// The self-test played all its steps: it passes if the image is back at its starting size.
-    /// Once; the loop then ends.
     fn conclude_self_test(&mut self, event_loop: &ActiveEventLoop) {
         if self.self_test_passed || self.failure.is_some() {
             return;
@@ -1336,17 +1385,18 @@ impl App {
         let (Some(test), Some(running)) = (self.self_test.as_ref(), self.running.as_ref()) else {
             return;
         };
-        match test.check_end(running.composed_size()) {
+        let size = PhysicalSize::new(running.frame.width(), running.frame.height());
+        match test.check_end(size) {
             Ok(()) => {
                 let (steps, _) = test.progress();
                 println!(
                     "p2-apercu: self-test passed: {steps} steps, {} sizes shown and checked \
-                     image by image, minimized and restored, hidden and shown, ten times the \
-                     entities and back, every button of the panel clicked and its effect seen, the \
-                     band saying each command and a refusal, a click released off its button \
-                     doing nothing, the camera of the 3D view turned by a key and by a drag, \
-                     brought closer by the wheel, taken farther by a key and put back, the view \
-                     changing each time and coming back, back to {}x{} pixels, closed by its button",
+                     image by image, minimized and restored, hidden and shown, the swarm made and \
+                     undone, the panels opened and closed by their rails, a button held and \
+                     released off it doing nothing, a box made, undone (a second undo refused), made and removed, an \
+                     entity chosen by the tree and by the view, the camera turned, brought closer \
+                     and put back, the box moved along an axis and coloured, each undone, every \
+                     command through the registry; back to {}x{} pixels, closed by Cmd+Q",
                     test.sizes_reached(),
                     test.start_size().width,
                     test.start_size().height,
@@ -1383,18 +1433,17 @@ impl App {
             }
         }
         let extent = running.presenter.extent();
-        let (world_ms, drawing_ms) = running.swarm.mean_times_ms();
-        let panel_ms = running.panel.mean_time_ms();
+        let (world_ms, drawing_ms) = running.session.swarm.mean_times_ms();
         let span = self.stats.span().as_secs_f64();
-        let per_second = self.stats.per_second();
         println!(
-            "p2-apercu: {} images presented in {span:.2} s ({per_second:.1} per second); \
-             frame time mean {:.2} ms, worst {:.2} ms; screen period {:.2} ms; \
-             image {}x{} pixels; adapter {}; {}; \
-             skipped {} (GPU still reading), {} (no image from the surface); \
-             {} entities, world step {world_ms:.2} ms, drawing {drawing_ms:.2} ms, \
-             panel {panel_ms:.3} ms",
+            "p2-apercu: {} images composed, {} presented in {span:.2} s ({:.1} per second while \
+             they followed one another); frame time mean {:.2} ms, worst {:.2} ms; screen period \
+             {:.2} ms; image {}x{} pixels; adapter {}; {}; skipped {} (GPU still reading), {} (no \
+             image from the surface); {} entities, world step {world_ms:.2} ms, drawing \
+             {drawing_ms:.2} ms",
+            running.composed,
             self.stats.presented,
+            self.stats.per_second(),
             millis(self.stats.mean()),
             millis(self.stats.worst),
             running.period_ms,
@@ -1404,18 +1453,82 @@ impl App {
             api_name(running.presenter.api()),
             self.stats.in_flight,
             self.stats.no_image,
-            running.swarm.entities(),
+            running.session.swarm.entities(),
         );
         drop(running);
     }
 }
 
-impl ApplicationHandler for App {
-    /// The mouse of the machine moved, wherever it is: macOS says so even to a window hidden,
-    /// which wakes the loop. Nothing to do; the self-test does not count that turn as a spin.
+/// Plays the piece `hit` the mouse released over.
+fn play(running: &mut Running, hit: Hit) {
+    match hit {
+        Hit::Act(action) => {
+            running.open_menu = None;
+            running.call(action, Source::Button);
+        }
+        Hit::Menu(index) if index < MENUS.len() => {
+            running.open_menu = if running.open_menu == Some(index) {
+                None
+            } else {
+                Some(index)
+            };
+        }
+        Hit::Menu(_) | Hit::Edge(_) => {}
+        Hit::MenuRow(row) => {
+            let action = running
+                .open_menu
+                .and_then(|menu| MENUS.get(menu))
+                .and_then(|(_, rows)| rows.get(row))
+                .and_then(|row| row.action(&running.session.editor));
+            running.open_menu = None;
+            if let Some(action) = action {
+                running.call(action, Source::Menu);
+            }
+        }
+        Hit::Fold(fold) => {
+            running.folds.toggle(fold);
+            running.layer_stale = true;
+        }
+        Hit::Row(entity) => running.call(Action::Choose(entity), Source::Mouse),
+        Hit::RootFold => running.call(Action::Scroll(f32::MAX), Source::Mouse),
+    }
+}
+
+/// How the button of `action` looks in `frame`, read from its pixels: its ground under the
+/// middle of its top edge.
+fn look_in(ui: &Ui, frame: &Canvas, action: Action) -> Option<Look> {
+    let rect = ui.rect_of(Hit::Act(action))?;
+    let pixel = frame.pixel(rect.x + rect.width / 2, rect.y + 2)?;
+    Some(if pixel == crate::theme::ACCENT {
+        Look::Pressed
+    } else if pixel == crate::theme::ELEVATED {
+        Look::Hovered
+    } else {
+        Look::Resting
+    })
+}
+
+impl ApplicationHandler<Wake> for App {
+    /// The mouse of the machine moved, wherever it is: macOS says so even to a window hidden.
+    /// Nothing to do; the self-test does not count that turn as a spin.
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, _: DeviceEvent) {
         if let Some(test) = self.self_test.as_mut() {
             test.woken_by_the_machine();
+        }
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, wake: Wake) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        running.woken = true;
+        if let Wake::Menu(event) = wake {
+            let action = sysmenu::place_of(&event)
+                .and_then(|(menu, row)| MENUS.get(menu).and_then(|(_, rows)| rows.get(row)))
+                .and_then(|row| row.action(&running.session.editor));
+            if let Some(action) = action {
+                running.call(action, Source::Menu);
+            }
         }
     }
 
@@ -1433,7 +1546,7 @@ impl ApplicationHandler for App {
                 if self.options.self_test {
                     let size = running.window.inner_size();
                     let scale = running.window.scale_factor();
-                    let entities = running.swarm.entities();
+                    let entities = running.session.swarm.entities();
                     self.self_test = Some(SelfTest::new(size, scale, entities, now));
                 }
                 self.running = Some(running);
@@ -1456,6 +1569,14 @@ impl ApplicationHandler for App {
         if by_hand && self.self_test.is_some() {
             return;
         }
+        if let Some(running) = self.running.as_mut()
+            && !matches!(
+                event,
+                WindowEvent::RedrawRequested | WindowEvent::CursorMoved { .. }
+            )
+        {
+            running.woken = true;
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -1472,8 +1593,7 @@ impl ApplicationHandler for App {
                         ..
                     },
                 ..
-            } => self.key(event_loop, &logical_key, physical_key),
-            // The position is in pixels of the window, which are the pixels of the image.
+            } => self.key(&logical_key, physical_key),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_moved(Some(input::cursor_in_image(position)));
             }
@@ -1482,7 +1602,7 @@ impl ApplicationHandler for App {
                 state,
                 button: MouseButton::Left,
                 ..
-            } => self.left_button(event_loop, state),
+            } => self.left_button(state),
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::RedrawRequested => self.draw_or_fail(event_loop),
             // Drawn at once at the new size: while the system resizes the window by hand, it
@@ -1490,7 +1610,7 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(_) => self.draw_or_fail(event_loop),
             WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(running) = self.running.as_mut() {
-                    running.layer_drawn = false;
+                    running.layer_stale = true;
                 }
             }
             WindowEvent::Occluded(occluded) => {
@@ -1502,9 +1622,9 @@ impl ApplicationHandler for App {
         }
     }
 
-    /// Shown, the loop turns without waiting, an image per turn (the surface paces it). Hidden,
-    /// minimized or of size zero, it sleeps until an event, the end asked by `--seconds`, or the
-    /// next instant of the self-test: it never spins with nothing to show.
+    /// An image is asked when an event came or something asks for images (the world moves, a
+    /// world is being made, the self-test runs); otherwise the loop waits for the next event,
+    /// the end asked by `--seconds`, or the next instant of the self-test.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         if self.deadline.is_some_and(|deadline| now >= deadline) {
@@ -1512,12 +1632,17 @@ impl ApplicationHandler for App {
             return;
         }
         let wake = self.self_test_turn(event_loop, now);
+        let testing = self.self_test.is_some();
         let Some(running) = &self.running else {
             return;
         };
-        if running.showing() {
+        let live = running.live_reason().is_some() || testing;
+        if wants_image(running.woken, live, running.showing()) {
             event_loop.set_control_flow(ControlFlow::Poll);
             running.window.request_redraw();
+            if !live {
+                self.stats.pause();
+            }
         } else {
             self.stats.pause();
             let until = match (wake, self.deadline) {
@@ -1528,11 +1653,8 @@ impl ApplicationHandler for App {
         }
     }
 
-    /// Also reached by Cmd+Q from the menu of the application, after which the system ends the
-    /// process: the end is written here.
+    /// Also reached by Cmd+Q from the menu of the application: the end is written here.
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
-        // The last step of the self-test is the button that quits: once it played, the test
-        // concludes here.
         if self.self_test.as_ref().is_some_and(SelfTest::done) {
             self.conclude_self_test(event_loop);
         }
@@ -1540,36 +1662,15 @@ impl ApplicationHandler for App {
     }
 }
 
-/// A drag along an axis of the entity chosen: the entity, the axis (its place in
-/// [`space::AXIS_DIRECTIONS`]), where the entity was, and where along the axis the mouse took it.
-#[derive(Debug, Clone, Copy)]
-struct AxisDrag {
-    entity: EntityHandle,
-    axis: usize,
-    from: Vec3,
-    grab: f32,
-}
-
-/// The body of the panel `panel` of `zones`: under its line of title, above its rounded bottom.
-fn body(zones: &Zones, panel: Rect) -> Rect {
-    let below = zones.below_title(panel);
-    Rect {
-        height: (below.height - zones.radius).max(0),
-        ..below
-    }
-}
-
-/// Turns the camera of `space` by `across` and `up` key presses: the one code of the keys that
-/// turn it.
-fn turn_camera(space: &mut Space, across: f32, up: f32) -> Answer {
-    space.camera_mut().turn_by_keys(across, up);
-    Ok(())
+/// Whether the loop asks an image now (EX-2, EX-3): when an event asked one, or something asks
+/// for images one after another; never for a window that shows nothing.
+fn wants_image(woken: bool, live: bool, showing: bool) -> bool {
+    showing && (woken || live)
 }
 
 /// Gives `order` to `window`, through the window library, as a person would by hand.
 fn apply(window: &Window, order: WindowOrder) {
     match order {
-        // The size given back, when the system gives one at once, comes again as an event.
         WindowOrder::Resize(size) => {
             let _ = window.request_inner_size(size);
         }
@@ -1586,8 +1687,7 @@ fn extent_of(size: PhysicalSize<u32>) -> Option<LayerExtent> {
     })
 }
 
-/// The period of the screen of `window`, in milliseconds, as the system gives its rate; else
-/// [`ASSUMED_PERIOD_MS`].
+/// The period of the screen of `window`, in milliseconds.
 fn screen_period_ms(window: &Window) -> f32 {
     window
         .current_monitor()
@@ -1598,20 +1698,35 @@ fn screen_period_ms(window: &Window) -> f32 {
         })
 }
 
-/// The marker of the main thread, where the loop of events runs.
 fn main_marker() -> Result<MainThreadMarker, String> {
     main_thread().map_err(|error| format!("the main thread: {error}"))
 }
 
-/// A duration, in milliseconds.
 fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * f64::from(MILLI)
 }
 
-/// The name of a path of Metal.
 fn api_name(api: ApiPath) -> &'static str {
     match api {
         ApiPath::Metal3 => "Metal 3",
         ApiPath::Metal4 => "Metal 4",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn at_rest_no_image_is_asked() {
+        // A hundred turns of the loop without an event, the world still: no image.
+        let asked = (0..100).filter(|_| wants_image(false, false, true)).count();
+        assert_eq!(asked, 0);
+        assert!(wants_image(true, false, true), "an event asks one");
+        assert!(
+            wants_image(false, true, true),
+            "a world that moves asks them all"
+        );
+        assert!(!wants_image(true, true, false), "never for a window hidden");
     }
 }
