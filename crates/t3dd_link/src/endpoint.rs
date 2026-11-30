@@ -358,7 +358,9 @@ impl Connection {
     /// The answer to the call `id`: `envelope` as JSON, or a refusal when it passes `most`.
     fn answer(&mut self, registry: &Registry, id: u64, envelope: &Envelope, most: u64) {
         let mut message = wire::start_answer(&mut self.outbox, id);
-        if envelope.write_json(registry, message.body()).is_err() {
+        let written = envelope.write_json(registry, message.body());
+        let head = message.head_bytes();
+        if written.is_err() {
             message.abandon();
             self.refuse(
                 Some(id),
@@ -367,10 +369,14 @@ impl Connection {
                 false,
             );
         } else if !message.end(most) {
+            // The answer taken back, the room it took is given back down to what the longest
+            // answer admitted needs: one cost, on this rare path.
+            let room = usize::try_from(most).map_or(usize::MAX, |most| most.saturating_add(head));
+            self.outbox.shrink_to(room);
             self.refuse(
                 Some(id),
-                command_codes::LIMIT_EXCEEDED,
-                "the answer is longer than link.max_message_bytes",
+                crate::codes::ANSWER_TOO_LARGE,
+                "the call was applied, and its answer is longer than link.max_message_bytes: do not call it again; ask for its result in smaller parts",
                 false,
             );
         }
@@ -760,6 +766,17 @@ impl Endpoint {
             })
             .min()
             .map(|(_, slot)| slot)
+    }
+
+    /// The largest room held to write to a connection, for the tests that look at the memory.
+    #[cfg(all(test, unix))]
+    pub(crate) fn largest_outbox(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .map(|connection| connection.outbox.capacity())
+            .max()
+            .unwrap_or(0)
     }
 
     /// The address the loopback of TCP listens on, for the tests that read it.

@@ -29,6 +29,12 @@ pub mod codes {
         /// `link.local_transport` asks a socket of the Unix domain this system cannot open.
         pub LOCAL_TRANSPORT_UNAVAILABLE = "link.local_transport_unavailable"
     );
+    t3dd_base::error_code!(
+        /// The call was applied, and its answer is longer than `link.max_message_bytes`: it is
+        /// not written. Calling again would apply it again; its result is asked in smaller
+        /// parts.
+        pub ANSWER_TOO_LARGE = "link.answer_too_large"
+    );
 
     /// Every code of this module but `link.interrupted`, which `t3dd_command` writes.
     pub static ALL: &[&t3dd_base::ErrorCode] = &[
@@ -36,6 +42,7 @@ pub mod codes {
         &NO_PRIVATE_DIR,
         &SOCKET_PATH_TOO_LONG,
         &LOCAL_TRANSPORT_UNAVAILABLE,
+        &ANSWER_TOO_LARGE,
     ];
 }
 

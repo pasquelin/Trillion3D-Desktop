@@ -295,6 +295,8 @@ pub fn read_to_client(message: &[u8]) -> Result<ToClient<'_>, WireFault> {
 pub struct MessageWriter<'o> {
     out: &'o mut Vec<u8>,
     start: usize,
+    /// The bytes of the prefix, of the header and of its line break once written.
+    head: usize,
     /// Whether the line break of the header is written.
     body_open: bool,
 }
@@ -306,9 +308,11 @@ impl<'o> MessageWriter<'o> {
         out.extend_from_slice(&[0; LENGTH_PREFIX_BYTES]);
         // Writing a value of JSON into a vector cannot fail.
         let _written = serde_json::to_writer(&mut *out, header);
+        let head = out.len() - start;
         Self {
             out,
             start,
+            head,
             body_open: false,
         }
     }
@@ -317,9 +321,15 @@ impl<'o> MessageWriter<'o> {
     pub fn body(&mut self) -> &mut Vec<u8> {
         if !self.body_open {
             self.out.push(HEADER_END);
+            self.head += 1;
             self.body_open = true;
         }
         self.out
+    }
+
+    /// The bytes of the message before its body: its prefix and its header.
+    pub fn head_bytes(&self) -> usize {
+        self.head
     }
 
     /// Takes the message back: nothing of it stays in the vector.

@@ -80,6 +80,15 @@ impl ClientStream {
         }
     }
 
+    /// Closes the connection both ways; a socket already closed stays so.
+    fn shut(&self) {
+        let _closed = match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.shutdown(std::net::Shutdown::Both),
+            Self::Tcp(stream) => stream.shutdown(std::net::Shutdown::Both),
+        };
+    }
+
     fn writer(&mut self) -> &mut dyn io::Write {
         match self {
             #[cfg(unix)]
@@ -297,24 +306,25 @@ impl LinkClient {
             .map_err(broken("writing to the host"))
     }
 
-    /// Reads one message into `message`, its prefix removed, bounded by `most`.
+    /// Reads one message into `message`, its prefix removed, bounded by `most`: a longer one is
+    /// never read, and the connection is closed, since what follows cannot be told apart.
     fn read_message(&mut self) -> Result<(), LinkError> {
         let mut prefix = [0_u8; LENGTH_PREFIX_BYTES];
         self.stream
             .reader()
             .read_exact(&mut prefix)
             .map_err(broken("reading from the host"))?;
-        let length = u64::from(u32::from_be_bytes(prefix));
-        if length > self.most {
+        let bytes = u64::from(u32::from_be_bytes(prefix));
+        let Some(length) = (bytes <= self.most)
+            .then(|| usize::try_from(bytes).ok())
+            .flatten()
+        else {
+            self.stream.shut();
             return Err(LinkError::TooLarge {
-                bytes: length,
+                bytes,
                 most: self.most,
             });
-        }
-        let length = usize::try_from(length).map_err(|_| LinkError::TooLarge {
-            bytes: length,
-            most: self.most,
-        })?;
+        };
         self.message.clear();
         self.message.resize(length, 0);
         self.stream

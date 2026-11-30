@@ -23,6 +23,7 @@ use crate::{
     HostDescription, LinkClient, LinkError, LinkSettings, SessionToken,
 };
 
+mod answer;
 mod greeting;
 mod loopback;
 mod wire_fuzz;
