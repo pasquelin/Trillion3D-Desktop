@@ -99,6 +99,8 @@ pub(crate) struct ColorField {
     channels: [NumberField; 3],
     /// The picture of the square, and the hue and the size it was made for.
     square: (Vec<Pixel>, u32, (i64, i64)),
+    /// The row of the band of hues, made again only when its width changes.
+    hues: Vec<Pixel>,
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
 }
@@ -123,6 +125,7 @@ impl ColorField {
             typed_from: None,
             channels: [red, green, blue].map(|channel| NumberField::new(f64::from(channel))),
             square: (Vec::new(), u32::MAX, (0, 0)),
+            hues: Vec::new(),
             disabled: false,
         }
     }
@@ -502,7 +505,7 @@ impl ColorField {
     /// Draws the parts of the picker at `picker`: its square, its band, its markers, its fields.
     fn draw_parts(&mut self, canvas: &mut Canvas, (text, look): (&Text, &Look), picker: Picker) {
         self.draw_square(canvas, picker.square);
-        draw_hues(canvas, picker.hue);
+        self.draw_hues(canvas, picker.hue);
         // The markers: a ring on the square at the color, a bar on the band at the hue.
         let marker = (
             picker.square.x as f32 + self.hsv[1] * picker.square.w as f32,
@@ -542,13 +545,34 @@ impl ColorField {
         }
         let width = rect.w.max(1) as usize;
         for (row, pixels) in (0..).zip(picture.chunks_exact(width)) {
-            // The part of the row of the picture inside the clip of the canvas.
-            if let Some((left, line)) = canvas.span_mut(rect.y + row, rect.x, rect.w) {
-                let first = usize::try_from(left - rect.x).unwrap_or(0);
-                if let Some(source) = pixels.get(first..first + line.len()) {
-                    line.copy_from_slice(source);
-                }
-            }
+            copy_row(canvas, (rect.x, rect.y + row), pixels);
+        }
+    }
+
+    /// Draws the band of hues at `rect`, the hues across at full saturation and brightness, its
+    /// row made again only when the width changed.
+    fn draw_hues(&mut self, canvas: &mut Canvas, rect: Rect) {
+        let width = rect.w.max(0) as usize;
+        if self.hues.len() != width {
+            self.hues.clear();
+            self.hues.extend((0..width).map(|column| {
+                let hue = column as f32 / width.saturating_sub(1).max(1) as f32 * HUE_TURN;
+                from_hsv([hue, 1.0, 1.0])
+            }));
+        }
+        for row in 0..rect.h {
+            copy_row(canvas, (rect.x, rect.y + row), &self.hues);
+        }
+    }
+}
+
+/// Copies `pixels` into the row of `canvas` from `x`, `y`, only what is inside its clip.
+fn copy_row(canvas: &mut Canvas, (x, y): (i64, i64), pixels: &[Pixel]) {
+    let width = i64::try_from(pixels.len()).unwrap_or(0);
+    if let Some((left, line)) = canvas.span_mut(y, x, width) {
+        let first = usize::try_from(left - x).unwrap_or(0);
+        if let Some(source) = pixels.get(first..first + line.len()) {
+            line.copy_from_slice(source);
         }
     }
 }
@@ -565,20 +589,6 @@ fn channel_spec(index: usize) -> NumberSpec {
 
 /// Fixed (geometry): a whole turn of hue, in degrees.
 const HUE_TURN: f32 = 360.0;
-
-/// Draws the band of hues at `rect`, the hues across at full saturation and brightness.
-fn draw_hues(canvas: &mut Canvas, rect: Rect) {
-    for column in 0..rect.w {
-        let hue = column as f32 / (rect.w - 1).max(1) as f32 * HUE_TURN;
-        canvas.fill(
-            rect.x + column,
-            rect.y,
-            1,
-            rect.h,
-            from_hsv([hue, 1.0, 1.0]),
-        );
-    }
-}
 
 /// `color` written in hexadecimal, `#RRGGBB`, in capitals. No allocation.
 pub(crate) fn hex(color: Pixel) -> Small {
@@ -625,8 +635,16 @@ fn to_hsv(color: Pixel) -> [f32; 3] {
     [hue, saturation, high]
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The colors made from a hue, a saturation and a brightness on this thread.
+    static MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The color of hue `hue` (0 to 360), saturation and brightness (0 to 1).
 fn from_hsv([hue, saturation, value]: [f32; 3]) -> Pixel {
+    #[cfg(test)]
+    MADE.with(|made| made.set(made.get() + 1));
     let chroma = value * saturation;
     let sector = hue.rem_euclid(HUE_TURN) / 60.0;
     let second = chroma * (1.0 - (sector.rem_euclid(2.0) - 1.0).abs());
@@ -645,7 +663,26 @@ fn from_hsv([hue, saturation, value]: [f32; 3]) -> Pixel {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_kit;
     use super::*;
+
+    #[test]
+    fn a_picker_drawn_again_makes_no_color_of_its_square_nor_of_its_band() {
+        let (look, text) = (Look::chart(2.0), test_kit::text(2.0));
+        let mut field = ColorField::new(rgb(0x34, 0x6e, 0xf2), None);
+        let rect = Rect::new(0, 0, 200, look.control);
+        let (swatch, _, _) = field.parts(&look, rect);
+        for event in test_kit::click(test_kit::center(swatch)) {
+            field.event_field(event, rect, &look, &text);
+        }
+        assert!(field.is_open());
+        let size = ColorField::picker_size(&look);
+        let mut canvas = test_kit::canvas(size.0 as u32, size.1 as u32);
+        field.draw_surface(&mut canvas, (&text, &look), size);
+        let made = MADE.with(std::cell::Cell::get);
+        field.draw_surface(&mut canvas, (&text, &look), size);
+        assert_eq!(MADE.with(std::cell::Cell::get), made);
+    }
 
     #[test]
     fn colors_go_to_hue_saturation_brightness_and_back() {
