@@ -5,9 +5,9 @@
 use super::menu::{Level, Lines, Menu};
 use super::surface::Surface;
 use super::{
-    Button, ButtonKind, ButtonState, Event, Intent, Key, Look, Rect, ToolButton, ToolHost,
+    Button, ButtonKind, ButtonState, Event, Intent, Key, Look, Rect, ToolButton, ToolHost, paint,
 };
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Pixel, mix};
 use crate::icons::Icon;
 use crate::text::{Cut, Text};
 
@@ -153,9 +153,41 @@ impl MenuButton {
             ("", ButtonKind::Neutral),
             &self.button,
         );
+        self.draw_words(canvas, (text, look), rect, (label, look.text));
+    }
+
+    /// Draws the button at `rect` with `label` flat, as a button of the title bar (the choice of
+    /// the project in the header): clear at rest, its word muted; under the pointer, held or open,
+    /// on the raised surface let through, its word in the color of text.
+    pub(crate) fn draw_flat(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        label: &str,
+    ) {
+        let raised = !self.button.disabled && (self.button.lit() || self.menu.is_open());
+        let ink = if raised {
+            let ground = mix(look.chassis, look.elevated, look.ghost_hover);
+            paint::rounded(canvas, rect, look.radius_middle, Some(ground), None);
+            look.text
+        } else {
+            look.muted
+        };
+        self.draw_words(canvas, (text, look), rect, (label, ink));
+    }
+
+    /// Draws `label` in `ink` at the start of the button at `rect`, and its chevron at its end.
+    fn draw_words(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (label, ink): (&str, Pixel),
+    ) {
         let side = look.glyph_small;
         let chevron = rect.right() - look.button_padding - side;
-        let ink = look.faded(look.text, self.button.disabled);
+        let ink = look.faded(ink, self.button.disabled);
         let style = look.button_style;
         let left = rect.x + look.button_padding;
         let top = text.centred(style, rect.y, rect.h);

@@ -559,6 +559,33 @@ fn a_sentence_is_wrapped_by_measuring_each_word_once_never_each_start_of_its_lin
 }
 
 #[test]
+fn a_flat_button_of_a_menu_is_clear_at_rest_and_raised_under_the_pointer() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(10, 4, 160, look.control);
+    let mut button = MenuButton::default();
+    let mut canvas = canvas(200, 40);
+    let corner = (rect.x + look.radius_middle, rect.y + 2);
+    let drawn = |button: &MenuButton, canvas: &mut Canvas| {
+        canvas.fill(0, 0, 200, 40, look.chassis);
+        button.draw_flat(canvas, (&text, &look), rect, "Mon projet");
+        canvas.pixel(corner.0, corner.1)
+    };
+    assert_eq!(
+        drawn(&button, &mut canvas),
+        Some(look.chassis),
+        "clear at rest"
+    );
+    let lines = [MenuEntry::Item(MenuItem::new("Ouvrir"))];
+    button.event_button(Event::Move(center(rect), NONE), rect, &lines);
+    let raised = crate::canvas::mix(look.chassis, look.elevated, look.ghost_hover);
+    assert_eq!(
+        drawn(&button, &mut canvas),
+        Some(raised),
+        "raised under the pointer"
+    );
+}
+
+#[test]
 fn a_sentence_of_ideographs_or_kana_wraps_between_its_characters_but_never_before_a_stop() {
     let text = text(2.0);
     let width = 240;

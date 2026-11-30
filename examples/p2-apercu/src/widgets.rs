@@ -553,6 +553,9 @@ pub(crate) struct Look {
     pub(crate) tile: (i64, i64, i64),
     /// How much of the color of its kind the ground of a tile takes, out of 255.
     pub(crate) tile_tint: u8,
+    /// How much of the raised surface a flat button of the title bar takes under the pointer, out
+    /// of 255.
+    pub(crate) ghost_hover: u8,
     /// The pixels a press on smaller or larger changes the side of a tile by.
     pub(crate) tile_step: i64,
     /// The width of the search in the title of a panel, and the least it shrinks to.
@@ -574,6 +577,8 @@ const FURNITURE_SHADOW: Pixel = [0, 0, 0, 64];
 const ACCENT_HOVER: Pixel = rgb(0x2a, 0x58, 0xc2);
 /// Default (setting): the opacity of what cannot be played, 40 %.
 const DISABLED_OPACITY: u8 = 102;
+/// Default (setting): the raised surface under a flat button of the title bar, 60 %.
+const GHOST_HOVER: u8 = 153;
 
 impl Look {
     /// The values of the chart (comfortable density, dark theme) at `scale` pixels to the point.
@@ -669,6 +674,7 @@ impl Look {
             tile_row: px(44.0),
             tile: (px(96.0), px(64.0), px(208.0)),
             tile_tint: theme::TILE_SHARE,
+            ghost_hover: GHOST_HOVER,
             tile_step: px(24.0),
             header_search: (px(280.0), px(140.0)),
             drop_edge: (theme::EDGE_PIXELS.max(px(1.0)), px(2.0)),
