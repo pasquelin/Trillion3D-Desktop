@@ -19,6 +19,8 @@ mod overlay;
 mod presenter;
 #[cfg(target_os = "macos")]
 mod snapshot;
+#[cfg(target_os = "macos")]
+mod swarm;
 
 use std::process::ExitCode;
 

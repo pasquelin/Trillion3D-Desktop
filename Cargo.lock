@@ -1727,7 +1727,11 @@ name = "p2-apercu"
 version = "0.0.0"
 dependencies = [
  "raw-window-handle",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_ecs",
  "t3dd_metal_bridge",
+ "t3dd_reflect",
  "winit",
 ]
 

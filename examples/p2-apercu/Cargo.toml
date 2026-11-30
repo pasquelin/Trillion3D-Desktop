@@ -18,6 +18,12 @@ raw-window-handle = { workspace = true }
 # The bridge exists only on the Apple systems that have Metal; the preview runs on macOS alone.
 [target.'cfg(target_os = "macos")'.dependencies]
 t3dd_metal_bridge = { path = "../../crates/t3dd_metal_bridge" }
+# The world of the swarm: the engine's ECS, the reflection its components carry, the rate and the
+# steps of a track, and the memory facts of the machine its rules read.
+t3dd_ecs = { path = "../../crates/t3dd_ecs" }
+t3dd_reflect = { path = "../../crates/t3dd_reflect" }
+t3dd_base = { path = "../../crates/t3dd_base" }
+t3dd_alloc = { path = "../../crates/t3dd_alloc" }
 
 [lints]
 workspace = true

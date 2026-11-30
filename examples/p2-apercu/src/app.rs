@@ -22,6 +22,7 @@ use crate::card::{self, Pattern};
 use crate::overlay::Overlay;
 use crate::presenter::{self, Presenter, Shown};
 use crate::snapshot;
+use crate::swarm::Swarm;
 
 /// The title of the window, before the figures.
 const TITLE: &str = "Trillion3D Desktop";
@@ -158,6 +159,8 @@ struct Running {
     /// The image composed at each image: the card, then the live elements over it.
     frame: Canvas,
     overlay: Overlay,
+    /// The world of the swarm, one step per image.
+    swarm: Swarm,
     /// The period of the screen of the window, in milliseconds.
     period_ms: f32,
     title: Title,
@@ -270,6 +273,11 @@ impl App {
             .map_err(|error| format!("the handle of the window: {error}"))?;
         let presenter = Presenter::new(opened, &handle, extent, largest_pixels, main)?;
         let period_ms = screen_period_ms(&window);
+        let rate_hz = window
+            .current_monitor()
+            .and_then(|monitor| monitor.refresh_rate_millihertz())
+            .map(|millihertz| (millihertz as f32 / MILLI).round() as u32);
+        let swarm = Swarm::new(rate_hz)?;
         Ok(Running {
             presenter,
             window,
@@ -279,6 +287,7 @@ impl App {
             card_drawn: false,
             frame: Canvas::with_capacity(largest_pixels),
             overlay: Overlay::new(),
+            swarm,
             period_ms,
             title: Title {
                 since: Instant::now(),
@@ -314,6 +323,7 @@ impl App {
             running.card_drawn = true;
         }
         running.frame.copy_from(&running.card);
+        running.swarm.step_and_draw(&mut running.frame, scale)?;
         running
             .overlay
             .draw(&mut running.frame, scale, running.period_ms);
