@@ -415,8 +415,8 @@ fn the_sheet_draws_and_a_text_seen_does_not_grow_the_cache() {
     sheet(&single, &mut first, 10, 10, 1.0);
     sheet(&double, &mut first, 330, 10, 2.0);
     // Drawn again: every glyph is found in the cache, nothing is added to it and its storage
-    // stays where it was, the proof by structure that nothing is allocated (the example has no
-    // counter of allocations).
+    // stays where it was (the count of allocations is proven by the counter in the tests of the
+    // controls, which draw text).
     let state = |text: &Text| {
         text.smooth.as_ref().map(|smooth| {
             let smooth = smooth.borrow();

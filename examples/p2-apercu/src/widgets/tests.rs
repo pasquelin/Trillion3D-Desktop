@@ -1022,3 +1022,41 @@ fn the_sheet_of_the_controls() {
         panic!("{error}");
     }
 }
+
+#[test]
+fn text_icons_and_controls_already_drawn_draw_again_without_allocating() {
+    let look = Look::chart(2.0);
+    let text = text(2.0);
+    let mut state = SheetState::new(&look, &text);
+    let mut canvas = Canvas::with_capacity(700 * 1300);
+    canvas.resize(700, 1300);
+    let draw_all = |canvas: &mut Canvas, state: &mut SheetState| {
+        sheet(canvas, &text, &look, (10, 10), state);
+        text.draw(canvas, (20, 20), Style::Body, look.text, "Détails · 7,17");
+        crate::icons::draw(canvas, crate::icons::Icon::Cloud, 40, 40, 32, look.muted);
+    };
+    draw_all(&mut canvas, &mut state);
+    let counted = allocation_counter::measure(|| draw_all(&mut canvas, &mut state));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+    // Using the controls allocates nothing either: a drag, a click that edits, typing, Escape.
+    let spec = NumberSpec::new(0.1, 2);
+    let rect = Rect::new(10, 10, 240, look.control);
+    let mut field = NumberField::new(1.0);
+    field.draw(&mut canvas, &text, &look, &spec, rect);
+    let counted = allocation_counter::measure(|| {
+        for event in [
+            Event::Down((40.0, 20.0), NONE),
+            Event::Move((90.0, 20.0), SHIFT),
+            Event::Up((90.0, 20.0), SHIFT),
+            Event::Down((40.0, 20.0), NONE),
+            Event::Up((40.0, 20.0), NONE),
+            Event::Text("12,5"),
+            Event::Key(Key::Backspace, NONE),
+            Event::Key(Key::Escape, NONE),
+        ] {
+            field.event(event, rect, &spec, &look, &text);
+        }
+        field.draw(&mut canvas, &text, &look, &spec, rect);
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}

@@ -32,5 +32,10 @@ t3dd_alloc = { path = "../../crates/t3dd_alloc" }
 # cut, the ray of a pick.
 t3dd_math = { path = "../../crates/t3dd_math" }
 
+# For the tests only: counts the allocations of a thread, to prove that a text and an icon already
+# drawn are drawn again with no allocation.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+
 [lints]
 workspace = true
