@@ -177,8 +177,10 @@ impl UploadRing {
 impl GpuDevice {
     /// Opens `region` of the upload ring for an image, once the GPU reached, on the main
     /// queue, the value its last image was submitted at, and once no slice of its turn before
-    /// is alive (the realization's proof); otherwise changes nothing and waits for nothing. At
-    /// the service point only, by one thread: one atomic load, one indirect call.
+    /// is alive (the realization's proof); otherwise changes nothing and waits for nothing. A
+    /// region open for its image already is left as it is, its position and its slices kept,
+    /// without calling the realization. At the service point only, by one thread: one atomic
+    /// load, and one indirect call for a region never submitted or sealed.
     ///
     /// # Errors
     ///
@@ -186,10 +188,16 @@ impl GpuDevice {
     pub fn begin_upload_region(&self, region: u32) -> Result<RegionOutcome, GpuError> {
         let objects = &self.objects;
         let held = objects.upload.region(region)?;
-        let after = (held.state.load(Ordering::Acquire) == SEALED).then(|| NativeWait {
-            queue: objects.queues.native(QueueRole::Main),
-            value: held.after.load(Ordering::Acquire),
-        });
+        // Acquire: a seal read shows the value written before it (release).
+        let after = match held.state.load(Ordering::Acquire) {
+            // Open for this image already: its position and its slices stay.
+            OPEN => return Ok(RegionOutcome::Opened),
+            SEALED => Some(NativeWait {
+                queue: objects.queues.native(QueueRole::Main),
+                value: held.after.load(Ordering::Acquire),
+            }),
+            _ => None,
+        };
         let outcome = self.backend_ref().open_upload_region(region, after)?;
         if outcome == RegionOutcome::Opened {
             held.state.store(OPEN, Ordering::Release);

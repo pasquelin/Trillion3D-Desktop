@@ -4,6 +4,8 @@
 
 use core::any::Any;
 use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 use t3dd_alloc::declare_account;
 use t3dd_collections::intern;
@@ -66,6 +68,8 @@ struct Probe {
     inner: ReferenceBackend,
     align: u64,
     unread: bool,
+    /// The calls of `open_upload_region` its devices received.
+    openings: Arc<AtomicU32>,
 }
 
 impl GpuBackend for Probe {
@@ -83,6 +87,7 @@ impl GpuBackend for Probe {
             inner: self.inner.open(adapter, capabilities, options)?,
             align: self.align,
             unread: self.unread,
+            openings: Arc::clone(&self.openings),
         }))
     }
 
@@ -97,6 +102,7 @@ struct ProbeDevice {
     inner: Box<dyn DeviceBackend>,
     align: u64,
     unread: bool,
+    openings: Arc<AtomicU32>,
 }
 
 impl DeviceBackend for ProbeDevice {
@@ -151,6 +157,7 @@ impl ObjectBackend for ProbeDevice {
         region: u32,
         after: Option<NativeWait>,
     ) -> Result<RegionOutcome, GpuError> {
+        self.openings.fetch_add(1, Ordering::Relaxed);
         self.inner.open_upload_region(region, after)
     }
 
@@ -172,6 +179,7 @@ fn probe_device(align: u64, unread: bool) -> GpuDevice {
             inner: reference_backend(),
             align,
             unread,
+            openings: Arc::default(),
         }),
         &DeviceOptions::default(),
     )
@@ -954,16 +962,29 @@ fn upload_slices_never_overlap_on_every_backend() {
     let ring = device.upload_ring();
     let chunk = device.objects.sizes.upload_chunk_bytes;
     let whole = ring.region_bytes();
+    let main = device.queues().native(QueueRole::Main);
     assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
-    // While a slice of the region is alive, the region never opens again under it.
+    // While a slice of the region is alive, the realization never opens it again under it,
+    // even asked with a value reached; and the layer leaves an open region alone.
     let mut inside = None;
     let first = device
         .take_upload_chunk(1, 1, &mut |slice| {
-            inside = Some((slice.len(), device.begin_upload_region(1)));
+            let reached = NativeWait {
+                queue: main,
+                value: 0,
+            };
+            inside = Some((
+                slice.len(),
+                device.backend_ref().open_upload_region(1, Some(reached)),
+                device.begin_upload_region(1),
+            ));
         })
         .unwrap_or_else(|error| panic!("a chunk: {error}"));
     let lent = usize::try_from(chunk).unwrap_or(usize::MAX);
-    assert_eq!(inside, Some((lent, Ok(RegionOutcome::NotYet))));
+    assert_eq!(
+        inside,
+        Some((lent, Ok(RegionOutcome::NotYet), Ok(RegionOutcome::Opened)))
+    );
     // Writers on every thread take the rest until the region is full, each slice written
     // whole with the number of its writer.
     let mut taken: Vec<(u64, u64)> = std::thread::scope(|scope| {
@@ -1012,8 +1033,61 @@ fn upload_slices_never_overlap_on_every_backend() {
         end = offset + bytes;
     }
     assert_eq!(end, 2 * whole);
-    // No slice alive: the region opens again.
+    // Sealed, and its image reached: the region opens again, from its start.
+    let value = reference(&device).simulate_submission(main);
+    device
+        .upload_ring()
+        .seal(
+            1,
+            crate::queue::timeline::TimelinePoint {
+                role: QueueRole::Main,
+                value,
+            },
+        )
+        .unwrap_or_else(|error| panic!("sealed: {error}"));
+    reference(&device).simulate_progress(main, value);
     assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
+    let again = device
+        .take_upload_chunk(1, 1, &mut no_write)
+        .unwrap_or_else(|error| panic!("a chunk: {error}"));
+    assert_eq!(again.offset, whole);
+}
+
+#[test]
+fn an_open_region_opens_again_without_moving() {
+    let device = device(&DeviceOptions::default());
+    assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+    let first = device
+        .take_upload_chunk(0, 16, &mut no_write)
+        .unwrap_or_else(|error| panic!("a chunk: {error}"));
+    // Opened again for the same image, by the layer and by the realization asked with no
+    // value: nothing moves, the next slice follows the first.
+    assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+    assert_eq!(
+        device.backend_ref().open_upload_region(0, None),
+        Ok(RegionOutcome::Opened)
+    );
+    let second = device
+        .take_upload_chunk(0, 16, &mut no_write)
+        .unwrap_or_else(|error| panic!("a chunk: {error}"));
+    assert!(
+        second.offset >= first.offset + first.bytes,
+        "{first:?} then {second:?}"
+    );
+    // The layer does not even ask the realization for a region open already.
+    let openings = Arc::new(AtomicU32::new(0));
+    let probed = device_on(
+        Box::new(Probe {
+            inner: reference_backend(),
+            align: 1,
+            unread: false,
+            openings: Arc::clone(&openings),
+        }),
+        &DeviceOptions::default(),
+    );
+    assert_eq!(probed.begin_upload_region(0), Ok(RegionOutcome::Opened));
+    assert_eq!(probed.begin_upload_region(0), Ok(RegionOutcome::Opened));
+    assert_eq!(openings.load(Ordering::Relaxed), 1);
 }
 
 #[test]

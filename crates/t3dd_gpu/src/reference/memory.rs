@@ -158,6 +158,18 @@ impl ReferenceRing {
         Ok(RegionOutcome::Opened)
     }
 
+    /// Opens `region`, never submitted: as `reopen` the first time; a region open already
+    /// stays as it is, its position kept.
+    fn open_once(&self, region: u32) -> Result<RegionOutcome, GpuError> {
+        let (word, _) = self.region(region)?;
+        // Relaxed: only the state is read, to leave an open region alone; `reopen` orders
+        // what it changes itself.
+        if ring_state(word.load(Ordering::Relaxed)) == OPENED {
+            return Ok(RegionOutcome::Opened);
+        }
+        self.reopen(region)
+    }
+
     /// Takes a slice of `bytes` of the open region `region`, lends it to `write`, and returns
     /// its offset: see the module.
     fn write(
@@ -280,7 +292,9 @@ impl ObjectBackend for ReferenceDevice {
     ) -> Result<RegionOutcome, GpuError> {
         match after {
             Some(wait) if !self.objects.reached(wait)? => Ok(RegionOutcome::NotYet),
-            _ => self.ring.reopen(region),
+            Some(_) => self.ring.reopen(region),
+            // Never submitted: opened once; open already, its position stays.
+            None => self.ring.open_once(region),
         }
     }
 
