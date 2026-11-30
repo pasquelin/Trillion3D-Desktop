@@ -162,6 +162,11 @@ t3dd_base::error_code!(
     /// graph that holds it.
     pub NOT_A_TRACK_LOT = "module.not_a_track_lot"
 );
+t3dd_base::error_code!(
+    /// A recipe of the graphs was compiled on the template of service of a track that is not the
+    /// main one: the nodes of the modules live in the graph of service of the main track only.
+    pub RECIPE_NOT_MAIN = "module.recipe_not_main"
+);
 
 /// Every code of the domain `module`.
 pub static ALL: &[&ErrorCode] = &[
@@ -200,6 +205,7 @@ pub static ALL: &[&ErrorCode] = &[
     &EARLIER_THREAD_ALIVE,
     &LAUNCH_RECIPE_LATE,
     &NOT_A_TRACK_LOT,
+    &RECIPE_NOT_MAIN,
 ];
 
 #[cfg(test)]

@@ -158,7 +158,12 @@ fn a_failed_compilation_fails_its_starts() -> Outcome {
     assert!(serve_until_prepared(&mut host, &mut ctx, &REFUSED_LOG, 1));
     let wanted = host.board().wanted_generation();
     host.graphs_refused(wanted, codes::GRAPHS_REFUSED);
-    assert_eq!(host.board().state_of("refused"), Some(ModuleState::Off));
+    // Off at once, or once the outcome of its preparation, which may come after its log, is
+    // taken.
+    assert!(until(|| {
+        serve_only(&mut host, &mut ctx);
+        host.board().state_of("refused") == Some(ModuleState::Off)
+    }));
     // The module left the set wanted: a generation without it is wanted now.
     assert!(host.board().wanted_generation() > wanted);
     // Graphs said in force later install nothing: the switch-on is over.

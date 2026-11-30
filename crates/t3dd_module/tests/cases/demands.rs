@@ -443,3 +443,43 @@ fn an_undone_request_ends_its_waits() -> Outcome {
     scheduler.stop();
     Ok(())
 }
+
+static MAIN_ONLY_LOG: Log = Log::new();
+static MAIN_ONLY: Witness = Witness {
+    shapes_graphs: false,
+    ..witness("main_only", &MAIN_ONLY_LOG)
+};
+static P_MAIN_ONLY: PresentModule = present("main_only", &[], &MAIN_ONLY);
+
+/// The nodes of the modules live in the graph of service of the main track only: the recipe
+/// compiles on its template (`graph_recipe_compiles_without_the_host` counts the nodes it
+/// adds), and refuses the template of another track.
+#[test]
+fn module_nodes_only_in_the_main_service_graph() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let clock = MonotonicClock::start();
+    let mut host = prepared_host(&[&P_MAIN_ONLY], true, &scheduler, &commands)?;
+    let world = world()?;
+    let recipe = host.launch_recipe(launch_target(&world)?, 0)?;
+    let compiler = scheduler.graph_compiler();
+    let main = recipe.compile(
+        &compiler,
+        StepTemplate::ordinary(),
+        ServiceTemplate::main(Arc::clone(&commands), clock),
+        None,
+    );
+    assert!(main.is_ok(), "{:?}", main.err());
+    let other = recipe
+        .compile(
+            &compiler,
+            StepTemplate::ordinary(),
+            ServiceTemplate::track(),
+            None,
+        )
+        .err()
+        .map(|error| error.code);
+    assert_eq!(other, Some(codes::RECIPE_NOT_MAIN));
+    scheduler.stop();
+    Ok(())
+}
