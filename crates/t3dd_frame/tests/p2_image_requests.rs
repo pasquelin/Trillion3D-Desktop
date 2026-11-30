@@ -728,6 +728,8 @@ fn a_request_raised_before_the_rest_keeps_the_conductor_from_sleeping() {
             Arc::new(AtomicU8::new(0)),
         );
         let said = Arc::clone(&step);
+        // The wakes of the loop when the held image is let go.
+        let woken_at = AtomicU64::new(0);
         rig.run_until(INNER_LIMIT / 2, move || {
             match said.load(Ordering::Acquire) {
                 // At rest: one cycle, by a wake of the test, whose relay asks for the image.
@@ -740,10 +742,14 @@ fn a_request_raised_before_the_rest_keeps_the_conductor_from_sleeping() {
                 // The image drawn and held, the loop waiting for it: its return comes during a
                 // wait, never before a sleep.
                 1 if watched.count() >= 1 && watch.resting.load(Ordering::Acquire) => {
+                    woken_at.store(watch.woken.load(Ordering::Acquire), Ordering::Release);
                     watched.hold.store(false, Ordering::Release);
                     said.store(2, Ordering::Release);
                 }
+                // The loop woken by the return of the image, past it, and waiting again: not the
+                // wait it was in when the image ended.
                 2 if watched.done.load(Ordering::Acquire) >= 1
+                    && watch.woken.load(Ordering::Acquire) > woken_at.load(Ordering::Acquire)
                     && watch.resting.load(Ordering::Acquire) =>
                 {
                     said.store(3, Ordering::Release);
