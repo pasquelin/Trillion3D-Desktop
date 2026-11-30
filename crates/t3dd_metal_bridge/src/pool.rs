@@ -24,7 +24,7 @@
 
 use core::num::NonZeroUsize;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crossbeam_queue::ArrayQueue;
@@ -89,8 +89,9 @@ pub struct PoolCounts {
     pub background_refused: u64,
     /// Pools added by the growth of a reservoir (`gpu.pools.grown`).
     pub grown: u64,
-    /// Sets of parts of batches let go while the GPU or Metal may still use them, whose native
-    /// objects are kept until the end of the process (`gpu.pool_dropped_in_flight`).
+    /// Sets of parts of batches let go in play while the GPU or Metal may still use them, whose
+    /// native objects are kept until the end of the process (`gpu.pool_dropped_in_flight`); what
+    /// parts keep once the destruction of the device began counts in [`crate::kept_at_close`].
     pub dropped_in_flight: u64,
 }
 
@@ -143,7 +144,50 @@ pub(crate) struct PoolHome {
     grown: AtomicU64,
     /// The sets of parts let go in flight; shared with each set of parts, not with the pools, so
     /// that no pool on the way back holds the home that holds it.
-    dropped_in_flight: Arc<AtomicU64>,
+    dropped_in_flight: Arc<InFlightCount>,
+}
+
+/// What the parts of a device keep at their death while the GPU or Metal may still use them
+/// (§3.10, P4), and where it is counted: in play, a fault, the sets of parts
+/// (`gpu.pool_dropped_in_flight`, read by `gpu.status` while the device lives); once the
+/// destruction of the device began, never a fault, the native objects, in the count of the process
+/// ([`crate::kept_at_close`]), which outlives the device. Shared by the reservoirs and each set of
+/// parts.
+#[derive(Debug, Default)]
+pub(crate) struct InFlightCount {
+    /// The sets of parts let go in flight, in play.
+    sets: AtomicU64,
+    /// Raised by the destruction of the device, as it begins.
+    closing: AtomicBool,
+}
+
+impl InFlightCount {
+    /// Counts parts that keep `objects` native objects until the end of the process: nothing for
+    /// none; else one set in play, or the objects once the destruction began. One atomic read and
+    /// one atomic addition, off the image.
+    pub(crate) fn count(&self, objects: usize) {
+        if objects == 0 {
+            return;
+        }
+        // `Acquire`: pairs with the `Release` of `close`.
+        if self.closing.load(Ordering::Acquire) {
+            crate::device::count_kept(objects);
+        } else {
+            // Read by `gpu.status` alone: `Relaxed`.
+            self.sets.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The destruction of the device begins: from now, what parts keep is counted among the
+    /// objects kept at close. One store.
+    pub(crate) fn close(&self) {
+        self.closing.store(true, Ordering::Release);
+    }
+
+    /// The sets of parts let go in flight, in play.
+    pub(crate) fn sets(&self) -> u64 {
+        self.sets.load(Ordering::Relaxed)
+    }
 }
 
 /// The sizes of the reservoirs, from the settings (`gpu.pools.spare`, `gpu.pools.background`,
@@ -199,13 +243,18 @@ impl PoolHome {
             spare_refused: AtomicU64::new(0),
             background_refused: AtomicU64::new(0),
             grown: AtomicU64::new(0),
-            dropped_in_flight: Arc::new(AtomicU64::new(0)),
+            dropped_in_flight: Arc::new(InFlightCount::default()),
         }))
     }
 
     /// A count of the counter of the parts let go in flight, for a set of parts: off the image.
-    pub(crate) fn dropped_in_flight(&self) -> Arc<AtomicU64> {
+    pub(crate) fn dropped_in_flight(&self) -> Arc<InFlightCount> {
         Arc::clone(&self.dropped_in_flight)
+    }
+
+    /// The destruction of the device begins ([`InFlightCount::close`]).
+    pub(crate) fn close(&self) {
+        self.dropped_in_flight.close();
     }
 
     /// Fills the reservoirs of every family to their starting sizes, each pool with its parts
@@ -335,7 +384,7 @@ impl PoolHome {
             spare_refused: self.spare_refused.load(Ordering::Relaxed),
             background_refused: self.background_refused.load(Ordering::Relaxed),
             grown: self.grown.load(Ordering::Relaxed),
-            dropped_in_flight: self.dropped_in_flight.load(Ordering::Relaxed),
+            dropped_in_flight: self.dropped_in_flight.sets(),
         }
     }
 

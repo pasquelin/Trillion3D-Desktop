@@ -51,6 +51,7 @@ use crate::event::QueueEvents;
 use crate::memory::{
     BufferObject, BufferUsage, MemoryKind, NativeObject, TextureObject, TextureUsage,
 };
+use crate::pool::InFlightCount;
 use crate::queue::{
     NOTHING_SUBMITTED, NativeQueue, NativeWait, PoolPlace, QueueObject, SubmitToken,
     feedback_block_work,
@@ -211,10 +212,11 @@ impl CommitFeedback {
     }
 
     /// Keeps the options and the block until the end of the process: Metal may still call the
-    /// block (P209).
-    fn keep(&self) {
+    /// block (P209). The objects kept.
+    fn keep(&self) -> usize {
         keep_forever(&self.options);
         let _kept: *mut block2::Block<FeedbackFn> = RcBlock::into_raw(RcBlock::clone(&self.block));
+        FEEDBACK_OBJECTS
     }
 }
 
@@ -227,6 +229,14 @@ impl core::fmt::Debug for CommitFeedback {
             .finish()
     }
 }
+
+/// Fixed (structure): the native objects of the commit feedback of a set of parts: the options and
+/// the block.
+const FEEDBACK_OBJECTS: usize = 2;
+
+/// Fixed (structure): the native objects that hold the commands of a set of parts of Metal 4: the
+/// allocator and the command buffer.
+const METAL4_COMMAND_OBJECTS: usize = 2;
 
 /// The native parts of one batch and its open pass, moved between threads (P173, P174).
 #[derive(Debug)]
@@ -319,9 +329,9 @@ struct BatchParts {
     /// their value, never given back to its surface as an image to present (P153); then sent
     /// back to it, to be kept until its time (P149).
     shown: Option<PresentedImage>,
-    /// The device's count of the sets of parts let go in flight (`gpu.pool_dropped_in_flight`),
-    /// added to by their death alone.
-    dropped_in_flight: Arc<AtomicU64>,
+    /// Where the device counts what parts keep at their death (`gpu.pool_dropped_in_flight` in
+    /// play, the objects kept at close once its destruction began), added to by their death alone.
+    dropped_in_flight: Arc<InFlightCount>,
 }
 
 impl BatchParts {
@@ -517,30 +527,28 @@ impl BatchParts {
 
 impl Parts {
     /// Keeps the command buffers and, under Metal 4, the allocator, which holds their commands,
-    /// until the end of the process (P4).
-    fn keep_commands(&self) {
+    /// until the end of the process (P4). The objects kept.
+    fn keep_commands(&self) -> usize {
+        #[cfg(test)]
+        COMMANDS_KEPT_ON_THIS_THREAD.with(|kept| kept.set(kept.get() + 1));
         match self {
             Self::Metal4 {
                 allocator, buffer, ..
             } => {
                 keep_forever(allocator);
                 keep_forever(buffer);
+                METAL4_COMMAND_OBJECTS
             }
             Self::Metal3 {
                 buffer,
                 wait_buffer,
                 ..
-            } => {
-                if let Some(buffer) = buffer {
-                    keep_forever(buffer);
-                }
-                if let Some(waits) = wait_buffer {
-                    keep_forever(waits);
-                }
-            }
+            } => [buffer, wait_buffer]
+                .into_iter()
+                .flatten()
+                .inspect(|kept| keep_forever(kept))
+                .count(),
         }
-        #[cfg(test)]
-        COMMANDS_KEPT_ON_THIS_THREAD.with(|kept| kept.set(kept.get() + 1));
     }
 }
 
@@ -568,15 +576,16 @@ impl Drop for BatchParts {
     /// which keeps it while the GPU works (F3). One message to the queue's event. Under
     /// Metal 4, parts let go while a commit made with their options awaits its feedback keep the
     /// options and the block until the end of the process: Metal may still call the block (P209);
-    /// two atomic reads. Parts that keep anything are counted once (`gpu.pool_dropped_in_flight`,
-    /// in the counts of the reservoirs): one atomic addition.
+    /// two atomic reads. Parts that keep anything are counted once: in play, a set
+    /// (`gpu.pool_dropped_in_flight`, in the counts of the reservoirs); once the destruction of
+    /// their device began, the objects kept ([`crate::kept_at_close`]). Parts that keep nothing
+    /// count nothing. One atomic read and one atomic addition.
     fn drop(&mut self) {
-        let mut kept = false;
+        let mut kept = 0;
         if let Parts::Metal4 { feedback, .. } = &self.native.parts
             && feedback.awaited()
         {
-            feedback.keep();
-            kept = true;
+            kept += feedback.keep();
         }
         if self.open {
             self.discard();
@@ -591,23 +600,19 @@ impl Drop for BatchParts {
             // Under Metal 4, the value reached does not say Metal gave the memory of the command
             // buffer back to its allocator: kept until the feedback of their commit came.
             if !self.free_to_reopen_with(|| reached) {
-                kept = true;
-                self.native.parts.keep_commands();
+                kept += self.native.parts.keep_commands();
             }
             if !reached {
-                kept = true;
                 if let Some(shown) = &self.shown {
                     keep_forever(&shown.image.0);
+                    kept += 1;
                 }
             } else if let Some(shown) = self.shown.take() {
                 // The GPU reached their value: back to its surface.
                 shown.done();
             }
         }
-        if kept {
-            // Read by `gpu.status` alone: `Relaxed`.
-            self.dropped_in_flight.fetch_add(1, Ordering::Relaxed);
-        }
+        self.dropped_in_flight.count(kept);
     }
 }
 

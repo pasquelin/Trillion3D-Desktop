@@ -563,9 +563,10 @@ impl ObjectCounts {
 static KEPT_AT_CLOSE: AtomicU64 = AtomicU64::new(0);
 
 /// The native objects kept until the end of the process because the GPU may still use them: by
-/// destructions of devices whose GPU had not reached every value submitted within `close_wait`
-/// (F3, P4), with what their service points held (P183), and by heaps let go once their way back
-/// was kept or closed (P182).
+/// destructions of devices whose GPU had not reached every value submitted, or under Metal 4 whose
+/// commits had not all given their feedback, within `close_wait` (F3, P4), with what their service
+/// points held (P183) and what the parts of their pools kept, and by heaps let go once their way
+/// back was kept or closed (P182).
 pub fn kept_at_close() -> u64 {
     KEPT_AT_CLOSE.load(Ordering::Relaxed)
 }
@@ -990,7 +991,8 @@ impl Drop for BridgeDevice {
     /// included, the listener and the blocks a dead watcher gave back after the rest of what this
     /// body touches. Not reached (a GPU, or Metal, that does not finish): what the GPU or Metal
     /// may still read or write, the listener and the blocks included, is kept until the end of the
-    /// process, and counted ([`kept_at_close`]). The loss of the device, after which nothing would
+    /// process, and counted ([`kept_at_close`]), the parts of its pools as they die, never as parts
+    /// let go in flight (a close is no fault). The loss of the device, after which nothing would
     /// be awaited, is not read yet (F4, §14).
     ///
     /// No surface is awaited (P194): a live surface holds what it uses of the core of the device
@@ -1001,6 +1003,8 @@ impl Drop for BridgeDevice {
     /// the device.
     fn drop(&mut self) {
         self.watch.stop_arming();
+        // What parts keep from now is counted at close, never as a fault.
+        self.pools.close();
         let deadline = Instant::now() + self.close_wait;
         let done = self.wait_all_done(deadline)
             && self
@@ -4595,6 +4599,46 @@ mod tests {
             "the close never awaited the feedback"
         );
         drop(service);
+    }
+
+    /// `close_past_its_deadline_keeps_what_awaits_feedback` (F3, P4, §3.10): under Metal 4, a
+    /// device destroyed while the GPU holds a commit past the test's short deadline keeps what
+    /// awaits the feedback of that commit: the parts of a pool that outlives the device, let go
+    /// after it, keep their allocator, their command buffer, their options and their block,
+    /// counted among the objects kept at close on the test's thread, never as parts let go in
+    /// flight.
+    #[test]
+    fn close_past_its_deadline_keeps_what_awaits_feedback() {
+        /// What the parts keep: the allocator, the command buffer, the options and the block.
+        const PARTS_OBJECTS: u64 = 4;
+        let Some(adapter) = metal4_adapter() else {
+            return;
+        };
+        let short = OpenOptions {
+            close_wait: Duration::ZERO,
+            ..options(ApiPath::Metal4)
+        };
+        let opened = open(adapter, &short).must();
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let in_flight = device.pool_home().dropped_in_flight();
+        let mut pool = device.create_pool(queue).must();
+        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let held = batch.hold_on_gpu(device);
+        pool.recycle(send(device, batch, &[]).spent).must();
+        assert!(kept_by(|| drop(opened)) > 0, "the device kept nothing");
+        let commands = crate::encode::commands_kept_on_this_thread();
+        assert_eq!(
+            kept_by(|| drop(pool)),
+            PARTS_OBJECTS,
+            "the parts awaiting their feedback, counted at close"
+        );
+        assert_eq!(crate::encode::commands_kept_on_this_thread() - commands, 1);
+        assert_eq!(in_flight.sets(), 0, "a close counted as a fault");
+        held.setSignaledValue(1);
+        // Nothing written says a queue of Metal 4 retains the event it waits on, and the device
+        // that would await it is gone: the event is kept.
+        let _kept = objc2::rc::Retained::into_raw(held);
     }
 
     /// `pool_let_go_with_a_batch_open_keeps_its_place` (§3.10, P209): under Metal 4, a pool let go
