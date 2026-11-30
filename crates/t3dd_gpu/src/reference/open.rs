@@ -56,7 +56,7 @@ pub(super) fn open(
     options: &DeviceOptions,
 ) -> Result<Box<dyn DeviceBackend>, GpuError> {
     find_adapter(adapters, adapter)?;
-    let (objects, ring) = objects_of(capabilities, &options.objects);
+    let (objects, ring) = objects_of(capabilities, &options.objects)?;
     Ok(Box::new(ReferenceDevice {
         objects,
         ring,

@@ -248,10 +248,10 @@ impl ReferenceRing {
 pub(super) fn objects_of(
     capabilities: &GpuCapabilities,
     options: &ObjectOptions,
-) -> (ReferenceObjects, ReferenceRing) {
+) -> Result<(ReferenceObjects, ReferenceRing), GpuError> {
     let profile = capabilities.profile();
-    let sizes = options.sizes(profile);
-    (
+    let sizes = options.sizes(profile)?;
+    Ok((
         ReferenceObjects::new(
             NEXT_DEVICE.fetch_add(1, Ordering::Relaxed),
             QueueMap::of(capabilities).native_count(),
@@ -259,7 +259,7 @@ pub(super) fn objects_of(
             profile.memory.budget_bytes,
         ),
         ReferenceRing::new(&sizes, profile.limits.upload_align_bytes),
-    )
+    ))
 }
 
 impl ObjectBackend for ReferenceDevice {

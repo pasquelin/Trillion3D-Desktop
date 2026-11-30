@@ -10,6 +10,7 @@ use crate::memory::budget::MemoryPressure;
 use crate::memory::kinds::{DeviceObject, MemoryKind, Placement};
 use crate::model::handles::{BufferId, HeapId, TextureId};
 use crate::retire::{Backing, Held, ResourceInfo};
+use crate::settings::memory::CardLimited;
 
 /// The sort of a resource, as the commands filter it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -107,6 +108,8 @@ pub struct MemoryReport {
     pub textures: u32,
     /// The slots of heaps not free, as `buffers`, the blocks of the device's own included.
     pub heaps: u32,
+    /// The tables the limit of the card brought under the size asked, and what was asked.
+    pub card_limited: CardLimited,
 }
 
 /// Fixed (structure): where the sort starts in a cursor of `gpu.resource.list`, after the
@@ -133,6 +136,7 @@ impl GpuDevice {
             buffers,
             textures,
             heaps,
+            card_limited: objects.sizes.card_limited,
         }
     }
 

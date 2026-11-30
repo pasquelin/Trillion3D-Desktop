@@ -42,7 +42,7 @@ use crate::settings::memory::{
 use crate::system::{AdapterChoice, GpuSystem};
 
 /// Fixed (format): the journal channel of the module.
-const GPU_CHANNEL: &str = "gpu";
+pub(crate) const GPU_CHANNEL: &str = "gpu";
 /// Fixed (format): the capability of the host the module gives while a device is open.
 const HOST_CAPABILITY: &str = "gpu";
 /// Fixed (format): what a module blocked misses: an adapter it can open.

@@ -101,8 +101,8 @@ pub use settings::base::{
     OnOffChoice, PATH_FORCE_KEYS, PathForceChoice, PathSettingValues, QueueChoice, VulkanBinding,
 };
 pub use settings::memory::{
-    BLOCKS_PER_BUDGET_DEFAULT, DEDICATED_PERMILLE_DEFAULT, GpuBindSettings, GpuFlightSettings,
-    GpuHandleSettings, GpuHeapSettings, GpuMemorySettings, GpuRetireSettings, GpuTableSettings,
-    GpuUploadSettings, OBJECTS_PIPELINES_AND_ACCELS, ObjectOptions, ObjectSizes,
+    BLOCKS_PER_BUDGET_DEFAULT, CardLimited, DEDICATED_PERMILLE_DEFAULT, GpuBindSettings,
+    GpuFlightSettings, GpuHandleSettings, GpuHeapSettings, GpuMemorySettings, GpuRetireSettings,
+    GpuTableSettings, GpuUploadSettings, OBJECTS_PIPELINES_AND_ACCELS, ObjectOptions, ObjectSizes,
 };
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};

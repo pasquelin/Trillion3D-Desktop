@@ -5,10 +5,13 @@
 //! of its descriptors): `ObjectOptions::sizes` is that one place, which the layer and every
 //! realization read alike.
 
+use core::ops::RangeInclusive;
+
 use t3dd_reflect::Reflect;
-use t3dd_settings::{CombinationError, SettingSetValue, Settings};
+use t3dd_settings::{CombinationError, SettingRef, SettingSetValue, Settings};
 
 use crate::model::capability::CapabilityProfile;
+use crate::model::error::GpuError;
 
 /// Fixed (math): the thousandths of a whole, the unit of every share `…_permille`.
 const PERMILLE: u64 = 1_000;
@@ -338,12 +341,67 @@ pub struct GpuHandleSettings {
     pub max_heaps: Option<u32>,
 }
 
+/// The key of `setting`, as its declaration names it.
+pub(crate) fn setting_key(setting: SettingRef) -> &'static str {
+    setting.decl().map_or(setting.set.domain, |decl| decl.name)
+}
+
+/// `value`, the value of `setting`, when it is inside `range`, the bounds of its declaration:
+/// a value the registry gives is inside already; one a code fills by hand without it is
+/// refused, never brought back in silence.
+fn within<T: Copy + PartialOrd + Into<u64>>(
+    setting: SettingRef,
+    range: RangeInclusive<T>,
+    value: T,
+) -> Result<T, GpuError> {
+    if range.contains(&value) {
+        return Ok(value);
+    }
+    Err(GpuError::SettingOutOfRange {
+        key: setting_key(setting),
+        value: value.into(),
+        lowest: (*range.start()).into(),
+        highest: (*range.end()).into(),
+    })
+}
+
+/// `value`, a setting that may be left empty, checked as `within` does when it is set; the
+/// output of its rule, `rule`, brought inside `range` when it is empty.
+fn set_or_rule<T: Copy + Ord + Into<u64>>(
+    setting: SettingRef,
+    range: RangeInclusive<T>,
+    value: Option<T>,
+    rule: impl FnOnce() -> T,
+) -> Result<T, GpuError> {
+    match value {
+        Some(value) => within(setting, range, value),
+        None => Ok(rule().clamp(*range.start(), *range.end())),
+    }
+}
+
 /// `gpu.heap.dedicated_min_bytes` applied: `value`, or, when it is empty, the share
-/// `permille` of a block of `block_bytes`, within the bounds.
-pub(crate) fn dedicated_min_rule(value: Option<u64>, permille: u32, block_bytes: u64) -> u64 {
-    value
-        .unwrap_or(block_bytes.saturating_mul(u64::from(permille)) / PERMILLE)
-        .clamp(DEDICATED_MIN_LOWEST, DEDICATED_MIN_HIGHEST)
+/// `permille` (`gpu.heap.dedicated_min_permille`) of a block of `block_bytes`, brought inside
+/// the bounds.
+///
+/// # Errors
+///
+/// `gpu.setting_out_of_range` for a value or a share outside the bounds of its declaration.
+pub(crate) fn dedicated_min_rule(
+    value: Option<u64>,
+    permille: u32,
+    block_bytes: u64,
+) -> Result<u64, GpuError> {
+    let permille = within(
+        GpuHeapSettings::DEDICATED_MIN_PERMILLE,
+        GpuHeapSettings::DEDICATED_MIN_PERMILLE_RANGE,
+        permille,
+    )?;
+    set_or_rule(
+        GpuHeapSettings::DEDICATED_MIN_BYTES,
+        GpuHeapSettings::DEDICATED_MIN_BYTES_RANGE,
+        value,
+        || block_bytes.saturating_mul(u64::from(permille)) / PERMILLE,
+    )
 }
 
 /// What the memory of a device opens with: the values of its settings, taken once by the
@@ -368,16 +426,28 @@ pub struct ObjectOptions {
     pub objects: GpuHandleSettings,
 }
 
+/// The sizes of the tables the card bounds that its limit brought down: the size asked, by
+/// the setting or by its rule, `None` where the limit did not take it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct CardLimited {
+    /// The cases of the resource table asked.
+    pub resource_slots: Option<u32>,
+    /// The cases of the sampler table asked.
+    pub sampler_slots: Option<u32>,
+}
+
 /// The sizes a device opens with, every rule applied: the same for the layer and its
 /// realization.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ObjectSizes {
     /// The images in flight.
     pub images_in_flight: u32,
-    /// The cases of the resource table.
+    /// The cases of the resource table, at most the limit of the card.
     pub resource_slots: u32,
-    /// The cases of the sampler table.
+    /// The cases of the sampler table, at most the limit of the card.
     pub sampler_slots: u32,
+    /// The sizes the limit of the card brought down, and what was asked.
+    pub card_limited: CardLimited,
     /// The bytes of a block of the device's heaps.
     pub block_bytes: u64,
     /// From this size on, a resource has an allocation of its own.
@@ -402,82 +472,136 @@ pub struct ObjectSizes {
 
 impl ObjectOptions {
     /// The sizes on `profile`: each setting left empty takes its rule on the budget listed,
-    /// the limits and the size of one descriptor. Off the frame, once per opening.
-    pub fn sizes(&self, profile: &CapabilityProfile) -> ObjectSizes {
+    /// the limits and the size of one descriptor, brought inside the bounds of the setting; a
+    /// value set is kept as it is. Last, a table the card bounds is brought down to the limit
+    /// of the profile, under the lowest bound of its setting if need be, and `card_limited`
+    /// says what was asked. Off the frame, once per opening.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the bounds of its declaration: only
+    /// a code that fills these options by hand, without the registry, can give one.
+    pub fn sizes(&self, profile: &CapabilityProfile) -> Result<ObjectSizes, GpuError> {
         let budget = profile.memory.budget_bytes;
-        let images = self
-            .flight
-            .images_in_flight_capacity
-            .clamp(IMAGES_IN_FLIGHT_LOWEST, IMAGES_IN_FLIGHT_HIGHEST);
-        let resource_slots = self
-            .table
-            .resource_slots
-            .unwrap_or_else(|| {
-                let limit = profile.limits.resource_slots;
-                let descriptor = u64::from(profile.limits.descriptor_bytes);
-                if descriptor == 0 {
-                    return limit;
-                }
-                let share = budget / PERMILLE * u64::from(self.table.memory_permille) / descriptor;
-                limit.min(u32::try_from(share).unwrap_or(u32::MAX))
-            })
-            .clamp(RESOURCE_SLOTS_LOWEST, RESOURCE_SLOTS_HIGHEST);
-        let sampler_slots = self
-            .table
-            .sampler_slots
-            .unwrap_or(profile.limits.sampler_slots)
-            .clamp(SAMPLER_SLOTS_LOWEST, SAMPLER_SLOTS_HIGHEST);
-        let block_bytes = self
-            .heap
-            .block_bytes
-            .unwrap_or_else(|| {
-                let share = budget / u64::from(self.heap.blocks_per_budget.max(1));
+        let limits = &profile.limits;
+        let images = within(
+            GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY,
+            GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_RANGE,
+            self.flight.images_in_flight_capacity,
+        )?;
+        let table = &self.table;
+        let table_permille = within(
+            GpuTableSettings::MEMORY_PERMILLE,
+            GpuTableSettings::MEMORY_PERMILLE_RANGE,
+            table.memory_permille,
+        )?;
+        let resource_slots_asked = set_or_rule(
+            GpuTableSettings::RESOURCE_SLOTS,
+            GpuTableSettings::RESOURCE_SLOTS_RANGE,
+            table.resource_slots,
+            || {
+                let descriptor = u64::from(limits.descriptor_bytes);
+                let share = budget / PERMILLE * u64::from(table_permille);
+                share
+                    .checked_div(descriptor)
+                    .map_or(limits.resource_slots, |slots| {
+                        u32::try_from(slots).unwrap_or(u32::MAX)
+                    })
+            },
+        )?;
+        let sampler_slots_asked = set_or_rule(
+            GpuTableSettings::SAMPLER_SLOTS,
+            GpuTableSettings::SAMPLER_SLOTS_RANGE,
+            table.sampler_slots,
+            || limits.sampler_slots,
+        )?;
+        let heap = &self.heap;
+        let blocks_per_budget = within(
+            GpuHeapSettings::BLOCKS_PER_BUDGET,
+            GpuHeapSettings::BLOCKS_PER_BUDGET_RANGE,
+            heap.blocks_per_budget,
+        )?;
+        let block_bytes = set_or_rule(
+            GpuHeapSettings::BLOCK_BYTES,
+            GpuHeapSettings::BLOCK_BYTES_RANGE,
+            heap.block_bytes,
+            || {
+                let share = budget / u64::from(blocks_per_budget);
                 share.checked_ilog2().map_or(0, |power| 1 << power)
-            })
-            .clamp(BLOCK_BYTES_LOWEST, BLOCK_BYTES_HIGHEST);
+            },
+        )?;
         let dedicated_min_bytes = dedicated_min_rule(
-            self.heap.dedicated_min_bytes,
-            self.heap.dedicated_min_permille,
+            heap.dedicated_min_bytes,
+            heap.dedicated_min_permille,
             block_bytes,
-        );
-        let upload_bytes_per_image = self
-            .upload
-            .bytes_per_image
-            .unwrap_or(
-                budget / PERMILLE * u64::from(self.upload.memory_permille) / u64::from(images),
-            )
-            .clamp(UPLOAD_BYTES_LOWEST, UPLOAD_BYTES_HIGHEST);
-        let objects = |value: Option<u32>, rule: u32| {
-            value.unwrap_or(rule).clamp(OBJECTS_LOWEST, OBJECTS_HIGHEST)
-        };
+        )?;
+        let upload_permille = within(
+            GpuUploadSettings::MEMORY_PERMILLE,
+            GpuUploadSettings::MEMORY_PERMILLE_RANGE,
+            self.upload.memory_permille,
+        )?;
+        let upload_bytes_per_image = set_or_rule(
+            GpuUploadSettings::BYTES_PER_IMAGE,
+            GpuUploadSettings::BYTES_PER_IMAGE_RANGE,
+            self.upload.bytes_per_image,
+            || budget / PERMILLE * u64::from(upload_permille) / u64::from(images),
+        )?;
+        // Last, the limits of the card, under the lowest bound of a setting if need be.
+        let resource_slots = resource_slots_asked.min(limits.resource_slots);
+        let sampler_slots = sampler_slots_asked.min(limits.sampler_slots);
+        let limited = |asked: u32, kept: u32| (kept < asked).then_some(asked);
+        let objects = &self.objects;
         let heaps_rule = u32::try_from(budget / block_bytes).unwrap_or(u32::MAX);
-        ObjectSizes {
+        Ok(ObjectSizes {
             images_in_flight: images,
             resource_slots,
             sampler_slots,
+            card_limited: CardLimited {
+                resource_slots: limited(resource_slots_asked, resource_slots),
+                sampler_slots: limited(sampler_slots_asked, sampler_slots),
+            },
             block_bytes,
             dedicated_min_bytes,
             upload_bytes_per_image,
-            retire_capacity: self
-                .retire
-                .capacity
-                .clamp(RETIRE_CAPACITY_LOWEST, RETIRE_CAPACITY_HIGHEST),
-            neutral_buffer_bytes: self
-                .bind
-                .neutral_buffer_bytes
-                .clamp(NEUTRAL_BUFFER_LOWEST, NEUTRAL_BUFFER_HIGHEST),
-            max_buffers: objects(self.objects.max_buffers, resource_slots),
-            max_textures: objects(self.objects.max_textures, resource_slots),
-            max_pipelines: self
-                .objects
-                .max_pipelines
-                .clamp(OBJECTS_LOWEST, OBJECTS_HIGHEST),
-            max_accels: self
-                .objects
-                .max_accels
-                .clamp(OBJECTS_LOWEST, OBJECTS_HIGHEST),
-            max_heaps: objects(self.objects.max_heaps, heaps_rule),
-        }
+            retire_capacity: within(
+                GpuRetireSettings::CAPACITY,
+                GpuRetireSettings::CAPACITY_RANGE,
+                self.retire.capacity,
+            )?,
+            neutral_buffer_bytes: within(
+                GpuBindSettings::NEUTRAL_BUFFER_BYTES,
+                GpuBindSettings::NEUTRAL_BUFFER_BYTES_RANGE,
+                self.bind.neutral_buffer_bytes,
+            )?,
+            max_buffers: set_or_rule(
+                GpuHandleSettings::MAX_BUFFERS,
+                GpuHandleSettings::MAX_BUFFERS_RANGE,
+                objects.max_buffers,
+                || resource_slots,
+            )?,
+            max_textures: set_or_rule(
+                GpuHandleSettings::MAX_TEXTURES,
+                GpuHandleSettings::MAX_TEXTURES_RANGE,
+                objects.max_textures,
+                || resource_slots,
+            )?,
+            max_pipelines: within(
+                GpuHandleSettings::MAX_PIPELINES,
+                GpuHandleSettings::MAX_PIPELINES_RANGE,
+                objects.max_pipelines,
+            )?,
+            max_accels: within(
+                GpuHandleSettings::MAX_ACCELS,
+                GpuHandleSettings::MAX_ACCELS_RANGE,
+                objects.max_accels,
+            )?,
+            max_heaps: set_or_rule(
+                GpuHandleSettings::MAX_HEAPS,
+                GpuHandleSettings::MAX_HEAPS_RANGE,
+                objects.max_heaps,
+                || heaps_rule,
+            )?,
+        })
     }
 }
 

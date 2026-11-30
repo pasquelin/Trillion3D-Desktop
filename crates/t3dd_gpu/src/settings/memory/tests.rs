@@ -9,11 +9,18 @@ fn profile() -> CapabilityProfile {
     simulated_profile(ApiFamily::Vulkan, ALL_LINKS)
 }
 
+/// The sizes of `options` on `profile`, each value inside its range.
+fn sizes_of(options: &ObjectOptions, profile: &CapabilityProfile) -> ObjectSizes {
+    options
+        .sizes(profile)
+        .unwrap_or_else(|error| panic!("every value is inside its range: {error}"))
+}
+
 #[test]
 fn dedicated_min_follows_its_share_of_a_block() {
     let profile = profile();
     let mut options = ObjectOptions::default();
-    let sizes = options.sizes(&profile);
+    let sizes = sizes_of(&options, &profile);
     // Empty: the block × the share ÷ 1 000.
     let share =
         |sizes: &ObjectSizes, permille: u32| sizes.block_bytes * u64::from(permille) / PERMILLE;
@@ -24,7 +31,7 @@ fn dedicated_min_follows_its_share_of_a_block() {
     // The share changed, the threshold follows.
     let permille = DEDICATED_PERMILLE_DEFAULT * 3 / 2;
     options.heap.dedicated_min_permille = permille;
-    let sizes = options.sizes(&profile);
+    let sizes = sizes_of(&options, &profile);
     assert_eq!(sizes.dedicated_min_bytes, share(&sizes, permille));
     assert_ne!(
         sizes.dedicated_min_bytes,
@@ -33,5 +40,139 @@ fn dedicated_min_follows_its_share_of_a_block() {
     // A value set wins over the rule.
     let set = DEDICATED_MIN_LOWEST * 3;
     options.heap.dedicated_min_bytes = Some(set);
-    assert_eq!(options.sizes(&profile).dedicated_min_bytes, set);
+    assert_eq!(sizes_of(&options, &profile).dedicated_min_bytes, set);
+}
+
+#[test]
+fn a_set_size_out_of_its_range_is_refused() {
+    let profile = profile();
+    let lowest = *GpuRetireSettings::CAPACITY_RANGE.start();
+    let highest = *GpuRetireSettings::CAPACITY_RANGE.end();
+    for value in [lowest - 1, highest + 1] {
+        let mut options = ObjectOptions::default();
+        options.retire.capacity = value;
+        // Refused with its key and its range, never brought back.
+        assert_eq!(
+            options.sizes(&profile),
+            Err(GpuError::SettingOutOfRange {
+                key: "gpu.retire.capacity",
+                value: u64::from(value),
+                lowest: u64::from(lowest),
+                highest: u64::from(highest),
+            })
+        );
+    }
+    // A value of a rule set out of its range is refused as well.
+    let mut options = ObjectOptions::default();
+    options.heap.block_bytes = Some(*GpuHeapSettings::BLOCK_BYTES_RANGE.end() + 1);
+    assert!(matches!(
+        options.sizes(&profile),
+        Err(GpuError::SettingOutOfRange {
+            key: "gpu.heap.block_bytes",
+            ..
+        })
+    ));
+    // Inside, a value set is kept as it is.
+    let mut options = ObjectOptions::default();
+    options.retire.capacity = lowest + 1;
+    assert_eq!(sizes_of(&options, &profile).retire_capacity, lowest + 1);
+}
+
+#[test]
+fn the_limit_of_the_card_wins_and_is_said() {
+    let mut profile = profile();
+    // A card that holds fewer cases than the lowest bound of each setting.
+    let lowest = *GpuTableSettings::RESOURCE_SLOTS_RANGE.start();
+    let sampler_lowest = *GpuTableSettings::SAMPLER_SLOTS_RANGE.start();
+    profile.limits.resource_slots = lowest / 2;
+    profile.limits.sampler_slots = sampler_lowest / 2;
+    // By the rule: the limit, under the lowest bound.
+    let mut options = ObjectOptions::default();
+    let sizes = sizes_of(&options, &profile);
+    assert_eq!(sizes.resource_slots, lowest / 2);
+    assert_eq!(sizes.sampler_slots, sampler_lowest / 2);
+    assert_eq!(
+        sizes.card_limited.sampler_slots,
+        Some(sampler_lowest),
+        "the rule brought inside its bounds, then the limit, said"
+    );
+    // Set above the limit: the limit, and what was asked said.
+    let asked = lowest * 4;
+    options.table.resource_slots = Some(asked);
+    let sizes = sizes_of(&options, &profile);
+    assert_eq!(sizes.resource_slots, lowest / 2);
+    assert_eq!(sizes.card_limited.resource_slots, Some(asked));
+    // Under the limit: kept, nothing said.
+    profile.limits.resource_slots = asked * 2;
+    let sizes = sizes_of(&options, &profile);
+    assert_eq!(sizes.resource_slots, asked);
+    assert_eq!(sizes.card_limited.resource_slots, None);
+}
+
+#[test]
+fn the_rules_of_the_sizes_read_the_profile() {
+    let mut profile = profile();
+    let options = ObjectOptions::default();
+    let budget = profile.memory.budget_bytes;
+    // The resource table: the smaller of the limit and the share of the budget, within its
+    // bounds.
+    let descriptor = 64;
+    profile.limits.descriptor_bytes = descriptor;
+    profile.limits.resource_slots = u32::MAX;
+    let share =
+        budget / PERMILLE * u64::from(options.table.memory_permille) / u64::from(descriptor);
+    let bounds = GpuTableSettings::RESOURCE_SLOTS_RANGE;
+    let expected = u32::try_from(share)
+        .unwrap_or(u32::MAX)
+        .clamp(*bounds.start(), *bounds.end());
+    let sizes = sizes_of(&options, &profile);
+    assert_eq!(sizes.resource_slots, expected);
+    // A buffer, a texture: as many as the cases of the resource table.
+    assert_eq!(sizes.max_buffers, sizes.resource_slots);
+    assert_eq!(sizes.max_textures, sizes.resource_slots);
+    // The block: the budget ÷ the blocks per budget, rounded down to a power of two.
+    let share = budget / u64::from(options.heap.blocks_per_budget);
+    let block = GpuHeapSettings::BLOCK_BYTES_RANGE;
+    let power = 1 << share.ilog2();
+    assert_eq!(sizes.block_bytes, power.clamp(*block.start(), *block.end()));
+    assert!(sizes.block_bytes.is_power_of_two());
+    // The region of the upload ring: the share of the budget ÷ the images in flight.
+    let per_image = budget / PERMILLE * u64::from(options.upload.memory_permille)
+        / u64::from(options.flight.images_in_flight_capacity);
+    let upload = GpuUploadSettings::BYTES_PER_IMAGE_RANGE;
+    assert_eq!(
+        sizes.upload_bytes_per_image,
+        per_image.clamp(*upload.start(), *upload.end())
+    );
+    // The heaps: the budget ÷ the block.
+    let heaps = GpuHandleSettings::MAX_HEAPS_RANGE;
+    let rule = u32::try_from(budget / sizes.block_bytes).unwrap_or(u32::MAX);
+    assert_eq!(sizes.max_heaps, rule.clamp(*heaps.start(), *heaps.end()));
+    // A value set is kept as it is, the rule left aside.
+    let mut options = options;
+    let set = *block.start() + 1;
+    options.heap.block_bytes = Some(set);
+    assert_eq!(sizes_of(&options, &profile).block_bytes, set);
+}
+
+#[test]
+fn the_checks_of_the_sets_refuse_what_they_name() {
+    let step = NEUTRAL_BUFFER_STEP;
+    let neutral = |bytes| {
+        neutral_buffer_valid(&GpuBindSettings {
+            neutral_buffer_bytes: bytes,
+        })
+    };
+    assert!(neutral(step * 2).is_ok());
+    assert!(neutral(step * 2 + 1).is_err());
+    let thresholds = |warning_permille, critical_permille| {
+        thresholds_ordered(&GpuMemorySettings {
+            warning_permille,
+            critical_permille,
+        })
+    };
+    let lowest = *GpuMemorySettings::WARNING_PERMILLE_RANGE.start();
+    assert!(thresholds(lowest, lowest).is_ok());
+    assert!(thresholds(lowest, lowest + 1).is_ok());
+    assert!(thresholds(lowest + 1, lowest).is_err());
 }

@@ -35,6 +35,7 @@ use std::sync::{Mutex, PoisonError, TryLockError};
 use t3dd_alloc::MemoryAccount;
 use t3dd_base::RawHandle;
 use t3dd_collections::{BoundedQueue, NameId};
+use t3dd_journal::journal;
 
 use crate::backend::objects::NativeSlot;
 use crate::backend::{DeviceBackend, DeviceOptions};
@@ -48,9 +49,11 @@ use crate::memory::upload_ring::UploadRing;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::HeapId;
+use crate::module::GPU_CHANNEL;
 use crate::queue::QueueMap;
 use crate::settings::memory::{
-    OBJECTS_HIGHEST, ObjectSizes, RESOURCE_SLOTS_HIGHEST, dedicated_min_rule,
+    GpuTableSettings, OBJECTS_HIGHEST, ObjectSizes, RESOURCE_SLOTS_HIGHEST, dedicated_min_rule,
+    setting_key,
 };
 
 /// Fixed (structure): where the state of a slot starts in its word, after its generation.
@@ -546,7 +549,8 @@ impl DeviceObjects {
         options: &DeviceOptions,
         backend: &dyn DeviceBackend,
     ) -> Result<Self, GpuError> {
-        let sizes = options.objects.sizes(capabilities.profile());
+        let sizes = options.objects.sizes(capabilities.profile())?;
+        say_card_limited(&sizes);
         let (account, name) = account_and_name(UPLOAD_ACCOUNT)?;
         let ring = BufferDesc {
             bytes: 0,
@@ -611,6 +615,35 @@ impl DeviceObjects {
     }
 }
 
+/// Says in the journal each table the limit of the card brought under the size asked, by its
+/// setting or by its rule: once per opening, off the frame.
+fn say_card_limited(sizes: &ObjectSizes) {
+    let limited = [
+        (
+            setting_key(GpuTableSettings::RESOURCE_SLOTS),
+            sizes.card_limited.resource_slots,
+            sizes.resource_slots,
+        ),
+        (
+            setting_key(GpuTableSettings::SAMPLER_SLOTS),
+            sizes.card_limited.sampler_slots,
+            sizes.sampler_slots,
+        ),
+    ];
+    for (key, asked, limit) in limited {
+        if let Some(asked) = asked {
+            journal!(
+                warn,
+                GPU_CHANNEL,
+                "{} asks {} cases; the card holds {}, the table takes them",
+                key,
+                asked,
+                limit
+            );
+        }
+    }
+}
+
 /// The kind and the handle of the resource a view names.
 pub(crate) fn retired_of(resource: ViewResource) -> (RetiredKind, RawHandle) {
     match resource {
@@ -634,13 +667,22 @@ impl GpuDevice {
 
     /// Takes `gpu.heap.dedicated_min_bytes` and `gpu.heap.dedicated_min_permille`, which take
     /// effect at once: the first empty, the rule, the share `permille` of a block.
-    pub fn set_dedicated_min_bytes(&self, value: Option<u64>, permille: u32) {
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value or a share outside the bounds of its
+    /// declaration, which a code that does not go through the registry alone can give:
+    /// nothing changed.
+    pub fn set_dedicated_min_bytes(
+        &self,
+        value: Option<u64>,
+        permille: u32,
+    ) -> Result<(), GpuError> {
         let objects = &self.objects;
+        let bytes = dedicated_min_rule(value, permille, objects.sizes.block_bytes)?;
         // Relaxed: a value of a setting, read alone by the next creation.
-        objects.dedicated_min.store(
-            dedicated_min_rule(value, permille, objects.sizes.block_bytes),
-            Ordering::Relaxed,
-        );
+        objects.dedicated_min.store(bytes, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Destroys `object`, from any thread: its handle is refused from now on, and the object is

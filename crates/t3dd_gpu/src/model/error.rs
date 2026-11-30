@@ -126,6 +126,13 @@ pub mod codes {
         /// declare fewer accounts in the modules of the project.
         pub ACCOUNT_REFUSED = "gpu.account_refused"
     );
+    t3dd_base::error_code!(
+        /// A size of the device set outside the range of its setting by a code that does not
+        /// go through the registry (the options of the objects filled by hand): never brought
+        /// back in silence. What to do: set it inside the range the message gives
+        /// (`setting.out_of_range` for the registry).
+        pub SETTING_OUT_OF_RANGE = "gpu.setting_out_of_range"
+    );
 
     /// Every code of this list, in the order above.
     pub static ALL: &[&ErrorCode] = &[
@@ -149,6 +156,7 @@ pub mod codes {
         &BACKEND_ABSENT,
         &NAME_REFUSED,
         &ACCOUNT_REFUSED,
+        &SETTING_OUT_OF_RANGE,
     ];
 }
 
@@ -267,6 +275,17 @@ pub enum GpuError {
         /// Why the table refused it.
         error: AccountsFull,
     },
+    /// `gpu.setting_out_of_range`: a size set outside the range of its setting.
+    SettingOutOfRange {
+        /// The key of the setting.
+        key: &'static str,
+        /// The value set.
+        value: u64,
+        /// The lowest value of its range.
+        lowest: u64,
+        /// The highest value of its range.
+        highest: u64,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -292,6 +311,7 @@ impl HasErrorCode for GpuError {
             Self::BackendAbsent { .. } => codes::BACKEND_ABSENT,
             Self::NameRefused { .. } => codes::NAME_REFUSED,
             Self::AccountRefused { .. } => codes::ACCOUNT_REFUSED,
+            Self::SettingOutOfRange { .. } => codes::SETTING_OUT_OF_RANGE,
         }
     }
 }
@@ -377,6 +397,15 @@ impl fmt::Display for GpuError {
                 "{code}: {what} has no account of the memory ({}: {error})",
                 error.code()
             ),
+            Self::SettingOutOfRange {
+                key,
+                value,
+                lowest,
+                highest,
+            } => write!(
+                f,
+                "{code}: {key} = {value} is outside its range, {lowest} to {highest}; set it inside"
+            ),
         }
     }
 }
@@ -438,6 +467,12 @@ mod tests {
             GpuError::AccountRefused {
                 what: "the upload ring",
                 error: AccountsFull,
+            },
+            GpuError::SettingOutOfRange {
+                key: "gpu.retire.capacity",
+                value: 4,
+                lowest: 1_024,
+                highest: 16_777_216,
             },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
