@@ -49,6 +49,10 @@ const WORD_BYTES: usize = core::mem::size_of::<u64>();
 /// injection takes the others.
 const INJECTED_VALUE_BITS: u32 = 32;
 
+/// Fixed (format): the words of an axis on its slot, side by side on one line: its value,
+/// then its time.
+const AXIS_WORDS: usize = 2;
+
 /// Fixed (math): what a write moves the sequence number of a slot by: odd while the write is
 /// open, even again once it is whole.
 const WRITE_SPAN: u64 = 2;
@@ -178,14 +182,13 @@ impl SlotLines {
     }
 }
 
-/// The words of a slot that are not arrays, alone on their line.
+/// The words of a slot that are not arrays, alone on their line: only its writers write it.
 #[derive(Default)]
 struct SlotHeader {
     sums: [AtomicI64; MotionSum::COUNT],
     sequence: AtomicU64,
     newest_at: AtomicU64,
     injected: AtomicBool,
-    stale_reads: AtomicU64,
 }
 
 /// How a read of the axes of a slot ended.
@@ -240,8 +243,12 @@ pub struct InputStateBoard {
     shape: BoardShape,
     headers: Box<[CacheAligned<SlotHeader>]>,
     held: SlotLines,
-    axis_values: SlotLines,
-    axis_times: SlotLines,
+    /// The value and the time of each axis, side by side: a write of an axis dirties the line
+    /// of the header and one line of its axes.
+    axes: SlotLines,
+    /// The reads of each slot that gave the previous reading back: written by the readers
+    /// only, away from the lines the writers write.
+    stale_reads: Box<[AtomicU64]>,
     native_kinds: AtomicU32,
 }
 
@@ -259,8 +266,8 @@ impl InputStateBoard {
                 .map(|_| CacheAligned(SlotHeader::default()))
                 .collect(),
             held: SlotLines::new(slots, held_words),
-            axis_values: SlotLines::new(slots, axes),
-            axis_times: SlotLines::new(slots, axes),
+            axes: SlotLines::new(slots, axes * AXIS_WORDS),
+            stale_reads: (0..slots).map(|_| AtomicU64::new(0)).collect(),
             native_kinds: AtomicU32::new(0),
         }
     }
@@ -293,7 +300,7 @@ impl InputStateBoard {
         for word in self.held.of(slot) {
             word.store(0, Ordering::Relaxed);
         }
-        for word in self.axis_values.of(slot).chain(self.axis_times.of(slot)) {
+        for word in self.axes.of(slot) {
             word.store(0, Ordering::Relaxed);
         }
         header.newest_at.store(0, Ordering::Relaxed);
@@ -341,11 +348,7 @@ impl InputStateBoard {
             return;
         };
         let sequence = self.begin_write(header);
-        let at_axis = usize::from(axis);
-        if let (Some(word), Some(time)) = (
-            self.axis_values.word(slot, at_axis),
-            self.axis_times.word(slot, at_axis),
-        ) {
+        if let Some((word, time)) = self.axis_words(slot, usize::from(axis)) {
             word.store(u64::from(value.to_bits()), Ordering::Relaxed);
             time.store(at.0, Ordering::Relaxed);
         }
@@ -368,7 +371,7 @@ impl InputStateBoard {
     /// the caller's to note (`note_time`), once per event.
     #[inline]
     pub(crate) fn inject_axis(&self, slot: usize, axis: u16, value: f32, number: u32) {
-        if let Some(word) = self.axis_values.word(slot, usize::from(axis)) {
+        if let Some((word, _)) = self.axis_words(slot, usize::from(axis)) {
             let packed = u64::from(value.to_bits()) | (u64::from(number) << INJECTED_VALUE_BITS);
             word.store(packed, Ordering::Relaxed);
         }
@@ -395,9 +398,11 @@ impl InputStateBoard {
             return;
         };
         let sequence = self.begin_write(header);
-        for (word, time) in self.axis_values.of(slot).zip(self.axis_times.of(slot)) {
-            word.store(0, Ordering::Relaxed);
-            time.store(at.0, Ordering::Relaxed);
+        for axis in 0..usize::from(self.shape.axes.get()) {
+            if let Some((word, time)) = self.axis_words(slot, axis) {
+                word.store(0, Ordering::Relaxed);
+                time.store(at.0, Ordering::Relaxed);
+            }
         }
         header
             .sequence
@@ -452,9 +457,9 @@ impl InputStateBoard {
 
     /// The reads of `slot` that gave the previous reading back (`input.read_stale`).
     pub fn stale_reads(&self, slot: usize) -> u64 {
-        self.headers
+        self.stale_reads
             .get(slot)
-            .map_or(0, |header| header.stale_reads.load(Ordering::Relaxed))
+            .map_or(0, |count| count.load(Ordering::Relaxed))
     }
 
     /// Reads the axes of `slot` into `snapshot`: for a real device, under its sequence
@@ -466,7 +471,11 @@ impl InputStateBoard {
             return AxisRead::Stale { tries: 0 };
         };
         if header.injected.load(Ordering::Relaxed) {
-            for (out, word) in snapshot.values.iter_mut().zip(self.axis_values.of(slot)) {
+            for (out, word) in snapshot
+                .values
+                .iter_mut()
+                .zip(self.axes.of(slot).step_by(AXIS_WORDS))
+            {
                 *out = axis_value(word.load(Ordering::Relaxed));
             }
             let newest = header.newest_at.load(Ordering::Relaxed);
@@ -480,19 +489,17 @@ impl InputStateBoard {
             if before & 0b1 != 0 {
                 continue;
             }
-            for (out, word) in snapshot
+            let mut words = self.axes.of(slot);
+            for (value, time) in snapshot
                 .scratch_values
                 .iter_mut()
-                .zip(self.axis_values.of(slot))
+                .zip(snapshot.scratch_times.iter_mut())
             {
-                *out = axis_value(word.load(Ordering::Relaxed));
-            }
-            for (out, time) in snapshot
-                .scratch_times
-                .iter_mut()
-                .zip(self.axis_times.of(slot))
-            {
-                *out = time.load(Ordering::Relaxed);
+                let (Some(word), Some(at)) = (words.next(), words.next()) else {
+                    break;
+                };
+                *value = axis_value(word.load(Ordering::Relaxed));
+                *time = at.load(Ordering::Relaxed);
             }
             fence(Ordering::Acquire);
             if header.sequence.load(Ordering::Relaxed) == before {
@@ -502,11 +509,23 @@ impl InputStateBoard {
                 return AxisRead::Fresh { tries };
             }
         }
-        header.stale_reads.fetch_add(1, Ordering::Relaxed);
+        if let Some(count) = self.stale_reads.get(slot) {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
         AxisRead::Stale { tries }
     }
 
     // ----- the places -------------------------------------------------------------------
+
+    /// The value word and the time word of axis `axis` of `slot`.
+    #[inline]
+    fn axis_words(&self, slot: usize, axis: usize) -> Option<(&AtomicU64, &AtomicU64)> {
+        let first = axis * AXIS_WORDS;
+        Some((
+            self.axes.word(slot, first)?,
+            self.axes.word(slot, first + 1)?,
+        ))
+    }
 
     fn held_word(&self, slot: usize, code: u16) -> Option<&AtomicU64> {
         if !self.knows_button(code) {
@@ -558,22 +577,21 @@ mod tests {
             core::mem::align_of::<super::Line>(),
             usize::try_from(t3dd_alloc::CACHE_ALIGNMENT_BYTES).unwrap_or(0)
         );
-        // 300 codes are five words, one line per slot; six axes, one line per slot.
+        // 300 codes are five words, in lines of their own per slot; six axes and their times,
+        // twelve words, too.
         for slot in 0..4 {
-            let first_line = &board.held.lines[slot].0[0];
+            let first_line = &board.held.lines[slot * board.held.per_slot].0[0];
             assert!(
                 board
                     .held
                     .word(slot, 0)
                     .is_some_and(|word| core::ptr::eq(word, first_line))
             );
-            let axis_line = &board.axis_values.lines[slot].0[0];
-            assert!(
-                board
-                    .axis_values
-                    .word(slot, 0)
-                    .is_some_and(|word| core::ptr::eq(word, axis_line))
-            );
+            // The value and the time of an axis share one line.
+            let axis_line = &board.axes.lines[slot * board.axes.per_slot].0;
+            assert!(board.axis_words(slot, 0).is_some_and(|(value, time)| {
+                core::ptr::eq(value, &axis_line[0]) && core::ptr::eq(time, &axis_line[1])
+            }));
         }
         assert!(board.held.word(0, 5).is_none());
     }
