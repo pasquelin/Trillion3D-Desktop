@@ -157,7 +157,7 @@ pub(crate) fn attach(
     })?;
     // Taken once the thread is enlisted, the turns it had kept: refused before, it keeps its
     // own; refused after, or detached, it gets them back (`Drop`).
-    let spins_name = crate::atomics::attach_spins(spins);
+    let spins_name = super::caller::note_attachment(spins);
     let read_back = match class {
         Some(class) => take_class(shared, enlisted.at, class),
         None => {
@@ -772,7 +772,6 @@ impl Drop for AttachedThread {
     fn drop(&mut self) {
         // No longer attached: the thread gets back the turns it had, and another attachment
         // that stays on it keeps its own (amendment 26 point 22).
-        crate::atomics::give_back_spins(self.spins_name);
         super::caller::forget_attached(self.spins_name);
         let shared = &self.shared;
         if let Some(place) = self.place {

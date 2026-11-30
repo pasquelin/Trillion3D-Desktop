@@ -30,22 +30,28 @@ enum WorkerMark {
     OutsideTask,
 }
 
-/// The place of an attachment of this thread that runs tasks.
-struct AttachedPlace {
-    /// The name of the attachment in its thread (`crate::atomics::attach_spins`).
+/// An attachment of this thread.
+struct Attachment {
+    /// Its name in its thread (`note_attachment`).
     name: u64,
-    /// Its scheduler.
-    shared: Arc<Shared>,
-    /// Its place of participant.
-    place: usize,
+    /// The turns of spinning the thread had when it attached (`task.spins_before_yield`): what
+    /// the thread gets back when it leaves (amendment 26 point 22).
+    turns_found: u32,
+    /// Its scheduler and its place of participant, once it runs tasks.
+    runs_at: Option<(Arc<Shared>, usize)>,
 }
 
 thread_local! {
     /// Whether this thread is a worker, and whether it runs a task: written at the birth and
     /// the departure of a worker, and around the sink of the performance hint.
     static WORKER: Cell<WorkerMark> = const { Cell::new(WorkerMark::None) };
-    /// The attachments of this thread that run tasks: written at an attach and a detach only.
-    static ATTACHED: RefCell<Vec<AttachedPlace>> = const { RefCell::new(Vec::new()) };
+    /// The attachments of this thread, in the order they attached: written at an attach and a
+    /// detach only, never in a wait.
+    static ATTACHMENTS: RefCell<Vec<Attachment>> = const { RefCell::new(Vec::new()) };
+    /// The attachments this thread made so far: the name of its next one. A name needs only be
+    /// unique in its thread, whose list alone holds it (an attachment never leaves its thread);
+    /// a plain cell, without a destructor.
+    static ATTACHMENT_NAMES: Cell<u64> = const { Cell::new(0) };
     /// The tasks an attached thread runs now that no place marks as running: a timer it runs as
     /// the keeper of time, a priming task it plays. Written around each of them only.
     static UNMARKED: Cell<u32> = const { Cell::new(0) };
@@ -111,28 +117,59 @@ pub(crate) fn unmarked_task<R>(run: impl FnOnce() -> R) -> R {
     run()
 }
 
+/// An attachment of this thread begins, and takes `spins` turns of spinning; the turns the
+/// thread had are kept, to be given back when it leaves (`forget_attached`). Its name in the
+/// thread. Where the thread already destroyed its list, nothing is kept, and nothing panics.
+pub(crate) fn note_attachment(spins: u32) -> u64 {
+    let name = ATTACHMENT_NAMES.get();
+    ATTACHMENT_NAMES.set(name.wrapping_add(1));
+    let _ = ATTACHMENTS.try_with(|attachments| {
+        if let Ok(mut attachments) = attachments.try_borrow_mut() {
+            attachments.push(Attachment {
+                name,
+                turns_found: crate::atomics::spins_taken(),
+                runs_at: None,
+            });
+        }
+    });
+    crate::atomics::take_spins_before_yield(spins);
+    name
+}
+
 /// The attachment `name` of this thread runs tasks at `place` of `shared`.
 pub(crate) fn note_attached(name: u64, shared: &Arc<Shared>, place: usize) {
     // A thread that ends has no list left: an attachment made from a destructor at its end
     // runs no task anyone could wait in.
-    let _ = ATTACHED.try_with(|attached| {
-        if let Ok(mut attached) = attached.try_borrow_mut() {
-            attached.push(AttachedPlace {
-                name,
-                shared: Arc::clone(shared),
-                place,
-            });
+    let _ = ATTACHMENTS.try_with(|attachments| {
+        if let Ok(mut attachments) = attachments.try_borrow_mut()
+            && let Some(attachment) = attachments.iter_mut().find(|at| at.name == name)
+        {
+            attachment.runs_at = Some((Arc::clone(shared), place));
         }
     });
 }
 
-/// The attachment `name` of this thread leaves.
+/// The attachment `name` of this thread leaves. The last one gives the thread back the turns
+/// it found; one that leaves before a later one passes them to it, so that leaving changes
+/// nothing for an attachment that stays. Called from a destructor: where the thread already
+/// destroyed its list (an attachment dropped as the thread ends), there is nothing left to give
+/// back, and nothing is done.
 pub(crate) fn forget_attached(name: u64) {
-    let _ = ATTACHED.try_with(|attached| {
-        if let Ok(mut attached) = attached.try_borrow_mut() {
-            attached.retain(|at| at.name != name);
-        }
-    });
+    let gone = ATTACHMENTS
+        .try_with(|attachments| {
+            let mut attachments = attachments.try_borrow_mut().ok()?;
+            let at = attachments.iter().position(|at| at.name == name)?;
+            let gone = attachments.remove(at);
+            match attachments.get_mut(at) {
+                Some(later) => later.turns_found = gone.turns_found,
+                None => crate::atomics::take_spins_before_yield(gone.turns_found),
+            }
+            Some(gone)
+        })
+        .ok()
+        .flatten();
+    // Its hold of the scheduler goes once the list is free again.
+    drop(gone);
 }
 
 /// Refuses, at once, a wait or an attach of the calling thread when it runs a task —
@@ -150,14 +187,16 @@ pub(crate) fn refuse_wait(asking: Option<u64>) -> Result<(), TaskError> {
     if UNMARKED.try_with(Cell::get).unwrap_or(0) > 0 {
         return Err(TaskError::WaitInsideTask);
     }
-    let in_task = ATTACHED
-        .try_with(|attached| {
-            attached.try_borrow().is_ok_and(|attached| {
-                attached.iter().any(|at| {
+    let in_task = ATTACHMENTS
+        .try_with(|attachments| {
+            attachments.try_borrow().is_ok_and(|attachments| {
+                attachments.iter().any(|at| {
                     Some(at.name) != asking
-                        && at.shared.slots.get(at.place).is_some_and(|slot| {
-                            // Written by this thread only, around each task it runs.
-                            slot.state.running.load(Ordering::Relaxed) != 0
+                        && at.runs_at.as_ref().is_some_and(|(shared, place)| {
+                            shared.slots.get(*place).is_some_and(|slot| {
+                                // Written by this thread only, around each task it runs.
+                                slot.state.running.load(Ordering::Relaxed) != 0
+                            })
                         })
                 })
             })
