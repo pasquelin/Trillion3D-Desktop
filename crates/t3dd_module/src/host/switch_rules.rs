@@ -706,6 +706,10 @@ impl SwitchRules {
                 self.touch(module, out);
             }
             HostEvent::LaunchCancelled(module) => {
+                debug_assert!(
+                    self.asked(module),
+                    "a launch cancels only a module the host asked"
+                );
                 let cancelled = Ending {
                     cause: ChangeCause::HostStart,
                     code: self.codes.start_cancelled,

@@ -576,6 +576,10 @@ impl ModuleHost {
         report: &mut ServeReport,
     ) -> bool {
         // A cursor that goes down from the top: an end makes no module of a higher rank due.
+        // It always passes the module it has just looked at, whether `stop_one` gives a stop
+        // or nothing: nothing is only for a module the host does not hold running, which the
+        // phase read below excludes; were it ever given, the stop would stay due and the next
+        // pass would take it up — never a loop.
         let mut below = self.modules.len();
         while let Some(place) = self.rules.next_stop(below) {
             below = place;
