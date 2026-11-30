@@ -278,7 +278,19 @@ impl ModuleHost {
         clock: MonotonicClock,
     ) -> Result<Self, EngineError> {
         let placed = place(present)?;
-        let mut modules = Vec::with_capacity(placed.len());
+        let count = placed.len();
+        // The reserve: twice the bound per module present, plus one place per module for the
+        // reopening the host poses itself; none without a module. Refused before the code of
+        // any module runs.
+        let bound = values.switch_requests_per_module;
+        let places = count
+            .saturating_mul(RESERVE_HALVES)
+            .saturating_mul(usize::try_from(bound).unwrap_or(usize::MAX))
+            .saturating_add(count);
+        if places > MOST_PLACES {
+            return Err(reserve_too_large(count, bound));
+        }
+        let mut modules = Vec::with_capacity(count);
         for module in &placed {
             let declarations = module
                 .present
@@ -383,17 +395,6 @@ impl ModuleHost {
                 )
             })
             .collect();
-        let count = modules.len();
-        // The reserve: twice the bound per module present, plus one place per module for the
-        // reopening the host poses itself; none without a module.
-        let bound = values.switch_requests_per_module;
-        let places = count
-            .saturating_mul(RESERVE_HALVES)
-            .saturating_mul(usize::try_from(bound).unwrap_or(usize::MAX))
-            .saturating_add(count);
-        if places > MOST_PLACES {
-            return Err(reserve_too_large(count, bound));
-        }
         let switches = NonZeroUsize::new(places)
             .map(|places| SwitchQueue::<Hardware>::new(places, words_for(count)));
         let reserve = switches.as_ref().map_or(0, SwitchQueue::len);

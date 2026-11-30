@@ -772,9 +772,34 @@ fn a_refused_preparation_job_leaves_no_stray_outcome() -> Outcome {
 /// Fixed (format): the places a receipt can name, the rank of a place on 16 bits.
 const PLACES_A_RECEIPT_NAMES: usize = 1 << 16;
 
-/// A reserve of places past what a receipt can name is refused at the birth of the host, with
-/// the largest value admitted said; at that largest value, the host is born. One module present:
-/// 2 × 1 × k + 1 places, at most `PLACES_A_RECEIPT_NAMES`.
+/// A module of the tests that counts the calls of its `declare`.
+struct CountsDeclares {
+    declared: &'static AtomicUsize,
+}
+
+impl ModuleDefinition for CountsDeclares {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        self.declared.fetch_add(1, Ordering::Relaxed);
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(super::common::Inert))
+    }
+}
+
+static RESERVE_DECLARED: AtomicUsize = AtomicUsize::new(0);
+static RESERVE_COUNTED: CountsDeclares = CountsDeclares {
+    declared: &RESERVE_DECLARED,
+};
+static P_RESERVE: PresentModule = present("reserve_counted", &[], &RESERVE_COUNTED);
+
+/// A reserve of places past what a receipt can name is refused at the birth of the host, before
+/// the code of any module runs, with the largest value admitted said; at that largest value, the
+/// host is born. One module present: 2 × 1 × k + 1 places, at most `PLACES_A_RECEIPT_NAMES`.
 #[test]
 fn a_reserve_past_the_receipt_is_refused_at_birth() -> Outcome {
     let largest = (PLACES_A_RECEIPT_NAMES - 1) / 2;
@@ -785,7 +810,7 @@ fn a_reserve_past_the_receipt_is_refused_at_birth() -> Outcome {
         })
     };
     let refused = ModuleHost::declare(
-        &[&P_ROOT],
+        &[&P_RESERVE],
         DIRECTORY,
         at(largest + 1)?,
         MonotonicClock::start(),
@@ -793,10 +818,21 @@ fn a_reserve_past_the_receipt_is_refused_at_birth() -> Outcome {
     .err()
     .ok_or("a reserve past the receipt was made")?;
     assert_eq!(refused.code, codes::RESERVE_TOO_LARGE);
+    assert_eq!(
+        RESERVE_DECLARED.load(Ordering::Relaxed),
+        0,
+        "a module declared for a host that is not born"
+    );
     let text = refused.to_string();
     assert!(text.contains(&largest.to_string()), "{text}");
     assert!(text.contains("module.switch_requests_per_module"), "{text}");
-    let born = ModuleHost::declare(&[&P_ROOT], DIRECTORY, at(largest)?, MonotonicClock::start())?;
+    let born = ModuleHost::declare(
+        &[&P_RESERVE],
+        DIRECTORY,
+        at(largest)?,
+        MonotonicClock::start(),
+    )?;
+    assert_eq!(RESERVE_DECLARED.load(Ordering::Relaxed), 1);
     assert!(closed(born), "the host kept its board");
     Ok(())
 }
