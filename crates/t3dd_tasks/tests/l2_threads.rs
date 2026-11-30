@@ -1454,13 +1454,20 @@ fn perf_hint_opens_with_the_first_period() {
 /// What a thread was answered when it asked to be attached.
 type AttachAnswer = Arc<Mutex<Option<Result<(), TaskError>>>>;
 
-/// Asks `scheduler` to attach the calling thread: what it answered, an attachment given let go
-/// at once.
-fn attach_answer(scheduler: &Scheduler) -> Result<(), TaskError> {
+/// Asks `scheduler` to attach the calling thread in `role`: what it answered, an attachment
+/// given let go at once.
+fn attach_answer(scheduler: &Scheduler, role: AttachedRole) -> Result<(), TaskError> {
     scheduler
-        .attach_current_thread(AttachedRole::Participant("asking"), CoreOccupancy::Sleeping)
+        .attach_current_thread(role, CoreOccupancy::Sleeping)
         .map(drop)
 }
+
+/// Every role an attachment may ask for.
+const EVERY_ROLE: [AttachedRole; 3] = [
+    AttachedRole::Conductor,
+    AttachedRole::Main,
+    AttachedRole::Participant("asking"),
+];
 
 /// Notes `given` in `answer`.
 fn note_answer(answer: &Mutex<Option<Result<(), TaskError>>>, given: Result<(), TaskError>) {
@@ -1509,9 +1516,10 @@ static WAIT_FROM_TASK: TaskKind = TaskKind {
 };
 
 /// EX-9, §3.10: a task never waits nor attaches its thread — refused at once by
-/// `task.wait_inside_task`, nothing taken, no thread asleep: on a worker of each family, and on
-/// an attached thread, whose task asks another attachment of the same thread to wait for a task
-/// still held. Outside the task, that attachment waits as ever.
+/// `task.wait_inside_task`, nothing taken, no thread asleep: an attach in every role, on a
+/// worker of each family; and, on an attached thread, a task that asks another attachment of
+/// the same thread to wait for a task still held. Outside the task, that attachment waits as
+/// ever.
 #[test]
 fn wait_inside_task_refused() {
     within(|| {
@@ -1526,7 +1534,11 @@ fn wait_inside_task_refused() {
         // The task the wait below would wait for: held on a worker of service.
         let held = hold(&scheduler, Band::Deferred, &release)?;
         let threads = scheduler.thread_list().len();
-        for (band, family) in [(Band::Frame, "t3dd-frame"), (Band::Service, "t3dd-service")] {
+        let bands = [(Band::Frame, "t3dd-frame"), (Band::Service, "t3dd-service")];
+        for ((band, family), role) in bands
+            .into_iter()
+            .flat_map(|band| EVERY_ROLE.map(|role| (band, role)))
+        {
             let answer = AttachAnswer::default();
             let ran_on = Arc::new(Mutex::new(None));
             let (owned, noted, noted_on) = (
@@ -1541,7 +1553,7 @@ fn wait_inside_task_refused() {
                     if let Ok(mut ran_on) = noted_on.lock() {
                         *ran_on = std::thread::current().name().map(str::to_owned);
                     }
-                    note_answer(&noted, attach_answer(&owned));
+                    note_answer(&noted, attach_answer(&owned, role));
                 }),
             )?;
             assert!(until(|| scheduler.is_finished(asking)));
@@ -1555,7 +1567,7 @@ fn wait_inside_task_refused() {
             assert_eq!(
                 answer_of(&answer),
                 Some(Err(TaskError::WaitInsideTask)),
-                "a task of the band {band:?} attached its worker"
+                "a task of the band {band:?} attached its worker as {role:?}"
             );
         }
         let mut me = scheduler
@@ -1603,7 +1615,7 @@ impl PerfHintSink for AttachingSink {
         let given = self
             .scheduler
             .upgrade()
-            .map(|scheduler| attach_answer(&scheduler));
+            .map(|scheduler| attach_answer(&scheduler, AttachedRole::Participant("asking")));
         if let Some(given) = given {
             note_answer(&self.answer, given);
         }
