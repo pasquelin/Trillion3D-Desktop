@@ -2026,12 +2026,11 @@ fn a_range_reached_without_room_keeps_its_place() {
         .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
     // Listed in this order: a range of a room, the long one, another of a room, all three
     // rewritten whole at every image, a room of an image for each send.
-    let [first, long, third] =
-        [REGION_BYTES, BETWEEN_RANGE_BYTES, REGION_BYTES].map(|bytes| {
-            ranges
-                .take_range(bytes, 1)
-                .unwrap_or_else(|| panic!("a range"))
-        });
+    let [first, long, third] = [REGION_BYTES, BETWEEN_RANGE_BYTES, REGION_BYTES].map(|bytes| {
+        ranges
+            .take_range(bytes, 1)
+            .unwrap_or_else(|| panic!("a range"))
+    });
     // The bound, in sends: (k + 1) × ⌈L ÷ R⌉, k the two other ranges.
     let bound = u64::from(LISTED_RANGES) * BETWEEN_RANGE_BYTES.div_ceil(REGION_BYTES);
     let last = 2 * bound;
