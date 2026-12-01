@@ -345,12 +345,17 @@ impl<'a> Lines<'a> {
                     number(3, Icon::Angle),
                     number(4, Icon::Scale),
                     ToolItem::Separator,
+                    // Play in green, Stop in red, as the web editor's transport.
                     ToolItem::Tool(Tool {
                         tone: Some(theme::SUCCESS),
                         disabled: true,
                         ..Tool::new(Icon::Play)
                     }),
-                    off(Icon::Stop),
+                    ToolItem::Tool(Tool {
+                        tone: Some(theme::DANGER),
+                        disabled: true,
+                        ..Tool::new(Icon::Stop)
+                    }),
                 ];
                 // What gives way leaves no rule at its end.
                 let mut kept = keep.min(ROW_ITEMS - ENDING);
@@ -672,6 +677,25 @@ mod tests {
         assert_eq!(places(4.0), 0);
         assert_eq!(places(0.5), 1);
         assert_eq!(places(0.25), 2);
+    }
+
+    #[test]
+    fn the_transport_plays_in_green_and_stops_in_red_at_the_end_of_the_row() {
+        let mut words = Words::new();
+        words.write(Language::French);
+        let lines = Lines::new(&words, ViewTools::new().chosen, Language::French);
+        let (items, count) = lines.items(Bar::Row, false, ROW_ITEMS);
+        let tone = |item: ToolItem<'_>| match item {
+            ToolItem::Tool(tool) => (tool.icon, tool.tone),
+            _ => panic!("the transport is two buttons"),
+        };
+        assert_eq!(
+            [tone(items[count - 2]), tone(items[count - 1])],
+            [
+                (Icon::Play, Some(theme::SUCCESS)),
+                (Icon::Stop, Some(theme::DANGER)),
+            ]
+        );
     }
 
     #[test]
