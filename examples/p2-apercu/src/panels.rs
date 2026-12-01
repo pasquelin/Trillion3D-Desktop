@@ -25,8 +25,8 @@ use crate::theme;
 use crate::ui::{Fold, Hit, Paint, Rect, Tool};
 use crate::widgets::{
     Answer, BarLay, BarView, BarWords, Button, ButtonKind, ButtonState, Catalog, Column,
-    ColumnHead, FACETS, Facet, FormField, FormKind, FormValue, LogWords, Models, Order, TileLay,
-    TileSpec, ToolHost, TreeRow, TreeSpec,
+    ColumnHead, FACETS, Facet, FormField, FormKind, FormValue, LogWords, Look, Models, Order,
+    ScrolledTree, TileLay, TileSpec, ToolHost, TreeRow, TreeSpec,
 };
 
 /// The sections folded, per panel: a bit per section, set when folded.
@@ -1305,9 +1305,15 @@ fn kind_icon(kind: EntityKind) -> (Icon, Pixel) {
 /// The rows of the tree read at most: a column taller shows this many.
 pub(crate) const TREE_ROWS: usize = 256;
 
-/// What the tree keeps between two paintings: the rows read, and a room for a name.
+/// What the tree keeps between two paintings: the entities read (those in view) and their names,
+/// the entity they start at, the count of the rows of the tree, and a room for a name.
 pub(crate) struct TreeRows {
     rows: Vec<(EntityHandle, Seen)>,
+    names: Vec<String>,
+    /// The rank of the first entity read among the entities the tree shows.
+    first: usize,
+    /// The rows of the tree: its root, then every entity it shows.
+    count: usize,
     name: String,
 }
 
@@ -1315,12 +1321,148 @@ pub(crate) struct TreeRows {
 const NAME_BYTES: usize = 48;
 
 impl TreeRows {
+    /// The rooms of the rows, made once. Off the images: it allocates.
     pub(crate) fn new() -> Self {
         Self {
             rows: Vec::with_capacity(TREE_ROWS),
+            names: (0..TREE_ROWS)
+                .map(|_| String::with_capacity(NAME_BYTES))
+                .collect(),
+            first: 0,
+            count: 1,
             name: String::with_capacity(NAME_BYTES),
         }
     }
+
+    /// The count of the rows of the tree: its root and its entities.
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+
+    /// The entity of the row `index` of the tree, if it is one that was read.
+    pub(crate) fn entity(&self, index: usize) -> Option<EntityHandle> {
+        let at = index.checked_sub(1)?.checked_sub(self.first)?;
+        self.rows.get(at).map(|(entity, _)| *entity)
+    }
+
+    /// The rows of the tree read: their indices in the tree, and their entities.
+    pub(crate) fn read(&self) -> impl Iterator<Item = (usize, EntityHandle)> + '_ {
+        (self.first + 1..).zip(self.rows.iter().map(|(entity, _)| *entity))
+    }
+}
+
+/// The rows of the tree of the scene as the tree reads them: its root « Scène », a branch open,
+/// then a row per entity read, with the icon of its kind, its name and its eye; the entity
+/// chosen chosen.
+pub(crate) struct SceneBranches<'a> {
+    pub(crate) rows: &'a TreeRows,
+    /// The name of the root.
+    pub(crate) root: &'a str,
+    pub(crate) chosen: Option<EntityHandle>,
+}
+
+impl crate::widgets::Branches for SceneBranches<'_> {
+    fn count(&self) -> usize {
+        self.rows.count
+    }
+
+    fn row(&self, index: usize) -> TreeSpec<'_> {
+        let blank = TreeSpec {
+            depth: 1,
+            branch: None,
+            icon: None,
+            name: "",
+            suffix: "",
+            chosen: false,
+            shown: None,
+        };
+        if index == 0 {
+            return TreeSpec {
+                depth: 0,
+                branch: Some(true),
+                icon: Some((Icon::Scene, Some(theme::TEXT))),
+                name: self.root,
+                ..blank
+            };
+        }
+        let at = (index - 1).checked_sub(self.rows.first);
+        let (Some((entity, seen)), Some(name)) = (
+            at.and_then(|at| self.rows.rows.get(at)),
+            at.and_then(|at| self.rows.names.get(at)),
+        ) else {
+            return blank;
+        };
+        let (icon, tint) = kind_icon(seen.kind);
+        TreeSpec {
+            icon: Some((icon, Some(tint))),
+            name,
+            chosen: Some(*entity) == self.chosen,
+            shown: Some(seen.shown),
+            ..blank
+        }
+    }
+
+    /// Every entity lies under the root.
+    fn parent(&self, index: usize) -> Option<usize> {
+        (index > 0).then_some(0)
+    }
+}
+
+/// Reads into `rows` the entities of the tree at `list` that its rows in view show, as `tree`
+/// lays them: only those, and only the words of the search when it has some (the count of the
+/// rows of the tree is then known once they are walked: read again if it changed what is in
+/// view). One walk of the world; no allocation.
+fn read_tree(
+    session: &mut Session,
+    rows: &mut TreeRows,
+    (look, tree): (&Look, &ScrolledTree),
+    list: crate::widgets::Rect,
+) -> Result<(), String> {
+    let filter = &session.editor.filters[1];
+    if filter.is_empty() {
+        rows.count = usize::try_from(session.swarm.entities())
+            .unwrap_or(usize::MAX)
+            .saturating_add(1);
+    }
+    loop {
+        let seen = tree.in_view(look, list, rows.count);
+        let first = seen.start.saturating_sub(1);
+        let wanted = seen.end.saturating_sub(seen.start.max(1)).min(TREE_ROWS);
+        rows.first = first;
+        rows.rows.clear();
+        rows.rows
+            .resize(wanted, (EntityHandle::DANGLING, empty_seen()));
+        let count = if filter.is_empty() {
+            let filled = session.swarm.rows(first, &mut rows.rows)?;
+            rows.rows.truncate(filled);
+            rows.count
+        } else {
+            // Only the actors whose name holds the words of the search.
+            let (mut matched, mut filled) = (0_usize, 0_usize);
+            let name = &mut rows.name;
+            let out = &mut rows.rows;
+            session.swarm.visit(|entity, look| {
+                write_name(name, look.naming);
+                if holds(name, filter) {
+                    if matched >= first && filled < out.len() {
+                        out[filled] = (entity, look);
+                        filled += 1;
+                    }
+                    matched += 1;
+                }
+            })?;
+            rows.rows.truncate(filled);
+            matched.saturating_add(1)
+        };
+        if count == rows.count {
+            break;
+        }
+        rows.count = count;
+    }
+    for ((_, seen), name) in rows.rows.iter().zip(rows.names.iter_mut()) {
+        write_name(name, seen.naming);
+    }
+    Ok(())
 }
 
 /// Writes the name of `seen` into `out`.
@@ -1353,97 +1495,47 @@ pub(crate) fn tree(
         Some(Icon::Filter),
         Some((LIST_SCENE_ORDER, theme::ORDER_WIDTH)),
     );
-    let row = paint.p(theme::CONTROL);
+    let list = tree_list(paint, body);
+    paint.note(list, Hit::Tree);
+    let list = list.control();
+    // The place a command asked (the wheel of the terminal, a search that starts again from the
+    // top): the tree goes there.
+    let first = session.editor.tree_first;
+    let inputs = &mut *paint.inputs;
+    if first != inputs.tree_first {
+        let pitch = inputs.look.control;
+        inputs.tree.scroll_to(
+            i64::try_from(first)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(pitch),
+        );
+        inputs.tree_first = first;
+    }
+    read_tree(session, rows, (&inputs.look, &inputs.tree), list)?;
+    let branches = SceneBranches {
+        rows,
+        root: Label::SceneRoot.text(paint.language),
+        chosen: session.editor.chosen,
+    };
+    paint.inputs.tree.draw(
+        paint.canvas,
+        (paint.text, &paint.inputs.look),
+        list,
+        &branches,
+        None,
+    );
+    Ok(())
+}
+
+/// Where the rows of the tree of the scene lie in the body `body` of its panel, under its bar.
+fn tree_list(paint: &Paint<'_>, body: Rect) -> Rect {
     let inset = paint.p(theme::INSET);
-    let list = Rect::new(
+    Rect::new(
         body.x + inset,
         body.y + paint.p(4.0),
         body.width - 2 * inset,
         body.height - paint.p(theme::RADIUS_LARGE) - paint.p(4.0),
-    );
-    // The root of the tree: a row of the component, a branch open.
-    let root = Rect::new(list.x, list.y, list.width, row);
-    paint.note(root, Hit::RootFold);
-    let words = paint.word(Label::SceneRoot);
-    let spec = TreeSpec {
-        depth: 0,
-        branch: Some(true),
-        icon: Some((Icon::Scene, Some(theme::TEXT))),
-        name: words,
-        suffix: "",
-        chosen: false,
-        shown: None,
-    };
-    TreeRow::default().draw(
-        paint.canvas,
-        (paint.text, &paint.inputs.look),
-        root.control(),
-        &spec,
-        None,
-    );
-    let shown = usize::try_from(((list.bottom() - root.bottom()) / row).max(0))
-        .unwrap_or(0)
-        .min(TREE_ROWS);
-    rows.rows.clear();
-    rows.rows
-        .resize(shown, (EntityHandle::DANGLING, empty_seen()));
-    let first = session.editor.tree_first;
-    let filter = &session.editor.filters[1];
-    let count = if filter.is_empty() {
-        session.swarm.rows(first, &mut rows.rows)?
-    } else {
-        // Only the actors whose name holds the words of the search.
-        let (mut seen, mut filled) = (0_usize, 0_usize);
-        let name = &mut rows.name;
-        let out = &mut rows.rows;
-        session.swarm.visit(|entity, look| {
-            write_name(name, look.naming);
-            if filled < out.len() && holds(name, filter) {
-                if seen >= first {
-                    out[filled] = (entity, look);
-                    filled += 1;
-                }
-                seen += 1;
-            }
-        })?;
-        filled
-    };
-    rows.rows.truncate(count);
-    let chosen = session.editor.chosen;
-    for (rank, (entity, seen)) in (1..).zip(rows.rows.iter()) {
-        let line = Rect::new(list.x, list.y + rank * row, list.width, row);
-        let (icon, tint) = kind_icon(seen.kind);
-        write_name(&mut rows.name, seen.naming);
-        let spec = TreeSpec {
-            depth: 1,
-            branch: None,
-            icon: Some((icon, Some(tint))),
-            name: &rows.name,
-            suffix: "",
-            chosen: Some(*entity) == chosen,
-            shown: Some(seen.shown),
-        };
-        // The eye of the row, where the component draws it: after the room of its name.
-        let look = &paint.inputs.look;
-        let name = TreeRow::name_rect(look, line.control(), &spec);
-        let side = look.control_inline;
-        let eye = Rect::new(
-            name.x + name.w + look.gap / 2,
-            line.y + (row - side) / 2,
-            side,
-            side,
-        );
-        paint.note(line, Hit::Row(*entity));
-        paint.note(eye, Hit::Act(Action::Show(*entity, !seen.shown)));
-        TreeRow::default().draw(
-            paint.canvas,
-            (paint.text, &paint.inputs.look),
-            line.control(),
-            &spec,
-            None,
-        );
-    }
-    Ok(())
+    )
 }
 
 /// A row of no entity, to fill the room of the rows.
@@ -2639,6 +2731,81 @@ fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tree_of_the_scene_reads_its_rows_in_view_its_root_first_and_follows_its_search() {
+        use crate::widgets::{Branches, Look};
+        let swarm = match crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let look = Look::chart(1.0);
+        // Ten rows in view.
+        let list = crate::widgets::Rect::new(0, 0, 444, 10 * look.control);
+        let mut tree = ScrolledTree::default();
+        let mut rows = TreeRows::new();
+        let read = |session: &mut Session, rows: &mut TreeRows, tree: &ScrolledTree| {
+            if let Err(error) = read_tree(session, rows, (&look, tree), list) {
+                panic!("the tree: {error}");
+            }
+        };
+        read(&mut session, &mut rows, &tree);
+        let entities = usize::try_from(session.swarm.entities()).unwrap_or_default();
+        assert_eq!(rows.count(), entities + 1, "the root, then every entity");
+        assert_eq!(rows.read().count(), 9, "the root and nine entities in view");
+        let mut first = [(EntityHandle::DANGLING, empty_seen()); 1];
+        if let Err(error) = session.swarm.rows(0, &mut first) {
+            panic!("the world: {error}");
+        }
+        let branches = SceneBranches {
+            rows: &rows,
+            root: "Scène",
+            chosen: Some(first[0].0),
+        };
+        let root = branches.row(0);
+        assert_eq!(
+            (root.depth, root.branch, root.name),
+            (0, Some(true), "Scène")
+        );
+        let row = branches.row(1);
+        assert_eq!((row.depth, row.branch), (1, None));
+        assert!(row.chosen && row.shown.is_some() && !row.name.is_empty());
+        assert_eq!(rows.entity(1), Some(first[0].0));
+        assert_eq!(branches.parent(7), Some(0));
+        assert_eq!(branches.parent(0), None);
+        // Scrolled a hundred rows down: the entities from the hundredth are read, no other.
+        tree.scroll_to(100 * look.control);
+        read(&mut session, &mut rows, &tree);
+        assert_eq!(rows.read().next().map(|(index, _)| index), Some(100));
+        assert_eq!(rows.read().count(), 10);
+        assert_eq!(rows.entity(1), None, "the first entity is no longer read");
+        let scrolled = SceneBranches {
+            rows: &rows,
+            root: "Scène",
+            chosen: None,
+        };
+        assert_eq!(scrolled.row(1).name, "", "a row not read is blank");
+        assert!(!scrolled.row(100).name.is_empty());
+        // A search keeps the rows whose names hold its words, and counts them.
+        let words = "Cube";
+        session.editor.filters[1].push_str(words);
+        let mut matched = 0;
+        let mut name = String::new();
+        let walked = session.swarm.visit(|_, seen| {
+            write_name(&mut name, seen.naming);
+            matched += usize::from(holds(&name, words));
+        });
+        if let Err(error) = walked {
+            panic!("the world: {error}");
+        }
+        tree.scroll_to(0);
+        read(&mut session, &mut rows, &tree);
+        assert_eq!(rows.count(), matched + 1);
+    }
 
     #[test]
     fn the_properties_of_an_entity_open_on_its_transform_with_no_line_of_kind_nor_of_visibility() {

@@ -59,7 +59,8 @@
 //! | `TabStrip`, `NavList` | tabs; the categories of a window, two levels, scrolling | `event` → `TabIntent`; `Chosen`; `event_pages` → `NavIntent` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
 //! | `ColumnHead` | the titles of columns that sort, over a table or a tree | `event` → the new sort |
-//! | `TreeRow` | a row of a tree, a button at its end if asked | `event_with` (with the button, if any) → `RowIntent`; renamed by a `TextField` |
+//! | `TreeRow` | a row of a tree, a button at its end if asked | `event` (`event_with` for the button) → `RowIntent`; renamed by a `TextField` |
+//! | `ScrolledTree` (with `Branches`) | a tree that scrolls, only its rows in view read | `in_view` (the rows to read); `event` → `TreeIntent` |
 //! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
 //! | `Tip`, `Placement` | what the bubble of help of the system says, and at which side | given to the system with the control's rectangle |
@@ -167,7 +168,7 @@ pub(crate) use tick::Toggle;
 pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
 pub(crate) use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar};
 pub(crate) use tooltip::{Placement, Tip};
-pub(crate) use tree::{RowIntent, TreeRow, TreeSpec};
+pub(crate) use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
 pub(crate) use vector::{VectorField, VectorIntent};
 pub(crate) use window::{SYSTEM_BUTTONS, WindowButton, WindowHead, WindowPart};
 

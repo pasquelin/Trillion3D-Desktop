@@ -2024,3 +2024,398 @@ fn the_sheet_of_the_composed_components() {
     draw_composed(&mut canvas, &text, &look, &mut state);
     keep_sheet(&canvas, "P2_APERCU_COMPOSED_SHEET");
 }
+
+/// A tree of `count` rows laid flat, in fours: a branch open, a branch open under it, two leaves;
+/// it counts the rows read.
+struct Forest {
+    count: usize,
+    reads: Cell<usize>,
+}
+
+const LEAVES: [&str; 4] = ["Sol", "Arbre", "Lumière du soleil", "Caméra"];
+
+impl Forest {
+    fn new(count: usize) -> Self {
+        Self {
+            count,
+            reads: Cell::new(0),
+        }
+    }
+}
+
+impl Branches for Forest {
+    fn count(&self) -> usize {
+        self.count
+    }
+
+    fn row(&self, index: usize) -> TreeSpec<'_> {
+        self.reads.set(self.reads.get() + 1);
+        let depth = [0, 1, 2, 2][index % 4];
+        TreeSpec {
+            depth,
+            branch: (depth < 2).then_some(true),
+            icon: Some((Icon::Cube, None)),
+            name: LEAVES[index % LEAVES.len()],
+            suffix: "",
+            chosen: index == 4,
+            shown: Some(!index.is_multiple_of(5)),
+        }
+    }
+}
+
+/// Ten rows of a tree at the scale 1.
+fn tree_rect(look: &Look) -> Rect {
+    Rect::new(0, 0, 300, 10 * look.control)
+}
+
+/// The middle of the row `row` in view of the tree at `rect`.
+fn on_row(look: &Look, rect: Rect, row: i64) -> (f32, f32) {
+    (
+        150.0,
+        (rect.y + row * look.control + look.control / 2) as f32,
+    )
+}
+
+/// A row chosen alone.
+const CHOSEN: RowIntent = RowIntent::Choose {
+    extend: false,
+    add: false,
+};
+
+#[test]
+fn a_tree_of_twenty_thousand_rows_reads_only_those_in_view() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = tree_rect(&look);
+    let forest = Forest::new(20_000);
+    let mut tree = ScrolledTree::default();
+    let mut canvas = canvas(300, 400);
+    tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
+    assert!(forest.reads.get() <= 11, "{} rows read", forest.reads.get());
+    assert_eq!(tree.in_view(&look, rect, forest.count), 0..10);
+    // The end of the tree: the view follows, the last row is under the bottom of the view.
+    forest.reads.set(0);
+    assert_eq!(
+        tree.event(Event::Key(Key::End, NONE), &look, rect, &forest),
+        TreeIntent::Row(19_999, CHOSEN)
+    );
+    tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
+    assert!(forest.reads.get() <= 11, "{} rows read", forest.reads.get());
+    assert_eq!(tree.in_view(&look, rect, forest.count), 19_990..20_000);
+    assert_eq!(
+        tree.event(
+            Event::Down(on_row(&look, rect, 9), NONE),
+            &look,
+            rect,
+            &forest
+        ),
+        TreeIntent::Row(19_999, CHOSEN)
+    );
+    let counted =
+        allocation_counter::measure(|| tree.draw(&mut canvas, (&text, &look), rect, &forest, None));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+#[test]
+fn a_tree_goes_where_a_command_asks_and_says_where_its_rows_lie() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let mut tree = ScrolledTree::default();
+    tree.scroll_to(100 * look.control);
+    assert_eq!(tree.offset(), 100 * look.control);
+    assert_eq!(tree.in_view(&look, rect, 1000), 100..110);
+    assert_eq!(tree.row_rect(&look, rect, (1000, 101)).y, look.control);
+    // Past its end, it shows its last rows.
+    assert_eq!(tree.in_view(&look, rect, 50), 40..50);
+}
+
+#[test]
+fn a_row_pressed_keeps_the_pointer_until_released_and_a_loss_of_the_focus_lets_it_go() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let mut tree = ScrolledTree::default();
+    // The eye of the second row (shown: it is not a fifth).
+    let eye = |row: i64| {
+        let end = rect.w - look.scroll_room - look.row_padding - look.control_inline / 2;
+        (end as f32, on_row(&look, rect, row).1)
+    };
+    let mut play = |event| tree.event(event, &look, rect, &forest);
+    play(Event::Down(eye(1), NONE));
+    play(Event::Move(eye(2), NONE));
+    play(Event::Move(eye(1), NONE));
+    assert_eq!(
+        play(Event::Up(eye(1), NONE)),
+        TreeIntent::Row(1, RowIntent::Show(false)),
+        "out and back over the eye pressed, released on it: it toggles"
+    );
+    play(Event::Down(eye(1), NONE));
+    play(Event::Move(eye(2), NONE));
+    assert_eq!(
+        play(Event::Up(eye(2), NONE)),
+        TreeIntent::None,
+        "pressed on one eye, released on another: neither toggles"
+    );
+    // The chevron of the first row (a branch open) folds at its press; out to the next row and
+    // back, its release does nothing more.
+    let chevron = (
+        (rect.x + look.row_padding + look.glyph_small / 2) as f32,
+        on_row(&look, rect, 0).1,
+    );
+    assert_eq!(
+        play(Event::Down(chevron, NONE)),
+        TreeIntent::Row(0, RowIntent::Fold(false))
+    );
+    play(Event::Move(on_row(&look, rect, 1), NONE));
+    play(Event::Move(chevron, NONE));
+    assert_eq!(play(Event::Up(chevron, NONE)), TreeIntent::None);
+    play(Event::Down(eye(1), NONE));
+    play(Event::FocusLost);
+    assert_eq!(
+        play(Event::Up(eye(1), NONE)),
+        TreeIntent::None,
+        "a release with no press since the focus was lost plays on nothing"
+    );
+}
+
+#[test]
+fn the_empty_room_of_the_chevron_of_a_leaf_chooses_its_row() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let mut tree = ScrolledTree::default();
+    // The third row is a leaf two deep.
+    let start = rect.x + look.row_padding + 2 * look.indent;
+    let chevron_room = (
+        (start + look.glyph_small / 2) as f32,
+        on_row(&look, rect, 2).1,
+    );
+    assert!(matches!(
+        tree.event(Event::Down(chevron_room, NONE), &look, rect, &forest),
+        TreeIntent::Row(2, RowIntent::Choose { .. })
+    ));
+}
+
+#[test]
+fn a_tree_walks_by_its_arrows_into_a_branch_and_back_to_its_parent() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let mut tree = ScrolledTree::default();
+    let key = |tree: &mut ScrolledTree, key, mods| match tree.event(
+        Event::Key(key, mods),
+        &look,
+        rect,
+        &forest,
+    ) {
+        TreeIntent::Row(index, RowIntent::Choose { extend, .. }) => Some((index, extend)),
+        _ => None,
+    };
+    assert_eq!(key(&mut tree, Key::Down, NONE), Some((0, false)));
+    assert_eq!(
+        key(&mut tree, Key::Right, NONE),
+        Some((1, false)),
+        "into the branch"
+    );
+    assert_eq!(key(&mut tree, Key::Down, SHIFT), Some((2, true)), "extends");
+    assert_eq!(
+        tree.event(Event::Key(Key::Right, NONE), &look, rect, &forest),
+        TreeIntent::None,
+        "a leaf has nothing inside"
+    );
+    assert_eq!(
+        key(&mut tree, Key::Left, NONE),
+        Some((1, false)),
+        "to the parent"
+    );
+    assert_eq!(key(&mut tree, Key::Up, NONE), Some((0, false)));
+    assert_eq!(
+        key(&mut tree, Key::Up, NONE),
+        Some((0, false)),
+        "the first stays"
+    );
+    for _ in 0..3 {
+        key(&mut tree, Key::Down, NONE);
+    }
+    assert_eq!(
+        key(&mut tree, Key::Left, NONE),
+        Some((1, false)),
+        "over its sibling, to the parent"
+    );
+    assert_eq!(key(&mut tree, Key::Home, NONE), Some((0, false)));
+    assert_eq!(
+        tree.event(Event::Key(Key::Enter, NONE), &look, rect, &forest),
+        TreeIntent::Row(0, RowIntent::Open)
+    );
+    assert_eq!(
+        tree.event(Event::Key(Key::Delete, NONE), &look, rect, &forest),
+        TreeIntent::Remove
+    );
+    assert_eq!(
+        tree.event(Event::Key(Key::Letter('a'), COMMAND), &look, rect, &forest),
+        TreeIntent::ChooseAll
+    );
+    assert_eq!(
+        tree.event(Event::Key(Key::Letter('d'), COMMAND), &look, rect, &forest),
+        TreeIntent::Duplicate
+    );
+}
+
+#[test]
+fn a_tree_folds_by_a_chevron_scrolls_by_the_wheel_and_asks_its_menu() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let mut tree = ScrolledTree::default();
+    let play = |tree: &mut ScrolledTree, event| tree.event(event, &look, rect, &forest);
+    let chevron = (
+        (look.row_padding + look.glyph_small / 2) as f32,
+        on_row(&look, rect, 0).1,
+    );
+    // The chevron folds at its press; its release, here or on another row, does nothing more.
+    let [down, up] = click(chevron);
+    assert_eq!(
+        play(&mut tree, down),
+        TreeIntent::Row(0, RowIntent::Fold(false))
+    );
+    assert_eq!(play(&mut tree, up), TreeIntent::None);
+    play(&mut tree, Event::Down(chevron, NONE));
+    play(&mut tree, Event::Move(on_row(&look, rect, 3), NONE));
+    assert_eq!(
+        play(&mut tree, Event::Up(on_row(&look, rect, 3), NONE)),
+        TreeIntent::None
+    );
+    // Three rows down by the wheel: the top row is the fourth.
+    let wheel = Event::Wheel(on_row(&look, rect, 0), (3 * look.control) as f32);
+    assert_eq!(play(&mut tree, wheel), TreeIntent::None);
+    assert_eq!(
+        play(&mut tree, Event::Down(on_row(&look, rect, 0), NONE)),
+        TreeIntent::Row(3, CHOSEN)
+    );
+    let at = on_row(&look, rect, 1);
+    assert_eq!(
+        play(&mut tree, Event::Secondary(at, NONE)),
+        TreeIntent::Menu(Some(4), (at.0 as i64, at.1 as i64))
+    );
+    // A short tree: under its rows, the menu of the tree.
+    let short = Forest::new(2);
+    let mut tree = ScrolledTree::default();
+    let at = on_row(&look, rect, 5);
+    assert_eq!(
+        tree.event(Event::Secondary(at, NONE), &look, rect, &short),
+        TreeIntent::Menu(None, (at.0 as i64, at.1 as i64))
+    );
+}
+
+/// One open branch and its leaves under it, a source that knows the parent of each row; it counts
+/// the rows read.
+struct Broad {
+    count: usize,
+    reads: Cell<usize>,
+}
+
+impl Branches for Broad {
+    fn count(&self) -> usize {
+        self.count
+    }
+
+    fn row(&self, index: usize) -> TreeSpec<'_> {
+        self.reads.set(self.reads.get() + 1);
+        TreeSpec {
+            depth: usize::from(index > 0),
+            branch: (index == 0).then_some(true),
+            icon: None,
+            name: LEAVES[index % LEAVES.len()],
+            suffix: "",
+            chosen: false,
+            shown: None,
+        }
+    }
+
+    fn parent(&self, index: usize) -> Option<usize> {
+        (index > 0).then_some(0)
+    }
+}
+
+#[test]
+fn left_from_the_last_of_a_hundred_thousand_children_asks_its_parent_of_the_source() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let broad = Broad {
+        count: 100_000,
+        reads: Cell::new(0),
+    };
+    let mut tree = ScrolledTree::default();
+    tree.event(Event::Key(Key::End, NONE), &look, rect, &broad);
+    broad.reads.set(0);
+    assert_eq!(
+        tree.event(Event::Key(Key::Left, NONE), &look, rect, &broad),
+        TreeIntent::Row(0, CHOSEN)
+    );
+    assert!(broad.reads.get() <= 2, "{} rows read", broad.reads.get());
+}
+
+#[test]
+fn a_tree_scrolled_under_a_pointer_that_stays_lights_the_eye_now_under_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let mut tree = ScrolledTree::default();
+    let side = look.control_inline;
+    let end = rect.w - look.scroll_room - look.row_padding;
+    let eye = ((end - side / 2) as f32, on_row(&look, rect, 1).1);
+    // The ground of the eye of the row seen at `row`, beside its glyph.
+    let ground = |canvas: &Canvas, row: i64| {
+        canvas.pixel(
+            end - side + look.edge * 2,
+            on_row(&look, rect, row).1 as i64,
+        )
+    };
+    tree.event(Event::Move(eye, NONE), &look, rect, &forest);
+    tree.event(Event::Wheel(eye, look.control as f32), &look, rect, &forest);
+    let mut canvas = canvas(300, 400);
+    tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
+    assert_eq!(
+        ground(&canvas, 1),
+        Some(look.elevated),
+        "the eye under the pointer is lit"
+    );
+    assert_ne!(
+        ground(&canvas, 0),
+        Some(look.elevated),
+        "the eye scrolled away from the pointer is not"
+    );
+}
+
+#[test]
+fn an_empty_or_flat_tree_takes_every_event_without_harm() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let empty = Forest::new(0);
+    let mut canvas = canvas(300, 400);
+    for rect in [
+        tree_rect(&look),
+        Rect::new(0, 0, 0, 0),
+        Rect::new(5, 5, 3, 2),
+    ] {
+        let mut tree = ScrolledTree::default();
+        for event in [
+            Event::Key(Key::Down, NONE),
+            Event::Key(Key::End, NONE),
+            Event::Key(Key::Left, NONE),
+            Event::Down((1.0, 1.0), NONE),
+            Event::Up((1.0, 1.0), NONE),
+            Event::Wheel((1.0, 1.0), 400.0),
+        ] {
+            assert_eq!(tree.event(event, &look, rect, &empty), TreeIntent::None);
+        }
+        tree.draw(&mut canvas, (&text, &look), rect, &empty, None);
+        let full = Forest::new(50);
+        tree.event(Event::Key(Key::End, NONE), &look, rect, &full);
+        tree.draw(&mut canvas, (&text, &look), rect, &full, None);
+        // The rows shrink under the row walked to: the keys start again from the end.
+        let few = Forest::new(3);
+        assert_eq!(
+            tree.event(Event::Key(Key::Up, NONE), &look, rect, &few),
+            TreeIntent::Row(2, CHOSEN)
+        );
+    }
+}

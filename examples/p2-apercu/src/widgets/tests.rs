@@ -1746,6 +1746,7 @@ fn every_button_shows_the_hand_over_it_and_not_allowed_when_it_cannot_play() {
 fn what_is_chosen_from_shows_the_hand_and_a_field_typed_in_the_bar_of_text() {
     for cursor in [
         TabStrip::default().cursor(),
+        ScrolledTree::default().cursor(),
         Table::default().cursor(),
         Tiles::default().cursor(),
         AssetField::new().cursor(),

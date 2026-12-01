@@ -1000,6 +1000,12 @@ pub mod preview {
 /// The rows a line of the wheel scrolls.
 const WHEEL_ROWS: f32 = 3.0;
 
+/// The lines of the wheel that scroll the tree of the scene down by `rows` rows: what
+/// [`Action::Scroll`] carries when the tree scrolled by itself (its wheel, its bar, its keys).
+pub(crate) fn wheel_lines(rows: i64) -> f32 {
+    -(rows as f32) / WHEEL_ROWS
+}
+
 /// The turn of a key that turns the camera, in radians; the steps closer of a key.
 const KEY_TURN: f32 = 0.1;
 const KEY_STEPS: f32 = 1.0;

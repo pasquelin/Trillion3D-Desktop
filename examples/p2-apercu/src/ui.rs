@@ -112,9 +112,8 @@ pub(crate) enum Hit {
     Act(Action),
     /// Folds or unfolds a section.
     Fold(Fold),
-    /// Chooses an entity of the tree, or unfolds the root of the tree.
-    Row(EntityHandle),
-    RootFold,
+    /// The tree of the scene: its rows, their eyes, its bar.
+    Tree,
     /// Drags the edge of a zone to resize it.
     Edge(Edge),
     /// A line of a vector of the actor chosen, by its place in [`Inputs::vectors`]: its name that
@@ -311,25 +310,6 @@ impl Ui {
             .find(|rect| matches!(self.at(rect.middle()), Some(Hit::Inert(_))))
     }
 
-    /// The row of rank `rank` among the rows of the tree drawn, and its entity.
-    pub(crate) fn rect_of_row(&self, rank: usize) -> Option<(Rect, EntityHandle)> {
-        self.under
-            .iter()
-            .filter_map(|(rect, hit)| match hit {
-                Hit::Row(entity) => Some((*rect, *entity)),
-                _ => None,
-            })
-            .nth(rank)
-    }
-
-    /// The rows of the tree drawn.
-    pub(crate) fn rows(&self) -> usize {
-        self.under
-            .iter()
-            .filter(|(_, hit)| matches!(hit, Hit::Row(_)))
-            .count()
-    }
-
     /// How the piece `hit` looks now.
     pub(crate) fn look(&self, hit: Hit) -> Look {
         match (self.hovered == Some(hit), self.pressed == Some(hit)) {
@@ -359,6 +339,10 @@ pub(crate) struct Inputs {
     pub(crate) held_axes: Vec<(EntityHandle, [bool; 3])>,
     /// The panel of things to place.
     pub(crate) shelves: widgets::Shelves,
+    /// The tree of the scene, and the row of the session (`tree_first`, which a command moves)
+    /// it last went to.
+    pub(crate) tree: widgets::ScrolledTree,
+    pub(crate) tree_first: usize,
     /// The fields of a file of the panels (the sky of the scene, the files of the game mode), by
     /// their places, and the file of example each chose, if one.
     pub(crate) assets: [widgets::AssetField; crate::sample_data::ASSET_FIELDS],
@@ -424,6 +408,8 @@ impl Inputs {
             position_live: false,
             held_axes: Vec::new(),
             shelves: widgets::Shelves::new(crate::panels::PALETTE_CATEGORIES, SEARCH_BYTES),
+            tree: widgets::ScrolledTree::default(),
+            tree_first: 0,
             browser: widgets::BrowserBar::new(SEARCH_BYTES),
             files_grid: false,
             files_tile: None,

@@ -336,9 +336,10 @@ struct Running {
     inputs: Inputs,
     focus: Option<Hit>,
     /// Whether the pointer was over the panel of things to place, over the bar of the browser,
-    /// over the bar of the log.
+    /// over the bar of the log, over the tree of the scene.
     over_browser: bool,
     over_shelves: bool,
+    over_tree: bool,
     over_log_bar: bool,
     /// The piece of the documents the pointer was over: their band of tabs, or the welcome.
     over_documents: Option<Hit>,
@@ -2533,6 +2534,72 @@ impl Running {
         self.take_shelf(intent);
     }
 
+    /// Gives `event` to the tree of the scene and plays what it asks: a row chosen chooses its
+    /// entity, its eye shows or hides it, Delete removes what is chosen; the row it scrolled to is
+    /// the row of the session. Drawn again only when what it shows changed. Whether it took the
+    /// event (a key it plays nothing for goes on to the shortcuts).
+    fn give_tree(&mut self, event: widgets::Event<'_>) -> bool {
+        let Some(rect) = self.ui.rect_of(Hit::Tree) else {
+            return false;
+        };
+        let look = self.inputs.look;
+        let before = self.inputs.tree;
+        let branches = panels::SceneBranches {
+            rows: &self.tree_rows,
+            root: Label::SceneRoot.text(self.language),
+            chosen: self.session.editor.chosen,
+        };
+        let intent = self
+            .inputs
+            .tree
+            .event(event, &look, rect.control(), &branches);
+        let source = if event.is_pointer() {
+            Source::Mouse
+        } else {
+            Source::Key
+        };
+        // The row it scrolled to is the session's, by the command that scrolls it.
+        let first = self.inputs.tree.offset() / look.control.max(1);
+        let moved = first - i64::try_from(self.inputs.tree_first).unwrap_or(i64::MAX);
+        if moved != 0 {
+            self.inputs.tree_first = usize::try_from(first).unwrap_or(0);
+            self.call(Action::Scroll(command::wheel_lines(moved)), source);
+        }
+        if self.inputs.tree != before || intent != widgets::TreeIntent::None {
+            self.layer_stale = true;
+            self.woken = true;
+        }
+        match intent {
+            widgets::TreeIntent::Row(index, widgets::RowIntent::Choose { .. }) => {
+                if let Some(entity) = self.tree_rows.entity(index) {
+                    self.call(Action::Choose(entity), source);
+                }
+            }
+            widgets::TreeIntent::Row(index, widgets::RowIntent::Show(shown)) => {
+                if let Some(entity) = self.tree_rows.entity(index) {
+                    self.call(Action::Show(entity, shown), source);
+                }
+            }
+            widgets::TreeIntent::Remove => self.call(Action::Remove, source),
+            _ => {}
+        }
+        intent != widgets::TreeIntent::None || event.is_pointer()
+    }
+
+    /// The row of rank `rank` among the rows of entities of the tree drawn, where it lies and its
+    /// entity (the self-test).
+    fn tree_row(&self, rank: usize) -> Option<((f64, f64), EntityHandle)> {
+        let list = self.ui.rect_of(Hit::Tree)?.control();
+        let (index, entity) = self.tree_rows.read().nth(rank)?;
+        let count = self.tree_rows.count();
+        let row = self
+            .inputs
+            .tree
+            .row_rect(&self.inputs.look, list, (count, index));
+        let (x, y) = (row.x + row.w / 2, row.y + row.h / 2);
+        Some(((x as f64, y as f64), entity))
+    }
+
     /// What the panel of things to place meant: drawn again only when what it shows changed; a
     /// thing taken is placed, if the engine places it.
     fn take_shelf(&mut self, intent: widgets::ShelfIntent) {
@@ -2592,6 +2659,7 @@ impl Running {
                 self.give_shelves(event);
                 return true;
             }
+            Hit::Tree => return self.give_tree(event),
             Hit::Tools(bar) => return self.give_tools(bar, event),
             Hit::Browser => {
                 self.give_browser(event);
@@ -2909,6 +2977,7 @@ impl Running {
         self.bars_due = None;
         let tick = self.tick();
         self.give_shelves(tick);
+        self.give_tree(tick);
         if self.config.is_some() {
             self.give_settings(tick);
         }
@@ -2972,6 +3041,9 @@ impl Running {
         let lost = widgets::Event::FocusLost;
         if std::mem::take(&mut self.over_shelves) {
             self.give_shelves(lost);
+        }
+        if std::mem::take(&mut self.over_tree) {
+            self.give_tree(lost);
         }
         if std::mem::take(&mut self.over_browser) {
             self.give_browser(lost);
@@ -3041,6 +3113,7 @@ impl Running {
         let setup = (&self.text, &inputs.look);
         match hit {
             Hit::Shelves => inputs.shelves.cursor(&panels::Palette(self.language)),
+            Hit::Tree => inputs.tree.cursor(),
             Hit::Tabs => inputs.documents.cursor_at(setup, rect, point),
             Hit::Form(place) => {
                 let (fields, count) = panels::form_fields(place, self.language);
@@ -3115,8 +3188,6 @@ impl Running {
             Hit::Inert(_) => Cursor::NotAllowed,
             Hit::Act(_)
             | Hit::Fold(_)
-            | Hit::Row(_)
-            | Hit::RootFold
             | Hit::LibraryKinds
             | Hit::Project
             | Hit::Collections
@@ -3454,6 +3525,7 @@ impl App {
             inputs: Inputs::new(),
             focus: None,
             over_shelves: false,
+            over_tree: false,
             gesture: None,
             button_down: false,
             fullscreen_asked: false,
@@ -3667,7 +3739,7 @@ impl App {
                         panels,
                         tool_moves: running.session.editor.moving,
                         chosen: running.session.editor.chosen.map(swarm::number),
-                        rows: running.ui.rows(),
+                        rows: running.tree_rows.read().count(),
                         settings: running.config.is_some() && running.settings_pane.is_some(),
                         dialog: running.question.is_some(),
                         windows: WindowKind::ALL
@@ -3844,6 +3916,13 @@ impl App {
                     let mods = mods_of(running.modifiers);
                     running.give_shelves(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
                 }
+                // The tree of the scene, the same: the eye under the pointer is lit.
+                let over = running.ui.at(at) == Some(Hit::Tree);
+                if over || running.over_tree {
+                    running.over_tree = over;
+                    let mods = mods_of(running.modifiers);
+                    running.give_tree(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                }
                 // The bar of the content browser, the same (drawn again only when what it shows
                 // changed).
                 let over = running.ui.at(at) == Some(Hit::Browser);
@@ -3968,12 +4047,15 @@ impl App {
                 down,
             ));
             running.scrolled();
-        } else if running
-            .zones
-            .tree
-            .is_some_and(|tree| tree.contains(cursor.0, cursor.1))
-        {
-            running.call(Action::Scroll(lines), Source::Mouse);
+        } else if running.ui.at(cursor) == Some(Hit::Tree) {
+            let down = -lines * running.inputs.look.control as f32;
+            // The clock first: the bar shows from now.
+            running.give_tree(running.tick());
+            running.give_tree(widgets::Event::Wheel(
+                (cursor.0 as f32, cursor.1 as f32),
+                down,
+            ));
+            running.scrolled();
         } else if running.in_scene(cursor) {
             running.call(Action::Camera(0.0, 0.0, lines), Source::Mouse);
         }
@@ -4015,6 +4097,7 @@ impl App {
                     | Hit::Search(_)
                     | Hit::Colour(_)
                     | Hit::Shelves
+                    | Hit::Tree
                     | Hit::Form(_)
                     | Hit::LibraryKinds
                     | Hit::LibraryTiles
@@ -4738,12 +4821,10 @@ impl App {
                 Ok(())
             }
             Gesture::ChooseRow(rank) => {
-                let row = self.running.as_ref().and_then(|running| {
-                    running
-                        .ui
-                        .rect_of_row(rank)
-                        .map(|(rect, entity)| (rect.middle(), entity))
-                });
+                let row = self
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.tree_row(rank));
                 let (point, entity) = row.ok_or_else(|| format!("no row {rank} in the tree"))?;
                 self.click_entity_at(point, entity);
                 Ok(())
@@ -5656,6 +5737,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Search(_)
         | Hit::Colour(_)
         | Hit::Shelves
+        | Hit::Tree
         | Hit::Form(_)
         | Hit::LibraryKinds
         | Hit::LibraryTiles
@@ -5677,8 +5759,6 @@ fn play(running: &mut Running, hit: Hit) {
             running.folds.toggle(fold);
             running.layer_stale = true;
         }
-        Hit::Row(entity) => running.call(Action::Choose(entity), Source::Mouse),
-        Hit::RootFold => running.call(Action::Scroll(f32::MAX), Source::Mouse),
     }
 }
 
