@@ -1,20 +1,34 @@
 //! The due of service of a module (`docs/design/core.md` §3.7): a module running says when it
 //! wants to be served again without a request (`RunningModule::service_due`); node S3 serves it
-//! once that instant has passed, once; the due dies with its life; `module.status` says it.
+//! once that instant has passed, once; the due dies with its life; `module.status` says it;
+//! node S3 puts the nearest due in the load of the main track, `None` in a lot without the host.
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    KeptOpener, Outcome, SPENT_LOT, TRACK, closed, commands, install_launch, prepared_host,
-    present, result, said_host, scheduler, serve, serve_in, switch_and_serve, until, world,
+    KeptOpener, Outcome, SPENT_LOT, TRACK, closed, commands, install_launch, journal_lines_after,
+    launch_target, prepared_host, present, result, said_host, scheduler, serve, serve_in,
+    switch_and_serve, until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos};
+use t3dd_base::{EngineError, ModuleName, MonotonicClock, NanoDuration, Nanos, Rate, TrackId};
+use t3dd_frame::clock::StepMode;
+use t3dd_frame::conductor::{
+    ConductorDrive, FrameConductor, FrameSettings, ParkWaiter, ServiceBundle, ServiceDemand,
+    ServiceSource, TrackGraphs,
+};
+use t3dd_frame::service::ServiceTemplate;
+use t3dd_frame::step::StepTemplate;
+use t3dd_frame::track::{TrackRole, TrackSpec};
 use t3dd_module::commands::{DueEntry, HostStatus};
 use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
+    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleOpener, PrepareContext,
     PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+};
+use t3dd_tasks::{
+    AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, ExclusiveTask, GraphSpec, NodeKind,
+    NodeSpec, RunInput, Scheduler, TaskContext, TaskFault,
 };
 
 /// Fixed (structure): the delay of a due the test waits to pass, short against any wait.
@@ -412,6 +426,212 @@ fn module_status_says_each_due() -> Outcome {
     drop(opener);
     scheduler.stop();
     drop(said);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// Fixed (format): the name of the graph of steps of the main track of the tests, and of its
+/// node.
+const IDLE_STEPS: &str = "test.idle_steps";
+
+/// Fixed (format): the module the node of the graph of steps of the tests belongs to.
+const IDLE_OWNER: ModuleName = ModuleName("test");
+
+/// Fixed (format): the name of the main track of the tests.
+const MAIN_NAME: &str = "test.main";
+
+/// Fixed (structure): the rate of the main track of the tests, which is born paused: it plays
+/// no step, any rate does.
+const MAIN_HZ: u32 = 60;
+
+/// The node of the graph of steps of the tests: it does nothing.
+struct IdleStep;
+
+impl ExclusiveTask for IdleStep {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        Ok(ExclusiveOutcome::Finish)
+    }
+}
+
+/// A graph of steps of one node that does nothing, bound on `scheduler`.
+fn idle_steps(scheduler: &Scheduler) -> Outcome<BoundGraph> {
+    let spec = GraphSpec::new(
+        IDLE_STEPS,
+        vec![NodeSpec::new(
+            IDLE_STEPS,
+            IDLE_OWNER,
+            NodeKind::Exclusive(Box::new(IdleStep)),
+        )],
+    );
+    scheduler
+        .compile_graph(spec)?
+        .bind(&mut ())
+        .map_err(|refused| format!("the graph of steps was not bound: {}", refused.node).into())
+}
+
+/// The facade of the tests: it asks one lot of service of the main track when asked to, lends
+/// it the host when it holds one, and takes the host back when the lot comes back.
+struct Lender {
+    host: Option<ModuleHost>,
+    asked: bool,
+    back: bool,
+}
+
+impl ServiceSource for Lender {
+    fn pending(&self, _track: TrackId) -> ServiceDemand {
+        if self.asked {
+            ServiceDemand::MODULES
+        } else {
+            ServiceDemand::NONE
+        }
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        self.asked = false;
+        let mut bundle = ServiceBundle::new(track, demand);
+        bundle.load = self
+            .host
+            .take()
+            .map(|host| Box::new(host) as Box<dyn core::any::Any + Send>);
+        bundle
+    }
+
+    fn give_back(&mut self, bundle: ServiceBundle) {
+        if let Some(host) = bundle
+            .load
+            .and_then(|load| load.downcast::<ModuleHost>().ok())
+        {
+            self.host = Some(*host);
+        }
+        self.back = true;
+    }
+}
+
+/// Plays one lot of service of the main track, lent what `lender` holds, until it came back.
+fn one_lot(conductor: &mut FrameConductor, scheduler: &Scheduler, lender: &mut Lender) -> Outcome {
+    lender.asked = true;
+    lender.back = false;
+    let mut failed = None;
+    let came = until(
+        || match conductor.cycle(scheduler, lender, scheduler.clock().now()) {
+            Ok(_) => lender.back && conductor.in_flight() == 0,
+            Err(error) => {
+                failed = Some(error);
+                true
+            }
+        },
+    );
+    match failed {
+        Some(error) => Err(error.into()),
+        None if came => Ok(()),
+        None => Err("the lot of service never came back".into()),
+    }
+}
+
+static LENT_SEEN: DueSeen = DueSeen::new();
+static LENT: Timed = Timed {
+    seen: &LENT_SEEN,
+    delay: FAR,
+};
+static P_LENT: PresentModule = present("due_lent", &[], &LENT);
+
+/// Node S3, in a lot of the main track lent the host, puts the nearest due of the modules in the
+/// load of the main track; in a lot that came without the host, it puts none there — not the
+/// due of a lot before — and says it in the journal.
+#[test]
+fn the_service_node_writes_the_modules_due() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_LENT], true, &scheduler, &commands)?;
+    let track_world = world()?;
+    let recipe = host.launch_recipe(launch_target(&track_world)?, 0)?;
+    let service = recipe
+        .compile(
+            &scheduler.graph_compiler(),
+            StepTemplate::ordinary(),
+            ServiceTemplate::main(Arc::clone(&commands), scheduler.clock()),
+            None,
+        )?
+        .service
+        .ok_or("the graph of service")?
+        .bind()
+        .map_err(|refused| refused.error)?;
+    host.board().give_recipe_back(recipe);
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    install_launch(&mut host, &mut ctx)?;
+    LENT_SEEN.give(1);
+    let opener = LENT_SEEN.opener()?;
+    opener.request_service();
+    assert_eq!(serve(&mut host, &mut ctx).served, 1);
+    let due = LENT_SEEN.last_due().ok_or("the service gave a due")?;
+    assert_eq!(host.service_due(), Some(due));
+
+    let settings = FrameSettings::default();
+    let window = core::num::NonZeroUsize::new(settings.wait_precision_window)
+        .ok_or("a window of no wake")?;
+    let attached =
+        scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
+    let waiter = Box::new(ParkWaiter::new(scheduler.clock(), NanoDuration(0), window));
+    let mut conductor = FrameConductor::new(
+        &settings,
+        waiter,
+        attached,
+        &scheduler,
+        ConductorDrive::Owned,
+    )?;
+    let spec = TrackSpec {
+        name: t3dd_collections::intern(MAIN_NAME)?,
+        rate: Rate::whole(MAIN_HZ),
+        step_mode: StepMode::Fixed,
+        paused: true,
+        role: TrackRole::Authority,
+    };
+    let graphs = TrackGraphs {
+        step: idle_steps(&scheduler)?,
+        service,
+        more: Vec::new(),
+    };
+    let track = conductor.add_track(&scheduler, spec, track_world, graphs)?;
+    assert_eq!(conductor.main_track(), Some(track));
+    let modules_due = |conductor: &mut FrameConductor| {
+        conductor
+            .main_service_load()
+            .and_then(|load| load.modules_due)
+    };
+
+    // A lot lent the host: the due the module holds.
+    let mut lender = Lender {
+        host: Some(host),
+        asked: false,
+        back: false,
+    };
+    one_lot(&mut conductor, &scheduler, &mut lender)?;
+    let host = lender.host.take().ok_or("the host came back")?;
+    assert_eq!(host.service_due(), Some(due), "the due is still held");
+    assert_eq!(modules_due(&mut conductor), Some(due), "node S3 wrote it");
+
+    // A lot that came without the host: no due, not the one of the lot before, and the journal
+    // says it.
+    let after = t3dd_journal::newest_sequence();
+    one_lot(&mut conductor, &scheduler, &mut lender)?;
+    assert_eq!(modules_due(&mut conductor), None, "no due without the host");
+    let said = format!(
+        "module.host_not_lent: a lot of the main track {}",
+        track.to_raw()
+    );
+    assert_eq!(journal_lines_after(after, &said)?, 1);
+
+    drop(conductor);
+    drop(opener);
+    scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
