@@ -1746,10 +1746,19 @@ fn a_memory_setting_changed_while_running_reaches_the_device() -> Outcome {
     let lowered = GpuMemorySettings {
         warning_permille: *GpuMemorySettings::WARNING_PERMILLE_RANGE.start(),
         critical_permille: *GpuMemorySettings::CRITICAL_PERMILLE_RANGE.start(),
+        ..GpuMemorySettings::default()
     };
     carry_memory_setting(device, &lowered);
     device.serve_objects();
     assert_eq!(device.memory_status().pressure, MemoryPressure::Critical);
+    // The page of the resources listed: opened with its default, then taken at once.
+    assert_eq!(device.list_limit(), GpuMemorySettings::default().list_limit);
+    let paged = GpuMemorySettings {
+        list_limit: *GpuMemorySettings::LIST_LIMIT_RANGE.start(),
+        ..GpuMemorySettings::default()
+    };
+    carry_memory_setting(device, &paged);
+    assert_eq!(device.list_limit(), paged.list_limit);
     // A set that takes effect elsewhere changes nothing of the device.
     carry_memory_setting(device, &GpuSettings::default());
     assert_eq!(device.objects.dedicated_min_bytes(), set);

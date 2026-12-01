@@ -13,7 +13,7 @@
 //! what the engine itself took: the heaps it made and the resources of their own allocation,
 //! counted at their creation and at their release (one atomic add each, off the frame).
 
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use crate::backend::objects::MemoryReading;
 use crate::device::GpuDevice;
@@ -113,6 +113,9 @@ pub(crate) struct MemoryBudget {
     /// The warning threshold in the low 32 bits, the critical one in the high: written and
     /// read as one, so that a service point never classes on an old one and a new one.
     thresholds: AtomicU64,
+    /// `gpu.memory.list_limit`: the page of the commands that list the resources, read by them
+    /// alone, off the frame.
+    list_limit: AtomicU32,
     /// For the tests: what a change of the thresholds runs once its word is written, once.
     #[cfg(test)]
     after_thresholds: OnceStep<MemoryBudget>,
@@ -127,6 +130,7 @@ impl MemoryBudget {
             taken: AtomicU64::new(0),
             pressure: AtomicU8::new(MemoryPressure::Normal as u8),
             thresholds: AtomicU64::new(thresholds_of(settings)),
+            list_limit: AtomicU32::new(settings.list_limit),
             #[cfg(test)]
             after_thresholds: OnceStep::new(),
         }
@@ -196,10 +200,23 @@ impl GpuDevice {
         }
     }
 
-    /// Takes the thresholds of `settings` (`gpu.memory.*`, which take effect at once): the
-    /// pressure is classed against them from the next service point on, both together.
+    /// Takes the settings `gpu.memory.*`, which take effect at once: the pressure is classed
+    /// against the two thresholds from the next service point on, both together; the next
+    /// page of the resources listed takes `gpu.memory.list_limit`.
     pub fn set_memory_settings(&self, settings: &GpuMemorySettings) {
-        self.objects.budget.set_thresholds(settings);
+        let budget = &self.objects.budget;
+        budget.set_thresholds(settings);
+        // Relaxed: a value of a setting, read alone by the next command.
+        budget
+            .list_limit
+            .store(settings.list_limit, Ordering::Relaxed);
+    }
+
+    /// `gpu.memory.list_limit` as the device took it last: the entries of a page of the
+    /// resources listed when the caller asks no size. One atomic load.
+    pub fn list_limit(&self) -> u32 {
+        // Relaxed: a value of a setting, read alone; it orders nothing.
+        self.objects.budget.list_limit.load(Ordering::Relaxed)
     }
 }
 
@@ -249,6 +266,7 @@ mod tests {
             let settings = GpuMemorySettings {
                 warning_permille,
                 critical_permille,
+                ..GpuMemorySettings::default()
             };
             assert_eq!(
                 thresholds_in(thresholds_of(&settings)),
@@ -262,6 +280,7 @@ mod tests {
         let settings = |(warning_permille, critical_permille)| GpuMemorySettings {
             warning_permille,
             critical_permille,
+            ..GpuMemorySettings::default()
         };
         let (before, after) = (settings(BEFORE), settings(AFTER));
         let of = |settings: &GpuMemorySettings| {
