@@ -694,12 +694,14 @@ impl RunningModule for Running {
         let Some(live) = &mut self.live else {
             return;
         };
-        live.objects.serve(&live.device, ctx);
-        let Ok(mut state) = ctx.world.resource_mut::<GpuState>() else {
-            return;
-        };
-        if let Some(number) = state.reread_due() {
-            live.read_again(&mut state, number);
+        // The state, found once per service point: what the objects and the reading of the
+        // adapters take, each marking it written only when it writes.
+        let mut state = ctx.world.resource_mut::<GpuState>().ok();
+        live.objects.serve(&live.device, state.as_mut());
+        if let Some(state) = &mut state
+            && let Some(number) = state.reread_due()
+        {
+            live.read_again(state, number);
         }
     }
 

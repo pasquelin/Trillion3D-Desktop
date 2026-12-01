@@ -10,8 +10,9 @@
 
 use t3dd_base::EngineError;
 use t3dd_command::EVENT_PAYLOAD_WORDS;
+use t3dd_ecs::ResourceWrite;
 use t3dd_journal::journal;
-use t3dd_module::{FactOutbox, PrepareContext, ServiceContext, TopicEmitter};
+use t3dd_module::{FactOutbox, PrepareContext, TopicEmitter};
 use t3dd_settings::FactValue;
 use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
 
@@ -68,9 +69,15 @@ impl ObjectService {
     /// Serves the objects of `device` once: the service point of the device; then the budget
     /// it read published again when it changed; then, each at most once, the pressure it
     /// classed anew, the trim of a critical pressure it made, and what the trims of the command
-    /// deposited in the state of `ctx` since the last service point, taken. A budget unchanged
-    /// publishes nothing; a publication refused is said in the journal of the module.
-    pub(crate) fn serve(&self, device: &GpuDevice, ctx: &mut ServiceContext<'_>) {
+    /// deposited in `state` since the last service point, taken. `state` is the state of the
+    /// module the service point found, `None` when the world gives none: the objects are served
+    /// and nothing is taken. The state is marked written only when a deposit is taken. A budget
+    /// unchanged publishes nothing; a publication refused is said in the journal of the module.
+    pub(crate) fn serve(
+        &self,
+        device: &GpuDevice,
+        state: Option<&mut ResourceWrite<'_, GpuState>>,
+    ) {
         let report = device.serve_objects();
         if let Some(budget) = report.budget.budget_bytes {
             let published = self
@@ -92,7 +99,7 @@ impl ObjectService {
             self.trimmed
                 .emit(trimmed_words(report.trim, TRIMMED_UNDER_PRESSURE));
         }
-        let Ok(mut state) = ctx.world.resource_mut::<GpuState>() else {
+        let Some(state) = state else {
             return;
         };
         // Read before it is taken: a service point the command deposited nothing for leaves
@@ -101,7 +108,6 @@ impl ObjectService {
             return;
         }
         let trims = core::mem::take(&mut state.asked.trims);
-        drop(state);
         self.trimmed.emit(trimmed_words(trims, TRIMMED_BY_COMMAND));
     }
 }
