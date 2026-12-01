@@ -23,6 +23,11 @@
 //! that it costs nothing per service point however long it is kept: the release of its last
 //! dependant puts it back aside, one push.
 //!
+//! **Who asks the service point.** On the device of a module, a destruction accepted asks the
+//! service of the module, and so does a service point that moved a request forward (an object
+//! released, a case nulled) while some wait: at most two asks per request. One that moved
+//! nothing asks nothing, so that no service point turns in a loop on what waits for the card.
+//!
 //! **The places.** Each request takes one place of `gpu.retire.capacity` at its destruction
 //! and keeps it until it leaves, wherever it waits; a destruction that finds no place is
 //! refused at once (`gpu.retire_full`). Both queues hold as many requests as there are
@@ -38,14 +43,17 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_base::RawHandle;
 use t3dd_collections::{BoundedQueue, NameId};
 use t3dd_journal::journal;
+use t3dd_module::ServiceRequester;
 
-use crate::backend::objects::NativeSlot;
+use crate::backend::objects::{NativeSlot, NotYet, Released};
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::binding::{SamplerDesc, ViewResource};
 use crate::device::GpuDevice;
 use crate::memory::budget::{BudgetChange, MemoryBudget, MemoryPressure};
 use crate::memory::heap::{HeapBlocks, TrimReport, account_and_name};
-use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind};
+use crate::memory::kinds::{
+    BufferDesc, BufferUsage, DeviceObject, MemoryKind, TextureFormat, TextureUsage,
+};
 use crate::memory::suballoc::Range;
 use crate::memory::upload_ring::UploadRing;
 use crate::model::capability::GpuCapabilities;
@@ -101,7 +109,7 @@ pub(crate) enum Backing {
     Block(Range),
 }
 
-/// What a table keeps of a buffer or a texture, for the commands and the release.
+/// What the tables of buffers and of textures keep alike, for the commands and the release.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ResourceInfo {
     /// Its bytes.
@@ -117,6 +125,118 @@ pub(crate) struct ResourceInfo {
     /// What the engine took for it: the footprint the API gives for an allocation of its own,
     /// nothing for a resource in a heap (the heap counts). Its release gives back the same.
     pub(crate) taken: u64,
+}
+
+/// What a slot of a table of resources keeps, the part every resource has read alike: by the
+/// release, which gives its memory back, and by the commands.
+pub(crate) trait KeptResource: Copy {
+    /// The part every resource keeps: a copy, made at a release or at a command, never in a
+    /// frame.
+    fn resource(&self) -> ResourceInfo;
+}
+
+/// What the table of buffers keeps of a buffer: the common part whole, and its uses. The
+/// common part is kept whole: laid flat, its free byte would not hold the uses, and the slot
+/// would weigh the same.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct BufferInfo {
+    /// The common part.
+    pub(crate) resource: ResourceInfo,
+    /// Its uses, as given at its creation.
+    pub(crate) usage: BufferUsage,
+}
+
+impl KeptResource for BufferInfo {
+    fn resource(&self) -> ResourceInfo {
+        self.resource
+    }
+}
+
+/// The shape of a texture given at its creation, each field at the width of its description:
+/// what the creation passes and what `TextureInfo::shape` gives back, never a field of a slot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct TextureShape {
+    /// Its width in texels.
+    pub(crate) width: u32,
+    /// Its height in texels.
+    pub(crate) height: u32,
+    /// Its levels of detail.
+    pub(crate) mips: u32,
+    /// Its layers.
+    pub(crate) layers: u32,
+    /// Its samples per texel.
+    pub(crate) samples: u32,
+    /// Its uses.
+    pub(crate) usage: TextureUsage,
+    /// Its format.
+    pub(crate) format: TextureFormat,
+}
+
+/// What the table of textures keeps of a texture: the fields of the common part and those of
+/// its shape side by side, flat, so that the shape takes the free byte of the common part and
+/// no rounding of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct TextureInfo {
+    bytes: u64,
+    taken: u64,
+    backing: Backing,
+    name: NameId,
+    account: MemoryAccount,
+    kind: MemoryKind,
+    width: u32,
+    height: u32,
+    mips: u32,
+    layers: u32,
+    samples: u32,
+    usage: TextureUsage,
+    format: TextureFormat,
+}
+
+impl TextureInfo {
+    /// The slot of a texture of `resource` and of `shape`.
+    pub(crate) fn new(resource: ResourceInfo, shape: TextureShape) -> Self {
+        Self {
+            bytes: resource.bytes,
+            taken: resource.taken,
+            backing: resource.backing,
+            name: resource.name,
+            account: resource.account,
+            kind: resource.kind,
+            width: shape.width,
+            height: shape.height,
+            mips: shape.mips,
+            layers: shape.layers,
+            samples: shape.samples,
+            usage: shape.usage,
+            format: shape.format,
+        }
+    }
+
+    /// Its shape, as given at its creation.
+    pub(crate) fn shape(&self) -> TextureShape {
+        TextureShape {
+            width: self.width,
+            height: self.height,
+            mips: self.mips,
+            layers: self.layers,
+            samples: self.samples,
+            usage: self.usage,
+            format: self.format,
+        }
+    }
+}
+
+impl KeptResource for TextureInfo {
+    fn resource(&self) -> ResourceInfo {
+        ResourceInfo {
+            bytes: self.bytes,
+            kind: self.kind,
+            account: self.account,
+            name: self.name,
+            backing: self.backing,
+            taken: self.taken,
+        }
+    }
 }
 
 /// What a table keeps of a heap.
@@ -156,6 +276,16 @@ pub(crate) struct ObjectSlots<I> {
     free: BoundedQueue<u32>,
     /// What the commands read, written at a creation and at a release, never in a frame.
     info: Mutex<Vec<Option<I>>>,
+    /// For the tests: what the reading of a slot for the commands runs between its first read
+    /// of the word of a slot held and the lock of the information.
+    #[cfg(test)]
+    pub(crate) after_word: Option<fn(&ObjectSlots<I>, u32)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For the tests: the locks of the information of a table this thread took.
+    pub(crate) static INFO_LOCKS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
 /// The word of a slot of `generation`, in `state`, named by `count` live objects.
@@ -207,6 +337,8 @@ impl<I: Copy> ObjectSlots<I> {
             device: AtomicU32::new(0),
             free,
             info: Mutex::new(Vec::with_capacity(slots)),
+            #[cfg(test)]
+            after_word: None,
         }
     }
 
@@ -222,6 +354,8 @@ impl<I: Copy> ObjectSlots<I> {
     }
 
     fn info(&self) -> std::sync::MutexGuard<'_, Vec<Option<I>>> {
+        #[cfg(test)]
+        INFO_LOCKS.with(|count| count.set(count.get() + 1));
         self.info.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -489,28 +623,70 @@ impl<I: Copy> ObjectSlots<I> {
         let kept = self.info().get_mut(slot).and_then(Option::take);
         let next = handle.generation().get().checked_add(1).unwrap_or(1);
         // Release: the next occupant, published after its take from the free queue, follows
-        // the reading of what this one kept.
+        // the reading of what this one kept. The free word is written before the slot goes
+        // back to the free queue, never after: a command that reads the word again under the
+        // lock of the information (`held_at`, `native_held_at`) then never reads the word of
+        // this occupant with the information of the next.
         self.words[slot].store(word_of(next, FREE, 0), Ordering::Release);
         self.put_back(handle.index());
         kept
     }
 
-    /// What the slot `index` holds, live or retiring: read by the commands, off the frame.
+    /// What the slot `index` holds, live or retiring: read by the commands, off the frame, by
+    /// `reading` (a free slot skipped without the lock).
     pub(crate) fn held_at(&self, index: u32) -> Option<Held<I>> {
-        let slot = widen(index);
-        // Acquire: the information of a slot read held was written before its publication.
-        let word = self.words.get(slot)?.load(Ordering::Acquire);
-        let state = state_of(word);
-        if state == FREE {
-            return None;
-        }
-        let info = self.info().get(slot).copied().flatten()?;
+        let (word, native, info) = self.reading(index, |info| *info)?;
         Some(Held {
             handle: RawHandle::new(index, NonZeroU32::new(generation_of(word))?),
-            retiring: state != LIVE,
+            retiring: state_of(word) != LIVE,
             dependants: narrow(count_of(word)),
+            native,
             info,
         })
+    }
+
+    /// The native slot of what the slot `index` holds, live or retiring: read by the commands,
+    /// off the frame, by `reading`, its information never copied.
+    pub(crate) fn native_held_at(&self, index: u32) -> Option<NativeSlot> {
+        self.reading(index, |_| ()).map(|(_, native, ())| native)
+    }
+
+    /// The slot `index` read for a command, off the frame: its word, its native slot and what
+    /// `read` takes of its information, all of one occupant; none for a slot free, or whose
+    /// information is taken out already.
+    ///
+    /// A first read of the word, without the lock, skips a free slot alone: nothing of the
+    /// answer comes from it. For a slot held, the word is read again under the lock of the
+    /// information, and the answer is made of that second read only: `release` takes the
+    /// information out under that lock before it writes the free word, then gives the slot
+    /// back to the free queue, from which only the next creation takes it; `publish` writes the
+    /// information of the next occupant under that lock before its live word. A word and an
+    /// information read under the lock are therefore those of one occupant.
+    fn reading<R>(&self, index: u32, read: impl FnOnce(&I) -> R) -> Option<(u64, NativeSlot, R)> {
+        let slot = widen(index);
+        let cell = self.words.get(slot)?;
+        // Relaxed: this read decides only to skip a free slot, and orders no other read. A slot
+        // whose publication happens before the call (the task that made it joined before node
+        // S2, or the handle the client received before the command) is read live here or later,
+        // by the coherence of one atomic; one published concurrently may be missed, like a
+        // resource born during the walk.
+        if state_of(cell.load(Ordering::Relaxed)) == FREE {
+            return None;
+        }
+        #[cfg(test)]
+        if let Some(step) = self.after_word {
+            step(self, index);
+        }
+        let infos = self.info();
+        // Acquire: the information of a slot read held was written before its publication.
+        let word = cell.load(Ordering::Acquire);
+        if state_of(word) == FREE {
+            return None;
+        }
+        let read = read(infos.get(slot)?.as_ref()?);
+        let native = self.native(slot);
+        drop(infos);
+        Some((word, native, read))
     }
 }
 
@@ -523,8 +699,23 @@ pub(crate) struct Held<I> {
     pub(crate) retiring: bool,
     /// The live objects that name it.
     pub(crate) dependants: u32,
+    /// Its native slot, as its publication wrote it.
+    pub(crate) native: NativeSlot,
     /// What its table keeps.
     pub(crate) info: I,
+}
+
+impl<I: KeptResource> Held<I> {
+    /// The same, with the part every resource keeps alone.
+    pub(crate) fn common(self) -> Held<ResourceInfo> {
+        Held {
+            handle: self.handle,
+            retiring: self.retiring,
+            dependants: self.dependants,
+            native: self.native,
+            info: self.info.resource(),
+        }
+    }
 }
 
 /// The kind of a request of retirement.
@@ -548,6 +739,9 @@ struct Retired {
 enum Attempt {
     /// Released, or gone already.
     Released,
+    /// The neutral value written into the case of a view or a sampler: tried again aside,
+    /// once the counters read at this writing are reached.
+    Nulled,
     /// Not yet, and it holds nothing behind it: tried again aside.
     Aside,
     /// Named by a dependant: parked out of every queue until the last one leaves.
@@ -561,13 +755,18 @@ enum Attempt {
 pub struct ServiceReport {
     /// The objects released.
     pub released: u32,
-    /// The requests still waiting: while there are some, ask the next service point.
+    /// The cases of views and samplers whose neutral value this service point wrote: each
+    /// object waits for one more release.
+    pub nulled: u32,
+    /// The requests still waiting. A service point that moved one forward (`released` or
+    /// `nulled`) while some wait asks the next one itself, on the device of a module; one that
+    /// moved nothing asks nothing: what waits only for the card is asked again by what sees the
+    /// card reach it.
     pub waiting: u32,
     /// What the reading of the budget changed.
     pub budget: BudgetChange,
     /// The empty blocks given back under a critical pressure, and those whose destruction was
-    /// refused. No event says it yet (`gpu.memory.trimmed` waits until a running module may
-    /// emit one): it is read here.
+    /// refused. No event says it yet: it is read here.
     pub trim: TrimReport,
 }
 
@@ -578,9 +777,9 @@ pub(crate) struct DeviceObjects {
     /// The sizes it opened with.
     pub(crate) sizes: ObjectSizes,
     /// Its buffers.
-    pub(crate) buffers: ObjectSlots<ResourceInfo>,
+    pub(crate) buffers: ObjectSlots<BufferInfo>,
     /// Its textures.
-    pub(crate) textures: ObjectSlots<ResourceInfo>,
+    pub(crate) textures: ObjectSlots<TextureInfo>,
     /// Its heaps, the blocks of its own included.
     pub(crate) heaps: ObjectSlots<HeapInfo>,
     /// Its views, by their case in the resource table.
@@ -610,6 +809,9 @@ pub(crate) struct DeviceObjects {
     /// The request at the head that waits; its lock is held for a whole service point, one at
     /// a time.
     held: Mutex<Option<Retired>>,
+    /// What asks the service of the module whose device this is: none for a device opened
+    /// outside a module, whose owner serves it itself.
+    requester: Option<ServiceRequester>,
 }
 
 impl DeviceObjects {
@@ -654,8 +856,25 @@ impl DeviceObjects {
             waiting_on_views: AtomicU32::new(0),
             last_waiting: AtomicU32::new(0),
             held: Mutex::new(None),
+            requester: None,
             sizes,
         })
+    }
+
+    /// Puts `request` aside, into the place it kept: the queue holds every place, it never
+    /// refuses.
+    fn put_aside(&self, request: Retired) {
+        let _ = self.aside.push(request);
+    }
+
+    /// Asks the service of the module of the device, when it is one's: three atomic operations,
+    /// and a wake only when nothing was asked yet. No allocation, no lock. Every path that
+    /// queues a request of retirement, or puts one back aside, outside a service point calls it
+    /// after the request is in, never before, so that the service it runs sees the request.
+    pub(crate) fn ask_service(&self) {
+        if let Some(requester) = &self.requester {
+            requester.request();
+        }
     }
 
     /// From this size on, a resource has an allocation of its own.
@@ -665,8 +884,12 @@ impl DeviceObjects {
     }
 
     /// One object that named the object of `kind` and `handle` is released: an object parked
-    /// on its dependants whose last one this was goes back aside, into the place it kept. From
-    /// any thread; one atomic subtraction, and one push for the last one of a parked object.
+    /// on its dependants whose last one this was goes back aside, into the place it kept, and
+    /// asks the service of the module, which gives it back. Outside a service point (a creation
+    /// refused, which gives its dependant back), that ask is the only one; inside one, it falls
+    /// with the ask of the service point for what is left, on the same word, and runs no lot
+    /// more. From any thread; one atomic subtraction, and for the last one of a parked object
+    /// one push and the three atomic operations of the ask.
     pub(crate) fn dependant_left(&self, kind: RetiredKind, handle: RawHandle) {
         let returned = match kind {
             RetiredKind::Buffer => self.buffers.drop_dependant(handle),
@@ -680,8 +903,8 @@ impl DeviceObjects {
                 // departure followed, so it never goes under zero.
                 self.waiting_on_views.fetch_sub(1, Ordering::Relaxed);
             }
-            // It kept its place: the queue holds every place, it never refuses.
-            let _ = self.aside.push(Retired { kind, handle });
+            self.put_aside(Retired { kind, handle });
+            self.ask_service();
         }
     }
 }
@@ -724,6 +947,16 @@ pub(crate) fn retired_of(resource: ViewResource) -> (RetiredKind, RawHandle) {
 }
 
 impl GpuDevice {
+    /// Gives the device what asks the service of its module, once, just after its opening and
+    /// before it is shared: from then on a destruction asks it, so does a service point that
+    /// moved a request forward while some wait, and so does every other path that queues a
+    /// request or puts one back aside outside a service point (an object parked on its
+    /// dependants given back by a creation refused, a block its first range refused). A device
+    /// opened outside a module has none; its owner serves it itself.
+    pub(crate) fn set_service_requester(&mut self, requester: ServiceRequester) {
+        self.objects.requester = Some(requester);
+    }
+
     /// The buffers and textures retiring that wait on their views, at no cost per service
     /// point: `retire.waiting_on_views` of `gpu.status`. One atomic load.
     pub fn waiting_on_views(&self) -> u32 {
@@ -761,8 +994,10 @@ impl GpuDevice {
     /// a resource still named waits on them, at no cost per service point. In this order: its
     /// place is taken, its word marked, the realization told (`retire`), and only then its
     /// request enters the queue of retirements, so that no service point asks the release of
-    /// an object the realization has not marked. No lock, no allocation: one compare-exchange
-    /// for its place, one on the word of its handle, one indirect call, one push.
+    /// an object the realization has not marked. Accepted, it asks the service of the module of
+    /// the device, when it is one's. No lock, no allocation: one compare-exchange for its place,
+    /// one on the word of its handle, one indirect call, one push, and the three atomic
+    /// operations of the ask, with a wake only when nothing was asked yet.
     ///
     /// # Errors
     ///
@@ -797,7 +1032,10 @@ impl GpuDevice {
                 }
             }
         }
-        self.retire_object(object)
+        self.retire_object(object)?;
+        // Accepted: the service of the module gives it back once every queue passed it.
+        self.objects.ask_service();
+        Ok(())
     }
 
     /// Destroys `object` as `destroy` does, a block of the device's own heaps included: what
@@ -856,7 +1094,8 @@ impl GpuDevice {
     /// and the pressure classed (the empty blocks given back under a critical one), then the
     /// releases, the requests aside first, then the head of the queue until its first refusal.
     /// An object parked on its dependants is not read. One service point at a time: a second
-    /// call meanwhile returns at once. No allocation.
+    /// call meanwhile returns at once. On the device of a module, it asks the next one when it
+    /// moved a request forward while some wait. No allocation.
     pub fn serve_objects(&self) -> ServiceReport {
         let objects = &self.objects;
         let mut held = match objects.held.try_lock() {
@@ -888,20 +1127,22 @@ impl GpuDevice {
             match self.attempt(request) {
                 Attempt::Released => report.released += 1,
                 Attempt::Parked => {}
-                Attempt::Aside | Attempt::Waiting => {
-                    // It holds a place: the queue holds every place, it never refuses.
-                    let _ = objects.aside.push(request);
+                Attempt::Nulled => {
+                    report.nulled += 1;
+                    objects.put_aside(request);
                 }
+                Attempt::Aside | Attempt::Waiting => objects.put_aside(request),
             }
         }
         while let Some(request) = held.take().or_else(|| objects.retiring.pop()) {
             match self.attempt(request) {
                 Attempt::Released => report.released += 1,
                 Attempt::Parked => {}
-                Attempt::Aside => {
-                    // It holds a place: the queue holds every place, it never refuses.
-                    let _ = objects.aside.push(request);
+                Attempt::Nulled => {
+                    report.nulled += 1;
+                    objects.put_aside(request);
                 }
+                Attempt::Aside => objects.put_aside(request),
                 Attempt::Waiting => {
                     *held = Some(request);
                     break;
@@ -919,6 +1160,12 @@ impl GpuDevice {
         objects
             .last_waiting
             .store(report.waiting, Ordering::Relaxed);
+        // What moved forward asks the next service point for what is left: each request is
+        // nulled at most once and released once, so at most two asks per request. What only
+        // waits for the card asks nothing here, so that no service point turns in a loop.
+        if report.released.saturating_add(report.nulled) != 0 && report.waiting != 0 {
+            objects.ask_service();
+        }
         report
     }
 
@@ -958,21 +1205,24 @@ impl GpuDevice {
                 objects.waiting_on_views.fetch_sub(1, Ordering::Relaxed);
             }
         }
-        if self.backend_ref().release(native).is_err() {
-            return match request.kind {
-                RetiredKind::View | RetiredKind::Sampler => Attempt::Aside,
-                RetiredKind::Buffer | RetiredKind::Texture | RetiredKind::Heap => Attempt::Waiting,
-            };
+        let case = matches!(request.kind, RetiredKind::View | RetiredKind::Sampler);
+        match self.backend_ref().release(native) {
+            Ok(Released::Gone) => {}
+            Ok(Released::Nulled) if case => return Attempt::Nulled,
+            Err(NotYet) if case => return Attempt::Aside,
+            // An object without a case said nulled breaks the contract of the realization: it
+            // waits at the head, never released on that word.
+            Ok(Released::Nulled) | Err(NotYet) => return Attempt::Waiting,
         }
         match request.kind {
             RetiredKind::Buffer => {
                 if let Some(info) = objects.buffers.release(handle) {
-                    self.give_backing(info);
+                    self.give_backing(info.resource());
                 }
             }
             RetiredKind::Texture => {
                 if let Some(info) = objects.textures.release(handle) {
-                    self.give_backing(info);
+                    self.give_backing(info.resource());
                 }
             }
             RetiredKind::Heap => {
@@ -995,4 +1245,4 @@ impl GpuDevice {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

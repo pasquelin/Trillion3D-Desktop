@@ -3,6 +3,8 @@
 //! here when something changes (the installation, a new reading of the adapters), off the
 //! frame: a command reads a copy, and nothing is computed per image.
 
+use std::sync::{Arc, Weak};
+
 use t3dd_base::HasErrorCode;
 use t3dd_ecs::{Resource, ResourceSet};
 use t3dd_module::ServiceRequester;
@@ -10,6 +12,7 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::commands::MODULE_NAME;
 use crate::device::GpuDevice;
+use crate::memory::heap::TrimReport;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
@@ -28,6 +31,9 @@ const STATE_OFF: &str = "off";
 pub(crate) const STATE_BLOCKED: &str = "blocked";
 /// Fixed (format): why a host opens no device.
 const OFF_DETAIL: &str = "gpu.headless is none: no device in a host without a window";
+/// Fixed (format): why the state of the module reaches no device once the module that owned it
+/// is gone: what `gpu.status` says then, and what the commands of the device refuse with.
+pub(crate) const CLOSED_DETAIL: &str = "the device of the module gpu is closed";
 /// Fixed (format): what `gpu.status` says of a fact `os.version` absent.
 const OS_VERSION_ABSENT: &str = "absent";
 /// Fixed (format): the verdict of an adapter at the floor, and under it.
@@ -73,7 +79,9 @@ pub(crate) struct ChoiceFallback {
 #[reflect(name = "gpu.status_result", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct GpuStatus {
-    /// `open`, `off` (no device in this host) or `blocked`.
+    /// `open`, `off` or `blocked`. `off` says no device to read: none in this host
+    /// (`gpu.headless = none`), or the device closed, the module that owned it gone; `detail`
+    /// says which.
     #[reflect(trusted)]
     pub(crate) state: String,
     /// Off, why; blocked, the capability it misses (`gpu.adapter`), its reason said by the host
@@ -103,6 +111,18 @@ pub(crate) struct GpuStatus {
     /// itself is read by `setting.fact.list`.
     #[reflect(trusted)]
     pub(crate) os_version: String,
+    /// The retirement of the objects of the device, read on it at the call.
+    pub(crate) retire: RetireStatus,
+}
+
+/// The retirement of the objects of the device, as `gpu.status` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.retire_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct RetireStatus {
+    /// The buffers and textures destroyed that wait on their views, which hold them until they
+    /// are destroyed too; 0 without a device.
+    pub(crate) waiting_on_views: u32,
 }
 
 /// One adapter, as `gpu.adapter.list` says it.
@@ -252,10 +272,15 @@ pub(crate) struct Asked {
     pub(crate) reread: u64,
     /// What asks the service of the module: held here for its commands.
     pub(crate) requester: Option<ServiceRequester>,
+    /// What the trims of `gpu.memory.trim` did since the last service point, which takes it:
+    /// the sum of their bytes given back, and the blocks the last one saw refused (each trim
+    /// takes again every block refused before it); nothing when there was none.
+    pub(crate) trims: TrimReport,
 }
 
 /// The state of the module `gpu`, as its commands read it: what the device and the adapters
-/// were at the last change, and what the commands asked.
+/// were at the last change, what the commands asked, and the device itself, which the module
+/// alone owns.
 #[derive(Debug, Reflect, Resource)]
 #[reflect(name = "gpu.state")]
 pub(crate) struct GpuState {
@@ -264,6 +289,19 @@ pub(crate) struct GpuState {
     pub(crate) capabilities: CapabilityList,
     #[reflect(skip)]
     pub(crate) asked: Asked,
+    /// The device of the module, which a command reaches through it: a weak reference, taken
+    /// once at the preparation, that keeps nothing alive; `None` in a host that opens no device.
+    #[reflect(skip)]
+    device: Option<Weak<GpuDevice>>,
+}
+
+/// Why the state reaches no device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoDevice {
+    /// The host opens none (`gpu.headless = none`).
+    NotInThisHost,
+    /// The device of the module is closed: the module that owned it is gone.
+    Closed,
 }
 
 /// The resources of the module `gpu`, for the registry of the types of its world: its state.
@@ -287,14 +325,15 @@ impl GpuState {
             adapters: AdapterList::default(),
             capabilities: CapabilityList::default(),
             asked: Asked::default(),
+            device: None,
         }
     }
 
     /// The state of `device`, open on `system` as `opened` says, and `requester`, what asks
-    /// the service of the module.
+    /// the service of the module. It keeps a weak reference to `device`, which the module owns.
     pub(crate) fn open(
         system: &GpuSystem,
-        device: &GpuDevice,
+        device: &Arc<GpuDevice>,
         opened: OpenedBy,
         requester: ServiceRequester,
     ) -> Self {
@@ -311,6 +350,7 @@ impl GpuState {
                     code: code.as_str().to_owned(),
                 }),
                 os_version: os_version_text(opened.os_version),
+                retire: RetireStatus::default(),
             },
             adapters: AdapterList {
                 adapters: adapter_entries(system, device),
@@ -321,7 +361,40 @@ impl GpuState {
             asked: Asked {
                 reread: 0,
                 requester: Some(requester),
+                trims: TrimReport::default(),
             },
+            device: Some(Arc::downgrade(device)),
+        }
+    }
+
+    /// The device of the module, while it is open: one atomic operation. The caller drops it
+    /// before it returns, and never keeps it.
+    pub(crate) fn device(&self) -> Result<Arc<GpuDevice>, NoDevice> {
+        self.device
+            .as_ref()
+            .ok_or(NoDevice::NotInThisHost)?
+            .upgrade()
+            .ok_or(NoDevice::Closed)
+    }
+
+    /// What `gpu.status` answers now: the copy written at the last change, what waits on its
+    /// views read on the device (0 without it). A copy that says `open` whose device is closed,
+    /// the module that owned it gone, gives the form of a state without a device instead: `off`,
+    /// and why; any other copy is given as it is.
+    pub(crate) fn status_now(&self) -> GpuStatus {
+        match self.device() {
+            Ok(device) => {
+                let mut status = self.status.clone();
+                status.retire.waiting_on_views = device.waiting_on_views();
+                status
+            }
+            Err(NoDevice::Closed) if self.status.state == STATE_OPEN => GpuStatus {
+                state: STATE_OFF.to_owned(),
+                detail: CLOSED_DETAIL.to_owned(),
+                os_version: self.status.os_version.clone(),
+                ..GpuStatus::default()
+            },
+            Err(_) => self.status.clone(),
         }
     }
 

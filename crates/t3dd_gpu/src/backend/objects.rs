@@ -56,6 +56,17 @@ pub struct NativeQueue(pub u32);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct NotYet;
 
+/// What a release did, so that the service point knows it moved a request forward.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Released {
+    /// The object is destroyed, or was already: its slot may be taken again.
+    Gone,
+    /// The neutral value is written into the case of a view or a sampler: the object waits
+    /// for a second call, once the counters read at this writing are reached. Never said of
+    /// an object that has no case.
+    Nulled,
+}
+
 /// Where a native resource is placed: a native heap and an offset in it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct NativePlacement {
@@ -190,15 +201,16 @@ pub trait ObjectBackend: Send + Sync {
 
     /// Releases `slot`, retired, once every queue reached the value `retire` noted on it and
     /// no other object names the slot. A view or a sampler is released in two calls: the
-    /// first writes the neutral value into its case, a later one destroys the object. At the
-    /// service point, in the order of the retirements. A slot of another generation, released
-    /// already, gives `Ok` and nothing is done.
+    /// first writes the neutral value into its case and gives `Released::Nulled`, a later one
+    /// destroys the object and gives `Released::Gone`. Every other object is destroyed in one
+    /// call, `Released::Gone`. At the service point, in the order of the retirements. A slot of
+    /// another generation, released already, gives `Released::Gone` and nothing is done.
     ///
     /// # Errors
     ///
     /// `NotYet` while the proof is missing, and for a slot whose `retire` has not returned
     /// `Ok` (live, or being marked): nothing is released.
-    fn release(&self, slot: NativeSlot) -> Result<(), NotYet>;
+    fn release(&self, slot: NativeSlot) -> Result<Released, NotYet>;
 
     /// Once per service point, before the releases: moves the proof of the releases forward
     /// without ever waiting for the GPU; it reads only what the GPU has already reached.
