@@ -30,8 +30,11 @@ Without the option nothing is written and nothing allocated.
 
 ## What it shows
 
-- **The header** (`src/shell.rs`): the mark, and at its end the readout of the engine (images a
-  second and time of an image while images follow one another, « au repos » at rest), the project,
+- **The header** (`src/shell.rs`): the mark, and at its end the readout of the engine, as the web
+  editor's (« 96 FPS · RAM 180 Mio »: the images drawn a second over the last period, 200 ms by
+  default, `--readout-period`; « – FPS » after a period without an image, the editor drawing
+  nothing at rest; then the memory the program holds; the memory of the graphics card is not read
+  yet), written over each image without painting the header again, the project,
   the scene and the settings. The menus are never drawn in the window: they are the menus of the
   system on every system (`muda`, `src/sysmenu.rs`; on macOS the bar of menus of the system),
   built from one table (`shell::MENUS`), each row a command of the registry. What the window of the

@@ -400,8 +400,6 @@ impl Line {
 /// What the frame shows of the state of the editor and of the engine.
 pub(crate) struct FrameState<'a> {
     pub(crate) editor: &'a Editor,
-    /// The readout of the engine: images a second, time of an image.
-    pub(crate) readout: &'a str,
     /// The name of the project, of the scene.
     pub(crate) project: &'a str,
     pub(crate) scene: &'a str,
@@ -492,10 +490,15 @@ pub(crate) fn project_ask(line: usize, recent: usize) -> Option<ProjectAsk> {
     }
 }
 
-/// Paints the header at `rect` (§1.3): the mark, and at its end the readout, the project, the
-/// scene and the settings. What the window of the system offers (full screen, minimize, close,
-/// quit, the menus) is not drawn again.
-pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &FrameState<'_>) {
+/// Paints the header at `rect` (§1.3): the mark, and at its end the project, the scene and the
+/// settings; gives where the readout goes, before the project. What the window of the system
+/// offers (full screen, minimize, close, quit, the menus) is not drawn again.
+pub(crate) fn header(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    rail: i64,
+    state: &FrameState<'_>,
+) -> ReadoutPlace {
     paint.fill(rect, theme::CHASSIS);
     let look = paint.inputs.look;
     let row = Rect::new(rect.x, rect.y, rect.width, WindowHead::height(&look));
@@ -580,13 +583,33 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         chooser.control(),
         (Some(Icon::Folder), state.project),
     );
-    right = chooser.x - between;
-    paint.write_right(
-        (right, row.y, row.height),
-        READOUT_STYLE,
-        theme::TEXT,
-        state.readout,
-    );
+    ReadoutPlace {
+        right: chooser.x - between,
+        y: row.y,
+        height: row.height,
+    }
+}
+
+/// Where the readout of the engine ends in the header, at the right of its row: it is written
+/// over each image as it changes ([`draw_readout`]), never painted with the rest of the header.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadoutPlace {
+    pub(crate) right: i64,
+    pub(crate) y: i64,
+    pub(crate) height: i64,
+}
+
+/// Writes the readout `words` at its place `at` of `canvas`, over the header painted without it.
+/// Cost: one line of text, its glyphs already drawn once; no allocation.
+pub(crate) fn draw_readout(
+    canvas: &mut crate::canvas::Canvas,
+    text: &crate::text::Text,
+    at: ReadoutPlace,
+    words: &str,
+) {
+    let top = text.centred(READOUT_STYLE, at.y, at.height);
+    let x = at.right - text.width(READOUT_STYLE, words);
+    text.draw(canvas, (x, top), READOUT_STYLE, theme::TEXT, words);
 }
 
 /// The readout of the engine in the header: 13 points, its digits at one width, as the web

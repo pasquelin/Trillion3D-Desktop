@@ -29,6 +29,11 @@ const DEFAULT_ZOOM: f64 = 1.0;
 /// Default: the folder of the project the files show, the sample beside the preview.
 const DEFAULT_PROJECT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sample-project");
 
+/// Default: how often the readout of the header is worked out again while images are drawn, in
+/// milliseconds: the figure moves as a person sees a rate move; past one period without an
+/// image, it gives the dash.
+const DEFAULT_READOUT_PERIOD_MS: f64 = 200.0;
+
 /// The help the preview prints for `--help`.
 const USAGE: &str = "\
 p2-apercu: a window that shows the world of the engine in 3D, drawn on the processor (the engine
@@ -82,6 +87,10 @@ Options:
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored
                      meanwhile
+  --readout-period <ms>
+                     how often the readout of the header (images a second, memory) is worked
+                     out again while images are drawn (default 200); a period without an image
+                     shows « – FPS »
   --events-log <path>
                      write to <path> one line a fact, the milliseconds since the opening first:
                      each event a window gets from the system, each row of the bar of menus the
@@ -142,6 +151,8 @@ pub(crate) struct Options {
     pub(crate) panels: Vec<crate::session::PanelId>,
     /// Where the journal of the events is written, if it is.
     pub(crate) events_log: Option<PathBuf>,
+    /// How often the readout of the header is worked out again, in milliseconds.
+    pub(crate) readout_period_ms: f64,
 }
 
 /// What the command line asks.
@@ -187,6 +198,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         window: None,
         panels: Vec::new(),
         events_log: None,
+        readout_period_ms: DEFAULT_READOUT_PERIOD_MS,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -277,6 +289,9 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
                 options.snapshot = Some(PathBuf::from(path));
+            }
+            "--readout-period" => {
+                options.readout_period_ms = positive(&name, arguments.next())?;
             }
             "--events-log" => {
                 let path = arguments

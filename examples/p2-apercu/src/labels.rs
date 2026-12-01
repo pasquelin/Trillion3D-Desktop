@@ -396,10 +396,13 @@ pub(crate) enum Label {
     ChooseEntity,
     ChooseFolder,
     SortFolders,
-    // The readout of the engine in the header.
+    // The readout of the engine in the header, and the units of a size (`units` of `common.json`).
     PerSecond,
-    Milliseconds,
-    AtRest,
+    ReadoutMemory,
+    UnitByte,
+    UnitKibibyte,
+    UnitMebibyte,
+    UnitGibibyte,
     // The panels.
     PanelPlace,
     PanelOutline,
@@ -1210,8 +1213,13 @@ impl Label {
             L::ChooseFolder => ["Choisir un dossier", "Choose a folder", "Ordner wählen", "Elegir una carpeta", "फ़ोल्डर चुनें", "Pilih folder", "Scegli una cartella", "フォルダーを選ぶ", "폴더 선택", "Escolher uma pasta", "Выбрать папку", "Klasör seç", "Chọn thư mục", "选择文件夹", "اختيار مجلد"],
             L::SortFolders => ["Changer l'ordre", "Change the order", "Reihenfolge ändern", "Cambiar el orden", "क्रम बदलें", "Ubah urutan", "Cambia l'ordine", "並び順を変える", "순서 바꾸기", "Mudar a ordem", "Изменить порядок", "Sırayı değiştir", "Đổi thứ tự", "更改顺序", "تغيير الترتيب"],
             L::PerSecond => ["FPS"; 15],
-            L::Milliseconds => ["ms", "ms", "ms", "ms", "मि.से.", "md", "ms", "ミリ秒", "ms", "ms", "мс", "ms", "ms", "毫秒", "مللي ث"],
-            L::AtRest => ["au repos", "at rest", "in Ruhe", "en reposo", "विश्राम में", "diam", "a riposo", "待機中", "대기 중", "em repouso", "в покое", "beklemede", "đang nghỉ", "空闲", "في السكون"],
+            // The memory the program holds: the word the maintainer asked, the same in every
+            // language, as the web writes « GPU » and « JS » in all of them.
+            L::ReadoutMemory => ["RAM"; 15],
+            L::UnitByte => ["o", "B", "B", "B", "B", "B", "B", "B", "B", "B", "Б", "B", "B", "B", "بايت"],
+            L::UnitKibibyte => ["Kio", "KiB", "KiB", "KiB", "KiB", "KiB", "KiB", "KiB", "KiB", "KiB", "КиБ", "KiB", "KiB", "KiB", "كيبي بايت"],
+            L::UnitMebibyte => ["Mio", "MiB", "MiB", "MiB", "MiB", "MiB", "MiB", "MiB", "MiB", "MiB", "МиБ", "MiB", "MiB", "MiB", "ميبي بايت"],
+            L::UnitGibibyte => ["Gio", "GiB", "GiB", "GiB", "GiB", "GiB", "GiB", "GiB", "GiB", "GiB", "ГиБ", "GiB", "GiB", "GiB", "جيبي بايت"],
             L::PanelPlace => ["Placer des acteurs", "Place actors", "Akteure platzieren", "Colocar actores", "एक्टर रखें", "Tempatkan aktor", "Posiziona attori", "アクターを配置", "액터 배치", "Posicionar atores", "Размещение акторов", "Aktör yerleştir", "Đặt tác nhân", "放置角色", "وضع الممثلين"],
             L::PanelOutline => ["Organiseur", "Organiser", "Organisator", "Organizador", "संयोजक", "Pengatur", "Organizzatore", "オーガナイザー", "정리 도구", "Organizador", "Органайзер", "Düzenleyici", "Bộ sắp xếp", "整理器", "المنظِّم"],
             L::PanelDetails => ["Détails", "Details", "Details", "Detalles", "विवरण", "Detail", "Dettagli", "詳細", "세부 정보", "Detalhes", "Сведения", "Ayrıntılar", "Chi tiết", "详细信息", "التفاصيل"],
