@@ -73,6 +73,12 @@ pub(crate) struct HeapBlocks {
     pub(crate) refuse_new_take: AtomicBool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// For the tests: the locks of the blocks this thread took.
+    pub(crate) static BLOCK_LOCKS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
 /// What a trim gave back: what `gpu.memory.trim` answers.
 #[t3dd_command::command_result]
 #[reflect(name = "gpu.trim_report", default)]
@@ -239,6 +245,8 @@ impl HeapBlocks {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BlockSet> {
+        #[cfg(test)]
+        BLOCK_LOCKS.with(|count| count.set(count.get() + 1));
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

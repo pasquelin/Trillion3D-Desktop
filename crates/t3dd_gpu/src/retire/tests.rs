@@ -23,7 +23,7 @@ use crate::commands::memory::{
 };
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
-use crate::memory::heap::{TrimReport, named_part};
+use crate::memory::heap::{BLOCK_LOCKS, TrimReport, named_part};
 use crate::memory::kinds::{
     BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, ResourceState,
     TextureDesc, TextureFormat, TextureUsage,
@@ -879,7 +879,10 @@ fn view_keeps_its_resource_and_heap_its_placed_resources() {
         .unwrap_or_else(|| panic!("the buffer is kept by its view"));
     assert!(entry.retiring);
     assert_eq!(entry.held_by, 1);
-    assert_eq!(entry.placement, Some(Placement { heap, offset: 0 }));
+    assert_eq!(
+        device.placement(DeviceObject::Buffer(placed)),
+        Some(Placement { heap, offset: 0 })
+    );
     assert!(device.resource(DeviceObject::Heap(heap)).is_some());
     device
         .destroy(DeviceObject::View(view))
@@ -975,7 +978,7 @@ fn small_resources_share_a_block_and_large_ones_have_their_own() {
     let large = device
         .create_buffer(&buffer_desc(own_bytes(&device)), None)
         .unwrap_or_else(|error| panic!("a large buffer: {error}"));
-    let placement = |object| device.resource(object).and_then(|entry| entry.placement);
+    let placement = |object| device.placement(object);
     let (Some(first), Some(second)) = (
         placement(DeviceObject::Buffer(first)),
         placement(DeviceObject::Texture(second)),
@@ -1017,8 +1020,7 @@ fn a_range_given_back_is_taken_before_a_new_block() {
     assert_eq!(device.memory_report().blocks, 2, "no third block");
     let heap_of = |buffer| {
         device
-            .resource(DeviceObject::Buffer(buffer))
-            .and_then(|entry| entry.placement)
+            .placement(DeviceObject::Buffer(buffer))
             .map(|placement| placement.heap)
     };
     assert_eq!(heap_of(again), heap_of(first[0]));
@@ -1102,8 +1104,7 @@ fn placed_resources_follow_the_footprint() {
         .iter()
         .map(|&(buffer, footprint)| {
             let placement = device
-                .resource(DeviceObject::Buffer(buffer))
-                .and_then(|entry| entry.placement)
+                .placement(DeviceObject::Buffer(buffer))
                 .unwrap_or_else(|| panic!("a small buffer is in a block"));
             (placement.offset, footprint.bytes)
         })
@@ -2852,10 +2853,9 @@ fn a_resource_no_empty_block_holds_takes_its_own_allocation() {
         let buffer = device
             .create_buffer(&buffer_desc(bytes), None)
             .unwrap_or_else(|error| panic!("a buffer of its own: {error}"));
-        let entry = device
-            .resource(DeviceObject::Buffer(buffer))
-            .unwrap_or_else(|| panic!("the buffer is listed"));
-        assert_eq!(entry.placement, None, "an allocation of its own");
+        let object = DeviceObject::Buffer(buffer);
+        assert!(device.resource(object).is_some(), "the buffer is listed");
+        assert_eq!(device.placement(object), None, "an allocation of its own");
     }
     // No block was born.
     assert_eq!(device.memory_report().blocks, 0);
@@ -2868,8 +2868,7 @@ fn a_block_of_the_device_is_neither_placed_in_nor_destroyed() {
         .create_buffer(&buffer_desc(4_096), None)
         .unwrap_or_else(|error| panic!("a small buffer: {error}"));
     let block = device
-        .resource(DeviceObject::Buffer(small))
-        .and_then(|entry| entry.placement)
+        .placement(DeviceObject::Buffer(small))
         .unwrap_or_else(|| panic!("a small buffer lives in a block"));
     let placed = Placement {
         heap: block.heap,
@@ -2930,8 +2929,7 @@ fn a_heap_destroyed_twice_is_refused_by_its_name() {
                 .create_buffer(&buffer_desc(4_096), None)
                 .unwrap_or_else(|error| panic!("a small buffer: {error}"));
             let placed = device
-                .resource(DeviceObject::Buffer(small))
-                .and_then(|entry| entry.placement)
+                .placement(DeviceObject::Buffer(small))
                 .unwrap_or_else(|| panic!("a small buffer lives in a block"));
             assert_eq!(placed.heap.raw().index(), heap.raw().index());
             let _ = seen.set(placed.heap);
@@ -2996,8 +2994,7 @@ fn an_emptied_block(device: &GpuDevice) -> HeapId {
         .create_buffer(&buffer_desc(4_096), None)
         .unwrap_or_else(|error| panic!("a small buffer: {error}"));
     let block = device
-        .resource(DeviceObject::Buffer(small))
-        .and_then(|entry| entry.placement)
+        .placement(DeviceObject::Buffer(small))
         .unwrap_or_else(|| panic!("in a block"))
         .heap;
     device
@@ -3035,8 +3032,7 @@ fn a_refused_creation_leaves_the_blocks_as_they_were() {
         .create_buffer(&buffer_desc(4_096), None)
         .unwrap_or_else(|error| panic!("a buffer: {error}"));
     let placement = device
-        .resource(DeviceObject::Buffer(again))
-        .and_then(|entry| entry.placement)
+        .placement(DeviceObject::Buffer(again))
         .unwrap_or_else(|| panic!("in a block"));
     assert_eq!((placement.heap, placement.offset), (block, 0));
     device
@@ -3447,8 +3443,7 @@ fn a_destruction_the_layer_refuses_gives_its_place_back() {
     let retiring = buffer();
     let live = [buffer(), buffer()];
     let block = device
-        .resource(DeviceObject::Buffer(live[0]))
-        .and_then(|entry| entry.placement)
+        .placement(DeviceObject::Buffer(live[0]))
         .unwrap_or_else(|| panic!("a small buffer lives in a block"))
         .heap;
     let texture = device
@@ -3601,6 +3596,51 @@ fn a_free_slot_is_skipped_without_the_lock() {
         locks() - before,
         1,
         "the lock taken for the slot held alone"
+    );
+}
+
+/// Fixed (test): the small buffers `a_page_of_resources_takes_no_lock_of_the_blocks` makes, and
+/// the entries of its page, which holds them all.
+const SMALL_BUFFERS: usize = 3;
+
+#[test]
+fn a_page_of_resources_takes_no_lock_of_the_blocks() {
+    let device = device(&DeviceOptions::default());
+    let made: Vec<_> = (0..SMALL_BUFFERS)
+        .map(|_| {
+            let buffer = device
+                .create_buffer(&buffer_desc(4_096), None)
+                .unwrap_or_else(|error| panic!("a small buffer: {error}"));
+            DeviceObject::Buffer(buffer)
+        })
+        .collect();
+    let locks = || BLOCK_LOCKS.with(core::cell::Cell::get);
+    let before = locks();
+    let mut out = Vec::new();
+    let next = device.resource_list(Some(ResourceSort::Buffer), None, 0, SMALL_BUFFERS, &mut out);
+    assert_eq!(next, None, "one page holds them");
+    let listed: Vec<_> = out.iter().map(|entry| entry.object).collect();
+    assert_eq!(listed, made, "the page says the three buffers");
+    assert_eq!(locks(), before, "a page takes no lock of the blocks");
+    // The count is alive: the placement, read apart, takes it once for a block of the device.
+    let placement = device
+        .placement(made[0])
+        .unwrap_or_else(|| panic!("a small buffer lives in a block"));
+    assert_eq!(
+        locks() - before,
+        1,
+        "the placement takes the lock of the blocks"
+    );
+    assert!(
+        device
+            .resource(DeviceObject::Heap(placement.heap))
+            .is_some_and(|heap| heap.block),
+        "the heap of a block of the device"
+    );
+    assert!(
+        made.iter()
+            .all(|&object| device.placement(object).is_some()),
+        "each small buffer lives in a block"
     );
 }
 

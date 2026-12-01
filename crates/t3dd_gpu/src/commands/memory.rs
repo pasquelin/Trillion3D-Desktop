@@ -52,6 +52,9 @@ pub(crate) enum Described {
     Texture(TextureShape),
 }
 
+/// What a buffer or a texture keeps beyond its entry: what it was made with, and where it lives.
+type Kept = (Described, Backing);
+
 #[cfg(test)]
 thread_local! {
     /// For the tests: the entries of resources this thread built.
@@ -87,7 +90,8 @@ impl ResourceSort {
     }
 }
 
-/// A resource of a device, as the commands show it.
+/// A resource of a device, as an entry of a list shows it: its placement is read apart
+/// (`GpuDevice::placement`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ResourceEntry {
     /// The object, its handle.
@@ -106,9 +110,6 @@ pub struct ResourceEntry {
     pub retiring: bool,
     /// The live objects that name it and hold it while it retires.
     pub held_by: u32,
-    /// Its heap and its offset there: placed by its owner, or in a block of the device; none
-    /// for an allocation of its own and for a heap.
-    pub placement: Option<Placement>,
     /// For a heap, whether it is a block of the device's own.
     pub block: bool,
 }
@@ -231,7 +232,8 @@ impl GpuDevice {
     /// The resources held, of `sort` when given, of `account` when given, from `cursor` (0 for
     /// the first), at most `limit`, written into `out` (cleared first): the cursor of the next
     /// page, at the next resource that passes the filters; none when no resource is left. A
-    /// resource of another account is never built, its placement never read.
+    /// resource of another account is never built; no placement is read, which takes the lock
+    /// of the blocks for a resource in a block of the device's own (`placement` reads it apart).
     pub fn resource_list(
         &self,
         sort: Option<ResourceSort>,
@@ -271,17 +273,40 @@ impl GpuDevice {
         None
     }
 
-    /// The resource `object`, when the device holds it.
+    /// The resource `object`, when the device holds it: its placement never read.
     pub fn resource(&self, object: DeviceObject) -> Option<ResourceEntry> {
-        self.described(object).map(|(entry, _)| entry)
+        self.kept_at(object).map(|(entry, _)| entry)
     }
 
-    /// The resource `object`, when the device holds it, and what it was made with, read
-    /// together, from one reading of its slot: none for a heap.
+    /// The heap and the offset of the buffer or the texture `object` in it, when the device
+    /// holds it: its slot alone read, at its generation; none for an allocation of its own, a
+    /// heap, a view, a sampler, or a handle the device no longer holds. The lock of the blocks
+    /// is taken for a range of a block of the device's own alone.
+    pub fn placement(&self, object: DeviceObject) -> Option<Placement> {
+        let objects = &self.objects;
+        let backing = match object {
+            DeviceObject::Buffer(id) => backing_at(&objects.buffers, id.raw()),
+            DeviceObject::Texture(id) => backing_at(&objects.textures, id.raw()),
+            DeviceObject::Heap(_) | DeviceObject::View(_) | DeviceObject::Sampler(_) => None,
+        }?;
+        self.placement_of(backing)
+    }
+
+    /// The resource `object`, when the device holds it, what it was made with, and its
+    /// placement, read together, from one reading of its slot: no description and no placement
+    /// for a heap.
     pub(crate) fn described(
         &self,
         object: DeviceObject,
-    ) -> Option<(ResourceEntry, Option<Described>)> {
+    ) -> Option<(ResourceEntry, Option<Described>, Option<Placement>)> {
+        let (entry, kept) = self.kept_at(object)?;
+        let placement = kept.and_then(|(_, backing)| self.placement_of(backing));
+        Some((entry, kept.map(|(described, _)| described), placement))
+    }
+
+    /// The resource `object`, when the device holds it, and what a buffer or a texture keeps
+    /// beyond its entry, from one reading of its slot.
+    fn kept_at(&self, object: DeviceObject) -> Option<(ResourceEntry, Option<Kept>)> {
         let (sort, handle) = resource_handle(object)?;
         // Its own slot alone is read, never the slots after it; a slot taken again holds
         // another generation, never answered for this one.
@@ -357,7 +382,7 @@ impl GpuDevice {
     }
 
     /// The slot of the first resource of `sort` held in the slot `from` or after, of `account`
-    /// when given: nothing of it built, its placement never read.
+    /// when given: nothing of it built.
     fn slot_from(
         &self,
         sort: ResourceSort,
@@ -368,7 +393,7 @@ impl GpuDevice {
     }
 
     /// What the slot `index` of `sort` holds, of `account` when given: one of another account
-    /// is left before its entry is built or its placement read.
+    /// is left before its entry is built.
     fn passing(
         &self,
         sort: ResourceSort,
@@ -404,19 +429,21 @@ impl GpuDevice {
     }
 
     /// The resource of `sort` held in the slot `index`, of `account` when given, built, and
-    /// what a buffer or a texture was made with, read from the same reading of its slot.
+    /// what a buffer or a texture keeps beyond its entry, read from the same reading of its
+    /// slot: its placement never read.
     fn built_at(
         &self,
         sort: ResourceSort,
         index: u32,
         account: Option<MemoryAccount>,
-    ) -> Option<(ResourceEntry, Option<Described>)> {
+    ) -> Option<(ResourceEntry, Option<Kept>)> {
         let built = self
             .passing(sort, index, account)
             .map(|passing| match passing {
-                Passing::Resource(held, object, described) => {
-                    (self.resource_entry(held, object, sort), Some(described))
-                }
+                Passing::Resource(held, object, described) => (
+                    resource_entry(held, object, sort),
+                    Some((described, held.info.backing)),
+                ),
                 Passing::Heap(held) => (
                     ResourceEntry {
                         object: DeviceObject::Heap(HeapId::from_raw(held.handle)),
@@ -427,7 +454,6 @@ impl GpuDevice {
                         account: held.info.account,
                         retiring: held.retiring,
                         held_by: held.dependants,
-                        placement: None,
                         block: held.info.block.is_some(),
                     },
                     None,
@@ -438,28 +464,6 @@ impl GpuDevice {
             ENTRIES_BUILT.with(|count| count.set(count.get() + 1));
         }
         built
-    }
-
-    /// The entry of a buffer or a texture held, named `object`.
-    fn resource_entry(
-        &self,
-        held: Held<ResourceInfo>,
-        object: DeviceObject,
-        sort: ResourceSort,
-    ) -> ResourceEntry {
-        let info = held.info;
-        ResourceEntry {
-            object,
-            sort,
-            name: info.name,
-            bytes: info.bytes,
-            kind: info.kind,
-            account: info.account,
-            retiring: held.retiring,
-            held_by: held.dependants,
-            placement: self.placement_of(info.backing),
-            block: false,
-        }
     }
 
     /// The heap and the offset of a resource backed by `backing`: none for an allocation of
@@ -479,6 +483,34 @@ impl GpuDevice {
             }
         }
     }
+}
+
+/// The entry of a buffer or a texture held, named `object`.
+fn resource_entry(
+    held: Held<ResourceInfo>,
+    object: DeviceObject,
+    sort: ResourceSort,
+) -> ResourceEntry {
+    let info = held.info;
+    ResourceEntry {
+        object,
+        sort,
+        name: info.name,
+        bytes: info.bytes,
+        kind: info.kind,
+        account: info.account,
+        retiring: held.retiring,
+        held_by: held.dependants,
+        block: false,
+    }
+}
+
+/// Where the resource of `handle` in `table` lives, when the table holds it at that generation.
+fn backing_at<I: KeptResource>(table: &ObjectSlots<I>, handle: RawHandle) -> Option<Backing> {
+    table
+        .held_at(handle.index())
+        .filter(|held| held.handle == handle)
+        .map(|held| held.info.resource().backing)
 }
 
 impl MemoryGroup {
@@ -990,14 +1022,15 @@ fn description_of(described: Described) -> DescriptionResult {
 }
 
 /// What `gpu.resource.get` answers of `object` on `device`; none when the device does not hold
-/// it. The entry and the shape are read from one reading of its slot; the views after it.
+/// it. The entry, the shape and the placement are read from one reading of its slot; the views
+/// after it.
 fn resource_entry_of(device: &GpuDevice, object: DeviceObject) -> Option<ResourceEntryResult> {
-    let (entry, described) = device.described(object)?;
+    let (entry, described, placement) = device.described(object)?;
     let mut views = Vec::new();
     device.views_of(object, &mut views);
     Some(ResourceEntryResult {
         entry: line_of(&entry),
-        placement: entry.placement.map(|placement| PlacementResult {
+        placement: placement.map(|placement| PlacementResult {
             heap: handle_text(ResourceSort::Heap, placement.heap.raw()),
             offset: placement.offset,
         }),

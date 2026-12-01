@@ -257,8 +257,8 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
         .create_sampler(&SamplerDesc::default())
         .unwrap_or_else(|error| panic!("a sampler: {error}"));
     // Each path the round counts is taken: a size the rule of the device moves would leave
-    // one out loudly, never in silence. Reading an entry allocates nothing.
-    let placement = |object| device.resource(object).and_then(|entry| entry.placement);
+    // one out loudly, never in silence. Reading a placement allocates nothing.
+    let placement = |object| device.placement(object);
     assert_eq!(
         placement(DeviceObject::Buffer(own)),
         None,
