@@ -117,7 +117,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 12] = [
+    const TESTS: [Test; 13] = [
         Test {
             name: "system_buttons_follow_the_row",
             body: system_buttons_follow_the_row,
@@ -129,6 +129,10 @@ mod apple {
         Test {
             name: "button_row_invalid_is_refused",
             body: button_row_invalid_is_refused,
+        },
+        Test {
+            name: "button_row_invalid_is_refused_on_a_bar_built_otherwise",
+            body: button_row_invalid_is_refused_on_a_bar_built_otherwise,
         },
         Test {
             name: "system_buttons_absent_without_title_bar",
@@ -701,6 +705,37 @@ mod apple {
                 format!("a frame moved before the refusal of {row:?}")
             })?;
         }
+        Ok(Outcome::Passed)
+    }
+
+    /// A row lower than a button is refused on a title bar not built as the function expects
+    /// (minimize moved out of the bar, into the content view, by a safe call of AppKit): the
+    /// refusal comes with the reading of the buttons, before the container is looked for, and no
+    /// frame moved. Red if the low row answers anything but the refusal (a refusal made after the
+    /// search of the container answers `Unplaced`), or if a frame moved.
+    fn button_row_invalid_is_refused_on_a_bar_built_otherwise(session: &mut Session) -> Ran {
+        let made = session.editor_window(SIZE)?;
+        let [_, minimize, _] = buttons_of(&made.appkit)?;
+        let content = made.appkit.contentView().ok_or("no content view")?;
+        content.addSubview(&minimize);
+        let otherwise = seen(&made.appkit)?;
+        // The bar is not the one the function knows: a valid row is not placed, nothing written.
+        let answer = session.place(&made, &ROW)?;
+        check(
+            matches!(answer, ButtonsPlacement::Unplaced { as_before: true }),
+            || format!("a valid row on a bar built otherwise answered {answer:?}"),
+        )?;
+        let low = ButtonRow {
+            height_pt: otherwise.buttons[1].height - 1.0,
+            ..ROW
+        };
+        let answer = place_system_buttons(&handle_of(&made.window)?, session.main, &low);
+        check(matches!(answer, Err(BridgeError::ButtonRowInvalid)), || {
+            format!("{low:?} on a bar built otherwise answered {answer:?}")
+        })?;
+        check(seen(&made.appkit)?.same(&otherwise), || {
+            "a frame of a bar built otherwise moved".to_owned()
+        })?;
         Ok(Outcome::Passed)
     }
 
