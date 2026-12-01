@@ -1774,14 +1774,24 @@ mod objects_served {
 
     use t3dd_command::{EVENT_PAYLOAD_WORDS, EventSorter, SourceId, TopicId};
     use t3dd_module::ServiceRequester;
+    use t3dd_settings::commands::SettingsService;
     use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
+    use t3dd_settings::{
+        EntryValue, ReplyOutcome, SettingTarget, SettingValue, SettingsBuilder, SettingsEntry,
+        Source, WriteRequest,
+    };
 
     use super::*;
     use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
-    use crate::commands::memory::{MemoryReport, PRESSURE_CHANGED, TRIMMED};
+    use crate::commands::memory::{
+        DescriptionResult, MemoryReport, PRESSURE_CHANGED, ResourceEntryResult, ResourceListResult,
+        TRIMMED,
+    };
     use crate::commands::status::NoDevice;
     use crate::memory::heap::TrimReport;
-    use crate::memory::kinds::{DeviceObject, Placement};
+    use crate::memory::kinds::{
+        DeviceObject, MemoryKind, Placement, TextureDesc, TextureFormat, TextureUsage,
+    };
     use crate::model::handles::BufferId;
     use crate::queue::QueueRole;
     use crate::reference::CaseContent;
@@ -1789,7 +1799,7 @@ mod objects_served {
         CreationStop, DEVICE_ENDED, EndLog, SYSTEM_ENDED, budget_read_from, buffer_desc,
         ends_noted_in, fill_the_retire_queue, heap_desc, own_bytes, reference, stopped_at, view_of,
     };
-    use crate::settings::memory::RETIRE_CAPACITY_LOWEST;
+    use crate::settings::memory::{OBJECTS_LOWEST, RETIRE_CAPACITY_LOWEST};
 
     /// The module `gpu` running, installed in its world, the registry of its commands, and what
     /// its test reaches through its state: its device and what asks its service. The device is
@@ -1800,6 +1810,7 @@ mod objects_served {
         requester: ServiceRequester,
         host: ModuleHost,
         registry: Arc<Registry>,
+        settings: SettingsService,
         world: World,
         scheduler: Scheduler,
     }
@@ -1839,6 +1850,7 @@ mod objects_served {
                 requester,
                 host,
                 registry,
+                settings: gpu_settings()?,
                 world,
                 scheduler,
             })
@@ -1847,6 +1859,39 @@ mod objects_served {
         /// The gate of the commands of its registry.
         fn gate(&self) -> Outcome<Gate> {
             Gate::new(&self.registry)
+        }
+
+        /// Writes `value` to the setting `name` from the session, through the registry of the
+        /// settings, then gives the pass to a lot of service, as node S3 takes it: the sets of
+        /// the modules it told.
+        fn change(&mut self, name: &str, value: SettingValue) -> Outcome<u32> {
+            let written = self.settings.apply(
+                WRITE_INVOCATION,
+                SettingsEntry::Write(WriteRequest {
+                    target: SettingTarget::Name(Box::from(name)),
+                    value: EntryValue::Value(value),
+                    source: Source::Session,
+                    dry_run: false,
+                }),
+            );
+            if !matches!(written, ReplyOutcome::Written(Ok(_))) {
+                return Err(format!("{name}: {written:?}").into());
+            }
+            self.settings.close_pass(&self.registry);
+            let wanted = self.host.board().wanted_generation();
+            self.host.graphs_in_force(wanted);
+            let mut ctx = ServiceContext {
+                track: TRACK,
+                world: &mut self.world,
+            };
+            let report = self.host.serve(
+                &mut ctx,
+                ServeLent {
+                    settings: Some(&mut self.settings),
+                    budget: None,
+                },
+            );
+            Ok(report.settings_told)
         }
 
         /// A lot of service of the main track: the modules served in it.
@@ -1880,6 +1925,34 @@ mod objects_served {
             host.stop_all(&mut ctx, ChangeCause::HostStop);
             scheduler.stop();
         }
+    }
+
+    /// Fixed (structure): the source of calls the settings service of the tests keeps for its
+    /// saves, which no test makes.
+    const SAVES_SOURCE: u32 = 7;
+
+    /// Fixed (structure): the invocation of the writes of settings of the tests, which no
+    /// command makes.
+    const WRITE_INVOCATION: u64 = 1;
+
+    /// The settings service of a game, its registry holding the sets and the keys the module
+    /// declares, frozen.
+    fn gpu_settings() -> Outcome<SettingsService> {
+        let declared = OPENS.declare()?;
+        let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
+        for keyed in declared.keyed_sets() {
+            builder.declare_keys(keyed.name, &keyed.keys);
+        }
+        for set in declared.setting_sets() {
+            builder.add_set(ModuleName("gpu"), set)?;
+        }
+        let (registry, _) = builder.freeze()?;
+        let compiler = registry.profile_compiler();
+        Ok(SettingsService::new(
+            registry,
+            compiler,
+            CallSource::interface(SAVES_SOURCE).id(),
+        ))
     }
 
     /// The buffers, the views and the samplers `device` holds.
@@ -2722,6 +2795,198 @@ mod objects_served {
                 .map(|(decl, _)| decl.payload.stable_name);
             assert_eq!(payload, Some("gpu.event_words"), "{name}");
         }
+        Ok(())
+    }
+
+    /// Fixed (format): the command that lists the resources.
+    const LIST: &str = "gpu.resource.list";
+    /// Fixed (format): the command that says one resource.
+    const GET: &str = "gpu.resource.get";
+
+    /// The arguments of `gpu.resource.get` for `handle`.
+    fn get_args(handle: &str) -> String {
+        format!(r#"{{"handle":"{handle}"}}"#)
+    }
+
+    /// The handle of a resource of `sort` and of `raw`, as the commands write it.
+    fn handle_of(sort: &str, raw: t3dd_base::RawHandle) -> String {
+        format!("{sort}:{}v{}", raw.index(), raw.generation())
+    }
+
+    /// Fixed (test): the texture `a_resource_is_described_as_it_was_made` makes, each field
+    /// apart from the others: its width, height, levels and layers.
+    const MADE_SHAPE: (u32, u32, u32, u32) = (64, 32, 3, 2);
+
+    #[test]
+    fn a_resource_is_described_as_it_was_made() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut gate = running.gate()?;
+        let device = Arc::clone(&running.device);
+        let owned = buffer_desc(256);
+        let (width, height, mips, layers) = MADE_SHAPE;
+        let texture = device.create_texture(
+            &TextureDesc {
+                width,
+                height,
+                mips,
+                layers,
+                samples: 1,
+                format: TextureFormat::Rgba16Float,
+                usage: TextureUsage::SHADER_READ.with(TextureUsage::COPY_DESTINATION),
+                kind: MemoryKind::Device,
+                account: owned.account,
+                name: owned.name,
+            },
+            None,
+        )?;
+        let view = view_of(&device, ViewResource::Texture(texture));
+        let buffer = device.create_buffer(&owned, None)?;
+        drop(device);
+        // The texture: its format, its size, its levels, its uses, and the case of its view.
+        let handle = handle_of("texture", texture.raw());
+        let said: ResourceEntryResult = gate.result(&mut running.world, GET, &get_args(&handle))?;
+        assert_eq!(said.entry.handle, handle);
+        assert_eq!(said.entry.kind, "texture");
+        assert_eq!(said.views, vec![view.raw().index()]);
+        assert_eq!(
+            said.description,
+            Some(DescriptionResult {
+                usage: vec!["copy_destination".into(), "shader_read".into()],
+                format: Some("rgba16_float".into()),
+                width: Some(width),
+                height: Some(height),
+                mips: Some(mips),
+                layers: Some(layers),
+                samples: Some(1),
+            })
+        );
+        // A buffer: its uses alone, no view.
+        let said: ResourceEntryResult = gate.result(
+            &mut running.world,
+            GET,
+            &get_args(&handle_of("buffer", buffer.raw())),
+        )?;
+        assert_eq!(
+            said.description,
+            Some(DescriptionResult {
+                usage: vec![
+                    "copy_destination".into(),
+                    "shader_read".into(),
+                    "shader_write".into()
+                ],
+                ..DescriptionResult::default()
+            })
+        );
+        assert_eq!(said.views, Vec::<u32>::new());
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_resource_command_says_its_refusals() -> Outcome {
+        // The fewest buffers, so that a slot given back is soon taken again.
+        let fewest = GpuHandleSettings {
+            max_buffers: Some(OBJECTS_LOWEST),
+            ..GpuHandleSettings::default()
+        };
+        let mut running = ServingHost::start_with(&P_OPENS, vec![Box::new(fewest)])?;
+        let mut gate = running.gate()?;
+        let device = Arc::clone(&running.device);
+        let named = device.create_buffer(&buffer_desc(256), None)?;
+        let view = view_of(&device, ViewResource::Buffer(named));
+        // Out of the form, the handle of a view and of a sampler included.
+        let view_handle = handle_of("view", view.raw());
+        for handle in [
+            "buffer",
+            "buffer:1",
+            "buffer:1v0",
+            "buffer:+1v1",
+            "sampler:0v1",
+            view_handle.as_str(),
+        ] {
+            let refused = gate.run(&mut running.world, GET, &get_args(handle))?;
+            assert_eq!(
+                refused.error_code(),
+                Some(t3dd_command::codes::INVALID_ARGUMENTS),
+                "{handle}"
+            );
+        }
+        // A buffer destroyed, given back by a lot of service, its slot taken again: not found.
+        let gone = device.create_buffer(&buffer_desc(256), None)?;
+        device.destroy(DeviceObject::Buffer(gone))?;
+        running.lot();
+        let mut taken_again = false;
+        for _ in 0..OBJECTS_LOWEST {
+            let next = device.create_buffer(&buffer_desc(256), None)?;
+            if next.raw().index() == gone.raw().index() {
+                taken_again = true;
+                break;
+            }
+        }
+        assert!(
+            taken_again,
+            "the slot of the buffer given back is taken again"
+        );
+        let refused = gate.run(
+            &mut running.world,
+            GET,
+            &get_args(&handle_of("buffer", gone.raw())),
+        )?;
+        assert_eq!(
+            refusal_of(&refused).map(|(code, _, hint)| (code, hint)),
+            Some((t3dd_command::codes::NOT_FOUND, Some(LIST)))
+        );
+        // An account no module declared.
+        let refused = gate.run(
+            &mut running.world,
+            LIST,
+            r#"{"account":"no.module.declares.this"}"#,
+        )?;
+        assert_eq!(
+            refusal_of(&refused).map(|(code, _, hint)| (code, hint)),
+            Some((t3dd_command::codes::NOT_FOUND, Some("gpu.memory.status")))
+        );
+        // A page above the highest bound of its setting: refused by the gate.
+        let above = GpuMemorySettings::LIST_LIMIT_RANGE.end() + 1;
+        let refused = gate.run(&mut running.world, LIST, &format!(r#"{{"limit":{above}}}"#))?;
+        assert_eq!(
+            refused.error_code(),
+            Some(t3dd_command::codes::INVALID_ARGUMENTS)
+        );
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// Fixed (test): the buffers `a_page_of_resources_follows_its_setting` lists.
+    const LISTED_BUFFERS: usize = 3;
+    /// Fixed (test): the page it sets, under them.
+    const PAGE_SET: u64 = 2;
+
+    #[test]
+    fn a_page_of_resources_follows_its_setting() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut gate = running.gate()?;
+        let desc = buffer_desc(256);
+        for _ in 0..LISTED_BUFFERS {
+            running.device.create_buffer(&desc, None)?;
+        }
+        // The page set by the registry, the module running.
+        running.change("gpu.memory.list_limit", SettingValue::Unsigned(PAGE_SET))?;
+        let account = desc.account.stats().name;
+        let page =
+            |cursor: u64| format!(r#"{{"kind":"buffer","account":"{account}","cursor":{cursor}}}"#);
+        let first: ResourceListResult = gate.result(&mut running.world, LIST, &page(0))?;
+        assert_eq!(first.resources.len(), usize::try_from(PAGE_SET)?);
+        assert_ne!(first.next_cursor, 0);
+        let second: ResourceListResult =
+            gate.result(&mut running.world, LIST, &page(first.next_cursor))?;
+        assert_eq!(
+            first.resources.len() + second.resources.len(),
+            LISTED_BUFFERS
+        );
+        assert_eq!(second.next_cursor, 0);
+        running.stop();
         Ok(())
     }
 }

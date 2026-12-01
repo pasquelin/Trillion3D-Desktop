@@ -211,6 +211,19 @@ impl TextureInfo {
             format: shape.format,
         }
     }
+
+    /// Its shape, as given at its creation.
+    pub(crate) fn shape(&self) -> TextureShape {
+        TextureShape {
+            width: self.width,
+            height: self.height,
+            mips: self.mips,
+            layers: self.layers,
+            samples: self.samples,
+            usage: self.usage,
+            format: self.format,
+        }
+    }
 }
 
 impl KeptResource for TextureInfo {
@@ -631,11 +644,13 @@ impl<I: Copy> ObjectSlots<I> {
             return None;
         }
         let info = infos.get(slot).copied().flatten()?;
+        let native = self.native(slot);
         drop(infos);
         Some(Held {
             handle: RawHandle::new(index, NonZeroU32::new(generation_of(word))?),
             retiring: state != LIVE,
             dependants: narrow(count_of(word)),
+            native,
             info,
         })
     }
@@ -650,6 +665,8 @@ pub(crate) struct Held<I> {
     pub(crate) retiring: bool,
     /// The live objects that name it.
     pub(crate) dependants: u32,
+    /// Its native slot, as its publication wrote it.
+    pub(crate) native: NativeSlot,
     /// What its table keeps.
     pub(crate) info: I,
 }
@@ -661,6 +678,7 @@ impl<I: KeptResource> Held<I> {
             handle: self.handle,
             retiring: self.retiring,
             dependants: self.dependants,
+            native: self.native,
             info: self.info.resource(),
         }
     }

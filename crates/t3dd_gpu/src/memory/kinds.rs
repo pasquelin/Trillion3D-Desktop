@@ -81,6 +81,22 @@ impl BufferUsage {
     pub const fn gpu_writes(self) -> bool {
         self.0 & (Self::COPY_DESTINATION.0 | Self::SHADER_WRITE.0) != 0
     }
+
+    /// Fixed (format): each use and its name, as the commands say it.
+    const NAMED: [(Self, &'static str); 4] = [
+        (Self::COPY_SOURCE, "copy_source"),
+        (Self::COPY_DESTINATION, "copy_destination"),
+        (Self::SHADER_READ, "shader_read"),
+        (Self::SHADER_WRITE, "shader_write"),
+    ];
+
+    /// The names of the uses of this set, in the order of their bits.
+    pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
+        Self::NAMED
+            .into_iter()
+            .filter(move |(usage, _)| self.contains(*usage))
+            .map(|(_, name)| name)
+    }
 }
 
 /// What a texture is used for, compared with each use.
@@ -113,6 +129,23 @@ impl TextureUsage {
     /// Its bits, as a realization keeps them.
     pub const fn bits(self) -> u32 {
         self.0
+    }
+
+    /// Fixed (format): each use and its name, as the commands say it.
+    const NAMED: [(Self, &'static str); 5] = [
+        (Self::COPY_SOURCE, "copy_source"),
+        (Self::COPY_DESTINATION, "copy_destination"),
+        (Self::SHADER_READ, "shader_read"),
+        (Self::SHADER_WRITE, "shader_write"),
+        (Self::RENDER_TARGET, "render_target"),
+    ];
+
+    /// The names of the uses of this set, in the order of their bits.
+    pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
+        Self::NAMED
+            .into_iter()
+            .filter(move |(usage, _)| self.contains(*usage))
+            .map(|(_, name)| name)
     }
 }
 

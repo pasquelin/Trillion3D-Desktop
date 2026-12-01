@@ -4,26 +4,52 @@
 //! commands: each reaches the device through the weak reference the state of the module holds,
 //! and lets it go before it answers.
 
+use core::num::NonZeroU32;
+
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{ErrorMessage, MessageTemplate};
+use t3dd_base::{ErrorMessage, MessageTemplate, RawHandle};
 use t3dd_collections::NameId;
 use t3dd_command::CommandError;
 
+use crate::binding::ViewResource;
+use crate::commands::queue::service_text;
 use crate::commands::status::{GpuState, NoDevice};
 use crate::commands::{MODULE_NAME, refusal_with};
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
-use crate::memory::kinds::{DeviceObject, MemoryKind, Placement};
+use crate::memory::kinds::{BufferUsage, DeviceObject, MemoryKind, Placement};
 use crate::model::handles::{BufferId, HeapId, TextureId};
-use crate::retire::{Backing, HeapInfo, Held, KeptResource, ObjectSlots, ResourceInfo};
-use crate::settings::memory::CardLimited;
+use crate::retire::{
+    Backing, HeapInfo, Held, KeptResource, ObjectSlots, ResourceInfo, TextureShape, widen,
+};
+use crate::settings::memory::{CardLimited, LIST_LIMIT_HIGHEST};
 
 /// A resource held that passes the filter of its account: what an entry is built from.
 enum Passing {
-    /// A buffer or a texture, named by its object.
-    Resource(Held<ResourceInfo>, DeviceObject),
+    /// A buffer or a texture, named by its object, and what it was made with.
+    Resource(Held<ResourceInfo>, DeviceObject, Described),
     /// A heap.
     Heap(Held<HeapInfo>),
+}
+
+impl Passing {
+    /// The account of the module that asked it.
+    fn account(&self) -> MemoryAccount {
+        match self {
+            Self::Resource(held, ..) => held.info.account,
+            Self::Heap(held) => held.info.account,
+        }
+    }
+}
+
+/// What a buffer or a texture was made with, kept by its table: what `gpu.resource.get` says
+/// of its description.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Described {
+    /// A buffer, and its uses.
+    Buffer(BufferUsage),
+    /// A texture, and its shape.
+    Texture(TextureShape),
 }
 
 #[cfg(test)]
@@ -32,10 +58,14 @@ thread_local! {
     pub(crate) static ENTRIES_BUILT: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
-/// The sort of a resource, as the commands filter it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// The sort of a resource, as the commands filter it and as `gpu.resource.list` takes it
+/// (`kind`).
+#[t3dd_command::command_args]
+#[reflect(name = "gpu.resource_sort", default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum ResourceSort {
     /// A buffer.
+    #[default]
     Buffer,
     /// A texture.
     Texture,
@@ -83,10 +113,13 @@ pub struct ResourceEntry {
     pub block: bool,
 }
 
-/// What the resources hold, by one key.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// What the resources hold, by one key, as `gpu.memory.status` takes it (`by`).
+#[t3dd_command::command_args]
+#[reflect(name = "gpu.memory_grouping", default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum MemoryGrouping {
     /// By kind of memory.
+    #[default]
     Kind,
     /// By account.
     Account,
@@ -240,15 +273,69 @@ impl GpuDevice {
 
     /// The resource `object`, when the device holds it.
     pub fn resource(&self, object: DeviceObject) -> Option<ResourceEntry> {
+        self.described(object).map(|(entry, _)| entry)
+    }
+
+    /// The resource `object`, when the device holds it, and what it was made with, read
+    /// together, from one reading of its slot: none for a heap.
+    pub(crate) fn described(
+        &self,
+        object: DeviceObject,
+    ) -> Option<(ResourceEntry, Option<Described>)> {
         let (sort, handle) = match object {
             DeviceObject::Buffer(id) => (ResourceSort::Buffer, id.raw()),
             DeviceObject::Texture(id) => (ResourceSort::Texture, id.raw()),
             DeviceObject::Heap(id) => (ResourceSort::Heap, id.raw()),
             DeviceObject::View(_) | DeviceObject::Sampler(_) => return None,
         };
-        // Its own slot alone is read, never the slots after it.
-        let entry = self.entry_at(sort, handle.index(), None)?;
-        (entry.object == object).then_some(entry)
+        // Its own slot alone is read, never the slots after it; a slot taken again holds
+        // another generation, never answered for this one.
+        let built = self.built_at(sort, handle.index(), None)?;
+        (built.0.object == object).then_some(built)
+    }
+
+    /// The cases of the table of resources of the live views that name `object`, written
+    /// into `out` (cleared first): a walk of the views, each read alone under the lock of the
+    /// information of the views. A view made or released meanwhile may be said or not.
+    pub(crate) fn views_of(&self, object: DeviceObject, out: &mut Vec<u32>) {
+        out.clear();
+        let named = match object {
+            DeviceObject::Buffer(id) => ViewResource::Buffer(id),
+            DeviceObject::Texture(id) => ViewResource::Texture(id),
+            DeviceObject::Heap(_) | DeviceObject::View(_) | DeviceObject::Sampler(_) => return,
+        };
+        let views = &self.objects.views;
+        for case in 0..views.capacity() {
+            if let Some(held) = views.held_at(case)
+                && !held.retiring
+                && held.info.resource == named
+            {
+                out.push(case);
+            }
+        }
+    }
+
+    /// The buffers and the textures held whose realization does not say them ready: a walk
+    /// of their slots, one call of the realization for each held. 0 where every resource is
+    /// ready at once (Vulkan, the reference backend).
+    pub fn awaiting_residency(&self) -> u32 {
+        let objects = &self.objects;
+        self.not_ready_in(&objects.buffers)
+            .saturating_add(self.not_ready_in(&objects.textures))
+    }
+
+    /// The objects `table` holds that the realization does not say ready.
+    fn not_ready_in<I: Copy>(&self, table: &ObjectSlots<I>) -> u32 {
+        let backend = self.backend_ref();
+        let mut waiting: u32 = 0;
+        for index in 0..table.capacity() {
+            if let Some(held) = table.held_at(index)
+                && !backend.is_ready(held.native)
+            {
+                waiting = waiting.saturating_add(1);
+            }
+        }
+        waiting
     }
 
     /// The first resource of `sort` held in the slot `from` or after, of `account` when given,
@@ -293,32 +380,20 @@ impl GpuDevice {
         account: Option<MemoryAccount>,
     ) -> Option<Passing> {
         let objects = &self.objects;
-        let passes = |held: MemoryAccount| account.is_none_or(|account| account == held);
-        match sort {
-            ResourceSort::Buffer => objects
-                .buffers
-                .held_at(index)
-                .map(Held::common)
-                .filter(|held| passes(held.info.account))
-                .map(|held| {
-                    let object = DeviceObject::Buffer(BufferId::from_raw(held.handle));
-                    Passing::Resource(held, object)
-                }),
-            ResourceSort::Texture => objects
-                .textures
-                .held_at(index)
-                .map(Held::common)
-                .filter(|held| passes(held.info.account))
-                .map(|held| {
-                    let object = DeviceObject::Texture(TextureId::from_raw(held.handle));
-                    Passing::Resource(held, object)
-                }),
-            ResourceSort::Heap => objects
-                .heaps
-                .held_at(index)
-                .filter(|held| passes(held.info.account))
-                .map(Passing::Heap),
-        }
+        let held = match sort {
+            ResourceSort::Buffer => objects.buffers.held_at(index).map(|held| {
+                let object = DeviceObject::Buffer(BufferId::from_raw(held.handle));
+                let described = Described::Buffer(held.info.usage);
+                Passing::Resource(held.common(), object, described)
+            }),
+            ResourceSort::Texture => objects.textures.held_at(index).map(|held| {
+                let object = DeviceObject::Texture(TextureId::from_raw(held.handle));
+                let described = Described::Texture(held.info.shape());
+                Passing::Resource(held.common(), object, described)
+            }),
+            ResourceSort::Heap => objects.heaps.held_at(index).map(Passing::Heap),
+        };
+        held.filter(|passing| account.is_none_or(|account| account == passing.account()))
     }
 
     /// The resource of `sort` held in the slot `index`, of `account` when given, built: one of
@@ -329,28 +404,44 @@ impl GpuDevice {
         index: u32,
         account: Option<MemoryAccount>,
     ) -> Option<ResourceEntry> {
-        let entry = self
+        self.built_at(sort, index, account).map(|(entry, _)| entry)
+    }
+
+    /// The resource of `sort` held in the slot `index`, of `account` when given, built, and
+    /// what a buffer or a texture was made with, read from the same reading of its slot.
+    fn built_at(
+        &self,
+        sort: ResourceSort,
+        index: u32,
+        account: Option<MemoryAccount>,
+    ) -> Option<(ResourceEntry, Option<Described>)> {
+        let built = self
             .passing(sort, index, account)
             .map(|passing| match passing {
-                Passing::Resource(held, object) => self.resource_entry(held, object, sort),
-                Passing::Heap(held) => ResourceEntry {
-                    object: DeviceObject::Heap(HeapId::from_raw(held.handle)),
-                    sort,
-                    name: held.info.name,
-                    bytes: held.info.bytes,
-                    kind: held.info.kind,
-                    account: held.info.account,
-                    retiring: held.retiring,
-                    held_by: held.dependants,
-                    placement: None,
-                    block: held.info.block.is_some(),
-                },
+                Passing::Resource(held, object, described) => {
+                    (self.resource_entry(held, object, sort), Some(described))
+                }
+                Passing::Heap(held) => (
+                    ResourceEntry {
+                        object: DeviceObject::Heap(HeapId::from_raw(held.handle)),
+                        sort,
+                        name: held.info.name,
+                        bytes: held.info.bytes,
+                        kind: held.info.kind,
+                        account: held.info.account,
+                        retiring: held.retiring,
+                        held_by: held.dependants,
+                        placement: None,
+                        block: held.info.block.is_some(),
+                    },
+                    None,
+                ),
             });
         #[cfg(test)]
-        if entry.is_some() {
-            ENTRIES_BUILT.with(|built| built.set(built.get() + 1));
+        if built.is_some() {
+            ENTRIES_BUILT.with(|count| count.set(count.get() + 1));
         }
-        entry
+        built
     }
 
     /// The entry of a buffer or a texture held, named `object`.
@@ -472,6 +563,454 @@ fn on_device<R>(state: &GpuState, read: impl FnOnce(&GpuDevice) -> R) -> Result<
     Ok(read(&device))
 }
 
+/// The arguments of `gpu.memory.status`.
+#[t3dd_command::command_args]
+#[reflect(name = "gpu.memory_status_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MemoryStatusArgs {
+    /// Groups the bytes of the buffers and textures held by their `kind` of memory, by their
+    /// `account`, or by the `heap` they are placed in; no groups when absent.
+    pub(crate) by: Option<MemoryGrouping>,
+}
+
+/// The tables the limit of the card brought under the size asked, as `gpu.memory.status`
+/// says them.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.card_limited", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct CardLimitedResult {
+    /// The cases of the table of resources asked, when the card brought it under them; absent
+    /// otherwise.
+    pub(crate) resource_slots: Option<u32>,
+    /// The cases of the table of samplers asked, when the card brought it under them; absent
+    /// otherwise.
+    pub(crate) sampler_slots: Option<u32>,
+}
+
+/// The upload ring, as `gpu.memory.status` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.upload_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct UploadResult {
+    /// Its regions, one per image in flight.
+    pub(crate) regions: u32,
+    /// The bytes of a region.
+    pub(crate) region_bytes: u64,
+    /// The slices refused for want of room since the opening.
+    pub(crate) refused: u32,
+}
+
+/// The bytes of one group of the resources held.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.memory_group", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MemoryGroupResult {
+    /// The kind of memory, the name of the account, or the handle of the heap.
+    #[reflect(trusted)]
+    pub(crate) key: String,
+    /// The bytes of its buffers and textures.
+    pub(crate) bytes: u64,
+}
+
+/// What `gpu.memory.status` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.memory_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MemoryStatusResult {
+    /// The budget the system gives, in bytes, as read at the last service point.
+    pub(crate) budget_bytes: u64,
+    /// What the process holds of the memory, in bytes, as the system says it; absent while it
+    /// does not.
+    pub(crate) used_bytes: Option<u64>,
+    /// What the engine took itself, in bytes: its heaps and its resources of their own
+    /// allocation.
+    pub(crate) taken_bytes: u64,
+    /// `normal`, `warning` or `critical`.
+    #[reflect(trusted)]
+    pub(crate) pressure: String,
+    /// The blocks of the device's own heaps, open.
+    pub(crate) blocks: u32,
+    /// The bytes of a block.
+    pub(crate) block_bytes: u64,
+    /// The bytes taken in the blocks.
+    pub(crate) block_taken_bytes: u64,
+    /// The slots of buffers held: live, retiring or being made.
+    pub(crate) buffers: u32,
+    /// The slots of textures held, as `buffers`.
+    pub(crate) textures: u32,
+    /// The slots of heaps held, as `buffers`, the blocks of the device's own included.
+    pub(crate) heaps: u32,
+    /// The tables the limit of the card brought under the size asked.
+    pub(crate) card_limited: CardLimitedResult,
+    /// The upload ring.
+    pub(crate) upload: UploadResult,
+    /// The buffers and textures held that are not ready to be named yet, counted at the call.
+    pub(crate) awaiting_residency: u32,
+    /// With `by`, the bytes of the buffers and textures held, by group, in the order of their
+    /// keys; absent without it.
+    pub(crate) groups: Option<Vec<MemoryGroupResult>>,
+}
+
+/// One logical queue, as `gpu.queue.list` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.queue_entry", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct QueueLine {
+    /// `main`, `compute`, `copy` or `background`.
+    #[reflect(trusted)]
+    pub(crate) role: String,
+    /// `native`, `folded` or `off`.
+    #[reflect(trusted)]
+    pub(crate) service: String,
+    /// The role of the queue it is folded into; empty when it is not folded.
+    #[reflect(trusted)]
+    pub(crate) folded_into: String,
+    /// The rank of the native queue under it.
+    pub(crate) native: u32,
+    /// `normal`, `low`, `slices` or `off`.
+    #[reflect(trusted)]
+    pub(crate) priority: String,
+    /// The value the GPU reached on it.
+    pub(crate) completed: u64,
+}
+
+/// What `gpu.queue.list` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.queue_list", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct QueueListResult {
+    /// The logical queues, in the order of their ranks.
+    pub(crate) queues: Vec<QueueLine>,
+}
+
+/// The arguments of `gpu.resource.list`.
+#[t3dd_command::command_args]
+#[reflect(name = "gpu.resource_list_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ResourceListArgs {
+    /// Only the resources of this sort: `buffer`, `texture` or `heap`.
+    pub(crate) kind: Option<ResourceSort>,
+    /// Only the resources of this account of memory, by its name.
+    pub(crate) account: Option<String>,
+    /// The `next_cursor` of a page before; 0 for the first.
+    #[reflect(range(0..=t3dd_reflect::EXACT_JSON_INTEGER))]
+    pub(crate) cursor: u64,
+    /// The entries of the page; `gpu.memory.list_limit` when 0, at most its highest bound.
+    #[reflect(range(0..=LIST_LIMIT_HIGHEST))]
+    pub(crate) limit: u32,
+}
+
+/// One resource, as `gpu.resource.list` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.resource_line", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ResourceLine {
+    /// Its sort, then its handle: `buffer:12v3`, `texture:…`, `heap:…`.
+    #[reflect(trusted)]
+    pub(crate) handle: String,
+    /// `buffer`, `texture` or `heap`.
+    #[reflect(trusted)]
+    pub(crate) kind: String,
+    /// Its kind of memory.
+    #[reflect(trusted)]
+    pub(crate) memory: String,
+    /// Its name, as the module that asked it gave it.
+    #[reflect(untrusted)]
+    pub(crate) name: String,
+    /// Its bytes.
+    pub(crate) bytes: u64,
+    /// The name of the account of the module that asked it.
+    #[reflect(trusted)]
+    pub(crate) account: String,
+    /// `live` or `retiring`.
+    #[reflect(trusted)]
+    pub(crate) state: String,
+    /// The live objects that name it and hold it while it retires: the views of a resource,
+    /// the resources placed in a heap.
+    pub(crate) held_by: u32,
+    /// Whether it is a block of the device's own heaps.
+    pub(crate) block: bool,
+}
+
+/// What `gpu.resource.list` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.resource_list", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ResourceListResult {
+    /// The resources of the page: the buffers, then the textures, then the heaps.
+    pub(crate) resources: Vec<ResourceLine>,
+    /// The cursor of the next page; 0 at the end.
+    pub(crate) next_cursor: u64,
+}
+
+/// The arguments of `gpu.resource.get`.
+#[t3dd_command::command_args]
+#[reflect(name = "gpu.resource_get_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ResourceGetArgs {
+    /// The resource: `<buffer|texture|heap>:<index>v<generation>`, as `gpu.resource.list`
+    /// writes it.
+    pub(crate) handle: String,
+}
+
+/// Where a resource lives in a heap.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.resource_placement", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PlacementResult {
+    /// The handle of the heap.
+    #[reflect(trusted)]
+    pub(crate) heap: String,
+    /// The offset in it, in bytes.
+    pub(crate) offset: u64,
+}
+
+/// The shape a resource was made with.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.resource_description", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct DescriptionResult {
+    /// Its uses, each by its name.
+    #[reflect(trusted)]
+    pub(crate) usage: Vec<String>,
+    /// A texture's format; absent for a buffer.
+    #[reflect(trusted)]
+    pub(crate) format: Option<String>,
+    /// A texture's width in texels; absent for a buffer.
+    pub(crate) width: Option<u32>,
+    /// A texture's height in texels; absent for a buffer.
+    pub(crate) height: Option<u32>,
+    /// A texture's levels of detail; absent for a buffer.
+    pub(crate) mips: Option<u32>,
+    /// A texture's layers; absent for a buffer.
+    pub(crate) layers: Option<u32>,
+    /// A texture's samples per texel; absent for a buffer.
+    pub(crate) samples: Option<u32>,
+}
+
+/// What `gpu.resource.get` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.resource_entry", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ResourceEntryResult {
+    /// The resource, as `gpu.resource.list` says it.
+    pub(crate) entry: ResourceLine,
+    /// Its heap and its offset there; absent for an allocation of its own and for a heap.
+    pub(crate) placement: Option<PlacementResult>,
+    /// The cases of the table of resources of the live views that name it.
+    pub(crate) views: Vec<u32>,
+    /// The shape it was made with; absent for a heap.
+    pub(crate) description: Option<DescriptionResult>,
+}
+
+/// The sort and the handle of `object`, when it is a resource.
+fn resource_handle(object: DeviceObject) -> Option<(ResourceSort, RawHandle)> {
+    match object {
+        DeviceObject::Buffer(id) => Some((ResourceSort::Buffer, id.raw())),
+        DeviceObject::Texture(id) => Some((ResourceSort::Texture, id.raw())),
+        DeviceObject::Heap(id) => Some((ResourceSort::Heap, id.raw())),
+        DeviceObject::View(_) | DeviceObject::Sampler(_) => None,
+    }
+}
+
+/// The handle of a resource of `sort` as the commands write it: `buffer:12v3`.
+fn handle_text(sort: ResourceSort, raw: RawHandle) -> String {
+    format!("{}:{}v{}", sort.as_str(), raw.index(), raw.generation())
+}
+
+/// The resource `text` names, in the form `handle_text` writes; none for any other text.
+fn handle_named(text: &str) -> Option<DeviceObject> {
+    let (sort, rest) = text.split_once(':')?;
+    let sort = ResourceSort::ALL
+        .into_iter()
+        .find(|known| known.as_str() == sort)?;
+    let (index, generation) = rest.split_once('v')?;
+    let raw = RawHandle::new(decimal(index)?, NonZeroU32::new(decimal(generation)?)?);
+    Some(match sort {
+        ResourceSort::Buffer => DeviceObject::Buffer(BufferId::from_raw(raw)),
+        ResourceSort::Texture => DeviceObject::Texture(TextureId::from_raw(raw)),
+        ResourceSort::Heap => DeviceObject::Heap(HeapId::from_raw(raw)),
+    })
+}
+
+/// `text` read as a number of 32 bits written in decimal digits alone.
+fn decimal(text: &str) -> Option<u32> {
+    let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    digits.then(|| text.parse().ok()).flatten()
+}
+
+/// The name `account` was declared under.
+fn account_name(account: MemoryAccount) -> String {
+    account.stats().name.to_owned()
+}
+
+/// The account of memory named `name`: a walk of the accounts declared, at the call.
+fn account_named(name: &str) -> Result<MemoryAccount, CommandError> {
+    t3dd_alloc::accounts()
+        .find(|stats| stats.name == name)
+        .map(|stats| stats.account)
+        .ok_or_else(|| {
+            CommandError::new(
+                t3dd_command::codes::NOT_FOUND,
+                t3dd_base::message!(
+                    "no account of memory is named {account}; gpu.memory.status with by = account says those that hold resources",
+                    account = name;
+                    hint_command = "gpu.memory.status"
+                ),
+            )
+        })
+}
+
+/// What `gpu.memory.status` answers of `device`, its resources grouped `by` when given.
+fn memory_status_of(device: &GpuDevice, by: Option<MemoryGrouping>) -> MemoryStatusResult {
+    let report = device.memory_report();
+    let ring = device.upload_ring();
+    let groups = by.map(|by| {
+        let mut groups = Vec::new();
+        device.memory_by(by, &mut groups);
+        groups.iter().map(MemoryGroup::said).collect()
+    });
+    MemoryStatusResult {
+        budget_bytes: report.budget_bytes,
+        used_bytes: report.used_bytes,
+        taken_bytes: report.taken_bytes,
+        pressure: report.pressure.as_str().to_owned(),
+        blocks: report.blocks,
+        block_bytes: report.block_bytes,
+        block_taken_bytes: report.block_taken_bytes,
+        buffers: report.buffers,
+        textures: report.textures,
+        heaps: report.heaps,
+        card_limited: CardLimitedResult {
+            resource_slots: report.card_limited.resource_slots,
+            sampler_slots: report.card_limited.sampler_slots,
+        },
+        upload: UploadResult {
+            regions: ring.regions(),
+            region_bytes: ring.region_bytes(),
+            refused: u32::try_from(ring.refused()).unwrap_or(u32::MAX),
+        },
+        awaiting_residency: device.awaiting_residency(),
+        groups,
+    }
+}
+
+/// What `gpu.queue.list` answers of `device`.
+fn queue_list_of(device: &GpuDevice) -> QueueListResult {
+    QueueListResult {
+        queues: device
+            .queue_report()
+            .iter()
+            .map(|entry| {
+                let (service, folded_into) = service_text(entry.service);
+                QueueLine {
+                    role: entry.role.as_str().to_owned(),
+                    service: service.to_owned(),
+                    folded_into: folded_into
+                        .map_or_else(String::new, |into| into.as_str().to_owned()),
+                    native: entry.native.0,
+                    priority: entry.priority.as_str().to_owned(),
+                    completed: entry.completed,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// Fixed (format): what the commands say of a resource live, and of one retiring.
+const STATE_LIVE: &str = "live";
+const STATE_RETIRING: &str = "retiring";
+
+/// `entry` as `gpu.resource.list` says it.
+fn line_of(entry: &ResourceEntry) -> ResourceLine {
+    ResourceLine {
+        handle: resource_handle(entry.object)
+            .map_or_else(String::new, |(sort, raw)| handle_text(sort, raw)),
+        kind: entry.sort.as_str().to_owned(),
+        memory: entry.kind.as_str().to_owned(),
+        name: entry.name.text().to_owned(),
+        bytes: entry.bytes,
+        account: account_name(entry.account),
+        state: if entry.retiring {
+            STATE_RETIRING
+        } else {
+            STATE_LIVE
+        }
+        .to_owned(),
+        held_by: entry.held_by,
+        block: entry.block,
+    }
+}
+
+/// The page of the resources of `device` `args` asks, of `account` when it names one.
+fn resource_page(
+    device: &GpuDevice,
+    args: &ResourceListArgs,
+    account: Option<MemoryAccount>,
+) -> ResourceListResult {
+    let limit = match args.limit {
+        0 => device.list_limit(),
+        asked => asked,
+    };
+    let mut entries = Vec::new();
+    let next = device.resource_list(args.kind, account, args.cursor, widen(limit), &mut entries);
+    ResourceListResult {
+        resources: entries.iter().map(line_of).collect(),
+        next_cursor: next.unwrap_or(0),
+    }
+}
+
+/// What `described` says of the shape a resource was made with.
+fn description_of(described: Described) -> DescriptionResult {
+    fn owned(names: impl Iterator<Item = &'static str>) -> Vec<String> {
+        names.map(str::to_owned).collect()
+    }
+    match described {
+        Described::Buffer(usage) => DescriptionResult {
+            usage: owned(usage.names()),
+            ..DescriptionResult::default()
+        },
+        Described::Texture(shape) => DescriptionResult {
+            usage: owned(shape.usage.names()),
+            format: Some(shape.format.as_str().to_owned()),
+            width: Some(shape.width),
+            height: Some(shape.height),
+            mips: Some(shape.mips),
+            layers: Some(shape.layers),
+            samples: Some(shape.samples),
+        },
+    }
+}
+
+/// What `gpu.resource.get` answers of `object` on `device`; none when the device does not hold
+/// it. The entry and the shape are read from one reading of its slot; the views after it.
+fn resource_entry_of(device: &GpuDevice, object: DeviceObject) -> Option<ResourceEntryResult> {
+    let (entry, described) = device.described(object)?;
+    let mut views = Vec::new();
+    device.views_of(object, &mut views);
+    Some(ResourceEntryResult {
+        entry: line_of(&entry),
+        placement: entry.placement.map(|placement| PlacementResult {
+            heap: handle_text(ResourceSort::Heap, placement.heap.raw()),
+            offset: placement.offset,
+        }),
+        views,
+        description: described.map(description_of),
+    })
+}
+
+impl MemoryGroup {
+    /// The group as `gpu.memory.status` says it.
+    fn said(&self) -> MemoryGroupResult {
+        let (key, bytes) = match *self {
+            Self::Kind(kind, bytes) => (kind.as_str().to_owned(), bytes),
+            Self::Account(account, bytes) => (account_name(account), bytes),
+            Self::Heap(heap, bytes) => (handle_text(ResourceSort::Heap, heap.raw()), bytes),
+        };
+        MemoryGroupResult { key, bytes }
+    }
+}
+
 // The commands that read or act on the device of the module. They refuse while the module is
 // off (`when_module_off = refuse`, the default), and need a device (`requires(gpu)`).
 #[t3dd_command::command_set(module = "gpu")]
@@ -480,10 +1019,137 @@ mod set {
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
     };
 
-    use super::on_device;
+    use super::{
+        MemoryStatusArgs, MemoryStatusResult, QueueListResult, ResourceEntryResult,
+        ResourceGetArgs, ResourceListArgs, ResourceListResult, account_named, handle_named,
+        memory_status_of, on_device, queue_list_of, resource_entry_of, resource_page,
+    };
     use crate::commands::refusal_without_state;
     use crate::commands::status::GpuState;
     use crate::memory::heap::TrimReport;
+
+    /// The memory of the device: budget, use, pressure, blocks, resources, upload ring.
+    ///
+    /// The budget the system gives and what the process holds of it as the system says it
+    /// (absent while it does not), what the engine took itself, the pressure, the blocks of the
+    /// device's own heaps, the slots of buffers, textures and heaps held, the tables the card
+    /// brought under the size asked, the upload ring and its slices refused, and the resources
+    /// not ready to be named yet; with `by`, the bytes of the resources held grouped by kind of
+    /// memory, by account or by heap. Read at the call, off the frame.
+    #[command(
+        name = "gpu.memory.status",
+        effect = observe,
+        scope = global,
+        idempotent,
+        requires(gpu),
+        example(args = "{}"),
+        example(args = "{\"by\":\"account\"}"),
+    )]
+    fn gpu_memory_status(
+        args: &MemoryStatusArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<MemoryStatusResult, CommandError> {
+        ctx.with_module_state::<GpuState, _>(|state| {
+            on_device(state, |device| memory_status_of(device, args.by))
+        })
+        .map_err(|missing| refusal_without_state(ctx.registry(), missing))?
+    }
+
+    /// The logical queues: native or folded, priority, value reached.
+    ///
+    /// Each logical queue in the order of its rank: how it is served (`native`, `folded` into
+    /// another, or `off`), the rank of the native queue under it, its priority, and the value
+    /// the GPU reached on it.
+    #[command(
+        name = "gpu.queue.list",
+        effect = observe,
+        scope = global,
+        idempotent,
+        requires(gpu),
+        example(args = "{}"),
+    )]
+    fn gpu_queue_list(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<QueueListResult, CommandError> {
+        ctx.with_module_state::<GpuState, _>(|state| on_device(state, queue_list_of))
+            .map_err(|missing| refusal_without_state(ctx.registry(), missing))?
+    }
+
+    /// The resources and heaps of the device, by pages: handle, kind, name, size, account, state.
+    ///
+    /// The buffers, then the textures, then the heaps, of one `kind` and of one `account` when
+    /// given: each with its handle, its kind of memory, its name, its bytes, its account, its
+    /// state (`live`, `retiring`) and the live objects that hold it. A page holds `limit`
+    /// entries, `gpu.memory.list_limit` when 0; `next_cursor` starts the next page, 0 at the
+    /// end. A page is not a snapshot: a resource made or given back between two entries, or
+    /// between two pages, may be missing or appear; no entry is said twice in a page.
+    #[command(
+        name = "gpu.resource.list",
+        effect = observe,
+        scope = global,
+        idempotent,
+        requires(gpu),
+        example(args = "{}"),
+        example(args = "{\"kind\":\"texture\",\"limit\":20}"),
+    )]
+    fn gpu_resource_list(
+        args: &ResourceListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ResourceListResult, CommandError> {
+        ctx.with_module_state::<GpuState, _>(|state| {
+            on_device(state, |device| {
+                let account = args.account.as_deref().map(account_named).transpose()?;
+                Ok(resource_page(device, args, account))
+            })?
+        })
+        .map_err(|missing| refusal_without_state(ctx.registry(), missing))?
+    }
+
+    /// One resource or heap: its entry, placement, views and the shape it was made with.
+    ///
+    /// The entry `gpu.resource.list` gives; its heap and offset when it lives in one; the cases
+    /// of the table of resources of the live views that name it; and the description given at
+    /// its creation: the uses of a buffer; the format, the size, the levels, the layers, the
+    /// samples and the uses of a texture.
+    #[command(
+        name = "gpu.resource.get",
+        effect = observe,
+        scope = global,
+        idempotent,
+        requires(gpu),
+        example(args = "{\"handle\":\"buffer:0v1\"}"),
+    )]
+    fn gpu_resource_get(
+        args: &ResourceGetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ResourceEntryResult, CommandError> {
+        let handle = args.handle.as_str();
+        let object = handle_named(handle).ok_or_else(|| {
+            CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!(
+                    "the handle {handle} is not of the form <buffer|texture|heap>:<index>v<generation>; a view is read in the views of its resource",
+                    handle = handle
+                ),
+            )
+        })?;
+        ctx.with_module_state::<GpuState, _>(|state| {
+            on_device(state, |device| {
+                resource_entry_of(device, object).ok_or_else(|| {
+                    CommandError::new(
+                        t3dd_command::codes::NOT_FOUND,
+                        t3dd_base::message!(
+                            "the device holds no {handle}: never made, or given back",
+                            handle = handle;
+                            hint_command = "gpu.resource.list"
+                        ),
+                    )
+                })
+            })?
+        })
+        .map_err(|missing| refusal_without_state(ctx.registry(), missing))?
+    }
 
     /// The words of an event of the domain `gpu`, six, those not said 0: for
     /// `gpu.memory.pressure_changed`, `{pressure, budget_bytes, bytes, used_read, 0, 0}`, the
