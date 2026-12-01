@@ -1198,7 +1198,14 @@ impl Running {
     fn status_lines(&self, place: u8) -> ([widgets::StatusLine<'_>; command::LOG_LINES], usize) {
         status_lines(
             place,
-            (&self.log, self.language),
+            (
+                &self.log,
+                self.language,
+                (
+                    self.session.editor.log_levels,
+                    self.session.editor.log_topics,
+                ),
+            ),
             (&self.session.samples, &self.inputs.list_chosen),
         )
     }
@@ -1210,7 +1217,14 @@ impl Running {
         let size = self.surface.size();
         let (lines, count) = status_lines(
             place,
-            (&self.log, self.language),
+            (
+                &self.log,
+                self.language,
+                (
+                    self.session.editor.log_levels,
+                    self.session.editor.log_topics,
+                ),
+            ),
             (&self.session.samples, &self.inputs.list_chosen),
         );
         let Some(flyout) = self.inputs.status.get_mut(usize::from(place)) else {
@@ -1428,7 +1442,14 @@ impl Running {
                 let look = self.inputs.look;
                 let (lines, count) = status_lines(
                     place,
-                    (&self.log, self.language),
+                    (
+                        &self.log,
+                        self.language,
+                        (
+                            self.session.editor.log_levels,
+                            self.session.editor.log_topics,
+                        ),
+                    ),
                     (&self.session.samples, &self.inputs.list_chosen),
                 );
                 if let Some(flyout) = self.inputs.status.get_mut(usize::from(place))
@@ -1555,7 +1576,14 @@ impl Running {
             Some(Owner::Status(place)) => {
                 let (lines, count) = status_lines(
                     place,
-                    (&self.log, self.language),
+                    (
+                        &self.log,
+                        self.language,
+                        (
+                            self.session.editor.log_levels,
+                            self.session.editor.log_topics,
+                        ),
+                    ),
                     (&self.session.samples, &self.inputs.list_chosen),
                 );
                 let Some(flyout) = self.inputs.status.get(usize::from(place)) else {
@@ -1928,7 +1956,21 @@ impl Running {
             zones: &self.zones,
             language: self.language,
             tool: self.tool_tip,
+            log: self.log_tip(),
         }
+    }
+
+    /// The button of a filter of the journal under the pointer, and what it writes.
+    fn log_tip(&self) -> Option<(widgets::Rect, &str)> {
+        let at = self.cursor?;
+        if self.ui.at(at) != Some(Hit::LogBar) {
+            return None;
+        }
+        let rect = self.ui.rect_of(Hit::LogBar)?.control();
+        let point = (at.0 as f32, at.1 as f32);
+        self.inputs
+            .log_bar
+            .tip_at((&self.text, &self.inputs.look), rect, point)
     }
 
     /// Opens the windows of the editor the commands asked, closes those they closed, brings to
@@ -5441,6 +5483,8 @@ struct TipSources<'a> {
     language: Language,
     /// The item of a bar of tools under the pointer, and where it lies.
     tool: Option<(view_tools::Bar, usize, widgets::Rect)>,
+    /// The button of a filter of the journal under the pointer, and what it writes.
+    log: Option<(widgets::Rect, &'a str)>,
 }
 
 /// The tooltip of what is under the pointer, if it has one: in the window of settings while the
@@ -5458,6 +5502,15 @@ fn tip_asked(
             name: ViewTools::tip_of(bar, index).text(sources.language),
             shortcut: "",
             explains: "",
+        };
+        return Some((anchor, widgets::Placement::Bottom, tip, false));
+    }
+    // A filter of the journal: what it writes, and how its menu keeps its values.
+    if let Some((anchor, name)) = sources.log {
+        let tip = widgets::Tip {
+            name,
+            shortcut: "",
+            explains: Label::LogFilterHelp.text(sources.language),
         };
         return Some((anchor, widgets::Placement::Bottom, tip, false));
     }
@@ -5850,10 +5903,11 @@ impl ApplicationHandler<Wake> for App {
 
 /// The lines of the flyout of the face `place` of the status bar, and their count: the generation
 /// of example under way (the operation chosen in the panel of generation, its share); or the
-/// activity, the lines of `log`, the newest first. No allocation.
+/// activity, the lines of `log` the levels and the subjects of `filter` keep (those of the
+/// journal; its search is the journal's own), the newest first. No allocation.
 fn status_lines<'a>(
     place: u8,
-    (log, language): (&'a Log, Language),
+    (log, language, filter): (&'a Log, Language, (u32, u32)),
     (samples, chosen): (&crate::sample_data::Samples, &[usize; panels::LISTS]),
 ) -> ([widgets::StatusLine<'a>; command::LOG_LINES], usize) {
     let mut lines: [widgets::StatusLine<'a>; command::LOG_LINES] = [("", None); command::LOG_LINES];
@@ -5865,7 +5919,8 @@ fn status_lines<'a>(
         return (lines, 1);
     }
     let mut count = 0;
-    for (slot, line) in lines.iter_mut().zip(log.lines()) {
+    let kept = log.lines().filter(|line| line.shown(filter, ""));
+    for (slot, line) in lines.iter_mut().zip(kept) {
         *slot = (line.text.as_str(), None);
         count += 1;
     }
@@ -6014,5 +6069,30 @@ mod tests {
             "a world that moves asks them all"
         );
         assert!(!wants_image(true, true, false), "never for a window hidden");
+    }
+
+    #[test]
+    fn the_flyout_of_the_activity_keeps_the_lines_the_filters_of_the_journal_keep() {
+        use crate::command::{LogLevel, LogTopic};
+        let mut log = Log::new();
+        log.noted(["a", "1", "b"], (LogLevel::Info, LogTopic::Import));
+        log.noted(["c", "2", "d"], (LogLevel::Error, LogTopic::Import));
+        let samples = crate::sample_data::Samples::new();
+        let chosen = [0; panels::LISTS];
+        let activity = |filter| {
+            let (lines, count) = status_lines(
+                crate::ui::STATUS_ACTIVITY,
+                (&log, Language::French, filter),
+                (&samples, &chosen),
+            );
+            lines[..count].iter().map(|line| line.0).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            activity((0, 0)),
+            ["c · 2 · d", "a · 1 · b"],
+            "all, newest first"
+        );
+        let failures = widgets::bit(2);
+        assert_eq!(activity((failures, 0)), ["c · 2 · d"], "the failures alone");
     }
 }

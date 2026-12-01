@@ -374,9 +374,23 @@ pub(crate) struct Config {
     colour_before: Option<(usize, Option<Value>)>,
 }
 
-/// The identity of the tooltip of a choice of where the values are written; of a line, from it.
+/// The identity of the tooltip of a choice of where the values are written; of a line, from it;
+/// of the mark of a combination two commands hold, from it.
 const TIP_SCOPE: u64 = 1;
 const TIP_ROW: u64 = 16;
+const TIP_CLASH: u64 = 1 << 32;
+
+/// Where the mark of a combination two commands hold lies, before the buttons of the line at
+/// `control`: a glyph of a row, centred across it.
+fn clash_mark(look: &Look, control: Rect) -> Rect {
+    let glyph = look.glyph_row;
+    Rect::new(
+        control.x - look.gap - glyph,
+        control.y + (control.h - glyph) / 2,
+        glyph,
+        glyph,
+    )
+}
 
 /// The words of the question asked before closing on values not applied.
 #[derive(Debug, Clone, Copy)]
@@ -1122,7 +1136,9 @@ impl Config {
     /// The tooltip of what the pointer is over: where it is, and what it says.
     pub(crate) fn tip(&self) -> Option<(Rect, widgets::Tip<'_>)> {
         let (id, rect) = self.tip?;
-        let (name, explains) = if id < TIP_ROW {
+        let (name, explains) = if id >= TIP_CLASH {
+            (Label::ShortcutConflict.text(self.language), "")
+        } else if id < TIP_ROW {
             *self
                 .scope_words
                 .get(usize::try_from(id - TIP_SCOPE).ok()?)?
@@ -1154,6 +1170,16 @@ impl Config {
                 return None;
             }
             self.visible.iter().find_map(|(item, rect)| match *item {
+                // The mark of a combination two commands hold says so.
+                Item::Row(index)
+                    if rect.contains(point)
+                        && clash_mark(look, self.own_control(index, (text, look), *rect))
+                            .contains(point)
+                        && self.clashing(index).contains(&true) =>
+                {
+                    let mark = clash_mark(look, self.own_control(index, (text, look), *rect));
+                    Some((TIP_CLASH + index as u64, mark))
+                }
                 Item::Row(index)
                     if rect.contains(point)
                         && self.rows.get(index).is_some_and(|row| {
@@ -2430,15 +2456,8 @@ impl Config {
                 // A combination another command holds too: the mark of the alert before the
                 // buttons, in the danger's color.
                 if clashing.contains(&true) {
-                    let glyph = look.glyph_row;
-                    text.icon(
-                        canvas,
-                        Icon::Alert,
-                        control.x - look.gap - glyph,
-                        control.y + (control.h - glyph) / 2,
-                        glyph,
-                        look.danger,
-                    );
+                    let mark = clash_mark(look, control);
+                    text.icon(canvas, Icon::Alert, mark.x, mark.y, mark.w, look.danger);
                 }
                 // Its button puts both places back to their defaults, once one differs.
                 row.reset.draw_in_window(
@@ -3282,6 +3301,24 @@ mod tests {
         // Until replaced, both hold Backspace in their second places: each says so on its button.
         assert_eq!(config.clashing(remove), [false, true]);
         assert_eq!(config.clashing(undo_line), [false, true]);
+        // The mark of the alert before its buttons says why in its bubble.
+        let layout = config.layout(&text, &look);
+        config.place(&layout, &text, &look);
+        let row = config.visible.iter().find_map(|(item, rect)| match *item {
+            Item::Row(index) if index == remove => Some(*rect),
+            _ => None,
+        });
+        let Some(row) = row else {
+            panic!("the line of the command in view");
+        };
+        let mark = clash_mark(&look, config.own_control(remove, setup, row));
+        let over = ((mark.x + mark.w / 2) as f32, (mark.y + mark.h / 2) as f32);
+        let _ = config.event(Event::Move(over, Mods::NONE), setup, &session);
+        let Some((at, tip)) = config.tip() else {
+            panic!("the mark of the alert has a bubble");
+        };
+        assert_eq!(at, mark);
+        assert_eq!(tip.name, Label::ShortcutConflict.text(Language::French));
         assert!(config.press_replace(setup, &session));
         assert_eq!(config.clashing(remove), [false; SLOTS]);
         assert_eq!(config.clashing(undo_line), [false; SLOTS]);

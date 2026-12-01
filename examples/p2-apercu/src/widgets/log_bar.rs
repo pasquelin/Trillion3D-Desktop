@@ -258,6 +258,23 @@ impl LogBar {
         }
     }
 
+    /// The button of a menu under `point` of the bar at `rect`, and what it writes: its bubble of
+    /// help names it so, and says how its menu keeps its values.
+    pub(crate) fn tip_at(
+        &self,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        point: (f32, f32),
+    ) -> Option<(Rect, &str)> {
+        let parts = Self::lay(text, look, rect, &self.summaries);
+        parts
+            .menus
+            .iter()
+            .zip(&self.summaries)
+            .find(|(menu, _)| menu.contains(point))
+            .map(|(menu, words)| (*menu, words.as_str()))
+    }
+
     /// What is seen of the bar: two equal faces draw the same.
     fn face(&self) -> LogFace {
         (self.search.face(), self.menus)
@@ -509,5 +526,25 @@ mod tests {
         check(&parts, shorter);
         assert_eq!(parts.search.w, least);
         assert!(parts.menus.iter().all(|menu| menu.w <= 40));
+    }
+
+    #[test]
+    fn each_button_of_a_filter_names_its_bubble_with_what_it_writes_and_the_search_has_none() {
+        let text = text(1.0);
+        let look = Look::chart(1.0);
+        let subjects = Facet {
+            name: "Sujet",
+            values: &LEVELS,
+            chosen: 0,
+        };
+        let mut bar = LogBar::new(64);
+        let rect = Rect::new(10, 0, 1000, 40);
+        let parts = bar.parts((&text, &look), rect, (&[levels(0b010), subjects], &WORDS));
+        let middle = |at: Rect| ((at.x + at.w / 2) as f32, (at.y + at.h / 2) as f32);
+        let first = bar.tip_at((&text, &look), rect, middle(parts.menus[0]));
+        assert_eq!(first, Some((parts.menus[0], "Niveau : Avertissement")));
+        let second = bar.tip_at((&text, &look), rect, middle(parts.menus[1]));
+        assert_eq!(second, Some((parts.menus[1], "Sujet : Tout")));
+        assert_eq!(bar.tip_at((&text, &look), rect, middle(parts.search)), None);
     }
 }

@@ -898,6 +898,8 @@ pub(crate) enum Label {
     // The warning of a combination of keys another command holds, and its button.
     ShortcutTaken,
     ShortcutReplace,
+    // The bubble of the mark of a combination two commands hold.
+    ShortcutConflict,
     // The rows of the menu File that ask a box of files of the system.
     ImportFiles,
     SaveSceneAs,
@@ -1597,6 +1599,7 @@ impl Label {
             L::ImportFiles => ["Importer des fichiers…", "Import files…", "Dateien importieren…", "Importar archivos…", "फ़ाइलें आयात करें…", "Impor berkas…", "Importa file…", "ファイルを読み込む…", "파일 가져오기…", "Importar arquivos…", "Импортировать файлы…", "Dosyaları içe aktar…", "Nhập tệp…", "导入文件…", "استيراد ملفات…"],
             L::SaveSceneAs => ["Enregistrer la scène sous…", "Save the scene as…", "Szene speichern unter…", "Guardar la escena como…", "दृश्य को इस रूप में सहेजें…", "Simpan adegan sebagai…", "Salva la scena come…", "シーンに名前を付けて保存…", "다른 이름으로 장면 저장…", "Salvar a cena como…", "Сохранить сцену как…", "Sahneyi farklı kaydet…", "Lưu cảnh thành…", "场景另存为…", "حفظ المشهد باسم…"],
             L::ShortcutReplace => ["Remplacer", "Replace", "Ersetzen", "Reemplazar", "बदलें", "Ganti", "Sostituisci", "置き換え", "바꾸기", "Substituir", "Заменить", "Değiştir", "Thay thế", "替换", "استبدال"],
+            L::ShortcutConflict => ["Deux actions se disputent cette touche : une seule répondra.", "Two actions are fighting over this key: only one will answer.", "Zwei Aktionen streiten sich um diese Taste: nur eine wird antworten.", "Dos acciones se disputan esta tecla: solo una responderá.", "दो क्रियाएं इस कुंजी के लिए आपस में भिड़ रही हैं: केवल एक ही जवाब देगी।", "Dua tindakan berjuang atas kunci ini: hanya satu yang akan menjawab.", "Due azioni si contendono questo tasto: ne risponderà una sola.", "2つのアクションがこのキーをめぐって戦っています。1つだけが答えます。", "두 동작이 이 키를 두고 다툽니다: 하나만 응답합니다.", "Duas ações estão disputando esta tecla: só uma vai responder.", "Два действия спорят за эту клавишу: ответит только одно.", "İki işlem bu tuş üzerinde kavga ediyor: sadece biri cevap verecek.", "Hai hành động đang tranh nhau phím này: chỉ một hành động sẽ đáp lại.", "两个动作在争夺这个按键：只有一个会响应。", "إجراءان يتنازعان هذا المفتاح: واحد فقط سيستجيب."],
         }
     }
 }
