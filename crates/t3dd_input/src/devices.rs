@@ -405,11 +405,17 @@ impl DeviceTable {
     }
 
     /// Takes the mark of an attach lost from slot `at`: whether the attach record of its device
-    /// did not fit its ring and was not said yet. One exchange, by the boundary only.
+    /// did not fit its ring and was not said yet. One load, and an exchange only for a mark
+    /// set, by the boundary only.
     pub(crate) fn take_attach_lost(&self, at: usize) -> bool {
-        self.slots
-            .get(at)
-            .is_some_and(|slot| slot.attach_lost.swap(false, Ordering::AcqRel))
+        // Relaxed, and nothing lost: the producer sets the mark before it counts the overflow
+        // and before it writes the detach record. A mark set before the count or the record the
+        // boundary acquired is seen here; one set after is followed by its own count, which the
+        // next boundary sees move: its resynchronisation takes the mark then.
+        self.slots.get(at).is_some_and(|slot| {
+            slot.attach_lost.load(Ordering::Relaxed)
+                && slot.attach_lost.swap(false, Ordering::AcqRel)
+        })
     }
 
     /// Whether the detach record of the device of slot `at` did not fit its ring.
