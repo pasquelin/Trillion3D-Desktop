@@ -634,32 +634,34 @@ struct Running {
 }
 
 impl Running {
+    /// Which window of the editor the window `id` is, if it is one shown.
+    fn route(&self, id: WindowId) -> Route {
+        let known = KnownWindows {
+            main: self.window.id(),
+            menu: self.surface.id(),
+            submenu: self.sub_surface.id(),
+            bubble: self.tip_surface.id(),
+            settings: self.settings_pane.as_ref().map(Pane::id),
+            picker: self.picker.as_ref().map(|picker| picker.pane.id()),
+        };
+        route_of(
+            id,
+            &known,
+            self.windows.iter().map(|window| window.pane.id()),
+        )
+    }
+
     /// The name the journal of the events gives the window `id`.
     fn window_name(&self, id: WindowId) -> &'static str {
-        if id == self.window.id() {
-            "main"
-        } else if self.surface.id() == Some(id) {
-            "menu"
-        } else if self.sub_surface.id() == Some(id) {
-            "submenu"
-        } else if self.tip_surface.id() == Some(id) {
-            "bubble"
-        } else if self
-            .settings_pane
-            .as_ref()
-            .is_some_and(|pane| pane.id() == id)
-        {
-            "settings"
-        } else if self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| picker.pane.id() == id)
-        {
-            "picker"
-        } else if let Some(window) = self.windows.iter().find(|window| window.pane.id() == id) {
-            editor_windows::snapshot_name(window.kind)
-        } else {
-            "hidden window"
+        match self.route(id) {
+            Route::Main => "main",
+            Route::Surface(widgets::Level::List) => "menu",
+            Route::Surface(widgets::Level::Sub) => "submenu",
+            Route::Bubble => "bubble",
+            Route::Settings => "settings",
+            Route::Picker => "picker",
+            Route::Window(index) => editor_windows::snapshot_name(self.windows[index].kind),
+            Route::Unknown => "hidden window",
         }
     }
 
@@ -7102,33 +7104,39 @@ impl ApplicationHandler<Wake> for App {
             if pressed {
                 running.tooltip.put_away();
             }
-            if running.tip_surface.id() == Some(id) {
-                if matches!(event, WindowEvent::RedrawRequested)
+        }
+        // Without the editor made, only the main window can exist.
+        let route = self
+            .running
+            .as_ref()
+            .map_or(Route::Main, |running| running.route(id));
+        match route {
+            Route::Bubble => {
+                if let Some(running) = self.running.as_mut()
+                    && matches!(event, WindowEvent::RedrawRequested)
                     && let Err(message) = running.draw_tip()
                 {
                     self.fail(event_loop, message);
                 }
                 return;
             }
-        }
-        let level = self.running.as_ref().and_then(|running| {
-            if running.surface.id() == Some(id) {
-                Some(widgets::Level::List)
-            } else if running.sub_surface.id() == Some(id) {
-                Some(widgets::Level::Sub)
-            } else {
-                None
+            Route::Surface(level) => {
+                self.surface_event(event_loop, level, event);
+                return;
             }
-        });
-        if let Some(level) = level {
-            self.surface_event(event_loop, level, event);
-            return;
+            // A window over the content hidden since: its last events (covered, focus lost) are
+            // no other window's, the main one's least of all; one taken for the main window
+            // would say it covered, and the editor would draw no image any more.
+            Route::Unknown => {
+                if let Some(running) = self.running.as_mut() {
+                    running
+                        .events
+                        .fact(format_args!("hidden window: event ignored"));
+                }
+                return;
+            }
+            Route::Main | Route::Settings | Route::Picker | Route::Window(_) => {}
         }
-        let settings = self
-            .running
-            .as_ref()
-            .and_then(|running| running.settings_pane.as_ref())
-            .is_some_and(|pane| pane.id() == id);
         // While a question is open, it alone takes the input: the other windows drop theirs.
         let modal = self
             .running
@@ -7144,28 +7152,20 @@ impl ApplicationHandler<Wake> for App {
         {
             return;
         }
-        if settings {
-            self.settings_event(event_loop, event);
-            return;
-        }
-        let picker = self
-            .running
-            .as_ref()
-            .and_then(|running| running.picker.as_ref())
-            .is_some_and(|picker| picker.pane.id() == id);
-        if picker {
-            self.picker_event(event_loop, event);
-            return;
-        }
-        let window = self.running.as_ref().and_then(|running| {
-            running
-                .windows
-                .iter()
-                .position(|window| window.pane.id() == id)
-        });
-        if let Some(index) = window {
-            self.editor_window_event(event_loop, index, event);
-            return;
+        match route {
+            Route::Settings => {
+                self.settings_event(event_loop, event);
+                return;
+            }
+            Route::Picker => {
+                self.picker_event(event_loop, event);
+                return;
+            }
+            Route::Window(index) => {
+                self.editor_window_event(event_loop, index, event);
+                return;
+            }
+            Route::Main | Route::Surface(_) | Route::Bubble | Route::Unknown => {}
         }
         // The self-test plays the mouse and the keys itself: those of a person at the machine
         // meanwhile would change what it checks.
@@ -7567,6 +7567,64 @@ fn surfaces_hold_focus(list: bool, sub: bool) -> bool {
     list || sub
 }
 
+/// Which window of the editor an event came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    /// The main window.
+    Main,
+    /// The list a control opened, or its submenu.
+    Surface(widgets::Level),
+    /// The bubble of help.
+    Bubble,
+    /// The window of settings.
+    Settings,
+    /// The picker of a colour.
+    Picker,
+    /// The window of the editor at this place in its list.
+    Window(usize),
+    /// None the editor shows: a window over the content hidden since, whose last events (covered,
+    /// focus lost) still come.
+    Unknown,
+}
+
+/// The windows the editor shows, by their identifiers: the main one, and those over it, when
+/// shown.
+struct KnownWindows {
+    main: WindowId,
+    menu: Option<WindowId>,
+    submenu: Option<WindowId>,
+    bubble: Option<WindowId>,
+    settings: Option<WindowId>,
+    picker: Option<WindowId>,
+}
+
+/// Which of the windows `known`, or of the windows of the editor `windows`, the window `id` is.
+fn route_of(
+    id: WindowId,
+    known: &KnownWindows,
+    windows: impl IntoIterator<Item = WindowId>,
+) -> Route {
+    let is = |shown: Option<WindowId>| shown == Some(id);
+    if id == known.main {
+        Route::Main
+    } else if is(known.menu) {
+        Route::Surface(widgets::Level::List)
+    } else if is(known.submenu) {
+        Route::Surface(widgets::Level::Sub)
+    } else if is(known.bubble) {
+        Route::Bubble
+    } else if is(known.settings) {
+        Route::Settings
+    } else if is(known.picker) {
+        Route::Picker
+    } else {
+        windows
+            .into_iter()
+            .position(|window| window == id)
+            .map_or(Route::Unknown, Route::Window)
+    }
+}
+
 /// Whether an image is asked only to write the readout again: its period ended at `now`
 /// (`due`, while it shows a rate or counts images) and no image is drawn anyway (`drawing`).
 fn readout_wants_image(due: Option<Instant>, now: Instant, drawing: bool) -> bool {
@@ -7711,6 +7769,40 @@ mod tests {
         button.event_button(left_event(button.is_open(), mods), rect, &lines);
         assert!(button.is_open(), "still open for the pointer to reach it");
         assert_eq!(left_event(false, mods), widgets::Event::FocusLost);
+    }
+
+    #[test]
+    fn the_events_of_a_window_hidden_since_are_none_of_the_main_window() {
+        let [main, menu, bubble, settings, editor] = [1, 2, 3, 4, 5].map(WindowId::from);
+        // The menu and the bubble just hidden: the editor knows their windows no more.
+        let known = KnownWindows {
+            main,
+            menu: None,
+            submenu: None,
+            bubble: None,
+            settings: Some(settings),
+            picker: None,
+        };
+        for hidden in [menu, bubble] {
+            assert_eq!(
+                route_of(hidden, &known, [editor]),
+                Route::Unknown,
+                "covered or focus lost, a hidden window's event is not the main window's"
+            );
+        }
+        assert_eq!(route_of(main, &known, []), Route::Main);
+        assert_eq!(route_of(settings, &known, []), Route::Settings);
+        assert_eq!(route_of(editor, &known, [editor]), Route::Window(0));
+        let shown = KnownWindows {
+            menu: Some(menu),
+            bubble: Some(bubble),
+            ..known
+        };
+        assert_eq!(
+            route_of(menu, &shown, []),
+            Route::Surface(widgets::Level::List)
+        );
+        assert_eq!(route_of(bubble, &shown, []), Route::Bubble);
     }
 
     #[test]
