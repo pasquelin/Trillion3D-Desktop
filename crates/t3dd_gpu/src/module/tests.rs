@@ -1753,9 +1753,9 @@ fn a_memory_setting_changed_while_running_reaches_the_device() -> Outcome {
     Ok(())
 }
 
-/// The service of the objects by a running module (`gpu.md` amendment 10, line 191): the lots
-/// of service a destruction asks, and those a service point asks for what it left, through the
-/// service of the module, `ObjectService`, on a device of the reference backend.
+/// The service of the objects by a running module: the lots of service a destruction asks, and
+/// those a service point asks for what it left, through the service of the module,
+/// `ObjectService`, on a device of the reference backend.
 mod objects_served {
     use core::sync::atomic::AtomicU64;
     use std::sync::{Mutex, PoisonError};
@@ -1852,13 +1852,15 @@ mod objects_served {
         }
     }
 
-    /// A module of the tests running, installed in its world, and what it lent.
+    /// A module of the tests running, installed in its world, and what it lent. What it lent
+    /// is declared first, so that a test that fails still lets the device go before the module
+    /// drops its system.
     struct ServingHost {
-        scheduler: Scheduler,
-        host: ModuleHost,
-        world: World,
         device: Arc<GpuDevice>,
         requester: ServiceRequester,
+        host: ModuleHost,
+        world: World,
+        scheduler: Scheduler,
     }
 
     impl ServingHost {
@@ -1874,11 +1876,11 @@ mod objects_served {
                 .take()
                 .ok_or("the module lent its device")?;
             Ok(Self {
-                scheduler,
-                host,
-                world,
                 device,
                 requester,
+                host,
+                world,
+                scheduler,
             })
         }
 

@@ -3,9 +3,10 @@
 //! the budget of the memory segment under Direct3D 12, the budget extension under Vulkan where
 //! it is read) and kept in two atomics; the pressure is classed by two thresholds; a change of
 //! either is returned in `ServiceReport::budget` by the service point that saw it. The service
-//! point of the module publishes the fact `gpu.memory.budget_bytes` again when the budget
-//! changes; no event says a change of the pressure yet, which `ServiceReport` carries. Nothing
-//! is read in a frame.
+//! point of the module publishes the fact `gpu.memory.budget_bytes` again when it reads a
+//! budget changed; no service point is asked for the budget alone, so a change is seen at the
+//! next one, whatever asked it. No event says a change of the pressure yet, which
+//! `ServiceReport` carries. Nothing is read in a frame.
 //!
 //! The bytes in use are the system's when it says them; while it does not (some APIs, until
 //! their reading is written), they stay unread, never a zero, and the pressure is classed on
