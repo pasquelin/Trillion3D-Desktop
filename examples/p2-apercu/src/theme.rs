@@ -144,13 +144,10 @@ pub(crate) fn header_line(scale: f64) -> (i64, i64) {
     ((bar - line) / 2, line)
 }
 
-/// The band of the header at `scale`, in pixels: its line, then what lies under it (the panels,
-/// the buttons of the rails) starts as far under the line as the line is from the top of the
-/// window. The gutter over the panels is that air, not added to it: the band ends that gutter
-/// before.
+/// The band of the header at `scale`, in pixels: its line, with as much air under it as over it.
 pub(crate) fn header_band(scale: f64) -> i64 {
     let (air, line) = header_line(scale);
-    air + line + air - px(COLUMNS_PADDING, scale)
+    air + line + air
 }
 /// The room the three buttons of the window take at the start of the header, when the header is
 /// the bar of the title of the window (macOS).
