@@ -36,7 +36,7 @@ use crate::config::CaptureSeen;
 use crate::editor_windows::Part;
 use crate::labels::Language;
 use crate::panels::{
-    LIST_GAME_VIEW as GAME_VIEW, LIST_GEN_FAMILY as GEN_FAMILY,
+    BAR_FILES, BAR_SCENE, LIST_GAME_VIEW as GAME_VIEW, LIST_GEN_FAMILY as GEN_FAMILY,
     LIST_GEN_OPERATION as GEN_OPERATION, LIST_SCENE_ORDER as SCENE_ORDER,
 };
 use crate::picker::PickerSeen;
@@ -138,8 +138,9 @@ pub(crate) enum Gesture {
     Field(u8, &'static str),
     /// Clicks this part of the line of the position of the actor chosen.
     PositionLine(LinePart),
-    /// Clicks the search of this place, chooses all its words, types these instead.
-    Search(u8, &'static str),
+    /// Clicks the search of the bar of a collection of this place, chooses all its words, types
+    /// these instead.
+    BarSearch(u8, &'static str),
     /// Clicks the value of the field of the colour of the actor chosen, types this colour
     /// instead, presses Enter.
     Colour(&'static str),
@@ -182,8 +183,8 @@ pub(crate) enum Gesture {
     FileBox(Option<&'static str>),
     /// Presses the « + » of the line of the collections of the content browser.
     NewCollection,
-    /// Presses the bar of the content browser until a menu of it opens (its order).
-    BrowserMenu,
+    /// Presses the order of the bar of a collection of this place: its menu opens.
+    BarMenu(u8),
     /// Clicks the list of the categories at the end of the bar of the panel of things to place.
     Categories,
     /// Clicks the item of this place of this bar of tools over the view.
@@ -551,7 +552,7 @@ impl SelfTest {
                 Expect::Pointer(Cursor::Pointer),
             ),
             step(
-                Gesture::Point(Target::Over(Hit::Search(1))),
+                Gesture::Point(Target::Over(Hit::Bar(BAR_SCENE))),
                 Expect::Pointer(Cursor::Text),
             ),
             step(
@@ -754,8 +755,11 @@ impl SelfTest {
             step(Gesture::Field(0, "3"), Expect::ViewBack),
             step(Gesture::PositionLine(LinePart::Hold(0)), Expect::Calm),
             step(Gesture::PositionLine(LinePart::Name), Expect::Calm),
-            step(Gesture::Search(1, "Light"), Expect::Rows(2)),
-            step(Gesture::Search(1, ""), Expect::Rows(entities as usize)),
+            step(Gesture::BarSearch(BAR_SCENE, "Light"), Expect::Rows(2)),
+            step(
+                Gesture::BarSearch(BAR_SCENE, ""),
+                Expect::Rows(entities as usize),
+            ),
             // The window of settings: opened by Cmd+, and by the gear of the header, closed by
             // Escape.
             step(command(KeyCode::Comma), Expect::Settings(true)),
@@ -1045,32 +1049,39 @@ impl SelfTest {
             // Closed with the focus, Down and Up change its value without opening it.
             step(key(KeyCode::ArrowDown), Expect::List(GAME_VIEW, 2)),
             step(key(KeyCode::ArrowUp), Expect::List(GAME_VIEW, 1)),
+            // A list open is closed by a press away in the view, and when the application passes
+            // to the background.
             step(
-                Gesture::Click(Action::Panel(PanelId::Properties, true)),
-                Expect::Panel(PanelId::GameMode, false),
-            ),
-            // The order of the tree: chosen in its list; closed by a press away in the view, and
-            // when the application passes to the background.
-            step(
-                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
-                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
-            ),
-            step(Gesture::ChooseInSurface(2), Expect::List(SCENE_ORDER, 2)),
-            step(
-                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
-                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+                Gesture::ClickPiece(Hit::List(GAME_VIEW)),
+                Expect::Surface(Some(Owner::List(GAME_VIEW))),
             ),
             step(
                 Gesture::Point(Target::Away),
-                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+                Expect::Surface(Some(Owner::List(GAME_VIEW))),
             ),
             step(Gesture::Press, Expect::Surface(None)),
             step(Gesture::Release, Expect::Surface(None)),
             step(
-                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
-                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+                Gesture::ClickPiece(Hit::List(GAME_VIEW)),
+                Expect::Surface(Some(Owner::List(GAME_VIEW))),
             ),
             step(Gesture::Leave, Expect::Surface(None)),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Properties, true)),
+                Expect::Panel(PanelId::GameMode, false),
+            ),
+            // The order of the tree, in the menu of the bar of the tree: one chosen is kept;
+            // Escape closes the menu.
+            step(
+                Gesture::BarMenu(BAR_SCENE),
+                Expect::Surface(Some(Owner::Bar(BAR_SCENE))),
+            ),
+            step(Gesture::ChooseInSurface(2), Expect::List(SCENE_ORDER, 2)),
+            step(
+                Gesture::BarMenu(BAR_SCENE),
+                Expect::Surface(Some(Owner::Bar(BAR_SCENE))),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
             step(
                 Gesture::Click(Action::Panel(PanelId::Generation, true)),
                 Expect::Panel(PanelId::Generation, true),
@@ -1181,12 +1192,18 @@ impl SelfTest {
             // The « + » of the collections makes one.
             step(Gesture::NewCollection, Expect::Collections(1)),
             // The order of the content browser, in its menu: from Z, then from A again.
-            step(Gesture::BrowserMenu, Expect::Surface(Some(Owner::Browser))),
+            step(
+                Gesture::BarMenu(BAR_FILES),
+                Expect::Surface(Some(Owner::Bar(BAR_FILES))),
+            ),
             step(
                 Gesture::ChooseInSurface(1),
                 Expect::Played("preview.sort.set"),
             ),
-            step(Gesture::BrowserMenu, Expect::Surface(Some(Owner::Browser))),
+            step(
+                Gesture::BarMenu(BAR_FILES),
+                Expect::Surface(Some(Owner::Bar(BAR_FILES))),
+            ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
             // The list of the categories of the panel of things to place: one chosen, then all.
             step(Gesture::Categories, Expect::Surface(Some(Owner::Shelves))),
@@ -1203,13 +1220,18 @@ impl SelfTest {
             ),
             step(command(KeyCode::KeyZ), Expect::Played("preview.edit.undo")),
             // A list open closes at a press on its own field, and does not open again; a press
-            // elsewhere closes it and acts there (the drawer of the content browser).
+            // elsewhere closes it and acts there (the drawer of the content browser). The list of
+            // the view of the game, its panel shown for it, then the details again.
             step(
-                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
-                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+                Gesture::Click(Action::Panel(PanelId::GameMode, true)),
+                Expect::Panel(PanelId::GameMode, true),
             ),
             step(
-                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
+                Gesture::ClickPiece(Hit::List(GAME_VIEW)),
+                Expect::Surface(Some(Owner::List(GAME_VIEW))),
+            ),
+            step(
+                Gesture::ClickPiece(Hit::List(GAME_VIEW)),
                 Expect::Surface(None),
             ),
             step(
@@ -1218,8 +1240,8 @@ impl SelfTest {
             ),
             step(Gesture::ClickPiece(Hit::Project), Expect::Surface(None)),
             step(
-                Gesture::ClickPiece(Hit::List(SCENE_ORDER)),
-                Expect::Surface(Some(Owner::List(SCENE_ORDER))),
+                Gesture::ClickPiece(Hit::List(GAME_VIEW)),
+                Expect::Surface(Some(Owner::List(GAME_VIEW))),
             ),
             step(
                 Gesture::Click(Action::Panel(PanelId::Files, false)),
@@ -1229,6 +1251,10 @@ impl SelfTest {
             step(
                 Gesture::Click(Action::Panel(PanelId::Files, true)),
                 Expect::Panel(PanelId::Files, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Properties, true)),
+                Expect::Panel(PanelId::GameMode, false),
             ),
             // The faces of the status bar: the generations and the activity open their flyout
             // over the bar, in a window of its own; Escape closes it; a press on the face again

@@ -139,8 +139,9 @@ pub(crate) enum Hit {
     Model,
     /// A field of a file of a panel, by its place in [`Inputs::assets`].
     Asset(u8),
-    /// The bar of the content browser: its search, its order, its view, its sizes.
-    Browser,
+    /// The bar of a collection, by its place in [`Inputs::bars`] (the content browser's, the tree
+    /// of the scene's): its search, its order, its view, its sizes.
+    Bar(u8),
     /// The bar of the log: its menus of filters, its search.
     LogBar,
     /// The button of an empty log that shows every line again: its filters and its search
@@ -372,9 +373,11 @@ pub(crate) struct Inputs {
     pub(crate) library_kinds: widgets::NavList,
     pub(crate) library_kind: usize,
     pub(crate) library_tiles: widgets::Tiles,
-    /// The bar of the content browser (its search, order, view, sizes), whether it shows icons,
-    /// the side of its tiles (none: the style's), and its tiles.
-    pub(crate) browser: widgets::BrowserBar,
+    /// The bars of the collections, by their places (`crate::panels::BAR_FILES`…): their
+    /// searches, orders, views, sizes.
+    pub(crate) bars: [widgets::BrowserBar; crate::panels::BARS],
+    /// Whether the content browser shows icons, the side of its tiles (none: the style's), and
+    /// its tiles.
     pub(crate) files_grid: bool,
     pub(crate) files_tile: Option<i64>,
     pub(crate) files_tiles: widgets::Tiles,
@@ -424,7 +427,7 @@ impl Inputs {
             renaming: None,
             rename: widgets::NameEdit::new(crate::swarm::NAME_BYTES),
             crumbs: widgets::Crumbs::default(),
-            browser: widgets::BrowserBar::new(SEARCH_BYTES),
+            bars: std::array::from_fn(|_| widgets::BrowserBar::new(SEARCH_BYTES)),
             files_grid: false,
             files_tile: None,
             files_tiles: widgets::Tiles::default(),

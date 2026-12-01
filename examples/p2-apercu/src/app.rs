@@ -335,10 +335,10 @@ struct Running {
     /// the position under way: the actor, where it was, where it is now.
     inputs: Inputs,
     focus: Option<Hit>,
-    /// Whether the pointer was over the panel of things to place, over the bar of the browser,
-    /// over the bar of the log, over the tree of the scene, over the tree of the folders of the
-    /// browser, over the trail of folders.
-    over_browser: bool,
+    /// The bar of a collection the pointer was over, if one; whether it was over the panel of
+    /// things to place, over the bar of the log, over the tree of the scene, over the tree of the
+    /// folders of the browser, over the trail of folders.
+    over_bar: Option<u8>,
     over_shelves: bool,
     over_tree: bool,
     over_folders: bool,
@@ -1149,13 +1149,14 @@ impl Running {
         {
             return Some((Owner::Project, surface, false));
         }
-        if let Some(rect) = self.ui.rect_of(Hit::Browser) {
-            let words = panels::browser_words(self.language);
-            let orders = panels::browser_orders(self.language);
-            let view = panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
-            let bar = (rect.control(), widgets::BarLay::Header);
-            if let Some(surface) = self.inputs.browser.surface(setup, bar, (&view, &words)) {
-                return Some((Owner::Browser, surface, false));
+        for (place, bar) in (0..).zip(&self.inputs.bars) {
+            let Some(rect) = self.ui.rect_of(Hit::Bar(place)) else {
+                continue;
+            };
+            let kept = self.bar_setup(place);
+            let lay = (rect.control(), kept.lay);
+            if let Some(surface) = bar.surface(setup, lay, (&kept.view(), &kept.words)) {
+                return Some((Owner::Bar(place), surface, false));
             }
         }
         {
@@ -1430,21 +1431,27 @@ impl Running {
                         .event_surface(at, &look, &lines[..count], size);
                 self.take_project(intent);
             }
-            Some(Owner::Browser) => {
-                let rect = self.ui.rect_of(Hit::Browser).unwrap_or_default().control();
-                let words = panels::browser_words(self.language);
-                let orders = panels::browser_orders(self.language);
-                let view =
-                    panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
+            Some(Owner::Bar(place)) => {
+                let rect = self
+                    .ui
+                    .rect_of(Hit::Bar(place))
+                    .unwrap_or_default()
+                    .control();
+                let kept = self.bar_setup(place);
                 let look = self.inputs.look;
-                let intent = self.inputs.browser.event_surface(
-                    event,
-                    (&self.text, &look),
-                    (rect, widgets::BarLay::Header),
-                    (&view, &words),
-                    size,
+                let intent = self.inputs.bars.get_mut(usize::from(place)).map_or(
+                    widgets::BarIntent::None,
+                    |bar| {
+                        bar.event_surface(
+                            event,
+                            (&self.text, &look),
+                            (rect, kept.lay),
+                            (&kept.view(), &kept.words),
+                            size,
+                        )
+                    },
                 );
-                self.take_browser(intent);
+                self.take_bar(place, intent);
                 self.layer_stale = true;
             }
             Some(Owner::LogBar) => {
@@ -1575,18 +1582,19 @@ impl Running {
                     .project_menu
                     .surface_cursor((level, &look), &lines[..count], at)
             }
-            Some(Owner::Browser) => {
-                let rect = self.ui.rect_of(Hit::Browser).unwrap_or_default().control();
-                let words = panels::browser_words(self.language);
-                let orders = panels::browser_orders(self.language);
-                let view =
-                    panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
-                self.inputs.browser.surface_cursor(
-                    setup,
-                    (rect, widgets::BarLay::Header),
-                    (&view, &words),
-                    at,
-                )
+            Some(Owner::Bar(place)) => {
+                let rect = self
+                    .ui
+                    .rect_of(Hit::Bar(place))
+                    .unwrap_or_default()
+                    .control();
+                let kept = self.bar_setup(place);
+                self.inputs
+                    .bars
+                    .get(usize::from(place))
+                    .map_or(widgets::Cursor::Default, |bar| {
+                        bar.surface_cursor(setup, (rect, kept.lay), (&kept.view(), &kept.words), at)
+                    })
             }
             Some(Owner::LogBar) => {
                 let values = panels::log_values(self.language);
@@ -1687,21 +1695,24 @@ impl Running {
                     },
                 )
             }
-            Some(Owner::Browser) => {
-                let rect = self.ui.rect_of(Hit::Browser).unwrap_or_default().control();
-                let words = panels::browser_words(self.language);
-                let orders = panels::browser_orders(self.language);
-                let view =
-                    panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
-                let browser = &self.inputs.browser;
+            Some(Owner::Bar(place)) => {
+                let rect = self
+                    .ui
+                    .rect_of(Hit::Bar(place))
+                    .unwrap_or_default()
+                    .control();
+                let kept = self.bar_setup(place);
+                let Some(bar) = self.inputs.bars.get(usize::from(place)) else {
+                    return Ok(());
+                };
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
                     (&mut self.gpu, main),
                     |canvas, size| {
-                        browser.draw_surface(
+                        bar.draw_surface(
                             canvas,
                             setup,
-                            (rect, widgets::BarLay::Header),
-                            (&view, &words),
+                            (rect, kept.lay),
+                            (&kept.view(), &kept.words),
                             size,
                         );
                     },
@@ -1804,30 +1815,43 @@ impl Running {
         Ok(())
     }
 
-    /// Presses the button of the order of the bar of the content browser, where the bar lays it:
-    /// its menu opens (the self-test).
-    fn open_browser_menu(&mut self) -> Result<(), String> {
-        let rect = self
-            .ui
-            .rect_of(Hit::Browser)
-            .ok_or("no bar of the browser drawn")?;
-        let orders = panels::browser_orders(self.language);
-        let view = panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
-        let order = widgets::BrowserBar::part_rect(
-            (&self.text, &self.inputs.look),
-            (rect.control(), widgets::BarLay::Header),
-            &view,
-            widgets::BarPart::Order,
+    /// What the bar of the collection of place `place` shows and says now.
+    fn bar_setup(&self, place: u8) -> panels::BarSetup {
+        panels::BarSetup::of(
+            place,
+            &self.inputs,
+            self.session.editor.descending,
+            self.language,
         )
-        .ok_or("the bar of the browser shows no order")?;
+    }
+
+    /// Where `part` of the bar of the collection of place `place` lies in the window, if the bar
+    /// is drawn and shows it.
+    fn bar_part(&self, place: u8, part: widgets::BarPart) -> Option<widgets::Rect> {
+        let rect = self.ui.rect_of(Hit::Bar(place))?;
+        let kept = self.bar_setup(place);
+        widgets::BrowserBar::part_rect(
+            (&self.text, &self.inputs.look),
+            (rect.control(), kept.lay),
+            &kept.view(),
+            part,
+        )
+    }
+
+    /// Presses the button of the order of the bar of the collection of place `place`, where the
+    /// bar lays it: its menu opens (the self-test, `--open`).
+    fn open_bar_menu(&mut self, place: u8) -> Result<(), String> {
+        let order = self
+            .bar_part(place, widgets::BarPart::Order)
+            .ok_or_else(|| format!("no order of the bar {place} drawn"))?;
         let point = (
             (order.x + order.w / 2) as f32,
             (order.y + order.h / 2) as f32,
         );
         let mods = widgets::Mods::default();
-        self.focus = Some(Hit::Browser);
-        self.give_browser(widgets::Event::Down(point, mods));
-        self.give_browser(widgets::Event::Up(point, mods));
+        self.focus = Some(Hit::Bar(place));
+        self.give_bar(place, widgets::Event::Down(point, mods));
+        self.give_bar(place, widgets::Event::Up(point, mods));
         Ok(())
     }
 
@@ -1938,22 +1962,23 @@ impl Running {
         );
     }
 
-    /// Gives `event` to the bar of the content browser, and plays what it means.
-    fn give_browser(&mut self, event: widgets::Event<'_>) {
-        let Some(rect) = self.ui.rect_of(Hit::Browser) else {
+    /// Gives `event` to the bar of the collection of place `place`, and plays what it means.
+    fn give_bar(&mut self, place: u8, event: widgets::Event<'_>) {
+        let Some(rect) = self.ui.rect_of(Hit::Bar(place)) else {
             return;
         };
-        let words = panels::browser_words(self.language);
-        let orders = panels::browser_orders(self.language);
-        let view = panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
+        let kept = self.bar_setup(place);
         let look = self.inputs.look;
-        let (intent, changed) = self.inputs.browser.event_seen(
+        let Some(bar) = self.inputs.bars.get_mut(usize::from(place)) else {
+            return;
+        };
+        let (intent, changed) = bar.event_seen(
             event,
             (&self.text, &look),
-            (rect.control(), widgets::BarLay::Header),
-            (&view, &words),
+            (rect.control(), kept.lay),
+            (&kept.view(), &kept.words),
         );
-        self.take_browser(intent);
+        self.take_bar(place, intent);
         // Drawn again only when what it shows changed: a pointer moving over it at rest repaints
         // nothing.
         if changed {
@@ -1962,13 +1987,28 @@ impl Running {
         }
     }
 
-    /// What the bar of the content browser means: the search kept by its command, the order
-    /// by its command, the view and the side of the tiles kept by the browser.
-    fn take_browser(&mut self, intent: widgets::BarIntent) {
+    /// What the bar of the collection of place `place` means: the search kept by its command;
+    /// for the content browser, the order by its command, the view and the side of the tiles
+    /// kept by the browser; for the tree of the scene, the order kept by its list.
+    fn take_bar(&mut self, place: u8, intent: widgets::BarIntent) {
+        let searched = if place == panels::BAR_SCENE {
+            PanelId::SceneTree
+        } else {
+            PanelId::Files
+        };
         match intent {
             widgets::BarIntent::Searched => {
-                let words = self.inputs.browser.query().to_owned();
-                self.filter(3, words);
+                let words = self
+                    .inputs
+                    .bars
+                    .get(usize::from(place))
+                    .map_or_else(String::new, |bar| bar.query().to_owned());
+                if let Some(index) = crate::ui::search_of(searched) {
+                    self.filter(index, words);
+                }
+            }
+            widgets::BarIntent::Order(order) if place == panels::BAR_SCENE => {
+                self.choose_in_list(panels::LIST_SCENE_ORDER, order);
             }
             widgets::BarIntent::Order(order) => {
                 let descending = order == 1;
@@ -2897,8 +2937,12 @@ impl Running {
             self.woken = true;
         }
         if intent == Intent::Chosen(items.len() - 1) {
-            self.inputs.browser.clear_query();
-            self.filter(3, String::new());
+            if let Some(bar) = self.inputs.bars.get_mut(usize::from(panels::BAR_FILES)) {
+                bar.clear_query();
+            }
+            if let Some(index) = crate::ui::search_of(PanelId::Files) {
+                self.filter(index, String::new());
+            }
             self.layer_stale = true;
         }
     }
@@ -2982,8 +3026,8 @@ impl Running {
                 return true;
             }
             Hit::Tools(bar) => return self.give_tools(bar, event),
-            Hit::Browser => {
-                self.give_browser(event);
+            Hit::Bar(place) => {
+                self.give_bar(place, event);
                 return true;
             }
             Hit::LogBar => {
@@ -3359,8 +3403,8 @@ impl Running {
         if std::mem::take(&mut self.over_crumbs) {
             self.give_crumbs(lost);
         }
-        if std::mem::take(&mut self.over_browser) {
-            self.give_browser(lost);
+        if let Some(place) = self.over_bar.take() {
+            self.give_bar(place, lost);
         }
         if std::mem::take(&mut self.over_log_bar) {
             self.give_log_bar(lost);
@@ -3471,12 +3515,14 @@ impl Running {
                         form.cursor_at(&inputs.look, (rect, offset), (&fields[..count], point))
                     })
             }
-            Hit::Browser => {
-                let orders = panels::browser_orders(self.language);
-                let view = panels::browser_view(inputs, self.session.editor.descending, &orders);
+            Hit::Bar(place) => {
+                let kept = self.bar_setup(place);
                 inputs
-                    .browser
-                    .cursor_at(setup, (rect, widgets::BarLay::Header), (&view, point))
+                    .bars
+                    .get(usize::from(place))
+                    .map_or(Cursor::Default, |bar| {
+                        bar.cursor_at(setup, (rect, kept.lay), (&kept.view(), point))
+                    })
             }
             Hit::LogBar => inputs.log_bar.cursor_at(setup, rect, point),
             Hit::FileTiles => {
@@ -3884,7 +3930,7 @@ impl App {
             focused: None,
             tools: ViewTools::new(),
             over_tools: None,
-            over_browser: false,
+            over_bar: None,
             over_log_bar: false,
             over_documents: None,
             over_vector: None,
@@ -4284,13 +4330,18 @@ impl App {
                     let mods = mods_of(running.modifiers);
                     running.give_crumbs(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
                 }
-                // The bar of the content browser, the same (drawn again only when what it shows
-                // changed).
-                let over = running.ui.at(at) == Some(Hit::Browser);
-                if over || running.over_browser {
-                    running.over_browser = over;
+                // The bars of the collections, the same: the one left and the one under the
+                // pointer (drawn again only when what they show changed).
+                let over = match running.ui.at(at) {
+                    Some(Hit::Bar(place)) => Some(place),
+                    _ => None,
+                };
+                let left = running.over_bar.filter(|place| Some(*place) != over);
+                running.over_bar = over;
+                for place in [left, over].into_iter().flatten() {
                     let mods = mods_of(running.modifiers);
-                    running.give_browser(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                    let event = widgets::Event::Move((at.0 as f32, at.1 as f32), mods);
+                    running.give_bar(place, event);
                 }
                 // The bar of the log, the same.
                 let over = running.ui.at(at) == Some(Hit::LogBar);
@@ -4479,7 +4530,7 @@ impl App {
                     | Hit::List(_)
                     | Hit::Model
                     | Hit::Asset(_)
-                    | Hit::Browser
+                    | Hit::Bar(_)
                     | Hit::LogBar
                     | Hit::FileTiles
                     | Hit::Project
@@ -5129,7 +5180,8 @@ impl App {
             Some(("view", item)) => view_tools::ViewTools::item_named(item)
                 .map(|(bar, index)| Gesture::ClickTool(bar, index)),
             Some(("palette", "category")) => Some(Gesture::Categories),
-            Some(("browser", "order")) => Some(Gesture::BrowserMenu),
+            Some(("browser", "order")) => Some(Gesture::BarMenu(panels::BAR_FILES)),
+            Some(("outliner", "order")) => Some(Gesture::BarMenu(panels::BAR_SCENE)),
             Some(("status", "jobs")) => {
                 Some(Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_JOBS)))
             }
@@ -5251,9 +5303,23 @@ impl App {
                 let running = self.running.as_mut().ok_or("no window")?;
                 running.press_new_collection()
             }
-            Gesture::BrowserMenu => {
+            Gesture::BarMenu(place) => {
                 let running = self.running.as_mut().ok_or("no window")?;
-                running.open_browser_menu()
+                running.open_bar_menu(place)
+            }
+            Gesture::BarSearch(place, words) => {
+                let point = self
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.bar_part(place, widgets::BarPart::Search))
+                    .map(|search| {
+                        (
+                            (search.x + search.w / 2) as f64,
+                            (search.y + search.h / 2) as f64,
+                        )
+                    })
+                    .ok_or_else(|| format!("no search of the bar {place} drawn"))?;
+                self.type_at(Hit::Bar(place), point, words, true)
             }
             Gesture::Categories => {
                 let running = self.running.as_ref().ok_or("no window")?;
@@ -5341,7 +5407,6 @@ impl App {
                 Ok(())
             }
             Gesture::Colour(words) => self.type_into(Hit::Colour(0), words, true),
-            Gesture::Search(index, words) => self.type_into(Hit::Search(index), words, true),
             Gesture::Form(place, words) => self.type_into_form(place, words),
             Gesture::LibraryTile(kind) => self.choose_in_library(kind),
             Gesture::OpenList(name) => {
@@ -6123,7 +6188,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Model
         | Hit::Asset(_)
         | Hit::Tools(_)
-        | Hit::Browser
+        | Hit::Bar(_)
         | Hit::LogBar
         | Hit::FileTiles
         | Hit::Project

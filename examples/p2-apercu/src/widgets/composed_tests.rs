@@ -870,6 +870,7 @@ const BAR_WORDS: BarWords<'static> = BarWords {
 /// What a bar shows: icons or a list, tiles of `tile`.
 fn bar_view(grid: bool, tile: i64) -> BarView<'static> {
     BarView {
+        display: true,
         grid,
         tile,
         orders: &ORDERS,
@@ -1049,6 +1050,95 @@ fn a_narrow_bar_folds_the_order_and_the_sizes_first_then_the_switch() {
     // Too narrow even for the search: nothing breaks.
     let lay = (Rect::new(0, 0, 3, 2), BarLay::Header);
     play_bar(&mut bar, both, lay, &bar_view(true, 96), &events);
+}
+
+/// What the bar of a tree shows: one way only, no switch, no sizes.
+fn tree_view() -> BarView<'static> {
+    BarView {
+        display: false,
+        ..bar_view(true, 96)
+    }
+}
+
+#[test]
+fn a_bar_on_its_own_line_grows_its_search_to_its_order_at_the_end_and_folds_nothing() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let both = (&text, &look);
+    let view = tree_view();
+    let order = MenuButton::width(&text, &look, ORDERS[0]);
+    for width in [408, 200, order + look.gap + 4] {
+        let rect = Rect::new(20, 6, width, look.control);
+        let lay = (rect, BarLay::Inline);
+        let part = |part| BrowserBar::part_rect(both, lay, &view, part);
+        let (Some(search), Some(at)) = (part(BarPart::Search), part(BarPart::Order)) else {
+            panic!("a bar of {width}: its search and its order");
+        };
+        // The search from the start, the order at the end, a gap of a row between them.
+        assert_eq!(
+            (search.x, search.y, search.h),
+            (rect.x, rect.y, look.control)
+        );
+        assert_eq!((at.right(), at.w), (rect.right(), order), "{width}");
+        assert_eq!(search.right() + look.gap, at.x, "{width}");
+        // Shown one way: no switch, no sizes; on its own line: nothing folds.
+        for gone in [
+            BarPart::View,
+            BarPart::Smaller,
+            BarPart::Larger,
+            BarPart::More,
+        ] {
+            assert_eq!(part(gone), None, "{width}: {gone:?}");
+        }
+    }
+    // Its order plays from its button, its search from what is typed.
+    let rect = Rect::new(20, 6, 408, look.control);
+    let lay = (rect, BarLay::Inline);
+    let mut bar = BrowserBar::new(64);
+    let at = BrowserBar::part_rect(both, lay, &view, BarPart::Order).unwrap_or_default();
+    let keys = [
+        Event::Down(center(at), NONE),
+        Event::Up(center(at), NONE),
+        Event::Key(Key::Down, NONE),
+        Event::Key(Key::Down, NONE),
+        Event::Key(Key::Enter, NONE),
+    ];
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &keys),
+        BarIntent::Order(1)
+    );
+    let [down, up] = click((40.0, 20.0));
+    let typed = [down, up, Event::Text("Light")];
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &typed),
+        BarIntent::Searched
+    );
+    assert_eq!(bar.query(), "Light");
+}
+
+#[test]
+fn a_bar_in_a_title_that_shows_one_way_folds_only_its_order() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let both = (&text, &look);
+    let view = tree_view();
+    let (_, least) = look.header_search;
+    let side = look.control;
+    // Room for the search and « ⋯ » only: the order folds; there is no switch to fold.
+    let lay = (Rect::new(0, 0, least + side, look.control), BarLay::Header);
+    let part = |part| BrowserBar::part_rect(both, lay, &view, part);
+    assert_eq!((part(BarPart::Order), part(BarPart::View)), (None, None));
+    let Some(more) = part(BarPart::More) else {
+        panic!("its order folded into « ⋯ »");
+    };
+    let mut bar = BrowserBar::new(64);
+    let [press, release] = click(center(more));
+    let down = Event::Key(Key::Down, NONE);
+    let enter = Event::Key(Key::Enter, NONE);
+    // The three orders alone, no rule after them: the third is the last line.
+    let events = [press, release, down, down, down, enter];
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &events),
+        BarIntent::Order(2)
+    );
 }
 
 #[test]

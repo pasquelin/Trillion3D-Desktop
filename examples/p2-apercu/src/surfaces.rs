@@ -35,8 +35,8 @@ pub(crate) enum Owner {
     Tools(crate::view_tools::Bar),
     /// The list of the categories of the panel of things to place.
     Shelves,
-    /// A menu of the bar of the content browser (its order, or « ⋯ »).
-    Browser,
+    /// A menu of the bar of a collection (its order, or « ⋯ »), by its place in the controls.
+    Bar(u8),
     /// A menu of filters of the bar of the log.
     LogBar,
     /// The menu of the chooser of the project.

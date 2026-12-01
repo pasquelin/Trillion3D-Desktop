@@ -320,44 +320,16 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
     ),
 ];
 
-/// The bar of a side panel (§3.1, rule 2): a line under the title, the search growing, then the
-/// list of place `after` to choose from, `points` wide; a rule under it. The body under it.
-fn bar(
-    paint: &mut Paint<'_>,
-    (body, panel): (Rect, PanelId),
-    before: Option<Icon>,
-    after: Option<(u8, f64)>,
-) -> Rect {
+/// The search of the details (§3.1): a line under the title, the search across it; a rule under
+/// it. The body under it.
+fn details_search(paint: &mut Paint<'_>, body: Rect) -> Rect {
     let line = paint.p(theme::CONTROL) + 2 * paint.p(theme::INSET);
     let (bar, rest) = body.split_top(line);
     let inset = paint.p(theme::INSET);
     let control = paint.p(theme::CONTROL);
-    let y = bar.y + inset;
-    let mut x = bar.x + inset;
-    if let Some(icon) = before {
-        let rect = Rect::new(x, y, control, control);
-        paint.tool(
-            rect,
-            Hit::Inert(0),
-            icon,
-            ToolHost::Header,
-            Tool {
-                inert: true,
-                ..Tool::default()
-            },
-        );
-        x += control + inset;
-    }
-    let mut right = bar.right() - inset;
-    if let Some((place, points)) = after {
-        let width = paint.p(points);
-        let (words, count, chosen) = kept_choices(place, paint.language, &paint.inputs.list_chosen);
-        let shown = words[..count].get(chosen).copied().unwrap_or("");
-        paint.list(Rect::new(right - width, y, width, control), place, shown);
-        right -= width + inset;
-    }
-    if let Some(index) = crate::ui::search_of(panel) {
-        paint.search(Rect::new(x, y, right - x, control), index);
+    if let Some(index) = crate::ui::search_of(PanelId::Properties) {
+        let search = Rect::new(bar.x + inset, bar.y + inset, bar.width - 2 * inset, control);
+        paint.search(search, index);
     }
     paint.rule(body.x, bar.bottom() - theme::EDGE_PIXELS, body.width);
     rest
@@ -485,8 +457,9 @@ const LIST_QUALITY_FIRST: u8 = 1;
 /// The place past the lists of the quality.
 const LIST_QUALITY_END: u8 = 10;
 /// The places of the lists the engine does not hold yet, whose choice the list keeps: the order
-/// of the tree of the scene, the family and the operation of a generation, the view of the game
-/// of the project, then the view and the interface of the scene.
+/// of the tree of the scene (chosen in the bar of the tree, [`BAR_SCENE`]), the family and the
+/// operation of a generation, the view of the game of the project, then the view and the
+/// interface of the scene.
 pub(crate) const LIST_SCENE_ORDER: u8 = 10;
 pub(crate) const LIST_GEN_FAMILY: u8 = 11;
 pub(crate) const LIST_GEN_OPERATION: u8 = 12;
@@ -584,12 +557,11 @@ const GAME_VIEWS: [Label; 5] = [
 ];
 
 /// The place of the list of a panel named `name` (`--open`): details.background,
-/// quality.<rank>, outliner.order, generation.family, generation.operation, game.view,
-/// scene.view or scene.interface.
+/// quality.<rank>, generation.family, generation.operation, game.view, scene.view or
+/// scene.interface.
 pub(crate) fn list_named(name: &str) -> Option<u8> {
     Some(match name {
         "details.background" => LIST_BACKGROUND,
-        "outliner.order" => LIST_SCENE_ORDER,
         "generation.family" => LIST_GEN_FAMILY,
         "generation.operation" => LIST_GEN_OPERATION,
         "game.view" => LIST_GAME_VIEW,
@@ -1510,12 +1482,7 @@ pub(crate) fn tree(
         true,
         Some(Icon::FolderPlus),
     );
-    let body = bar(
-        paint,
-        (body, PanelId::SceneTree),
-        Some(Icon::Filter),
-        Some((LIST_SCENE_ORDER, theme::ORDER_WIDTH)),
-    );
+    let body = inline_bar(paint, body, BAR_SCENE, Icon::Filter);
     let list = tree_list(paint, body);
     paint.note(list, Hit::Tree);
     let list = list.control();
@@ -1555,14 +1522,15 @@ pub(crate) fn tree(
     Ok(())
 }
 
-/// Where the rows of the tree of the scene lie in the body `body` of its panel, under its bar.
+/// Where the rows of the tree of the scene lie in the body `body` of its panel, under its bar: the
+/// room of the panel around them (`p-2`).
 fn tree_list(paint: &Paint<'_>, body: Rect) -> Rect {
     let inset = paint.p(theme::INSET);
     Rect::new(
         body.x + inset,
-        body.y + paint.p(4.0),
+        body.y + inset,
         body.width - 2 * inset,
-        body.height - paint.p(theme::RADIUS_LARGE) - paint.p(4.0),
+        body.height - paint.p(theme::RADIUS_LARGE) - inset,
     )
 }
 
@@ -1636,7 +1604,7 @@ pub(crate) fn details(
     texts: &mut DetailTexts,
 ) {
     let body = paint.panel(rect, (PanelId::Properties, Label::PanelDetails), true, None);
-    let body = bar(paint, (body, PanelId::Properties), None, None);
+    let body = details_search(paint, body);
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let gap = paint.p(theme::GAP);
@@ -2401,40 +2369,168 @@ fn files_as_tiles(
     );
 }
 
-/// The words of the bar of the content browser in `language`.
-pub(crate) fn browser_words(language: Language) -> BarWords<'static> {
-    BarWords {
-        search: Label::Search.text(language),
-        views: (
-            Label::ViewIcons.text(language),
-            Label::ViewList.text(language),
-        ),
-        sizes: (
-            Label::TilesSmaller.text(language),
-            Label::TilesLarger.text(language),
-        ),
+/// The places of the bars of the collections in [`crate::ui::Inputs::bars`]: the content
+/// browser's, in its line of title; the tree of the scene's, on a line of its own.
+pub(crate) const BAR_FILES: u8 = 0;
+pub(crate) const BAR_SCENE: u8 = 1;
+/// The count of the bars of the collections.
+pub(crate) const BARS: usize = 2;
+
+/// What the bar of a collection shows and says, read for one draw or one event: where it lies,
+/// its words, its orders and the one in force, its view and the side of its tiles. On the stack:
+/// nothing is built for it.
+pub(crate) struct BarSetup {
+    /// Where the bar lies.
+    pub(crate) lay: BarLay,
+    /// Its words, in the language of the window.
+    pub(crate) words: BarWords<'static>,
+    /// Its orders, their count, and the one in force.
+    orders: [&'static str; LIST_CHOICES_MOST],
+    count: usize,
+    order: usize,
+    /// Whether it switches between icons and list, whether it shows icons, the side of its tiles.
+    display: bool,
+    grid: bool,
+    tile: i64,
+}
+
+impl BarSetup {
+    /// The bar of place `place` as `inputs` hold it, in `language`; `descending`, the order of the
+    /// content browser its command keeps. The tree of the scene shows one way only: by the order
+    /// of the scene, by name from A, from Z (its choice kept by its list).
+    pub(crate) fn of(
+        place: u8,
+        inputs: &crate::ui::Inputs,
+        descending: bool,
+        language: Language,
+    ) -> Self {
+        let words = BarWords {
+            search: Label::Search.text(language),
+            views: (
+                Label::ViewIcons.text(language),
+                Label::ViewList.text(language),
+            ),
+            sizes: (
+                Label::TilesSmaller.text(language),
+                Label::TilesLarger.text(language),
+            ),
+        };
+        let tile = inputs.files_tile.unwrap_or(inputs.look.tile.0);
+        if place == BAR_SCENE {
+            let (orders, count, order) =
+                kept_choices(LIST_SCENE_ORDER, language, &inputs.list_chosen);
+            return Self {
+                lay: BarLay::Inline,
+                words,
+                orders,
+                count,
+                order,
+                display: false,
+                grid: false,
+                tile,
+            };
+        }
+        let mut orders = [""; LIST_CHOICES_MOST];
+        orders[0] = Label::SortAscending.text(language);
+        orders[1] = Label::SortDescending.text(language);
+        Self {
+            lay: BarLay::Header,
+            words,
+            orders,
+            count: 2,
+            order: usize::from(descending),
+            display: true,
+            grid: inputs.files_grid,
+            tile,
+        }
+    }
+
+    /// What the bar shows of its collection.
+    pub(crate) fn view(&self) -> BarView<'_> {
+        BarView {
+            display: self.display,
+            grid: self.grid,
+            tile: self.tile,
+            orders: &self.orders[..self.count],
+            order: self.order,
+        }
     }
 }
 
-/// The orders of the content browser in `language`: by name, from A, then from Z.
-pub(crate) fn browser_orders(language: Language) -> [&'static str; 2] {
-    [
-        Label::SortAscending.text(language),
-        Label::SortDescending.text(language),
-    ]
+/// The bar of the collection of place `place` on a line of its own under the title of a side
+/// panel (§3.1, rule 2; `px-2 py-1.5`, a gap of 8): `leading` first (a tool the engine has not
+/// yet), then the bar, its search taking the room left, its order at the end; a rule under it.
+/// The body under it.
+fn inline_bar(paint: &mut Paint<'_>, body: Rect, place: u8, leading: Icon) -> Rect {
+    let (sides, ends) = theme::BAR_INLINE;
+    let sizes = (
+        paint.p(theme::CONTROL),
+        (paint.p(sides), paint.p(ends)),
+        paint.p(theme::GAP),
+    );
+    let line = InlineLine::at(body, sizes);
+    paint.tool(
+        line.leading,
+        Hit::Inert(0),
+        leading,
+        ToolHost::Header,
+        Tool {
+            inert: true,
+            ..Tool::default()
+        },
+    );
+    draw_bar(paint, line.bar, place, false);
+    paint.rule(line.rule.x, line.rule.y, line.rule.width);
+    line.rest
 }
 
-/// What the bar of the content browser shows: its view, the side of its tiles, its order.
-pub(crate) fn browser_view<'a>(
-    inputs: &crate::ui::Inputs,
-    descending: bool,
-    orders: &'a [&'a str; 2],
-) -> BarView<'a> {
-    BarView {
-        grid: inputs.files_grid,
-        tile: inputs.files_tile.unwrap_or(inputs.look.tile.0),
-        orders,
-        order: usize::from(descending),
+/// Where the parts of the line of the bar of a collection under the title of a side panel lie.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct InlineLine {
+    /// The tool before the bar.
+    leading: Rect,
+    /// The bar: its search, its order.
+    bar: Rect,
+    /// The rule under the line, across the panel.
+    rule: Rect,
+    /// The body left under the line.
+    rest: Rect,
+}
+
+impl InlineLine {
+    /// The line at the top of `body`, its controls `control` high, `sides` from its sides and
+    /// `ends` from its top and its bottom, `gap` between the tool and the bar; the rule under them.
+    fn at(body: Rect, (control, (sides, ends), gap): (i64, (i64, i64), i64)) -> Self {
+        let (line, rest) = body.split_top(control + 2 * ends + theme::EDGE_PIXELS);
+        let (x, y) = (line.x + sides, line.y + ends);
+        let start = x + control + gap;
+        Self {
+            leading: Rect::new(x, y, control, control),
+            bar: Rect::new(start, y, (line.right() - sides - start).max(0), control),
+            rule: Rect::new(
+                body.x,
+                line.bottom() - theme::EDGE_PIXELS,
+                body.width,
+                theme::EDGE_PIXELS,
+            ),
+            rest,
+        }
+    }
+}
+
+/// Paints the bar of the collection of place `place` at `rect`; `descending`, the order of the
+/// content browser its command keeps.
+fn draw_bar(paint: &mut Paint<'_>, rect: Rect, place: u8, descending: bool) {
+    paint.note(rect, Hit::Bar(place));
+    let setup = BarSetup::of(place, paint.inputs, descending, paint.language);
+    let look = paint.inputs.look;
+    if let Some(bar) = paint.inputs.bars.get_mut(usize::from(place)) {
+        bar.draw(
+            paint.canvas,
+            (paint.text, &look),
+            (rect.control(), setup.lay),
+            (&setup.view(), &setup.words),
+        );
     }
 }
 
@@ -2495,18 +2591,8 @@ pub(crate) fn files(
         x += inset;
     }
     let bar = Rect::new(x, head.y, (right - x).max(0), head.height);
-    paint.note(bar, Hit::Browser);
-    let words = browser_words(paint.language);
-    let orders = browser_orders(paint.language);
-    let view = browser_view(paint.inputs, session.editor.descending, &orders);
-    let look = paint.inputs.look;
-    paint.inputs.browser.draw(
-        paint.canvas,
-        (paint.text, &look),
-        (bar.control(), BarLay::Header),
-        (&view, &words),
-    );
     let descending = session.editor.descending;
+    draw_bar(paint, bar, BAR_FILES, descending);
     // The tree of the folders, over the foot and its rule.
     let foot = paint.p(theme::BROWSER_FOOT);
     let (rule, foot_rect) = browser_foot(body, foot);
@@ -2915,6 +3001,53 @@ mod tests {
         // Filled again, it allocates nothing.
         let counted = allocation_counter::measure(|| rows.fill(&project, "", false));
         assert_eq!(counted.count_total, 0, "{counted:?}");
+    }
+
+    #[test]
+    fn the_bar_of_the_tree_lies_on_a_line_of_its_own_its_filter_first_its_rule_under_it() {
+        // The body of the tree of the web, under its title: 460 wide at 932, 92.
+        let body = Rect::new(932, 92, 460, 300);
+        let line = InlineLine::at(body, (28, (8, 6), 8));
+        // `px-2 py-1.5`: the filter 8 from the side and 6 from the top, the bar 8 after it to 8
+        // from the other side (the search of the details of the web starts at 976, 98 too).
+        assert_eq!(line.leading, Rect::new(940, 98, 28, 28));
+        assert_eq!(line.bar, Rect::new(976, 98, 1392 - 8 - 976, 28));
+        // The rule under them (`border-b`), across the panel; the body after it.
+        assert_eq!(line.rule, Rect::new(932, 132, 460, theme::EDGE_PIXELS));
+        assert_eq!((line.rest.y, line.rest.height), (133, 300 - 41));
+        // The bar of a panel too narrow for it takes no room past its end.
+        let narrow = InlineLine::at(Rect::new(0, 0, 40, 300), (28, (8, 6), 8));
+        assert_eq!(narrow.bar.width, 0);
+    }
+
+    #[test]
+    fn the_bar_of_the_tree_shows_one_way_its_orders_and_the_one_its_list_keeps() {
+        let mut inputs = crate::ui::Inputs::new();
+        let scene = BarSetup::of(BAR_SCENE, &inputs, true, Language::French);
+        let view = scene.view();
+        assert_eq!(scene.lay, BarLay::Inline);
+        assert!(!view.display, "no switch, no sizes");
+        assert_eq!(
+            view.orders,
+            [
+                Label::SceneOrder.text(Language::French),
+                Label::SortAscending.text(Language::French),
+                Label::SortDescending.text(Language::French),
+            ]
+        );
+        assert_eq!(view.order, 0, "the order of the browser is not the tree's");
+        inputs.list_chosen[usize::from(LIST_SCENE_ORDER)] = 2;
+        assert_eq!(
+            BarSetup::of(BAR_SCENE, &inputs, false, Language::French)
+                .view()
+                .order,
+            2
+        );
+        // The content browser's: in its title, shown as icons or a list, its order its command's.
+        let files = BarSetup::of(BAR_FILES, &inputs, true, Language::French);
+        let view = files.view();
+        assert_eq!((files.lay, view.display), (BarLay::Header, true));
+        assert_eq!((view.orders.len(), view.order), (2, 1));
     }
 
     #[test]

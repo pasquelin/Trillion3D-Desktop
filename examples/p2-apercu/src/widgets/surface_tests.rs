@@ -413,6 +413,7 @@ fn a_bar_with_no_room_puts_no_tool_on_its_neighbour_and_draws_its_sizes_as_they_
     };
     let (_, _, greatest) = look.tile;
     let view = BarView {
+        display: true,
         grid: true,
         tile: 96,
         orders: &orders,
@@ -460,6 +461,7 @@ fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
     let more = ((least + side / 2) as f32, 10.0);
     let orders = ["Nom", "Date", "Taille"];
     let view = BarView {
+        display: true,
         grid: false,
         tile: 96,
         orders: &orders,

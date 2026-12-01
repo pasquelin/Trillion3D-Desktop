@@ -601,6 +601,7 @@ fn the_pointer_is_told_point_by_point_over_tiles_a_rail_a_bar_and_a_form() {
     let (_, _, greatest) = look.tile;
     let orders = ["Nom"];
     let view = BarView {
+        display: true,
         grid: true,
         tile: greatest,
         orders: &orders,

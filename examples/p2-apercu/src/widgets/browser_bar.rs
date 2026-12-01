@@ -1,9 +1,10 @@
-//! The bar of a collection (the content browser, a library): on one line, never stacked, the
-//! search, then at its end the order, the switch between icons and list, and the two buttons that
-//! make the tiles smaller and larger (hidden in a list, which has no tiles to size). Under the
-//! title of a side panel the search takes the room left; in the title of a panel of the bottom
-//! band it keeps one width, shrinking to a least one. When the room is short, the order and the
-//! sizes fold first into the menu « ⋯ », then the switch.
+//! The bar of a collection (the content browser, the tree of the scene, a library): on one line,
+//! never stacked, the search, then at its end the order, the switch between icons and list, and
+//! the two buttons that make the tiles smaller and larger (hidden in a list, which has no tiles to
+//! size; a collection that shows only one way has neither the switch nor the sizes). Under the
+//! title of a side panel the search takes the room left and nothing folds; in the title of a
+//! panel of the bottom band it keeps one width, shrinking to a least one, and when the room is
+//! short, the order and the sizes fold first into the menu « ⋯ », then the switch.
 
 use super::menu::{Choices, Level, Lines};
 use super::surface::Surface;
@@ -18,6 +19,9 @@ use crate::text::Text;
 /// Where a bar lies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BarLay {
+    /// A line of its own under the title of a side panel: the search takes the room left, and
+    /// nothing folds.
+    Inline,
     /// In the title of a panel of the bottom band: the search keeps one width.
     Header,
 }
@@ -25,6 +29,9 @@ pub(crate) enum BarLay {
 /// What a bar shows of its collection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BarView<'a> {
+    /// Whether the collection may be shown as icons or as a list: the switch, and the sizes of
+    /// its tiles. A collection shown one way only (a tree) has neither.
+    pub(crate) display: bool,
     /// Whether the collection shows icons (else a list).
     pub(crate) grid: bool,
     /// The side of a tile.
@@ -64,11 +71,13 @@ pub(crate) enum BarIntent {
 /// A part of a bar, whose place a caller asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BarPart {
+    /// The search.
+    Search,
     /// The button of the order.
     Order,
-    /// The search: the tests find it so.
+    /// The switch between icons and list: the tests find it so.
     #[cfg(test)]
-    Search,
+    View,
     /// The button of smaller tiles: the tests find it so.
     #[cfg(test)]
     Smaller,
@@ -143,6 +152,16 @@ impl<'a> BarView<'a> {
         self.orders.get(self.order).copied().unwrap_or("")
     }
 
+    /// Whether the switch between icons and list shows.
+    fn switches(&self) -> bool {
+        self.display
+    }
+
+    /// Whether the buttons of the sizes of the tiles show: icons shown, which have tiles to size.
+    fn sizes(&self) -> bool {
+        self.display && self.grid
+    }
+
     /// The orders as the menu of the order lists them.
     fn choices(&self) -> Choices<'a> {
         Choices {
@@ -170,12 +189,16 @@ impl<'a> Folded<'a> {
         } else {
             0
         };
-        let sizes = if self.folds.first && self.view.grid {
+        let sizes = if self.folds.first && self.view.sizes() {
             2
         } else {
             0
         };
-        let views = if self.folds.view { 2 } else { 0 };
+        let views = if self.folds.view && self.view.switches() {
+            2
+        } else {
+            0
+        };
         (orders, sizes, views)
     }
 
@@ -299,16 +322,20 @@ impl BrowserBar {
     fn parts(text: &Text, look: &Look, (rect, lay): (Rect, BarLay), view: &BarView<'_>) -> Parts {
         let (wide, least) = look.header_search;
         let side = look.control;
-        let gap = look.gap / 2;
+        // A line of its own keeps the gap of a row between its parts (`gap-2`).
+        let gap = match lay {
+            BarLay::Inline => look.gap,
+            BarLay::Header => look.gap / 2,
+        };
         let order = MenuButton::width(text, look, view.order_label());
         let switch = Segmented::total(text, look, &VIEWS);
-        let sizes = if view.grid { 2 * side } else { 0 };
+        let sizes = if view.sizes() { 2 * side } else { 0 };
         let room = |folds: Folds| {
             let mut tools = 0;
             if !folds.first {
-                tools += order + gap + sizes + if view.grid { gap } else { 0 };
+                tools += order + gap + sizes + if view.sizes() { gap } else { 0 };
             }
-            if !folds.view {
+            if !folds.view && view.switches() {
                 tools += switch + gap;
             }
             if folds.first || folds.view {
@@ -317,23 +344,30 @@ impl BrowserBar {
             tools
         };
         let fits = |folds: Folds| rect.w - room(folds) >= least;
-        let folds = [
-            Folds::default(),
-            Folds {
-                first: true,
-                view: false,
-            },
-            Folds {
-                first: true,
-                view: true,
-            },
-        ]
-        .into_iter()
-        .find(|folds| fits(*folds))
-        .unwrap_or(Folds {
+        let all = Folds {
             first: true,
             view: true,
-        });
+        };
+        let folds = match lay {
+            // A line of its own folds nothing: its search gives way.
+            BarLay::Inline => Folds::default(),
+            BarLay::Header => [
+                Folds::default(),
+                Folds {
+                    first: true,
+                    view: false,
+                },
+                all,
+            ]
+            .into_iter()
+            // The switch folds only where there is one.
+            .filter(|folds| !folds.view || view.switches())
+            .find(|folds| fits(*folds))
+            .unwrap_or(Folds {
+                first: true,
+                view: view.switches(),
+            }),
+        };
         let tools = room(folds);
         if tools > rect.w {
             // Not even « ⋯ » holds: the search alone, in what there is, never a tool past the
@@ -348,6 +382,7 @@ impl BrowserBar {
             };
         }
         let width = match lay {
+            BarLay::Inline => rect.w - tools,
             BarLay::Header => (rect.w - tools).min(wide),
         }
         .max(0);
@@ -360,8 +395,8 @@ impl BrowserBar {
             at
         };
         let order = (!folds.first).then(|| place(order, gap));
-        let view_at = (!folds.view).then(|| place(switch, gap));
-        let sizes = (!folds.first && view.grid).then(|| [place(side, 0), place(side, gap)]);
+        let view_at = (!folds.view && view.switches()).then(|| place(switch, gap));
+        let sizes = (!folds.first && view.sizes()).then(|| [place(side, 0), place(side, gap)]);
         let more = (folds.first || folds.view).then(|| place(side, gap));
         Parts {
             search,
@@ -398,9 +433,10 @@ impl BrowserBar {
     ) -> Option<Rect> {
         let parts = Self::parts(text, look, (rect, lay), view);
         match part {
+            BarPart::Search => Some(parts.search),
             BarPart::Order => parts.order,
             #[cfg(test)]
-            BarPart::Search => Some(parts.search),
+            BarPart::View => parts.view,
             #[cfg(test)]
             BarPart::Smaller => parts.sizes.map(|sizes| sizes[0]),
             #[cfg(test)]
