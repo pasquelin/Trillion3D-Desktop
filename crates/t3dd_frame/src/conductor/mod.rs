@@ -47,7 +47,10 @@ pub use output::{FrameLoad, ImageReport, ImageRequest, LoadLimit, OutputId, Outp
 pub use port::{FrameCompletionPort, LotKind, LotKinds, RunEndHook};
 pub use request::ImageRequestHandle;
 pub use service::{NoServices, ServiceBundle, ServiceDemand, ServiceSource};
-pub use waiter::{ConductorWaiter, ParkWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle};
+pub use waiter::{
+    ConductorWaiter, LatenessReader, LatenessWindow, ParkWaiter, WaitMethod, WaitPrecision,
+    WakeCause, WakeHandle,
+};
 
 /// The codes of the domain `frame` that the conductor gives.
 pub mod codes {
