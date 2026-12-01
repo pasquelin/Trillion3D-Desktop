@@ -857,6 +857,9 @@ impl PerfHintSink for AskingSink {
 #[test]
 fn a_panicking_sink_restores_its_mark() {
     within(|| {
+        // The sink and the task hold the scheduler a moment: the last handle may fall on the
+        // worker, a stop without a wait.
+        let _alone = alone();
         let (scheduler, _bodies) = counted(&with_hint(0))?;
         let opened = Arc::new(AtomicBool::new(false));
         let from_sink: Answer = Arc::new(Mutex::new(None));
@@ -1018,6 +1021,7 @@ impl Drop for HeldStep {
 #[test]
 fn a_step_running_through_a_stop_that_does_not_wait_gives_its_outcome() {
     within(|| {
+        let _alone = alone();
         let (scheduler, bodies) = counted(&workers(1, 1))?;
         let (began, release, dropped) = (
             Arc::new(AtomicBool::new(false)),

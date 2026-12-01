@@ -1959,10 +1959,6 @@ mod tests {
                 Err(crate::participant::TaskError::TaskPanicked)
             );
         }
-        let listed = workers_of(&scheduler, Some(Family::Frame));
-        let [worker] = listed.workers.as_slice() else {
-            panic!("one worker of frame: {:?}", listed.workers);
-        };
         let counts = |values: &[CounterValue]| -> Vec<(String, u64)> {
             values
                 .iter()
@@ -1970,8 +1966,15 @@ mod tests {
                 .collect()
         };
         let expected = vec![("application".to_owned(), 2), ("engine".to_owned(), 0)];
+        // The waiter is woken as the guard of the task falls, before the frontier counts.
+        assert!(crate::participant::until(|| counts(
+            &status_of(&scheduler).worker_panics
+        ) == expected));
+        let listed = workers_of(&scheduler, Some(Family::Frame));
+        let [worker] = listed.workers.as_slice() else {
+            panic!("one worker of frame: {:?}", listed.workers);
+        };
         assert_eq!(counts(&worker.worker_panics), expected);
-        assert_eq!(counts(&status_of(&scheduler).worker_panics), expected);
         Ok(())
     }
 
