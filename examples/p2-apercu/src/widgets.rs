@@ -337,6 +337,14 @@ pub(crate) enum Event<'a> {
     Tick(u64),
 }
 
+/// What a window says to its controls when the pointer leaves it: the pointer is now nowhere over
+/// them. What it lit goes out; what a click opened (a menu, a list, in a window of its own the
+/// pointer may be going to) stays open: only a choice, a press elsewhere, Escape or the loss of
+/// the focus close it.
+pub(crate) const fn pointer_gone(mods: Mods) -> Event<'static> {
+    Event::Move((f32::MIN, f32::MIN), mods)
+}
+
 impl Event<'_> {
     /// Whether it comes from the pointer (a press, a move, a release, the wheel): what a part of
     /// a control takes; keys and text go only to the part that has the focus.

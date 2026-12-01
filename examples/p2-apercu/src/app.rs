@@ -3670,7 +3670,9 @@ impl Running {
     /// The pointer left the window: what it lit is put out, each control that follows it told so,
     /// and the pointer given back its arrow.
     fn pointer_left(&mut self) {
-        let lost = widgets::Event::FocusLost;
+        // Not the loss of the focus: a menu or a list a click opened lies in a window of its own,
+        // and the pointer leaves this one to go to it.
+        let lost = widgets::pointer_gone(mods_of(self.modifiers));
         if std::mem::take(&mut self.over_shelves) {
             self.give_shelves(lost);
         }

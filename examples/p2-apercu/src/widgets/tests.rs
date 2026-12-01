@@ -1088,6 +1088,61 @@ fn a_switch_turns_on_a_click_on_it() {
 }
 
 #[test]
+fn a_menu_a_click_opened_stays_open_when_the_pointer_leaves_its_window_for_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let bounds = Rect::new(0, 0, 800, 600);
+    let rect = Rect::new(10, 10, 200, look.control);
+    let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
+    // A list of a field: opened by a click, the pointer leaves the window for the list, enters
+    // it, and a click on its third line chooses it.
+    let mut list = Select::default();
+    let play = |list: &mut Select, event: Event<'_>| list.event_field(event, rect, (&options, 0));
+    let field = (50.0, 20.0);
+    assert_eq!(play(&mut list, Event::Down(field, NONE)), Intent::Opened);
+    play(&mut list, Event::Up(field, NONE));
+    play(&mut list, pointer_gone(NONE));
+    assert!(
+        list.is_open(),
+        "the pointer gone to the list leaves it open"
+    );
+    let menu = list
+        .surface((&text, &look), (&options, 0))
+        .map(|surface| surface.place(bounds))
+        .unwrap_or_else(|| panic!("the list is open"));
+    let third = (
+        50.0,
+        (look.menu_padding + 2 * (look.control + look.menu_gap) + look.control / 2) as f32,
+    );
+    let size = (menu.w, menu.h);
+    let in_list = |list: &mut Select, event| list.event_surface(event, &look, (&options, 0), size);
+    in_list(&mut list, Event::Move(third, NONE));
+    in_list(&mut list, Event::Down(third, NONE));
+    assert_eq!(
+        in_list(&mut list, Event::Up(third, NONE)),
+        Intent::Chosen(2)
+    );
+    // The menu of a button, the same; the loss of the focus does close it.
+    let lines = [
+        MenuEntry::Item(MenuItem::new("Cube")),
+        MenuEntry::Item(MenuItem::new("Sphère")),
+    ];
+    let mut button = MenuButton::default();
+    let point = center(rect);
+    assert_eq!(
+        button.event_button(Event::Down(point, NONE), rect, &lines),
+        Intent::Opened
+    );
+    button.event_button(Event::Up(point, NONE), rect, &lines);
+    button.event_button(pointer_gone(NONE), rect, &lines);
+    assert!(
+        button.is_open(),
+        "the pointer gone to the menu leaves it open"
+    );
+    button.event_button(Event::FocusLost, rect, &lines);
+    assert!(!button.is_open(), "the loss of the focus closes it");
+}
+
+#[test]
 fn a_list_opens_chooses_by_click_and_by_keys_and_closes_outside() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let bounds = Rect::new(0, 0, 800, 600);
