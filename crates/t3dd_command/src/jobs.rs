@@ -560,6 +560,12 @@ pub trait BackgroundRunner: Send + Sync {
     /// system's `job.cancel` (a command of control, played at once): one bounded walk of the
     /// places, without a lock. Nothing by default.
     fn cancelled(&self, _job: JobId) {}
+
+    /// The handler of a job panicked on this thread: the registry caught the panic, wrote it
+    /// to the journal and answers the call itself (`Registry::step_job`). What the runner
+    /// keeps of that panic on this thread goes. Called on the thread of the panic, once per
+    /// panic, never on the way of a step that does not panic. Nothing by default.
+    fn handler_panicked(&self) {}
 }
 
 /// A job the runner refused, given back with the reason.
@@ -1430,6 +1436,10 @@ impl Registry {
                     task.control.id.to_string(),
                     panic
                 );
+                // The runner, told on the thread of the panic, lets go what it keeps of it.
+                if let Some(runner) = self.runner.get() {
+                    runner.handler_panicked();
+                }
                 task.envelope.fail(built(
                     codes::INTERNAL,
                     format!(
