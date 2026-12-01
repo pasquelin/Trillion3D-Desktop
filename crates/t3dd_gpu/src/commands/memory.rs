@@ -659,7 +659,7 @@ pub(crate) struct MemoryStatusResult {
 
 /// One logical queue, as `gpu.queue.list` says it.
 #[t3dd_command::command_result]
-#[reflect(name = "gpu.queue_entry", default)]
+#[reflect(name = "gpu.queue_line", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct QueueLine {
     /// `main`, `compute`, `copy` or `background`.
