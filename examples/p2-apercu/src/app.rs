@@ -35,6 +35,7 @@ use crate::command::{self, Action, Log, LogLevel, LogTopic, Source};
 use crate::config::{Config, ConfigIntent};
 use crate::editor::{self, Sizes, Zones};
 use crate::editor_windows::{self, Asked, EditorWindow};
+use crate::events_log::EventsLog;
 use crate::input;
 use crate::labels::{self, Label, Language};
 use crate::panels::{self, DetailTexts, Folds, Project, TreeRows};
@@ -185,12 +186,21 @@ pub(crate) fn run() -> ExitCode {
     // At rest the loop waits for an event; it turns without waiting only while something asks
     // for images (`about_to_wait`).
     event_loop.set_control_flow(ControlFlow::Wait);
+    let events = match EventsLog::open(options.events_log.as_deref(), Instant::now()) {
+        Ok(events) => events,
+        Err(message) => {
+            eprintln!("p2-apercu: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
     let proxy = event_loop.create_proxy();
     let menu_proxy = proxy.clone();
-    muda::MenuEvent::set_event_handler(Some(move |event| {
+    let tap = events.tap();
+    muda::MenuEvent::set_event_handler(Some(move |event: muda::MenuEvent| {
+        tap.row_given(&event.id.0);
         let _ = menu_proxy.send_event(Wake::Menu(event));
     }));
-    let mut app = App::new(options, proxy);
+    let mut app = App::new(options, proxy, events);
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("p2-apercu: the loop of events: {error}");
         return ExitCode::FAILURE;
@@ -365,6 +375,19 @@ struct Texts {
     scene_tip: String,
 }
 
+/// The windows over the content, as the journal of the events last told them: the list or menu
+/// and its submenu (whose, where), the bubble of help (where), the picker of a colour, the window
+/// of settings, the other windows of the editor.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Floating {
+    menu: Option<(Owner, widgets::Rect)>,
+    submenu: Option<(Owner, widgets::Rect)>,
+    bubble: Option<widgets::Rect>,
+    picker: bool,
+    settings: bool,
+    windows: [bool; WindowKind::ALL.len()],
+}
+
 /// The open window and what draws into it. The presenter is first, so that the surface ends
 /// before the window it is attached to.
 struct Running {
@@ -512,12 +535,86 @@ struct Running {
     picker_front: bool,
     /// The other windows of the editor open (the modules, a new document, the licences).
     windows: Vec<EditorWindow>,
+    /// The journal of the events, and the windows over the content it last told.
+    events: EventsLog,
+    floating: Floating,
     /// The one device every window presents through: last, so that it ends after every
     /// presenter.
     gpu: Gpu,
 }
 
 impl Running {
+    /// The name the journal of the events gives the window `id`.
+    fn window_name(&self, id: WindowId) -> &'static str {
+        if id == self.window.id() {
+            "main"
+        } else if self.surface.id() == Some(id) {
+            "menu"
+        } else if self.sub_surface.id() == Some(id) {
+            "submenu"
+        } else if self.tip_surface.id() == Some(id) {
+            "bubble"
+        } else if self
+            .settings_pane
+            .as_ref()
+            .is_some_and(|pane| pane.id() == id)
+        {
+            "settings"
+        } else if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.pane.id() == id)
+        {
+            "picker"
+        } else if let Some(window) = self.windows.iter().find(|window| window.pane.id() == id) {
+            editor_windows::snapshot_name(window.kind)
+        } else {
+            "hidden window"
+        }
+    }
+
+    /// Tells the journal of the events each window over the content opened, moved or closed
+    /// since it last told them. Nothing when the journal is off.
+    fn tell_floating(&mut self) {
+        if !self.events.on() {
+            return;
+        }
+        let now = Floating {
+            menu: self.surface.owner().zip(self.surface.placed()),
+            submenu: self.sub_surface.owner().zip(self.sub_surface.placed()),
+            bubble: self.tip_surface.placed(),
+            picker: self.picker.is_some(),
+            settings: self.settings_pane.is_some(),
+            windows: WindowKind::ALL.map(|kind| self.windows.iter().any(|one| one.kind == kind)),
+        };
+        let before = std::mem::replace(&mut self.floating, now);
+        let events = &mut self.events;
+        if before.menu != now.menu {
+            events.fact(format_args!("menu window: {:?}", now.menu));
+        }
+        if before.submenu != now.submenu {
+            events.fact(format_args!("submenu window: {:?}", now.submenu));
+        }
+        if before.bubble != now.bubble {
+            events.fact(format_args!("bubble window: {:?}", now.bubble));
+        }
+        if before.picker != now.picker {
+            events.fact(format_args!("picker window open: {}", now.picker));
+        }
+        if before.settings != now.settings {
+            events.fact(format_args!("settings window open: {}", now.settings));
+        }
+        for (kind, (was, is)) in WindowKind::ALL
+            .into_iter()
+            .zip(before.windows.into_iter().zip(now.windows))
+        {
+            if was != is {
+                let name = editor_windows::snapshot_name(kind);
+                events.fact(format_args!("{name} window open: {is}"));
+            }
+        }
+    }
+
     /// Whether the window shows anything: open, and not covered by another window.
     fn showing(&self) -> bool {
         !self.occluded && self.open()
@@ -574,8 +671,17 @@ impl Running {
     fn call(&mut self, action: Action, source: Source) {
         let (name, args) = action.request(self.session.swarm.paused());
         self.log.called(source);
-        if let Some(envelope) = self.host.call(name, args) {
-            self.log.answered(name, &envelope, self.language);
+        match self.host.call(name, args) {
+            Some(envelope) => {
+                self.events.fact(format_args!(
+                    "command {name} from {source:?}: refused at once, {:?}",
+                    envelope.status
+                ));
+                self.log.answered(name, &envelope, self.language);
+            }
+            None => self
+                .events
+                .fact(format_args!("command {name} from {source:?}: queued")),
         }
         self.woken = true;
     }
@@ -1018,6 +1124,10 @@ impl Running {
         let applied = self.host.boundary(&mut self.session);
         while let Some(envelope) = self.host.answer() {
             let name = self.host.name_of(&envelope);
+            self.events.fact(format_args!(
+                "command {name} applied: {:?}",
+                envelope.status
+            ));
             self.log.answered(name, &envelope, self.language);
         }
         // Cleared once the answers are written: the answer of the command that clears it too.
@@ -4154,11 +4264,14 @@ struct App {
     finished: bool,
     self_test: Option<SelfTest>,
     self_test_passed: bool,
+    /// The journal of the events, until the window opens: then the window's.
+    events: EventsLog,
 }
 
 impl App {
-    fn new(options: Options, proxy: EventLoopProxy<Wake>) -> Self {
+    fn new(options: Options, proxy: EventLoopProxy<Wake>, events: EventsLog) -> Self {
         Self {
+            events,
             options,
             proxy,
             running: None,
@@ -4341,6 +4454,8 @@ impl App {
             picker: None,
             picker_front: false,
             windows: Vec::with_capacity(WindowKind::ALL.len()),
+            events: std::mem::take(&mut self.events),
+            floating: Floating::default(),
             gpu,
         })
     }
@@ -4354,12 +4469,19 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return Ok(());
         };
-        running.woken = false;
+        let cause = match (std::mem::take(&mut running.woken), running.live_reason()) {
+            (true, _) => "asked",
+            (false, Some(reason)) => reason,
+            (false, None) => "the system",
+        };
         let began = Instant::now();
         running.boundary(event_loop);
         running.take_made_world()?;
         let on_screen = running.showing();
         if !running.composes(self.self_test.is_some()) {
+            running.events.fact(format_args!(
+                "main: image by {cause} not composed: the window shows nothing"
+            ));
             return Ok(());
         }
         let window_size = running.window.inner_size();
@@ -4449,6 +4571,10 @@ impl App {
             None
         };
         let presented = Instant::now();
+        running.events.fact(format_args!(
+            "main: image by {cause}, {:.1} ms, {shown:?}",
+            millis(presented - began)
+        ));
         for (part, time) in running.parts.iter_mut().zip([
             painted - began,
             copied - painted,
@@ -6390,9 +6516,12 @@ impl App {
             return;
         }
         self.finished = true;
-        let Some(running) = self.running.take() else {
+        let Some(mut running) = self.running.take() else {
+            self.events.close();
             return;
         };
+        running.events.fact(format_args!("the editor closes"));
+        running.events.close();
         if self.self_test.is_some() && !self.self_test_passed && self.failure.is_none() {
             let message = "self-test: ended before its last step".to_owned();
             eprintln!("p2-apercu: {message}");
@@ -6752,6 +6881,15 @@ impl ApplicationHandler<Wake> for App {
     /// A turn of the loop begins. One that an event from outside woke (the mouse or the keys of a
     /// person at the machine, the system, a menu) is not a spin: the self-test does not count it.
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if let Some(running) = self.running.as_mut() {
+            let woke = match cause {
+                StartCause::Poll => "images asked one after another",
+                StartCause::WaitCancelled { .. } => "an event",
+                StartCause::ResumeTimeReached { .. } => "its time",
+                StartCause::Init => "the opening",
+            };
+            running.events.fact(format_args!("loop woken by {woke}"));
+        }
         if let (StartCause::WaitCancelled { .. }, Some(test)) = (cause, self.self_test.as_mut()) {
             test.woken_by_the_machine();
         }
@@ -6762,8 +6900,15 @@ impl ApplicationHandler<Wake> for App {
             return;
         };
         running.woken = true;
-        if let Wake::Menu(event) = wake {
-            running.menu_event(&event);
+        match wake {
+            Wake::Menu(event) => {
+                running.events.fact(format_args!(
+                    "system menu: row {} taken by the loop",
+                    event.id.0
+                ));
+                running.menu_event(&event);
+            }
+            Wake::WorldMade => running.events.fact(format_args!("a world was made")),
         }
     }
 
@@ -6809,6 +6954,12 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(running) = self.running.as_mut()
+            && running.events.on()
+        {
+            let window = running.window_name(id);
+            tell_event(&mut running.events, window, &event, running.modifiers);
+        }
         // The window of the editor that had the focus let it go: to another of its windows, or
         // to another application; read once the events of this turn are given. An application
         // never active (opened behind another) has nothing to leave.
@@ -7032,6 +7183,9 @@ impl ApplicationHandler<Wake> for App {
         {
             eprintln!("p2-apercu: {message}");
         }
+        if let Some(running) = self.running.as_mut() {
+            running.tell_floating();
+        }
         let Some(running) = &self.running else {
             return;
         };
@@ -7119,6 +7273,65 @@ fn colour_field<'a>(
             Some((inputs.colours.get_mut(usize::from(place))?, title))
         }
         PickerOwner::Settings(index) => config?.colour_field(index),
+    }
+}
+
+/// Tells the journal of the events `event`, given by the system to the window `window`, the
+/// modifiers held being `modifiers`: the moves of the pointer in runs; an image asked by the system
+/// of the main window is told when it is drawn. Nothing when the journal is off.
+fn tell_event(
+    events: &mut EventsLog,
+    window: &'static str,
+    event: &WindowEvent,
+    modifiers: ModifiersState,
+) {
+    if !events.on() {
+        return;
+    }
+    match event {
+        WindowEvent::CursorMoved { position, .. } => {
+            events.moved(window, (position.x, position.y));
+        }
+        WindowEvent::CursorEntered { .. } => events.fact(format_args!("{window}: pointer entered")),
+        WindowEvent::CursorLeft { .. } => events.fact(format_args!("{window}: pointer left")),
+        WindowEvent::MouseInput { state, button, .. } => {
+            events.fact(format_args!("{window}: button {button:?} {state:?}"));
+        }
+        WindowEvent::MouseWheel { delta, phase, .. } => {
+            events.fact(format_args!("{window}: wheel {delta:?} {phase:?}"));
+        }
+        WindowEvent::KeyboardInput { event, .. } => events.fact(format_args!(
+            "{window}: key {:?} {:?}{} with {modifiers:?}",
+            event.logical_key,
+            event.state,
+            if event.repeat { " (repeat)" } else { "" }
+        )),
+        WindowEvent::ModifiersChanged(held) => {
+            events.fact(format_args!("{window}: modifiers {:?}", held.state()));
+        }
+        WindowEvent::Focused(focused) => events.fact(format_args!(
+            "{window}: focus {}",
+            if *focused { "gained" } else { "lost" }
+        )),
+        WindowEvent::Occluded(covered) => events.fact(format_args!(
+            "{window}: {}",
+            if *covered { "hidden" } else { "shown" }
+        )),
+        WindowEvent::CloseRequested => events.fact(format_args!("{window}: close asked")),
+        WindowEvent::Resized(size) => events.fact(format_args!(
+            "{window}: size {} x {}",
+            size.width, size.height
+        )),
+        WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+            events.fact(format_args!("{window}: scale {scale_factor}"));
+        }
+        WindowEvent::Moved(at) => {
+            events.fact(format_args!("{window}: moved to {}, {}", at.x, at.y))
+        }
+        WindowEvent::RedrawRequested if window != "main" => {
+            events.fact(format_args!("{window}: image asked"));
+        }
+        _ => {}
     }
 }
 

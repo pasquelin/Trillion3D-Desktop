@@ -82,6 +82,12 @@ Options:
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored
                      meanwhile
+  --events-log <path>
+                     write to <path> one line a fact, the milliseconds since the opening first:
+                     each event a window gets from the system, each row of the bar of menus the
+                     system gives back, each turn of the loop and what woke it, each command
+                     called and its answer, each image drawn (why, how long), each window over
+                     the content opened or closed
   --help             print this help
 
 The window is laid out as the editor of the style: the header, the rails of icons that open and
@@ -134,6 +140,8 @@ pub(crate) struct Options {
     pub(crate) window: Option<crate::session::WindowKind>,
     /// The panels opened at the opening (each closes the others of its zone).
     pub(crate) panels: Vec<crate::session::PanelId>,
+    /// Where the journal of the events is written, if it is.
+    pub(crate) events_log: Option<PathBuf>,
 }
 
 /// What the command line asks.
@@ -178,6 +186,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         open: None,
         window: None,
         panels: Vec::new(),
+        events_log: None,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -268,6 +277,12 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
                 options.snapshot = Some(PathBuf::from(path));
+            }
+            "--events-log" => {
+                let path = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a path"))?;
+                options.events_log = Some(PathBuf::from(path));
             }
             _ => return Err(format!("unknown argument: {name} (see --help)")),
         }

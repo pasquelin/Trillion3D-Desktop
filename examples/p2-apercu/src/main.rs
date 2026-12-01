@@ -31,6 +31,9 @@ mod editor_windows;
 // The engine's settings the window of settings reads and writes.
 #[cfg(target_os = "macos")]
 mod engine_settings;
+// The journal of the events, written when `--events-log` asks it.
+#[cfg(target_os = "macos")]
+mod events_log;
 #[cfg(target_os = "macos")]
 mod font;
 // The guard: no control drawn by hand outside the components.

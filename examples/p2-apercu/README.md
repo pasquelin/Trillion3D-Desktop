@@ -15,6 +15,19 @@ cargo run --release -p p2-apercu -- --self-test
 
 `--help` lists the arguments.
 
+`--events-log <path>` writes a journal of the events (`src/events_log.rs`), one line a fact, the
+milliseconds since the opening first: each event a window gets from the system (named: `main`,
+`menu`, `submenu`, `bubble`, `settings`, `picker`, or a window of the editor) — the pointer
+entering and leaving, a button pressed or released, the wheel, a key with its modifiers, the focus
+gained or lost, the window hidden or shown, a close asked, a size or a scale changed — the moves of
+the pointer told in runs (the first, the last, their count); each row of the bar of menus of the
+system, once when the system gives it back and once when the loop takes it; each turn of the loop
+and what woke it; each command called (where from: a click, a key, a menu) and its answer; each
+image of the main window (why it was drawn, how long it took, whether it was presented, or that it
+was not composed because the window shows nothing); each window over the content opened, moved or
+closed. The lines are written by a thread of their own: the window never waits for the disk.
+Without the option nothing is written and nothing allocated.
+
 ## What it shows
 
 - **The header** (`src/shell.rs`): the mark, and at its end the readout of the engine (images a
