@@ -3547,6 +3547,54 @@ mod tests {
         );
     }
 
+    /// The milliseconds of each image of the library at the size of a window of 1 440 by 900 points
+    /// at 2 pixels a point: the first, the second, then the first of each kind chosen.
+    fn library_images() -> Vec<f64> {
+        let scale = 2.0;
+        let text = crate::widgets::test_kit::text(scale);
+        let mut canvas = crate::canvas::Canvas::with_capacity(2880 * 1800);
+        canvas.resize(2880, 1800);
+        let mut ui = crate::ui::Ui::new();
+        let mut inputs = crate::ui::Inputs::new();
+        inputs.look = crate::widgets::Look::chart(scale);
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_, session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let rect = Rect::new(0, 1100, 1800, 480);
+        let mut image = |inputs: &mut crate::ui::Inputs, ui: &mut crate::ui::Ui| {
+            let started = std::time::Instant::now();
+            let mut paint = Paint {
+                canvas: &mut canvas,
+                text: &text,
+                scale,
+                language: Language::French,
+                ui,
+                inputs,
+            };
+            library(&mut paint, rect, &session);
+            started.elapsed().as_secs_f64() * 1000.0
+        };
+        let mut times = vec![image(&mut inputs, &mut ui), image(&mut inputs, &mut ui)];
+        for kind in 1..LIBRARY_KIND_COUNT {
+            inputs.library_kind = kind;
+            times.push(image(&mut inputs, &mut ui));
+        }
+        times
+    }
+
+    #[test]
+    fn the_library_draws_its_first_image_and_each_kind_within_an_image_of_the_screen() {
+        let times = library_images();
+        eprintln!("library images (ms): {times:?}");
+        let most = times.iter().copied().fold(0.0, f64::max);
+        assert!(most < 100.0, "{times:?}");
+    }
+
     #[test]
     fn the_tools_of_the_browser_fold_each_at_its_rank_as_the_web_editor_s() {
         let inputs = crate::ui::Inputs::new();
