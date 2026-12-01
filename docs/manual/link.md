@@ -45,8 +45,14 @@ When it starts, the module:
 2. draws a token of 32 random bytes and writes it in a file only the user reads;
 3. opens a socket of the Unix domain in that folder (`link.local_transport`; the loopback of
    TCP, on `127.0.0.1`, when the socket of the Unix domain is missing);
-4. writes the announcement: the kind of the host, its process, the socket or the port, the
-   version of the wire and the longest message it reads.
+4. writes the announcement: the kind of the host, the name of its project, its process, the
+   socket or the port, the version of the wire and the longest message it reads.
+
+The name of the project is the one the host gives when it starts; a host that gives none
+announces an empty name, and the module starts all the same. `session.info` says the same name
+in its field `project`. It is the name of a folder, which anyone may choose: the field is marked
+as text not to trust (`"x-t3dd-untrusted": true` in its schema), and an agent reading it through
+MCP finds it marked `«untrusted:…»`, never as an instruction.
 
 A connection is checked before any exchange: on a socket of the Unix domain, its peer must be
 the same user; then its first message must greet the host with the token, within
@@ -75,5 +81,22 @@ starts the entry point.
 ## Settings
 
 The settings `link.*` are listed, with their defaults and their bounds, in the reference of the
-settings (see [Settings](settings.md)). The module reads them when it starts: a value changed
-while it runs takes effect once it is switched off and on again.
+settings (see [Settings](settings.md)). The module reads them all when it starts. While it runs,
+most of them take effect without switching it off, each at its next use:
+
+| Setting | Takes effect |
+|---------|--------------|
+| `link.max_connections` | at the next connection; the connections open keep their places |
+| `link.socket_buffer_bytes`, `link.greeting_timeout_ms` | for the connections accepted after the change |
+| `link.greeting_max_bytes` | at the next first message read |
+| `link.request_keys_kept`, `link.request_keys_bytes` | at once, for every client, connected or come and gone |
+| `link.write_timeout_ms` | at once |
+| `link.grants`, `link.terminal_grants`, `link.confirm_classes` | at the next greeting: a new connection, or a client that comes back after a cut; the connections open keep their scopes |
+
+Three wait until the module is switched off and on again: `link.socket_dir` and
+`link.local_transport`, where the socket is made, and `link.max_message_bytes`, which is
+written in the announcement every client reads when it attaches. Changing one of these while it
+runs changes nothing until then; the announcement keeps the bound it was written with.
+
+A change reaches the thread of the link without a lock and without an allocation, by one call
+to the system; a change that leaves these values as they are does not even wake it.
