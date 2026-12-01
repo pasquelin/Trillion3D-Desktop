@@ -34,13 +34,20 @@ pub(crate) enum PaneKind {
     /// the windows; it takes the keys when `takes_keys`, else the window that opened
     /// it keeps them and gives them on; it takes the pointer when `takes_pointer`, else the pointer
     /// goes through it (a tooltip). It has no shadow of the system, whose dark ring would make a
-    /// second edge around its own; when `transparent`, its window lets what is under it show, and
-    /// the surface draws its own rounded corners and shadow (`widgets::Floating`).
+    /// second edge around its own; its window lets what is under it show, and the surface draws
+    /// its own rounded corners and shadow (`widgets::Floating`).
     Surface {
         takes_keys: bool,
         takes_pointer: bool,
-        transparent: bool,
     },
+}
+
+impl PaneKind {
+    /// Whether its layer is opaque: a window is; a surface that floats is not, its clear pixels
+    /// (its corners, the margin of its shadow) showing what lies under it.
+    pub(crate) const fn opaque(&self) -> bool {
+        matches!(self, Self::Window { .. })
+    }
 }
 
 /// A window of the editor as the main window is made: the system's bar of title not drawn, its
@@ -141,14 +148,10 @@ impl Pane {
                 .with_title(title)
                 .with_resizable(false)
                 .with_enabled_buttons(WindowButtons::CLOSE),
-            PaneKind::Surface {
-                takes_keys,
-                transparent,
-                ..
-            } => attributes
+            PaneKind::Surface { takes_keys, .. } => attributes
                 .with_decorations(false)
                 .with_has_shadow(false)
-                .with_transparent(transparent)
+                .with_transparent(!kind.opaque())
                 .with_resizable(false)
                 .with_window_level(WindowLevel::AlwaysOnTop)
                 .with_active(takes_keys),
@@ -175,7 +178,8 @@ impl Pane {
             .window_handle()
             .map_err(|error| format!("the handle of a window of the system: {error}"))?;
         let pixels = pixel_count(extent.width, extent.height);
-        let presenter = Presenter::new(gpu, &handle, extent, pixels, main)?;
+        let layer = crate::presenter::layer(kind.opaque());
+        let presenter = Presenter::new(gpu, &handle, (extent, pixels), &layer, main)?;
         Ok(Self {
             window,
             presenter,

@@ -737,7 +737,9 @@ fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
     );
     let mut own = canvas(placed.w as u32, placed.h as u32);
     asset.draw_surface(&mut own, (&text, &look), &FILES, size);
-    assert_eq!(own.pixel(0, 0), Some(look.border));
+    // Its edge along its side; its corner rounded, clear.
+    assert_eq!(own.pixel(0, placed.h / 2), Some(look.border));
+    assert_eq!(own.pixel(0, 0).map(|pixel| pixel[3]), Some(0));
     let (x, y) = line_middle(&look, 0);
     let on_line = (x, y + head as f32);
     let [down, up] = click(on_line);
@@ -924,7 +926,9 @@ fn the_list_of_models_opens_in_a_surface_of_its_own() {
     let size = (placed.w, placed.h);
     let mut own = canvas(placed.w as u32, placed.h as u32);
     choice.draw_surface(&mut own, (&text, &look), &Three, "Chercher", size);
-    assert_eq!(own.pixel(0, 0), Some(look.border));
+    // Its edge along its top; its corner rounded, clear.
+    assert_eq!(own.pixel(placed.w / 2, 0), Some(look.border));
+    assert_eq!(own.pixel(0, 0).map(|pixel| pixel[3]), Some(0));
     // The second line, in its own pixels: chosen.
     let line = (
         (pad + 20) as f32,

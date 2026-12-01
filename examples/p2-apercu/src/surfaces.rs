@@ -167,7 +167,6 @@ impl SurfaceHost {
         let kind = PaneKind::Surface {
             takes_keys: surface.keys == SurfaceKeys::Takes,
             takes_pointer: !surface.pointer_through,
-            transparent: floating.transparent,
         };
         // Another sort of window (one that takes the keys, one the pointer goes through) is
         // made again; the same is moved and sized.
@@ -390,6 +389,61 @@ mod tests {
 
         fn top_left_at(&self, x: i32, y: i32) {
             self.top_left.set((x, y));
+        }
+    }
+
+    /// A menu and a submenu each lie in a window that holds the margins of their shadow around
+    /// them: the pointer over the middle of a line, in the pixels of that window, falls on that
+    /// line of the surface, at 1 and 2 pixels a point.
+    #[test]
+    fn a_click_on_a_line_of_a_menu_or_a_submenu_falls_on_that_line_past_the_margin_of_the_shadow() {
+        let recent = ["Other".to_owned()];
+        let (lines, count) = crate::shell::project_lines(
+            crate::labels::Language::French,
+            ("sample-project", &recent),
+        );
+        let lines = &lines[..count];
+        for scale in [1.0, 2.0] {
+            let look = crate::widgets::Look::chart(scale);
+            let mut menu = crate::widgets::Menu::default();
+            menu.open_under(Rect::new(0, 0, 200, 40), None);
+            let size = (400, 600);
+            // The host of a menu, then the one of a submenu: the same margins, its own window.
+            for mut host in [
+                super::SurfaceHost::quiet(true),
+                super::SurfaceHost::quiet(true),
+            ] {
+                host.margins = look.floating.margins();
+                let (left, top, ..) = host.margins;
+                assert!(left > 0 && top > 0, "a margin for the shadow at {scale}");
+                for index in 0..lines.len() {
+                    let Some(row) = menu.line_rect(&look, lines, (size, index)) else {
+                        continue;
+                    };
+                    let in_window = (
+                        (row.x + row.w / 2 + left) as f64,
+                        (row.y + row.h / 2 + top) as f64,
+                    );
+                    let Some((x, y)) = host.pointer_at(Some(in_window)) else {
+                        panic!("the pointer over the window");
+                    };
+                    let found = menu.line_at(&look, lines, (size, (x as f32, y as f32)));
+                    assert_eq!(
+                        found.map(|(at, _)| at),
+                        menu.line_at(
+                            &look,
+                            lines,
+                            (
+                                size,
+                                ((row.x + row.w / 2) as f32, (row.y + row.h / 2) as f32)
+                            )
+                        )
+                        .map(|(at, _)| at),
+                        "the line {index} at {scale}"
+                    );
+                    assert_eq!((x as i64, y as i64), (row.x + row.w / 2, row.y + row.h / 2));
+                }
+            }
         }
     }
 

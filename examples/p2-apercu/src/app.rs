@@ -60,6 +60,9 @@ use crate::widgets::{self, Intent};
 /// The title of the window: the mark alone; the figures are in the header.
 const TITLE: Label = Label::Brand;
 
+/// The layer of the main window: opaque, it fills its window.
+const MAIN_LAYER: t3dd_metal_bridge::LayerDesc = crate::presenter::layer(true);
+
 /// The images a second of the last image: one over the time between it and the image before it;
 /// none without that time (the editor draws only when something changed). No average.
 fn rate_of(gap: Option<Duration>) -> Option<f64> {
@@ -664,9 +667,6 @@ struct Running {
     /// Whether the run closes by itself: a window asked to the front then never takes the hand
     /// from the application the person works in.
     quiet: bool,
-    /// Whether what floats is drawn in a window that lets what is under it show
-    /// (`--floating-transparent`).
-    floating_transparent: bool,
     /// The shape of the pointer the window was last given: given again only when it changes.
     pointer_shape: widgets::Cursor,
     modifiers: ModifiersState,
@@ -820,7 +820,6 @@ impl Running {
         look.scroll_shown = input::scroll_bars_shown();
         look.window_grip = theme::px(theme::WINDOW_GRIP, scale);
         look.ghost_hover = theme::GHOST_HOVER;
-        look.floating.transparent = self.floating_transparent;
         look
     }
 
@@ -4506,7 +4505,13 @@ impl App {
         let handle = window
             .window_handle()
             .map_err(|error| format!("the handle of the window: {error}"))?;
-        let presenter = Presenter::new(&mut gpu, &handle, extent, largest_pixels, main)?;
+        let presenter = Presenter::new(
+            &mut gpu,
+            &handle,
+            (extent, largest_pixels),
+            &MAIN_LAYER,
+            main,
+        )?;
         let period_ms = screen_period_ms(&window);
         let rate_hz = window
             .current_monitor()
@@ -4552,7 +4557,6 @@ impl App {
             tooltip: widgets::Tooltip::new(),
             tip_surface: SurfaceHost::quiet(self.options.unattended()),
             quiet: self.options.unattended(),
-            floating_transparent: self.options.floating_transparent,
             focus_lost: false,
             surface_focus_lost: None,
             focused: None,
@@ -8162,6 +8166,29 @@ mod tests {
             placement_of(&zones, Hit::Crumbs, crate::ui::Rect::new(600, 700, 80, 20)),
             widgets::Placement::Bottom
         );
+    }
+
+    /// What floats (a menu, a submenu, a list, a bubble) asks a layer that is not opaque, its
+    /// rounded corners and its shadow showing what lies under; the main window, the settings and
+    /// the windows of the editor an opaque one.
+    #[test]
+    fn each_floating_window_asks_a_layer_not_opaque_and_every_other_window_an_opaque_one() {
+        // The main window, checked as the test is built.
+        const { assert!(MAIN_LAYER.opaque) };
+        for (takes_keys, takes_pointer) in [(true, true), (false, true), (false, false)] {
+            let kind = PaneKind::Surface {
+                takes_keys,
+                takes_pointer,
+            };
+            assert!(!crate::presenter::layer(kind.opaque()).opaque, "{kind:?}");
+        }
+        for least in [None, Some((480.0, 320.0))] {
+            let kind = PaneKind::Window {
+                title: "settings",
+                least,
+            };
+            assert!(crate::presenter::layer(kind.opaque()).opaque, "{kind:?}");
+        }
     }
 
     #[test]

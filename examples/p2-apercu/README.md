@@ -15,13 +15,12 @@ cargo run --release -p p2-apercu -- --self-test
 
 `--help` lists the arguments.
 
-`--floating-transparent` draws what floats (a menu, a submenu, a list, a bubble) in a window that
-lets what is under it show: the surface with the rounded corners of a menu (10 points), one edge,
-and its own shadow (dropped by 8 points, blurred over 24, black at 55 %) in a margin around it, its
-pixels premultiplied by their alpha up to the layer. Off by default: the surface fills its window,
-its corners square, one edge, no shadow (the shadow of the system is never asked: its dark ring made
-a second edge). On, it shows whether the layer of the window keeps what is clear: if its corners
-come out black, it stays off until the layer can be asked not to be opaque.
+What floats (a menu, a submenu, a list, a bubble) is drawn in a window that lets what is under it
+show, its layer not opaque: the surface with the rounded corners of a menu (10 points; a bubble 6),
+one edge, and its own shadow (dropped by 8 points, blurred over 24, black at 55 %) in a margin
+around it, its pixels premultiplied by their alpha up to the layer. The shadow of the system is
+never asked: its dark ring made a second edge. The main window, the settings and the windows of
+the editor keep an opaque layer.
 
 `--events-log <path>` writes a journal of the events (`src/events_log.rs`), one line a fact, the
 milliseconds since the opening first: each event a window gets from the system (named: `main`,

@@ -457,13 +457,11 @@ pub(crate) struct SettingControls {
     pub(crate) swatch: i64,
 }
 
-/// The look of what floats in a window of the system of its own (a menu, a list, a bubble): its
-/// shadow, and whether its window lets what is under it show (`transparent`). Transparent, the
-/// surface has the rounded corners of a menu and its own shadow, drawn in a margin around it whose
-/// pixels show what lies under; else it fills its window, its corners square, without a shadow.
+/// The look of what floats in a window of the system of its own (a menu, a list, a bubble), whose
+/// window lets what is under it show: the surface has the rounded corners of a menu and its own
+/// shadow, drawn in a margin around it whose pixels show what lies under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Floating {
-    pub(crate) transparent: bool,
     /// The shadow: its colour (its alpha the darkest it gets), its blur and how far it drops, in
     /// pixels.
     pub(crate) shadow: (Pixel, i64, i64),
@@ -471,11 +469,8 @@ pub(crate) struct Floating {
 
 impl Floating {
     /// The margin around the surface its window holds for the shadow, in pixels: left, top, right,
-    /// bottom; none when the window is not transparent.
+    /// bottom.
     pub(crate) fn margins(&self) -> (i64, i64, i64, i64) {
-        if !self.transparent {
-            return (0, 0, 0, 0);
-        }
         let (_, blur, drop) = self.shadow;
         (blur, (blur - drop).max(0), blur, blur + drop)
     }
@@ -843,7 +838,6 @@ impl Look {
             radius_middle: px(theme::RADIUS_MIDDLE),
             radius_large: px(theme::RADIUS_LARGE),
             floating: Floating {
-                transparent: false,
                 shadow: (
                     theme::FLOATING_SHADOW,
                     px(theme::FLOATING_SHADOW_BLUR),

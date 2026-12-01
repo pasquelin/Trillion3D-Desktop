@@ -32,14 +32,21 @@ const API: ApiPath = ApiPath::Metal3;
 /// the surface gives its next image.
 const IMAGES_IN_FLIGHT: usize = 4;
 
-/// The layer of the window: 8-bit BGRA in sRGB, the output image copied into its images (the
-/// bridge has no shader yet to compose into them).
-const LAYER: LayerDesc = LayerDesc {
-    format: TextureFormat::Bgra8Unorm,
-    final_copy: FinalCopy::Copy,
-    extended_range: false,
-    color_space: LayerColorSpace::Srgb,
-};
+/// The format of the images of a layer: 8-bit BGRA in sRGB.
+const LAYER_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
+
+/// The layer of a window, `opaque` or not (a window that floats lets what lies under its clear
+/// pixels show, its images premultiplied): the output image copied into its images (the bridge
+/// has no shader yet to compose into them).
+pub(crate) const fn layer(opaque: bool) -> LayerDesc {
+    LayerDesc {
+        format: LAYER_FORMAT,
+        final_copy: FinalCopy::Copy,
+        extended_range: false,
+        color_space: LayerColorSpace::Srgb,
+        opaque,
+    }
+}
 
 /// The bytes of a pixel of the layer's format.
 pub(crate) const PIXEL_BYTES: usize = 4;
@@ -237,12 +244,13 @@ pub(crate) fn image_bytes(extent: LayerExtent) -> usize {
 
 impl Presenter {
     /// The presenter of the window `window`, its images of `extent` pixels; its upload ring holds
-    /// images of `largest_pixels` pixels without being made again. On the main thread.
+    /// images of `largest_pixels` pixels without being made again; its `layer` ([`layer`]). On the
+    /// main thread.
     pub(crate) fn new(
         gpu: &mut Gpu,
         window: &WindowHandle<'_>,
-        extent: LayerExtent,
-        largest_pixels: usize,
+        (extent, largest_pixels): (LayerExtent, usize),
+        layer: &LayerDesc,
         main: MainThreadMarker,
     ) -> Result<Self, String> {
         let times = SurfaceTimes {
@@ -251,7 +259,7 @@ impl Presenter {
         };
         let queue = gpu.queue;
         let device = &gpu.opened.device;
-        let surface = create_surface(device, window, &LAYER, extent, times, main)
+        let surface = create_surface(device, window, layer, extent, times, main)
             .map_err(|error| refused("the surface of the window", error))?;
         let ring = new_ring(
             device,
@@ -440,7 +448,7 @@ fn new_output(device: &BridgeDevice, extent: LayerExtent) -> Result<NativeSlot, 
         .create_texture(&TextureDesc {
             width: extent.width,
             height: extent.height,
-            format: LAYER.format,
+            format: LAYER_FORMAT,
             usage: TextureUsage::COPY_DESTINATION.with(TextureUsage::COPY_SOURCE),
             kind: MemoryKind::Device,
         })

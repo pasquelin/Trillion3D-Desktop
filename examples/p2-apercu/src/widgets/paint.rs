@@ -123,9 +123,9 @@ pub(crate) fn field_frame(
 }
 
 /// The frame of a surface of its own (a list, a menu, a submenu, a picker in a window of the
-/// system without a frame) at `rect`, its whole canvas: the surface and its one edge. In a window
-/// that lets what is under it show ([`super::Floating`]), its corners are those of a menu and
-/// what lies outside them stays clear; else its corners are square. One drawing for every surface.
+/// system without a frame) at `rect`, its whole canvas: the surface and its one edge, its corners
+/// those of a menu, what lies outside them clear ([`super::Floating`]). One drawing for every
+/// surface.
 pub(crate) fn surface_frame(canvas: &mut Canvas, look: &Look, rect: Rect) {
     floating_frame(canvas, look, rect, look.radius_large);
 }
@@ -136,10 +136,8 @@ pub(crate) fn bubble_frame(canvas: &mut Canvas, look: &Look, rect: Rect) {
     floating_frame(canvas, look, rect, look.radius_middle);
 }
 
-/// The frame of what floats, its corners of `radius` when its window lets what is under it show,
-/// square otherwise: a window that does not would show its corners black.
+/// The frame of what floats, its corners of `radius`.
 fn floating_frame(canvas: &mut Canvas, look: &Look, rect: Rect, radius: i64) {
-    let radius = if look.floating.transparent { radius } else { 0 };
     rounded(
         canvas,
         rect,
@@ -154,15 +152,14 @@ fn floating_frame(canvas: &mut Canvas, look: &Look, rect: Rect, radius: i64) {
 const BLUR_REACH: i64 = 2;
 
 /// Draws a surface that floats into the whole of its window, `canvas`, by `draw` (which draws it at
-/// (0, 0) of the canvas it is given, `size` large) and gives its size. In a window that lets what
-/// is under it show, the surface is drawn into `content`, cleared first, its corners left clear;
-/// then the window is cleared, the shadow of the surface laid in the margins of
-/// [`super::Floating::margins`], and the surface laid over it, its clear pixels showing what lies
-/// under; every pixel premultiplied by its alpha, as the window presents it. Else the surface is
-/// drawn straight into its window, which it fills.
+/// (0, 0) of the canvas it is given, `size` large) and gives its size. The surface is drawn into
+/// `content`, cleared first, its corners left clear; then the window is cleared, the shadow of the
+/// surface laid in the margins of [`super::Floating::margins`], and the surface laid over it, its
+/// clear pixels showing what lies under; every pixel premultiplied by its alpha, as the window,
+/// whose layer is not opaque, presents it.
 ///
-/// Cost, transparent: two clearings and one laying, the shadow over the window. No allocation once
-/// `content` holds the largest surface.
+/// Cost: two clearings and one laying, the shadow over the window. No allocation once `content`
+/// holds the largest surface.
 pub(crate) fn floating(
     canvas: &mut Canvas,
     content: &mut Canvas,
@@ -170,10 +167,6 @@ pub(crate) fn floating(
     draw: impl FnOnce(&mut Canvas, (i64, i64)),
 ) -> (i64, i64) {
     let whole = (i64::from(canvas.width()), i64::from(canvas.height()));
-    if !look.floating.transparent {
-        draw(canvas, whole);
-        return whole;
-    }
     let (left, top, right, bottom) = look.floating.margins();
     let size = (
         (whole.0 - left - right).max(1),
@@ -422,8 +415,7 @@ mod tests {
 
     #[test]
     fn a_floating_surface_has_its_four_corners_clear_and_one_edge_and_its_shadow_around() {
-        let mut look = Look::chart(2.0);
-        look.floating.transparent = true;
+        let look = Look::chart(2.0);
         let (left, top, right, bottom) = look.floating.margins();
         let size = (240, 160);
         let mut window = canvas(
@@ -467,19 +459,5 @@ mod tests {
             runs_of(&window, middle, left + size.0 / 2, look.border),
             vec![look.edge]
         );
-    }
-
-    #[test]
-    fn a_floating_surface_in_a_window_that_hides_what_is_under_fills_it_square() {
-        let look = Look::chart(2.0);
-        assert_eq!(look.floating.margins(), (0, 0, 0, 0));
-        let mut window = canvas(120, 80);
-        let mut content = canvas(1, 1);
-        let drawn = floating(&mut window, &mut content, &look, |canvas, size| {
-            surface_frame(canvas, &look, Rect::new(0, 0, size.0, size.1));
-        });
-        assert_eq!(drawn, (120, 80));
-        assert_eq!(window.pixel(0, 0), Some(look.border), "a square corner");
-        assert_eq!(runs_of(&window, 40, 60, look.border), vec![look.edge]);
     }
 }
