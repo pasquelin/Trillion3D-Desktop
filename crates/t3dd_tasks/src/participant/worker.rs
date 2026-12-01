@@ -1883,6 +1883,106 @@ pub(super) mod tests {
         Ok(())
     }
 
+    /// An exclusive node whose code panics through a guard of the crate around a call to the
+    /// code of the application: the guard marks the thread, and the protection of the node
+    /// catches the panic.
+    struct PanicsThroughAGuard;
+
+    impl crate::graph::ExclusiveTask for PanicsThroughAGuard {
+        fn run(
+            &self,
+            _: &TaskContext<'_>,
+            _: &mut dyn crate::graph::RunInput,
+        ) -> Result<crate::graph::ExclusiveOutcome, crate::graph::TaskFault> {
+            let _call = super::ApplicationCall { returned: false };
+            panic!("a node of the test panics through a guard");
+        }
+    }
+
+    /// The input of a run that reads nothing.
+    struct NoInput;
+
+    impl crate::graph::RunInput for NoInput {
+        fn as_any_mut(&mut self) -> &mut dyn core::any::Any {
+            self
+        }
+
+        fn step_mark(&self) -> u64 {
+            0
+        }
+    }
+
+    /// A port of end that keeps nothing.
+    struct Forgets;
+
+    impl crate::graph::CompletionPort for Forgets {
+        fn finish(
+            &self,
+            _: Box<dyn crate::graph::RunInput>,
+            _: &crate::graph::RunReport,
+            _: crate::graph::RunOutcome,
+        ) {
+        }
+    }
+
+    /// A node run by a worker catches, by its protection, a panic of its code that crossed a
+    /// guard of the crate; a fault of the engine on the same worker then is not taken up: the
+    /// mark the guard left holds the number of the panic the node caught, not of this one.
+    #[test]
+    fn a_panic_caught_by_a_node_leaves_no_application_mark() -> Result<(), TaskError> {
+        let _alone = FAULTS_ALONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (scheduler, mut me) = one_frame_worker()?;
+        let compiled = scheduler
+            .compile_graph(crate::graph::GraphSpec::new(
+                "test",
+                vec![crate::graph::NodeSpec::new(
+                    "panics",
+                    t3dd_base::ModuleName("test"),
+                    crate::graph::NodeKind::Exclusive(Box::new(PanicsThroughAGuard)),
+                )],
+            ))
+            .map_err(|_| TaskError::Stopping)?;
+        let bound = compiled.bind(&mut ()).map_err(|_| TaskError::Stopping)?;
+        let slot = scheduler
+            .reserve_graph_slot()
+            .map_err(|_| TaskError::Stopping)?;
+        scheduler
+            .install_graph(slot, bound)
+            .map_err(|_| TaskError::Stopping)?;
+        let port = scheduler
+            .register_port(std::sync::Arc::new(Forgets))
+            .map_err(|_| TaskError::Stopping)?;
+        let ticket = me
+            .run_graph_owned(
+                slot,
+                Band::Frame,
+                crate::graph::VersionBase(0),
+                Box::new(NoInput),
+                port,
+            )
+            .map_err(|_| TaskError::Stopping)?;
+        assert!(
+            until(|| matches!(
+                me.wait(ticket),
+                Ok(crate::participant::RunWait::Finished(_))
+            )),
+            "the run never ended"
+        );
+        let shared = std::sync::Arc::clone(&scheduler.shared);
+        assert!(until(|| shared.sleep.sleepers[Family::Frame.index()]
+            .count()
+            == 1));
+        pose_engine_fault(&scheduler)?;
+        assert!(
+            until(|| scheduler.status().live_workers == 0),
+            "the panic of the engine was taken up"
+        );
+        assert_eq!(scheduler.status().worker_panics_engine, 1);
+        Ok(())
+    }
+
     /// Under `task.panic.on_system = stop`, a task of the reserve that panics on a worker is not
     /// taken up: the worker leaves, the panic is counted as one of the application, and the
     /// topic `task.worker_panicked` has it to tell, with its place and its origin.
