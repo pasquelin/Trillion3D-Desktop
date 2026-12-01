@@ -920,6 +920,7 @@ pub(crate) fn post_background(
         && let Some(at) = resume_index(shelf)
     {
         shared.jobs.overflowed.fetch_add(1, Ordering::Relaxed);
+        // In bounds: each constant `resume_index` gives is under `RESUMED_SHELVES` (compile check).
         let engine = EngineShelf {
             shared,
             shelf,
@@ -939,6 +940,7 @@ pub(crate) fn take_shelf(shared: &Shared, shelf: Shelf) -> Option<TaskRef> {
     let Some(at) = resume_index(shelf) else {
         return shared.globals.pop(shelf);
     };
+    // In bounds: each constant `resume_index` gives is under `RESUMED_SHELVES` (compile check).
     let engine = EngineShelf {
         shared,
         shelf,
