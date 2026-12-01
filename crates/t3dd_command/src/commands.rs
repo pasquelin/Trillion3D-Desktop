@@ -530,6 +530,10 @@ mod declared {
         /// The kind of host.
         #[reflect(trusted)]
         pub host: String,
+        /// The name of the project it runs; empty when none was given. A name of a folder that
+        /// anyone may choose, not a text of the code.
+        #[reflect(untrusted)]
+        pub project: String,
         /// Its profile.
         #[reflect(trusted)]
         pub profile: String,
@@ -569,6 +573,7 @@ mod declared {
         let registry = ctx.registry();
         let host = registry.host();
         page.host = host.kind.as_str().to_owned();
+        registry.project().clone_into(&mut page.project);
         page.profile = host.profile.as_str().to_owned();
         page.output = host.output.as_str().to_owned();
         page.capabilities = host.capabilities.names().map(str::to_owned).collect();

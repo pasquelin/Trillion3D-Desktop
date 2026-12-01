@@ -40,9 +40,6 @@ use crate::settings::LinkSettings;
 /// shows it.
 pub const THREAD_NAME: &str = "t3dd-link";
 
-/// Fixed (format): the project the announcement names while the module is told none.
-const PROJECT_UNKNOWN: &str = "";
-
 /// The module `link`.
 #[derive(Debug)]
 pub struct LinkModule;
@@ -72,9 +69,11 @@ impl ModuleDefinition for LinkModule {
             .cloned()
             .unwrap_or_default();
         let registry = context.shared_commands();
+        // The name of the project as the facade gave it to the registry: empty when it gave
+        // none, written as it is.
         let host = HostDescription {
             kind: registry.host().kind.as_str().to_owned(),
-            project: PROJECT_UNKNOWN.to_owned(),
+            project: registry.project().to_owned(),
         };
         let endpoint = Endpoint::open(registry, &settings, &host, &doorbell)
             .map_err(|error| refused(&error))?;
