@@ -869,6 +869,40 @@ pub(crate) static GENERATION_FIELDS: [SampleField; 5] = {
     ]
 };
 
+/// The least share of the view per side the scale of the resolution asks, in percent: the third
+/// the coarsest mode draws at; the largest, the whole view.
+const SCALE_PERCENT: (f64, f64) = (33.0, 100.0);
+
+/// The fields of the resolution of the quality of the rendering, after its mode: its scale in
+/// percent of the view per side (the whole view while the engine draws at no share of its own),
+/// whether it adapts to the time of an image (off).
+pub(crate) static RESOLUTION_FIELDS: [SampleField; 2] = [
+    number_field(Label::QualityScale, bounded(1.0, 0, SCALE_PERCENT), 100.0),
+    (
+        Label::QualityDynamic,
+        crate::widgets::FormKind::Switch,
+        false,
+        crate::widgets::FormValue::On(false),
+    ),
+];
+
+/// The fields of the diagnostics of the quality of the rendering: the statistics of the engine in
+/// the view, the profiling of its steps; both off.
+pub(crate) static DIAGNOSTIC_FIELDS: [SampleField; 2] = [
+    (
+        Label::QualityStats,
+        crate::widgets::FormKind::Switch,
+        false,
+        crate::widgets::FormValue::On(false),
+    ),
+    (
+        Label::QualityProfiling,
+        crate::widgets::FormKind::Switch,
+        false,
+        crate::widgets::FormValue::On(false),
+    ),
+];
+
 /// A number of a field of example: `step`, `decimals`, within `min` and `max`.
 const fn bounded(step: f64, decimals: usize, (min, max): (f64, f64)) -> crate::widgets::FormKind {
     crate::widgets::FormKind::Number(

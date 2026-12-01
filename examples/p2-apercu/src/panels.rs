@@ -63,6 +63,7 @@ impl Folds {
             let mut folded = [0; crate::session::PANEL_COUNT];
             folded[PanelId::Properties as usize] = DETAILS_FOLDED;
             folded[PanelId::GameMode as usize] = GAME_MODE_FOLDED;
+            folded[PanelId::Quality as usize] = 1 << QUALITY_DIAGNOSTIC;
             folded
         },
     };
@@ -355,34 +356,56 @@ pub(crate) fn empty_panel(
     );
 }
 
-/// The sections of the quality of the rendering this preview shows, in the order of the editor of
-/// the style, each with its title and the places of its lists: the preset, then the groups.
-const QUALITY_SECTIONS: [(Label, std::ops::Range<u8>); 2] = [
-    (
-        Label::RowQualityPreset,
-        LIST_QUALITY_FIRST..LIST_QUALITY_FIRST + 1,
-    ),
-    (
-        Label::QualityGroups,
-        LIST_QUALITY_FIRST + 1..LIST_QUALITY_END,
-    ),
+/// The sections of the quality of the rendering, in the order of the editor of the style: the
+/// preset, the resolution, the groups, the diagnostics (folded at the opening).
+const QUALITY_SECTIONS: [Label; 4] = [
+    Label::RowQualityPreset,
+    Label::QualityResolution,
+    Label::QualityGroups,
+    Label::QualityDebug,
 ];
+const QUALITY_PRESET: u8 = 0;
+const QUALITY_RESOLUTION: u8 = 1;
+const QUALITY_GROUPS: u8 = 2;
+const QUALITY_DIAGNOSTIC: u8 = 3;
 
-/// Paints the quality of the rendering at `rect` (§3 « Qualité du rendu »): its sections that
-/// fold, its button that folds them all; the preset and the level of each group, as the settings
-/// of example hold them; each list opens in a surface of its own, and a choice is written by the
-/// command of the settings.
+/// The lists of the settings of example each section of the quality shows: the preset in the
+/// first, the groups in theirs.
+fn quality_settings(section: u8) -> std::ops::Range<u8> {
+    match section {
+        QUALITY_PRESET => LIST_QUALITY_FIRST..LIST_QUALITY_FIRST + 1,
+        QUALITY_GROUPS => LIST_QUALITY_FIRST + 1..LIST_QUALITY_END,
+        _ => 0..0,
+    }
+}
+
+/// Paints the quality of the rendering at `rect` (§3 « Qualité du rendu »), scrolled by
+/// `scroll`: its sections that fold, its button that folds them all. The preset and the level of
+/// each group, as the settings of example hold them, a choice written by the command of the
+/// settings. What the engine does not hold yet is drawn as the editor of the style draws it, its
+/// defaults shown, and does nothing: where the settings are written, the measure of the graphics
+/// card (its button greyed, saying so; its note that nothing was measured), the mode, the scale
+/// and the adaptation of the resolution, the diagnostics. The image drawn is the size of the view
+/// `drawn` in pixels, if it is shown.
 pub(crate) fn quality(
     paint: &mut Paint<'_>,
     rect: Rect,
-    (samples, folds): (&crate::sample_data::Samples, &Folds),
+    (samples, folds, scroll): (&crate::sample_data::Samples, &Folds, &mut Scroll),
+    drawn: Option<(i64, i64)>,
 ) {
     let panel = PanelId::Quality;
     let body = paint.panel(rect, (panel, Label::PanelQuality), true, None);
+    let area = Rect::new(
+        body.x,
+        body.y,
+        body.width,
+        body.height - paint.p(theme::RADIUS_LARGE),
+    );
+    scroll.end_seen = false;
     let mut lines = Lines {
         panel,
-        area: body,
-        y: body.y + paint.p(4.0),
+        area,
+        y: area.y + paint.p(4.0) - scroll.offset,
         control: paint.p(theme::CONTROL),
         inset: paint.p(theme::INSET),
         gap: paint.p(theme::GAP),
@@ -390,17 +413,46 @@ pub(crate) fn quality(
         title_holds: true,
         headed: false,
     };
-    for (section, (title, places)) in (0..).zip(QUALITY_SECTIONS) {
+    for (section, title) in (0..).zip(QUALITY_SECTIONS) {
         let open = folds.open(panel, section);
         if !lines.head(paint, (section, title, ""), open, None) {
             return;
         }
-        if open {
-            for place in places {
-                lines.setting(paint, place, samples);
+        if !open {
+            continue;
+        }
+        for place in quality_settings(section) {
+            lines.setting(paint, place, samples);
+        }
+        let ended = match section {
+            QUALITY_PRESET => {
+                lines.choice(paint, Label::QualityScope, LIST_QUALITY_SCOPE);
+                lines.waiting_button(paint, Label::QualityBenchmark, Label::QualityMeasure);
+                lines.note(paint, Label::QualityMeasuredNone)
             }
+            QUALITY_RESOLUTION => {
+                lines.choice(paint, Label::QualityMode, LIST_QUALITY_MODE);
+                let ended = lines.form(paint, FORM_RESOLUTION);
+                let mut value = String::new();
+                match drawn {
+                    Some((width, height)) => crate::labels::fill(
+                        &mut value,
+                        paint.word(Label::QualityDrawnValue),
+                        &[&width.to_string(), &height.to_string()],
+                    ),
+                    None => value.push_str(paint.word(Label::QualityDrawnNone)),
+                }
+                lines.text(paint, Label::QualityDrawn, &value, false);
+                ended
+            }
+            QUALITY_DIAGNOSTIC => lines.form(paint, FORM_DIAGNOSTIC),
+            _ => true,
+        };
+        if !ended {
+            return;
         }
     }
+    scroll.end_seen = true;
 }
 
 /// The tool of the head of the history, `empty` or not: it clears it, or, with nothing to clear,
@@ -502,6 +554,10 @@ pub(crate) const LIST_GEN_OPERATION: u8 = 12;
 pub(crate) const LIST_GAME_VIEW: u8 = 13;
 const LIST_SCENE_VIEW: u8 = 14;
 const LIST_SCENE_INTERFACE: u8 = 15;
+/// The places of the lists of the quality of the rendering the engine does not hold yet: where
+/// its settings are written, the mode of its resolution.
+const LIST_QUALITY_SCOPE: u8 = 16;
+const LIST_QUALITY_MODE: u8 = 17;
 
 /// The names of the fields of a colour of the details, by their places in
 /// [`crate::ui::Inputs::colours`]: the colour of the actor chosen, the colour of the background of
@@ -510,7 +566,7 @@ pub(crate) const COLOUR_LABELS: [Label; 2] = [Label::FieldColour, Label::FieldBa
 
 /// The count of the lists of the panels: the background, the preset and the eight groups of the
 /// quality, then the lists the engine does not hold yet.
-pub(crate) const LISTS: usize = 16;
+pub(crate) const LISTS: usize = 18;
 
 /// The most choices a list of a panel offers.
 pub(crate) const LIST_CHOICES_MOST: usize = 8;
@@ -583,6 +639,19 @@ const GEN_FAMILIES: [(Label, &[Label]); 7] = [
     ),
 ];
 
+/// Where the settings of the quality are written.
+const QUALITY_SCOPES: [Label; 2] = [Label::ScopeProject, Label::ScopeThisScene];
+
+/// The modes of the resolution, the engine's own first, in the order of the editor of the style.
+const RESOLUTION_MODES: [Label; 6] = [
+    Label::ModeStandard,
+    Label::ModeNative,
+    Label::ModeSharp,
+    Label::ModeMixed,
+    Label::ModeFast,
+    Label::ModeTurbo,
+];
+
 /// The views a game is played in.
 const GAME_VIEWS: [Label; 5] = [
     Label::GmFirstPerson,
@@ -593,8 +662,8 @@ const GAME_VIEWS: [Label; 5] = [
 ];
 
 /// The place of the list of a panel named `name` (`--open`): details.background,
-/// quality.<rank>, generation.family, generation.operation, game.view, scene.view or
-/// scene.interface.
+/// quality.<rank>, quality.scope, quality.mode, generation.family, generation.operation,
+/// game.view, scene.view or scene.interface.
 pub(crate) fn list_named(name: &str) -> Option<u8> {
     Some(match name {
         "details.background" => LIST_BACKGROUND,
@@ -603,6 +672,8 @@ pub(crate) fn list_named(name: &str) -> Option<u8> {
         "game.view" => LIST_GAME_VIEW,
         "scene.view" => LIST_SCENE_VIEW,
         "scene.interface" => LIST_SCENE_INTERFACE,
+        "quality.scope" => LIST_QUALITY_SCOPE,
+        "quality.mode" => LIST_QUALITY_MODE,
         _ => {
             let rank: u8 = name.strip_prefix("quality.")?.parse().ok()?;
             let place = LIST_QUALITY_FIRST.checked_add(rank)?;
@@ -646,6 +717,8 @@ pub(crate) fn kept_choices(
         LIST_GAME_VIEW => (None, &GAME_VIEWS),
         LIST_SCENE_VIEW => (Some(Label::GmFromProject), &GAME_VIEWS),
         LIST_SCENE_INTERFACE => (Some(Label::GmFromProject), &[Label::NoneChosen]),
+        LIST_QUALITY_SCOPE => (None, &QUALITY_SCOPES),
+        LIST_QUALITY_MODE => (None, &RESOLUTION_MODES),
         _ => (None, &BACKGROUNDS),
     };
     let mut count = 0;
@@ -758,10 +831,17 @@ pub(crate) const FORM_GENERATION: u8 = 0;
 /// [`crate::ui::Inputs::forms`]; the others follow it.
 const FORM_CHARACTER_FIRST: u8 = 1;
 
+/// The places of the forms of the quality of the rendering, after those of the character: its
+/// resolution, its diagnostics.
+const FORM_RESOLUTION: u8 = 8;
+const FORM_DIAGNOSTIC: u8 = 9;
+
 /// The fields of the form of example of place `place`, as its schema would declare them.
 pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
     match place {
         FORM_GENERATION => &GENERATION_FIELDS,
+        FORM_RESOLUTION => &crate::sample_data::RESOLUTION_FIELDS,
+        FORM_DIAGNOSTIC => &crate::sample_data::DIAGNOSTIC_FIELDS,
         _ => place
             .checked_sub(FORM_CHARACTER_FIRST)
             .and_then(|group| CHARACTER_GROUPS.get(usize::from(group)))
@@ -974,24 +1054,8 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
         lines.choice(paint, Label::GmView, LIST_GAME_VIEW);
         lines.asset(paint, Label::GmInterface, ASSET_GAME_FIRST + 2);
         lines.asset(paint, Label::GmControls, ASSET_GAME_FIRST + 3);
-        if let Some(row) = lines.next(paint, Label::GmSave) {
-            // No game has saved anything yet: nothing to clear.
-            let words = paint.word(Label::GmClearSave);
-            let look = paint.inputs.look;
-            let width = Button::width(paint.text, &look, words).min(row.width);
-            let button = Rect::new(row.x, row.y, width, row.height);
-            paint.note_inert(button);
-            let mut state = ButtonState::default();
-            state.disabled = true;
-            Button::draw(
-                paint.canvas,
-                paint.text,
-                &look,
-                button.control(),
-                (words, ButtonKind::Neutral),
-                &state,
-            );
-        }
+        // No game has saved anything yet: nothing to clear.
+        lines.waiting_button(paint, Label::GmSave, Label::GmClearSave);
     }
     let open = folds.open(panel, 1);
     if !lines.head(paint, (1, Label::GmThisScene, SCENE_NAME), open, None) {
@@ -2002,6 +2066,47 @@ impl Lines<'_> {
                 value,
             );
         }
+    }
+
+    /// A line named `name` whose value is a button saying `words` that the engine cannot play
+    /// yet: greyed, its bubble saying so.
+    fn waiting_button(&mut self, paint: &mut Paint<'_>, name: Label, words: Label) {
+        let Some(row) = self.next(paint, name) else {
+            return;
+        };
+        let words = paint.word(words);
+        let look = paint.inputs.look;
+        let width = Button::width(paint.text, &look, words).min(row.width);
+        let button = Rect::new(row.x, row.y, width, row.height);
+        paint.note_inert(button);
+        let mut state = ButtonState::default();
+        state.disabled = true;
+        Button::draw(
+            paint.canvas,
+            paint.text,
+            &look,
+            button.control(),
+            (words, ButtonKind::Neutral),
+            &state,
+        );
+    }
+
+    /// A quiet note of a line across the panel, in the muted colour of the text: what a section
+    /// says of itself. Whether it ended within the panel.
+    fn note(&mut self, paint: &mut Paint<'_>, words: Label) -> bool {
+        let Some(block) = self.block(self.control) else {
+            return self.y <= self.area.bottom();
+        };
+        self.y += self.gap;
+        let words = paint.word(words);
+        paint.write(
+            (block.x, block.y, block.height),
+            Style::Label,
+            theme::MUTED,
+            words,
+            block.width,
+        );
+        true
     }
 
     /// A line whose value is a text; dim when not in the engine yet.
@@ -3087,29 +3192,39 @@ mod tests {
     fn the_quality_folds_in_the_web_editor_s_sections_the_preset_then_the_groups() {
         let titles: Vec<&str> = QUALITY_SECTIONS
             .iter()
-            .map(|(title, _)| title.text(Language::French))
+            .map(|title| title.text(Language::French))
             .collect();
-        assert_eq!(titles, ["Préréglage", "Groupes de qualité"]);
-        let names = |places: &std::ops::Range<u8>| -> Vec<&str> {
-            places
-                .clone()
+        assert_eq!(
+            titles,
+            [
+                "Préréglage",
+                "Résolution",
+                "Groupes de qualité",
+                "Diagnostic"
+            ]
+        );
+        let names = |section: u8| -> Vec<&str> {
+            quality_settings(section)
                 .filter_map(list_setting)
                 .map(|(_, name)| name)
                 .collect()
         };
-        assert_eq!(names(&QUALITY_SECTIONS[0].1), ["quality.preset"]);
-        let groups = names(&QUALITY_SECTIONS[1].1);
+        assert_eq!(names(QUALITY_PRESET), ["quality.preset"]);
+        let groups = names(QUALITY_GROUPS);
         assert_eq!(groups.len(), 8, "every group in its section: {groups:?}");
         assert_eq!(groups[0], "quality.view_distance");
         assert_eq!(groups[7], "quality.indirect_light");
+        assert!(names(QUALITY_RESOLUTION).is_empty() && names(QUALITY_DIAGNOSTIC).is_empty());
         // Every list of the quality in one section, once.
-        let all: usize = QUALITY_SECTIONS
-            .iter()
-            .map(|(_, places)| places.len())
+        let all: usize = (0..)
+            .zip(QUALITY_SECTIONS)
+            .map(|(section, _)| quality_settings(section).len())
             .sum();
         assert_eq!(all, usize::from(LIST_QUALITY_END - LIST_QUALITY_FIRST));
-        // The button of the head folds them all, then unfolds them.
+        // The diagnostics are folded at the opening, as the web editor's; the others open.
         let mut folds = Folds::OPENING;
+        assert!(!folds.open(PanelId::Quality, QUALITY_DIAGNOSTIC));
+        // The button of the head folds them all, then unfolds them.
         assert!(folds.open(PanelId::Quality, 0) && folds.open(PanelId::Quality, 1));
         let all = Fold {
             panel: PanelId::Quality,
@@ -3119,6 +3234,56 @@ mod tests {
         assert!(!folds.open(PanelId::Quality, 0) && !folds.open(PanelId::Quality, 1));
         folds.toggle(all);
         assert!(folds.open(PanelId::Quality, 1));
+    }
+
+    #[test]
+    fn the_resolution_and_the_diagnostics_of_the_quality_are_the_web_editor_s_with_its_defaults() {
+        let french = Language::French;
+        let (words, count, chosen) = kept_choices(LIST_QUALITY_MODE, french, &[0; LISTS]);
+        assert_eq!(
+            &words[..count],
+            [
+                "Selon la vue",
+                "Native",
+                "Qualité",
+                "Équilibrée",
+                "Performance",
+                "Ultra performance"
+            ]
+        );
+        assert_eq!(chosen, 0, "the engine's own mode first");
+        let (words, count, _) = kept_choices(LIST_QUALITY_SCOPE, french, &[0; LISTS]);
+        assert_eq!(&words[..count], ["Tout le projet", "Cette scène seulement"]);
+        assert_eq!(list_named("quality.mode"), Some(LIST_QUALITY_MODE));
+        assert_eq!(list_named("quality.scope"), Some(LIST_QUALITY_SCOPE));
+        // The forms follow those of the character, each with its fields and its defaults.
+        assert_eq!(
+            usize::from(FORM_RESOLUTION),
+            usize::from(FORM_CHARACTER_FIRST) + CHARACTER_GROUPS.len()
+        );
+        let (fields, count) = form_fields(FORM_RESOLUTION, french);
+        let said: Vec<(&str, crate::widgets::FormValue<'_>)> = fields[..count]
+            .iter()
+            .map(|field| (field.name, field.default))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("Échelle (%)", crate::widgets::FormValue::Number(100.0)),
+                ("Adaptative", crate::widgets::FormValue::On(false)),
+            ]
+        );
+        let crate::widgets::FormKind::Number(scale) = fields[0].kind else {
+            panic!("the scale is a number");
+        };
+        assert_eq!((scale.min, scale.max, scale.step), (33.0, 100.0, 1.0));
+        let (fields, count) = form_fields(FORM_DIAGNOSTIC, french);
+        let names: Vec<&str> = fields[..count].iter().map(|field| field.name).collect();
+        assert_eq!(names, ["Statistiques", "Profilage"]);
+        assert_eq!(
+            Label::QualityDrawnValue.text(Language::English),
+            "{} × {} drawn"
+        );
     }
 
     #[test]

@@ -410,8 +410,9 @@ pub(crate) struct Inputs {
     pub(crate) status: [widgets::StatusFlyout; 2],
 }
 
-/// The count of the forms of the panels: the generation's, a group of the character each.
-pub(crate) const FORMS: usize = 8;
+/// The count of the forms of the panels: the generation's, a group of the character each, the
+/// resolution and the diagnostics of the quality of the rendering.
+pub(crate) const FORMS: usize = 10;
 
 /// The room of the words of a search, in bytes.
 const SEARCH_BYTES: usize = 64;

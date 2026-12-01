@@ -403,6 +403,8 @@ struct Running {
     details: DetailTexts,
     /// How far the panel of the game mode is scrolled down.
     game_scroll: panels::Scroll,
+    /// How far the panel of the quality of the rendering is scrolled.
+    quality_scroll: panels::Scroll,
     texts: Texts,
     project: Project,
     log: Log,
@@ -4030,7 +4032,18 @@ impl Running {
         if let Some(rect) = zones.properties {
             match under {
                 Some(PanelId::Quality) => {
-                    panels::quality(&mut paint, rect, (&self.session.samples, &self.folds));
+                    // The view is drawn at its whole size, its pixels each worked out.
+                    let drawn = paint
+                        .inputs
+                        .documents
+                        .scene_shown()
+                        .then_some((zones.view.width, zones.view.height));
+                    panels::quality(
+                        &mut paint,
+                        rect,
+                        (&self.session.samples, &self.folds, &mut self.quality_scroll),
+                        drawn,
+                    );
                 }
                 Some(PanelId::GameMode) => {
                     panels::game_mode(&mut paint, rect, &self.folds, &mut self.game_scroll);
@@ -4215,6 +4228,7 @@ impl App {
             file_rows: panels::FileRows::default(),
             details: DetailTexts::new(),
             game_scroll: panels::Scroll::default(),
+            quality_scroll: panels::Scroll::default(),
             texts: Texts {
                 readout: text_bytes(),
                 counts: text_bytes(),
@@ -4720,14 +4734,13 @@ impl App {
         let over = |zone: Option<crate::ui::Rect>| {
             zone.is_some_and(|rect| rect.contains(cursor.0, cursor.1))
         };
-        let game_mode =
-            running.session.editor.open_in(PanelZone::RightBottom) == Some(PanelId::GameMode);
+        let under = running.session.editor.open_in(PanelZone::RightBottom);
         if over(running.zones.properties) {
-            // The properties, or the game mode, scroll, no further down than their end.
-            let scroll = if game_mode {
-                &mut running.game_scroll
-            } else {
-                &mut running.details.scroll
+            // The properties, the game mode or the quality scroll, no further down than their end.
+            let scroll = match under {
+                Some(PanelId::GameMode) => &mut running.game_scroll,
+                Some(PanelId::Quality) => &mut running.quality_scroll,
+                _ => &mut running.details.scroll,
             };
             if scroll.by(step) {
                 running.layer_stale = true;
