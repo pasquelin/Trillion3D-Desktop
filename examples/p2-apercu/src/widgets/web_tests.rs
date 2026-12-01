@@ -845,8 +845,9 @@ fn a_menu_shows_the_hand_over_a_line_not_allowed_over_a_greyed_one_and_the_statu
         (100.0, (top + look.control / 2) as f32)
     };
     assert_eq!(seen[row(3).1 as usize], Cursor::Pointer);
+    // Pressed, it opens at once.
     menu.event_surface(
-        (Level::List, Event::Move(row(3), NONE)),
+        (Level::List, Event::Down(row(3), NONE)),
         &look,
         &LINES,
         size,

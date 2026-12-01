@@ -542,6 +542,9 @@ pub(crate) struct Look {
     pub(crate) scroll_shown: ScrollShown,
     /// The milliseconds a bar that shows only while scrolling stays after the last scroll.
     pub(crate) scroll_linger: u64,
+    /// The milliseconds the pointer rests on a line of a list before its submenu opens, or the
+    /// submenu open closes for a plain line.
+    pub(crate) submenu_delay: u64,
     /// The pixels the pointer moves before a press on a number becomes a drag.
     pub(crate) drag_threshold: f32,
     /// How much Shift multiplies a step.
@@ -731,6 +734,10 @@ const DISABLED_OPACITY: u8 = 102;
 /// Default (setting): the milliseconds a bar of scrolling that shows only while scrolling stays
 /// after the last scroll (the chart does not say it).
 const SCROLL_LINGER: u64 = 1000;
+/// Default (setting): the milliseconds the pointer rests on a line of a list before its submenu
+/// opens, as the web editor waits (short enough to feel at once, long enough that a sweep down the
+/// list opens nothing on its way).
+const SUBMENU_DELAY: u64 = 100;
 
 impl Look {
     /// The values of the chart (comfortable density, dark theme) at `scale` pixels to the point.
@@ -792,6 +799,7 @@ impl Look {
             scroll_room: px(8.0),
             scroll_shown: ScrollShown::Always,
             scroll_linger: SCROLL_LINGER,
+            submenu_delay: SUBMENU_DELAY,
             drag_threshold: (4.0 * scale) as f32,
             shift_factor: 10.0,
             decimal: ',',

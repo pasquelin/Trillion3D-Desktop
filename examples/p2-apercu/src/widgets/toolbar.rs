@@ -251,6 +251,11 @@ impl Toolbar {
         self.items.iter().position(MenuButton::is_open)
     }
 
+    /// The instant of the clock a submenu of the list open waited for opens at, if one waits.
+    pub(crate) fn due(&self) -> Option<u64> {
+        self.items.get(self.open()?)?.due()
+    }
+
     /// Takes `event` for the bar of `items` whose frame starts at `at`.
     pub(crate) fn event(
         &mut self,

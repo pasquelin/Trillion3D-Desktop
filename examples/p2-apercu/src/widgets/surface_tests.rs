@@ -246,6 +246,19 @@ fn a_menu_opens_its_submenu_in_a_surface_at_the_right_of_its_line() {
     let over = line_middle(&look, 1);
     let moved = Event::Move(over, NONE);
     menu.event_surface((Level::List, moved), &look, &ENTRIES, size);
+    // The pointer rests on the line the delay of the theme, by the clock of the caller.
+    let tick = |menu: &mut MenuButton, now| {
+        menu.event_surface((Level::List, Event::Tick(now)), &look, &ENTRIES, size);
+    };
+    tick(&mut menu, look.submenu_delay - 1);
+    assert!(
+        menu.surface((Level::Sub, list), (&text, &look), &ENTRIES)
+            .is_none(),
+        "not before its delay"
+    );
+    assert_eq!(menu.due(), Some(look.submenu_delay));
+    tick(&mut menu, look.submenu_delay);
+    assert_eq!(menu.due(), None, "nothing waits once it opened");
     let Some(sub) = menu.surface((Level::Sub, list), (&text, &look), &ENTRIES) else {
         panic!("the submenu opens");
     };
@@ -260,6 +273,53 @@ fn a_menu_opens_its_submenu_in_a_surface_at_the_right_of_its_line() {
         Intent::ChosenIn(1, 1)
     );
     assert!(!menu.is_open());
+}
+
+#[test]
+fn a_sweep_over_a_list_opens_no_submenu_on_its_way_and_a_press_opens_one_at_once() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let button = Rect::new(20, 20, 80, look.control);
+    let mut menu = MenuButton::default();
+    for event in click(center(button)) {
+        menu.event_button(event, button, &ENTRIES);
+    }
+    let no_list = Rect::default();
+    let Some(surface) = menu.surface((Level::List, no_list), (&text, &look), &ENTRIES) else {
+        panic!("open");
+    };
+    let list = surface.place(WORK);
+    let size = (list.w, list.h);
+    let give = |menu: &mut MenuButton, event| {
+        menu.event_surface((Level::List, event), &look, &ENTRIES, size);
+    };
+    let delay = look.submenu_delay;
+    let sub = |menu: &MenuButton| {
+        menu.surface((Level::Sub, list), (&text, &look), &ENTRIES)
+            .is_some()
+    };
+    // Across the line of the submenu, onto a plain line before the delay: nothing opens.
+    give(&mut menu, Event::Move(line_middle(&look, 1), NONE));
+    give(&mut menu, Event::Tick(delay / 2));
+    give(&mut menu, Event::Move(line_middle(&look, 2), NONE));
+    give(&mut menu, Event::Tick(delay + delay / 4));
+    assert!(!sub(&menu), "the sweep opened nothing");
+    // A move within the line waited for keeps its instant.
+    give(&mut menu, Event::Move(line_middle(&look, 1), NONE));
+    give(&mut menu, Event::Tick(2 * delay));
+    give(&mut menu, Event::Move(line_middle(&look, 1), NONE));
+    give(&mut menu, Event::Tick(2 * delay + delay / 2));
+    assert!(sub(&menu), "its delay counted from the line first reached");
+    // Onto a plain line: the submenu open closes after the delay, not at once.
+    let now = 4 * delay;
+    give(&mut menu, Event::Tick(now));
+    give(&mut menu, Event::Move(line_middle(&look, 0), NONE));
+    assert!(sub(&menu), "still open");
+    give(&mut menu, Event::Tick(now + delay));
+    assert!(!sub(&menu), "closed after the delay");
+    // A press on the line opens it at once.
+    give(&mut menu, Event::Down(line_middle(&look, 1), NONE));
+    assert!(sub(&menu), "at once");
+    assert_eq!(menu.due(), None);
 }
 
 #[test]

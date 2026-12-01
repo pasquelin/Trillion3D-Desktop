@@ -177,6 +177,13 @@ pub(crate) struct Menu {
     /// The lines its surface showed at once when it last took an event there: what Page Up and
     /// Page Down move by (0 before: they go to the first or the last line).
     page: usize,
+    /// The time that passed, as the caller last gave it (`Tick`), in milliseconds.
+    clock: u64,
+    /// The submenu the pointer resting on a line asks (the index of its line, or none for a plain
+    /// line, which closes the one open), and the instant of the clock it opens at: a sweep down
+    /// the list opens nothing on its way, and the pointer cuts across a neighbour on its way into
+    /// the submenu open.
+    wanted: Option<(Option<usize>, u64)>,
 }
 
 /// A list where it lies, and how far it is scrolled, at most `most`.
@@ -570,6 +577,8 @@ impl Menu {
                     && view.rect.contains(point)
                 {
                     self.armed = true;
+                    // Into the submenu open: what waited loses its turn.
+                    self.wanted = None;
                     if let Some((line, _)) = self.sub {
                         let lit = entry_at(look, items, view, point)
                             .filter(|(_, entry)| entry.playable())
@@ -589,12 +598,21 @@ impl Menu {
                         self.lit = Some(lit);
                         self.follow = false;
                         self.in_sub = false;
-                        self.sub = matches!(entry, MenuEntry::Submenu(..)).then_some((lit, None));
+                        let asked = matches!(entry, MenuEntry::Submenu(..)).then_some(lit);
+                        self.ask_sub(asked, look);
                     }
                 }
                 Intent::None
             }
             Event::Down(point, _) | Event::Secondary(point, _) => {
+                // A press on a line that opens a submenu opens it at once.
+                if let Some((line, MenuEntry::Submenu(..))) = list
+                    .and_then(|view| entry_at(look, lines, view, point))
+                    .filter(|(_, entry)| entry.playable())
+                {
+                    self.wanted = None;
+                    self.sub = Some((line, None));
+                }
                 if in_list(point) || in_sub(point) {
                     self.armed = true;
                     Intent::None
@@ -635,6 +653,7 @@ impl Menu {
                     self.offset = (view.offset + down.round() as i64).clamp(0, view.most);
                     self.follow = false;
                     self.sub = None;
+                    self.wanted = None;
                     self.in_sub = false;
                     Intent::None
                 } else if in_sub(point) {
@@ -680,6 +699,10 @@ impl Menu {
         match event {
             Event::Key(key, _) => self.key(key, lines),
             Event::FocusLost => self.close(),
+            Event::Tick(now) => {
+                self.ticked(now);
+                Intent::None
+            }
             _ if event.is_pointer() => match level {
                 Level::List => {
                     let list = self.view(look, lines, frame);
@@ -720,8 +743,37 @@ impl Menu {
         draw_list(canvas, text, look, lines, view, self.lit);
     }
 
+    /// The pointer rests on a line asking the submenu `asked` (none for a plain line): it opens
+    /// once the pointer has rested there [`Look::submenu_delay`]; nothing waits for the one
+    /// already open, and a line already waited for keeps its instant.
+    fn ask_sub(&mut self, asked: Option<usize>, look: &Look) {
+        if self.sub.map(|(line, _)| line) == asked {
+            self.wanted = None;
+        } else if self.wanted.map(|(line, _)| line) != Some(asked) {
+            self.wanted = Some((asked, self.clock.saturating_add(look.submenu_delay)));
+        }
+    }
+
+    /// The time that passed is `now`: the submenu waited for opens when its instant came.
+    fn ticked(&mut self, now: u64) {
+        self.clock = now;
+        if let Some((asked, due)) = self.wanted
+            && due <= now
+        {
+            self.wanted = None;
+            self.sub = asked.map(|line| (line, None));
+        }
+    }
+
+    /// The instant of the clock a submenu waited for opens at, if one waits.
+    pub(crate) fn due(&self) -> Option<u64> {
+        self.wanted.map(|(_, due)| due)
+    }
+
     /// Takes `key`, in the submenu when the keys are there.
     fn key<L: Lines + ?Sized>(&mut self, key: Key, lines: &L) -> Intent {
+        // The keys take over from the pointer: what waited loses its turn.
+        self.wanted = None;
         if self.in_sub
             && let Some((line, lit, items)) = self.sub_items(lines)
         {
@@ -801,6 +853,7 @@ impl Menu {
         let was = self.anchor.is_some();
         *self = Self {
             page: self.page,
+            clock: self.clock,
             ..Self::default()
         };
         if was { Intent::Closed } else { Intent::None }

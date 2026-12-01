@@ -184,12 +184,14 @@ pub(crate) enum Icon {
     Done,
     /// A warning: a triangle and its mark.
     Warning,
+    /// The views of the engine: two layers, and a lens over their corner.
+    LayersSearch,
 }
 
 impl Icon {
     /// Every icon, in order: the tests draw each.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 79] = [
+    pub(crate) const ALL: [Self; 80] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -269,6 +271,7 @@ impl Icon {
         Self::Sweep,
         Self::Done,
         Self::Warning,
+        Self::LayersSearch,
     ];
 }
 
@@ -336,6 +339,19 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Path(&[[7.0, 20.0], [12.0, 15.0], [17.0, 20.0]]),
         ],
         Icon::Search => &[Ring([10.5, 10.5], 6.0), Path(&[[15.0, 15.0], [20.0, 20.0]])],
+        // The upper layer a lozenge, the lower one its edge under it, stopped short of the lens.
+        Icon::LayersSearch => &[
+            Path(&[
+                [2.5, 9.0],
+                [10.5, 4.0],
+                [18.5, 9.0],
+                [10.5, 14.0],
+                [2.5, 9.0],
+            ]),
+            Path(&[[2.5, 13.0], [10.5, 18.0], [12.0, 17.1]]),
+            Ring([17.0, 17.0], 3.25),
+            Path(&[[19.4, 19.4], [21.5, 21.5]]),
+        ],
         Icon::ChevronRight => &[Path(&[[9.5, 6.0], [15.5, 12.0], [9.5, 18.0]])],
         Icon::ChevronDown => &[Path(&[[6.0, 9.5], [12.0, 15.5], [18.0, 9.5]])],
         Icon::ChevronUp => &[Path(&[[6.0, 14.5], [12.0, 8.5], [18.0, 14.5]])],

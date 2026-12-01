@@ -352,6 +352,8 @@ struct Running {
     /// scroll), and when the bars shown by a scroll are due to hide, if any are.
     started: Instant,
     bars_due: Option<Instant>,
+    /// When the submenu the pointer rests on in a list open is due to open, if one waits.
+    submenu_due: Option<Instant>,
     gesture: Option<(EntityHandle, Vec3, Vec3)>,
     /// Whether the main button of the mouse is down.
     button_down: bool,
@@ -1413,10 +1415,18 @@ impl Running {
             Some(Owner::Tools(bar)) => {
                 let state = (self.session.editor.moving, self.language);
                 let look = self.inputs.look;
+                // The clock first: a submenu the pointer asks waits from now.
+                let tick = self.tick();
+                self.tools
+                    .event_surface(bar, (level, tick), &look, (state, size));
                 let ask = self
                     .tools
                     .event_surface(bar, (level, event), &look, (state, size));
                 self.play_tools(ask);
+                self.submenu_due = self
+                    .tools
+                    .due(bar)
+                    .map(|due| self.started + Duration::from_millis(due));
             }
             Some(Owner::Project) => {
                 let (lines, count) = shell::project_lines(
@@ -3333,6 +3343,17 @@ impl Running {
         }
     }
 
+    /// When the submenu the pointer rested on is due: the clock is given to the list open, which
+    /// opens it (or closes the one open); the surfaces follow it after.
+    fn open_submenu(&mut self, now: Instant) {
+        if self.submenu_due.is_none_or(|due| due > now) {
+            return;
+        }
+        self.submenu_due = None;
+        let tick = self.tick();
+        self.give_surface(widgets::Level::List, tick);
+    }
+
     /// When the bars shown by a scroll are due: the clock is given to every control whose bar
     /// may show (the panel of things to place, the window of settings, the other windows), which
     /// are drawn again.
@@ -3952,6 +3973,7 @@ impl App {
             over_vector: None,
             started: Instant::now(),
             bars_due: None,
+            submenu_due: None,
             tool_tip: None,
             folds: Folds::OPENING,
             tree_rows: TreeRows::new(),
@@ -6470,10 +6492,12 @@ impl ApplicationHandler<Wake> for App {
             running.hide_bars(now);
             running.bars_due
         });
-        let wake = match (wake, bars) {
-            (Some(wake), Some(bars)) => Some(wake.min(bars)),
-            (wake, bars) => wake.or(bars),
-        };
+        // A submenu opens when the pointer has rested on its line; the loop wakes for it.
+        let submenu = self.running.as_mut().and_then(|running| {
+            running.open_submenu(now);
+            running.submenu_due
+        });
+        let wake = [wake, bars, submenu].into_iter().flatten().min();
         self.open_named();
         // `--spin`: the camera turns at every image, as a drag would turn it.
         if let (Some(spin), Some(running)) = (self.options.spin, self.running.as_mut())

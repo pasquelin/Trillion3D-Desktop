@@ -138,6 +138,11 @@ impl MenuButton {
         self.menu.event_surface((level, event), look, lines, size)
     }
 
+    /// The instant of the clock a submenu of its list waited for opens at, if one waits.
+    pub(crate) fn due(&self) -> Option<u64> {
+        self.menu.due()
+    }
+
     /// Draws the surface of `level` at (0, 0) of its canvas, `size` large.
     pub(crate) fn draw_surface<L: Lines + ?Sized>(
         &self,

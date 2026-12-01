@@ -313,7 +313,7 @@ impl<'a> Lines<'a> {
                     ToolItem::Separator,
                     ToolItem::Tool(Tool {
                         modes: &self.views,
-                        ..Tool::new(Icon::Search)
+                        ..Tool::new(Icon::LayersSearch)
                     }),
                 ];
                 items[..COLUMN_ITEMS].copy_from_slice(&column);
@@ -437,6 +437,12 @@ impl ViewTools {
         let (items, count) = lines.items(bar, moving, *keep);
         let at = frames[bar.index()].map_or((0, 0), |frame| (frame.x, frame.y));
         with(&mut bars[bar.index()], &items[..count], at)
+    }
+
+    /// The instant of the clock a submenu of the list open of the bar `bar` waited for opens at,
+    /// if one waits.
+    pub(crate) fn due(&self, bar: Bar) -> Option<u64> {
+        self.bars[bar.index()].due()
     }
 
     /// The frame of the bar `bar` where it was last drawn, if it was.
@@ -721,6 +727,7 @@ mod tests {
             panic!("the menu of the views is a tool");
         };
         assert_eq!(items[VIEWS - 1], ToolItem::Separator);
+        assert_eq!(tool.icon, Icon::LayersSearch, "layers and a lens");
         assert_eq!(tool.modes.len(), ENGINE_VIEW_FAMILY_COUNT);
         // The family of one view is its view: the final image, drawn, ticked, playable.
         let MenuEntry::Item(lit) = tool.modes[0] else {
@@ -787,6 +794,11 @@ mod tests {
         };
         let over = (Level::List, Event::Move(line_middle(1), Mods::NONE));
         tools.event_surface(Bar::Column, over, &look, (state, size));
+        // Once the pointer has rested on it, by the clock the bar is given.
+        let due = look.submenu_delay;
+        assert_eq!(tools.due(Bar::Column), Some(due));
+        let rested = (Level::List, Event::Tick(due));
+        tools.event_surface(Bar::Column, rested, &look, (state, size));
         let Some(sub) = tools.surface(Bar::Column, (Level::Sub, placed), setup, state) else {
             panic!("the submenu of geometry opens");
         };
