@@ -1,0 +1,78 @@
+# The entry point of a host (the module `link`)
+
+A running host — a game, the editor, a server — is driven from outside by the tool `t3dd`: a
+terminal, an AI agent through MCP, a script. The tool reaches the host through its **entry
+point**, the module `link`: a socket in a private folder of the user, a token of the session,
+and a small file that tells a tool how to reach the host.
+
+## Switching it on and off
+
+`link` is a module like any other (see [Modules](modules.md)). A new project takes it, marked
+`test`:
+
+- in a host of development (the editor, the examples, a game launched in development), it is
+  **on** when the host starts;
+- in a game shipped as « test », it is present and **off** at the launch;
+- in a game shipped as « production », it is not in the game at all.
+
+Switching it on or off asks the scope `admin`:
+
+```
+t3dd call module.enable '{"name":"link"}'
+t3dd call module.disable '{"name":"link"}'
+```
+
+Switched off, the host has no thread of the link, no socket, no file of the link; nothing of it
+runs. Switched off after it ran once, the host keeps only the loop of the system the link waits
+in (a few descriptors of the system), so that it can be switched on again.
+
+## What it costs while it runs
+
+The entry point serves every connection on **one thread**, `t3dd-link`, listed by
+`task.thread.list` as a dedicated thread of the role `link`. Its class and its stack are the
+settings of that role, `task.dedicated_class.link` and `task.stack_bytes.dedicated.link` (see
+[The scheduler](scheduler.md)). At rest the thread sleeps in the wait of the system: a host
+nobody talks to pays nothing per image. When answers wait for a client, the frame rings the
+thread once, by one call to the system, without a lock and without an allocation.
+
+## Where it listens, and who may connect
+
+When it starts, the module:
+
+1. makes its private folder, `link.socket_dir` — by default `t3dd/` under the folder of run of
+   the user —, and checks that it belongs to the user and is in `0700`;
+2. draws a token of 32 random bytes and writes it in a file only the user reads;
+3. opens a socket of the Unix domain in that folder (`link.local_transport`; the loopback of
+   TCP, on `127.0.0.1`, when the socket of the Unix domain is missing);
+4. writes the announcement: the kind of the host, its process, the socket or the port, the
+   version of the wire and the longest message it reads.
+
+A connection is checked before any exchange: on a socket of the Unix domain, its peer must be
+the same user; then its first message must greet the host with the token, within
+`link.greeting_timeout_ms`. Each connection that greets gets a **number of source** from the
+registry of the commands: the number every call it makes is known by, which no other source of
+the process holds. A client that comes back after a cut asks its number back and keeps it.
+
+When the module stops, every connection is closed and every file of the host is removed.
+
+## When it does not start
+
+The switch-on fails, the module stays off, and the journal (channel `link`) says why:
+
+| Code | Why | What to do |
+|------|-----|------------|
+| `link.unsafe_dir` | the private folder belongs to another user, or is open wider than `0700` | set `link.socket_dir` to a folder of yours alone, in `0700` |
+| `link.no_private_dir` | the system gives no private folder of the user | set `link.socket_dir` |
+| `link.socket_path_too_long` | the path of the socket does not fit the system, nor its fallback | set `link.socket_dir` to a shorter folder |
+| `link.local_transport_unavailable` | `link.local_transport` asks a socket of the Unix domain the system cannot open | set it to `unix_then_tcp` or `tcp` |
+| `link.waker_taken` | another entry point of the same host already receives the answers of its commands | a host serves its answers through one entry point: switch the other off |
+| `module.earlier_thread_alive` | the thread of the life before has not ended yet | switch it on again a moment later |
+
+A failed switch-on changes nothing for the next one: once the cause is fixed, `module.enable`
+starts the entry point.
+
+## Settings
+
+The settings `link.*` are listed, with their defaults and their bounds, in the reference of the
+settings (see [Settings](settings.md)). The module reads them when it starts: a value changed
+while it runs takes effect once it is switched off and on again.
