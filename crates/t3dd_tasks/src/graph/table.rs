@@ -21,7 +21,7 @@ use super::body::{GraphBody, arm_past, hold_without_signals};
 use super::config::{GraphConfig, GraphTunables, MOST_GRAPHS};
 use super::error::GraphError;
 use super::run::{CompletionPort, RunOutcome};
-use super::spec::RunInput;
+use super::spec::{NodeOrigin, RunInput};
 use crate::atomics::{AtomicWord, Atomics, Hardware};
 use crate::participant::{Occupant, Shared, in_task_zone, lock, put_cell};
 use crate::queue::{Band, Shelf, TaskRef, Token};
@@ -145,8 +145,11 @@ pub(crate) struct OutcomeWords {
 const DONE: u32 = 0;
 /// Fixed (structure): the kind of an outcome ended early by a node.
 const ENDED: u32 = 1;
-/// Fixed (structure): the kind of an outcome that failed.
+/// Fixed (structure): the kind of an outcome that failed at a system of a module, or without a
+/// node.
 const FAILED: u32 = 2;
+/// Fixed (structure): the kind of an outcome that failed at a node of the template of the step.
+const FAILED_IN_TEMPLATE: u32 = 3;
 
 impl OutcomeWords {
     /// Every node ended.
@@ -165,10 +168,19 @@ impl OutcomeWords {
         }
     }
 
-    /// Failed at the node named `node`, with the code named `code`.
+    /// Failed at the node named `node`, a system, or without a node, with the code named `code`.
     pub(crate) const fn failed(node: u32, code: u32) -> Self {
+        Self::failed_at(node, code, NodeOrigin::System)
+    }
+
+    /// Failed at the node named `node`, of `origin`, with the code named `code`: the origin in
+    /// the kind, no word more.
+    pub(crate) const fn failed_at(node: u32, code: u32, origin: NodeOrigin) -> Self {
         Self {
-            kind: FAILED,
+            kind: match origin {
+                NodeOrigin::System => FAILED,
+                NodeOrigin::Template => FAILED_IN_TEMPLATE,
+            },
             node,
             detail: code,
         }
@@ -181,10 +193,15 @@ impl OutcomeWords {
                 node: text_of(self.node),
                 steps_completed: self.detail,
             },
-            FAILED => {
+            FAILED | FAILED_IN_TEMPLATE => {
                 let code = text_of(self.detail);
                 RunOutcome::Failed {
                     node: text_of(self.node),
+                    origin: if self.kind == FAILED_IN_TEMPLATE {
+                        NodeOrigin::Template
+                    } else {
+                        NodeOrigin::System
+                    },
                     code: if t3dd_base::is_valid_error_code(code) {
                         ErrorCode::declare(code)
                     } else {

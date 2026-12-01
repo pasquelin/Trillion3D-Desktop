@@ -1306,6 +1306,7 @@ fn panic_in_template_node_stops_in_order() {
             back.outcome,
             RunOutcome::Failed {
                 node: "frontier",
+                origin: NodeOrigin::Template,
                 code: graph_codes::NODE_PANICKED
             }
         );
@@ -1364,10 +1365,64 @@ fn a_system_panic_under_stop_fails_the_run() {
             back.outcome,
             RunOutcome::Failed {
                 node: "failing",
+                origin: NodeOrigin::System,
                 code: graph_codes::NODE_PANICKED
             }
         );
         assert!(harness.scheduler.suspended_systems().is_empty());
+    });
+}
+
+/// Under `task.panic.on_system = stop`, a run fails at the node that panicked and says where the
+/// node comes from — a system of a module, then a node of the template of the step — as its
+/// waiter reads it, from the outcome the slot keeps.
+#[test]
+fn a_failed_run_says_the_origin_of_its_node() {
+    within(|| {
+        let mut config = config(2);
+        config.graph.panic_on_system = PanicPolicy::Stop;
+        let mut harness = Harness::new(&config, &one_level(4));
+        for origin in [NodeOrigin::System, NodeOrigin::Template] {
+            let mut failing = NodeSpec::new(
+                "failing",
+                MODULE,
+                NodeKind::Parallel(Box::new(Panics {
+                    at_step: 1,
+                    held: Arc::new(AtomicRefCell::new(0)),
+                    ran: counter(),
+                    step: counter(),
+                })),
+            );
+            failing.origin = origin;
+            let slot = harness.install(GraphSpec::new("test", vec![failing, step_end("end")]));
+            let ticket = match harness.me.run_graph_owned(
+                slot,
+                Band::Frame,
+                VersionBase(0),
+                steps(1),
+                harness.port,
+            ) {
+                Ok(ticket) => ticket,
+                Err(refused) => panic!("the run was refused: {}", refused.error),
+            };
+            let started = Instant::now();
+            let outcome = loop {
+                match harness.me.wait(ticket) {
+                    Ok(RunWait::Finished(outcome)) => break outcome,
+                    Ok(RunWait::NotYet) => {}
+                    Err(error) => panic!("the wait failed: {error}"),
+                }
+                assert!(started.elapsed() < LIMIT, "the run never ended");
+            };
+            assert_eq!(
+                outcome,
+                RunOutcome::Failed {
+                    node: "failing",
+                    origin,
+                    code: graph_codes::NODE_PANICKED
+                }
+            );
+        }
     });
 }
 
@@ -1521,6 +1576,7 @@ fn a_child_sees_its_run_fail() {
             back.outcome,
             RunOutcome::Failed {
                 node: "fails",
+                origin: NodeOrigin::System,
                 code: graph_codes::INPUT_BUSY
             }
         );
@@ -1595,6 +1651,7 @@ fn a_panicking_plan_is_a_panic_of_its_node() {
             back.outcome,
             RunOutcome::Failed {
                 node: "planless",
+                origin: NodeOrigin::Template,
                 code: graph_codes::NODE_PANICKED
             }
         );
@@ -1704,6 +1761,7 @@ fn a_thread_gone_between_runs_fails_its_bound_node() {
                 me.wait(ticket),
                 Ok(RunWait::Finished(RunOutcome::Failed {
                     node: "bound",
+                    origin: NodeOrigin::System,
                     code: graph_codes::BOUND_THREAD_GONE
                 }))
             );
@@ -1757,6 +1815,7 @@ fn a_thread_gone_with_its_bound_node_in_its_inbox_fails_it() {
                 me.wait(ticket),
                 Ok(RunWait::Finished(RunOutcome::Failed {
                     node: "bound",
+                    origin: NodeOrigin::System,
                     code: graph_codes::BOUND_THREAD_GONE
                 }))
             );
@@ -2364,6 +2423,7 @@ fn a_code_of_its_own_is_found_in_the_outcome() {
         let ticket = launch(&mut harness.me, slot, Band::Frame);
         let failed = RunOutcome::Failed {
             node: "own",
+            origin: NodeOrigin::System,
             code: OWN_FAULT,
         };
         assert_eq!(harness.me.wait(ticket), Ok(RunWait::Finished(failed)));
@@ -2381,6 +2441,7 @@ fn a_run_without_port_tells_its_failure_to_its_wait() {
         let ticket = launch(&mut harness.me, slot, Band::Frame);
         let failed = RunOutcome::Failed {
             node: "frontier",
+            origin: NodeOrigin::Template,
             code: graph_codes::NODE_PANICKED,
         };
         assert_eq!(harness.me.wait(ticket), Ok(RunWait::Finished(failed)));

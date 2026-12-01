@@ -103,6 +103,11 @@ pub enum RunOutcome {
     Failed {
         /// The node.
         node: &'static str,
+        /// Where the node comes from, read in its specification at the failure, whatever the
+        /// fault (a panic, a fault the node gave back): a system of a module, or a node of the
+        /// template of the step. A run that failed without a node — refused at its start —
+        /// reads `System`.
+        origin: NodeOrigin,
         /// Why.
         code: ErrorCode,
     },
@@ -1651,8 +1656,13 @@ impl<'a> Exec<'a> {
         };
         let steps = run.steps.load(Ordering::Relaxed);
         let outcome = if failure != 0 {
+            let failing = usize::try_from((failure >> HALF_WORD) - 1).unwrap_or(usize::MAX);
             RunOutcome::Failed {
                 node: name((failure >> HALF_WORD) - 1),
+                origin: body
+                    .nodes
+                    .get(failing)
+                    .map_or(NodeOrigin::System, |spec| spec.origin),
                 code: graphs
                     .take_failure_code(self.index)
                     .unwrap_or(codes::NODE_PANICKED),
@@ -1728,9 +1738,10 @@ impl<'a> Exec<'a> {
             RunOutcome::Ended {
                 steps_completed, ..
             } => OutcomeWords::ended(node_text(u64::from(ended_by - 1)), steps_completed),
-            RunOutcome::Failed { code, .. } => OutcomeWords::failed(
+            RunOutcome::Failed { code, origin, .. } => OutcomeWords::failed_at(
                 node_text((failure >> HALF_WORD) - 1),
                 graphs.code_text(code),
+                origin,
             ),
         };
         let generation = run.generation.load(Ordering::Acquire);
@@ -2010,6 +2021,7 @@ mod tests {
             me.is_done(ticket),
             Some(RunOutcome::Failed {
                 node: "first",
+                origin: crate::graph::NodeOrigin::System,
                 code: crate::participant::codes::QUEUE_FULL,
             })
         );
@@ -2398,6 +2410,7 @@ mod tests {
             pumped(&mut me, after),
             Some(RunOutcome::Failed {
                 node: "",
+                origin: crate::graph::NodeOrigin::System,
                 code: crate::graph::codes::GRAPH_BUSY,
             }),
             "an armed start refused does not name its cause"

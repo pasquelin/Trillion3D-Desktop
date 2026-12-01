@@ -514,7 +514,11 @@ fn faults_after_the_first_of_a_code_allocate_nothing() {
         for (at, node, code) in faults {
             assert_eq!(
                 lot(at),
-                RunOutcome::Failed { node, code },
+                RunOutcome::Failed {
+                    node,
+                    origin: NodeOrigin::System,
+                    code
+                },
                 "the warm-up fault {at}"
             );
         }
@@ -523,7 +527,11 @@ fn faults_after_the_first_of_a_code_allocate_nothing() {
             let (at, node, code) = faults[round % faults.len()];
             assert_eq!(
                 lot(at),
-                RunOutcome::Failed { node, code },
+                RunOutcome::Failed {
+                    node,
+                    origin: NodeOrigin::System,
+                    code
+                },
                 "the lot of the fault {at}"
             );
         }
