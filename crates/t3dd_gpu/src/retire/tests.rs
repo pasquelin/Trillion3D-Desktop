@@ -4,11 +4,12 @@
 
 use core::any::Any;
 use core::mem::MaybeUninit;
+use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex, OnceLock, PoisonError, Weak};
 
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
-use t3dd_base::HasErrorCode;
+use t3dd_base::{HasErrorCode, RawHandle};
 use t3dd_collections::{NameError, NameId, intern};
 
 use crate::backend::objects::{
@@ -38,7 +39,7 @@ use crate::queue::{QueueRole, QueueService};
 use crate::reference::{
     ALL_LINKS, CaseContent, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
 };
-use crate::retire::{ObjectSlots, widen};
+use crate::retire::{ObjectSlots, generation_of, widen};
 use crate::settings::base::{GpuPathSettings, GpuQueueSettings, PathSettingValues, QueueChoice};
 use crate::settings::memory::{
     GpuHandleSettings, GpuHeapSettings, GpuTableSettings, GpuUploadSettings, PERMILLE,
@@ -3430,6 +3431,62 @@ fn a_destruction_the_layer_refuses_gives_its_place_back() {
     // A full queue keeps nothing either: once a service point gave places back, it passes.
     assert_eq!(device.serve_objects().released, 2, "the two buffers");
     assert_eq!(device.destroy(DeviceObject::Buffer(live[1])), Ok(()));
+}
+
+/// The passes of the stop of `a_listed_entry_never_mixes_two_resources`.
+static ENTRY_STOP_PASSES: AtomicU32 = AtomicU32::new(0);
+
+/// The stop of `a_listed_entry_never_mixes_two_resources`, which `held_at` runs just after it
+/// read the word of the slot `index`: counted; then, only when it gets the lock of the
+/// information, given back at once, the slot is released and taken again by its next
+/// generation, whose information is that generation.
+fn take_the_slot_again(slots: &ObjectSlots<u32>, index: u32) {
+    ENTRY_STOP_PASSES.fetch_add(1, Ordering::Relaxed);
+    if slots.info.try_lock().is_err() {
+        return;
+    }
+    let generation = generation_of(slots.words[widen(index)].load(Ordering::Relaxed));
+    let Some(generation) = NonZeroU32::new(generation) else {
+        return;
+    };
+    slots.release(RawHandle::new(index, generation));
+    let taken = slots
+        .take()
+        .unwrap_or_else(|error| panic!("the slot given back: {error}"));
+    let next = generation.get().checked_add(1).unwrap_or(1);
+    slots.publish(taken, NativeSlot::new(0, next, 0), next);
+}
+
+/// Fixed (test): the entries `a_listed_entry_never_mixes_two_resources` reads.
+const ENTRIES_READ: u32 = 8;
+
+#[test]
+fn a_listed_entry_never_mixes_two_resources() {
+    // One slot, each information the generation it is published under.
+    let mut slots: ObjectSlots<u32> = ObjectSlots::new("tests", "none", 1);
+    slots.after_word = Some(take_the_slot_again);
+    let index = slots
+        .take()
+        .unwrap_or_else(|error| panic!("a slot: {error}"));
+    let first = slots.publish(index, NativeSlot::new(0, 1, 0), 1);
+    assert_eq!(first.generation().get(), 1);
+    let before = ENTRY_STOP_PASSES.load(Ordering::Relaxed);
+    for _ in 0..ENTRIES_READ {
+        let held = slots
+            .held_at(index)
+            .unwrap_or_else(|| panic!("the slot is held"));
+        // Read under the lock, the word and the information are those of one occupant.
+        assert_eq!(
+            held.info,
+            held.handle.generation().get(),
+            "an entry mixes two occupants"
+        );
+    }
+    // The stop was reached at each reading: a stop never run would prove nothing.
+    assert_eq!(
+        ENTRY_STOP_PASSES.load(Ordering::Relaxed) - before,
+        ENTRIES_READ
+    );
 }
 
 /// Fixed (test): the most a slot of the table of buffers keeps beyond the common part, for its

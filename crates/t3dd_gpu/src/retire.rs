@@ -263,6 +263,9 @@ pub(crate) struct ObjectSlots<I> {
     free: BoundedQueue<u32>,
     /// What the commands read, written at a creation and at a release, never in a frame.
     info: Mutex<Vec<Option<I>>>,
+    /// For the tests: what `held_at` runs just after it read the word of a slot.
+    #[cfg(test)]
+    pub(crate) after_word: Option<fn(&ObjectSlots<I>, u32)>,
 }
 
 /// The word of a slot of `generation`, in `state`, named by `count` live objects.
@@ -314,6 +317,8 @@ impl<I: Copy> ObjectSlots<I> {
             device: AtomicU32::new(0),
             free,
             info: Mutex::new(Vec::with_capacity(slots)),
+            #[cfg(test)]
+            after_word: None,
         }
     }
 
@@ -596,22 +601,37 @@ impl<I: Copy> ObjectSlots<I> {
         let kept = self.info().get_mut(slot).and_then(Option::take);
         let next = handle.generation().get().checked_add(1).unwrap_or(1);
         // Release: the next occupant, published after its take from the free queue, follows
-        // the reading of what this one kept.
+        // the reading of what this one kept. The free word is written before the slot goes
+        // back to the free queue, never after: a command that reads the word under the lock
+        // of the information (`held_at`) then never reads the word of this occupant with the
+        // information of the next.
         self.words[slot].store(word_of(next, FREE, 0), Ordering::Release);
         self.put_back(handle.index());
         kept
     }
 
-    /// What the slot `index` holds, live or retiring: read by the commands, off the frame.
+    /// What the slot `index` holds, live or retiring: read by the commands, off the frame. The
+    /// word of the slot is read under the lock of the information, never before it: `release`
+    /// takes the information out under that lock before it writes the free word, then gives
+    /// the slot back to the free queue, from which only the next creation takes it; `publish`
+    /// writes the information of the next occupant under that lock before its live word. A
+    /// word and an information read under the lock are therefore those of one occupant; a
+    /// slot free, or whose information is taken out already, is skipped.
     pub(crate) fn held_at(&self, index: u32) -> Option<Held<I>> {
         let slot = widen(index);
+        let infos = self.info();
         // Acquire: the information of a slot read held was written before its publication.
         let word = self.words.get(slot)?.load(Ordering::Acquire);
+        #[cfg(test)]
+        if let Some(step) = self.after_word {
+            step(self, index);
+        }
         let state = state_of(word);
         if state == FREE {
             return None;
         }
-        let info = self.info().get(slot).copied().flatten()?;
+        let info = infos.get(slot).copied().flatten()?;
+        drop(infos);
         Some(Held {
             handle: RawHandle::new(index, NonZeroU32::new(generation_of(word))?),
             retiring: state != LIVE,
