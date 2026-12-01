@@ -8,10 +8,44 @@
 pub(crate) mod inject;
 pub(crate) mod status;
 
-use t3dd_command::CommandError;
+use t3dd_base::Nanos;
+use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS};
 
-pub(crate) use set::SET;
+use crate::devices::AttachedDevice;
+use crate::producer::ProducerKind;
+
+pub(crate) use set::{DEVICE_ADDED, DEVICE_REMOVED, RING_OVERFLOWED, SET};
 pub(crate) use status::{INPUT_RESOURCES, InputState};
+
+/// The words of an event of the domain.
+type Words = [u64; EVENT_PAYLOAD_WORDS];
+
+/// The words of `input.device.added` and `input.device.removed` for `device`, of `producer`, at
+/// `at`: its slot and its generation, the number of its producer, the instant, then whether the
+/// boundary gave the detach back in place of a record a full ring lost (1) or not (0).
+pub(crate) fn device_words(
+    device: AttachedDevice,
+    producer: ProducerKind,
+    at: Nanos,
+    lost: bool,
+) -> Words {
+    let raw = device.raw();
+    [
+        u64::from(raw.index()),
+        u64::from(raw.generation().get()),
+        u64::from(producer.number()),
+        at.0,
+        u64::from(lost),
+        0,
+    ]
+}
+
+/// The words of `input.ring_overflowed` for `producer`, told at `at`: the number of the
+/// producer, the records that did not fit since the last event of this producer, all those
+/// that did not fit since the module started, then the instant.
+pub(crate) fn overflow_words(producer: ProducerKind, since: u64, total: u64, at: Nanos) -> Words {
+    [u64::from(producer.number()), since, total, at.0, 0, 0]
+}
 
 /// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES`: the longest identifier of a device given in an
 /// argument, the text of its handle, `<slot>v<generation>`, as `input.device.list` writes it;
@@ -242,6 +276,44 @@ mod set {
             ..Plan::default()
         })
     }
+
+    /// The words of an event of the domain: for `input.device.added` and
+    /// `input.device.removed`, `{slot, generation, producer, at_ns, lost, 0}`; for
+    /// `input.ring_overflowed`, `{producer, since, total, at_ns, 0, 0}`. A producer is its
+    /// number: 0 the window, 1 GameController, 2 the gamepads, 3 the raw input, 5 + n the
+    /// producer n of the kit of a console.
+    #[t3dd_command::command_result]
+    #[reflect(name = "input.event_words", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct InputEventWords {
+        /// The words.
+        pub words: Vec<u64>,
+    }
+
+    /// A device was attached: the boundary handed its attach over.
+    ///
+    /// Its slot and generation, its identifier in `input.device.list` being
+    /// `<slot>v<generation>`; the number of its producer; the instant of its attach, on the
+    /// clock of the engine; then 0 and 0.
+    #[event_topic(name = "input.device.added")]
+    pub(crate) type DeviceAdded = InputEventWords;
+
+    /// A device left: the boundary confirmed its detach, and its slot is free.
+    ///
+    /// Its slot and generation; the number of its producer; the instant of its detach; then 1
+    /// when its detach record did not fit its ring and the boundary gave the detach back
+    /// itself, at its own instant, 0 otherwise; then 0.
+    #[event_topic(name = "input.device.removed")]
+    pub(crate) type DeviceRemoved = InputEventWords;
+
+    /// Records of a producer did not fit its ring.
+    ///
+    /// At most one event per producer and per `input.report_interval_ms`: the number of the
+    /// producer, the records that did not fit since its last event, all those since the module
+    /// started, and the instant the module told it; `input.status` gives the same count at any
+    /// time.
+    #[event_topic(name = "input.ring_overflowed")]
+    pub(crate) type RingOverflowed = InputEventWords;
 }
 
 #[cfg(test)]
