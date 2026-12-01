@@ -14,7 +14,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::num::NonZeroUsize;
 
-use t3dd_base::{EngineError, KnownModule, ModuleName, TrackId};
+use t3dd_base::{EngineError, KnownModule, ModuleName, Nanos, TrackId};
 use t3dd_collections::{BoundedQueue, NameId, RingReader};
 use t3dd_ecs::AuthorityCheck;
 use t3dd_settings::commands::SettingsService;
@@ -142,6 +142,11 @@ pub(crate) struct BoardEntry {
     /// The kind of the cause of its last change of state written in the history, plus one — 0
     /// for none —: what `module.describe` says without a walk of the history.
     last_cause: AtomicU8,
+    /// The instant it wants to be served again without a request, plus one — 0 for none —, so
+    /// that a due at the instant 0 of the clock of the engine never reads « none »: written by
+    /// the host where the due it keeps changes, and put back to 0 when its state is published
+    /// off; read by `module.status`.
+    due: AtomicU64,
 }
 
 /// What a module waiting blocked misses, as the commands read it.
@@ -179,7 +184,20 @@ impl BoardEntry {
             service: AtomicBool::new(false),
             blocked: SequencedPair::new(),
             last_cause: AtomicU8::new(0),
+            due: AtomicU64::new(0),
         }
+    }
+
+    /// Writes the due of its service the host keeps, `None` for none: one relaxed store, where
+    /// that due changes only. Nothing is ordered by it: `module.status` reads it alone.
+    pub(crate) fn set_due(&self, due: Option<Nanos>) {
+        let word = due.map_or(0, |due| due.0.saturating_add(1));
+        self.due.store(word, Ordering::Relaxed);
+    }
+
+    /// The due of its service, as the host last wrote it: one relaxed load.
+    pub(crate) fn due(&self) -> Option<Nanos> {
+        self.due.load(Ordering::Relaxed).checked_sub(1).map(Nanos)
     }
 
     /// Notes `cause` as the cause of its last change of state: one atomic store, as the change
@@ -258,6 +276,12 @@ impl BoardEntry {
         self.service.swap(false, Ordering::AcqRel)
     }
 
+    /// Raises the flag of its service for its due passed, by node S3, which serves it in the
+    /// same pass: neither the word of demand nor a wake of the conductor.
+    pub(crate) fn raise_service(&self) {
+        self.service.store(true, Ordering::Release);
+    }
+
     /// Whether the life `instance` is the living one: one atomic load.
     pub(crate) fn lives(&self, instance: u32) -> bool {
         instance != 0 && self.alive.load(Ordering::Acquire) == instance
@@ -292,11 +316,15 @@ impl BoardEntry {
 
     /// Publishes its state, by the host alone: released, so that a reader that sees the state
     /// sees what the host did before. A state other than blocked forgets what it missed, after
-    /// the state is written: a reader never sees it blocked by nothing.
+    /// the state is written: a reader never sees it blocked by nothing. A state off forgets the
+    /// due of its service too: the board may outlive a host dropped without its stop.
     pub(crate) fn publish(&self, byte: StateByte) {
         self.state.store(byte as u8, Ordering::Release);
         if byte != StateByte::Blocked {
             self.clear_blocked();
+        }
+        if byte == StateByte::Off {
+            self.set_due(None);
         }
     }
 

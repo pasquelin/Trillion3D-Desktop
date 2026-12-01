@@ -143,6 +143,10 @@ struct Hosted {
     /// node S3 reads them without a search. `usize::MAX` for none, which the check of the
     /// offers refuses.
     suppliers: Vec<SupplierOffer>,
+    /// The instant its living life wants to be served again without a request, as its last
+    /// `serve` gave it (`RunningModule::service_due`): cleared at node S3 once passed, before
+    /// the `serve` it causes, and when the value of its life running falls.
+    due: Option<Nanos>,
 }
 
 /// An offer a module takes: the place of the module that makes it, and the rank of the offer
@@ -236,6 +240,11 @@ pub struct ModuleHost {
     /// a stop of the host —: the next pass that has it switches every module not running off
     /// there.
     settings_owed: bool,
+    /// The nearest of the dues of the modules running (`Hosted::due`), made again once per pass
+    /// of node S3 that changed one, at its end, and at the end of the stop of the host.
+    nearest_due: Option<Nanos>,
+    /// Whether a due of a module changed since the nearest was made.
+    dues_changed: bool,
 }
 
 impl core::fmt::Debug for ModuleHost {
@@ -314,6 +323,7 @@ impl ModuleHost {
                 offered,
                 was_blocked: false,
                 suppliers: Vec::new(),
+                due: None,
             });
         }
         check_names(&modules)?;
@@ -471,7 +481,40 @@ impl ModuleHost {
             trim_cursor: 0,
             lent_once: false,
             settings_owed: false,
+            nearest_due: None,
+            dues_changed: false,
         })
+    }
+
+    /// The nearest of the dues of the modules running: the instant, on the clock of the engine,
+    /// at which node S3 serves a module again without a request; `None` for none. Node S3 writes
+    /// it in the load of the main track at the end of each pass (`MainServiceLoad::modules_due`).
+    pub fn service_due(&self) -> Option<Nanos> {
+        self.nearest_due
+    }
+
+    /// Writes `due` in the case of the module at `place`: at a change only, the board told and
+    /// the flag of the changes raised, so that the nearest is made again at the end of the pass.
+    fn set_due(&mut self, place: usize, due: Option<Nanos>) {
+        let Some(module) = self.modules.get_mut(place) else {
+            return;
+        };
+        if module.due == due {
+            return;
+        }
+        module.due = due;
+        self.dues_changed = true;
+        if let Some(entry) = self.board.entries.get(place) {
+            entry.set_due(due);
+        }
+    }
+
+    /// Makes the nearest of the dues again when one changed since it was last made: the test of
+    /// a flag, and a walk of the modules present when it was raised.
+    fn renew_nearest_due(&mut self) {
+        if core::mem::take(&mut self.dues_changed) {
+            self.nearest_due = self.modules.iter().filter_map(|module| module.due).min();
+        }
     }
 
     /// Plugs the application of the settings of the core: node S3 tells it first of the sets
