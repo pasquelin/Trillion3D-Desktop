@@ -157,6 +157,9 @@ pub(crate) const LABELLED_TOOL: (f64, f64) = (6.0, 6.0);
 pub(crate) const BAR_LIST: (f64, f64) = (4.0, 2.0);
 /// The column of the folders of the files.
 pub(crate) const FOLDER_COLUMN: f64 = 200.0;
+/// The foot of the content browser under its rule: its trail of folders and its count, as high
+/// as a control (a line of small text, 6 above and under it).
+pub(crate) const BROWSER_FOOT: f64 = CONTROL;
 /// The columns of the list of the files, from the right: modified, size, type.
 pub(crate) const FILE_COLUMNS: [f64; 3] = [100.0, 60.0, 300.0];
 /// The tripod of the axes of the view: half its size, its arms, the ball at the end of an arm.

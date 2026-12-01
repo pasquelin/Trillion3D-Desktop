@@ -336,10 +336,12 @@ struct Running {
     inputs: Inputs,
     focus: Option<Hit>,
     /// Whether the pointer was over the panel of things to place, over the bar of the browser,
-    /// over the bar of the log, over the tree of the scene, over the trail of folders.
+    /// over the bar of the log, over the tree of the scene, over the tree of the folders of the
+    /// browser, over the trail of folders.
     over_browser: bool,
     over_shelves: bool,
     over_tree: bool,
+    over_folders: bool,
     over_crumbs: bool,
     over_log_bar: bool,
     /// The piece of the documents the pointer was over: their band of tabs, or the welcome.
@@ -388,6 +390,8 @@ struct Running {
     tool_tip: Option<(view_tools::Bar, usize, widgets::Rect)>,
     folds: Folds,
     tree_rows: TreeRows,
+    /// The folders the list of the content browser shows, in its order.
+    file_rows: panels::FileRows,
     details: DetailTexts,
     /// How far the panel of the game mode is scrolled down.
     game_scroll: panels::Scroll,
@@ -1767,19 +1771,29 @@ impl Running {
     fn press_new_collection(&mut self) -> Result<(), String> {
         let rect = self
             .ui
-            .rect_of(Hit::Collections)
-            .ok_or("no line of the collections")?;
-        let spec = panels::collections_spec(self.language, !self.inputs.collections.is_empty());
+            .rect_of(Hit::Folders)
+            .ok_or("no tree of the folders")?
+            .control();
+        let branches = self.folder_branches();
+        let index = panels::FOLDER_COLLECTIONS;
+        let line = self.inputs.folders.row_rect(
+            &self.inputs.look,
+            rect,
+            (widgets::Branches::count(&branches), index),
+        );
         let plus = widgets::TreeRow::parts(
             &self.inputs.look,
-            rect.control(),
-            (&spec, Some(crate::icons::Icon::Plus)),
+            line,
+            (
+                &widgets::Branches::row(&branches, index),
+                widgets::Branches::action(&branches, index),
+            ),
         )
         .action
         .ok_or("the line of the collections has no « + »")?;
         let point = ((plus.x + plus.w / 2) as f32, (plus.y + plus.h / 2) as f32);
         let mods = widgets::Mods::default();
-        self.focus = Some(Hit::Collections);
+        self.focus = Some(Hit::Folders);
         for event in [
             widgets::Event::Move(point, mods),
             widgets::Event::Down(point, mods),
@@ -2684,6 +2698,78 @@ impl Running {
         intent != widgets::TreeIntent::None || event.is_pointer()
     }
 
+    /// The rows of the tree of the folders of the content browser.
+    fn folder_branches(&self) -> panels::FolderBranches<'_> {
+        panels::FolderBranches {
+            language: self.language,
+            project: &self.project,
+            collections: &self.inputs.collections,
+        }
+    }
+
+    /// Gives `event` to the tree of the folders of the content browser and plays what it asks:
+    /// the « + » of the collections makes one, under the name the editor of the style gives a new
+    /// one; the wheel scrolls it. Drawn again only when what it shows changed.
+    fn give_folders(&mut self, event: widgets::Event<'_>) {
+        let Some(rect) = self.ui.rect_of(Hit::Folders) else {
+            return;
+        };
+        let before = self.inputs.folders;
+        let branches = panels::FolderBranches {
+            language: self.language,
+            project: &self.project,
+            collections: &self.inputs.collections,
+        };
+        let intent = self
+            .inputs
+            .folders
+            .event(event, &self.inputs.look, rect.control(), &branches);
+        if intent
+            == widgets::TreeIntent::Row(panels::FOLDER_COLLECTIONS, widgets::RowIntent::Action)
+        {
+            let name = Label::CollectionNew.text(self.language).to_owned();
+            self.inputs.collections.push(name);
+        }
+        if self.inputs.folders != before || intent != widgets::TreeIntent::None {
+            self.layer_stale = true;
+            self.woken = true;
+        }
+    }
+
+    /// Gives `event` to the list of the content browser shown as a list: a row chosen chooses its
+    /// folder, by the command that chooses one; the wheel scrolls it. Drawn again only when what
+    /// it shows changed.
+    fn give_file_list(&mut self, event: widgets::Event<'_>) {
+        let Some(rect) = self.ui.rect_of(Hit::FileList) else {
+            return;
+        };
+        let before = self.inputs.files_list;
+        let branches = panels::FileBranches {
+            project: &self.project,
+            rows: &self.file_rows,
+            kind: "",
+            chosen: self.session.editor.folder,
+        };
+        let intent =
+            self.inputs
+                .files_list
+                .event(event, &self.inputs.look, rect.control(), &branches);
+        if let widgets::TreeIntent::Row(index, widgets::RowIntent::Choose { .. }) = intent
+            && let Some(place) = self.file_rows.place(index)
+        {
+            let source = if event.is_pointer() {
+                Source::Mouse
+            } else {
+                Source::Key
+            };
+            self.call(Action::Folder(place), source);
+        }
+        if self.inputs.files_list != before || intent != widgets::TreeIntent::None {
+            self.layer_stale = true;
+            self.woken = true;
+        }
+    }
+
     /// Gives `event` to the trail of folders at the foot of the content browser: the folder shown
     /// (the project's, the browser walks no other yet), chosen, is shown whole again, its search
     /// emptied. Drawn again only when what it shows changed.
@@ -2814,30 +2900,17 @@ impl Running {
                 self.give_status(place, event, rect);
                 return true;
             }
-            Hit::Collections => {
-                let spec =
-                    panels::collections_spec(self.language, !self.inputs.collections.is_empty());
-                let intent = self.inputs.collections_row.event_with(
-                    event,
-                    &self.inputs.look,
-                    rect,
-                    (&spec, Some(crate::icons::Icon::Plus)),
-                );
-                // A collection made, under the name the editor of the style gives a new one.
-                if intent == widgets::RowIntent::Action {
-                    let name = Label::CollectionNew.text(self.language).to_owned();
-                    self.inputs.collections.push(name);
-                }
-                self.layer_stale = true;
-                self.woken = true;
-                if matches!(event, widgets::Event::Up(..)) {
-                    self.focus = None;
-                }
+            Hit::Folders => {
+                self.give_folders(event);
+                return true;
+            }
+            Hit::FileList => {
+                self.give_file_list(event);
                 return true;
             }
             Hit::FileTiles => {
                 let side = self.inputs.files_tile.unwrap_or(self.inputs.look.tile.0);
-                let count = panels::files_shown(&self.project, &self.session.editor.filters[3]);
+                let count = self.file_rows.tiles();
                 let _ = self.inputs.files_tiles.event(
                     event,
                     (&self.text, &self.inputs.look),
@@ -3173,6 +3246,9 @@ impl Running {
         if std::mem::take(&mut self.over_tree) {
             self.give_tree(lost);
         }
+        if std::mem::take(&mut self.over_folders) {
+            self.give_folders(lost);
+        }
         if std::mem::take(&mut self.over_crumbs) {
             self.give_crumbs(lost);
         }
@@ -3244,7 +3320,33 @@ impl Running {
         let setup = (&self.text, &inputs.look);
         match hit {
             Hit::Shelves => inputs.shelves.cursor(&panels::Palette(self.language)),
-            Hit::Tree => inputs.tree.cursor(),
+            Hit::Tree => {
+                let branches = panels::SceneBranches {
+                    rows: &self.tree_rows,
+                    root: Label::SceneRoot.text(self.language),
+                    chosen: self.session.editor.chosen,
+                };
+                inputs
+                    .tree
+                    .cursor_at(&inputs.look, rect, (&branches, point))
+            }
+            Hit::Folders => {
+                let branches = self.folder_branches();
+                inputs
+                    .folders
+                    .cursor_at(&inputs.look, rect, (&branches, point))
+            }
+            Hit::FileList => {
+                let branches = panels::FileBranches {
+                    project: &self.project,
+                    rows: &self.file_rows,
+                    kind: "",
+                    chosen: self.session.editor.folder,
+                };
+                inputs
+                    .files_list
+                    .cursor_at(&inputs.look, rect, (&branches, point))
+            }
             Hit::Crumbs => inputs.crumbs.cursor(),
             Hit::Tabs => inputs.documents.cursor_at(setup, rect, point),
             Hit::Form(place) => {
@@ -3271,7 +3373,7 @@ impl Running {
             Hit::LogBar => inputs.log_bar.cursor_at(setup, rect, point),
             Hit::FileTiles => {
                 let side = inputs.files_tile.unwrap_or(inputs.look.tile.0);
-                let count = panels::files_shown(&self.project, &self.session.editor.filters[3]);
+                let count = self.file_rows.tiles();
                 let lay = (widgets::TileLay::Grid(side), count);
                 inputs.files_tiles.cursor_at(setup, (rect, 0), lay, point)
             }
@@ -3322,7 +3424,6 @@ impl Running {
             | Hit::Fold(_)
             | Hit::LibraryKinds
             | Hit::Project
-            | Hit::Collections
             | Hit::Tools(_)
             | Hit::LogShowAll
             | Hit::Home => Cursor::hand(false),
@@ -3480,7 +3581,8 @@ impl Running {
             if start == Some(PanelId::Library) {
                 panels::library(&mut paint, rect, &self.session);
             } else {
-                panels::files(&mut paint, rect, &self.project, &self.session, &mut items);
+                let project = (&self.project, &mut self.file_rows);
+                panels::files(&mut paint, rect, project, &self.session, &mut items);
             }
         }
         if let Some(rect) = zones.log {
@@ -3658,6 +3760,7 @@ impl App {
             focus: None,
             over_shelves: false,
             over_tree: false,
+            over_folders: false,
             over_crumbs: false,
             gesture: None,
             button_down: false,
@@ -3682,6 +3785,7 @@ impl App {
             tool_tip: None,
             folds: Folds::OPENING,
             tree_rows: TreeRows::new(),
+            file_rows: panels::FileRows::default(),
             details: DetailTexts::new(),
             game_scroll: panels::Scroll::default(),
             texts: Texts {
@@ -4056,6 +4160,14 @@ impl App {
                     let mods = mods_of(running.modifiers);
                     running.give_tree(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
                 }
+                // The tree of the folders of the browser, the same: the « + » under the pointer
+                // is lit.
+                let over = running.ui.at(at) == Some(Hit::Folders);
+                if over || running.over_folders {
+                    running.over_folders = over;
+                    let mods = mods_of(running.modifiers);
+                    running.give_folders(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                }
                 // The trail of folders of the browser, the same: the crumb under the pointer is
                 // underlined.
                 let over = running.ui.at(at) == Some(Hit::Crumbs);
@@ -4197,6 +4309,19 @@ impl App {
                 down,
             ));
             running.scrolled();
+        } else if let Some(hit @ (Hit::Folders | Hit::FileList)) = running.ui.at(cursor) {
+            let down = -lines * running.inputs.look.control as f32;
+            let wheel = widgets::Event::Wheel((cursor.0 as f32, cursor.1 as f32), down);
+            // The clock first: the bar shows from now.
+            let tick = running.tick();
+            if hit == Hit::Folders {
+                running.give_folders(tick);
+                running.give_folders(wheel);
+            } else {
+                running.give_file_list(tick);
+                running.give_file_list(wheel);
+            }
+            running.scrolled();
         } else if running.in_scene(cursor) {
             running.call(Action::Camera(0.0, 0.0, lines), Source::Mouse);
         }
@@ -4250,7 +4375,8 @@ impl App {
                     | Hit::LogBar
                     | Hit::FileTiles
                     | Hit::Project
-                    | Hit::Collections
+                    | Hit::Folders
+                    | Hit::FileList
                     | Hit::Tools(_)
                     | Hit::Tabs
                     | Hit::Home
@@ -5893,7 +6019,8 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::LogBar
         | Hit::FileTiles
         | Hit::Project
-        | Hit::Collections
+        | Hit::Folders
+        | Hit::FileList
         | Hit::Tabs
         | Hit::Home
         | Hit::Status(_)

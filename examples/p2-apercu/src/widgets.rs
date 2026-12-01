@@ -60,7 +60,7 @@
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
 //! | `ColumnHead` | the titles of columns that sort, over a table or a tree | `event` → the new sort |
 //! | `TreeRow` | a row of a tree, a button at its end if asked | `event` (`event_with` for the button) → `RowIntent`; renamed by a `TextField` |
-//! | `ScrolledTree` (with `Branches`) | a tree that scrolls, only its rows in view read | `in_view` (the rows to read); `event` → `TreeIntent` |
+//! | `ScrolledTree` (with `Branches`) | a tree that scrolls, only its rows in view read; a row greyed, a button at the end of a row; flat under a head of columns, a list | `in_view` (the rows to read); `event` → `TreeIntent`; `draw`, `draw_columns`; `cursor_at` |
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` (the last too: shown whole again) |
 //! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |

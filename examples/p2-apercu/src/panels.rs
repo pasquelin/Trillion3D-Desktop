@@ -26,7 +26,7 @@ use crate::ui::{Fold, Hit, Paint, Rect, Tool};
 use crate::widgets::{
     Answer, BarLay, BarView, BarWords, Button, ButtonKind, ButtonState, Catalog, Column,
     ColumnHead, FACETS, Facet, FormField, FormKind, FormValue, LogWords, Look, Models, Order,
-    ScrolledTree, TileLay, TileSpec, ToolHost, TreeRow, TreeSpec,
+    ScrolledTree, TileLay, TileSpec, ToolHost, TreeSpec,
 };
 
 /// The sections folded, per panel: a bit per section, set when folded.
@@ -1375,6 +1375,7 @@ impl crate::widgets::Branches for SceneBranches<'_> {
             suffix: "",
             chosen: false,
             shown: None,
+            greyed: false,
         };
         if index == 0 {
             return TreeSpec {
@@ -2162,52 +2163,204 @@ pub(crate) fn folder_icon(name: &str) -> (Icon, Pixel) {
     }
 }
 
-/// The line of the collections of the content browser in `language`, open when it holds some.
-pub(crate) fn collections_spec(language: Language, holds: bool) -> TreeSpec<'static> {
-    TreeSpec {
-        depth: 0,
-        branch: holds.then_some(true),
-        icon: Some((Icon::Collections, Some(theme::TEXT))),
-        name: Label::Collections.text(language),
-        suffix: "",
-        chosen: false,
-        shown: None,
+/// The row of the collections in the column of folders of the content browser: its « + » makes
+/// one.
+pub(crate) const FOLDER_COLLECTIONS: usize = 1;
+
+/// The rows of the column of folders of the content browser, as the tree reads them: the library,
+/// the collections (greyed while there is none, its « + » at its end, those made under it), the
+/// favourites (greyed: none yet), then the project, chosen (the folder shown), its folders under
+/// it.
+pub(crate) struct FolderBranches<'a> {
+    pub(crate) language: Language,
+    pub(crate) project: &'a Project,
+    /// The names of the collections made.
+    pub(crate) collections: &'a [String],
+}
+
+impl FolderBranches<'_> {
+    /// The row of the favourites.
+    fn favourites(&self) -> usize {
+        FOLDER_COLLECTIONS + 1 + self.collections.len()
+    }
+
+    /// The row of the project.
+    fn project_row(&self) -> usize {
+        self.favourites() + 1
+    }
+}
+
+impl crate::widgets::Branches for FolderBranches<'_> {
+    fn count(&self) -> usize {
+        self.project_row() + 1 + self.project.folders.len()
+    }
+
+    fn row(&self, index: usize) -> TreeSpec<'_> {
+        let row = |depth, icon: Icon, tint: Pixel, name| TreeSpec {
+            depth,
+            branch: None,
+            icon: Some((icon, Some(tint))),
+            name,
+            suffix: "",
+            chosen: false,
+            shown: None,
+            greyed: false,
+        };
+        let words = |label: Label| label.text(self.language);
+        let project = self.project_row();
+        if index == 0 {
+            row(0, Icon::Cloud, theme::TEXT, words(Label::MyLibrary))
+        } else if index == FOLDER_COLLECTIONS {
+            let holds = !self.collections.is_empty();
+            TreeSpec {
+                branch: holds.then_some(true),
+                greyed: !holds,
+                ..row(0, Icon::Collections, theme::TEXT, words(Label::Collections))
+            }
+        } else if index < self.favourites() {
+            let name = &self.collections[index - FOLDER_COLLECTIONS - 1];
+            row(1, Icon::Collections, theme::MUTED, name)
+        } else if index == self.favourites() {
+            TreeSpec {
+                greyed: true,
+                ..row(0, Icon::Star, theme::TEXT, words(Label::Favourites))
+            }
+        } else if index == project {
+            TreeSpec {
+                branch: Some(true),
+                chosen: true,
+                ..row(0, Icon::Folder, theme::TEXT, &self.project.name)
+            }
+        } else {
+            let name = &self.project.folders[index - project - 1];
+            let (icon, tint) = folder_icon(name);
+            row(1, icon, tint, name)
+        }
+    }
+
+    fn parent(&self, index: usize) -> Option<usize> {
+        if index > self.project_row() {
+            Some(self.project_row())
+        } else if index > FOLDER_COLLECTIONS && index < self.favourites() {
+            Some(FOLDER_COLLECTIONS)
+        } else {
+            None
+        }
+    }
+
+    fn action(&self, index: usize) -> Option<Icon> {
+        (index == FOLDER_COLLECTIONS).then_some(Icon::Plus)
+    }
+}
+
+/// The folders of the project the list of the content browser shows, in its order: their places
+/// among the folders of the project. Kept between two paintings; filled again without allocating
+/// once it has held as many.
+#[derive(Default)]
+pub(crate) struct FileRows {
+    places: Vec<u32>,
+}
+
+impl FileRows {
+    /// The folders of `project` found by `filter`, from Z to A if `descending`.
+    pub(crate) fn fill(&mut self, project: &Project, filter: &str, descending: bool) {
+        self.places.clear();
+        let total = project.folders.len();
+        for rank in 0..total {
+            let place = if descending { total - 1 - rank } else { rank };
+            if holds(&project.folders[place], filter) {
+                self.places.push(u32::try_from(place).unwrap_or(u32::MAX));
+            }
+        }
+    }
+
+    /// The place among the folders of the project of the row `index` of the list.
+    pub(crate) fn place(&self, index: usize) -> Option<u32> {
+        self.places.get(index).copied()
+    }
+
+    /// How many of them the browser shows as tiles.
+    pub(crate) fn tiles(&self) -> usize {
+        self.places.len().min(FILE_TILES_MOST)
+    }
+}
+
+/// The rows of the list of the content browser, as the tree reads them under its head of
+/// columns: a folder each, its glyph and tint, its name, its kind (« Dossier »), and a dash for its
+/// size and its date; the folder chosen chosen.
+pub(crate) struct FileBranches<'a> {
+    pub(crate) project: &'a Project,
+    pub(crate) rows: &'a FileRows,
+    /// The words of the kind of a folder.
+    pub(crate) kind: &'a str,
+    /// The place of the folder chosen, if one.
+    pub(crate) chosen: Option<u32>,
+}
+
+/// What the list of the content browser writes for a value a folder has not (its size, its date).
+const NO_VALUE: &str = "—";
+
+impl crate::widgets::Branches for FileBranches<'_> {
+    fn count(&self) -> usize {
+        self.rows.places.len()
+    }
+
+    fn row(&self, index: usize) -> TreeSpec<'_> {
+        let place = self.rows.place(index);
+        let name = place
+            .and_then(|place| self.project.folders.get(usize::try_from(place).ok()?))
+            .map_or("", String::as_str);
+        TreeSpec {
+            depth: 0,
+            branch: None,
+            icon: Some({
+                let (icon, tint) = folder_icon(name);
+                (icon, Some(tint))
+            }),
+            name,
+            suffix: "",
+            chosen: place.is_some() && place == self.chosen,
+            shown: None,
+            greyed: false,
+        }
+    }
+
+    fn parent(&self, _: usize) -> Option<usize> {
+        None
+    }
+
+    fn cell(&self, _: usize, column: usize) -> &str {
+        if column == 1 { self.kind } else { NO_VALUE }
     }
 }
 
 /// The most tiles the content browser shows as icons.
 const FILE_TILES_MOST: usize = 64;
 
-/// Paints the folders of `project` found by `filter` as tiles in `list` (the browser shows icons):
-/// each its glyph and tint, its name, `kind` under it; in the order asked.
+/// Paints the folders of `project` at `rows` as tiles in `list` (the browser shows icons): each
+/// its glyph and tint, its name, `kind` under it; in the order asked.
 fn files_as_tiles(
     paint: &mut Paint<'_>,
     list: Rect,
-    (project, descending): (&Project, bool),
-    (filter, kind): (&str, &str),
+    (project, rows): (&Project, &FileRows),
+    kind: &str,
 ) {
     let mut specs = [TileSpec {
         kind: (Icon::Folder, theme::MUTED),
         title: "",
         sentence: "",
     }; FILE_TILES_MOST];
-    let total = project.folders.len();
-    let mut count = 0;
-    for rank in 0..total {
-        let place = if descending { total - 1 - rank } else { rank };
-        let name = &project.folders[place];
-        if !holds(name, filter) {
-            continue;
-        }
-        let Some(slot) = specs.get_mut(count) else {
-            break;
-        };
+    let count = rows.tiles();
+    for (slot, place) in specs.iter_mut().zip(&rows.places) {
+        let name = usize::try_from(*place)
+            .ok()
+            .and_then(|place| project.folders.get(place))
+            .map_or("", String::as_str);
         *slot = TileSpec {
             kind: folder_icon(name),
             title: name,
             sentence: kind,
         };
-        count += 1;
     }
     paint.note(list, Hit::FileTiles);
     let look = paint.inputs.look;
@@ -2219,16 +2372,6 @@ fn files_as_tiles(
         (TileLay::Grid(side), &specs[..count]),
         None,
     );
-}
-
-/// How many folders of `project` the content browser shows as tiles when searched by `filter`.
-pub(crate) fn files_shown(project: &Project, filter: &str) -> usize {
-    project
-        .folders
-        .iter()
-        .filter(|name| holds(name, filter))
-        .count()
-        .min(FILE_TILES_MOST)
 }
 
 /// The words of the bar of the content browser in `language`.
@@ -2274,7 +2417,7 @@ pub(crate) fn browser_view<'a>(
 pub(crate) fn files(
     paint: &mut Paint<'_>,
     rect: Rect,
-    project: &Project,
+    (project, rows): (&Project, &mut FileRows),
     session: &Session,
     count: &mut String,
 ) {
@@ -2337,9 +2480,10 @@ pub(crate) fn files(
         (&view, &words),
     );
     let descending = session.editor.descending;
-    // The tree of the folders.
-    let foot = paint.p(theme::STATUS_BAR);
-    let area = Rect::new(body.x, body.y, body.width, body.height - foot);
+    // The tree of the folders, over the foot and its rule.
+    let foot = paint.p(theme::BROWSER_FOOT);
+    let (rule, foot_rect) = browser_foot(body, foot);
+    let area = Rect::new(body.x, body.y, body.width, rule.y - body.y);
     let folders = Rect::new(
         area.x + inset,
         area.y,
@@ -2353,88 +2497,20 @@ pub(crate) fn files(
         area.height,
         theme::BORDER,
     );
-    let mut row_y = folders.y;
-    let tree_rows: [(Icon, Label); 3] = [
-        (Icon::Cloud, Label::MyLibrary),
-        (Icon::Collections, Label::Collections),
-        (Icon::Star, Label::Favourites),
-    ];
-    let folder_row = |depth, branch, icon, name, chosen| TreeSpec {
-        depth,
-        branch,
-        icon: Some(icon),
-        name,
-        suffix: "",
-        chosen,
-        shown: None,
+    let tree = Rect::new(folders.x, folders.y, folders.width - inset, folders.height);
+    paint.note(tree, Hit::Folders);
+    let branches = FolderBranches {
+        language: paint.language,
+        project,
+        collections: &paint.inputs.collections,
     };
-    for (icon, label) in tree_rows {
-        let line = Rect::new(folders.x, row_y, folders.width - inset, control);
-        row_y += control;
-        if label != Label::Collections {
-            paint.note_inert(line);
-            let words = paint.word(label);
-            let spec = folder_row(0, None, (icon, Some(theme::TEXT)), words, false);
-            tree_row(paint, line, &spec);
-            continue;
-        }
-        // The collections: its « + » makes one, as the editor of the style names it; those made
-        // under it.
-        paint.note(line, Hit::Collections);
-        let spec = collections_spec(paint.language, !paint.inputs.collections.is_empty());
-        let look = paint.inputs.look;
-        paint.inputs.collections_row.draw_with(
-            paint.canvas,
-            (paint.text, &look),
-            line.control(),
-            (&spec, Some(Icon::Plus)),
-            None,
-        );
-        for made in 0..paint.inputs.collections.len() {
-            if row_y + control > folders.bottom() {
-                break;
-            }
-            let line = Rect::new(folders.x, row_y, folders.width - inset, control);
-            paint.note_inert(line);
-            let spec = TreeSpec {
-                depth: 1,
-                branch: None,
-                icon: Some((Icon::Collections, Some(theme::MUTED))),
-                name: paint.inputs.collections[made].as_str(),
-                suffix: "",
-                chosen: false,
-                shown: None,
-            };
-            TreeRow::default().draw(
-                paint.canvas,
-                (paint.text, &look),
-                line.control(),
-                &spec,
-                None,
-            );
-            row_y += control;
-        }
-    }
-    let project_line = Rect::new(folders.x, row_y, folders.width - inset, control);
-    let spec = folder_row(
-        0,
-        Some(true),
-        (Icon::Folder, Some(theme::TEXT)),
-        &project.name,
-        true,
+    paint.inputs.folders.draw(
+        paint.canvas,
+        (paint.text, &paint.inputs.look),
+        tree.control(),
+        &branches,
+        None,
     );
-    tree_row(paint, project_line, &spec);
-    row_y += control;
-    for name in &project.folders {
-        if row_y + control > folders.bottom() {
-            break;
-        }
-        let (icon, tint) = folder_icon(name);
-        let line = Rect::new(folders.x, row_y, folders.width - inset, control);
-        let spec = folder_row(1, None, (icon, Some(tint)), name, false);
-        tree_row(paint, line, &spec);
-        row_y += control;
-    }
     // The list in columns: the head of the columns, then a row per folder, its name a row of the
     // tree under the first column.
     let list = Rect::new(
@@ -2444,11 +2520,11 @@ pub(crate) fn files(
         area.height,
     );
     let folder_word = paint.word(Label::Folder);
-    let chosen = session.editor.folder;
     let filter = &session.editor.filters[3];
     let total = project.folders.len();
+    rows.fill(project, filter, descending);
     if paint.inputs.files_grid {
-        files_as_tiles(paint, list, (project, descending), (filter, folder_word));
+        files_as_tiles(paint, list, (project, rows), folder_word);
     } else {
         let widths: [i64; 3] = theme::FILE_COLUMNS.map(|points| paint.p(points));
         let column = |title, width, drops| Column {
@@ -2465,61 +2541,39 @@ pub(crate) fn files(
         ];
         let mut head = ColumnHead::default();
         head.sort = Some((0, if descending { Order::Down } else { Order::Up }));
-        let head_rect = Rect::new(list.x, list.y, list.width, control);
-        head.draw(
-            paint.canvas,
-            paint.text,
-            &paint.inputs.look,
-            head_rect.control(),
-            &columns,
-        );
+        let look = paint.inputs.look;
+        // The head stands over the rows, not over the room of their bar: one lay of the columns
+        // for both.
+        let head_rect = Rect::new(list.x, list.y, list.width - look.scroll_room, control);
         let spans = ColumnHead::spans(&columns, head_rect.control());
-        let mut y = list.y + control;
-        for rank in 0..total {
-            if y + control > list.bottom() {
-                break;
-            }
-            let place = if descending { total - 1 - rank } else { rank };
-            let name = &project.folders[place];
-            if !holds(name, filter) {
-                continue;
-            }
-            let line = Rect::new(list.x, y, list.width, control);
-            let row = u32::try_from(place).unwrap_or(u32::MAX);
-            paint.note(line, Hit::Act(Action::Folder(row)));
-            let (icon, tint) = folder_icon(name);
-            let (name_x, name_width) = spans[0].unwrap_or((line.x, line.width));
-            let spec = folder_row(0, None, (icon, Some(tint)), name, chosen == Some(row));
-            if spec.chosen {
-                // The whole line chosen: the row of the tree spans every column.
-                tree_row(paint, line, &TreeSpec { name: "", ..spec });
-            }
-            tree_row(
-                paint,
-                Rect::new(name_x, y, name_width, control),
-                &TreeSpec {
-                    chosen: false,
-                    ..spec
-                },
-            );
-            let pad = paint.inputs.look.field_padding;
-            for (index, words) in [(1, folder_word), (2, "—"), (3, "—")] {
-                if let Some((left, width)) = spans[index] {
-                    paint.write(
-                        (left + pad, y, control),
-                        Style::Label,
-                        theme::MUTED,
-                        words,
-                        width - 2 * pad,
-                    );
-                }
-            }
-            y += control;
-        }
+        head.draw_spans(
+            paint.canvas,
+            (paint.text, &look),
+            head_rect.control(),
+            (&columns, &spans),
+        );
+        let lines = Rect::new(list.x, list.y + control, list.width, list.height - control);
+        paint.note(lines, Hit::FileList);
+        let branches = FileBranches {
+            project,
+            rows,
+            kind: folder_word,
+            chosen: session.editor.folder,
+        };
+        paint.inputs.files_list.draw_columns(
+            paint.canvas,
+            (paint.text, &look),
+            lines.control(),
+            &branches,
+            (&columns, &spans),
+        );
     }
     // The foot: where the browser is (the trail of its folders: the project's alone, the folder
     // shown), and how many items.
-    let foot_rect = Rect::new(body.x, area.bottom(), body.width, foot);
+    // Its rule above it, across the panel.
+    paint
+        .canvas
+        .fill(rule.x, rule.y, rule.width, rule.height, theme::BORDER);
     let trail = crumbs_rect(paint, foot_rect);
     paint.note(trail, Hit::Crumbs);
     let look = paint.inputs.look;
@@ -2543,6 +2597,19 @@ pub(crate) fn files(
         theme::MUTED,
         count,
     );
+}
+
+/// The rule and the foot, `foot` pixels high, at the end of the body `body` of the content
+/// browser: the rule across the panel right above the foot, the foot at its bottom.
+fn browser_foot(body: Rect, foot: i64) -> (Rect, Rect) {
+    let foot = Rect::new(body.x, body.bottom() - foot, body.width, foot);
+    let rule = Rect::new(
+        body.x,
+        foot.y - theme::EDGE_PIXELS,
+        body.width,
+        theme::EDGE_PIXELS,
+    );
+    (rule, foot)
 }
 
 /// Where the trail of folders lies in the foot `foot` of the content browser: from its start, a
@@ -2720,17 +2787,6 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     }
 }
 
-/// A row of a tree at `line` showing `spec`: the component of a row, drawn as it rests.
-fn tree_row(paint: &mut Paint<'_>, line: Rect, spec: &TreeSpec<'_>) {
-    TreeRow::default().draw(
-        paint.canvas,
-        (paint.text, &paint.inputs.look),
-        line.control(),
-        spec,
-        None,
-    );
-}
-
 /// An empty panel (§3.1 rule 6): its icon of 32 points in `muted` at 40 %, its phrase under it.
 fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
     let look = paint.inputs.look;
@@ -2747,6 +2803,104 @@ fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project of three folders.
+    fn sample_project() -> Project {
+        Project {
+            name: "sample-project".to_owned(),
+            root: std::path::PathBuf::new(),
+            folders: ["Animations", "Audio", "Controls"]
+                .map(str::to_owned)
+                .to_vec(),
+        }
+    }
+
+    #[test]
+    fn the_tree_of_the_folders_greys_its_empty_groups_keeps_its_plus_and_hangs_the_folders_under_the_project()
+     {
+        use crate::widgets::Branches;
+        let project = sample_project();
+        let none = FolderBranches {
+            language: Language::French,
+            project: &project,
+            collections: &[],
+        };
+        // The library, the collections, the favourites, the project, its three folders.
+        assert_eq!(none.count(), 7);
+        let collections = none.row(FOLDER_COLLECTIONS);
+        assert!(
+            collections.greyed && collections.branch.is_none(),
+            "no collection: greyed, no chevron"
+        );
+        assert_eq!(none.action(FOLDER_COLLECTIONS), Some(Icon::Plus));
+        assert_eq!(none.action(0), None);
+        assert!(none.row(2).greyed, "no favourite: greyed");
+        assert!(!none.row(0).greyed);
+        let root = none.row(3);
+        assert_eq!(root.name, "sample-project");
+        assert!(root.chosen && root.branch == Some(true), "the folder shown");
+        assert_eq!((none.row(4).name, none.row(4).depth), ("Animations", 1));
+        assert_eq!(none.parent(6), Some(3));
+        // Two collections made: the group holds them, open, under it.
+        let made = ["Ma collection".to_owned(), "Autre".to_owned()];
+        let some = FolderBranches {
+            collections: &made,
+            ..none
+        };
+        assert_eq!(some.count(), 9);
+        let collections = some.row(FOLDER_COLLECTIONS);
+        assert!(!collections.greyed && collections.branch == Some(true));
+        assert_eq!((some.row(3).name, some.row(3).depth), ("Autre", 1));
+        assert_eq!(some.parent(3), Some(FOLDER_COLLECTIONS));
+        assert!(some.row(4).greyed, "the favourites after them");
+        assert!(some.row(5).chosen);
+        assert_eq!(some.parent(8), Some(5));
+    }
+
+    #[test]
+    fn the_list_of_the_browser_shows_the_folders_found_in_their_order_and_writes_their_kind() {
+        use crate::widgets::Branches;
+        let project = sample_project();
+        let mut rows = FileRows::default();
+        rows.fill(&project, "", true);
+        let list = FileBranches {
+            project: &project,
+            rows: &rows,
+            kind: "Dossier",
+            chosen: Some(1),
+        };
+        assert_eq!(list.count(), 3);
+        assert_eq!(list.row(0).name, "Controls", "from Z to A");
+        assert_eq!(rows.place(0), Some(2));
+        assert!(list.row(1).chosen, "Audio, chosen");
+        assert!(!list.row(0).chosen);
+        assert_eq!((list.cell(0, 1), list.cell(0, 2)), ("Dossier", NO_VALUE));
+        rows.fill(&project, "au", false);
+        let found = FileBranches {
+            project: &project,
+            rows: &rows,
+            kind: "Dossier",
+            chosen: None,
+        };
+        assert_eq!(found.count(), 1);
+        assert_eq!(found.row(0).name, "Audio");
+        assert_eq!(rows.place(0), Some(1));
+        // Filled again, it allocates nothing.
+        let counted = allocation_counter::measure(|| rows.fill(&project, "", false));
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+    }
+
+    #[test]
+    fn the_foot_of_the_browser_lies_at_its_end_under_its_rule_across_the_panel() {
+        let body = Rect::new(10, 20, 400, 300);
+        let (rule, foot) = browser_foot(body, 28);
+        assert_eq!((foot.y + foot.height, foot.height), (body.bottom(), 28));
+        assert_eq!((rule.x, rule.width), (body.x, body.width));
+        assert_eq!(
+            (rule.y + rule.height, rule.height),
+            (foot.y, theme::EDGE_PIXELS)
+        );
+    }
 
     #[test]
     fn the_tree_of_the_scene_reads_its_rows_in_view_its_root_first_and_follows_its_search() {

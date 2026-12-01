@@ -1207,6 +1207,7 @@ const ROW: TreeSpec<'static> = TreeSpec {
     suffix: ".glb",
     chosen: true,
     shown: Some(true),
+    greyed: false,
 };
 
 #[test]

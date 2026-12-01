@@ -148,8 +148,11 @@ pub(crate) enum Hit {
     LogShowAll,
     /// The chooser of the project, in the header.
     Project,
-    /// The line of the collections of the content browser, and its « + ».
-    Collections,
+    /// The tree of the folders of the content browser: the library, the collections and their
+    /// « + », the favourites, the project and its folders.
+    Folders,
+    /// The list of the content browser shown as a list: a row per folder, under its columns.
+    FileList,
     /// The tiles of the content browser shown as icons.
     FileTiles,
     /// A bar of tools over the view: its items and the lists they open.
@@ -376,9 +379,10 @@ pub(crate) struct Inputs {
     pub(crate) log_bar: widgets::LogBar,
     /// The menu of the chooser of the project.
     pub(crate) project_menu: widgets::MenuButton,
-    /// The line of the collections of the content browser, and the collections made (their
-    /// names), which the engine does not keep yet.
-    pub(crate) collections_row: widgets::TreeRow,
+    /// The tree of the folders of the content browser, its list shown as a list, and the
+    /// collections made (their names), which the engine does not keep yet.
+    pub(crate) folders: widgets::ScrolledTree,
+    pub(crate) files_list: widgets::ScrolledTree,
     pub(crate) collections: Vec<String>,
     /// The folders chosen in the system's box, the last first: the recent projects of the
     /// chooser (the engine opens no other project yet).
@@ -421,7 +425,8 @@ impl Inputs {
             files_tiles: widgets::Tiles::default(),
             log_bar: widgets::LogBar::new(SEARCH_BYTES),
             project_menu: widgets::MenuButton::default(),
-            collections_row: widgets::TreeRow::default(),
+            folders: widgets::ScrolledTree::default(),
+            files_list: widgets::ScrolledTree::default(),
             collections: Vec::new(),
             recent_projects: Vec::new(),
             documents: crate::documents::Documents::new(),

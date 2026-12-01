@@ -2059,6 +2059,7 @@ impl Branches for Forest {
             suffix: "",
             chosen: index == 4,
             shown: Some(!index.is_multiple_of(5)),
+            greyed: false,
         }
     }
 }
@@ -2328,6 +2329,7 @@ impl Branches for Broad {
             suffix: "",
             chosen: false,
             shown: None,
+            greyed: false,
         }
     }
 
@@ -2418,4 +2420,143 @@ fn an_empty_or_flat_tree_takes_every_event_without_harm() {
             TreeIntent::Row(2, CHOSEN)
         );
     }
+}
+
+/// A row, a group greyed with a « + » at its end, and a row chosen; under columns, a kind and a
+/// dash past the name.
+struct Groups;
+
+impl Branches for Groups {
+    fn count(&self) -> usize {
+        3
+    }
+
+    fn row(&self, index: usize) -> TreeSpec<'_> {
+        TreeSpec {
+            depth: 0,
+            branch: None,
+            icon: Some((Icon::Cube, None)),
+            name: LEAVES[index % LEAVES.len()],
+            suffix: "",
+            chosen: index == 2,
+            shown: None,
+            greyed: index == 1,
+        }
+    }
+
+    fn action(&self, index: usize) -> Option<Icon> {
+        (index == 1).then_some(Icon::Plus)
+    }
+
+    fn cell(&self, _: usize, column: usize) -> &str {
+        if column == 1 { "Dossier" } else { "—" }
+    }
+}
+
+/// The lightest of the pixels of `canvas` in the columns `xs` of the row `row` of the tree at
+/// `rect`, as the sum of its three channels.
+fn lightest(
+    canvas: &Canvas,
+    look: &Look,
+    (rect, row): (Rect, i64),
+    xs: std::ops::Range<i64>,
+) -> u32 {
+    let top = rect.y + row * look.control;
+    xs.flat_map(|x| (top..top + look.control).map(move |y| (x, y)))
+        .filter_map(|(x, y)| canvas.pixel(x, y))
+        .map(|[red, green, blue, _]| u32::from(red) + u32::from(green) + u32::from(blue))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The sum of the three channels of `ink`.
+fn light(ink: crate::canvas::Pixel) -> u32 {
+    ink[..3].iter().map(|channel| u32::from(*channel)).sum()
+}
+
+#[test]
+fn a_row_greyed_chooses_nothing_its_button_still_plays_and_the_pointer_says_so() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = tree_rect(&look);
+    let mut tree = ScrolledTree::default();
+    let [down, up] = click(on_row(&look, rect, 1));
+    assert_eq!(
+        tree.event(down, &look, rect, &Groups),
+        TreeIntent::None,
+        "a press on a row greyed chooses nothing"
+    );
+    tree.event(up, &look, rect, &Groups);
+    let line = tree.row_rect(&look, rect, (3, 1));
+    let Some(plus) = TreeRow::parts(&look, line, (&Groups.row(1), Groups.action(1))).action else {
+        panic!("the row greyed keeps its « + »");
+    };
+    let [down, up] = click(center(plus));
+    tree.event(down, &look, rect, &Groups);
+    assert_eq!(
+        tree.event(up, &look, rect, &Groups),
+        TreeIntent::Row(1, RowIntent::Action),
+        "its « + » plays"
+    );
+    // The pointer: not allowed over the row greyed, the hand over its « + » and over a row, the
+    // arrow under the rows.
+    let cursor = |point| tree.cursor_at(&look, rect, (&Groups, point));
+    assert_eq!(cursor(on_row(&look, rect, 1)), Cursor::NotAllowed);
+    assert_eq!(cursor(center(plus)), Cursor::Pointer);
+    assert_eq!(cursor(on_row(&look, rect, 0)), Cursor::Pointer);
+    assert_eq!(cursor(on_row(&look, rect, 5)), Cursor::Default);
+    // Drawn at rest: the name and the glyph of the row greyed are muted, nothing on it lighter;
+    // the row before is written in the color of text.
+    let mut canvas = canvas(300, 400);
+    canvas.fill(0, 0, 300, 400, look.panel);
+    ScrolledTree::default().draw(&mut canvas, (&text, &look), rect, &Groups, None);
+    let name = 0..plus.x;
+    assert!(lightest(&canvas, &look, (rect, 1), name.clone()) <= light(look.muted));
+    assert!(lightest(&canvas, &look, (rect, 0), name) > light(look.muted));
+}
+
+#[test]
+fn a_tree_under_columns_writes_its_cells_quiet_and_grounds_the_whole_row_chosen() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = tree_rect(&look);
+    let column = |title, width, drops| Column {
+        title,
+        width,
+        drops,
+        numeric: false,
+    };
+    let columns = [
+        column("Nom", 0, 0),
+        column("Type", 100, 1),
+        column("Taille", 60, 2),
+    ];
+    let head = Rect::new(rect.x, rect.y, rect.w - look.scroll_room, look.control);
+    let spans = ColumnHead::spans(&columns, head);
+    let mut canvas = canvas(300, 400);
+    canvas.fill(0, 0, 300, 400, look.panel);
+    let tree = ScrolledTree::default();
+    tree.draw_columns(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        &Groups,
+        (&columns, &spans),
+    );
+    // The far end of the last column, past its dash: the ground of the row chosen there, none on
+    // a row not chosen.
+    let Some((left, width)) = spans[2] else {
+        panic!("the last column is shown");
+    };
+    let middle = |row: i64| row * look.control + look.control / 2;
+    assert_eq!(canvas.pixel(left + width - 2, middle(0)), Some(look.panel));
+    assert_ne!(canvas.pixel(left + width - 2, middle(2)), Some(look.panel));
+    // The kind of a row is written in its column, quiet; on the row chosen, in the color of
+    // text.
+    let Some((left, width)) = spans[1] else {
+        panic!("the column of the kind is shown");
+    };
+    let kind = left..left + width;
+    let quiet = lightest(&canvas, &look, (rect, 0), kind.clone());
+    assert!(quiet > light(look.panel), "the kind is written");
+    assert!(quiet <= light(look.muted), "quiet");
+    assert!(lightest(&canvas, &look, (rect, 2), kind) > light(look.muted));
 }

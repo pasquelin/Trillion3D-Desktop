@@ -177,7 +177,9 @@ impl ColumnHead {
     }
 
     /// Draws the head at `rect` of `columns`: each title muted, the chevron of the order after
-    /// the title sorted.
+    /// the title sorted (a head over rows lays its columns once for both, with
+    /// [`Self::draw_spans`]: read by the tests).
+    #[cfg(test)]
     pub(crate) fn draw(
         &self,
         canvas: &mut Canvas,

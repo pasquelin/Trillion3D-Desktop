@@ -3,7 +3,9 @@
 //! kind), its name (12, cut with an ellipsis; renamed in place by the one field of text) and the
 //! glyph 8 points apart, a suffix in monospace muted right after the name, and the eye that shows
 //! or hides it at the end. The row chosen is on the soft accent, small corners, a point clear of
-//! the rows above and under; a row takes no ground under the pointer; a row hidden is muted.
+//! the rows above and under; a row takes no ground under the pointer; a row hidden is muted. A row
+//! greyed (a group with nothing in it) has its name and its glyph muted, the pointer not allowed
+//! over it, and a press on it chooses nothing; the button at its end still plays.
 //!
 //! A press on the chevron folds or unfolds at once; on the eye, shows or hides; elsewhere, chooses the row
 //! (Shift extends, Command adds). Enter opens it.
@@ -12,15 +14,22 @@
 //! by one (the branches open laid flat, [`Branches`]), and only the rows in view are read and
 //! drawn, so twenty thousand rows cost what twenty do. The arrows walk the rows (Right enters an
 //! open branch, Left goes back to the parent), Home and End reach the ends, the view follows the
-//! row walked to; Delete, Command A and Command D ask to remove, choose all and duplicate.
+//! row walked to; Delete, Command A and Command D ask to remove, choose all and duplicate. A tree
+//! flat under a head of columns ([`ScrolledTree::draw_columns`]) writes each row's name in the first
+//! column and its other cells in the others, quiet unless the row is chosen.
 
 use super::scroll::{Rows, Scroller};
+use super::table::{Column, Spans};
 use super::{
-    ButtonState, Event, Intent, Key, Look, Mods, Rect, TextField, ToolButton, ToolHost, paint,
+    ButtonState, Cursor, Event, Intent, Key, Look, Mods, Rect, TextField, ToolButton, ToolHost,
+    paint,
 };
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
+
+/// The columns a flat tree is drawn under, and where they lie.
+type HeadOfColumns<'a> = (&'a [Column<'a>], &'a Spans);
 
 /// What a row shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +48,8 @@ pub(crate) struct TreeSpec<'a> {
     pub(crate) chosen: bool,
     /// Whether it is shown, if it has an eye.
     pub(crate) shown: Option<bool>,
+    /// Whether it is greyed: nothing in it to choose.
+    pub(crate) greyed: bool,
 }
 
 /// What a row means.
@@ -188,6 +199,7 @@ impl TreeRow {
         match event {
             Event::Down(point, mods)
                 if rect.contains(point)
+                    && !spec.greyed
                     && !(spec.branch.is_some() && parts.chevron.contains(point))
                     && !parts.eye.is_some_and(|eye| eye.contains(point))
                     && !parts.action.is_some_and(|button| button.contains(point)) =>
@@ -205,7 +217,8 @@ impl TreeRow {
     }
 
     /// Draws the row at `rect` showing `spec`; its name is `rename`, the one field of text, while
-    /// it is renamed.
+    /// it is renamed (the tree draws its rows with [`Self::draw_with`]: read by the tests).
+    #[cfg(test)]
     pub(crate) fn draw(
         &self,
         canvas: &mut Canvas,
@@ -234,7 +247,8 @@ impl TreeRow {
             paint::chosen(canvas, look, ground, look.radius_small);
         }
         let hidden = spec.shown == Some(false);
-        let ink = if hidden { look.muted } else { look.text };
+        let quiet = hidden || spec.greyed;
+        let ink = if quiet { look.muted } else { look.text };
         if let Some(open) = spec.branch {
             let side = look.glyph_small;
             let chevron = if open {
@@ -252,7 +266,7 @@ impl TreeRow {
             );
         }
         if let Some((icon, tint)) = spec.icon {
-            let tint = if hidden {
+            let tint = if quiet {
                 look.muted
             } else {
                 tint.unwrap_or(look.muted)
@@ -347,6 +361,16 @@ pub(crate) trait Branches {
         let depth = self.row(index).depth;
         (0..index).rev().find(|at| self.row(*at).depth < depth)
     }
+    /// The glyph of the button at the end of the row at `index`, if it has one (the « + » of a
+    /// row that adds under it).
+    fn action(&self, _index: usize) -> Option<Icon> {
+        None
+    }
+    /// The words of the row at `index` under the column `column` past the first, in a tree drawn
+    /// under a head of columns.
+    fn cell(&self, _index: usize, _column: usize) -> &str {
+        ""
+    }
 }
 
 /// What a tree means.
@@ -381,9 +405,23 @@ pub(crate) struct ScrolledTree {
 }
 
 impl ScrolledTree {
-    /// What the pointer looks like over it: the hand, every row being chosen by a click.
-    pub(crate) fn cursor(&self) -> super::Cursor {
-        super::Cursor::hand(false)
+    /// What the pointer looks like at `point` over the tree at `rect` showing `branches`: the
+    /// hand over a row, every row being chosen by a click, and over the button at its end; not
+    /// allowed over a row greyed; the arrow under the rows.
+    pub(crate) fn cursor_at<B: Branches + ?Sized>(
+        &self,
+        look: &Look,
+        rect: Rect,
+        (branches, point): (&B, (f32, f32)),
+    ) -> Cursor {
+        let rows = self.rows(look, rect, branches);
+        let Some(index) = rows.at(point) else {
+            return Cursor::Default;
+        };
+        let spec = branches.row(index);
+        let parts = TreeRow::parts(look, rows.place(index), (&spec, branches.action(index)));
+        let on_button = parts.action.is_some_and(|button| button.contains(point));
+        Cursor::hand(spec.greyed && !on_button)
     }
 
     /// The rows of a tree of `count` rows in the view at `rect`, the room of the bar kept at
@@ -468,7 +506,9 @@ impl ScrolledTree {
                 self.under = rows.at(point).map(|index| {
                     let mut row = TreeRow::default();
                     let moved = Event::Move(point, Mods::NONE);
-                    row.event(moved, look, rows.place(index), &branches.row(index));
+                    let spec = branches.row(index);
+                    let button = branches.action(index);
+                    row.event_with(moved, look, rows.place(index), (&spec, button));
                     (index, row)
                 });
             }
@@ -561,7 +601,9 @@ impl ScrolledTree {
         let Some((index, mut row)) = self.under.filter(|(index, _)| *index < rows.count) else {
             return TreeIntent::None;
         };
-        let intent = row.event(event, look, rows.place(index), &branches.row(index));
+        let spec = branches.row(index);
+        let button = branches.action(index);
+        let intent = row.event_with(event, look, rows.place(index), (&spec, button));
         self.under = Some((index, row));
         if let RowIntent::Choose { .. } = intent {
             self.lead = Some(index);
@@ -580,7 +622,41 @@ impl ScrolledTree {
         (text, look): (&Text, &Look),
         rect: Rect,
         branches: &B,
-        mut renamed: Option<(usize, &mut TextField)>,
+        renamed: Option<(usize, &mut TextField)>,
+    ) {
+        self.draw_rows(canvas, (text, look), rect, branches, (renamed, None));
+    }
+
+    /// Draws the tree at `rect` showing `branches` flat under a head of `columns` laid at `spans`
+    /// ([`super::ColumnHead::spans`] across the width of its rows, `rect` less the room of its
+    /// bar, which the head shares): each row's name in the first column, its chosen ground across
+    /// the whole row, its other cells after, quiet unless the row is chosen.
+    pub(crate) fn draw_columns<B: Branches + ?Sized>(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        branches: &B,
+        (columns, spans): (&[Column<'_>], &Spans),
+    ) {
+        self.draw_rows(
+            canvas,
+            (text, look),
+            rect,
+            branches,
+            (None, Some((columns, spans))),
+        );
+    }
+
+    /// Draws the rows in view and the bar, with the field of the row renamed, under columns if
+    /// given.
+    fn draw_rows<B: Branches + ?Sized>(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        branches: &B,
+        (mut renamed, columns): (Option<(usize, &mut TextField)>, Option<HeadOfColumns<'_>>),
     ) {
         let rows = self.rows(look, rect, branches);
         let rest = TreeRow::default();
@@ -595,9 +671,58 @@ impl ScrolledTree {
                 _ => None,
             };
             let spec = branches.row(index);
-            state.draw(canvas, (text, look), rows.place(index), &spec, field);
+            let line = rows.place(index);
+            let action = branches.action(index);
+            match columns {
+                None => state.draw_with(canvas, (text, look), line, (&spec, action), field),
+                Some((columns, spans)) => {
+                    let row = (line, index, spec.chosen);
+                    Self::draw_cells(canvas, (text, look), row, branches, (columns, spans));
+                    let (x, width) = spans[0].unwrap_or((line.x, line.w));
+                    let name = Rect::new(x, line.y, width, line.h);
+                    let spec = TreeSpec {
+                        chosen: false,
+                        ..spec
+                    };
+                    state.draw_with(canvas, (text, look), name, (&spec, action), field);
+                }
+            }
         }
         canvas.restore(before);
         self.scroll.draw(canvas, look, rect, rows.content());
+    }
+
+    /// Draws the ground of the row `index` at `line` if `chosen`, and its cells past the first
+    /// column, quiet unless chosen.
+    fn draw_cells<B: Branches + ?Sized>(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (line, index, chosen): (Rect, usize, bool),
+        branches: &B,
+        (columns, spans): (&[Column<'_>], &Spans),
+    ) {
+        if chosen {
+            let clear = look.row_clear.min(line.h / 2);
+            let ground = Rect::new(line.x, line.y + clear, line.w, line.h - 2 * clear);
+            paint::chosen(canvas, look, ground, look.radius_small);
+        }
+        let quiet = if chosen { look.text } else { look.muted };
+        let style = look.menu_style;
+        let top = text.centred(style, line.y, line.h);
+        for (column, span) in spans.iter().enumerate().take(columns.len()).skip(1) {
+            let Some((left, width)) = span.filter(|(_, width)| *width > 0) else {
+                continue;
+            };
+            let room = (width - 2 * look.field_padding).max(0);
+            text.draw_within(
+                canvas,
+                (left + look.field_padding, top),
+                style,
+                quiet,
+                branches.cell(index, column),
+                room,
+                Cut::End,
+            );
+        }
     }
 }
