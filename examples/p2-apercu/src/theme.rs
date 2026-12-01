@@ -262,8 +262,9 @@ pub(crate) const PREVIEW_GLYPH: f64 = 48.0;
 /// A switch: its width.
 pub(crate) const TOGGLE_WIDTH: f64 = 26.0;
 
-/// The width of an edge or a rule, in pixels.
-pub(crate) const EDGE_PIXELS: i64 = 1;
+/// The width of every edge and every rule, in points: one point, as the web editor's (two pixels
+/// on a screen of two pixels to the point).
+pub(crate) const EDGE: f64 = 1.0;
 
 /// The share of the width of a line of property its name takes, and at most, in points.
 pub(crate) const LABEL_SHARE: f64 = 0.3;

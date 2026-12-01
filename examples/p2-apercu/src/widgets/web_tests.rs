@@ -44,6 +44,10 @@ fn the_chart_reads_the_measures_of_the_lines_and_the_share_of_a_tile_from_the_th
     assert_eq!(look.label_glyph_gap, 12);
     // The tile under a glyph takes 15 % of its color, as the web's `color-mix(… 15 %)`.
     assert_eq!(look.tile_tint, (255.0_f64 * 0.15).round() as u8);
+    // Every edge and rule is one point, as the web's 1 px: two pixels here, one at one pixel to
+    // the point.
+    assert_eq!((look.edge, look.drop_edge.0), (2, 2));
+    assert_eq!(Look::chart(1.0).edge, 1);
 }
 
 #[test]

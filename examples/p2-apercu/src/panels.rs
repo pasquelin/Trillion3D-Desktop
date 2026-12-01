@@ -331,7 +331,7 @@ fn details_search(paint: &mut Paint<'_>, body: Rect) -> Rect {
         let search = Rect::new(bar.x + inset, bar.y + inset, bar.width - 2 * inset, control);
         paint.search(search, index);
     }
-    paint.rule(body.x, bar.bottom() - theme::EDGE_PIXELS, body.width);
+    paint.rule(body.x, bar.bottom() - paint.edge(), body.width);
     rest
 }
 
@@ -1095,13 +1095,10 @@ pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
         area.height,
     );
     if shows_preview {
-        paint.canvas.fill(
-            preview.x,
-            preview.y,
-            theme::EDGE_PIXELS,
-            preview.height,
-            theme::BORDER,
-        );
+        let edge = paint.edge();
+        paint
+            .canvas
+            .fill(preview.x, preview.y, edge, preview.height, theme::BORDER);
     }
     let searched = place
         .and_then(|place| session.editor.filters.get(usize::from(place)))
@@ -2537,6 +2534,7 @@ fn inline_bar(paint: &mut Paint<'_>, body: Rect, place: u8, leading: Icon) -> Re
         paint.p(theme::CONTROL),
         (paint.p(sides), paint.p(ends)),
         paint.p(theme::GAP),
+        paint.edge(),
     );
     let line = InlineLine::at(body, sizes);
     paint.tool(
@@ -2569,20 +2567,16 @@ struct InlineLine {
 
 impl InlineLine {
     /// The line at the top of `body`, its controls `control` high, `sides` from its sides and
-    /// `ends` from its top and its bottom, `gap` between the tool and the bar; the rule under them.
-    fn at(body: Rect, (control, (sides, ends), gap): (i64, (i64, i64), i64)) -> Self {
-        let (line, rest) = body.split_top(control + 2 * ends + theme::EDGE_PIXELS);
+    /// `ends` from its top and its bottom, `gap` between the tool and the bar; the rule under them,
+    /// `edge` high.
+    fn at(body: Rect, (control, (sides, ends), gap, edge): (i64, (i64, i64), i64, i64)) -> Self {
+        let (line, rest) = body.split_top(control + 2 * ends + edge);
         let (x, y) = (line.x + sides, line.y + ends);
         let start = x + control + gap;
         Self {
             leading: Rect::new(x, y, control, control),
             bar: Rect::new(start, y, (line.right() - sides - start).max(0), control),
-            rule: Rect::new(
-                body.x,
-                line.bottom() - theme::EDGE_PIXELS,
-                body.width,
-                theme::EDGE_PIXELS,
-            ),
+            rule: Rect::new(body.x, line.bottom() - edge, body.width, edge),
             rest,
         }
     }
@@ -2688,7 +2682,8 @@ pub(crate) fn files(
     }
     // The tree of the folders, over the foot and its rule.
     let foot = paint.p(theme::BROWSER_FOOT);
-    let (rule, foot_rect) = browser_foot(body, foot);
+    let edge = paint.edge();
+    let (rule, foot_rect) = browser_foot(body, (foot, edge));
     let area = Rect::new(body.x, body.y, body.width, rule.y - body.y);
     let folders = Rect::new(
         area.x + inset,
@@ -2696,13 +2691,9 @@ pub(crate) fn files(
         paint.p(theme::FOLDER_COLUMN),
         area.height,
     );
-    paint.canvas.fill(
-        folders.right(),
-        area.y,
-        theme::EDGE_PIXELS,
-        area.height,
-        theme::BORDER,
-    );
+    paint
+        .canvas
+        .fill(folders.right(), area.y, edge, area.height, theme::BORDER);
     let tree = Rect::new(folders.x, folders.y, folders.width - inset, folders.height);
     paint.note(tree, Hit::Folders);
     let branches = FolderBranches {
@@ -2806,16 +2797,12 @@ pub(crate) fn files(
     );
 }
 
-/// The rule and the foot, `foot` pixels high, at the end of the body `body` of the content
-/// browser: the rule across the panel right above the foot, the foot at its bottom.
-fn browser_foot(body: Rect, foot: i64) -> (Rect, Rect) {
+/// The rule, `edge` pixels high, and the foot, `foot` pixels high, at the end of the body `body`
+/// of the content browser: the rule across the panel right above the foot, the foot at its
+/// bottom.
+fn browser_foot(body: Rect, (foot, edge): (i64, i64)) -> (Rect, Rect) {
     let foot = Rect::new(body.x, body.bottom() - foot, body.width, foot);
-    let rule = Rect::new(
-        body.x,
-        foot.y - theme::EDGE_PIXELS,
-        body.width,
-        theme::EDGE_PIXELS,
-    );
+    let rule = Rect::new(body.x, foot.y - edge, body.width, edge);
     (rule, foot)
 }
 
@@ -3204,16 +3191,19 @@ mod tests {
     fn the_bar_of_the_tree_lies_on_a_line_of_its_own_its_filter_first_its_rule_under_it() {
         // The body of the tree of the web, under its title: 460 wide at 932, 92.
         let body = Rect::new(932, 92, 460, 300);
-        let line = InlineLine::at(body, (28, (8, 6), 8));
+        let line = InlineLine::at(body, (28, (8, 6), 8, 1));
         // `px-2 py-1.5`: the filter 8 from the side and 6 from the top, the bar 8 after it to 8
         // from the other side (the search of the details of the web starts at 976, 98 too).
         assert_eq!(line.leading, Rect::new(940, 98, 28, 28));
         assert_eq!(line.bar, Rect::new(976, 98, 1392 - 8 - 976, 28));
-        // The rule under them (`border-b`), across the panel; the body after it.
-        assert_eq!(line.rule, Rect::new(932, 132, 460, theme::EDGE_PIXELS));
+        // The rule under them (`border-b`, one point), across the panel; the body after it.
+        assert_eq!(line.rule, Rect::new(932, 132, 460, 1));
         assert_eq!((line.rest.y, line.rest.height), (133, 300 - 41));
+        // At two pixels to the point, the rule is two pixels high.
+        let sharp = InlineLine::at(Rect::new(0, 0, 920, 600), (56, (16, 12), 16, 2));
+        assert_eq!((sharp.rule.y, sharp.rule.height), (80, 2));
         // The bar of a panel too narrow for it takes no room past its end.
-        let narrow = InlineLine::at(Rect::new(0, 0, 40, 300), (28, (8, 6), 8));
+        let narrow = InlineLine::at(Rect::new(0, 0, 40, 300), (28, (8, 6), 8, 1));
         assert_eq!(narrow.bar.width, 0);
     }
 
@@ -3288,13 +3278,10 @@ mod tests {
     #[test]
     fn the_foot_of_the_browser_lies_at_its_end_under_its_rule_across_the_panel() {
         let body = Rect::new(10, 20, 400, 300);
-        let (rule, foot) = browser_foot(body, 28);
+        let (rule, foot) = browser_foot(body, (28, 1));
         assert_eq!((foot.y + foot.height, foot.height), (body.bottom(), 28));
         assert_eq!((rule.x, rule.width), (body.x, body.width));
-        assert_eq!(
-            (rule.y + rule.height, rule.height),
-            (foot.y, theme::EDGE_PIXELS)
-        );
+        assert_eq!((rule.y + rule.height, rule.height), (foot.y, 1));
     }
 
     #[test]

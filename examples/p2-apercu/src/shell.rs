@@ -701,7 +701,7 @@ pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: 
 
 /// Where the buttons of a rail lie, in pixels: their side, the room at the top and at the bottom
 /// of the rail, the space between two, the room at each side of the rule after the first button
-/// of the top group besides that space, and the width of that rule.
+/// of the top group besides that space, the width of that rule and its height.
 #[derive(Debug, Clone, Copy)]
 struct RailLay {
     button: i64,
@@ -709,6 +709,7 @@ struct RailLay {
     gap: i64,
     rule_room: i64,
     rule: i64,
+    edge: i64,
 }
 
 impl RailLay {
@@ -721,13 +722,14 @@ impl RailLay {
             gap: theme::px(gap, scale),
             rule_room: theme::px(rule_room, scale),
             rule: theme::px(theme::RAIL_BUTTON * share, scale),
+            edge: theme::px(theme::EDGE, scale),
         }
     }
 
     /// The button `rank` of the top group of `rail`, the rule after its first.
     fn top(self, rail: Rect, rank: i64) -> Rect {
         let ruled = if rank > 0 {
-            2 * self.rule_room + theme::EDGE_PIXELS + self.gap
+            2 * self.rule_room + self.edge + self.gap
         } else {
             0
         };
@@ -972,6 +974,11 @@ mod tests {
         );
         // The « + » under the pointer or held: the darker green of creation.
         assert_eq!(theme::CREATE_HOVER, crate::canvas::rgb(14, 146, 0));
+        // The rule is one point high: two pixels at two pixels to the point, the next button
+        // lower by as much.
+        let sharp = RailLay::new(2.0);
+        assert_eq!(sharp.edge, 2);
+        assert_eq!(sharp.top(Rect::new(0, 92, 96, 1664), 1).y, 92 + 2 * 67);
     }
 
     #[test]

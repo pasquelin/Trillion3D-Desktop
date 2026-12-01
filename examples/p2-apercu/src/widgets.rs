@@ -779,7 +779,7 @@ impl Look {
             radius_small: px(theme::RADIUS_SMALL),
             radius_middle: px(theme::RADIUS_MIDDLE),
             radius_large: px(theme::RADIUS_LARGE),
-            edge: theme::EDGE_PIXELS.max(px(1.0)),
+            edge: px(theme::EDGE),
             field_padding: px(8.0),
             input_padding: px(theme::INPUT_PADDING),
             search_inset: px(theme::SEARCH_INSET),
@@ -914,7 +914,7 @@ impl Look {
             header_search: (px(280.0), px(140.0)),
             labelled_tool: (px(theme::LABELLED_TOOL.0), px(theme::LABELLED_TOOL.1)),
             bar_list: (px(theme::BAR_LIST.0), px(theme::BAR_LIST.1)),
-            drop_edge: (theme::EDGE_PIXELS.max(px(1.0)), px(2.0)),
+            drop_edge: (px(theme::EDGE), px(2.0)),
             drop_open_delay: 600,
             category_width: px(theme::CATEGORY_WIDTH),
         }

@@ -518,10 +518,15 @@ impl Paint<'_> {
             .fill_rounded((rect.x, rect.y, rect.width, rect.height), radius, color);
     }
 
-    /// A rule across, one pixel high.
+    /// The width of an edge or a rule, in pixels.
+    pub(crate) fn edge(&self) -> i64 {
+        self.p(theme::EDGE)
+    }
+
+    /// A rule across, an edge high.
     pub(crate) fn rule(&mut self, x: i64, y: i64, width: i64) {
-        self.canvas
-            .fill(x, y, width, theme::EDGE_PIXELS, theme::BORDER);
+        let edge = self.edge();
+        self.canvas.fill(x, y, width, edge, theme::BORDER);
     }
 
     /// `icon` of `size` points, its top left at `x`, `y`.
