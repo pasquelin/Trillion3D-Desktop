@@ -2046,10 +2046,12 @@ mod objects_served {
         let realization = reference(&device);
         let main = device.queues().native(QueueRole::Main);
         let submitted = realization.simulate_submission(main);
-        device.destroy(DeviceObject::Buffer(buffer))?;
+        // The view first, so that the lot tries it before the buffer holds the head.
         device.destroy(DeviceObject::View(view))?;
+        device.destroy(DeviceObject::Buffer(buffer))?;
         // The card has not reached what both wait for: the lot their destructions asked
-        // releases nothing, nulls nothing, and asks nothing more.
+        // refuses to null the case of the view and to release the buffer, and asks nothing
+        // more.
         assert_eq!(running.lot(), 1);
         assert!(!running.asked());
         assert_eq!(running.lot(), 0);
