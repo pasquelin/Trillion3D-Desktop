@@ -21,6 +21,11 @@ mod set {
     use crate::conductor::{LotKind, WaitMethod, WaitPrecision};
     use crate::track::codes::UNKNOWN_TRACK;
 
+    /// Fixed (format): the longest name of a track an argument gives, the highest bound of
+    /// `name.max_bytes`, which bounds the name of a track: a name the table holds is never
+    /// refused for its length, whatever that setting is.
+    const TRACK_ARG_MAX_BYTES: u32 = t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
+
     /// The board the host published, or why there is none.
     fn reader_of(ctx: &ObserveCtx<'_>) -> Result<StatusReader, CommandError> {
         published::<StatusReader>(ctx.registry())
@@ -476,7 +481,7 @@ mod set {
     pub struct StatusArgs {
         /// Only this track, by its number or its name; every track when absent, the main one
         /// marked.
-        #[reflect(length(1..=64))]
+        #[reflect(length(1..=TRACK_ARG_MAX_BYTES))]
         pub track: Option<String>,
     }
 
@@ -601,7 +606,7 @@ mod set {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct TrackArgs {
         /// The track, by its number or its name, as `frame.track.list` gives them.
-        #[reflect(length(1..=64))]
+        #[reflect(length(1..=TRACK_ARG_MAX_BYTES))]
         pub track: String,
     }
 

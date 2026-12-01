@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use t3dd_base::{
     HostKind, HostProfile, NanoDuration, Nanos, Rate, SessionSeed, TickIndex, TrackId,
 };
-use t3dd_collections::InlineVec;
+use t3dd_collections::{DEFAULT_NAME_MAX_BYTES, InlineVec};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues, Envelope,
     Grants, HostFacts, Registry, RegistryBuilder, ShippedOutput, Status, codes as command_codes,
@@ -391,6 +391,38 @@ fn status_says_role_group_and_state() {
         // A track no number nor name names is refused.
         let envelope = call(&registry, "frame.track.describe", "{\"track\":\"l6.none\"}");
         assert_eq!(envelope.error_code(), Some(track_codes::UNKNOWN_TRACK));
+    });
+}
+
+/// A track whose name is as long as a name may be by default (`name.max_bytes`) is found by
+/// that name, the one `frame.track.list` gives, by `frame.status` and `frame.track.describe`.
+#[test]
+fn a_long_track_name_is_read_by_its_name() {
+    within(|| {
+        let mut scene = Scene::new();
+        let prefix = "l6.long.";
+        let longest = match usize::try_from(DEFAULT_NAME_MAX_BYTES) {
+            Ok(bytes) => bytes,
+            Err(_) => panic!("the longest name fits in memory"),
+        };
+        let name = format!("{prefix}{}", "n".repeat(longest - prefix.len()));
+        let service = idle_service(&scene.rig.scheduler);
+        let probe = Arc::clone(&scene.probe);
+        let track = scene
+            .rig
+            .add_track(&name, Rate::whole(120), true, &probe, service);
+        scene.play(1);
+        let registry = registry(Some(scene.reader.clone()));
+        let list: TrackList = result(&registry, "frame.track.list", "{}");
+        assert!(
+            list.tracks.iter().any(|entry| entry.name == name),
+            "the list gives the long name"
+        );
+        let args = format!("{{\"track\":\"{name}\"}}");
+        let described: TrackEntry = result(&registry, "frame.track.describe", &args);
+        assert_eq!(described.track, u32::from(track.to_raw()));
+        let only: FrameStatus = result(&registry, "frame.status", &args);
+        assert_eq!(only.tracks.as_slice(), core::slice::from_ref(&described));
     });
 }
 
