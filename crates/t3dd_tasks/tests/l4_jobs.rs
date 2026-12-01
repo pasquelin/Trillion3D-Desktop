@@ -3,7 +3,8 @@
 //! its job goes with a registry gone; a job in steps is taken by the service while a run is
 //! open, cancelled between two steps or before its first; only the jobs of priority
 //! `Background` give way to energy; a blocking task never runs on a frame worker; a token a
-//! full shelf refused comes back.
+//! full shelf refused comes back; a step that panics ends its job in fault, answered, and keeps
+//! its worker.
 
 mod image_period;
 mod l4_common;
@@ -24,11 +25,13 @@ use t3dd_base::{
 };
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues, Grants,
-    HostFacts, JobPriority, JobStep, Registry, RegistryBuilder, ShippedOutput, Status, command_set,
+    HostFacts, JobPriority, JobReport, JobStep, Registry, RegistryBuilder, ShippedOutput, Status,
+    command_set,
 };
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Count, Counter, FrameHelpsBackground, JobTraits, Scheduler,
-    SettingNumber, SteppedJob, SteppedJobState, TaskContext, TaskError, TaskSettings, TaskTraits,
+    AttachedRole, Band, CoreOccupancy, Count, Counter, FrameHelpsBackground, JobHandle, JobSpawner,
+    JobTraits, Scheduler, SettingNumber, SteppedJob, SteppedJobState, TaskContext, TaskError,
+    TaskSettings, TaskTraits,
 };
 use t3dd_topology::{EnergyState, ThermalLevel};
 
@@ -103,6 +106,30 @@ pub mod demo {
         super::WATCH_STEPS.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
         Ok(JobStep::Continue)
     }
+
+    /// Fall, at the default priority: its first step panics.
+    #[command(name = "demo.fall.run", effect = observe, phase = background,
+              scope = global, example(args = "{}"))]
+    pub fn fall(
+        _args: &NoResult,
+        _result: &mut NoResult,
+        _ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        panic!("a step of a job of a command of the test falls")
+    }
+
+    /// Trip, at the default priority: each step panics.
+    ///
+    /// Its own name tells its lines in the journal from those of `demo.fall.run`.
+    #[command(name = "demo.trip.run", effect = observe, phase = background,
+              scope = global, example(args = "{}"))]
+    pub fn trip(
+        _args: &NoResult,
+        _result: &mut NoResult,
+        _ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        panic!("a step of a job of a command of the test trips")
+    }
 }
 
 /// The steps the job of `demo.watch.run` ran.
@@ -119,7 +146,15 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
 fn registry(
     scheduler: &Scheduler,
 ) -> Result<Arc<Registry>, Box<dyn std::error::Error + Send + Sync>> {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+    registry_of(scheduler, &CommandSettingsValues::with_rules(None, 1 << 30))
+}
+
+/// A registry of the foundation and of `demo` with `settings`, run by the jobs of
+/// `scheduler`.
+fn registry_of(
+    scheduler: &Scheduler,
+    settings: &CommandSettingsValues,
+) -> Result<Arc<Registry>, Box<dyn std::error::Error + Send + Sync>> {
     let host = HostFacts {
         kind: HostKind::Game,
         profile: HostProfile::Development,
@@ -130,7 +165,7 @@ fn registry(
         steps_per_second: 120,
         project_fingerprint: 0x7e57,
     };
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host);
+    let mut builder = RegistryBuilder::new(DIRECTORY, settings, host);
     builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&demo::SET)?;
     let registry = Arc::new(builder.freeze()?);
@@ -991,6 +1026,259 @@ fn a_job_is_demoted_after_its_count_of_overruns() {
             assert_eq!(scheduler.status().jobs.demotions, demoted, "{steps} steps");
         }
         Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A job in steps whose first step panics; its drop is noted, then panics too when `again`.
+struct Falls {
+    dropped: Arc<AtomicBool>,
+    again: bool,
+}
+
+impl SteppedJob for Falls {
+    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        panic!("a step of a job in steps of the test falls")
+    }
+}
+
+impl Drop for Falls {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::Release);
+        assert!(
+            !self.again,
+            "a job of the test falls again as it is dropped"
+        );
+    }
+}
+
+/// A job in steps that goes on until it reads its cancel, then panics in that step.
+struct FallsOnCancel {
+    ran: Arc<AtomicU64>,
+}
+
+impl SteppedJob for FallsOnCancel {
+    fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
+        self.ran.fetch_add(1, Ordering::AcqRel);
+        assert!(!ctx.is_cancelled(), "a cancelled job of the test falls");
+        JobStep::Continue
+    }
+}
+
+/// What the handle of a job whose step panicked reads (§3.13).
+const PANICKED: SteppedJobState = SteppedJobState::Failed {
+    code: t3dd_tasks::codes::JOB_PANICKED,
+};
+
+/// The end of the job of `handle`, once it reads other than `Running`; `None` when it never
+/// did within the wait.
+fn end_of(spawner: &JobSpawner, handle: JobHandle) -> Option<SteppedJobState> {
+    let mut seen = None;
+    let ended = until(|| {
+        let now = spawner.job_state(handle);
+        seen = Some(now);
+        !matches!(now, SteppedJobState::Running { .. })
+    });
+    seen.filter(|_| ended)
+}
+
+/// A step that panics, of a job in steps or of a job of a command, ends its job in fault and
+/// keeps its worker (§3.13): the job is dropped — a panic of its drop caught too —, its place
+/// ends, its handle reads `Failed { code: task.job_panicked }` — cancelled too, the panic
+/// winning over the cancel —, and the one worker of the scheduler — of service, then of frame
+/// — takes the next job and is still there at the stop.
+#[test]
+fn a_panicking_job_step_keeps_its_worker() {
+    within(|| {
+        for (frame, service) in [(0, 1), (1, 0)] {
+            let scheduler = Scheduler::start(&workers(frame, service), &one_level(4))?;
+            let live = scheduler.status().live_workers;
+            assert_eq!(live, 1, "{frame} of frame, {service} of service");
+            let spawner = scheduler.job_spawner();
+            for again in [false, true] {
+                let dropped = Arc::new(AtomicBool::new(false));
+                let falls = Box::new(Falls {
+                    dropped: Arc::clone(&dropped),
+                    again,
+                });
+                let handle = spawner.spawn_job(falls, traits(JobPriority::Normal))?;
+                assert_eq!(
+                    end_of(&spawner, handle),
+                    Some(PANICKED),
+                    "the end of the job whose step panicked (its drop panics: {again})"
+                );
+                assert!(
+                    dropped.load(Ordering::Acquire),
+                    "the job whose step panicked was not dropped"
+                );
+                // The place goes back to its free list just after its end is written.
+                assert!(
+                    until(|| scheduler.status().jobs.in_use == 0),
+                    "the job whose step panicked kept its place"
+                );
+            }
+            // Cancelled once begun, its next step panics: the panic wins over the cancel.
+            let ran = Arc::new(AtomicU64::new(0));
+            let handle = spawner.spawn_job(
+                Box::new(FallsOnCancel {
+                    ran: Arc::clone(&ran),
+                }),
+                traits(JobPriority::Normal),
+            )?;
+            assert!(until(|| ran.load(Ordering::Acquire) > 0));
+            assert!(spawner.cancel_job(handle));
+            assert_eq!(
+                end_of(&spawner, handle),
+                Some(PANICKED),
+                "the end of the job cancelled whose step panicked"
+            );
+            // A job of a command never runs on a frame worker: the worker of service alone.
+            let registry = (service > 0).then(|| registry(&scheduler)).transpose()?;
+            if let Some(registry) = &registry {
+                let mut source = source();
+                assert!(start(registry, &mut source, "demo.fall.run"));
+                assert!(
+                    until(|| scheduler.status().jobs.in_use == 0),
+                    "the job of the command whose step panicked kept its place"
+                );
+            }
+            // The one worker took the panics: it takes the next job, and the stop finds it.
+            let (job, ran, _) = steps(5);
+            let handle = spawner.spawn_job(job, traits(JobPriority::Normal))?;
+            assert!(
+                until(|| spawner.job_state(handle) == SteppedJobState::Finished),
+                "the worker died with the step that panicked"
+            );
+            assert_eq!(ran.load(Ordering::Acquire), 5);
+            assert_eq!(scheduler.status().live_workers, live);
+            drop(registry);
+            drop(spawner);
+            scheduler.stop();
+        }
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The messages of the journal that hold a text, counted.
+struct Counting<'a> {
+    text: &'a str,
+    count: usize,
+}
+
+impl t3dd_journal::JournalSink for Counting<'_> {
+    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+        let mut message = String::new();
+        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
+            self.count += 1;
+        }
+    }
+
+    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
+}
+
+/// The messages of the journal that hold `text`, on the channel `channel` or on every channel,
+/// once the records written so far are drained into its history.
+fn journal_lines(channel: Option<&'static str>, text: &str) -> usize {
+    let filter = t3dd_journal::JournalFilter {
+        channel,
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    let _ = t3dd_journal::drain();
+    let mut counting = Counting { text, count: 0 };
+    let _ = t3dd_journal::read_after(0, &filter, &mut counting);
+    counting.count
+}
+
+/// The handler of a job of a command that panics (docs/design/commandes.md §3.7.1): the
+/// registry closes the job in failure — its caller answered `command.internal`, `job.status`
+/// reading it failed, the panic written once to the journal —, and gives its place back: with
+/// `job.max_running` at one, a second job of the same command runs and answers too.
+#[test]
+fn a_panicking_command_job_answers_its_caller() {
+    within(|| {
+        let mut config = workers(0, 1);
+        config.jobs.command_places = 1;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let mut settings = CommandSettingsValues::with_rules(None, 1 << 30);
+        settings.job_max_running = 1;
+        let registry = registry_of(&scheduler, &settings)?;
+        let mut source = source();
+        // Each job that ended adds one line naming the command, and one only.
+        for (jobs_done, round) in (1_usize..).zip(["first", "second"]) {
+            let pending = registry
+                .call(&mut source, CallRequest::json("demo.trip.run", "{}"))
+                .ready()
+                .ok_or("the call answers at once")?;
+            assert_eq!(
+                (pending.status, pending.error_code()),
+                (Status::Pending, None),
+                "the {round} job was refused"
+            );
+            let job = pending.job.ok_or("a job")?;
+            let mut answer = None;
+            assert!(
+                until(|| {
+                    while let Some(envelope) = registry.take_outbound() {
+                        if envelope.job == Some(job) {
+                            answer = Some(envelope);
+                        }
+                    }
+                    answer.is_some()
+                }),
+                "the caller of the {round} job whose handler panicked had no answer"
+            );
+            let answer = answer.ok_or("an answer")?;
+            assert_eq!(
+                (answer.status, answer.error_code()),
+                (Status::Failed, Some(t3dd_command::codes::INTERNAL)),
+                "the answer of the {round} job"
+            );
+            let status = registry
+                .call(
+                    &mut source,
+                    CallRequest::json("job.status", &format!("{{\"id\":\"{job}\"}}")),
+                )
+                .ready()
+                .ok_or("job.status answers at once")?;
+            let report = status
+                .result_as::<JobReport>()
+                .ok_or("job.status gives a report")?;
+            assert_eq!(
+                (report.state.as_str(), report.error.as_str()),
+                ("failed", "command.internal"),
+                "job.status of the {round} job"
+            );
+            assert!(
+                until(|| scheduler.status().jobs.in_use == 0),
+                "the {round} job kept its place in the scheduler"
+            );
+            // The registry wrote the panic to the journal, once, on the channel `command`;
+            // the protection of the step of the scheduler never saw it.
+            let line =
+                format!("the handler of the command demo.trip.run panicked in the job {job}:");
+            assert!(
+                until(|| journal_lines(Some("command"), &line) > 0),
+                "the panic of the {round} job is not in the journal"
+            );
+            assert_eq!(
+                journal_lines(None, &line),
+                1,
+                "the panic of the {round} job in the journal"
+            );
+            assert_eq!(
+                journal_lines(Some("task"), "demo.trip.run"),
+                0,
+                "the scheduler wrote the panic of the {round} job to the journal too"
+            );
+            assert_eq!(
+                journal_lines(None, "demo.trip.run"),
+                jobs_done,
+                "the lines of the journal that name the command, at the {round} job"
+            );
+        }
+        assert_eq!(scheduler.status().live_workers, 1);
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }

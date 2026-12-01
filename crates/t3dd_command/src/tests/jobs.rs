@@ -407,6 +407,71 @@ fn job_without_runner_fails() -> Outcome {
     Ok(())
 }
 
+/// A job whose every step panics.
+fn faulty_run(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    _ctx: &mut JobCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    panic!("a handler of a job of the test panics")
+}
+
+static FAULTY_RUN: CommandDecl = CommandDecl::new(
+    "demo.fault.run",
+    "Run a job whose every step panics.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Background {
+        effect: crate::decl::Effect::Control,
+        run: faulty_run,
+    },
+)
+.examples(ONE)
+.plan(plan)
+.job(JobPriority::Background, crate::decl::Resumable::None);
+
+static FAULTY_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("demo")),
+    commands: &[&FAULTY_RUN],
+    topics: &[],
+};
+
+#[test]
+fn a_panicking_handler_tells_its_runner_once() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&FAULTY_SET)
+    })?;
+    let runner = shared_runner(&registry);
+    let told = || {
+        runner
+            .panics_told
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let mut source = interface();
+    let pending = registry
+        .call(&mut source, CallRequest::json("demo.fault.run", "{}"))
+        .ready()
+        .ok_or("pending now")?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    assert_eq!(runner.run_once(&registry), 1);
+    let answers = drain(&registry);
+    assert_eq!(
+        answers
+            .iter()
+            .filter(|answer| answer.invocation == pending.invocation)
+            .map(|answer| (answer.status, answer.error_code()))
+            .collect::<Vec<_>>(),
+        [(Status::Failed, Some(crate::codes::INTERNAL))]
+    );
+    assert_eq!(told(), 1, "the runner is told of the panic once");
+    // A job that does not panic, run to its end: the runner hears nothing more.
+    let _job = start(&registry)?;
+    while runner.run_once(&registry) > 0 {}
+    assert_eq!(drain(&registry).len(), 1);
+    assert_eq!(told(), 1, "a step that does not panic tells nothing");
+    Ok(())
+}
+
 #[test]
 fn job_wait_answers_pending_then_once() -> Outcome {
     let mut one = settings();
