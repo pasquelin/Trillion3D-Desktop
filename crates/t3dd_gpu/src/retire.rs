@@ -666,7 +666,10 @@ impl<I: Copy> ObjectSlots<I> {
         let slot = widen(index);
         let cell = self.words.get(slot)?;
         // Relaxed: this read decides only to skip a free slot, and orders no other read. A slot
-        // published before the call is read live here or later, by the coherence of one atomic.
+        // whose publication happens before the call (the task that made it joined before node
+        // S2, or the handle the client received before the command) is read live here or later,
+        // by the coherence of one atomic; one published concurrently may be missed, like a
+        // resource born during the walk.
         if state_of(cell.load(Ordering::Relaxed)) == FREE {
             return None;
         }
