@@ -705,6 +705,10 @@ fn column(paint: &mut Paint<'_>, rail: Rect, y: i64, buttons: &[RailButton], fro
     }
 }
 
+/// The glyph of the bridge of the agents in the status bar: the head of a robot, as the web
+/// editor's.
+const BRIDGE_GLYPH: Icon = Icon::Bot;
+
 /// Paints the status bar at `rect` (§1.3): on its left, the buttons of the low zone and where
 /// the browser is; on its right, the counts, the bridge of the agents, the history.
 pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) {
@@ -835,7 +839,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     );
     let icon_x = start - glyph_gap - small;
     paint.icon(
-        Icon::Sparkle,
+        BRIDGE_GLYPH,
         (icon_x, icon_y),
         theme::ICON_TINY,
         theme::MUTED,
@@ -887,6 +891,11 @@ mod tests {
         let middle = |top: i64, height: i64| 2 * top + height;
         assert!((middle(button.y, button.height) - middle(line.y, line.height)).abs() <= 1);
         assert!(button.y < rect.y && button.y + button.height > line.y + line.height);
+    }
+
+    #[test]
+    fn the_bridge_of_the_agents_wears_the_head_of_a_robot() {
+        assert_eq!(BRIDGE_GLYPH, Icon::Bot);
     }
 
     #[test]
