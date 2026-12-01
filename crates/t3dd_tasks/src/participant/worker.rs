@@ -8,7 +8,7 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_alloc::{TaskScratch, WorkerArena, trim_requested_epoch};
-use t3dd_base::{NS_PER_US, NanoDuration};
+use t3dd_base::{NS_PER_US, NanoDuration, Nanos};
 use t3dd_topology::{WorkerPlacement, place_current_thread, worker_placement};
 
 use super::perf_hint::{perf_hint_pending, serve_perf_hint};
@@ -93,9 +93,9 @@ pub(crate) fn run_pooled(
 
 /// Runs `run` as a task named `name` (`None`: a boxed task): under a zone `task.run` whose
 /// text is the name (§3.17), nothing without instrumentation, and in a window of the probe
-/// of allocation named after it (amendment 25 point 11). What the zone allocates is the
-/// scheduler's, outside every window of the probe. Inlined: no call through a pointer, and
-/// `run` stays on the stack.
+/// of allocation named after it (amendment 25 point 11), closed as it falls, a panic of the
+/// task included. What the zone allocates is the scheduler's, outside every window of the
+/// probe. Inlined: no call through a pointer, and `run` stays on the stack.
 #[inline]
 pub(crate) fn in_task_zone<R>(name: Option<&'static str>, run: impl FnOnce() -> R) -> R {
     let zone = crate::probe::outside(|| {
@@ -106,12 +106,31 @@ pub(crate) fn in_task_zone<R>(name: Option<&'static str>, run: impl FnOnce() -> 
         zone
     });
     #[cfg(feature = "allocation-probe")]
-    let probed = crate::probe::open();
+    let probed = {
+        let window = crate::probe::open();
+        ClosedAsItFalls(Some(move || {
+            crate::probe::close(window, name.unwrap_or("boxed"));
+        }))
+    };
     let result = run();
     #[cfg(feature = "allocation-probe")]
-    crate::probe::close(probed, name.unwrap_or("boxed"));
+    drop(probed);
     crate::probe::outside(|| drop(zone));
     result
+}
+
+/// The window of the probe of allocation around a task: its closing runs as it falls, on the
+/// return as on the unwinding of a panic.
+#[cfg(feature = "allocation-probe")]
+struct ClosedAsItFalls<F: FnOnce()>(Option<F>);
+
+#[cfg(feature = "allocation-probe")]
+impl<F: FnOnce()> Drop for ClosedAsItFalls<F> {
+    fn drop(&mut self) {
+        if let Some(close) = self.0.take() {
+            close();
+        }
+    }
 }
 
 /// Shows the calling worker in the profiler by its family and its place (§3.17), at its
@@ -222,13 +241,15 @@ struct TaskEnd<'a> {
 }
 
 /// The task of the reserve in `slot` was unwound by a panic: the generation that panicked is
-/// written, then the task ends. Given values, not the guard, so that the guard is never stored
-/// for it.
+/// written, then the task ends, and the thread is marked with the number of that panic, a panic
+/// of the application (§3.24 « 1 bis »). Given values, not the guard, so that the guard is never
+/// stored for it.
 #[cold]
 #[inline(never)]
 fn task_unwound(shared: &Shared, slot: u32) {
     shared.pool.mark_panicked(slot);
     end_task(shared, slot);
+    crate::diagnostics::mark_application_panic();
 }
 
 impl Drop for TaskEnd<'_> {
@@ -460,24 +481,24 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     }
     // `task.pin_workers`: off, no call is made; refused, the thread runs on where the
     // system puts it, and the refusal is kept for `task.worker.list`.
-    let mut pinned = start
+    let pinned = start
         .placed_on
         .as_ref()
         .is_some_and(|placement| place_and_record(shared, start.thread_place, placement, false));
-    let mut placement_epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
-    let mut class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
+    let placement_epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
+    let class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
     // The policy of the scheduler from its start: the one in force when it applied none.
-    let (policy, mut arena_sequence) = shared.arena_words.read_whole();
-    let mut arena = WorkerArena::with_policy(shared.account, shared.arena_initial_bytes, policy);
+    let (policy, arena_sequence) = shared.arena_words.read_whole();
+    let arena = WorkerArena::with_policy(shared.account, shared.arena_initial_bytes, policy);
     // What a test reads: the sequence its arena took.
     #[cfg(test)]
     shared.slots[place]
         .state
         .arena_sequence
         .store(arena_sequence, Ordering::Release);
-    let mut spins = shared.tunables.spins_before_yield.load(Ordering::Relaxed);
+    let spins = shared.tunables.spins_before_yield.load(Ordering::Relaxed);
     take_spins_before_yield(spins);
-    let mut stage = Stage::now(shared);
+    let stage = Stage::now(shared);
     super::scheduler::worker_ready(shared, family);
     while !shared.gate_open.load(Ordering::Acquire) && !shared.stopping.load(Ordering::Acquire) {
         std::thread::park();
@@ -498,26 +519,263 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // Born, it plays the priming tasks published before its birth, before its first search: a
     // worker of service is back at work already (§3.11).
     crate::priming::play_born(shared, place, start.published);
-    let mut seeker = super::Seeker::new(place, slot.occupant());
-    let mut joined_epoch = 0_u64;
-    let mut searching = false;
-    // It kept time in its last sleep and left the role when it woke.
-    let mut left_keeper = false;
+    let mut turns = Turns {
+        arena,
+        stage,
+        seeker: super::Seeker::new(place, slot.occupant()),
+        joined_epoch: 0,
+        searching: false,
+        left_keeper: false,
+        pinned,
+        placement_epoch,
+        class_epoch,
+        arena_sequence,
+        spins,
+    };
+    // Its loop of turns runs behind its frontier: a panic of the code of the application, its
+    // guards fallen, is taken up, and the loop starts again at the top of a turn, its state kept;
+    // any other panic gives its place back and goes on, and the thread ends (§3.24 « 1 bis »).
+    // Paid at its birth and after each panic only: nothing per task, nothing per turn.
+    let mut frontier = Frontier {
+        counted: crate::diagnostics::panics_counted(),
+        told_at: None,
+        kept: None,
+    };
+    loop {
+        let turned = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            frontier.let_go();
+            run_turns(shared, slot, &start, &mut turns);
+        }));
+        let Err(payload) = turned else {
+            break;
+        };
+        if let Err(payload) = frontier.caught(shared, place, family, payload) {
+            // Not taken up: it leaves by its own way, its count of search, its role of keeper and
+            // its place given back — the stop no longer waits for it —, then the panic goes on.
+            gives_back_search_and_time(shared, place, family, &mut turns);
+            leave(shared, place, start.thread_place);
+            drop(turns);
+            std::panic::resume_unwind(payload);
+        }
+    }
+    // Leaving, it runs nothing more: a worker of service poses its mark first, so that a stop
+    // waits no longer for it — one that was at work when the stop came is waited for until
+    // its task ends, not until it leaves.
+    if family == Family::Service {
+        rests(shared, slot);
+    }
+    gives_back_search_and_time(shared, place, family, &mut turns);
+    shared
+        .graphs
+        .at_rest(shared, place, &mut turns.stage.graphs, true);
+    leave(shared, place, start.thread_place);
+}
+
+/// What the loop of a worker keeps from one turn to the next, held outside its frontier: a turn
+/// a panic cut short leaves it as its last write made it, and the loop starts again from it.
+struct Turns {
+    /// Its arena, lent to each task.
+    arena: WorkerArena,
+    /// The stage its arena was last reset at, and its cache of the graphs.
+    stage: Stage,
+    /// How it searches.
+    seeker: super::Seeker,
+    /// The epoch of the measure it last took a place in.
+    joined_epoch: u64,
+    /// Whether it counts as searching.
+    searching: bool,
+    /// It kept time in its last sleep and left the role when it woke.
+    left_keeper: bool,
+    /// Whether it is placed on units (`task.pin_workers`).
+    pinned: bool,
+    /// The epoch of the placement it took.
+    placement_epoch: u64,
+    /// The epoch of the class it took.
+    class_epoch: u64,
+    /// The sequence of the policy of the arenas its arena took.
+    arena_sequence: u64,
+    /// The turns its waits on another thread spin.
+    spins: u32,
+}
+
+/// Its count of search given back, by the rule of a worker that leaves, and its role of keeper
+/// of time handed over.
+fn gives_back_search_and_time(shared: &Shared, place: usize, family: Family, turns: &mut Turns) {
+    // Leaving while counted as searching: by the rule, the wake goes on if work waits. Not
+    // counted, a worker of service may have posted again, without a wake, the token of a job
+    // it would have taken itself (amendment 23 point 4): counted a moment, it leaves by the
+    // same rule.
+    if !turns.searching && family == Family::Service {
+        shared.sleep.begin_search(family);
+        turns.searching = true;
+    }
+    if turns.searching {
+        turns.searching = false;
+        stop_searching(shared, family, place, StopSearch::Leaving);
+    }
+    // The keeper of time that leaves — a reduction — gave the role back when it woke,
+    // counted as searching or not: the deadline left — one it posed itself without a wake
+    // after what was due, as well — goes to a worker of service asleep (amendment 11 point 1,
+    // amendment 22 point 1).
+    if core::mem::take(&mut turns.left_keeper) && family == Family::Service {
+        keeper_leaves(shared, place);
+    }
+}
+
+/// The frontier of a worker (§3.24 « 1 bis »): what it keeps from one panic it caught to the
+/// next.
+struct Frontier {
+    /// The count of the panics of the thread at its last catch; at the birth of the worker,
+    /// before its first.
+    counted: u64,
+    /// When it last wrote a panic to the journal.
+    told_at: Option<Nanos>,
+    /// The payload of the last panic it took up, let go at the next turn.
+    kept: Option<Box<dyn core::any::Any + Send>>,
+}
+
+impl Frontier {
+    /// Lets go the payload of the panic it took up last, inside the frontier.
+    fn let_go(&mut self) {
+        if let Some(payload) = self.kept.take() {
+            let_go_payload(payload);
+        }
+    }
+
+    /// A panic caught on the worker of `place`: written to the journal, at most one line per
+    /// interval `task.overflow_report_interval_ms` for those taken up, with the stack the hook
+    /// captured. `Ok` when taken up — its payload kept, to be let go at the next turn —, its
+    /// payload back otherwise: a panic of the engine or of a site no guard covers, or any panic
+    /// under `task.panic.on_system = stop`. After a panic only.
+    #[cold]
+    #[inline(never)]
+    fn caught(
+        &mut self,
+        shared: &Shared,
+        place: usize,
+        family: Family,
+        payload: Box<dyn core::any::Any + Send>,
+    ) -> Result<(), Box<dyn core::any::Any + Send>> {
+        // Its stack first: nothing that runs after can put another in its place.
+        let stack = crate::diagnostics::take_panic_stack();
+        let source = crate::diagnostics::caught_panic_source(&mut self.counted);
+        let taken_up = source == crate::diagnostics::PanicSource::Application
+            && !shared.graphs.tunables.panic_stop.load(Ordering::Relaxed);
+        let now = shared.clock.now();
+        let interval = shared.signals.report_interval();
+        let tells = !taken_up
+            || self
+                .told_at
+                .is_none_or(|told| now.saturating_since(told).0 >= interval.0);
+        if tells {
+            self.told_at = Some(now);
+            let message = t3dd_base::panic_text(payload.as_ref());
+            match (taken_up, source) {
+                (true, _) => t3dd_journal::journal!(
+                    error,
+                    "task",
+                    "the worker {} of the family {} caught a panic of the application and goes on: {}",
+                    place,
+                    family.name(),
+                    message
+                ),
+                (false, crate::diagnostics::PanicSource::Application) => t3dd_journal::journal!(
+                    error,
+                    "task",
+                    "the worker {} of the family {} caught a panic of the application, not taken up under `task.panic.on_system = stop`: it gives its place back and leaves: {}",
+                    place,
+                    family.name(),
+                    message
+                ),
+                (false, crate::diagnostics::PanicSource::Engine) => t3dd_journal::journal!(
+                    error,
+                    "task",
+                    "the worker {} of the family {} caught a panic of the engine, or of a site no guard covers: not taken up, it gives its place back and leaves: {}",
+                    place,
+                    family.name(),
+                    message
+                ),
+            }
+            if let Some(stack) = stack {
+                shared
+                    .signals
+                    .keep_worker_stack(crate::diagnostics::WorkerStack {
+                        place,
+                        family,
+                        stack,
+                    });
+            }
+        }
+        if taken_up {
+            self.kept = Some(payload);
+            Ok(())
+        } else {
+            Err(payload)
+        }
+    }
+}
+
+/// Lets go the payload of a panic the frontier took up: its destructor is code of the
+/// application, and a panic of it one of the application, marked as a guard marks it.
+#[inline(never)]
+fn let_go_payload(payload: Box<dyn core::any::Any + Send>) {
+    let mut call = ApplicationCall { returned: false };
+    drop(payload);
+    call.returned = true;
+}
+
+/// A call to the code of the application: unwound by a panic, it marks the thread with the
+/// number of that panic (§3.24 « 1 bis »).
+struct ApplicationCall {
+    /// Whether the call returned.
+    returned: bool,
+}
+
+impl Drop for ApplicationCall {
+    #[inline]
+    fn drop(&mut self) {
+        if !self.returned {
+            crate::diagnostics::mark_application_panic();
+        }
+    }
+}
+
+/// The mark of the worker of service that runs what was due as the keeper of time, taken off
+/// as it falls, on the return as on the unwinding of a panic of the timer.
+struct ReturningKeeper<'a>(&'a crate::sleep::Sleep);
+
+impl Drop for ReturningKeeper<'_> {
+    fn drop(&mut self) {
+        self.0.mark_returning_keeper(None);
+    }
+}
+
+/// The loop of turns of a worker, until it must leave; `turns`, what it keeps from one turn to
+/// the next.
+fn run_turns(
+    shared: &Shared,
+    slot: &super::ParticipantSlot,
+    start: &WorkerStart,
+    turns: &mut Turns,
+) {
+    let place = start.place;
+    let family = start.family;
     'turns: loop {
         // The look of a turn with no task in hand (its birth, a rest, a measure): a request of
         // priming waits for its rest, so that a worker woken for a task runs it first.
         if ends_turn(shared, slot, place, None) {
             break;
         }
-        while let Some(found) = seeker.find(shared) {
+        while let Some(found) = turns.seeker.find(shared) {
             // The keeper of time that takes work hands the role over now, when a deadline is
             // left that nobody keeps — one it posed itself without a wake, after what was due,
             // as well — and only if it is not counted as searching at this moment: counted,
             // the chain of wakes sees to it (amendment 10 point 3, amendment 22 point 1).
-            let hands_over =
-                core::mem::take(&mut left_keeper) && !searching && family == Family::Service;
-            if searching {
-                searching = false;
+            let hands_over = core::mem::take(&mut turns.left_keeper)
+                && !turns.searching
+                && family == Family::Service;
+            if turns.searching {
+                turns.searching = false;
                 // The last searcher found work: it wakes the next, and the rise in load
                 // follows the work.
                 stop_searching(shared, family, place, StopSearch::Found);
@@ -527,7 +785,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             }
             // Its band, which `run_found` keeps across the task for its count already.
             let band = found.band;
-            run_found(shared, place, &mut arena, &mut stage, found);
+            run_found(shared, place, &mut turns.arena, &mut turns.stage, found);
             // The look of the next turn, right after the task, its band in hand.
             if ends_turn(shared, slot, place, Some(band)) {
                 break 'turns;
@@ -544,24 +802,24 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         }
         // At rest: a class changed is posed again on the thread itself, and read back.
         let now_class = shared.tunables.class_epoch.load(Ordering::Acquire);
-        if now_class != class_epoch {
-            class_epoch = now_class;
+        if now_class != turns.class_epoch {
+            turns.class_epoch = now_class;
             take_class(shared, start.thread_place, shared.tunables.class_of(family));
         }
         // At rest: a placement or a topology changed, the worker places itself again.
         let now_placement = shared.tunables.placement_epoch.load(Ordering::Acquire);
-        if now_placement != placement_epoch {
-            placement_epoch = now_placement;
-            pinned = replace_at_rest(shared, place, family, start.thread_place, pinned);
+        if now_placement != turns.placement_epoch {
+            turns.placement_epoch = now_placement;
+            turns.pinned = replace_at_rest(shared, place, family, start.thread_place, turns.pinned);
         }
         // At rest: the policy of the arenas changed, its arena takes it; and the turns its
         // waits on another thread spin (`task.spins_before_yield`).
         // Read without a lock: a write under way leaves it for the next rest.
-        if shared.arena_words.sequence() != arena_sequence
+        if shared.arena_words.sequence() != turns.arena_sequence
             && let Some((policy, sequence)) = shared.arena_words.read()
         {
-            arena_sequence = sequence;
-            arena.set_policy(policy);
+            turns.arena_sequence = sequence;
+            turns.arena.set_policy(policy);
             #[cfg(test)]
             shared.slots[place]
                 .state
@@ -569,13 +827,13 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
                 .store(sequence, Ordering::Release);
         }
         let now_spins = shared.tunables.spins_before_yield.load(Ordering::Relaxed);
-        if now_spins != spins {
-            spins = now_spins;
-            take_spins_before_yield(spins);
+        if now_spins != turns.spins {
+            turns.spins = now_spins;
+            take_spins_before_yield(now_spins);
         }
         // The measure of the ratio of the levels, when one runs and this worker has a place
         // in it it has not taken yet; a measure past its deadline is closed by who sees it.
-        if let Some(epoch) = shared.throttle.place_for(shared, joined_epoch) {
+        if let Some(epoch) = shared.throttle.place_for(shared, turns.joined_epoch) {
             // A measure is work: a worker of service goes back to work first, and one the
             // stop left leaves without taking a place in it.
             if family == Family::Service && leaves_rest_into_stop(shared, slot) {
@@ -583,10 +841,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             }
             // The keeper of time that came back hands the role over before the measure,
             // which lasts until its own deadline (amendment 24 point 3).
-            if core::mem::take(&mut left_keeper) && family == Family::Service {
-                hand_over_time(shared, place, searching);
+            if core::mem::take(&mut turns.left_keeper) && family == Family::Service {
+                hand_over_time(shared, place, turns.searching);
             }
-            joined_epoch = epoch;
+            turns.joined_epoch = epoch;
             shared.throttle.join_measure(shared, epoch);
             continue;
         }
@@ -605,12 +863,12 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         }
         let spin_for =
             NanoDuration(shared.tunables.spin_ns[family.index()].load(Ordering::Relaxed));
-        let may_spin = searching
+        let may_spin = turns.searching
             || shared.sleep.searching(family)
                 < shared.tunables.max_searching[family.index()].load(Ordering::Relaxed);
         if may_spin && spin_for.0 > 0 {
-            if !searching {
-                searching = true;
+            if !turns.searching {
+                turns.searching = true;
                 shared.sleep.begin_search(family);
             }
             let occupant = slot.occupant();
@@ -625,8 +883,8 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
                 continue;
             }
         }
-        if searching {
-            searching = false;
+        if turns.searching {
+            turns.searching = false;
             stop_searching(
                 shared,
                 family,
@@ -657,18 +915,18 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         // point 8).
         shared
             .graphs
-            .at_rest(shared, place, &mut stage.graphs, false);
-        arena.end_stage(None);
-        let rest = sleep(shared, place, family, &seeker, joined_epoch);
-        searching = rest.woken;
+            .at_rest(shared, place, &mut turns.stage.graphs, false);
+        turns.arena.end_stage(None);
+        let rest = sleep(shared, place, family, &turns.seeker, turns.joined_epoch);
+        turns.searching = rest.woken;
         if rest.declined && !rest.woken {
             // It declined to sleep — work seen, a departure, the stop: it counts again as
             // searching, so that leaving from here passes the wake on.
             shared.sleep.begin_search(family);
-            searching = true;
+            turns.searching = true;
         }
         // It left the role of keeper; whether it hands it over is decided when it finds work.
-        left_keeper = rest.kept_time;
+        turns.left_keeper = rest.kept_time;
         // Woken, it goes back to work: a worker of service the stop did not wait for leaves
         // here, without running what was due nor anything else.
         if family == Family::Service && leaves_rest_into_stop(shared, slot) {
@@ -676,42 +934,16 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         }
         if let Some((kind, payload)) = rest.due {
             // Its own pose of the next deadline wakes nobody: it sees it when it sleeps again,
-            // or hands the role over when it takes work (amendment 22 point 1).
+            // or hands the role over when it takes work (amendment 22 point 1). The mark is
+            // taken off as its guard falls, a panic of the timer included.
             shared.sleep.mark_returning_keeper(Some(place));
-            run_due(shared, place, &arena, kind, payload);
-            shared.sleep.mark_returning_keeper(None);
+            let returning = ReturningKeeper(&shared.sleep);
+            run_due(shared, place, &turns.arena, kind, payload);
+            drop(returning);
             // What the timers wrote in the arena goes, frame or not (amendment 24 point 1).
-            arena.end_stage(None);
+            turns.arena.end_stage(None);
         }
     }
-    // Leaving, it runs nothing more: a worker of service poses its mark first, so that a stop
-    // waits no longer for it — one that was at work when the stop came is waited for until
-    // its task ends, not until it leaves.
-    if family == Family::Service {
-        rests(shared, slot);
-    }
-    // Leaving while counted as searching: by the rule, the wake goes on if work waits. Not
-    // counted, a worker of service may have posted again, without a wake, the token of a job
-    // it would have taken itself (amendment 23 point 4): counted a moment, it leaves by the
-    // same rule.
-    if !searching && family == Family::Service {
-        shared.sleep.begin_search(family);
-        searching = true;
-    }
-    if searching {
-        stop_searching(shared, family, place, StopSearch::Leaving);
-    }
-    // The keeper of time that leaves — a reduction — gave the role back when it woke,
-    // counted as searching or not: the deadline left — one it posed itself without a wake
-    // after what was due, as well — goes to a worker of service asleep (amendment 11 point 1,
-    // amendment 22 point 1).
-    if left_keeper && family == Family::Service {
-        keeper_leaves(shared, place);
-    }
-    shared
-        .graphs
-        .at_rest(shared, place, &mut stage.graphs, true);
-    leave(shared, place, start.thread_place);
 }
 
 /// The look of a worker at the top of a turn (§3.15, §3.11): the stop, then its word of

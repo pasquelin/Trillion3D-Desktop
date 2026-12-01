@@ -125,9 +125,45 @@ pub(crate) fn serve_perf_hint(shared: &Shared) {
         return;
     }
     // Another owner serves it now: what is left waits for the next rest.
-    let Some(mut session) = shared.perf_hint.pop() else {
+    let Some(session) = shared.perf_hint.pop() else {
         return;
     };
+    // Back in its place as its guard falls, a panic of the sink included: the next rest
+    // serves it again (§3.24 « 1 bis »).
+    let mut held = SessionHeld {
+        shared,
+        session: Some(session),
+        returned: false,
+    };
+    if let Some(session) = held.session.as_mut() {
+        serve_session(shared, session);
+    }
+    held.returned = true;
+}
+
+/// The session taken out of its place by its owner, put back as it falls; unwound by a panic of
+/// the sink, it marks the thread with the number of that panic, a panic of the application.
+struct SessionHeld<'a> {
+    shared: &'a Shared,
+    session: Option<PerfHintSession>,
+    /// Whether the serving returned.
+    returned: bool,
+}
+
+impl Drop for SessionHeld<'_> {
+    fn drop(&mut self) {
+        if !self.returned {
+            crate::diagnostics::mark_application_panic();
+        }
+        if let Some(session) = self.session.take() {
+            // The queue of one place was emptied by the take: there is room.
+            let _ = self.shared.perf_hint.push(session);
+        }
+    }
+}
+
+/// The owner serves `session`: the reports, then a new sink, then the setting.
+fn serve_session(shared: &Shared, session: &mut PerfHintSession) {
     let mut state = PerfHintState::from_u8(shared.perf_hint_state.load(Ordering::Acquire));
     while let Some(message) = shared.perf_hint_inbox.pop() {
         let active = state == PerfHintState::Active;
@@ -168,6 +204,4 @@ pub(crate) fn serve_perf_hint(shared: &Shared) {
             .perf_hint_state
             .store(state.to_u8(), Ordering::Release);
     }
-    // The queue of one place was emptied by the pop above: there is room.
-    let _ = shared.perf_hint.push(session);
 }

@@ -611,6 +611,9 @@ impl Scheduler {
         provider: Box<dyn ThreadProvider>,
     ) -> Result<Scheduler, TaskError> {
         super::check::check_config(config)?;
+        // The hook of panics, always, whatever `task.panic.capture_backtrace` says: it counts
+        // the panics the frontier of a worker reads (§3.24 « 1 bis »). Once for the process.
+        crate::diagnostics::install_panic_hook();
         let (resolved, participants) = resolve_judged(
             config,
             &config.worker_rules,

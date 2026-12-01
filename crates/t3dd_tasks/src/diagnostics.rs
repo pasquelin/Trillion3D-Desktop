@@ -7,10 +7,10 @@
 //! their answer and may take the ordinary locks of the scheduler that serve off the frame (the
 //! list of the threads, the topology), never a lock of the path of a frame.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::backtrace::Backtrace;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use t3dd_alloc::CacheAligned;
 
@@ -132,6 +132,20 @@ pub(crate) struct TaskSignals {
     reread_asked: AtomicBool,
     /// The stacks of panics kept in the nodes for the pump, counted.
     stacks_kept: AtomicU64,
+    /// The stacks of the panics the frontier of a worker caught and wrote, kept for the pump:
+    /// pushed after a panic only, never on the path of a task.
+    worker_stacks: Mutex<Vec<WorkerStack>>,
+}
+
+/// The stack of a panic the frontier of a worker caught, kept for the pump, which resolves and
+/// writes it off the frame.
+pub(crate) struct WorkerStack {
+    /// The place of the worker.
+    pub(crate) place: usize,
+    /// Its family.
+    pub(crate) family: Family,
+    /// The stack, its symbols not resolved.
+    pub(crate) stack: Backtrace,
 }
 
 impl TaskSignals {
@@ -147,6 +161,7 @@ impl TaskSignals {
             report_interval_ns: AtomicU64::new(0),
             reread_asked: AtomicBool::new(false),
             stacks_kept: AtomicU64::new(0),
+            worker_stacks: Mutex::new(Vec::new()),
         };
         signals.configure(config);
         signals
@@ -186,6 +201,18 @@ impl TaskSignals {
     /// The stacks kept so far.
     pub(crate) fn stacks_kept(&self) -> u64 {
         self.stacks_kept.load(Ordering::Acquire)
+    }
+
+    /// Keeps the stack of a panic the frontier of a worker caught, for the pump. After a
+    /// panic only.
+    pub(crate) fn keep_worker_stack(&self, kept: WorkerStack) {
+        lock(&self.worker_stacks).push(kept);
+        self.stack_kept();
+    }
+
+    /// The stacks of the panics of the workers kept since the last call.
+    pub(crate) fn take_worker_stacks(&self) -> Vec<WorkerStack> {
+        core::mem::take(&mut *lock(&self.worker_stacks))
     }
 }
 
@@ -259,6 +286,13 @@ pub(crate) fn ask_reread(scheduler: &Scheduler) {
 /// The hook of panics is installed once, chained to the one before it.
 static PANIC_HOOK: OnceLock<()> = OnceLock::new();
 
+/// Fixed (format): the application mark of a thread no guard posed — a number the count of the
+/// panics never reaches.
+const NO_MARK: u64 = u64::MAX;
+
+/// Whether the journal said once already that a worker caught a panic the hook did not count.
+static UNCOUNTED_TOLD: AtomicBool = AtomicBool::new(false);
+
 thread_local! {
     /// The switch `task.panic.capture_backtrace` of the scheduler this thread runs for: set
     /// when a worker starts or a thread is attached, taken off when it leaves; none on any
@@ -267,14 +301,19 @@ thread_local! {
     /// The stack of the last panic of this thread, captured by the hook and taken by the one
     /// who reports the panic.
     static CAUGHT_STACK: RefCell<Option<Backtrace>> = const { RefCell::new(None) };
+    /// The panics of this thread the hook counted: the number of its last one.
+    static PANICS_COUNTED: Cell<u64> = const { Cell::new(0) };
+    /// The number of the panic a guard around a call to the code of the application saw cross
+    /// it, posed on the unwinding of that guard only; `NO_MARK` when none.
+    static APPLICATION_MARK: Cell<u64> = const { Cell::new(NO_MARK) };
 }
 
 /// Installs the hook of panics, once for the process, the hook that was there before still
-/// running after it: on a thread of a scheduler, it captures the stack where the panic
-/// happens when that scheduler's switch is on, without resolving its symbols (the standard
-/// library resolves them only when the stack is written), and writes the place of the stack
-/// at every panic — empty when the switch is off — so that a stack never outlives its panic.
-/// Off the frame (start, change of settings).
+/// running after it: it counts the panics of the thread, then, on a thread of a scheduler, it
+/// captures the stack where the panic happens when that scheduler's switch is on, without
+/// resolving its symbols (the standard library resolves them only when the stack is written),
+/// and writes the place of the stack at every panic — empty when the switch is off — so that a
+/// stack never outlives its panic. Off the frame (start, change of settings).
 pub(crate) fn install_panic_hook() {
     PANIC_HOOK.get_or_init(|| {
         let before = std::panic::take_hook();
@@ -287,6 +326,8 @@ pub(crate) fn install_panic_hook() {
 
 /// What the hook does on the thread that panics.
 fn capture_here() {
+    // The panic counted first, whatever the switch says: its number is what a guard poses.
+    let _ = PANICS_COUNTED.try_with(|count| count.set(count.get().saturating_add(1)));
     // A thread that ends has no place left: nothing is kept.
     let _ = CAPTURE_SWITCH.try_with(|switch| {
         let Ok(switch) = switch.try_borrow() else {
@@ -329,6 +370,61 @@ pub(crate) fn take_panic_stack() -> Option<Backtrace> {
         })
         .ok()
         .flatten()
+}
+
+/// The panics of this thread the hook counted so far: the number of its last one.
+pub(crate) fn panics_counted() -> u64 {
+    PANICS_COUNTED.try_with(Cell::get).unwrap_or(0)
+}
+
+/// A guard around a call to the code of the application is unwound by a panic: it marks the
+/// thread with the number of that panic, the last one counted (§3.24 « 1 bis »). On the
+/// unwinding only, out of line; two accesses local to the thread, nothing that can panic.
+#[cold]
+#[inline(never)]
+pub(crate) fn mark_application_panic() {
+    let number = panics_counted();
+    let _ = APPLICATION_MARK.try_with(|mark| mark.set(number));
+}
+
+/// Where a panic the frontier of a worker caught came from (§3.24 « 1 bis »).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum PanicSource {
+    /// The code of the application, behind a guard that gave back what the call held: the last
+    /// panic counted is the one the guard saw.
+    Application,
+    /// The code of the scheduler, or a site no guard covers.
+    Engine,
+}
+
+/// The frontier of a worker caught a panic: where it came from, by the count of the panics of
+/// the thread and the mark a guard left — believed only when its number is the last panic
+/// counted. `counted` holds the count at the frontier's last catch (at the birth of the worker
+/// before its first), and takes the count now. A count that did not move since says a panic
+/// the hook did not count — the hook was replaced without chaining the one before, or a panic
+/// was relaunched by `resume_unwind` away from where it was counted: no mark is believed, and
+/// the journal says it once. Two reads and a write local to the thread, then the mark cleared.
+pub(crate) fn caught_panic_source(counted: &mut u64) -> PanicSource {
+    let now = panics_counted();
+    let mark = APPLICATION_MARK
+        .try_with(|mark| mark.replace(NO_MARK))
+        .unwrap_or(NO_MARK);
+    let before = core::mem::replace(counted, now);
+    if now == before {
+        if !UNCOUNTED_TOLD.swap(true, Ordering::AcqRel) {
+            t3dd_journal::journal!(
+                error,
+                "task",
+                "a worker caught a panic the hook of panics of the scheduler did not count: the hook was replaced without chaining the one before it, or a panic was relaunched by `resume_unwind` away from where it was caught; no such panic is taken up, and the worker leaves; chain the hook before (`std::panic::take_hook`) in the one you set"
+            );
+        }
+        return PanicSource::Engine;
+    }
+    if mark == now {
+        PanicSource::Application
+    } else {
+        PanicSource::Engine
+    }
 }
 
 /// The scheduler the facade published with `registry`.

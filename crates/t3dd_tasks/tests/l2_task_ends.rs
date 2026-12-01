@@ -14,9 +14,9 @@ use l2_common::{one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, GraphError,
-    NativeThreads, NoThreads, OsThreadId, PerfHintSink, PerfHintState, PortId, RunInput,
-    RunOutcome, RunReport, Scheduler, SchedulerConfig, TaskContext, TaskError, TaskKind,
+    AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, Family, GraphError,
+    NativeThreads, NoThreads, OsThreadId, ParticipantIndex, PerfHintSink, PerfHintState, PortId,
+    RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, TaskContext, TaskError, TaskKind,
     TaskPayload, TaskSettings, TaskTraits, ThreadProvider, WaitReport,
 };
 
@@ -628,6 +628,360 @@ fn a_task_run_inline_that_panics_gives_its_slot_back() {
         assert!(pump_caught(&mut me), "the task inside did not panic");
         assert!(!pump_caught(&mut me));
         assert_eq!(scheduler.status().pool_in_use, 0);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A scheduler of `config` on counted threads, and the test thread attached as `Main`: it takes
+/// only its own box, so that every task posted runs on a worker.
+fn on_workers(
+    config: &SchedulerConfig,
+) -> Result<(Arc<Scheduler>, Bodies, AttachedThread), TaskError> {
+    let (scheduler, bodies) = counted(config)?;
+    let me = scheduler.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
+    Ok((scheduler, bodies, me))
+}
+
+/// A boxed task that notes the participant that runs it.
+fn noting(noted: &Arc<Mutex<Option<ParticipantIndex>>>) -> Body {
+    let noted = Arc::clone(noted);
+    Box::new(move |ctx| {
+        if let Ok(mut noted) = noted.lock() {
+            *noted = Some(ctx.participant());
+        }
+    })
+}
+
+/// CR2, on a worker: a task of the reserve that panics ends — whoever waits for it reads
+/// `task.task_panicked`.
+#[test]
+fn a_task_that_panics_on_a_worker_ends_and_its_waiter_reads_task_panicked() {
+    within(|| {
+        let (scheduler, _bodies, mut me) = on_workers(&workers(1, 0))?;
+        let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), panicking())?;
+        assert_eq!(me.wait_task(handle), Err(TaskError::TaskPanicked));
+        assert!(until(|| scheduler.status().pool_in_use == 0));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// CR2: one place of blocking task (`task.service.max_blocking = 1`); a blocking task panics on
+/// its worker, and the next blocking task runs and ends.
+#[test]
+fn a_blocking_task_that_panics_gives_its_blocking_place_back() {
+    within(|| {
+        let mut config = workers(1, 1);
+        config.max_blocking = Count::Set(1);
+        let (scheduler, _bodies, mut me) = on_workers(&config)?;
+        let blocking = TaskTraits {
+            blocking: true,
+            family: None,
+        };
+        let first = scheduler.spawn_boxed(Band::Deferred, blocking, panicking())?;
+        assert_eq!(me.wait_task(first), Err(TaskError::TaskPanicked));
+        let next = scheduler.spawn_boxed(Band::Deferred, blocking, Box::new(|_| {}))?;
+        assert_eq!(me.wait_task(next), Ok(WaitReport::Done));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// CR2: the one worker of frame survives a task of the application that panics — a task posted
+/// after runs, on the same participant, and no thread of the scheduler ended.
+#[test]
+fn a_worker_survives_a_panicking_task_and_keeps_its_place() {
+    within(|| {
+        let (scheduler, bodies, mut me) = on_workers(&workers(1, 0))?;
+        let before = Arc::new(Mutex::new(None));
+        let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), noting(&before))?;
+        assert_eq!(me.wait_task(handle), Ok(WaitReport::Done));
+        let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), panicking())?;
+        assert_eq!(me.wait_task(handle), Err(TaskError::TaskPanicked));
+        let after = Arc::new(Mutex::new(None));
+        let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), noting(&after))?;
+        assert_eq!(me.wait_task(handle), Ok(WaitReport::Done));
+        let read = |noted: &Arc<Mutex<Option<ParticipantIndex>>>| {
+            noted.lock().ok().and_then(|noted| *noted)
+        };
+        assert!(read(&before).is_some());
+        assert_eq!(
+            read(&after),
+            read(&before),
+            "another participant ran the task"
+        );
+        assert!(bodies.none_ended(), "the worker ended");
+        assert_eq!(scheduler.status().live_workers, 1);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// CR2: after a panic of the application taken up on its one worker, the stop returns and no
+/// worker is left.
+#[test]
+fn stop_after_a_caught_panic_returns() {
+    within(|| {
+        let (scheduler, bodies, mut me) = on_workers(&workers(1, 0))?;
+        let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), panicking())?;
+        assert_eq!(me.wait_task(handle), Err(TaskError::TaskPanicked));
+        drop(me);
+        let Ok(owned) = Arc::try_unwrap(scheduler) else {
+            panic!("the test holds the one handle of the scheduler");
+        };
+        assert_eq!(owned.stop().workers_left, 0);
+        assert!(bodies.all_ended(), "a thread of the scheduler never ended");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A sink of the performance hint whose first target panics; the targets after it are counted.
+struct PanickingSink {
+    opened: Arc<AtomicBool>,
+    targets: Arc<AtomicU32>,
+    panicked: bool,
+}
+
+impl PerfHintSink for PanickingSink {
+    fn open(&mut self, _threads: &[OsThreadId], _target_ns: u64) -> PerfHintState {
+        self.opened.store(true, Ordering::Release);
+        PerfHintState::Active
+    }
+
+    fn report_actual(&mut self, _work_ns: u64) {}
+
+    fn set_target(&mut self, _target_ns: u64) {
+        if !self.panicked {
+            self.panicked = true;
+            panic!("the sink of the test panics");
+        }
+        self.targets.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn close(&mut self) {}
+}
+
+/// The settings of the tests of the performance hint: `frame` workers of frame, one of service,
+/// the hint on, a period known.
+fn with_hint(frame: u32) -> SchedulerConfig {
+    let mut config = workers(frame, 1);
+    config.perf_hint = true;
+    config.initial_frame_period = Some(NanoDuration(16_666_667));
+    config
+}
+
+/// CR2: the sink of the performance hint panics once on the worker of service; its session goes
+/// back to its place, and the sink receives the next target.
+#[test]
+fn a_panicking_sink_of_the_hint_is_served_again() {
+    within(|| {
+        let (scheduler, bodies) = counted(&with_hint(1))?;
+        let opened = Arc::new(AtomicBool::new(false));
+        let targets = Arc::new(AtomicU32::new(0));
+        scheduler.set_perf_hint(Box::new(PanickingSink {
+            opened: Arc::clone(&opened),
+            targets: Arc::clone(&targets),
+            panicked: false,
+        }));
+        assert!(
+            until(|| opened.load(Ordering::Acquire)),
+            "the sink never opened"
+        );
+        let mut period = 16_666_667;
+        assert!(
+            until(|| {
+                period += 1;
+                scheduler.set_target_frame_period(NanoDuration(period));
+                targets.load(Ordering::Acquire) > 0
+            }),
+            "the sink was never served again"
+        );
+        assert!(bodies.none_ended(), "the worker of service ended");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// What a wait asked from the code of the application on the worker of service answered.
+type Answer = Arc<Mutex<Option<TaskError>>>;
+
+/// Notes the refusal of an attach of the calling thread to `scheduler`.
+fn note_attach_refusal(scheduler: &Weak<Scheduler>, answer: &Answer) {
+    if let Some(scheduler) = scheduler.upgrade() {
+        let refused = scheduler
+            .attach_current_thread(
+                AttachedRole::Participant("refused"),
+                CoreOccupancy::Sleeping,
+            )
+            .err();
+        if let Ok(mut answer) = answer.lock() {
+            *answer = refused;
+        }
+    }
+}
+
+/// A sink whose first target panics, and whose next target asks a wait.
+struct AskingSink {
+    scheduler: Weak<Scheduler>,
+    opened: Arc<AtomicBool>,
+    answer: Answer,
+    panicked: bool,
+}
+
+impl PerfHintSink for AskingSink {
+    fn open(&mut self, _threads: &[OsThreadId], _target_ns: u64) -> PerfHintState {
+        self.opened.store(true, Ordering::Release);
+        PerfHintState::Active
+    }
+
+    fn report_actual(&mut self, _work_ns: u64) {}
+
+    fn set_target(&mut self, _target_ns: u64) {
+        if !self.panicked {
+            self.panicked = true;
+            panic!("the sink of the test panics");
+        }
+        note_attach_refusal(&self.scheduler, &self.answer);
+    }
+
+    fn close(&mut self) {}
+}
+
+/// CR2 (h): after a panic of the sink on the worker of service, a wait the sink asks at a later
+/// rest is refused as a worker's (`task.wait_on_worker`), and a wait a task of that worker asks
+/// as a task's (`task.wait_inside_task`): the mark of the worker was put back.
+#[test]
+fn a_panicking_sink_restores_its_mark() {
+    within(|| {
+        let (scheduler, _bodies) = counted(&with_hint(0))?;
+        let opened = Arc::new(AtomicBool::new(false));
+        let from_sink: Answer = Arc::new(Mutex::new(None));
+        scheduler.set_perf_hint(Box::new(AskingSink {
+            scheduler: Arc::downgrade(&scheduler),
+            opened: Arc::clone(&opened),
+            answer: Arc::clone(&from_sink),
+            panicked: false,
+        }));
+        assert!(
+            until(|| opened.load(Ordering::Acquire)),
+            "the sink never opened"
+        );
+        let read = |answer: &Answer| answer.lock().ok().and_then(|answer| *answer);
+        let mut period = 16_666_667;
+        assert!(until(|| {
+            period += 1;
+            scheduler.set_target_frame_period(NanoDuration(period));
+            read(&from_sink).is_some()
+        }));
+        assert_eq!(read(&from_sink), Some(TaskError::WaitOnWorker));
+        let from_task: Answer = Arc::new(Mutex::new(None));
+        let (weak, noted) = (Arc::downgrade(&scheduler), Arc::clone(&from_task));
+        scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |_| note_attach_refusal(&weak, &noted)),
+        )?;
+        assert!(until(|| read(&from_task).is_some()));
+        assert_eq!(read(&from_task), Some(TaskError::WaitInsideTask));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A timer kind that panics.
+fn panic_due(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    panic!("a timer of the test panics");
+}
+
+static PANIC_DUE: TaskKind = TaskKind {
+    name: "test.panic_due",
+    run: panic_due,
+};
+
+/// The sleepers of the family of service.
+fn service_asleep(scheduler: &Scheduler) -> u32 {
+    let at = Family::ALL
+        .iter()
+        .position(|family| *family == Family::Service);
+    at.and_then(|at| scheduler.status().asleep.get(at).copied())
+        .unwrap_or(0)
+}
+
+/// CR2 (e): no worker of service; the test thread, an attached participant, keeps time. It waits
+/// for a task held on a worker of frame, parked among the sleepers of service, when another
+/// thread sets a deadline already past — which wakes it as a poster does, counted as searching
+/// —, and the timer it runs then panics out of its wait. Its count of search is given back, and
+/// a task posted for the service then wakes another participant asleep, which runs it.
+#[test]
+fn a_panic_out_of_a_wait_gives_its_search_back() {
+    within(|| {
+        let (scheduler, _bodies) = counted(&workers(2, 0))?;
+        let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        let (began, also_began) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let held =
+            scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), holder(&began, &release))?;
+        let other = scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            holder(&also_began, &release),
+        )?;
+        assert!(until(
+            || began.load(Ordering::Acquire) && also_began.load(Ordering::Acquire)
+        ));
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("keeper"), CoreOccupancy::Sleeping)?;
+        let setter = {
+            let scheduler = Arc::clone(&scheduler);
+            std::thread::spawn(move || {
+                if until(|| service_asleep(&scheduler) == 1) {
+                    scheduler.wake_service_at(
+                        scheduler.clock().now(),
+                        &PANIC_DUE,
+                        TaskPayload::default(),
+                    );
+                }
+            })
+        };
+        let waited = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| me.wait_task(held)));
+        assert!(waited.is_err(), "the timer did not panic out of the wait");
+        assert!(setter.join().is_ok());
+        assert!(
+            until(|| scheduler.status().searching == [0, 0]),
+            "a count of search was left: {:?}",
+            scheduler.status().searching
+        );
+        // Another participant asleep among the sleepers of service, waiting for the other task
+        // held: a task posted for the service wakes it.
+        let ran = Arc::new(AtomicBool::new(false));
+        let sleeper = {
+            let scheduler = Arc::clone(&scheduler);
+            std::thread::spawn(move || {
+                let mut other_me = scheduler.attach_current_thread(
+                    AttachedRole::Participant("sleeper"),
+                    CoreOccupancy::Sleeping,
+                )?;
+                other_me.wait_task(other)
+            })
+        };
+        assert!(until(|| service_asleep(&scheduler) == 1));
+        let noted = Arc::clone(&ran);
+        scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |_| noted.store(true, Ordering::Release)),
+        )?;
+        assert!(
+            until(|| ran.load(Ordering::Acquire)),
+            "the task posted for the service was never taken"
+        );
+        release.store(true, Ordering::Release);
+        assert!(matches!(sleeper.join(), Ok(Ok(WaitReport::Done))));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
