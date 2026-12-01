@@ -8,6 +8,7 @@
 //! is on the path of an image: its work is at its preparation and at the service it asks.
 
 use core::any::Any;
+use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ErrorMessage, HasErrorCode, HostProfile, MessageTemplate, NameKey};
@@ -546,6 +547,8 @@ impl ModuleDefinition for GpuModule {
             .unwrap_or_default();
         match self.open(&values, os_version, kept) {
             Ok(mut opened) => {
+                // What may fail is done on `Opened` whole: dropped, its device goes before its
+                // system.
                 let objects = ObjectService::new(context, &mut opened.device);
                 let allow_software = values.adapter.allow_software;
                 let adapter_count = facts::publish_device(
@@ -554,20 +557,23 @@ impl ModuleDefinition for GpuModule {
                     &opened.device,
                     allow_software,
                 )?;
+                let by = opened.by;
+                let live = Live {
+                    device: Arc::new(opened.device),
+                    system: opened.system,
+                    facts: context.facts_out().clone(),
+                    allow_software,
+                    adapter_count,
+                    objects,
+                };
                 let state = GpuState::open(
-                    &opened.system,
-                    &opened.device,
-                    opened.by,
+                    &live.system,
+                    &live.device,
+                    by,
                     context.opener().service_requester(),
                 );
                 Ok(Box::new(Prepared {
-                    live: Some(Live {
-                        opened,
-                        facts: context.facts_out().clone(),
-                        allow_software,
-                        adapter_count,
-                        objects,
-                    }),
+                    live: Some(live),
                     state,
                 }))
             }
@@ -585,9 +591,12 @@ impl ModuleDefinition for GpuModule {
 }
 
 /// A device open, and what its service needs: the outbox of the facts and what the count of
-/// the adapters was published as.
+/// the adapters was published as. The module alone owns the device, the state of its commands
+/// holding only a weak reference; declared first, it drops before the system that made it, on
+/// every end (a stop, a panic, the host dropped without a stop).
 struct Live {
-    opened: Opened,
+    device: Arc<GpuDevice>,
+    system: GpuSystem,
     facts: FactOutbox,
     allow_software: bool,
     adapter_count: u64,
@@ -599,7 +608,7 @@ impl Live {
     /// Reads the adapters again, as the reading `number` a command asked, and writes what it
     /// found in `state`; publishes the count again when it changed. Off the frame, at node S3.
     fn read_again(&mut self, state: &mut GpuState, number: u64) {
-        let Opened { device, system, .. } = &mut self.opened;
+        let Self { device, system, .. } = self;
         let reading = system.reread_adapters();
         if let Err(error) = &reading {
             journal!(
@@ -676,7 +685,7 @@ impl RunningModule for Running {
         _ctx: &mut ServiceContext<'_>,
     ) {
         if let Some(live) = &self.live {
-            carry_memory_setting(&live.opened.device, values);
+            carry_memory_setting(&live.device, values);
         }
     }
 
@@ -684,7 +693,7 @@ impl RunningModule for Running {
         let Some(live) = &mut self.live else {
             return;
         };
-        live.objects.serve(&live.opened.device);
+        live.objects.serve(&live.device);
         let Ok(mut state) = ctx.world.resource_mut::<GpuState>() else {
             return;
         };

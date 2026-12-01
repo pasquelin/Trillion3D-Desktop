@@ -3,6 +3,8 @@
 //! here when something changes (the installation, a new reading of the adapters), off the
 //! frame: a command reads a copy, and nothing is computed per image.
 
+use std::sync::{Arc, Weak};
+
 use t3dd_base::HasErrorCode;
 use t3dd_ecs::{Resource, ResourceSet};
 use t3dd_module::ServiceRequester;
@@ -103,6 +105,18 @@ pub(crate) struct GpuStatus {
     /// itself is read by `setting.fact.list`.
     #[reflect(trusted)]
     pub(crate) os_version: String,
+    /// The retirement of the objects of the device, read on it at the call.
+    pub(crate) retire: RetireStatus,
+}
+
+/// The retirement of the objects of the device, as `gpu.status` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.retire_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct RetireStatus {
+    /// The buffers and textures destroyed that wait on their views, which hold them until they
+    /// are destroyed too; 0 without a device.
+    pub(crate) waiting_on_views: u32,
 }
 
 /// One adapter, as `gpu.adapter.list` says it.
@@ -255,7 +269,8 @@ pub(crate) struct Asked {
 }
 
 /// The state of the module `gpu`, as its commands read it: what the device and the adapters
-/// were at the last change, and what the commands asked.
+/// were at the last change, what the commands asked, and the device itself, which the module
+/// alone owns.
 #[derive(Debug, Reflect, Resource)]
 #[reflect(name = "gpu.state")]
 pub(crate) struct GpuState {
@@ -264,6 +279,19 @@ pub(crate) struct GpuState {
     pub(crate) capabilities: CapabilityList,
     #[reflect(skip)]
     pub(crate) asked: Asked,
+    /// The device of the module, which a command reaches through it: a weak reference, taken
+    /// once at the preparation, that keeps nothing alive; `None` in a host that opens no device.
+    #[reflect(skip)]
+    device: Option<Weak<GpuDevice>>,
+}
+
+/// Why the state reaches no device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoDevice {
+    /// The host opens none (`gpu.headless = none`).
+    NotInThisHost,
+    /// The device of the module is closed: the module that owned it is gone.
+    Closed,
 }
 
 /// The resources of the module `gpu`, for the registry of the types of its world: its state.
@@ -287,14 +315,15 @@ impl GpuState {
             adapters: AdapterList::default(),
             capabilities: CapabilityList::default(),
             asked: Asked::default(),
+            device: None,
         }
     }
 
     /// The state of `device`, open on `system` as `opened` says, and `requester`, what asks
-    /// the service of the module.
+    /// the service of the module. It keeps a weak reference to `device`, which the module owns.
     pub(crate) fn open(
         system: &GpuSystem,
-        device: &GpuDevice,
+        device: &Arc<GpuDevice>,
         opened: OpenedBy,
         requester: ServiceRequester,
     ) -> Self {
@@ -311,6 +340,7 @@ impl GpuState {
                     code: code.as_str().to_owned(),
                 }),
                 os_version: os_version_text(opened.os_version),
+                retire: RetireStatus::default(),
             },
             adapters: AdapterList {
                 adapters: adapter_entries(system, device),
@@ -322,7 +352,27 @@ impl GpuState {
                 reread: 0,
                 requester: Some(requester),
             },
+            device: Some(Arc::downgrade(device)),
         }
+    }
+
+    /// The device of the module, while it is open: one atomic operation. The caller drops it
+    /// before it returns, and never keeps it.
+    pub(crate) fn device(&self) -> Result<Arc<GpuDevice>, NoDevice> {
+        self.device
+            .as_ref()
+            .ok_or(NoDevice::NotInThisHost)?
+            .upgrade()
+            .ok_or(NoDevice::Closed)
+    }
+
+    /// What `gpu.status` answers now: the copy written at the last change, what waits on its
+    /// views read on the device (0 without it).
+    pub(crate) fn status_now(&self) -> GpuStatus {
+        let mut status = self.status.clone();
+        status.retire.waiting_on_views =
+            self.device().map_or(0, |device| device.waiting_on_views());
+        status
     }
 
     /// Asks a new reading of the adapters: its number.

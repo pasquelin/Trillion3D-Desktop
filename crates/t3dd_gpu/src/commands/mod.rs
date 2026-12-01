@@ -151,7 +151,7 @@ mod set {
         example(args = "{}"),
     )]
     fn gpu_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<GpuStatus, CommandError> {
-        match ctx.with_module_state::<GpuState, _>(|state| state.status.clone()) {
+        match ctx.with_module_state::<GpuState, _>(|state| state.status_now()) {
             Ok(status) => Ok(status),
             Err(missing) => status_without_state(ctx.registry(), missing),
         }

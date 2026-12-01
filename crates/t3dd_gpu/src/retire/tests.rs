@@ -87,6 +87,57 @@ pub(crate) struct Probe {
     watch: Option<Arc<Watch>>,
     /// Where its devices stop a creation, when a test arms it.
     stop: Option<&'static CreationStop>,
+    /// What notes its drop, when a test reads the ends of its devices and its own.
+    ends: Option<EndNote>,
+}
+
+/// Fixed (test): what an `EndLog` says of a device dropped.
+pub(crate) const DEVICE_ENDED: &str = "device";
+/// Fixed (test): what an `EndLog` says of a system dropped, through the backend it held.
+pub(crate) const SYSTEM_ENDED: &str = "system";
+
+/// What a test reads of the ends of the devices of a `Probe` and of the `Probe` itself, the
+/// backend its system holds: what dropped, in its order; and the service point of a device that
+/// panics when the test asks it.
+pub(crate) struct EndLog {
+    ended: Mutex<Vec<&'static str>>,
+    panic_at_service: AtomicBool,
+}
+
+impl EndLog {
+    /// A log with nothing ended.
+    pub(crate) const fn new() -> Self {
+        Self {
+            ended: Mutex::new(Vec::new()),
+            panic_at_service: AtomicBool::new(false),
+        }
+    }
+
+    /// What dropped since the last call, in its order.
+    pub(crate) fn taken(&self) -> Vec<&'static str> {
+        core::mem::take(&mut *self.ended.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The next service point of a device panics.
+    pub(crate) fn panic_at_next_service(&self) {
+        self.panic_at_service.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Notes in its log, as it drops, the end of what holds it.
+struct EndNote {
+    log: &'static EndLog,
+    what: &'static str,
+}
+
+impl Drop for EndNote {
+    fn drop(&mut self) {
+        self.log
+            .ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(self.what);
+    }
 }
 
 /// Where the next creation of a view or of a placed resource of a device of `Probe` stops, once
@@ -215,6 +266,10 @@ impl GpuBackend for Probe {
             openings: Arc::clone(&self.openings),
             watch: self.watch.clone(),
             stop: self.stop,
+            ends: self.ends.as_ref().map(|note| EndNote {
+                log: note.log,
+                what: DEVICE_ENDED,
+            }),
         }))
     }
 
@@ -233,6 +288,7 @@ struct ProbeDevice {
     openings: Arc<AtomicU32>,
     watch: Option<Arc<Watch>>,
     stop: Option<&'static CreationStop>,
+    ends: Option<EndNote>,
 }
 
 impl DeviceBackend for ProbeDevice {
@@ -327,6 +383,11 @@ impl ObjectBackend for ProbeDevice {
     }
 
     fn service(&self) {
+        if let Some(note) = &self.ends
+            && note.log.panic_at_service.swap(false, Ordering::SeqCst)
+        {
+            panic!("the service point of the device panics, as the test asks");
+        }
         self.inner.service();
     }
 
@@ -410,6 +471,7 @@ impl Probe {
             openings: Arc::default(),
             watch: None,
             stop: None,
+            ends: None,
         }
     }
 }
@@ -430,6 +492,19 @@ pub(crate) fn budget_read_from(budget: &'static AtomicU64) -> Probe {
 pub(crate) fn stopped_at(stop: &'static CreationStop) -> Probe {
     Probe {
         stop: Some(stop),
+        ..Probe::forwarding()
+    }
+}
+
+/// The reference backend over one simulated adapter of Vulkan's column, whose drop and those
+/// of its devices `log` notes: what a module of the tests opens, for a test that reads the
+/// order in which a device and its system end.
+pub(crate) fn ends_noted_in(log: &'static EndLog) -> Probe {
+    Probe {
+        ends: Some(EndNote {
+            log,
+            what: SYSTEM_ENDED,
+        }),
         ..Probe::forwarding()
     }
 }
