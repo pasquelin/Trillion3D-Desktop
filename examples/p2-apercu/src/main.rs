@@ -56,6 +56,9 @@ mod picker;
 mod presenter;
 #[cfg(target_os = "macos")]
 mod sample_data;
+// The menu of a right click on a row of the tree of the scene.
+#[cfg(target_os = "macos")]
+mod scene_menu;
 #[cfg(target_os = "macos")]
 mod selftest;
 #[cfg(target_os = "macos")]

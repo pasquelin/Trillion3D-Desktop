@@ -46,6 +46,11 @@ cargo run --release -p p2-apercu -- --self-test
   a control, a small window of the system without a frame, drawn by the preview and that the
   pointer goes through, says what the control does (else its name) and its shortcut in brackets;
   it goes when the pointer leaves, at a press, at a key.
+- **The menu of a right click on a row of the tree** (`src/scene_menu.rs`): the row is chosen,
+  and the menu opens under the pointer, a window of the system as every menu; its eighteen lines
+  are those of the style, in its order. Rename, frame, hide or show, and delete play the commands
+  below; the others are greyed, and the bubble of each line says what it does or that the engine
+  has it not yet.
 
 The scene at the opening is five entities of the ECS: Floor, Box, DirectionalLight, AmbientLight
 and Camera, each with a kind (`apercu.kind`) that gives its icon. The view draws a sky in a
@@ -73,14 +78,14 @@ yet).
 | Command | Plays |
 |---|---|
 | `preview.selection.set`, `.clear` | a click in the view or on a row of the tree; Escape |
-| `preview.entity.create`, `.remove` | the « + » of the rail, the cube of the palette, N; Delete |
+| `preview.entity.create`, `.remove` | the « + » of the rail, the cube of the palette, N; Delete, « Supprimer » of the menu of a row of the tree |
 | `preview.position.set`, `preview.entity.move` | a drag on an axis of the actor chosen (its moves, then one step of undo) |
 | `preview.colour.set`, `preview.colour_shown.set` | the field of the colour in the properties: its picker, a window of its own (the colour shown as it changes, then one step of undo), or its value typed |
-| `preview.visibility.set` | the eye of a row of the tree, the switch of the properties |
-| `preview.entity_name.set` | F2 on a row of the tree: its name typed over, kept by Enter or a press elsewhere, left by Escape |
+| `preview.visibility.set` | the eye of a row of the tree, the switch of the properties, « Masquer l’objet » or « Afficher l’objet » of the menu of a row |
+| `preview.entity_name.set` | F2 on a row of the tree, or « Renommer l’objet » of its menu: its name typed over, kept by Enter or a press elsewhere, left by Escape |
 | `preview.edit.undo`, `.redo` | Cmd+Z, Cmd+Shift+Z |
 | `preview.camera.move`, `.restore` | a drag in the view, the wheel, A D W S Z X; C |
-| `preview.camera_target.set` | Enter on a row of the tree: the camera frames its actor |
+| `preview.camera_target.set` | Enter on a row of the tree, or « Cadrer la sélection » of its menu: the camera frames its actor |
 | `preview.tool.set` | the tools of the column, V and M |
 | `preview.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
 | `preview.scroll.move`, `preview.folder.set`, `preview.sort.set` | the wheel over the tree, a row of the files, their order |

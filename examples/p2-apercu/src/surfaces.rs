@@ -41,6 +41,8 @@ pub(crate) enum Owner {
     LogBar,
     /// The menu of the chooser of the project.
     Project,
+    /// The menu of a right click on a row of the tree of the scene.
+    SceneMenu,
     /// The menu of the tabs of the documents that do not fit in their band.
     Tabs,
     /// The flyout of a face of the status bar, by its place.
@@ -220,6 +222,12 @@ impl SurfaceHost {
         self.shown.map_or((0, 0), |shown| {
             self.drawn.unwrap_or((shown.placed.w, shown.placed.h))
         })
+    }
+
+    /// Where the pointer is over the surface shown, in its pixels, if it is over it.
+    pub(crate) fn pointer(&self) -> Option<(f64, f64)> {
+        self.shown?;
+        self.pane.as_ref().and_then(|(pane, _)| pane.cursor)
     }
 
     /// The window of the surface shown, to hear the pointer over it.

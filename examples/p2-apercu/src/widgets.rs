@@ -149,7 +149,7 @@ pub(crate) use file_name::FileNameField;
 pub(crate) use folders::{FolderColumns, FolderTree};
 pub(crate) use form::{Form, FormField, FormKind, FormValue};
 pub(crate) use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
-pub(crate) use menu::{Level, MenuEntry, MenuItem};
+pub(crate) use menu::{Level, Menu, MenuEntry, MenuItem};
 pub(crate) use menu_button::MenuButton;
 pub(crate) use model::{ModelChoice, ModelIntent, Models};
 pub(crate) use name::draw_unsaved_mark;

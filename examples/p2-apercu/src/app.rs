@@ -1155,6 +1155,12 @@ impl Running {
         {
             return Some((Owner::Project, surface, false));
         }
+        if self.inputs.scene_menu.is_open() {
+            let lines = self.scene_lines();
+            if let Some(surface) = self.inputs.scene_menu.surface(setup, &lines) {
+                return Some((Owner::SceneMenu, surface, false));
+            }
+        }
         for (place, bar) in (0..).zip(&self.inputs.bars) {
             let Some(rect) = self.ui.rect_of(Hit::Bar(place)) else {
                 continue;
@@ -1340,14 +1346,15 @@ impl Running {
         self.sub_surface
             .follow((event_loop, &mut self.gpu, main), opener, sub)?;
         self.sub_surface.request();
-        // The bubble of help of the control under the pointer, once it has rested there; never
-        // while a list or a menu is open over the content.
+        // The bubble of help of the control under the pointer, once it has rested there; while a
+        // list or a menu is open over the content, only that of the line of a menu under the
+        // pointer that has one.
         let now = self.now_ms();
         let mut tooltip = std::mem::replace(&mut self.tooltip, widgets::Tooltip::ASIDE);
-        let asked = if self.surface.owner().is_some() {
-            None
-        } else {
-            tip_asked(self.tip_sources())
+        let asked = match self.surface.owner() {
+            None => tip_asked(self.tip_sources()),
+            Some(Owner::SceneMenu) => self.scene_menu_tip(),
+            Some(_) => None,
         };
         tooltip.follow(asked.map(|(anchor, ..)| anchor), now);
         let shown = asked.and_then(|(_, placement, tip, in_settings)| {
@@ -1492,6 +1499,15 @@ impl Running {
                         .project_menu
                         .event_surface(at, &look, &lines[..count], size);
                 self.take_project(intent);
+            }
+            Some(Owner::SceneMenu) => {
+                let lines = self.scene_lines();
+                let look = self.inputs.look;
+                let intent =
+                    self.inputs
+                        .scene_menu
+                        .event_surface((level, event), &look, &lines, size);
+                self.take_scene_menu(intent);
             }
             Some(Owner::Bar(place)) => {
                 let rect = self
@@ -1645,6 +1661,10 @@ impl Running {
                     .project_menu
                     .surface_cursor((level, &look), &lines[..count], at)
             }
+            Some(Owner::SceneMenu) => {
+                let lines = self.scene_lines();
+                self.inputs.scene_menu.cursor_at((level, &look), &lines, at)
+            }
             Some(Owner::Bar(place)) => {
                 let rect = self
                     .ui
@@ -1755,6 +1775,16 @@ impl Running {
                     |canvas, size| {
                         let lines = &lines[..count];
                         menu.draw_surface((level, canvas), setup, lines, size);
+                    },
+                )
+            }
+            Some(Owner::SceneMenu) => {
+                let lines = self.scene_lines();
+                let menu = &self.inputs.scene_menu;
+                host_of(level, &mut self.surface, &mut self.sub_surface).draw(
+                    (&mut self.gpu, main),
+                    |canvas, size| {
+                        menu.draw_surface((level, canvas), setup, &lines, size);
                     },
                 )
             }
@@ -1947,6 +1977,82 @@ impl Running {
                 Some(shell::ProjectAsk::Folder) => self.file_asked = Some(FileAsk::Project),
                 None => {}
             }
+        }
+        self.layer_stale = true;
+        self.woken = true;
+    }
+
+    /// The lines of the menu of a right click on a row of the tree, for the actor of its row: the
+    /// line that hides it or shows it, the tick of the lock of its moves.
+    fn scene_lines(&self) -> [widgets::MenuEntry<'static>; crate::scene_menu::LINE_COUNT] {
+        let entity = self.inputs.scene_menu_for;
+        let state = crate::scene_menu::SceneState {
+            shown: entity
+                .and_then(|entity| self.tree_rows.shown(entity))
+                .unwrap_or(true),
+            locked: entity.is_some_and(|entity| (0..3).all(|axis| self.axis_held(entity, axis))),
+        };
+        crate::scene_menu::lines(self.language, state)
+    }
+
+    /// The bubble of the line of the menu of a right click on the tree under the pointer, if the
+    /// pointer is over the menu and the line has one.
+    fn scene_menu_tip(
+        &self,
+    ) -> Option<(
+        widgets::Rect,
+        widgets::Placement,
+        widgets::Tip<'static>,
+        bool,
+    )> {
+        let placed = self.surface.placed()?;
+        let pointer = self.surface.pointer()?;
+        let lines = self.scene_lines();
+        let size = self.surface.size();
+        menu_line_tip(
+            &self.inputs.scene_menu,
+            &self.inputs.look,
+            &lines,
+            (placed, size, pointer),
+        )
+    }
+
+    /// A right click on the row `index` of the tree at `point`: the row of an actor is chosen
+    /// unless it already is, and its menu opens under the pointer; the root and the room under
+    /// the rows open none.
+    fn open_scene_menu(&mut self, index: Option<usize>, point: (i64, i64)) {
+        let Some(entity) = index.and_then(|index| self.tree_rows.entity(index)) else {
+            return;
+        };
+        if self.session.editor.chosen != Some(entity) {
+            self.call(Action::Choose(entity), Source::Mouse);
+        }
+        self.inputs.scene_menu_for = Some(entity);
+        self.inputs.scene_menu.open_at(point);
+        self.woken = true;
+    }
+
+    /// What the menu of a right click on a row of the tree meant: a line chosen plays its command
+    /// on the actor of its row.
+    fn take_scene_menu(&mut self, intent: Intent) {
+        let entity = self.inputs.scene_menu_for;
+        if !self.inputs.scene_menu.is_open() {
+            self.inputs.scene_menu_for = None;
+        }
+        let (Intent::Chosen(line), Some(entity)) = (intent, entity) else {
+            return;
+        };
+        match crate::scene_menu::ask(line) {
+            Some(crate::scene_menu::SceneAsk::Rename) => self.start_rename(entity),
+            Some(crate::scene_menu::SceneAsk::Frame) => {
+                self.call(Action::Frame(entity), Source::Menu);
+            }
+            Some(crate::scene_menu::SceneAsk::Show) => {
+                let shown = self.tree_rows.shown(entity).unwrap_or(true);
+                self.call(Action::Show(entity, !shown), Source::Menu);
+            }
+            Some(crate::scene_menu::SceneAsk::Remove) => self.call(Action::Remove, Source::Menu),
+            None => {}
         }
         self.layer_stale = true;
         self.woken = true;
@@ -2784,6 +2890,23 @@ impl Running {
         if self.inputs.renaming.is_some() && self.give_rename(rect.control(), event) {
             return true;
         }
+        // The menu of a right click open: the keys go to it; a press, the wheel or the loss of
+        // the focus close it (the press then plays where it was given again), and a right click
+        // closes it and opens the menu of its own row.
+        if self.inputs.scene_menu.is_open() {
+            let lines = self.scene_lines();
+            let intent = self.inputs.scene_menu.event_opener(event, &lines);
+            self.take_scene_menu(intent);
+            if matches!(
+                event,
+                widgets::Event::Key(..)
+                    | widgets::Event::Down(..)
+                    | widgets::Event::Wheel(..)
+                    | widgets::Event::FocusLost
+            ) {
+                return true;
+            }
+        }
         let look = self.inputs.look;
         let before = self.inputs.tree;
         let branches = panels::SceneBranches {
@@ -2843,6 +2966,7 @@ impl Running {
                 }
             }
             widgets::TreeIntent::Remove => self.call(Action::Remove, source),
+            widgets::TreeIntent::Menu(index, point) => self.open_scene_menu(index, point),
             // F2 with no row walked to by the tree: the entity chosen, from the view.
             widgets::TreeIntent::None
                 if matches!(event, widgets::Event::Key(widgets::Key::Rename, _)) =>
@@ -4764,6 +4888,30 @@ impl App {
         }
     }
 
+    /// A right click in the main window: the tree of the scene under it takes it (the menu of its
+    /// row), and the focus with it; elsewhere it ends the edit of the control that had the focus
+    /// (which keeps what was typed), and plays nothing.
+    fn right_button(&mut self) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let Some(at) = running.cursor else {
+            return;
+        };
+        running.woken = true;
+        let point = (at.0 as f32, at.1 as f32);
+        let mods = mods_of(running.modifiers);
+        let under = running.ui.at(at);
+        if running.focus.is_some() && running.focus != under {
+            running.give_focused(widgets::Event::FocusLost);
+            running.focus = None;
+        }
+        if under == Some(Hit::Tree) {
+            running.focus = Some(Hit::Tree);
+            running.give_tree(widgets::Event::Secondary(point, mods));
+        }
+    }
+
     /// An event of the window of settings, a window of the system of its own: the pointer, the
     /// buttons, the wheel and the keys go to its content; its button that closes is Cancel; it
     /// draws when it changed.
@@ -6303,6 +6451,37 @@ fn tip_asked(
     ))
 }
 
+/// The bubble of the line of `menu` (showing `lines`) under `pointer`, in the pixels of its
+/// surface `size` large, which lies at `placed` in the window that opened it: where the line lies
+/// in that window, the bubble at its right, and what it says; none over a line without words for
+/// it, a rule or a margin.
+fn menu_line_tip(
+    menu: &widgets::Menu,
+    look: &widgets::Look,
+    lines: &[widgets::MenuEntry<'static>],
+    (placed, size, pointer): (widgets::Rect, (i64, i64), (f64, f64)),
+) -> Option<(
+    widgets::Rect,
+    widgets::Placement,
+    widgets::Tip<'static>,
+    bool,
+)> {
+    let point = (pointer.0 as f32, pointer.1 as f32);
+    let (index, row) = menu.line_at(look, lines, (size, point))?;
+    let widgets::MenuEntry::Item(item) = lines.get(index).copied()? else {
+        return None;
+    };
+    (!item.tip.is_empty()).then(|| {
+        let anchor = widgets::Rect::new(placed.x + row.x, placed.y + row.y, row.w, row.h);
+        let tip = widgets::Tip {
+            name: item.label,
+            shortcut: "",
+            explains: item.tip,
+        };
+        (anchor, widgets::Placement::Right, tip, false)
+    })
+}
+
 /// The side of the piece `hit` at `anchor` its bubble of help sits at: a button of a rail at its
 /// side, the settings of the header at its left (at the end of the window), any other under it.
 fn placement_of(zones: &Zones, hit: Hit, anchor: crate::ui::Rect) -> widgets::Placement {
@@ -6623,6 +6802,11 @@ impl ApplicationHandler<Wake> for App {
                 button: MouseButton::Left,
                 ..
             } => self.left_button(state),
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => self.right_button(),
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::RedrawRequested => self.draw_or_fail(event_loop),
             // Drawn at once at the new size: while the system resizes the window by hand, it
@@ -6932,6 +7116,41 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_of_the_menu_of_the_tree_says_at_its_right_what_it_does_or_why_it_waits() {
+        let look = widgets::Look::chart(1.0);
+        let state = crate::scene_menu::SceneState {
+            shown: true,
+            locked: false,
+        };
+        let lines = crate::scene_menu::lines(Language::French, state);
+        let mut menu = widgets::Menu::default();
+        menu.open_at((500, 200));
+        let size = (360, 600);
+        let placed = widgets::Rect::new(500, 200, size.0, size.1);
+        let step = look.control + look.menu_gap;
+        let at_line = |line: i64| (100.0, (look.menu_padding + line * step + 4) as f64);
+        let Some((anchor, placement, tip, in_settings)) =
+            menu_line_tip(&menu, &look, &lines, (placed, size, at_line(1)))
+        else {
+            panic!("a bubble over « Couper »");
+        };
+        assert_eq!(tip.name, "Couper");
+        assert_eq!(tip.explains, "pas encore dans le moteur");
+        assert_eq!(placement, widgets::Placement::Right);
+        assert!(!in_settings);
+        // The line where it lies in the main window: the menu's place, plus the line's.
+        assert_eq!(anchor.x, 500 + look.menu_padding);
+        assert_eq!(anchor.y, 200 + look.menu_padding + step);
+        assert_eq!(anchor.h, look.control);
+        let rename = menu_line_tip(&menu, &look, &lines, (placed, size, at_line(0)));
+        assert_eq!(
+            rename.map(|(_, _, tip, _)| tip.explains),
+            Some(Label::RenameObjectHelp.text(Language::French))
+        );
+        assert!(menu_line_tip(&menu, &look, &lines, (placed, size, (-5.0, 10.0))).is_none());
+    }
 
     #[test]
     fn a_button_of_the_status_bar_keeps_the_arrow_as_the_web_editor_s_and_a_rail_s_does_not() {

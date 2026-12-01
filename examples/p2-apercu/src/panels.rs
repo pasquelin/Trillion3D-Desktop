@@ -1319,6 +1319,14 @@ impl TreeRows {
         self.rows.get(at).map(|(entity, _)| *entity)
     }
 
+    /// Whether the view draws `entity`, if its row was read.
+    pub(crate) fn shown(&self, entity: EntityHandle) -> Option<bool> {
+        self.rows
+            .iter()
+            .find(|(read, _)| *read == entity)
+            .map(|(_, seen)| seen.shown)
+    }
+
     /// The rows of the tree read: their indices in the tree, and their entities.
     pub(crate) fn read(&self) -> impl Iterator<Item = (usize, EntityHandle)> + '_ {
         (self.first + 1..).zip(self.rows.iter().map(|(entity, _)| *entity))

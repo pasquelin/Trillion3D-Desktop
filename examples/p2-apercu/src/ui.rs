@@ -355,6 +355,9 @@ pub(crate) struct Inputs {
     /// The entity of the tree whose name is being typed over, if one, and its name typed over.
     pub(crate) renaming: Option<EntityHandle>,
     pub(crate) rename: widgets::NameEdit,
+    /// The menu of a right click on a row of the tree, and the entity of its row.
+    pub(crate) scene_menu: widgets::Menu,
+    pub(crate) scene_menu_for: Option<EntityHandle>,
     /// The trail of folders at the foot of the content browser.
     pub(crate) crumbs: widgets::Crumbs,
     /// The fields of a file of the panels (the sky of the scene, the files of the game mode), by
@@ -429,6 +432,8 @@ impl Inputs {
             tree_first: 0,
             renaming: None,
             rename: widgets::NameEdit::new(crate::swarm::NAME_BYTES),
+            scene_menu: widgets::Menu::default(),
+            scene_menu_for: None,
             crumbs: widgets::Crumbs::default(),
             bars: std::array::from_fn(|_| widgets::BrowserBar::new(SEARCH_BYTES)),
             files_grid: false,

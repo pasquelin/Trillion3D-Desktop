@@ -804,6 +804,48 @@ fn the_arrow_of_a_line_that_opens_a_submenu_is_in_the_muted_ink_of_a_shortcut() 
 }
 
 #[test]
+fn a_menu_of_a_right_click_hangs_from_the_pointer_and_names_the_line_under_it_greyed_or_not() {
+    use super::menu::Menu;
+    use super::surface::Side;
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    const LINES: [MenuEntry<'static>; 3] = [
+        MenuEntry::Item(MenuItem::new("Renommer l’objet")),
+        MenuEntry::Separator,
+        MenuEntry::Item(MenuItem {
+            disabled: true,
+            tip: "pas encore dans le moteur",
+            ..MenuItem::new("Couper")
+        }),
+    ];
+    let mut menu = Menu::default();
+    menu.open_at((300, 120));
+    let Some(surface) = menu.surface((&text, &look), &LINES) else {
+        panic!("the menu is open");
+    };
+    // The point itself, at the top left of the menu, nothing between.
+    assert_eq!(surface.anchor, Rect::new(300, 120, 0, 0));
+    assert_eq!((surface.side, surface.gap), (Side::Below, 0));
+    let size = surface.size;
+    let pad = look.menu_padding;
+    let middle = |top: i64| ((size.0 / 2) as f32, (top + look.control / 2) as f32);
+    let first = menu.line_at(&look, &LINES, (size, middle(pad)));
+    assert_eq!(first.map(|(index, _)| index), Some(0));
+    let rule = pad + look.control + look.menu_gap;
+    assert_eq!(
+        menu.line_at(&look, &LINES, (size, ((size.0 / 2) as f32, rule as f32))),
+        None,
+        "a rule names no line"
+    );
+    let greyed_top = rule + 2 * pad + look.edge + look.menu_gap;
+    let Some((index, row)) = menu.line_at(&look, &LINES, (size, middle(greyed_top))) else {
+        panic!("the greyed line is named too");
+    };
+    assert_eq!(index, 2);
+    assert_eq!(row.y, greyed_top);
+    assert_eq!(menu.line_at(&look, &LINES, (size, (-1.0, 1.0))), None);
+}
+
+#[test]
 fn a_menu_shows_the_hand_over_a_line_not_allowed_over_a_greyed_one_and_the_status_bar_the_arrow() {
     use super::menu::Menu;
     let look = Look::chart(1.0);

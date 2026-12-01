@@ -1,6 +1,7 @@
 //! The floating list, written once for every list that opens: the menu under a button, the
-//! submenu, the list of a field that chooses (a select). The menu of a right click is the
-//! system's: its lines ([`MenuEntry`]) are what a control gives the host for it.
+//! submenu, the list of a field that chooses (a select), the menu of a right click at the pointer.
+//! A line may carry the words of its bubble of help, which the host shows once the pointer rests
+//! on it ([`Menu::line_at`]).
 //!
 //! Lines the height of a control, each with, from its start, a column of ticks, a column of
 //! glyphs (each column only in a list where a line uses it), its label, its shortcut at the end,
@@ -38,6 +39,9 @@ pub(crate) struct MenuItem<'a> {
     pub(crate) tick: Option<bool>,
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
+    /// What its bubble of help says once the pointer rests on it (what it does, or why it cannot
+    /// be played); empty for none.
+    pub(crate) tip: &'a str,
 }
 
 impl<'a> MenuItem<'a> {
@@ -49,6 +53,7 @@ impl<'a> MenuItem<'a> {
             icon: None,
             tick: None,
             disabled: false,
+            tip: "",
         }
     }
 }
@@ -143,6 +148,9 @@ enum Anchor {
     /// At the right of a control (a tool of a bar in a column), at its left when the room is
     /// short.
     Beside(Rect),
+    /// Under the point of a right click, its top left there; turned to the other side of the
+    /// point at an edge of the screen.
+    At((i64, i64)),
 }
 
 /// Which surface of a menu: its list, or the submenu open from it.
@@ -445,6 +453,34 @@ impl Menu {
         };
     }
 
+    /// Opens the list under `point` (a right click), nothing lit.
+    pub(crate) fn open_at(&mut self, point: (i64, i64)) {
+        *self = Self {
+            anchor: Some(Anchor::At(point)),
+            page: self.page,
+            ..Self::default()
+        };
+    }
+
+    /// The line of the list of `lines` under `point` of its surface, `size` large, and where it
+    /// lies there: a greyed line too, whose bubble says why it cannot be played. `None` over a
+    /// rule, a margin, or off the list.
+    pub(crate) fn line_at<L: Lines + ?Sized>(
+        &self,
+        look: &Look,
+        lines: &L,
+        (size, point): ((i64, i64), (f32, f32)),
+    ) -> Option<(usize, Rect)> {
+        let view = self.view(look, lines, Rect::new(0, 0, size.0, size.1));
+        if !view.rect.contains(point) {
+            return None;
+        }
+        seen(look, lines, view)
+            .find(|(.., row)| row.contains(point))
+            .filter(|(_, entry, _)| !matches!(entry, MenuEntry::Separator))
+            .map(|(index, _, row)| (index, row))
+    }
+
     /// Whether it is open.
     pub(crate) fn is_open(&self) -> bool {
         self.anchor.is_some()
@@ -468,6 +504,11 @@ impl Menu {
             Anchor::Beside(control) => list_surface(
                 look,
                 (control, Side::Right, look.menu_gap),
+                (width, height.min(look.menu_most)),
+            ),
+            Anchor::At((x, y)) => list_surface(
+                look,
+                (Rect::new(x, y, 0, 0), Side::Below, 0),
                 (width, height.min(look.menu_most)),
             ),
         })

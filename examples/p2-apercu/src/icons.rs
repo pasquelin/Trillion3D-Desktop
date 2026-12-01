@@ -208,12 +208,26 @@ pub(crate) enum Icon {
     CropFree,
     /// Isolating: an eye, a tick at its lower right.
     EyeCheck,
+    /// Renaming: a pencil over a line.
+    Rename,
+    /// Cutting: a pair of scissors.
+    Scissors,
+    /// The clipboard: a board, its clip at the top.
+    Clipboard,
+    /// What hangs under a row at every level: a branch going down by steps.
+    Descendants,
+    /// The same kind: dots in a square.
+    DotGrid,
+    /// Finding among the files: a folder, a lens over its corner.
+    FolderSearch,
+    /// Piloting: an airplane seen from above.
+    Airplane,
 }
 
 impl Icon {
     /// Every icon, in order: the tests draw each.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 91] = [
+    pub(crate) const ALL: [Self; 98] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -305,6 +319,13 @@ impl Icon {
         Self::Copy,
         Self::CropFree,
         Self::EyeCheck,
+        Self::Rename,
+        Self::Scissors,
+        Self::Clipboard,
+        Self::Descendants,
+        Self::DotGrid,
+        Self::FolderSearch,
+        Self::Airplane,
     ];
 }
 
@@ -1046,6 +1067,76 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Arc([12.0, 8.25], 9.75, 80.0, 157.4),
             Ring([12.0, 12.0], 3.0),
             Path(&[[15.0, 18.0], [17.5, 20.5], [22.0, 16.0]]),
+        ],
+        // The pencil leaning to the right, its point at the lower left; the line under it.
+        Icon::Rename => &[
+            Path(&[
+                [5.0, 16.0],
+                [15.5, 5.5],
+                [18.5, 8.5],
+                [8.0, 19.0],
+                [4.0, 20.0],
+                [5.0, 16.0],
+            ]),
+            Path(&[[13.0, 8.0], [16.0, 11.0]]),
+            Path(&[[12.0, 20.0], [21.0, 20.0]]),
+        ],
+        // Two rings for the fingers, the blades crossing above them.
+        Icon::Scissors => &[
+            Ring([6.0, 18.0], 3.0),
+            Ring([18.0, 18.0], 3.0),
+            Path(&[[8.0, 15.8], [18.0, 4.0]]),
+            Path(&[[16.0, 15.8], [6.0, 4.0]]),
+        ],
+        Icon::Clipboard => &[
+            Frame([5.0, 5.0, 19.0, 21.0], 2.0),
+            Frame([9.0, 3.0, 15.0, 7.0], 1.0),
+        ],
+        // A box at the top, a line down from it, a step to a box, a further step to another.
+        Icon::Descendants => &[
+            Frame([3.0, 3.0, 9.0, 8.0], 1.0),
+            Path(&[[6.0, 8.0], [6.0, 13.0], [10.0, 13.0]]),
+            Path(&[[13.0, 13.0], [13.0, 18.5], [16.0, 18.5]]),
+            Frame([10.0, 11.0, 16.0, 15.0], 1.0),
+            Frame([16.0, 16.5, 21.0, 20.5], 1.0),
+        ],
+        Icon::DotGrid => &[
+            Dot([6.0, 6.0], 1.3),
+            Dot([10.0, 6.0], 1.3),
+            Dot([14.0, 6.0], 1.3),
+            Dot([18.0, 6.0], 1.3),
+            Dot([6.0, 10.0], 1.3),
+            Dot([10.0, 10.0], 1.3),
+            Dot([14.0, 10.0], 1.3),
+            Dot([18.0, 10.0], 1.3),
+            Dot([6.0, 14.0], 1.3),
+            Dot([10.0, 14.0], 1.3),
+            Dot([14.0, 14.0], 1.3),
+            Dot([18.0, 14.0], 1.3),
+            Dot([6.0, 18.0], 1.3),
+            Dot([10.0, 18.0], 1.3),
+            Dot([14.0, 18.0], 1.3),
+            Dot([18.0, 18.0], 1.3),
+        ],
+        // The folder stops short of the lens at its lower right.
+        Icon::FolderSearch => &[
+            Path(&[
+                [11.0, 19.0],
+                [3.0, 19.0],
+                [3.0, 5.0],
+                [9.0, 5.0],
+                [11.0, 7.5],
+                [21.0, 7.5],
+                [21.0, 11.0],
+            ]),
+            Ring([16.0, 16.0], 3.0),
+            Path(&[[18.2, 18.2], [21.0, 21.0]]),
+        ],
+        // The body from the nose to the tail, the wings across, the tail plane at its end.
+        Icon::Airplane => &[
+            Path(&[[12.0, 2.5], [12.0, 19.0]]),
+            Path(&[[3.0, 13.5], [12.0, 9.0], [21.0, 13.5]]),
+            Path(&[[8.5, 21.0], [12.0, 19.0], [15.5, 21.0]]),
         ],
     }
 }
