@@ -211,14 +211,7 @@ fn replay_grants(
         let ScriptLine::Call(call) = line else {
             continue;
         };
-        let decl = registry
-            .find(&call.name)
-            .and_then(|id| registry.decl(id))
-            .ok_or_else(|| registry.unknown(&call.name))?;
-        // The class and `admin` only: the availability is checked when the line is called
-        // (a module the script switches on is off before it starts).
-        let waits = Registry::admit_scopes(decl, caller, decl.gate_check.is_none())
-            .map_err(|error| built(error.code(), format!("line {}: {}", call.line, error.0)))?;
+        let (decl, waits) = line_waits(registry, call, caller)?;
         if waits {
             if !confirmed {
                 return Err(built(
@@ -255,15 +248,48 @@ pub(crate) fn check_script(
     let mut confirm = false;
     for line in &script.lines {
         if let ScriptLine::Call(call) = line {
-            let decl = registry
-                .find(&call.name)
-                .and_then(|id| registry.decl(id))
-                .ok_or_else(|| registry.unknown(&call.name))?;
-            // The class and `admin` only, as before a replay from a path.
-            confirm |= Registry::admit_scopes(decl, grants, true)?;
+            // As before a replay from a path.
+            confirm |= line_waits(registry, call, grants)?.1;
         }
     }
     Ok(confirm)
+}
+
+/// Whether the call `call` of a script waits for a person for `grants`, with its declaration:
+/// its class and `admin`, or, for a command whose class follows from its arguments, the check
+/// it declares, on its arguments read. The availability is checked when the line is called (a
+/// module the script switches on is off before it starts). A call that would still wait with
+/// every class granted (`admin` kept as the caller holds it) waits for a forced confirmation,
+/// a write marked `admin`: a person confirms it alone, at its own call, never within a
+/// script, which is refused before anything plays.
+fn line_waits(
+    registry: &Registry,
+    call: &crate::record::ScriptCall,
+    grants: Grants,
+) -> Result<(&'static CommandDecl, bool), CommandError> {
+    let at_line =
+        |error: CommandError| built(error.code(), format!("line {}: {}", call.line, error.0));
+    let decl = registry
+        .find(&call.name)
+        .and_then(|id| registry.decl(id))
+        .ok_or_else(|| registry.unknown(&call.name))?;
+    let Some(check) = decl.gate_check else {
+        let waits = Registry::admit_scopes(decl, grants, true).map_err(at_line)?;
+        return Ok((decl, waits));
+    };
+    Registry::admit_scopes(decl, grants, false).map_err(at_line)?;
+    let args = crate::gate::read_args(decl, &call.args).map_err(at_line)?;
+    let waits = check(registry, args.as_ref(), grants).map_err(at_line)?;
+    if waits && check(registry, args.as_ref(), grants.grant_all()).map_err(at_line)? {
+        return Err(built(
+            codes::PERMISSION_DENIED,
+            format!(
+                "line {}: {} waits for a person whatever the classes granted; call it alone: a person confirms it",
+                call.line, decl.name
+            ),
+        ));
+    }
+    Ok((decl, waits))
 }
 
 /// The check of the scopes of `script.validate`: `observe` for a script given whole; a
