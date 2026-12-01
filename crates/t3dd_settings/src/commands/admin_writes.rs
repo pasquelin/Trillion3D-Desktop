@@ -59,7 +59,7 @@ impl MarkedTargets<'_> {
             Self::Facts(facts) => facts
                 .iter()
                 .any(|fact| catalog.moves_a_marked_setting(&fact.name)),
-            Self::FactNames(names) if names.is_empty() => catalog.marked_read_anything(),
+            Self::FactNames([]) => catalog.marked_read_anything(),
             Self::FactNames(names) => names
                 .iter()
                 .any(|name| catalog.moves_a_marked_setting(name)),
@@ -98,7 +98,7 @@ impl MarkedTargets<'_> {
             Self::Facts(facts) => {
                 reading(catalog, facts.iter().map(|fact| Some(fact.name.as_str())))
             }
-            Self::FactNames(names) if names.is_empty() => reading(catalog, [None]),
+            Self::FactNames([]) => reading(catalog, [None]),
             Self::FactNames(names) => {
                 reading(catalog, names.iter().map(|name| Some(name.as_str())))
             }
