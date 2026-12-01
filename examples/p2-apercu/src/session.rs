@@ -185,6 +185,18 @@ pub(crate) enum PanelZone {
     LowEnd,
 }
 
+impl PanelZone {
+    /// The part of the frame it lies in, that takes the focus as one: the left column, the right
+    /// column, the low band.
+    pub(crate) const fn part(self) -> u8 {
+        match self {
+            Self::Left => 0,
+            Self::RightTop | Self::RightBottom => 1,
+            Self::LowStart | Self::LowEnd => 2,
+        }
+    }
+}
+
 /// The state of the editor, which the commands change and the window reads.
 #[derive(Debug)]
 pub(crate) struct Editor {
@@ -201,6 +213,10 @@ pub(crate) struct Editor {
     pub(crate) made: u32,
     /// The panels open, by [`PanelId::index`].
     pub(crate) panels: [bool; PANEL_COUNT],
+    /// The part of the frame that has the focus ([`PanelZone::part`]), if one: a panel opened
+    /// gives it its part, a press in a panel too, a press in the document takes it away. The
+    /// buttons of the rails of its panels open show in the accent.
+    pub(crate) focused: Option<u8>,
     /// The first row the tree of the scene shows, and whether its root is open (its entities
     /// shown under it): open at the opening, a way of looking kept for the session, taken back by
     /// no undo.
@@ -263,6 +279,7 @@ impl Editor {
             history: History::new(depth),
             made: 0,
             panels: OPENING_PANELS,
+            focused: None,
             tree_first: 0,
             scene_open: true,
             folders_open: [true; FOLDER_BRANCHES],
@@ -290,6 +307,11 @@ impl Editor {
     /// Whether `panel` is open.
     pub(crate) fn open(&self, panel: PanelId) -> bool {
         self.panels[panel.index()]
+    }
+
+    /// Whether `panel` is open in the part of the frame that has the focus.
+    pub(crate) fn focused_open(&self, panel: PanelId) -> bool {
+        self.open(panel) && self.focused == Some(panel.zone().part())
     }
 
     /// The panel open in `zone`, if one is.

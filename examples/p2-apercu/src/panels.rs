@@ -1593,7 +1593,7 @@ const ENTITY_SECTIONS: [Label; 3] = [
 pub(crate) const SCENE_NAME: &str = "Main";
 
 /// The file a scene of the project would be saved in, which the engine does not save yet.
-const SCENE_FILE: &str = "Scenes/Main.scene.json";
+pub(crate) const SCENE_FILE: &str = "Scenes/Main.scene.json";
 
 /// Paints the properties (§3.3, §4.4) at `rect`: of the entity chosen, else of the scene.
 pub(crate) fn details(

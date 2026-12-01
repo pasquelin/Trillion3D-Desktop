@@ -839,6 +839,16 @@ pub mod preview {
                 }
             }
             editor.panels[panel.index()] = args.open;
+            // A panel opened takes the focus; the last of a part closed lets it go.
+            let part = panel.zone().part();
+            if args.open {
+                editor.focused = Some(part);
+            } else if !PanelId::ALL
+                .into_iter()
+                .any(|other| other.zone().part() == part && editor.open(other))
+            {
+                editor.focused = editor.focused.filter(|focused| *focused != part);
+            }
         }
         Ok(NoResult::default())
     }
@@ -2086,6 +2096,39 @@ mod tests {
             (0b100, 0b10)
         );
         assert!(session.editor.filters.iter().all(|words| words == "light"));
+    }
+
+    #[test]
+    fn a_panel_opened_takes_the_focus_for_its_part_and_the_last_closed_lets_it_go() {
+        // `07-panneaux.md`: the button of a panel open whose part has the focus is in the accent.
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let mut play = |action: Action, session: &mut crate::session::Session| {
+            let (name, args) = action.request(false);
+            host.call(name, args);
+            host.boundary(session);
+        };
+        assert_eq!(
+            session.editor.focused, None,
+            "nothing has it at the opening"
+        );
+        play(Action::Panel(PanelId::Quality, true), &mut session);
+        assert!(session.editor.focused_open(PanelId::Quality));
+        assert!(
+            session.editor.focused_open(PanelId::SceneTree),
+            "the column takes it as one"
+        );
+        assert!(!session.editor.focused_open(PanelId::Palette));
+        play(Action::Panel(PanelId::SceneTree, false), &mut session);
+        assert!(session.editor.focused_open(PanelId::Quality), "one is left");
+        play(Action::Panel(PanelId::Quality, false), &mut session);
+        assert_eq!(session.editor.focused, None, "the last closed lets it go");
     }
 
     #[test]

@@ -4585,6 +4585,12 @@ impl App {
                     return;
                 };
                 running.button_down = true;
+                if let Some(part) = pressed_part(&running.zones, at)
+                    && running.session.editor.focused != part
+                {
+                    running.session.editor.focused = part;
+                    running.layer_stale = true;
+                }
                 let under = running.ui.at(at);
                 let point = (at.0 as f32, at.1 as f32);
                 let mods = mods_of(running.modifiers);
@@ -6241,6 +6247,23 @@ fn tip_asked(
     Some((anchor.control(), placement, tip, false))
 }
 
+/// The part of the frame a press at `at` gives the focus to: that of the panel pressed in, none in
+/// the document; `None` elsewhere (a rail, the header, the status bar, a gutter), where the focus
+/// stays.
+fn pressed_part(zones: &Zones, at: (f64, f64)) -> Option<Option<u8>> {
+    if zones.document.contains(at.0, at.1) {
+        return Some(None);
+    }
+    PanelId::ALL
+        .into_iter()
+        .find(|panel| {
+            zones
+                .of(*panel)
+                .is_some_and(|zone| zone.contains(at.0, at.1))
+        })
+        .map(|panel| Some(panel.zone().part()))
+}
+
 /// The shape of the pointer over the piece at `piece` when the status bar decides it: a piece of
 /// the status bar (its middle on it: its buttons overhang it) keeps the arrow, as a bar of the
 /// system's; any other piece, none.
@@ -6834,6 +6857,29 @@ mod tests {
         );
         let rail = crate::ui::Rect::new(6, 791, 36, 36);
         assert_eq!(status_cursor(&zones, rail), None);
+    }
+
+    #[test]
+    fn a_press_in_a_panel_gives_its_part_the_focus_one_in_the_document_takes_it_and_a_rail_keeps_it()
+     {
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        let zones =
+            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::OPENING);
+        let middle = |rect: crate::ui::Rect| {
+            (
+                (rect.x + rect.width / 2) as f64,
+                (rect.y + rect.height / 2) as f64,
+            )
+        };
+        let Some(tree) = zones.tree else {
+            panic!("the tree at the opening");
+        };
+        assert_eq!(
+            pressed_part(&zones, middle(tree)),
+            Some(Some(PanelId::SceneTree.zone().part()))
+        );
+        assert_eq!(pressed_part(&zones, middle(zones.view)), Some(None));
+        assert_eq!(pressed_part(&zones, middle(zones.right_rail)), None);
     }
 
     #[test]

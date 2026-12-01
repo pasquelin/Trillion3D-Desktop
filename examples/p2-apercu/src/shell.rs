@@ -629,8 +629,10 @@ pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: 
     let panel = |panel: PanelId, icon: Icon| RailButton {
         icon,
         hit: Hit::Act(Action::Panel(panel, !editor.open(panel))),
+        // Open, on the raised ground; open where the focus is, in the accent.
         tool: Tool {
             active: editor.open(panel),
+            accented: editor.focused_open(panel),
             ..Tool::default()
         },
     };
@@ -802,29 +804,16 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         );
         x += width + between;
     }
-    let browser = paint.word(Label::Browser);
-    let after = paint.write(
-        (x, line.y, line.height),
-        Style::Label,
-        theme::MUTED,
-        browser,
-        rect.width / 4,
-    );
-    paint.write(
-        (after, line.y, line.height),
-        Style::Label,
-        theme::MUTED,
-        " · ",
-        rect.width / 4,
-    );
-    let after = after + paint.width(Style::Label, " · ");
-    paint.write(
-        (after, line.y, line.height),
-        Style::Label,
-        theme::MUTED,
-        state.project,
-        rect.width / 4,
-    );
+    for words in status_place(paint.language) {
+        paint.write(
+            (x, line.y, line.height),
+            Style::Label,
+            theme::MUTED,
+            words,
+            rect.width / 4,
+        );
+        x += paint.width(Style::Label, words);
+    }
     // From the end, as the editor of the style lays them: the activity, the tasks, the
     // generations, the bridge, the counts. The activity and the generations open their flyout
     // over the bar; the list of the tasks waits for the engine's.
@@ -906,6 +895,16 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         theme::MUTED,
         state.counts,
     );
+}
+
+/// What the status bar says after its buttons, in `language`, as the web editor's: where the
+/// project lies, then the file of the scene in front.
+fn status_place(language: Language) -> [&'static str; 3] {
+    [
+        Label::Browser.text(language),
+        " · ",
+        crate::panels::SCENE_FILE,
+    ]
 }
 
 /// The line of text of the status bar at `rect`: the bar less the gutter `under` under it (no
@@ -1021,6 +1020,15 @@ mod tests {
     #[test]
     fn the_readout_of_the_header_is_written_in_13_points_as_the_web_editor_s() {
         assert_eq!(READOUT_STYLE, Style::Gauge);
+    }
+
+    #[test]
+    fn the_status_bar_says_where_the_project_lies_then_the_file_of_the_scene() {
+        // `07-panneaux.md`: « Navigateur · Scenes/Main.scene.json », never the project's name.
+        assert_eq!(
+            status_place(Language::French).concat(),
+            "Navigateur · Scenes/Main.scene.json"
+        );
     }
 
     #[test]
