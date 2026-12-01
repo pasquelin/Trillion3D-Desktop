@@ -8146,7 +8146,7 @@ mod tests {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
             crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::OPENING);
-        let header = crate::ui::Rect::new(1358, 12, 28, 28);
+        let header = crate::ui::Rect::new(1406, 6, 28, 28);
         let settings = Hit::Act(Action::Settings(true));
         assert_eq!(
             placement_of(&zones, settings, header),

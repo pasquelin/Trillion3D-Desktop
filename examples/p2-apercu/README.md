@@ -56,6 +56,8 @@ Without the option nothing is written and nothing allocated.
   system offers (full screen, minimize, close, quit) is not drawn again either: the full screen is
   the system's (the green button of the window), and the header has no button for it. On macOS the header is the bar of
   the title of the window (its three buttons at its start, its title hidden: `winit`, no `unsafe`).
+  Its band is its line (a control high, centred in the bar of the title) with as much air under
+  it as over it (`theme::header_band`): the rails and the panels start right under.
 - **The two rails of icons**: on the left the « + » that makes a box, the palette, and at the
   bottom the files; on the right the tree, the properties, and at the bottom the log. A button is
   raised while its panel is open; a click opens or closes it.

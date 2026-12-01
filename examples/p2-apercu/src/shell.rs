@@ -504,10 +504,12 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     // At the end, a gutter in, as the header begins: the settings (8 after the scene), the scene
     // (12 after the project), the project, the readout (12 before it), as the editor of the style
     // lays them. No button of the full screen: the system's window has it.
-    let button = paint.p(theme::CONTROL);
+    // The line of the content, as much air under it to the end of the band as over it.
+    let (air, button) = theme::header_line(paint.scale);
+    let line_y = rect.y + air;
     let settings = Rect::new(
         rect.right() - paint.p(theme::GUTTER) - button,
-        row.y + (row.height - button) / 2,
+        line_y,
         button,
         button,
     );
@@ -549,12 +551,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     // whose menu opens in a window of the system.
     let look = paint.inputs.look;
     let width = crate::widgets::MenuButton::flat_width(paint.text, &look, (true, state.project));
-    let chooser = Rect::new(
-        right - width,
-        row.y + (row.height - button) / 2,
-        width,
-        button,
-    );
+    let chooser = Rect::new(right - width, line_y, width, button);
     paint.note(chooser, Hit::Project);
     paint.inputs.project_menu.draw_flat_with(
         paint.canvas,
@@ -944,6 +941,61 @@ mod tests {
         assert!(!icons.contains("Fullscreen"), "no glyph of the full screen");
         let labels = include_str!("labels.rs");
         assert!(!labels.contains("Fullscreen"), "no words of its button");
+    }
+
+    /// The header as drawn at 1 and 2 pixels a point: the line of its content (the chooser of the
+    /// project, the settings) has as much air under it, down to the end of the band, as over it,
+    /// from the top of the window; the rails start right at the end of the band.
+    #[test]
+    fn the_header_keeps_as_much_air_under_its_line_as_over_it_and_the_rails_start_at_its_end() {
+        let editor = Editor::new(crate::history::DEPTH);
+        for scale in [1.0, 2.0] {
+            let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
+            let zones = crate::editor::arrange(size, scale, &editor, crate::editor::Sizes::OPENING);
+            let text = crate::widgets::test_kit::text(scale);
+            let mut canvas = crate::canvas::Canvas::with_capacity((size.0 * size.1) as usize);
+            canvas.resize(size.0, size.1);
+            let mut ui = crate::ui::Ui::new();
+            let mut inputs = crate::ui::Inputs::new();
+            inputs.look = crate::widgets::Look::chart(scale);
+            let state = FrameState {
+                editor: &editor,
+                project: "sample-project",
+                scene: "Main",
+                counts: "",
+            };
+            let mut paint = Paint {
+                canvas: &mut canvas,
+                text: &text,
+                scale,
+                language: Language::French,
+                ui: &mut ui,
+                inputs: &mut inputs,
+            };
+            let readout = header(&mut paint, zones.header, &state);
+            let settings = ui.rect_of(Hit::Act(Action::Settings(true)));
+            let (Some(settings), Some(project)) = (settings, ui.rect_of(Hit::Project)) else {
+                panic!("the settings and the chooser of the project in the header");
+            };
+            assert_eq!(
+                (project.y, project.bottom()),
+                (settings.y, settings.bottom()),
+                "one line"
+            );
+            let (over, under) = (settings.y, zones.header.bottom() - settings.bottom());
+            assert_eq!(
+                over, under,
+                "the air over the line and under it, at {scale}"
+            );
+            // The readout shares the middle of the line.
+            assert_eq!(
+                2 * readout.y + readout.height,
+                settings.y + settings.bottom()
+            );
+            for rail in [zones.left_rail, zones.right_rail] {
+                assert_eq!(rail.y, zones.header.bottom(), "the rail at {scale}");
+            }
+        }
     }
 
     #[test]

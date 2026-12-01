@@ -136,8 +136,19 @@ pub(crate) const SKY_HORIZON: Pixel = rgb(0x8c, 0x9c, 0xb0);
 pub(crate) const AMBIENT: f32 = 0.38;
 pub(crate) const DIFFUSE: f32 = 0.62;
 
-/// The row of the header (the line of the title of the window and its gutter).
-pub(crate) const HEADER_ROW: f64 = 46.0;
+/// The line of the content of the header at `scale` pixels to the point, in pixels: the air over
+/// it from the top of the window, and its height. The line is a control high, centred in the bar
+/// of the title of the window, where the buttons of the window are.
+pub(crate) fn header_line(scale: f64) -> (i64, i64) {
+    let (bar, line) = (px(TITLE_BAR, scale), px(CONTROL, scale));
+    ((bar - line) / 2, line)
+}
+
+/// The band of the header at `scale`, in pixels: its line, with as much air under it as over it.
+pub(crate) fn header_band(scale: f64) -> i64 {
+    let (air, line) = header_line(scale);
+    air + line + air
+}
 /// The room the three buttons of the window take at the start of the header, when the header is
 /// the bar of the title of the window (macOS).
 pub(crate) const WINDOW_BUTTONS: f64 = 78.0;

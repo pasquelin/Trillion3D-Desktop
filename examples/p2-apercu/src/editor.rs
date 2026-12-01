@@ -135,7 +135,7 @@ pub(crate) fn arrange(
     let (width, height) = (i64::from(width), i64::from(height));
     let p = |points: f64| px(points, scale);
     let gutter = p(theme::GUTTER);
-    let header = Rect::new(0, 0, width, p(theme::HEADER_ROW).min(height));
+    let header = Rect::new(0, 0, width, theme::header_band(scale).min(height));
     let status_height = p(theme::STATUS_BAR).min((height - header.height).max(0));
     let status = Rect::new(0, height - status_height, width, status_height);
     let rail = p(theme::RAIL).min(width / 2);
@@ -327,13 +327,14 @@ mod tests {
             panic!("the panels of the opening");
         };
         // By default: the files under the left column and the document alone, 240 high; the
-        // right column, 460 wide, down to the bottom; a gutter of 6 around every panel.
-        assert_eq!((palette.x, palette.y, palette.width), (48, 52, 320));
+        // right column, 460 wide, down to the bottom; a gutter of 6 around every panel, the
+        // header 40 high (6 of air over and under its line of 28).
+        assert_eq!((palette.x, palette.y, palette.width), (48, 46, 320));
         assert_eq!(
             (low.x, low.right(), low.height),
             (48, zones.document.right(), 240)
         );
-        assert_eq!((tree.x, tree.width, tree.y), (932, 460, 52));
+        assert_eq!((tree.x, tree.width, tree.y), (932, 460, 46));
         assert_eq!(
             details.bottom(),
             low.bottom(),
