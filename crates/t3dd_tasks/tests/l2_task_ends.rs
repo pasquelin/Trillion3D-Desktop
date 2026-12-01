@@ -15,11 +15,12 @@ use released::Released;
 use t3dd_base::{ModuleName, NanoDuration, Nanos};
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, Family, GraphError,
-    JobTraits, NativeThreads, NoThreads, OsThreadId, ParticipantIndex, PerfHintSink, PerfHintState,
-    PortId, RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, SteppedJob, TaskContext,
-    TaskError, TaskKind, TaskPayload, TaskSettings, TaskTraits, ThreadProvider, TimerSpec,
-    WaitReport,
+    AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, Family, FrameTask,
+    GraphError, GraphSpec, JobTraits, NativeThreads, NoThreads, NodeKind, NodeOrigin, NodeSpec,
+    OsThreadId, ParticipantIndex, PerfHintSink, PerfHintState, PlanInput, PortId, RunInput,
+    RunOutcome, RunReport, Scheduler, SchedulerConfig, SteppedJob, TaskContext, TaskError,
+    TaskFault, TaskKind, TaskPayload, TaskSettings, TaskTraits, ThreadProvider, TimerSpec,
+    VersionBase, WaitReport, WorkPlan, graph_codes,
 };
 
 /// The tests that stop a scheduler without a wait, one at a time: each reads the lines of the
@@ -639,6 +640,101 @@ fn a_task_run_inline_that_panics_gives_its_slot_back() {
         assert!(pump_caught(&mut me), "the task inside did not panic");
         assert!(!pump_caught(&mut me));
         assert_eq!(scheduler.status().pool_in_use, 0);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Whether a child posted past the full queues ran inside the batch of its node.
+static CHILD_RAN_INSIDE: AtomicBool = AtomicBool::new(false);
+
+fn note_child_inside(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    CHILD_RAN_INSIDE.store(true, Ordering::Release);
+}
+
+static NOTE_CHILD_INSIDE: TaskKind = TaskKind {
+    name: "test.note_child_inside",
+    run: note_child_inside,
+};
+
+fn child_panics_inside(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    panic!("a child run inside the batch of its node panics");
+}
+
+static CHILD_PANICS_INSIDE: TaskKind = TaskKind {
+    name: "test.child_panics_inside",
+    run: child_panics_inside,
+};
+
+/// The node of a template whose batch fills the queues with children — a child posted past them
+/// runs inside it — then posts one that panics there.
+struct FillsThenPanics;
+
+impl FrameTask for FillsThenPanics {
+    fn plan(&self, _input: &PlanInput) -> WorkPlan {
+        WorkPlan {
+            blocks: 1,
+            rows: None,
+        }
+    }
+
+    fn run(&self, ctx: &TaskContext<'_>, _blocks: core::ops::Range<u32>) -> Result<(), TaskFault> {
+        while !CHILD_RAN_INSIDE.load(Ordering::Acquire) {
+            let _ = ctx.spawn_child(&NOTE_CHILD_INSIDE, TaskPayload::default());
+        }
+        let _ = ctx.spawn_child(&CHILD_PANICS_INSIDE, TaskPayload::default());
+        Ok(())
+    }
+}
+
+/// CR2, a child of a node run on the spot (`RunNow`): its panic stays its node's — the run ends,
+/// failed by that node, a node of the template — and once every child queued ran, every slot
+/// of the reserve is free again. The end is looked for, never waited for.
+#[test]
+fn a_child_run_now_that_panics_gives_its_slot_back() {
+    within(|| {
+        let (scheduler, mut me) = threadless(&workers(0, 0))?;
+        let mut node = NodeSpec::new(
+            "fills_then_panics",
+            ModuleName("test"),
+            NodeKind::Parallel(Box::new(FillsThenPanics)),
+        );
+        node.origin = NodeOrigin::Template;
+        let compiled = scheduler
+            .compile_graph(GraphSpec::new("test", vec![node]))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let Ok(graph) = compiled.bind(&mut ()) else {
+            panic!("not bound");
+        };
+        let slot = scheduler
+            .reserve_graph_slot()
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(scheduler.install_graph(slot, graph).is_ok());
+        let ticket = me
+            .run_graph(slot, Band::Frame, VersionBase(0))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let mut outcome = None;
+        assert!(
+            until(|| {
+                assert!(!pump_caught(&mut me), "the panic left its node");
+                outcome = me.is_done(ticket);
+                outcome.is_some()
+            }),
+            "the run never ended"
+        );
+        assert_eq!(
+            outcome,
+            Some(RunOutcome::Failed {
+                node: "fills_then_panics",
+                origin: NodeOrigin::Template,
+                code: graph_codes::NODE_PANICKED,
+            })
+        );
+        assert!(CHILD_RAN_INSIDE.load(Ordering::Acquire));
+        assert!(until(|| {
+            assert!(!pump_caught(&mut me));
+            scheduler.status().pool_in_use == 0
+        }));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
