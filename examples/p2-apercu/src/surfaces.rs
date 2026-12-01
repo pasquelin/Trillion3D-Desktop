@@ -80,6 +80,39 @@ pub(crate) struct SurfaceHost {
     quiet: bool,
 }
 
+/// What places a window kept for a surface: its size, then the place of its top left corner on
+/// the screen, in pixels.
+trait Frame {
+    fn size_to(&self, width: u32, height: u32);
+    fn top_left_at(&self, x: i32, y: i32);
+}
+
+impl Frame for Window {
+    fn size_to(&self, width: u32, height: u32) {
+        let _ = self.request_inner_size(PhysicalSize::new(width, height));
+    }
+
+    fn top_left_at(&self, x: i32, y: i32) {
+        self.set_outer_position(PhysicalPosition::new(x, y));
+    }
+}
+
+/// Puts the kept window `frame` at `placed`, in the pixels of the content of the window that
+/// opened it, whose top left lies at `origin` on the screen. Sized first, then placed: a system
+/// whose windows keep their bottom edge when they are sized (the one of the Mac) would otherwise
+/// move its top by the difference of heights from the surface shown before, and a menu would hang
+/// lower or higher than its button by that much.
+fn move_to(frame: &impl Frame, origin: (i32, i32), placed: widgets::Rect) {
+    frame.size_to(
+        u32::try_from(placed.w.max(1)).unwrap_or(1),
+        u32::try_from(placed.h.max(1)).unwrap_or(1),
+    );
+    frame.top_left_at(
+        origin.0 + i32::try_from(placed.x).unwrap_or_default(),
+        origin.1 + i32::try_from(placed.y).unwrap_or_default(),
+    );
+}
+
 impl SurfaceHost {
     /// No surface open yet; `quiet` in a run that closes by itself.
     pub(crate) fn quiet(quiet: bool) -> Self {
@@ -130,14 +163,7 @@ impl SurfaceHost {
         }
         match self.pane.as_mut() {
             Some((pane, _)) => {
-                pane.window.set_outer_position(PhysicalPosition::new(
-                    origin.x + i32::try_from(placed.x).unwrap_or_default(),
-                    origin.y + i32::try_from(placed.y).unwrap_or_default(),
-                ));
-                let _ = pane.window.request_inner_size(PhysicalSize::new(
-                    u32::try_from(placed.w.max(1)).unwrap_or(1),
-                    u32::try_from(placed.h.max(1)).unwrap_or(1),
-                ));
+                move_to(&pane.window, (origin.x, origin.y), placed);
                 pane.window.set_visible(true);
                 if surface.keys == SurfaceKeys::Takes && !self.quiet {
                     pane.window.focus_window();
@@ -307,5 +333,55 @@ pub(crate) fn work_area(window: &Window, origin: PhysicalPosition<i32>) -> widge
             let size = window.inner_size();
             widgets::Rect::new(0, 0, i64::from(size.width), i64::from(size.height))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::{Frame, move_to};
+    use crate::widgets::Rect;
+
+    /// A window of a system that keeps the bottom edge of a window it sizes, as the Mac does: its
+    /// top left and its size on the screen, in pixels.
+    struct BottomKept {
+        top_left: Cell<(i32, i32)>,
+        size: Cell<(u32, u32)>,
+    }
+
+    impl Frame for BottomKept {
+        fn size_to(&self, width: u32, height: u32) {
+            let (x, y) = self.top_left.get();
+            let bottom = y + i32::try_from(self.size.get().1).unwrap_or_default();
+            self.size.set((width, height));
+            self.top_left
+                .set((x, bottom - i32::try_from(height).unwrap_or_default()));
+        }
+
+        fn top_left_at(&self, x: i32, y: i32) {
+            self.top_left.set((x, y));
+        }
+    }
+
+    #[test]
+    fn a_kept_window_hangs_each_menu_at_its_place_whatever_the_height_of_the_one_before() {
+        // A window of the editor whose content starts at (200, 150) on a screen of 2 pixels a
+        // point; a tall menu shown first, then a short one under another button.
+        let window = BottomKept {
+            top_left: Cell::new((0, 0)),
+            size: Cell::new((1, 1)),
+        };
+        let origin = (200, 150);
+        let tall = Rect::new(300, 200, 400, 900);
+        move_to(&window, origin, tall);
+        assert_eq!(window.top_left.get(), (500, 350));
+        let short = Rect::new(600, 200, 300, 160);
+        move_to(&window, origin, short);
+        assert_eq!(window.top_left.get(), (800, 350), "right under its button");
+        assert_eq!(window.size.get(), (300, 160));
+        let taller = Rect::new(40, 260, 300, 480);
+        move_to(&window, origin, taller);
+        assert_eq!(window.top_left.get(), (240, 410));
     }
 }
