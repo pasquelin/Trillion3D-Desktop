@@ -6,7 +6,9 @@
 //! window is made once and kept: opened again, it is moved and sized, not made again.
 //!
 //! Its events are given to the control in its own pixels, and it is drawn at (0, 0) of its own
-//! canvas, by whoever owns it ([`Owner`]): the host knows windows, not controls.
+//! canvas, by whoever owns it ([`Owner`]): the host knows windows, not controls. A submenu opened
+//! from a line of a list is a second host of the same sort, the window of the system of its own
+//! level (`widgets::Level::Sub`), hung at the right of the list where the first one placed it.
 
 use t3dd_metal_bridge::MainThreadMarker;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -177,6 +179,12 @@ impl SurfaceHost {
         self.shown
             .filter(|shown| shown.opener == opener)
             .map(|shown| shown.anchor)
+    }
+
+    /// Where the surface shown lies, in the pixels of the window that opened it, if one is shown:
+    /// what a submenu opened from it hangs from.
+    pub(crate) fn placed(&self) -> Option<widgets::Rect> {
+        self.shown.map(|shown| shown.placed)
     }
 
     /// The window of the surface shown, if one is.

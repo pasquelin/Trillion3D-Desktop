@@ -5,12 +5,15 @@
 //! engine has not yet, greyed. The bar: the mode of the editor, the speed of the camera, the field
 //! of view, how what is moved lies on a surface, the steps of the grid, of an angle and of a scale,
 //! each a list whose lines open in a surface of its own; then play and stop, greyed (the engine
-//! plays no game yet). The lists hold what is chosen while the engine does not.
+//! plays no game yet). The lists hold what is chosen while the engine does not. At the foot of
+//! the column, behind its own rule, the menu of the views of the engine: each family of its views
+//! a submenu, a family of one view a line of its own; the view drawn ticked, the views the engine
+//! does not draw yet greyed.
 
 use crate::canvas::Canvas;
 use crate::command::Action;
 use crate::icons::Icon;
-use crate::labels::{Label, Language};
+use crate::labels::{ENGINE_VIEW_COUNT, ENGINE_VIEW_FAMILY_COUNT, Label, Language};
 use crate::text::Text;
 use crate::theme;
 use crate::widgets::{
@@ -48,6 +51,8 @@ const ITEMS_MOST: usize = if COLUMN_ITEMS > ROW_ITEMS {
 pub(crate) const ADD_SHAPE: usize = 0;
 pub(crate) const CHOOSE: usize = 4;
 pub(crate) const MOVE: usize = 6;
+/// In the column: the menu of the views of the engine, at its foot.
+pub(crate) const VIEWS: usize = COLUMN_ITEMS - 1;
 /// In the bar: the list of the mode, each list of numbers, the list of the surface, and the items
 /// that always end the bar (the rule, play, stop).
 const MODE: usize = 0;
@@ -79,6 +84,12 @@ const LIGHTS: [Label; 3] = [Label::PlacePoint, Label::PlaceSun, Label::PlaceSpot
 const MODES: [Label; 3] = [Label::ModeSelect, Label::ModeTerrain, Label::ModePlants];
 /// How what is moved lies on a surface.
 const SURFACES: [Label; 2] = [Label::Oriented, Label::SurfaceFlat];
+/// The count of the views of the engine in each of its families, family after family in the order
+/// of its table (their words: [`Label::EngineViewFamily`], [`Label::EngineView`]).
+const VIEW_FAMILIES: [usize; ENGINE_VIEW_FAMILY_COUNT] = [1, 9, 4, 11, 6, 12, 4, 9, 8, 12, 7];
+/// The one view the engine draws: the final image, the first of its table. Every other view is
+/// greyed until the engine draws it.
+const VIEW_DRAWN: usize = 0;
 
 /// How a number of the bar is written.
 #[derive(Clone, Copy)]
@@ -117,21 +128,36 @@ fn places(value: f64) -> usize {
     }
 }
 
-/// The words of the lists of numbers, written for a language (its decimal sign): written again
-/// when the language changes, never on the path of an image otherwise.
-#[derive(Debug, Default)]
+/// The words of the lists of numbers, written for a language (its decimal sign), and the lines of
+/// the views of the engine in it: written again when the language changes, never on the path of
+/// an image otherwise.
+#[derive(Debug)]
 struct Words {
     language: Option<Language>,
     numbers: [Vec<String>; NUMBER_LISTS],
+    views: [MenuEntry<'static>; ENGINE_VIEW_COUNT],
 }
 
 impl Words {
+    /// No word written yet.
+    fn new() -> Self {
+        Self {
+            language: None,
+            numbers: std::array::from_fn(|_| Vec::new()),
+            views: [MenuEntry::Separator; ENGINE_VIEW_COUNT],
+        }
+    }
+
     /// Writes the words for `language`, unless they are written for it. Off the images.
     fn write(&mut self, language: Language) {
         if self.language == Some(language) {
             return;
         }
         self.language = Some(language);
+        for (index, slot) in self.views.iter_mut().enumerate() {
+            let drawn = index == VIEW_DRAWN;
+            *slot = line(Label::EngineView(index).text(language), Some(drawn), !drawn);
+        }
         for (list, words) in self.numbers.iter_mut().enumerate() {
             let (values, unit, _) = numbers(list);
             words.clear();
@@ -183,6 +209,30 @@ struct Lines<'a> {
     surfaces: [MenuEntry<'a>; SURFACES.len()],
     numbers: [([MenuEntry<'a>; LINES_MOST], usize); NUMBER_LISTS],
     shown: (&'a str, &'a str, [&'a str; NUMBER_LISTS]),
+    /// The lines of the menu of the views of the engine: a submenu of its views by family, the
+    /// view of a family of one.
+    views: [MenuEntry<'a>; ENGINE_VIEW_FAMILY_COUNT],
+}
+
+/// The lines of the menu of the views of the engine, of the lines of its views `views` in
+/// `language`: each family a submenu of its views, a family of one view its view.
+fn view_families<'a>(
+    views: &'a [MenuEntry<'a>],
+    language: Language,
+) -> [MenuEntry<'a>; ENGINE_VIEW_FAMILY_COUNT] {
+    let mut first = 0;
+    std::array::from_fn(|family| {
+        let count = VIEW_FAMILIES[family];
+        let members = views.get(first..first + count).unwrap_or(&[]);
+        first += count;
+        match members {
+            [one] => *one,
+            _ => MenuEntry::Submenu(
+                MenuItem::new(Label::EngineViewFamily(family).text(language)),
+                members,
+            ),
+        }
+    })
 }
 
 impl<'a> Lines<'a> {
@@ -227,6 +277,7 @@ impl<'a> Lines<'a> {
                 word(&SURFACES, chosen.surface),
                 std::array::from_fn(shown_number),
             ),
+            views: view_families(&words.views, language),
         }
     }
 
@@ -260,7 +311,10 @@ impl<'a> Lines<'a> {
                     off(Icon::Sphere),
                     off(Icon::Grid),
                     ToolItem::Separator,
-                    off(Icon::Search),
+                    ToolItem::Tool(Tool {
+                        modes: &self.views,
+                        ..Tool::new(Icon::Search)
+                    }),
                 ];
                 items[..COLUMN_ITEMS].copy_from_slice(&column);
                 (items, COLUMN_ITEMS)
@@ -347,7 +401,7 @@ impl ViewTools {
                 Toolbar::new(COLUMN_ITEMS, ToolHost::Bar, Lay::Column),
                 Toolbar::new(ROW_ITEMS, ToolHost::Bar, Lay::Row),
             ],
-            words: Words::default(),
+            words: Words::new(),
             chosen: Chosen {
                 mode: 0,
                 numbers,
@@ -399,43 +453,46 @@ impl ViewTools {
         self.chose(bar, intent)
     }
 
-    /// What the list open of the bar `bar` opens over the content, if a list is open.
+    /// What the list open of the bar `bar` opens over the content (`Level::List`), or the submenu
+    /// open from it (`Level::Sub`, the list lying at `list`, where its surface was placed), if
+    /// one is open.
     pub(crate) fn surface(
         &mut self,
         bar: Bar,
+        (level, list): (Level, Rect),
         (text, look): (&Text, &Look),
         state: (bool, Language),
     ) -> Option<Surface> {
         self.with(bar, state, |toolbar, items, _| {
-            toolbar.surface((Level::List, Rect::default()), (text, look), items)
+            toolbar.surface((level, list), (text, look), items)
         })
     }
 
-    /// Takes `event`, in the pixels of the surface of the list open of the bar `bar` (`size`
-    /// large).
+    /// Takes `event`, in the pixels of the surface of `level` of the list open of the bar `bar`
+    /// (`size` large).
     pub(crate) fn event_surface(
         &mut self,
         bar: Bar,
-        event: Event<'_>,
+        (level, event): (Level, Event<'_>),
         look: &Look,
         (state, size): ((bool, Language), (i64, i64)),
     ) -> ToolAsk {
         let intent = self.with(bar, state, |toolbar, items, _| {
-            toolbar.event_surface((Level::List, event), look, items, size)
+            toolbar.event_surface((level, event), look, items, size)
         });
         self.chose(bar, intent)
     }
 
-    /// Draws the list open of the bar `bar` at (0, 0) of the canvas of its surface.
+    /// Draws the surface of `level` of the list open of the bar `bar` at (0, 0) of its canvas.
     pub(crate) fn draw_surface(
         &mut self,
         bar: Bar,
-        canvas: &mut Canvas,
+        (level, canvas): (Level, &mut Canvas),
         (text, look): (&Text, &Look),
         (state, size): ((bool, Language), (i64, i64)),
     ) {
         self.with(bar, state, |toolbar, items, _| {
-            toolbar.draw_surface((Level::List, canvas), (text, look), items, size);
+            toolbar.draw_surface((level, canvas), (text, look), items, size);
         });
     }
 
@@ -489,6 +546,7 @@ impl ViewTools {
             (Bar::Column, ADD_SHAPE) => Label::GroupShapes,
             (Bar::Column, CHOOSE) => Label::ToolSelect,
             (Bar::Column, MOVE) => Label::ToolMove,
+            (Bar::Column, VIEWS) => Label::EngineViews,
             (Bar::Row, MODE) => Label::ModeSelect,
             (Bar::Row, SURFACE) => Label::Oriented,
             _ => Label::NotYet,
@@ -566,12 +624,13 @@ impl ViewTools {
         }
     }
 
-    /// The item of a bar named `name` (`--open view.<name>`): add, light, mode, speed, field,
-    /// surface, grid, angle or scale.
+    /// The item of a bar named `name` (`--open view.<name>`): add, light, views, mode, speed,
+    /// field, surface, grid, angle or scale.
     pub(crate) fn item_named(name: &str) -> Option<(Bar, usize)> {
         Some(match name {
             "add" => (Bar::Column, ADD_SHAPE),
             "light" => (Bar::Column, ADD_SHAPE + 1),
+            "views" => (Bar::Column, VIEWS),
             "mode" => (Bar::Row, MODE),
             "surface" => (Bar::Row, SURFACE),
             "speed" => (Bar::Row, NUMBERS[0]),
@@ -614,8 +673,101 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_of_the_views_has_a_submenu_by_family_and_greys_what_the_engine_does_not_draw() {
+        assert_eq!(VIEW_FAMILIES.iter().sum::<usize>(), ENGINE_VIEW_COUNT);
+        let mut words = Words::new();
+        words.write(Language::French);
+        let lines = Lines::new(&words, ViewTools::new().chosen, Language::French);
+        let (items, _) = lines.items(Bar::Column, false, 0);
+        let ToolItem::Tool(tool) = items[VIEWS] else {
+            panic!("the menu of the views is a tool");
+        };
+        assert_eq!(items[VIEWS - 1], ToolItem::Separator);
+        assert_eq!(tool.modes.len(), ENGINE_VIEW_FAMILY_COUNT);
+        // The family of one view is its view: the final image, drawn, ticked, playable.
+        let MenuEntry::Item(lit) = tool.modes[0] else {
+            panic!("a family of one view is a line");
+        };
+        assert_eq!(
+            (lit.label, lit.tick, lit.disabled),
+            ("Éclairé", Some(true), false)
+        );
+        // Every other family is a submenu of its views, in the order of the table, greyed.
+        let mut seen = 1;
+        for (family, entry) in tool.modes.iter().enumerate().skip(1) {
+            let MenuEntry::Submenu(item, views) = entry else {
+                panic!("family {family} is a submenu");
+            };
+            assert_eq!(
+                item.label,
+                Label::EngineViewFamily(family).text(Language::French)
+            );
+            assert_eq!(views.len(), VIEW_FAMILIES[family]);
+            for view in *views {
+                let MenuEntry::Item(view) = view else {
+                    panic!("a view is a line");
+                };
+                assert_eq!(view.label, Label::EngineView(seen).text(Language::French));
+                assert_eq!((view.tick, view.disabled), (Some(false), true));
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, ENGINE_VIEW_COUNT);
+        let MenuEntry::Submenu(geometry, views) = tool.modes[1] else {
+            panic!("geometry is a submenu");
+        };
+        assert_eq!(geometry.label, "Géométrie");
+        assert_eq!(views[0], line("Rayons X", Some(false), true));
+        assert_eq!(ViewTools::tip_of(Bar::Column, VIEWS), Label::EngineViews);
+    }
+
+    #[test]
+    fn a_family_of_the_views_opens_its_submenu_at_the_right_of_its_line_and_a_view_greyed_is_not_chosen()
+     {
+        use crate::widgets::test_kit::{center, click, text};
+        use crate::widgets::{Mods, Rect};
+        let (text, look) = (text(1.0), Look::chart(1.0));
+        let (setup, state) = ((&text, &look), (false, Language::French));
+        let work = Rect::new(0, 0, 4000, 4000);
+        let mut tools = ViewTools::new();
+        let Some(button) = tools.item_rect(Bar::Column, setup, state, VIEWS) else {
+            panic!("the menu of the views is laid");
+        };
+        for event in click(center(button)) {
+            tools.event(Bar::Column, event, setup, state);
+        }
+        let list = (Level::List, Rect::default());
+        let Some(surface) = tools.surface(Bar::Column, list, setup, state) else {
+            panic!("a click opens the menu of the views");
+        };
+        let placed = surface.place(work);
+        let size = (placed.w, placed.h);
+        // The pointer on the second line, geometry: its submenu opens at its right.
+        let line_middle = |index: i64| {
+            let top = look.menu_padding + index * (look.control + look.menu_gap);
+            ((size.0 / 2) as f32, (top + look.control / 2) as f32)
+        };
+        let over = (Level::List, Event::Move(line_middle(1), Mods::NONE));
+        tools.event_surface(Bar::Column, over, &look, (state, size));
+        let Some(sub) = tools.surface(Bar::Column, (Level::Sub, placed), setup, state) else {
+            panic!("the submenu of geometry opens");
+        };
+        let sub = sub.place(work);
+        assert_eq!(sub.x, placed.right(), "at the right of the list");
+        let sub_size = (sub.w, sub.h);
+        let [down, up] = click(line_middle(0));
+        tools.event_surface(Bar::Column, (Level::Sub, down), &look, (state, sub_size));
+        let ask = tools.event_surface(Bar::Column, (Level::Sub, up), &look, (state, sub_size));
+        assert_eq!(ask, ToolAsk::None);
+        assert!(
+            tools.surface(Bar::Column, list, setup, state).is_some(),
+            "a view greyed is not chosen: the menu stays open"
+        );
+    }
+
+    #[test]
     fn what_gives_way_leaves_no_rule_and_keeps_play_and_stop() {
-        let words = Words::default();
+        let words = Words::new();
         let chosen = ViewTools::new().chosen;
         let lines = Lines::new(&words, chosen, Language::French);
         for keep in 0..=ROW_ITEMS - ENDING {

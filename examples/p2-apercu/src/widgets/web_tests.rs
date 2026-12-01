@@ -757,3 +757,36 @@ fn the_colour_of_a_setting_is_its_swatch_alone_as_wide_as_its_room() {
     assert_eq!(canvas.pixel(rect.right() - inside - 2, middle), Some(red));
     assert_eq!(canvas.pixel(rect.x + inside + 2, middle), Some(red));
 }
+
+#[test]
+fn the_arrow_of_a_line_that_opens_a_submenu_is_in_the_muted_ink_of_a_shortcut() {
+    // The « › » of a line of a submenu is muted, as its shortcut, at rest; in the ink on the
+    // accent when the line is lit.
+    const INNER: [MenuEntry<'static>; 1] = [MenuEntry::Item(MenuItem::new("Cube"))];
+    let lines = [MenuEntry::Submenu(MenuItem::new("Ajouter"), &INNER)];
+    let (text, look) = (text(2.0), Look::chart(2.0));
+    let size = (320, look.control + 2 * look.menu_padding);
+    let mut menu = super::menu::Menu::default();
+    menu.open_beside(Rect::new(0, 0, 40, 40));
+    let mut canvas = canvas(size.0 as u32, size.1 as u32);
+    menu.draw_surface((Level::List, &mut canvas), (&text, &look), &lines, size);
+    let end = size.0 - look.menu_padding - look.field_padding;
+    let arrow = Rect::new(
+        end - look.glyph_row,
+        look.menu_padding,
+        look.glyph_row,
+        look.control,
+    );
+    let light = |pixel: crate::canvas::Pixel| pixel[0].max(pixel[1]).max(pixel[2]);
+    let brightest = seen(&canvas, arrow)
+        .into_iter()
+        .flatten()
+        .map(light)
+        .max()
+        .unwrap_or_default();
+    assert!(brightest > light(look.surface), "the arrow is drawn");
+    assert!(
+        brightest <= light(look.muted),
+        "{brightest} brighter than the muted ink"
+    );
+}

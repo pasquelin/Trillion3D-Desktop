@@ -21,7 +21,7 @@ pub(super) const COMMAND: Mods = Mods::NONE.with_command(true);
 
 /// The text at `scale`: the fonts of the system, or the font of dots where they are missing (the
 /// controls work the same).
-pub(super) fn text(scale: f64) -> Text {
+pub(crate) fn text(scale: f64) -> Text {
     let mut text = Text::load(Path::new(SYSTEM_FONT));
     text.prepare(scale);
     text
@@ -35,12 +35,12 @@ pub(super) fn canvas(width: u32, height: u32) -> Canvas {
 }
 
 /// The center of `rect`.
-pub(super) fn center(rect: Rect) -> (f32, f32) {
+pub(crate) fn center(rect: Rect) -> (f32, f32) {
     ((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32)
 }
 
 /// A press and a release at `point`.
-pub(super) fn click(point: (f32, f32)) -> [Event<'static>; 2] {
+pub(crate) fn click(point: (f32, f32)) -> [Event<'static>; 2] {
     [Event::Down(point, NONE), Event::Up(point, NONE)]
 }
 

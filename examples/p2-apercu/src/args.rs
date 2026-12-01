@@ -65,7 +65,7 @@ Options:
                      shortcut.replaced: the second place of the undo given Backspace, taken
                      from removing);
                      without, press that control of the main window: view.add, view.light,
-                     view.mode, view.speed, view.field, view.surface, view.grid, view.angle,
+                     view.views, view.mode, view.speed, view.field, view.surface, view.grid, view.angle,
                      view.scale, palette.category, browser.order, project, details.background, quality.<rank>, outliner.order,
                      generation.family, generation.operation, game.view, scene.view,
                      scene.interface; status.jobs, status.activity (the flyout of that face of

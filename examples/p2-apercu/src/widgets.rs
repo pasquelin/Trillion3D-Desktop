@@ -1121,7 +1121,7 @@ mod composed_tests;
 #[cfg(test)]
 mod surface_tests;
 #[cfg(test)]
-mod test_kit;
+pub(crate) mod test_kit;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

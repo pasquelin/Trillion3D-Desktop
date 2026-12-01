@@ -906,6 +906,12 @@ pub(crate) enum Label {
     // The line at the foot of the list of a field of a file that asks the box of files of the
     // system.
     BrowseFile,
+    // The menu of the views of the engine, at the foot of the column of tools of the view: its
+    // name, the family of views at an index of [`ENGINE_VIEW_FAMILIES`], the view at an index of
+    // [`ENGINE_VIEWS`].
+    EngineViews,
+    EngineViewFamily(usize),
+    EngineView(usize),
 }
 
 impl Label {
@@ -1600,9 +1606,135 @@ impl Label {
             L::SaveSceneAs => ["Enregistrer la scène sous…", "Save the scene as…", "Szene speichern unter…", "Guardar la escena como…", "दृश्य को इस रूप में सहेजें…", "Simpan adegan sebagai…", "Salva la scena come…", "シーンに名前を付けて保存…", "다른 이름으로 장면 저장…", "Salvar a cena como…", "Сохранить сцену как…", "Sahneyi farklı kaydet…", "Lưu cảnh thành…", "场景另存为…", "حفظ المشهد باسم…"],
             L::ShortcutReplace => ["Remplacer", "Replace", "Ersetzen", "Reemplazar", "बदलें", "Ganti", "Sostituisci", "置き換え", "바꾸기", "Substituir", "Заменить", "Değiştir", "Thay thế", "替换", "استبدال"],
             L::ShortcutConflict => ["Deux actions se disputent cette touche : une seule répondra.", "Two actions are fighting over this key: only one will answer.", "Zwei Aktionen streiten sich um diese Taste: nur eine wird antworten.", "Dos acciones se disputan esta tecla: solo una responderá.", "दो क्रियाएं इस कुंजी के लिए आपस में भिड़ रही हैं: केवल एक ही जवाब देगी।", "Dua tindakan berjuang atas kunci ini: hanya satu yang akan menjawab.", "Due azioni si contendono questo tasto: ne risponderà una sola.", "2つのアクションがこのキーをめぐって戦っています。1つだけが答えます。", "두 동작이 이 키를 두고 다툽니다: 하나만 응답합니다.", "Duas ações estão disputando esta tecla: só uma vai responder.", "Два действия спорят за эту клавишу: ответит только одно.", "İki işlem bu tuş üzerinde kavga ediyor: sadece biri cevap verecek.", "Hai hành động đang tranh nhau phím này: chỉ một hành động sẽ đáp lại.", "两个动作在争夺这个按键：只有一个会响应。", "إجراءان يتنازعان هذا المفتاح: واحد فقط سيستجيب."],
+            L::EngineViews => ["Vues du moteur", "Engine views", "Engine-Ansichten", "Vistas del motor", "इंजन व्यू", "Tampilan mesin", "Viste del motore", "エンジンビュー", "엔진 뷰", "Vistas do motor", "Виды движка", "Motor görünümleri", "Chế độ xem của engine", "引擎视图", "مناظر المحرّك"],
+            L::EngineViewFamily(index) => ENGINE_VIEW_FAMILIES.get(index).copied().unwrap_or([""; 15]),
+            L::EngineView(index) => ENGINE_VIEWS.get(index).copied().unwrap_or([""; 15]),
         }
     }
 }
+
+/// The count of the families of the views of the engine.
+pub(crate) const ENGINE_VIEW_FAMILY_COUNT: usize = 11;
+
+/// The count of the views of the engine its menu lists.
+pub(crate) const ENGINE_VIEW_COUNT: usize = 83;
+
+/// The words of each family of the views of the engine, in the order of its table: the render,
+/// geometry, materials, the temporal smoothing of edges, lighting, the atlas of surfaces,
+/// hair, volumes, the lights sampled, the paged shadows, the probes.
+#[rustfmt::skip]
+const ENGINE_VIEW_FAMILIES: [[&str; 15]; ENGINE_VIEW_FAMILY_COUNT] = [
+    ["Rendu", "Render", "Rendern", "Renderizado", "रेंडर", "Perenderan", "Rendering", "レンダリング", "렌더링", "Renderização", "Рендер", "Render", "Kết xuất", "渲染", "تصيير"],
+    ["Géométrie", "Geometry", "Geometrie", "Geometría", "ज्यामिति", "Geometri", "Geometria", "ジオメトリ", "지오메트리", "Geometria", "Геометрия", "Geometri", "Hình học", "几何体", "هندسة"],
+    ["Matières", "Materials", "Materialien", "Materiales", "मैटीरियल", "Material", "Materiali", "マテリアル", "머티리얼", "Materiais", "Материалы", "Materyaller", "Vật liệu", "材质", "خامات"],
+    ["Antialiasing temporel", "Temporal AA", "Temporale Kantenglättung", "AA temporal", "टेम्पोरल एंटी-एलियासिंग", "AA temporal", "Antialiasing temporale", "テンポラルAA", "템포럴 AA", "Antisserrilhamento temporal", "Временное сглаживание", "Zamansal kenar yumuşatma", "Khử răng cưa theo thời gian", "时间性抗锯齿", "تنعيم الحواف الزمني"],
+    ["Éclairage", "Lighting", "Beleuchtung", "Iluminación", "लाइटिंग", "Pencahayaan", "Illuminazione", "ライティング", "조명", "Iluminação", "Освещение", "Aydınlatma", "Chiếu sáng", "光照", "إضاءة"],
+    ["Cache de surface", "Surface atlas", "Oberflächen-Atlas", "Atlas de superficie", "सरफ़ेस एटलस", "Atlas permukaan", "Atlante di superficie", "サーフェスアトラス", "서피스 아틀라스", "Atlas de superfície", "Атлас поверхностей", "Yüzey atlası", "Atlas bề mặt", "表面图集", "أطلس السطح"],
+    ["Cheveux", "Hair", "Haare", "Cabello", "बाल", "Rambut", "Capelli", "髪", "헤어", "Cabelo", "Волосы", "Saç", "Tóc", "毛发", "شعر"],
+    ["Volumes", "Volumes", "Volumen", "Volúmenes", "वॉल्यूम", "Volume", "Volumi", "ボリューム", "볼륨", "Volumes", "Объёмы", "Hacimler", "Khối thể tích", "体积", "أحجام"],
+    ["Lumières échantillonnées", "Sampled lights", "Abgetastete Lichter", "Luces muestreadas", "सैंपल की गई लाइटें", "Cahaya tersampel", "Luci campionate", "サンプリングされたライト", "샘플링된 조명", "Luzes amostradas", "Сэмплируемые источники света", "Örneklenmiş ışıklar", "Đèn lấy mẫu", "采样光源", "أضواء بأخذ العينات"],
+    ["Ombres virtuelles", "Shadow maps", "Virtuelle Schatten", "Mapas de sombra", "पेज्ड शैडो मैप", "Peta bayangan", "Ombre virtuali", "ページドシャドウマップ", "가상 그림자", "Sombras virtuais", "Виртуальные тени", "Sayfalı gölgeler", "Bản đồ bóng", "分页阴影贴图", "ظلال افتراضية"],
+    ["Sondes", "Probes", "Sonden", "Sondas", "प्रोब", "Probe", "Sonde", "プローブ", "프로브", "Sondas", "Пробы", "Sondalar", "Đầu dò", "探针", "مجسات"],
+];
+
+/// The words of each view of the engine, family after family, in the order of its table.
+#[rustfmt::skip]
+static ENGINE_VIEWS: [[&str; 15]; ENGINE_VIEW_COUNT] = [
+    // The render: the final image.
+    ["Éclairé", "Lit", "Beleuchtet", "Iluminado", "लाइटिंग सहित", "Diterangi", "Illuminato", "ライティングあり", "조명 적용", "Iluminado", "С освещением", "Aydınlatılmış", "Có chiếu sáng", "光照", "مضاء"],
+    // Geometry.
+    ["Rayons X", "X-ray", "Röntgen", "Rayos X", "एक्स-रे", "Sinar-X", "Raggi X", "X線", "엑스레이", "Raio X", "Рентген", "Röntgen", "Tia X", "X 光", "أشعة سينية"],
+    ["Triangles", "Triangles", "Dreiecke", "Triángulos", "त्रिभुज", "Segitiga", "Triangoli", "三角形", "삼각형", "Triângulos", "Треугольники", "Üçgenler", "Tam giác", "三角形", "مثلثات"],
+    ["Clusters", "Clusters", "Cluster", "Clústeres", "क्लस्टर", "Klaster", "Cluster", "クラスター", "클러스터", "Clusters", "Кластеры", "Kümeler", "Cụm", "簇", "عناقيد"],
+    ["Niveau de détail", "LOD", "Detailstufe", "Nivel de detalle", "विवरण का स्तर", "Tingkat detail", "Livello di dettaglio", "詳細度", "세부 수준", "Nível de detalhe", "Уровень детализации", "Ayrıntı düzeyi", "Mức chi tiết", "细节层次", "مستوى التفاصيل"],
+    ["HLOD", "HLOD", "Hierarchische LOD", "Proxies lejanos (HLOD)", "एचलॉड (HLOD)", "Proksi objek jauh", "LOD gerarchici", "階層LOD", "계층형 프록시 (HLOD)", "LOD hierárquico", "Иерархический LOD", "Hiyerarşik LOD", "Proxy phân cấp (HLOD)", "HLOD 代理", "وكلاء HLOD"],
+    ["Voxels", "Voxels", "Voxel", "Vóxeles", "वॉक्सेल", "Voxel", "Voxel", "ボクセル", "복셀", "Voxels", "Воксели", "Vokseller", "Voxel", "体素", "فوكسلات"],
+    ["Erreur à l’écran", "Screen error", "Bildschirmfehler", "Error en pantalla", "स्क्रीन त्रुटि", "Galat layar", "Errore a schermo", "画面上の誤差", "화면 오차", "Erro na tela", "Экранная ошибка", "Ekran hatası", "Sai số màn hình", "屏幕误差", "خطأ الشاشة"],
+    ["Visibilité", "Visibility", "Sichtbarkeit", "Visibilidad", "दृश्यता", "Visibilitas", "Visibilità", "可視性", "가시성", "Visibilidade", "Видимость", "Görünürlük", "Tầm nhìn", "可见性", "رؤية"],
+    ["Surdessin", "Overdraw", "Überzeichnung", "Sobredibujado", "ओवरड्रॉ", "Gambar berlebih", "Sovradisegno", "オーバードロー", "오버드로", "Sobredesenho", "Перерисовка", "Aşırı çizim", "Vẽ chồng", "过度绘制", "الرسم الزائد"],
+    // Materials.
+    ["Classes de matières", "Material classes", "Materialklassen", "Clases de materiales", "मैटीरियल क्लास", "Kelas material", "Classi di materiale", "マテリアルクラス", "머티리얼 클래스", "Classes de material", "Классы материалов", "Materyal sınıfları", "Lớp vật liệu", "材质类别", "فئات الخامات"],
+    ["Mips de texture", "Texture mips", "Textur-Mips", "Mips de textura", "टेक्सचर मिप", "Mip tekstur", "Mip delle texture", "テクスチャのミップ", "텍스처 밉", "Mips de textura", "MIP-уровни текстур", "Doku mip’leri", "Mip texture", "贴图 Mip", "مستويات mip للأنسجة"],
+    ["Profils sous-surface", "Subsurface profiles", "Subsurface-Profile", "Perfiles subsuperficiales", "सबसरफ़ेस प्रोफ़ाइल", "Profil bawah permukaan", "Profili sottosuperficiali", "サブサーフェスプロファイル", "서브서피스 프로파일", "Perfis de subsuperfície", "Профили подповерхностного рассеивания", "Yüzey altı profilleri", "Hồ sơ dưới bề mặt", "次表面配置文件", "ملفات تعريف تحت السطح"],
+    ["Propriétés de matière", "Material properties", "Materialeigenschaften", "Propiedades del material", "मैटीरियल के गुण", "Properti material", "Proprietà del materiale", "マテリアルのプロパティ", "머티리얼 속성", "Propriedades do material", "Свойства материала", "Materyal özellikleri", "Thuộc tính vật liệu", "材质属性", "خصائص الخامة"],
+    // The temporal smoothing of edges.
+    ["Différence d’images", "Frame difference", "Bilddifferenz", "Diferencia de imágenes", "फ़्रेम का अंतर", "Selisih frame", "Differenza tra fotogrammi", "フレーム差分", "프레임 차이", "Diferença entre quadros", "Разница кадров", "Kare farkı", "Chênh lệch khung hình", "帧差异", "الفرق بين الإطارات"],
+    ["Sans AA temporel", "No temporal AA", "Ohne temporale Kantenglättung", "Sin AA temporal", "टेम्पोरल AA के बिना", "Tanpa AA temporal", "Senza AA temporale", "テンポラルAAなし", "템포럴 AA 없음", "Sem AA temporal", "Без временного сглаживания", "Zamansal AA kapalı", "Không AA theo thời gian", "无时间性抗锯齿", "بلا تنعيم زمني للحواف"],
+    ["Entrée du TAA", "TAA input", "TAA-Eingabe", "Entrada del TAA", "TAA इनपुट", "Masukan TAA", "Ingresso del TAA", "TAAの入力", "TAA 입력", "Entrada do TAA", "Вход TAA", "TAA girdisi", "Đầu vào TAA", "TAA 输入", "مدخل TAA"],
+    ["Rejet de l’historique", "History rejection", "Verwerfen des Verlaufs", "Rechazo del historial", "इतिहास की अस्वीकृति", "Penolakan riwayat", "Rifiuto dello storico", "履歴の棄却", "히스토리 거부", "Rejeição do histórico", "Отклонение истории", "Geçmiş reddi", "Loại bỏ lịch sử", "历史拒绝", "رفض السجل الزمني"],
+    ["Validité de l’historique", "History validity", "Gültigkeit des Verlaufs", "Validez del historial", "इतिहास की वैधता", "Validitas riwayat", "Validità dello storico", "履歴の有効性", "히스토리 유효성", "Validade do histórico", "Валидность истории", "Geçmiş geçerliliği", "Độ hợp lệ của lịch sử", "历史有效性", "صلاحية السجل الزمني"],
+    ["Scintillement", "Flicker", "Flackern", "Parpadeo", "झिलमिलाहट", "Kerlip", "Sfarfallio", "ちらつき", "깜박임", "Cintilação", "Мерцание", "Titreme", "Nhấp nháy", "闪烁", "وميض"],
+    ["Rejet d’ombrage", "Shading rejection", "Schattierungsverwerfung", "Rechazo de sombreado", "शेडिंग अस्वीकृति", "Penolakan shading", "Rifiuto dell’ombreggiatura", "シェーディングの棄却", "셰이딩 거부", "Rejeição de sombreamento", "Отклонение по затенению", "Gölgelendirme reddi", "Loại bỏ tô bóng", "着色拒绝", "رفض التظليل"],
+    ["Reprojection", "Reprojection", "Reprojektion", "Reproyección", "रीप्रोजेक्शन", "Reproyeksi", "Riproiezione", "リプロジェクション", "리프로젝션", "Reprojeção", "Репроекция", "Yeniden izdüşüm", "Tái chiếu", "重投影", "إعادة الإسقاط"],
+    ["Mouvement", "Motion", "Bewegung", "Movimiento", "मोशन", "Gerak", "Movimento", "モーション", "모션", "Movimento", "Движение", "Hareket", "Chuyển động", "运动", "تحريك"],
+    ["Géométrie fine", "Thin geometry", "Dünne Geometrie", "Geometría fina", "पतली जियोमेट्री", "Geometri tipis", "Geometria sottile", "細いジオメトリ", "얇은 지오메트리", "Geometria fina", "Тонкая геометрия", "İnce geometri", "Hình học mảnh", "细小几何体", "هندسة رفيعة"],
+    ["Réactivité par matière", "Material responsiveness", "Reaktionsfähigkeit pro Material", "Reactividad por material", "मैटीरियल की प्रतिक्रियाशीलता", "Responsivitas material", "Reattività per materiale", "マテリアルの応答性", "머티리얼 반응성", "Reatividade por material", "Отзывчивость по материалу", "Materyal tepkiselliği", "Độ phản ứng theo vật liệu", "材质响应度", "استجابة الخامة"],
+    // Lighting.
+    ["Réflexions", "Reflections", "Reflexionen", "Reflejos", "प्रतिबिंब", "Pantulan", "Riflessi", "反射", "반사", "Reflexos", "Отражения", "Yansımalar", "Phản xạ", "反射", "انعكاسات"],
+    ["Ombres", "Shadows", "Schatten", "Sombras", "छाया", "Bayangan", "Ombre", "影", "그림자", "Sombras", "Тени", "Gölgeler", "Bóng đổ", "阴影", "ظلال"],
+    ["Éclairage seul", "Lighting only", "Nur Beleuchtung", "Solo iluminación", "केवल लाइटिंग", "Hanya pencahayaan", "Solo illuminazione", "ライティングのみ", "조명만", "Somente iluminação", "Только освещение", "Yalnızca aydınlatma", "Chỉ ánh sáng", "仅光照", "إضاءة فقط"],
+    ["Diffus indirect", "Indirect diffuse", "Indirekt diffus", "Difusa indirecta", "अप्रत्यक्ष डिफ़्यूज़", "Difus tidak langsung", "Diffusa indiretta", "間接拡散光", "간접 디퓨즈", "Difuso indireto", "Непрямое диффузное", "Dolaylı dağınık", "Khuếch tán gián tiếp", "间接漫反射", "انتشار غير مباشر"],
+    ["Atlas des lumières rectangulaires", "Rect light atlas", "Atlas der Rechtecklichter", "Atlas de las luces rectangulares", "आयताकार लाइटों का एटलस", "Atlas cahaya persegi panjang", "Atlante delle luci rettangolari", "矩形ライトのアトラス", "사각 조명 아틀라스", "Atlas das luzes retangulares", "Атлас прямоугольных источников света", "Dikdörtgen ışık atlası", "Atlas đèn hình chữ nhật", "矩形光源图集", "أطلس الأضواء المستطيلة"],
+    ["Atlas des profils lumineux", "Light profile atlas", "Atlas der Lichtprofile", "Atlas de los perfiles de luz", "लाइट प्रोफ़ाइल एटलस", "Atlas profil cahaya", "Atlante dei profili di luce", "ライトプロファイルのアトラス", "조명 프로파일 아틀라스", "Atlas dos perfis de luz", "Атлас профилей света", "Işık profili atlası", "Atlas hồ sơ ánh sáng", "光源描述文件图集", "أطلس ملفات تعريف الضوء"],
+    // The atlas of surfaces.
+    ["Albédo", "Albedo", "Albedo", "Albedo", "अल्बेडो", "Albedo", "Albedo", "アルベド", "알베도", "Albedo", "Альбедо", "Albedo", "Albedo", "反照率", "ألبيدو"],
+    ["Normales", "Normals", "Normalen", "Normales", "नॉर्मल", "Normal", "Normali", "法線", "노멀", "Normais", "Нормали", "Normaller", "Pháp tuyến", "法线", "النواظم"],
+    ["Profondeur", "Depth", "Tiefe", "Profundidad", "गहराई", "Kedalaman", "Profondità", "奥行き", "깊이", "Profundidade", "Глубина", "Derinlik", "Chiều sâu", "深度", "عمق"],
+    ["Empreintes", "Imprints", "Abdrücke", "Improntas", "इंप्रिंट", "Jejak", "Impronte", "インプリント", "각인", "Impressões", "Отпечатки", "Baskılar", "Dấu in", "印记", "بصمات"],
+    ["Remplissage de l’atlas", "Atlas fill", "Atlasfüllung", "Relleno del atlas", "एटलस का भराव", "Isian atlas", "Riempimento dell’atlante", "アトラスの充填", "아틀라스 채움", "Preenchimento do atlas", "Заполнение атласа", "Atlas doluluğu", "Độ lấp đầy atlas", "图集填充", "امتلاء الأطلس"],
+    ["Âge des pages", "Page age", "Seitenalter", "Antigüedad de las páginas", "पेज की उम्र", "Usia halaman", "Età delle pagine", "ページの経過時間", "페이지 나이", "Idade das páginas", "Возраст страниц", "Sayfa yaşı", "Tuổi trang", "页面年龄", "عمر الصفحات"],
+    ["Mise à jour directe", "Direct update stats", "Statistik der direkten Aktualisierung", "Actualización directa", "सीधे अपडेट के आंकड़े", "Statistik pembaruan langsung", "Aggiornamento diretto", "直接光の更新の統計", "직접 갱신 통계", "Atualização direta", "Статистика прямого обновления", "Doğrudan güncelleme", "Thống kê cập nhật trực tiếp", "直接更新统计", "إحصاءات التحديث المباشر"],
+    ["Mise à jour indirecte", "Indirect update stats", "Statistik der indirekten Aktualisierung", "Actualización indirecta", "अप्रत्यक्ष अपडेट के आंकड़े", "Statistik pembaruan tidak langsung", "Aggiornamento indiretto", "間接光の更新の統計", "간접 갱신 통계", "Atualização indireta", "Статистика непрямого обновления", "Dolaylı güncelleme", "Thống kê cập nhật gián tiếp", "间接更新统计", "إحصاءات التحديث غير المباشر"],
+    ["Lumières directes", "Direct lights", "Direkte Lichter", "Luces directas", "प्रत्यक्ष लाइटें", "Cahaya langsung", "Luci dirette", "直接光のライト", "직접 조명", "Luzes diretas", "Прямые источники", "Doğrudan ışıklar", "Đèn trực tiếp", "直接光源", "أضواء مباشرة"],
+    ["Stats de la scène", "Scene stats", "Szenenstatistik", "Estadísticas de la escena", "सीन के आंकड़े", "Statistik adegan", "Statistiche della scena", "シーンの統計", "씬 통계", "Estatísticas da cena", "Статистика сцены", "Sahne istatistikleri", "Thống kê cảnh", "场景统计", "إحصاءات المشهد"],
+    ["Groupes de primitives", "Primitive groups", "Primitivgruppen", "Grupos de primitivas", "प्रिमिटिव ग्रुप", "Grup primitif", "Gruppi di primitive", "プリミティブグループ", "프리미티브 그룹", "Grupos de primitivas", "Группы примитивов", "Primitif grupları", "Nhóm primitive", "图元组", "مجموعات الأشكال الأوّلية"],
+    ["Scène du cache", "Cached scene", "Zwischengespeicherte Szene", "Escena del atlas", "कैश किया गया सीन", "Adegan atlas", "Scena della cache", "キャッシュされたシーン", "캐시된 씬", "Cena do cache", "Сцена из кэша", "Önbellekteki sahne", "Cảnh trong bộ đệm", "缓存场景", "المشهد المخزّن مؤقتًا"],
+    // Hair.
+    ["Bornes d’éclairage", "Light bounds", "Lichtgrenzen", "Límites de iluminación", "लाइट की सीमाएं", "Batas pencahayaan", "Limiti di illuminazione", "ライトの境界", "조명 경계", "Limites de iluminação", "Границы освещения", "Aydınlatma sınırları", "Giới hạn chiếu sáng", "光照边界", "حدود الإضاءة"],
+    ["Cartes d’opacité profonde", "Deep opacity maps", "Tiefenopazitätskarten", "Mapas de opacidad profunda", "डीप ओपैसिटी मैप", "Peta opasitas dalam", "Mappe di opacità profonda", "ディープオパシティマップ", "딥 오패시티 맵", "Mapas de opacidade profunda", "Карты глубокой непрозрачности", "Derin opaklık haritaları", "Bản đồ độ mờ đục sâu", "深度不透明度贴图", "خرائط العتامة العميقة"],
+    ["Cadres des macro-groupes", "Macro group rects", "Rahmen der Makrogruppen", "Marcos de los macrogrupos", "मैक्रो ग्रुप के आयत", "Kotak grup makro", "Riquadri dei macrogruppi", "マクログループの矩形", "매크로 그룹 사각형", "Quadros dos macrogrupos", "Рамки макрогрупп", "Makro grup çerçeveleri", "Khung nhóm macro", "宏组矩形", "إطارات المجموعات الكبرى"],
+    ["Densité des voxels", "Voxel density", "Voxeldichte", "Densidad de los vóxeles", "वॉक्सेल घनत्व", "Kepadatan voxel", "Densità dei voxel", "ボクセル密度", "복셀 밀도", "Densidade dos voxels", "Плотность вокселей", "Voksel yoğunluğu", "Mật độ voxel", "体素密度", "كثافة الفوكسلات"],
+    // Volumes.
+    ["Marche DDA", "DDA marching", "DDA-Durchlauf", "Marcha DDA", "DDA मार्चिंग", "Penelusuran DDA", "Avanzamento DDA", "DDAマーチング", "DDA 마칭", "Marcha DDA", "Марширование DDA", "DDA ilerlemesi", "Duyệt DDA", "DDA 步进", "سير DDA"],
+    ["Marche par échantillons", "Sample marching", "Durchlauf in Abtastschritten", "Marcha por muestras", "सैंपल मार्चिंग", "Penelusuran per sampel", "Avanzamento per campioni", "サンプルマーチング", "샘플 마칭", "Marcha por amostras", "Марширование по сэмплам", "Örnekli ilerleme", "Duyệt theo mẫu", "采样步进", "سير بالعينات"],
+    ["Échantillons du majorant", "Majorant sampling", "Majoranten-Abtastung", "Muestreo del mayorante", "मेजरेंट सैंपलिंग", "Sampling majoran", "Campionamento del maggiorante", "マジョラントのサンプリング", "마조런트 샘플링", "Amostras do majorante", "Сэмплирование мажоранты", "Majorant örnekleme", "Lấy mẫu majorant", "上界采样", "عينات الحد الأعلى"],
+    ["Échantillons du majorant max", "Max majorant sampling", "Abtastung der größten Majorante", "Muestreo del mayorante máx.", "अधिकतम मेजरेंट सैंपलिंग", "Sampling majoran maks.", "Campionamento del maggiorante massimo", "最大マジョラントのサンプリング", "최대 마조런트 샘플링", "Amostras do majorante máx.", "Сэмплирование макс. мажоранты", "En büyük majorant örnekleme", "Lấy mẫu majorant tối đa", "最大上界采样", "عينات الحد الأعلى الأقصى"],
+    ["Échantillons majorant DDA", "Majorant DDA sampling", "Majoranten-Abtastung (DDA)", "Muestreo del mayorante DDA", "मेजरेंट DDA सैंपलिंग", "Sampling majoran DDA", "Campionamento maggiorante DDA", "マジョラントDDAのサンプリング", "마조런트 DDA 샘플링", "Amostras do majorante DDA", "Сэмплирование мажоранты с DDA", "Majorant DDA örnekleme", "Lấy mẫu majorant DDA", "上界 DDA 采样", "عينات الحد الأعلى بـ DDA"],
+    ["Suivi delta pondéré", "Weighted delta tracking", "Gewichtetes Delta-Tracking", "Seguimiento delta ponderado", "भारित डेल्टा ट्रैकिंग", "Pelacakan delta berbobot", "Tracciamento delta pesato", "重み付きデルタトラッキング", "가중 델타 트래킹", "Rastreamento delta ponderado", "Взвешенный дельта-трекинг", "Ağırlıklı delta izleme", "Theo dõi delta có trọng số", "加权 Delta 追踪", "تتبّع دلتا موزون"],
+    ["Suivi par ratio", "Ratio tracking", "Ratio-Tracking", "Seguimiento por ratio", "रेशियो ट्रैकिंग", "Pelacakan rasio", "Tracciamento per rapporto", "レシオトラッキング", "비율 트래킹", "Rastreamento por razão", "Трекинг по отношению", "Oran izleme", "Theo dõi tỉ số", "比率追踪", "تتبّع النسبة"],
+    ["Suivi par ratio spectral", "Spectral ratio tracking", "Spektrales Ratio-Tracking", "Seguimiento por ratio espectral", "स्पेक्ट्रल रेशियो ट्रैकिंग", "Pelacakan rasio spektral", "Tracciamento per rapporto spettrale", "スペクトルレシオトラッキング", "스펙트럴 비율 트래킹", "Rastreamento por razão espectral", "Спектральный трекинг по отношению", "Spektral oran izleme", "Theo dõi tỉ số theo phổ", "光谱比率追踪", "تتبّع النسبة الطيفي"],
+    ["Suivi delta (DDA)", "Delta tracking (DDA)", "Delta-Tracking (DDA)", "Seguimiento delta (DDA)", "डेल्टा ट्रैकिंग (DDA)", "Pelacakan delta (DDA)", "Tracciamento delta (DDA)", "デルタトラッキング（DDA）", "델타 트래킹 (DDA)", "Rastreamento delta (DDA)", "Дельта-трекинг (DDA)", "Delta izleme (DDA)", "Theo dõi delta (DDA)", "Delta 追踪（DDA）", "تتبّع دلتا (DDA)"],
+    // The lights sampled.
+    ["Vue d’ensemble", "Overview", "Übersicht", "Vista general", "अवलोकन", "Ikhtisar", "Panoramica", "概要", "개요", "Visão geral", "Обзор", "Genel bakış", "Tổng quan", "总览", "نظرة عامة"],
+    ["Projeteurs d’ombre", "Shadow casters", "Schattenwerfer", "Proyectores de sombra", "शैडो कास्टर", "Penjatuh bayangan", "Proiettori d’ombra", "シャドウキャスター", "그림자 캐스터", "Projetores de sombra", "Отбрасывающие тень", "Gölge düşürenler", "Vật đổ bóng", "阴影投射体", "ملقيات الظل"],
+    ["Qualité des projeteurs", "Caster quality", "Qualität der Schattenwerfer", "Calidad de los proyectores", "कास्टर की गुणवत्ता", "Kualitas penjatuh", "Qualità dei proiettori", "キャスターの品質", "캐스터 품질", "Qualidade dos projetores", "Качество отбрасывающих тень", "Gölge düşüren kalitesi", "Chất lượng vật đổ bóng", "投射体质量", "جودة الملقيات"],
+    ["Complexité des surfaces", "Surface complexity", "Oberflächenkomplexität", "Complejidad de las superficies", "सतह की जटिलता", "Kompleksitas permukaan", "Complessità delle superfici", "サーフェスの複雑さ", "표면 복잡도", "Complexidade das superfícies", "Сложность поверхностей", "Yüzey karmaşıklığı", "Độ phức tạp bề mặt", "表面复杂度", "تعقيد الأسطح"],
+    ["Complexité des cheveux", "Hair complexity", "Haarkomplexität", "Complejidad del cabello", "बालों की जटिलता", "Kompleksitas rambut", "Complessità dei capelli", "髪の複雑さ", "헤어 복잡도", "Complexidade do cabelo", "Сложность волос", "Saç karmaşıklığı", "Độ phức tạp của tóc", "毛发复杂度", "تعقيد الشعر"],
+    ["Complexité couche avant", "Front layer complexity", "Komplexität der vorderen Schicht", "Complejidad de la capa delantera", "आगे की परत की जटिलता", "Kompleksitas lapisan depan", "Complessità del livello frontale", "前面レイヤーの複雑さ", "앞쪽 레이어 복잡도", "Complexidade da camada da frente", "Сложность переднего слоя", "Ön katman karmaşıklığı", "Độ phức tạp lớp trước", "前层复杂度", "تعقيد الطبقة الأمامية"],
+    ["Complexité du brouillard", "Fog complexity", "Nebelkomplexität", "Complejidad de la niebla", "कोहरे की जटिलता", "Kompleksitas kabut", "Complessità della nebbia", "フォグの複雑さ", "안개 복잡도", "Complexidade da névoa", "Сложность тумана", "Sis karmaşıklığı", "Độ phức tạp của sương mù", "雾复杂度", "تعقيد الضباب"],
+    ["Complexité de translucidité", "Translucency complexity", "Transluzenzkomplexität", "Complejidad de translucidez", "पारभासिता की जटिलता", "Kompleksitas translusensi", "Complessità della traslucenza", "半透明の複雑さ", "반투명 복잡도", "Complexidade da translucidez", "Сложность полупрозрачности", "Yarı saydamlık karmaşıklığı", "Độ phức tạp trong mờ", "半透明复杂度", "تعقيد شبه الشفافية"],
+    // The paged shadows.
+    ["Projeteurs d’ombre", "Shadow casters", "Schattenwerfer", "Proyectores de sombra", "शैडो कास्टर", "Penjatuh bayangan", "Proiettori d’ombra", "シャドウキャスター", "그림자 캐스터", "Projetores de sombra", "Отбрасывающие тень", "Gölge düşürenler", "Vật đổ bóng", "阴影投射体", "ملقيات الظل"],
+    ["Espace virtuel du clipmap", "Clipmap virtual space", "Virtueller Raum der Clipmap", "Espacio virtual del clipmap", "क्लिपमैप का वर्चुअल स्पेस", "Ruang virtual clipmap", "Spazio virtuale della clipmap", "クリップマップの仮想空間", "클립맵 가상 공간", "Espaço virtual do clipmap", "Виртуальное пространство клипмапа", "Clipmap sanal alanı", "Không gian ảo của clipmap", "Clipmap 虚拟空间", "الفضاء الافتراضي لـ clipmap"],
+    ["Facteur d’ombre", "Shadow factor", "Schattenfaktor", "Factor de sombra", "छाया गुणक", "Faktor bayangan", "Fattore d’ombra", "影の係数", "그림자 계수", "Fator de sombra", "Коэффициент тени", "Gölge çarpanı", "Hệ số bóng", "阴影系数", "معامل الظل"],
+    ["Niveau clipmap ou mip", "Clipmap or mip level", "Clipmap- oder Mip-Stufe", "Nivel de clipmap o de mip", "क्लिपमैप या मिप स्तर", "Tingkat clipmap atau mip", "Livello di clipmap o di mip", "クリップマップまたはミップのレベル", "클립맵 또는 밉 수준", "Nível de clipmap ou de mip", "Уровень клипмапа или MIP", "Clipmap ya da mip düzeyi", "Mức clipmap hoặc mip", "Clipmap 或 Mip 层级", "مستوى clipmap أو mip"],
+    ["Pages virtuelles", "Virtual pages", "Virtuelle Seiten", "Páginas virtuales", "वर्चुअल पेज", "Halaman virtual", "Pagine virtuali", "仮想ページ", "가상 페이지", "Páginas virtuais", "Виртуальные страницы", "Sanal sayfalar", "Trang ảo", "虚拟页面", "صفحات افتراضية"],
+    ["Pages en cache", "Cached pages", "Zwischengespeicherte Seiten", "Páginas en caché", "कैश किए गए पेज", "Halaman ter-cache", "Pagine in cache", "キャッシュ済みページ", "캐시된 페이지", "Páginas em cache", "Страницы в кэше", "Önbellekteki sayfalar", "Trang trong bộ đệm", "缓存页面", "صفحات مخزّنة مؤقتًا"],
+    ["Nombre de rayons", "Ray count", "Strahlenanzahl", "Número de rayos", "किरणों की संख्या", "Jumlah sinar", "Numero di raggi", "レイの数", "레이 수", "Número de raios", "Число лучей", "Işın sayısı", "Số tia", "射线数", "عدد الأشعة"],
+    ["Distance à l’occulteur", "Occluder distance", "Abstand zum Verdecker", "Distancia al oclusor", "ऑक्लूडर की दूरी", "Jarak pengoklusi", "Distanza dall’occlusore", "オクルーダーまでの距離", "오클루더 거리", "Distância ao oclusor", "Расстояние до окклюдера", "Örten nesneye uzaklık", "Khoảng cách tới vật che", "遮挡物距离", "المسافة إلى الحاجب"],
+    ["Pages redessinées", "Dirty pages", "Neu gezeichnete Seiten", "Páginas redibujadas", "फिर से बनाए गए पेज", "Halaman yang digambar ulang", "Pagine ridisegnate", "再描画されたページ", "다시 그린 페이지", "Páginas redesenhadas", "Перерисованные страницы", "Yeniden çizilen sayfalar", "Trang được vẽ lại", "重绘页面", "صفحات معاد رسمها"],
+    ["Pages invalidées (GPU)", "GPU-invalidated pages", "Ungültige Seiten (GPU)", "Páginas invalidadas (GPU)", "GPU द्वारा अमान्य पेज", "Halaman diinvalidasi (GPU)", "Pagine invalidate (GPU)", "GPUで無効化されたページ", "GPU가 무효화한 페이지", "Páginas invalidadas (GPU)", "Страницы, сброшенные GPU", "GPU’nun geçersiz kıldığı sayfalar", "Trang mất hiệu lực (GPU)", "GPU 失效页面", "صفحات أبطلها GPU"],
+    ["Pages fusionnées", "Merged pages", "Zusammengeführte Seiten", "Páginas fusionadas", "मिलाए गए पेज", "Halaman gabungan", "Pagine fuse", "統合されたページ", "병합된 페이지", "Páginas mescladas", "Объединённые страницы", "Birleştirilmiş sayfalar", "Trang đã gộp", "合并页面", "صفحات مدموجة"],
+    ["Surdessin des ombres", "Shadow overdraw", "Schattenüberzeichnung", "Sobredibujado de las sombras", "छाया ओवरड्रॉ", "Gambar berlebih bayangan", "Sovradisegno delle ombre", "影のオーバードロー", "그림자 오버드로", "Sobredesenho das sombras", "Перерисовка теней", "Gölge aşırı çizimi", "Vẽ chồng bóng", "阴影过度绘制", "الرسم الزائد للظلال"],
+    // The probes.
+    ["Cache de radiance", "Probe cache stats", "Statistik des Sonden-Cache", "Caché de sondas", "प्रोब कैश के आंकड़े", "Statistik cache sonda", "Statistiche della cache delle sonde", "プローブキャッシュの統計", "프로브 캐시 통계", "Cache de sondas", "Статистика кэша зондов", "Sonda önbelleği", "Thống kê bộ nhớ đệm đầu dò", "探针缓存统计", "إحصاءات ذاكرة المسابير المؤقتة"],
+    ["Nombre de sondes écran", "View probe count", "Anzahl der Ansichtssonden", "Número de sondas de vista", "व्यू प्रोब की संख्या", "Jumlah sonda tampilan", "Numero di sonde di vista", "ビュープローブの数", "뷰 프로브 수", "Número de sondas de vista", "Число зондов вида", "Görünüm sondası sayısı", "Số đầu dò khung nhìn", "视图探针数量", "عدد مسابير العرض"],
+    ["Placement des sondes", "Probe placement", "Platzierung der Sonden", "Colocación de las sondas", "प्रोब प्लेसमेंट", "Penempatan probe", "Posizionamento delle sonde", "プローブの配置", "프로브 배치", "Posicionamento das sondas", "Размещение проб", "Sonda yerleşimi", "Vị trí đầu dò", "探针放置", "تموضع المجسات"],
+    ["Tracés de sonde", "Probe traces", "Sondenstrahlen", "Trazados de sonda", "प्रोब ट्रेस", "Penelusuran probe", "Tracciamenti delle sonde", "プローブのトレース", "프로브 트레이스", "Traçados de sonda", "Трассировки проб", "Sonda izleri", "Tia dò của đầu dò", "探针追踪", "تتبّعات المجسات"],
+    ["Tracés de réflexion", "Reflection traces", "Reflexionsstrahlen", "Trazados de reflexión", "प्रतिबिंब ट्रेस", "Penelusuran pantulan", "Tracciamenti di riflessione", "反射のトレース", "반사 트레이스", "Traçados de reflexo", "Трассировки отражений", "Yansıma izleri", "Tia dò phản xạ", "反射追踪", "تتبّعات الانعكاس"],
+    ["Sondes du monde", "World probes", "Weltsonden", "Sondas del mundo", "वर्ल्ड प्रोब", "Probe dunia", "Sonde del mondo", "ワールドプローブ", "월드 프로브", "Sondas do mundo", "Пробы мира", "Dünya sondaları", "Đầu dò thế giới", "世界探针", "مجسات العالم"],
+    ["Modes des tuiles", "Tile modes", "Kachelmodi", "Modos de las teselas", "टाइल मोड", "Mode ubin", "Modalità delle tessere", "タイルのモード", "타일 모드", "Modos dos ladrilhos", "Режимы плиток", "Karo modları", "Chế độ ô", "图块模式", "أنماط البلاطات"],
+];
 
 #[cfg(test)]
 mod tests {

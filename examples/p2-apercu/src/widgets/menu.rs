@@ -882,6 +882,12 @@ fn draw_line(
         x += column;
     }
     let mut end = row.right() - look.field_padding;
+    // The shortcut and the arrow of a submenu in the muted ink, in the ink of the line lit.
+    let muted_ink = if is_lit {
+        ink
+    } else {
+        look.faded(look.muted, item.disabled)
+    };
     if columns.arrows {
         if opens {
             text.icon(
@@ -890,7 +896,7 @@ fn draw_line(
                 end - look.glyph_row,
                 glyph_top,
                 look.glyph_row,
-                ink,
+                muted_ink,
             );
         }
         end -= column;
@@ -898,11 +904,7 @@ fn draw_line(
     let top = text.centred(style, row.y, row.h);
     if !item.shortcut.is_empty() {
         let width = text.width(style, item.shortcut);
-        let shortcut_ink = if is_lit {
-            ink
-        } else {
-            look.faded(look.muted, item.disabled)
-        };
+        let shortcut_ink = muted_ink;
         text.draw(
             canvas,
             (end - width, top),
