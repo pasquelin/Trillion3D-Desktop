@@ -2163,31 +2163,73 @@ pub(crate) fn folder_icon(name: &str) -> (Icon, Pixel) {
 pub(crate) const FOLDER_COLLECTIONS: usize = 1;
 
 /// The rows of the column of folders of the content browser, as the tree reads them: the library,
-/// the collections (greyed while there is none, its « + » at its end, those made under it), the
-/// favourites (greyed: none yet), then the project, chosen (the folder shown), its folders under
-/// it.
+/// the collections (greyed while there is none, its « + » at its end, those made under it while
+/// it is open), the favourites (greyed: none yet), then the project under the glyph of the folder
+/// of the home, chosen (the folder shown), its folders under it while it is open.
 pub(crate) struct FolderBranches<'a> {
     pub(crate) language: Language,
     pub(crate) project: &'a Project,
     /// The names of the collections made.
     pub(crate) collections: &'a [String],
+    /// The branches open: the collections, the project.
+    pub(crate) open: [bool; crate::session::FOLDER_BRANCHES],
 }
 
+/// The number of the branch of the collections, and of the project, among the branches of the
+/// column of folders.
+const BRANCH_COLLECTIONS: u32 = 0;
+const BRANCH_PROJECT: u32 = 1;
+
 impl FolderBranches<'_> {
+    /// Whether the branch `branch` is open.
+    fn opens(&self, branch: u32) -> bool {
+        usize::try_from(branch)
+            .ok()
+            .and_then(|place| self.open.get(place))
+            .copied()
+            .unwrap_or(true)
+    }
+
+    /// The collections shown under their row: none while it is folded.
+    fn collections_shown(&self) -> usize {
+        if self.opens(BRANCH_COLLECTIONS) {
+            self.collections.len()
+        } else {
+            0
+        }
+    }
+
     /// The row of the favourites.
     fn favourites(&self) -> usize {
-        FOLDER_COLLECTIONS + 1 + self.collections.len()
+        FOLDER_COLLECTIONS + 1 + self.collections_shown()
     }
 
     /// The row of the project.
     fn project_row(&self) -> usize {
         self.favourites() + 1
     }
+
+    /// The number of the branch the row `index` heads, if it heads one that folds: the
+    /// collections while there are some, the project.
+    pub(crate) fn branch_of(&self, index: usize) -> Option<u32> {
+        if index == FOLDER_COLLECTIONS && !self.collections.is_empty() {
+            Some(BRANCH_COLLECTIONS)
+        } else if index == self.project_row() {
+            Some(BRANCH_PROJECT)
+        } else {
+            None
+        }
+    }
 }
 
 impl crate::widgets::Branches for FolderBranches<'_> {
     fn count(&self) -> usize {
-        self.project_row() + 1 + self.project.folders.len()
+        let folders = if self.opens(BRANCH_PROJECT) {
+            self.project.folders.len()
+        } else {
+            0
+        };
+        self.project_row() + 1 + folders
     }
 
     fn row(&self, index: usize) -> TreeSpec<'_> {
@@ -2208,7 +2250,7 @@ impl crate::widgets::Branches for FolderBranches<'_> {
         } else if index == FOLDER_COLLECTIONS {
             let holds = !self.collections.is_empty();
             TreeSpec {
-                branch: holds.then_some(true),
+                branch: holds.then_some(self.opens(BRANCH_COLLECTIONS)),
                 greyed: !holds,
                 ..row(0, Icon::Collections, theme::TEXT, words(Label::Collections))
             }
@@ -2222,9 +2264,9 @@ impl crate::widgets::Branches for FolderBranches<'_> {
             }
         } else if index == project {
             TreeSpec {
-                branch: Some(true),
+                branch: Some(self.opens(BRANCH_PROJECT)),
                 chosen: true,
-                ..row(0, Icon::Folder, theme::TEXT, &self.project.name)
+                ..row(0, Icon::FolderHome, theme::TEXT, &self.project.name)
             }
         } else {
             let name = &self.project.folders[index - project - 1];
@@ -2666,6 +2708,7 @@ pub(crate) fn files(
         language: paint.language,
         project,
         collections: &paint.inputs.collections,
+        open: session.editor.folders_open,
     };
     paint.inputs.folders.draw(
         paint.canvas,
@@ -2987,6 +3030,7 @@ mod tests {
             language: Language::French,
             project: &project,
             collections: &[],
+            open: [true; crate::session::FOLDER_BRANCHES],
         };
         // The library, the collections, the favourites, the project, its three folders.
         assert_eq!(none.count(), 7);
@@ -3018,6 +3062,85 @@ mod tests {
         assert!(some.row(4).greyed, "the favourites after them");
         assert!(some.row(5).chosen);
         assert_eq!(some.parent(8), Some(5));
+    }
+
+    #[test]
+    fn the_project_in_the_tree_of_the_folders_wears_the_folder_of_the_home_and_its_branches_fold() {
+        use crate::widgets::Branches;
+        let project = sample_project();
+        let made = ["Ma collection".to_owned(), "Autre".to_owned()];
+        let open = FolderBranches {
+            language: Language::French,
+            project: &project,
+            collections: &made,
+            open: [true; crate::session::FOLDER_BRANCHES],
+        };
+        // The project's row under the glyph of the folder of the home, as the web editor's.
+        assert_eq!(
+            open.row(5).icon,
+            Some((Icon::FolderHome, Some(theme::TEXT)))
+        );
+        assert_eq!(open.branch_of(FOLDER_COLLECTIONS), Some(BRANCH_COLLECTIONS));
+        assert_eq!(open.branch_of(5), Some(BRANCH_PROJECT));
+        assert_eq!(
+            (open.branch_of(0), open.branch_of(4), open.branch_of(6)),
+            (None, None, None)
+        );
+        // The project folded: its folders gone, its chevron closed.
+        let project_folded = FolderBranches {
+            open: [true, false],
+            ..open
+        };
+        assert_eq!(project_folded.count(), 6);
+        assert_eq!(project_folded.row(5).branch, Some(false));
+        // The collections folded: theirs gone, the favourites and the project up under them.
+        let collections_folded = FolderBranches {
+            open: [false, true],
+            ..open
+        };
+        assert_eq!(collections_folded.count(), 7);
+        assert_eq!(
+            collections_folded.row(FOLDER_COLLECTIONS).branch,
+            Some(false)
+        );
+        assert_eq!(collections_folded.row(2).name, "Favoris");
+        assert!(collections_folded.row(3).chosen);
+        assert_eq!(collections_folded.branch_of(3), Some(BRANCH_PROJECT));
+        // No collection: nothing to fold on their row.
+        let none = FolderBranches {
+            collections: &[],
+            ..open
+        };
+        assert_eq!(none.branch_of(FOLDER_COLLECTIONS), None);
+    }
+
+    #[test]
+    fn the_command_of_a_branch_of_the_folders_opens_and_folds_it_and_refuses_one_it_has_not() {
+        let swarm = match crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        assert_eq!(
+            session.editor.folders_open,
+            [true, true],
+            "open at the opening"
+        );
+        for (branch, on) in [(1, false), (0, false), (1, true)] {
+            let (command, args) = Action::FolderBranch(branch, on).request(false);
+            host.call(command, args);
+            host.boundary(&mut session);
+            let place = usize::try_from(branch).unwrap_or(usize::MAX);
+            assert_eq!(session.editor.folders_open[place], on, "{branch} {on}");
+        }
+        // A branch it has not: refused, nothing changes.
+        let (command, args) = Action::FolderBranch(2, true).request(false);
+        host.call(command, args);
+        host.boundary(&mut session);
+        assert_eq!(session.editor.folders_open, [false, true]);
     }
 
     #[test]

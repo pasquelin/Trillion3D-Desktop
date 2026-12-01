@@ -2880,12 +2880,15 @@ impl Running {
             language: self.language,
             project: &self.project,
             collections: &self.inputs.collections,
+            open: self.session.editor.folders_open,
         }
     }
 
     /// Gives `event` to the tree of the folders of the content browser and plays what it asks:
     /// the « + » of the collections makes one, under the name the editor of the style gives a new
-    /// one; the wheel scrolls it. Drawn again only when what it shows changed.
+    /// one; the chevron of the collections or of the project (or Right and Left on its row) opens
+    /// or folds it, by its command; the wheel scrolls it. Drawn again only when what it shows
+    /// changed.
     fn give_folders(&mut self, event: widgets::Event<'_>) {
         let Some(rect) = self.ui.rect_of(Hit::Folders) else {
             return;
@@ -2895,16 +2898,31 @@ impl Running {
             language: self.language,
             project: &self.project,
             collections: &self.inputs.collections,
+            open: self.session.editor.folders_open,
         };
         let intent = self
             .inputs
             .folders
             .event(event, &self.inputs.look, rect.control(), &branches);
+        let folded = match intent {
+            widgets::TreeIntent::Row(index, widgets::RowIntent::Fold(open)) => branches
+                .branch_of(index)
+                .map(|branch| Action::FolderBranch(branch, open)),
+            _ => None,
+        };
         if intent
             == widgets::TreeIntent::Row(panels::FOLDER_COLLECTIONS, widgets::RowIntent::Action)
         {
             let name = Label::CollectionNew.text(self.language).to_owned();
             self.inputs.collections.push(name);
+        }
+        if let Some(action) = folded {
+            let source = if event.is_pointer() {
+                Source::Mouse
+            } else {
+                Source::Key
+            };
+            self.call(action, source);
         }
         if self.inputs.folders != before || intent != widgets::TreeIntent::None {
             self.layer_stale = true;

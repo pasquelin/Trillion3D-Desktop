@@ -56,6 +56,8 @@ pub(crate) enum Icon {
     Camera,
     /// A folder.
     Folder,
+    /// The folder of the home of a project: a folder with a house in it.
+    FolderHome,
     /// A file.
     File,
     /// Settings: a gear.
@@ -199,7 +201,7 @@ pub(crate) enum Icon {
 impl Icon {
     /// Every icon, in order: the tests draw each.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 84] = [
+    pub(crate) const ALL: [Self; 85] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -215,6 +217,7 @@ impl Icon {
         Self::Sun,
         Self::Camera,
         Self::Folder,
+        Self::FolderHome,
         Self::File,
         Self::Settings,
         Self::Fullscreen,
@@ -423,6 +426,12 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Path(&[[15.0, 10.5], [21.0, 7.5], [21.0, 16.5], [15.0, 13.5]]),
         ],
         Icon::Folder => &[FOLDER],
+        // The folder, and in it a house: its roof, its walls.
+        Icon::FolderHome => &[
+            FOLDER,
+            Path(&[[8.5, 13.5], [12.0, 10.5], [15.5, 13.5]]),
+            Path(&[[9.75, 12.5], [9.75, 16.5], [14.25, 16.5], [14.25, 12.5]]),
+        ],
         Icon::File => &[
             Path(&[
                 [6.0, 3.0],

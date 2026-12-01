@@ -105,6 +105,16 @@ pub struct ModuleArgs {
     pub on: bool,
 }
 
+/// A branch of the column of folders of the content browser, by its number (0 the collections, 1
+/// the project), opened or folded.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.branch_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BranchArgs {
+    pub branch: u32,
+    pub on: bool,
+}
+
 /// A panel, by its number, opened or closed.
 #[t3dd_command::command_args]
 #[reflect(name = "preview.panel_args", default)]
@@ -254,9 +264,9 @@ pub mod preview {
     use t3dd_math::Vec3;
 
     use super::{
-        CameraArgs, ColourArgs, EntityArgs, FilterArgs, LogFilterArgs, ModuleArgs, MoveArgs,
-        NameArgs, PanelArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs, SettingNameArgs,
-        ShowArgs, SwitchArgs, WindowArgs, codes,
+        BranchArgs, CameraArgs, ColourArgs, EntityArgs, FilterArgs, LogFilterArgs, ModuleArgs,
+        MoveArgs, NameArgs, PanelArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs,
+        SettingNameArgs, ShowArgs, SwitchArgs, WindowArgs, codes,
     };
     use crate::history::Edit;
     use crate::session::{PanelId, Session, WindowKind};
@@ -920,6 +930,34 @@ pub mod preview {
         nothing(args)
     }
 
+    /// Open a branch of the folders of the content browser (on), or fold it.
+    ///
+    /// Its number: 0 the collections, 1 the project; what it holds is shown under it while open.
+    #[command(name = "preview.folder_branch.set", effect = control, errors = codes::ALL,
+              example(args = r#"{"branch": 1, "on": false}"#))]
+    fn folder_branch_set(
+        args: &BranchArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        let place = usize::try_from(args.branch).unwrap_or(usize::MAX);
+        let open = editor.folders_open.get_mut(place).ok_or_else(|| {
+            refuse(
+                &codes::GONE,
+                t3dd_base::message!("no branch of this number"),
+            )
+        })?;
+        *open = args.on;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn folder_branch_set_plan(
+        args: &BranchArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
     /// Sort the files from Z to A (on), or from A to Z.
     #[command(name = "preview.sort.set", effect = control, example(args = r#"{"on": true}"#))]
     fn sort_set(args: &SwitchArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -1180,6 +1218,8 @@ pub(crate) enum Action {
     SceneOpen(bool),
     /// A folder of the files chosen, by its row.
     Folder(u32),
+    /// A branch of the column of folders opened, or folded, by its number.
+    FolderBranch(u32, bool),
     /// The files sorted from Z to A, or from A to Z.
     Sort(bool),
     /// The window filling the screen, or not.
@@ -1283,6 +1323,10 @@ impl Action {
             Self::Scroll(lines) => ("preview.scroll.move", Box::new(ScrollArgs { lines })),
             Self::SceneOpen(on) => ("preview.scene_root.set", switch(on)),
             Self::Folder(row) => ("preview.folder.set", Box::new(RowArgs { row })),
+            Self::FolderBranch(branch, on) => (
+                "preview.folder_branch.set",
+                Box::new(BranchArgs { branch, on }),
+            ),
             Self::Sort(on) => ("preview.sort.set", switch(on)),
             Self::Fullscreen(on) => ("preview.fullscreen.set", switch(on)),
             Self::Settings(true) => ("preview.settings.open", none()),
@@ -1331,7 +1375,7 @@ impl Action {
             Self::Show(..) => Label::ToggleShown,
             Self::Panel(panel, _) => panel_title(panel),
             Self::Scroll(_) | Self::SceneOpen(_) => Label::PanelOutline,
-            Self::Folder(_) => Label::ChooseFolder,
+            Self::Folder(_) | Self::FolderBranch(..) => Label::ChooseFolder,
             Self::Sort(_) => Label::SortFolders,
             Self::Fullscreen(_) => Label::Fullscreen,
             Self::Settings(_) => Label::SetTitle,
@@ -1725,7 +1769,7 @@ impl LogTopic {
             | "colour" | "colour_shown" | "tool" | "selection" | "position" | "visibility" => {
                 Self::Document
             }
-            "folder" | "sort" => Self::Library,
+            "folder" | "folder_branch" | "sort" => Self::Library,
             _ => Self::Shell,
         }
     }
@@ -1950,6 +1994,7 @@ mod tests {
             Action::Scroll(1.0),
             Action::SceneOpen(false),
             Action::Folder(0),
+            Action::FolderBranch(1, false),
             Action::Sort(true),
             Action::Fullscreen(true),
             Action::Settings(true),

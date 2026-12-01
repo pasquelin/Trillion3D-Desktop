@@ -81,6 +81,7 @@ yet).
 | `preview.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
 | `preview.scroll.move`, `preview.folder.set`, `preview.sort.set` | the wheel over the tree, a row of the files, their order |
 | `preview.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
+| `preview.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the content browser, Right and Left on them |
 | `preview.swarm.add`, `.remove`, `preview.world.pause`, `.resume` | `+`, `-`, P |
 | `preview.fullscreen.set`, `preview.app.close` | the button of the header; Cmd+Q |
 
