@@ -2376,6 +2376,17 @@ pub(crate) const BAR_SCENE: u8 = 1;
 /// The count of the bars of the collections.
 pub(crate) const BARS: usize = 2;
 
+/// What the search of the bar of place `place` finds, as its bubble says it under its name: in
+/// the whole project for the content browser, the entities and what holds them for the tree of
+/// the scene.
+pub(crate) fn search_help(place: u8) -> Label {
+    if place == BAR_SCENE {
+        Label::SceneSearchHelp
+    } else {
+        Label::FilesSearchHelp
+    }
+}
+
 /// What the bar of a collection shows and says, read for one draw or one event: where it lies,
 /// its words, its orders and the one in force, its view and the side of its tiles. On the stack:
 /// nothing is built for it.

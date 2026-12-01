@@ -2177,7 +2177,21 @@ impl Running {
             language: self.language,
             tool: self.tool_tip,
             log: self.log_tip(),
+            bar: self.bar_tip(),
         }
+    }
+
+    /// The search of the bar of a collection under the pointer, where it lies, and the place of
+    /// its bar: none over its other parts, which have their own words.
+    fn bar_tip(&self) -> Option<(widgets::Rect, u8)> {
+        let at = self.cursor?;
+        let Some(Hit::Bar(place)) = self.ui.at(at) else {
+            return None;
+        };
+        let search = self.bar_part(place, widgets::BarPart::Search)?;
+        search
+            .contains((at.0 as f32, at.1 as f32))
+            .then_some((search, place))
     }
 
     /// The button of a filter of the journal under the pointer, and what it writes.
@@ -6095,6 +6109,17 @@ struct TipSources<'a> {
     tool: Option<(view_tools::Bar, usize, widgets::Rect)>,
     /// The button of a filter of the journal under the pointer, and what it writes.
     log: Option<(widgets::Rect, &'a str)>,
+    /// The search of the bar of a collection under the pointer, and the place of its bar.
+    bar: Option<(widgets::Rect, u8)>,
+}
+
+/// The bubble of the search of the bar of place `place`: its name, and what it finds.
+fn search_tip(place: u8, language: Language) -> widgets::Tip<'static> {
+    widgets::Tip {
+        name: Label::Search.text(language),
+        shortcut: "",
+        explains: panels::search_help(place).text(language),
+    }
 }
 
 /// The tooltip of what is under the pointer, if it has one: in the window of settings while the
@@ -6122,6 +6147,10 @@ fn tip_asked(
             shortcut: "",
             explains: Label::LogFilterHelp.text(sources.language),
         };
+        return Some((anchor, widgets::Placement::Bottom, tip, false));
+    }
+    if let Some((anchor, place)) = sources.bar {
+        let tip = search_tip(place, sources.language);
         return Some((anchor, widgets::Placement::Bottom, tip, false));
     }
     let hit = sources.ui.hovered?;
@@ -6715,6 +6744,16 @@ mod tests {
             "a world that moves asks them all"
         );
         assert!(!wants_image(true, true, false), "never for a window hidden");
+    }
+
+    #[test]
+    fn the_search_of_a_bar_says_its_name_and_what_it_finds_there() {
+        let language = Language::French;
+        let scene = search_tip(panels::BAR_SCENE, language);
+        assert_eq!(scene.name, Label::Search.text(language));
+        assert_eq!(scene.explains, Label::SceneSearchHelp.text(language));
+        let files = search_tip(panels::BAR_FILES, language);
+        assert_eq!(files.explains, Label::FilesSearchHelp.text(language));
     }
 
     #[test]
