@@ -2519,8 +2519,11 @@ mod tests {
     /// reported, is let go on the thread that read it — the stack of the system is the node's.
     #[test]
     fn a_panicking_step_mark_lets_its_stack_go() {
+        // The capture on whatever its default: off, no stack is kept and nothing is proved.
+        let mut config = SchedulerConfig::default();
+        config.graph.capture_backtrace = true;
         let (scheduler, mut me, slot) = with_config(
-            SchedulerConfig::default(),
+            config,
             vec![
                 NodeSpec::new(
                     "failing",
