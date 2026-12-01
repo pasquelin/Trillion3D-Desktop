@@ -694,6 +694,8 @@ pub(crate) struct Look {
     pub(crate) quiet_hover: Pixel,
     /// The danger under the pointer.
     pub(crate) danger_hover: Pixel,
+    /// What is written on the danger's color.
+    pub(crate) danger_content: Pixel,
     /// The widest the legend of a page runs before it wraps.
     pub(crate) legend_width: i64,
     /// The width of a dialog, and the space inside it.
@@ -881,6 +883,7 @@ impl Look {
             shortcut_style: Style::Shortcut,
             quiet_hover: crate::canvas::mix(theme::PANEL, rgb(0, 0, 0), theme::QUIET_HOVER_SHARE),
             danger_hover: DANGER_HOVER,
+            danger_content: theme::DANGER_CONTENT,
             legend_width: px(512.0),
             dialog_width: px(420.0),
             dialog_padding: px(16.0),

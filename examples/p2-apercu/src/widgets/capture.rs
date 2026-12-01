@@ -98,29 +98,34 @@ impl KeyCapture {
     }
 
     /// Draws the button at `rect`, as the web editor's button of a shortcut: a quiet button (the
-    /// panel's ground, darker under the pointer), in the accent while it waits; in its middle, in
-    /// monospace, the keys of `shortcut` named by `words`, or `prompt` while it waits, or `help`
-    /// when it has none (its combination taken by another command, or never given), which says so.
+    /// panel's ground, darker under the pointer), in the accent while it waits; `clashing` (its
+    /// combination held by another command too), outlined in the danger's color and written in
+    /// it, filled with it under the pointer; in its middle, in monospace, the keys of `shortcut`
+    /// named by `words`, or `prompt` while it waits, or `help` when it has none (its combination
+    /// taken by another command, or never given), which says so.
     pub(crate) fn draw_with_help(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
-        rect: Rect,
+        (rect, clashing): (Rect, bool),
         (shortcut, words): (Option<(Key, Mods)>, &KeyWords<'_>),
         (prompt, help): (&str, &str),
     ) {
         let disabled = self.button.disabled;
-        let (ground, ink) = match (self.waiting, self.button.lit()) {
-            (true, _) => (look.accent, look.accent_content),
-            (false, true) => (look.quiet_hover, look.text),
-            (false, false) => (look.panel, look.text),
+        let lit = self.button.lit();
+        let (ground, ink, edge) = match (self.waiting, clashing, lit) {
+            (true, _, _) => (look.accent, look.accent_content, None),
+            (false, true, true) => (look.danger, look.danger_content, None),
+            (false, true, false) => (look.panel, look.danger, Some(look.danger)),
+            (false, false, true) => (look.quiet_hover, look.text, None),
+            (false, false, false) => (look.panel, look.text, None),
         };
         paint::rounded(
             canvas,
             rect,
             look.radius_small,
             Some(look.faded(ground, disabled)),
-            None,
+            edge.map(|edge| (look.faded(edge, disabled), look.edge)),
         );
         let mut keys = Small::new();
         let words = if self.waiting {

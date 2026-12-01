@@ -541,7 +541,7 @@ fn an_empty_place_of_a_shortcut_says_so_at_rest() {
         capture.draw_with_help(
             &mut canvas,
             (&text, &look),
-            rect,
+            (rect, false),
             (shortcut, &words),
             ("Appuyez…", help),
         );
@@ -774,6 +774,43 @@ fn in_an_alert_enter_and_space_play_the_button_with_the_focus_tab_moves_it_escap
         key(&mut open(DialogKind::Prompt), Key::Space),
         DialogIntent::None
     );
+}
+
+#[test]
+fn a_shortcut_another_command_holds_too_is_outlined_in_the_danger_and_filled_with_it_under_the_pointer()
+ {
+    let text = text(1.0);
+    let look = Look::chart(1.0);
+    let rect = Rect::new(4, 4, look.setting_controls.shortcut, look.control);
+    let words = KeyWords {
+        mods: ["⇧", "⌘", "⌥"],
+        keys: &[],
+    };
+    let draw = |capture: &KeyCapture, clashing: bool| {
+        let mut canvas = canvas(200, 40);
+        capture.draw_with_help(
+            &mut canvas,
+            (&text, &look),
+            (rect, clashing),
+            (Some((Key::Letter('z'), NONE)), &words),
+            ("", ""),
+        );
+        canvas
+    };
+    let edge = (rect.x + rect.w / 2, rect.y);
+    let inside = (rect.x + look.edge + 2, rect.y + rect.h / 2);
+    let at_rest = KeyCapture::default();
+    assert_eq!(
+        draw(&at_rest, false).pixel(edge.0, edge.1),
+        Some(look.panel)
+    );
+    let outlined = draw(&at_rest, true);
+    assert_eq!(outlined.pixel(edge.0, edge.1), Some(look.danger));
+    assert_eq!(outlined.pixel(inside.0, inside.1), Some(look.panel));
+    let mut over = KeyCapture::default();
+    let _ = over.event(Event::Move(center(rect), NONE), rect);
+    let filled = draw(&over, true);
+    assert_eq!(filled.pixel(inside.0, inside.1), Some(look.danger));
 }
 
 #[test]

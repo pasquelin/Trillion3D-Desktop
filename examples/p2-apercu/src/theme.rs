@@ -36,6 +36,8 @@ pub(crate) const ACCENT_SOFT: Pixel = rgb(0x28, 0x48, 0x92);
 /// States: a refusal, a warning, a success.
 pub(crate) const DANGER: Pixel = rgb(0xff, 0x71, 0x5b);
 pub(crate) const SUCCESS: Pixel = rgb(0x57, 0xa7, 0x73);
+/// What is written on the danger's color (`--color-error-content`).
+pub(crate) const DANGER_CONTENT: Pixel = rgb(0x2a, 0x0d, 0x08);
 
 /// The axes x, y and z, where a field or a letter names them.
 pub(crate) const AXIS_X: Pixel = rgb(0xe0, 0x31, 0x31);

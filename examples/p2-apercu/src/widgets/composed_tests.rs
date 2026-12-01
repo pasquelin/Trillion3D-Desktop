@@ -2594,9 +2594,10 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
     let shift_k = COMMAND.with_shift(true);
     let words = (Some((Key::Up, shift_k)), &KEY_WORDS);
     let prompt = ("Appuyez sur une combinaison", "Aucune");
-    capture.draw_with_help(&mut canvas, (&text, &look), rect, words, prompt);
+    let at = (rect, true);
+    capture.draw_with_help(&mut canvas, (&text, &look), at, words, prompt);
     let counted = allocation_counter::measure(|| {
-        capture.draw_with_help(&mut canvas, (&text, &look), rect, words, prompt);
+        capture.draw_with_help(&mut canvas, (&text, &look), at, words, prompt);
     });
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }

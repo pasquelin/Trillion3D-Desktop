@@ -1465,6 +1465,20 @@ impl Config {
         true
     }
 
+    /// Which places of the shortcut of the line `index` hold a combination another command of a
+    /// context that may be active with it holds too: two commands for one key, one of them alone
+    /// answers.
+    fn clashing(&self, index: usize) -> [bool; SLOTS] {
+        match self.rows.get(index).map(|row| &row.control) {
+            Some(Control::Capture(shortcut)) => shortcut.slots.map(|slot| {
+                slot.is_some_and(|combination| {
+                    holder_of(&self.rows, index, shortcut.context, combination).is_some()
+                })
+            }),
+            _ => [false; SLOTS],
+        }
+    }
+
     /// What the capture of the shortcut of `action` shows, if a line has one.
     pub(crate) fn capture_seen(&self, action: Action) -> Option<CaptureSeen> {
         let (rank, shortcut) =
@@ -2344,6 +2358,7 @@ impl Config {
         rect: Rect,
     ) {
         let control = self.own_control(index, (text, look), rect);
+        let clashing = self.clashing(index);
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
@@ -2391,16 +2406,33 @@ impl Config {
                 let prompt = Label::CapturePrompt.text(self.language);
                 let unbound = Label::CaptureUnbound.text(self.language);
                 let rects = slot_rects(control, look);
-                for ((capture, slot), rect) in
-                    shortcut.captures.iter().zip(shortcut.slots).zip(rects)
+                for (((capture, slot), rect), clashing) in shortcut
+                    .captures
+                    .iter()
+                    .zip(shortcut.slots)
+                    .zip(rects)
+                    .zip(clashing)
                 {
                     // An empty place says so at rest.
                     capture.draw_with_help(
                         canvas,
                         (text, look),
-                        rect,
+                        (rect, clashing),
                         (slot, &command::KEY_WORDS),
                         (prompt, unbound),
+                    );
+                }
+                // A combination another command holds too: the mark of the alert before the
+                // buttons, in the danger's color.
+                if clashing.contains(&true) {
+                    let glyph = look.glyph_row;
+                    text.icon(
+                        canvas,
+                        Icon::Alert,
+                        control.x - look.gap - glyph,
+                        control.y + (control.h - glyph) / 2,
+                        glyph,
+                        look.danger,
                     );
                 }
                 // Its button puts both places back to their defaults, once one differs.
@@ -3223,12 +3255,31 @@ mod tests {
         );
         // Put back to its defaults: both places; the undo still holds Backspace: the conflict is
         // said, and its button takes it back from the undo.
+        let line_of = |config: &Config, action| {
+            config
+                .rows
+                .iter()
+                .position(
+                    |row| matches!(&row.control, Control::Capture(held) if held.action == action),
+                )
+                .unwrap_or(usize::MAX)
+        };
+        let (remove, undo_line) = (
+            line_of(&config, Action::Remove),
+            line_of(&config, Action::Undo),
+        );
+        assert_eq!(config.clashing(remove), [false; SLOTS]);
         assert!(config.press_shortcut_reset(Action::Remove, setup, &session));
         assert_eq!(
             config.capture_seen(Action::Remove),
             Some(CaptureSeen::Conflict)
         );
+        // Until replaced, both hold Backspace in their second places: each says so on its button.
+        assert_eq!(config.clashing(remove), [false, true]);
+        assert_eq!(config.clashing(undo_line), [false, true]);
         assert!(config.press_replace(setup, &session));
+        assert_eq!(config.clashing(remove), [false; SLOTS]);
+        assert_eq!(config.clashing(undo_line), [false; SLOTS]);
         assert_eq!(
             config.capture_seen(Action::Remove),
             Some(CaptureSeen::Shows([Some(delete), Some(backspace)]))
