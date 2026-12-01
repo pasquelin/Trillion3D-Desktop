@@ -130,9 +130,11 @@ pub(crate) struct BoardEntry {
     mark: AtomicU64,
     /// The number of its living life, 0 for none: what its handles read.
     alive: AtomicU32,
-    /// Whether its service was asked: cleared by node S3 just before it serves the module, or
-    /// as it posts again the preparation of a module blocked; and at the end of a life and the
-    /// beginning of the next, so that no life is served for the one before.
+    /// Whether its service is due: raised by a request of service, or by node S3, without a
+    /// request, when the due of the module has passed (`raise_service`); cleared by node S3 just
+    /// before it serves the module, or as it posts again the preparation of a module blocked;
+    /// and at the end of a life and the beginning of the next, so that no life is served for
+    /// the one before.
     service: AtomicBool,
     /// What it misses while it waits blocked, a pair kept without a lock: the number of the
     /// interned name of the capability, plus one — 0 for none, or for a name the table of
@@ -1359,61 +1361,20 @@ mod tests {
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::num::NonZeroUsize;
 
-    use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, SessionSeed};
+    use t3dd_base::{HostKind, HostProfile, ModuleName};
     use t3dd_collections::SequencedRing;
-    use t3dd_command::{
-        Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder, ShippedOutput,
-    };
 
     use super::{BoardEntry, DeclaredNames, ModuleBoard};
     use crate::commands::{name_head, status_of};
-    use crate::contract::{
-        InitialState, ModuleDefinition, PreparedModule, PresentModule, RunningModule,
+    use crate::contract::{PresentModule, RunningModule};
+    use crate::host::test_kit::{NeverPrepared, empty_commands, host_values, present_module};
+
+    /// A module that is never prepared and declares nothing: the board alone is under test.
+    static UNPREPARED: NeverPrepared = NeverPrepared {
+        declare: |_declared| {},
     };
-    use crate::declarations::ModuleDeclarations;
-    use crate::fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint};
-    use crate::prepare::PrepareContext;
 
-    /// A module that is never prepared: the board alone is under test.
-    struct Unprepared;
-
-    impl ModuleDefinition for Unprepared {
-        fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-            Ok(ModuleDeclarations::new())
-        }
-
-        fn prepare(
-            &self,
-            _context: &mut PrepareContext<'_>,
-        ) -> Result<Box<dyn PreparedModule>, EngineError> {
-            Err(EngineError::new(
-                crate::codes::STEP_FAILED,
-                t3dd_base::message!("never prepared"),
-            ))
-        }
-    }
-
-    static UNPREPARED: Unprepared = Unprepared;
-
-    static PRESENT: PresentModule = PresentModule {
-        name: ModuleName("waiting_part"),
-        extra_domains: &[],
-        requires: &[],
-        hosts: HostSet::of(&[HostKind::Game]),
-        switch_needs_admin: false,
-        needs: &[],
-        initial_state: InitialState {
-            development: true,
-            shipped: true,
-        },
-        module: &UNPREPARED,
-        reloadable: false,
-        fingerprint: LoadFingerprint {
-            toolchain: [0; FINGERPRINT_PART_BYTES],
-            build_options: [0; FINGERPRINT_PART_BYTES],
-            api_catalog: [0; FINGERPRINT_PART_BYTES],
-        },
-    };
+    static PRESENT: PresentModule = present_module("waiting_part", &[], &UNPREPARED, true);
 
     /// The ranks of the sets the core is told of, shared with the test.
     struct ToldRanks(std::sync::Arc<std::sync::Mutex<Vec<usize>>>);
@@ -1423,19 +1384,6 @@ mod tests {
             if let Ok(mut told) = self.0.lock() {
                 told.extend_from_slice(sets);
             }
-        }
-    }
-
-    /// The values the hosts of the tests run with.
-    fn host_values() -> crate::host::ModuleHostValues {
-        crate::host::ModuleHostValues {
-            history_records: NonZeroUsize::MIN,
-            install_budget_fraction: 0.25,
-            prepare_warn: t3dd_base::NanoDuration(1),
-            max_dedicated_threads: 1,
-            switch_requests_per_module: 4,
-            switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(63),
-            blocked_reasons_kept: 16,
         }
     }
 
@@ -1509,26 +1457,6 @@ mod tests {
         Ok(())
     }
 
-    /// The facts of the host of the tests.
-    fn host_facts() -> HostFacts {
-        HostFacts {
-            kind: HostKind::Game,
-            profile: HostProfile::Development,
-            output: ShippedOutput::Development,
-            capabilities: Capabilities::NONE,
-            caller_may_wait: true,
-            session_seed: SessionSeed(0x5e),
-            steps_per_second: 120,
-            project_fingerprint: 0x5e7,
-        }
-    }
-
-    /// A frozen registry of the commands, without a command.
-    fn empty_commands() -> Result<t3dd_command::Registry, Box<dyn std::error::Error>> {
-        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-        Ok(RegistryBuilder::new(&[], &settings, host_facts()).freeze()?)
-    }
-
     /// An empty world, on a machine given rather than read.
     fn test_world() -> Result<t3dd_ecs::World, Box<dyn std::error::Error>> {
         let types = t3dd_ecs::TypeRegistry::new().freeze()?;
@@ -1542,33 +1470,6 @@ mod tests {
             step_nanos: 8_333_333,
         });
         Ok(t3dd_ecs::World::new(&types, &rules)?)
-    }
-
-    /// A module of the tests that declares the sets and the systems it is given, and is never
-    /// prepared: the test gives the host its running value.
-    struct Declaring {
-        sets: &'static [&'static t3dd_settings::SettingSetDecl],
-        systems: &'static [&'static t3dd_ecs::SystemDecl],
-    }
-
-    impl ModuleDefinition for Declaring {
-        fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-            let mut declared = ModuleDeclarations::new();
-            for &set in self.sets {
-                declared.settings(set);
-            }
-            for &system in self.systems {
-                declared.system(system);
-            }
-            Ok(declared)
-        }
-
-        fn prepare(
-            &self,
-            context: &mut PrepareContext<'_>,
-        ) -> Result<Box<dyn PreparedModule>, EngineError> {
-            UNPREPARED.prepare(context)
-        }
     }
 
     /// A system of the tests, never built: only its node is under test.
@@ -1676,9 +1577,9 @@ mod tests {
         pub(crate) width: u32,
     }
 
-    static KEEPER: Declaring = Declaring {
-        sets: &[KeeperSettings::DECL],
-        systems: &[],
+    /// A module never prepared that declares one set: the test gives the host its running value.
+    static KEEPER: NeverPrepared = NeverPrepared {
+        declare: |declared| declared.settings(KeeperSettings::DECL),
     };
     static KEEPER_TOLD: SetsTold = SetsTold::new();
     static KEEPER_PRESENT: PresentModule = PresentModule {
@@ -1686,9 +1587,10 @@ mod tests {
         module: &KEEPER,
         ..PRESENT
     };
-    static SYSTEMIC: Declaring = Declaring {
-        sets: &[],
-        systems: &[&IDLE_SYSTEM],
+    /// A module never prepared that declares one system: the test gives the host its running
+    /// value.
+    static SYSTEMIC: NeverPrepared = NeverPrepared {
+        declare: |declared| declared.system(&IDLE_SYSTEM),
     };
 
     /// The margin of the threads the test writes, in milliseconds: not the default.

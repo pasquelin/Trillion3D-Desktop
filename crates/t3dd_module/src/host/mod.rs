@@ -1042,41 +1042,64 @@ fn family_provider(family: &str) -> Option<&'static str> {
 /// What a refusal names as the provider of a family whose lines name several.
 const SEVERAL_PROVIDERS: &str = "several modules";
 
+/// What the tests of the host and of its board share, written once.
 #[cfg(test)]
-mod tests {
+mod test_kit {
     use std::num::NonZeroUsize;
-    use std::sync::Arc;
 
     use t3dd_base::{
-        EngineError, HostKind, HostProfile, HostSet, ModuleName, MonotonicClock, NanoDuration,
-        SessionSeed,
+        EngineError, HostKind, HostProfile, HostSet, ModuleName, NanoDuration, SessionSeed,
     };
     use t3dd_command::{
         Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder, ShippedOutput,
     };
-    use t3dd_settings::FactSet;
 
-    use super::{
-        ModuleHost, ModuleHostValues, least_switch_requests, modules_admitted, reserve_too_large,
-    };
+    use super::ModuleHostValues;
     use crate::contract::{InitialState, ModuleDefinition, PreparedModule, PresentModule};
     use crate::declarations::ModuleDeclarations;
     use crate::fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint};
-    use crate::prepare::{PrepareContext, PrepareInputs};
+    use crate::prepare::PrepareContext;
 
-    /// Fixed (format): the first offer of the offerer of the tests, which the taker takes.
-    const FIRST: &str = "first";
-
-    /// Fixed (format): the second offer of the offerer of the tests, which no module takes.
-    const SECOND: &str = "second";
-
-    /// A module of the tests that declares what `declare` gives and is never prepared: the host
-    /// is only declared.
-    struct Declaring {
-        declare: fn(&mut ModuleDeclarations),
+    /// The values the hosts of the tests run with.
+    pub(super) fn host_values() -> ModuleHostValues {
+        ModuleHostValues {
+            history_records: NonZeroUsize::MIN,
+            install_budget_fraction: 0.25,
+            prepare_warn: NanoDuration(1),
+            max_dedicated_threads: 1,
+            switch_requests_per_module: 4,
+            switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(63),
+            blocked_reasons_kept: 16,
+        }
     }
 
-    impl ModuleDefinition for Declaring {
+    /// The facts of the host of the tests.
+    pub(super) fn host_facts() -> HostFacts {
+        HostFacts {
+            kind: HostKind::Game,
+            profile: HostProfile::Development,
+            output: ShippedOutput::Development,
+            capabilities: Capabilities::NONE,
+            caller_may_wait: true,
+            session_seed: SessionSeed(0x5e),
+            steps_per_second: 120,
+            project_fingerprint: 0x5e7,
+        }
+    }
+
+    /// A frozen registry of the commands, without a command.
+    pub(super) fn empty_commands() -> Result<t3dd_command::Registry, Box<dyn std::error::Error>> {
+        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+        Ok(RegistryBuilder::new(&[], &settings, host_facts()).freeze()?)
+    }
+
+    /// A module of the tests that declares what `declare` gives and is never prepared: its
+    /// preparation is refused `module.step_failed`.
+    pub(super) struct NeverPrepared {
+        pub(super) declare: fn(&mut ModuleDeclarations),
+    }
+
+    impl ModuleDefinition for NeverPrepared {
         fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
             let mut declared = ModuleDeclarations::new();
             (self.declare)(&mut declared);
@@ -1094,21 +1117,13 @@ mod tests {
         }
     }
 
-    static OFFERER: Declaring = Declaring {
-        declare: |declared| {
-            declared.offers(FIRST);
-            declared.offers(SECOND);
-        },
-    };
-    static TAKER: Declaring = Declaring {
-        declare: |declared| declared.takes("lend_offerer", FIRST),
-    };
-
-    /// A module present of the tests, named `name`, requiring `requires`, switched off at start.
-    const fn present_off(
+    /// A module present of the tests, named `name`, requiring `requires`, made of `module`,
+    /// switched on at start when `switched_on`, in development as when shipped.
+    pub(super) const fn present_module(
         name: &'static str,
         requires: &'static [&'static str],
-        module: &'static Declaring,
+        module: &'static dyn ModuleDefinition,
+        switched_on: bool,
     ) -> PresentModule {
         PresentModule {
             name: ModuleName(name),
@@ -1118,8 +1133,8 @@ mod tests {
             switch_needs_admin: false,
             needs: &[],
             initial_state: InitialState {
-                development: false,
-                shipped: false,
+                development: switched_on,
+                shipped: switched_on,
             },
             module,
             reloadable: false,
@@ -1130,39 +1145,43 @@ mod tests {
             },
         }
     }
+}
 
-    static P_OFFERER: PresentModule = present_off("lend_offerer", &[], &OFFERER);
-    static P_TAKER: PresentModule = present_off("lend_taker", &["lend_offerer"], &TAKER);
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
 
-    /// The values the host of the tests runs with.
-    fn host_values() -> ModuleHostValues {
-        ModuleHostValues {
-            history_records: NonZeroUsize::MIN,
-            install_budget_fraction: 0.25,
-            prepare_warn: NanoDuration(1),
-            max_dedicated_threads: 1,
-            switch_requests_per_module: 4,
-            switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(63),
-            blocked_reasons_kept: 16,
-        }
-    }
+    use t3dd_base::MonotonicClock;
+    use t3dd_settings::FactSet;
+
+    use super::test_kit::{NeverPrepared, empty_commands, host_values, present_module};
+    use super::{ModuleHost, least_switch_requests, modules_admitted, reserve_too_large};
+    use crate::contract::PresentModule;
+    use crate::prepare::PrepareInputs;
+
+    /// Fixed (format): the first offer of the offerer of the tests, which the taker takes.
+    const FIRST: &str = "first";
+
+    /// Fixed (format): the second offer of the offerer of the tests, which no module takes.
+    const SECOND: &str = "second";
+
+    static OFFERER: NeverPrepared = NeverPrepared {
+        declare: |declared| {
+            declared.offers(FIRST);
+            declared.offers(SECOND);
+        },
+    };
+    static TAKER: NeverPrepared = NeverPrepared {
+        declare: |declared| declared.takes("lend_offerer", FIRST),
+    };
+
+    static P_OFFERER: PresentModule = present_module("lend_offerer", &[], &OFFERER, false);
+    static P_TAKER: PresentModule = present_module("lend_taker", &["lend_offerer"], &TAKER, false);
 
     /// The inputs of a preparation, over a frozen registry of the commands without a command.
     fn inputs(clock: MonotonicClock) -> Result<PrepareInputs, Box<dyn std::error::Error>> {
-        let facts = HostFacts {
-            kind: HostKind::Game,
-            profile: HostProfile::Development,
-            output: ShippedOutput::Development,
-            capabilities: Capabilities::NONE,
-            caller_may_wait: true,
-            session_seed: SessionSeed(0x5e),
-            steps_per_second: 120,
-            project_fingerprint: 0x5e7,
-        };
-        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-        let commands = RegistryBuilder::new(&[], &settings, facts).freeze()?;
         Ok(PrepareInputs::new(
-            Arc::new(commands),
+            Arc::new(empty_commands()?),
             FactSet::new(),
             clock,
         ))
