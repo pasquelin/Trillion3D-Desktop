@@ -74,8 +74,10 @@ fn zero_worker_threads_run_everything_on_caller() {
             Some(TaskError::BlockingWithoutWorker)
         );
         let report = me.pump(NanoDuration(u64::MAX));
-        assert!(report.idle);
-        assert_eq!(report.ran, 81);
+        assert_eq!(
+            report.map(|report| (report.idle, report.ran)),
+            Ok((true, 81))
+        );
         assert_eq!(me.wait_task(boxed)?, WaitReport::Done);
         let caller = std::thread::current().id();
         let ran = RAN_ON.lock().map(|ran| ran.clone()).unwrap_or_default();
@@ -392,7 +394,7 @@ fn a_value_per_participant_reduces_exactly() {
             me.spawn_fixed(&ADD_ONE, TaskPayload::default(), Band::Frame)?;
         }
         assert!(until(|| {
-            me.pump(NanoDuration(1_000_000));
+            assert!(me.pump(NanoDuration(1_000_000)).is_ok());
             scheduler.status().pool_in_use == 0
         }));
         if let Ok(mut slot) = ADD_ONE_LOCAL.lock() {
@@ -1580,7 +1582,9 @@ fn wait_inside_task_refused() {
         };
         scheduler.spawn_fixed_to(id, &WAIT_FROM_TASK, TaskPayload::default(), Band::Frame)?;
         // The task runs here, and gives the hand back while the task waited for is still held.
-        let ran = me.pump(NanoDuration(u64::MAX)).ran;
+        let ran = me
+            .pump(NanoDuration(u64::MAX))
+            .map_or(0, |report| report.ran);
         assert_eq!(ran, 1);
         assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
         assert!(!scheduler.is_finished(held));
@@ -1692,7 +1696,10 @@ fn wait_inside_timer_task_refused() {
             &WAIT_FROM_TASK,
             TaskPayload::default(),
         );
-        assert!(me.pump(NanoDuration(u64::MAX)).ran >= 1);
+        assert!(
+            me.pump(NanoDuration(u64::MAX))
+                .is_ok_and(|report| report.ran >= 1)
+        );
         assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
         assert!(!scheduler.is_finished(held));
         assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);

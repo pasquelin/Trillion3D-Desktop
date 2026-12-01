@@ -84,7 +84,7 @@ fn run() -> Result<usize, TaskError> {
         }
         let wanted = (rounds_done + 1) * (FRAME_TASKS + SERVICE_TASKS);
         while RAN.load(Ordering::Acquire) < wanted {
-            me.pump(NanoDuration(100_000));
+            assert!(me.pump(NanoDuration(100_000)).is_ok());
             if started.elapsed() > LIMIT {
                 return Err(TaskError::Stopping);
             }

@@ -783,7 +783,7 @@ fn milestone_ends_when_signalled() {
         let ticket = launch(&mut harness.me, slot, Band::Frame);
         let started = Instant::now();
         while started.elapsed().as_millis() < 20 {
-            harness.me.pump(NanoDuration(1_000));
+            assert!(harness.me.pump(NanoDuration(1_000)).is_ok());
         }
         assert!(
             harness.me.is_done(ticket).is_none(),
@@ -1043,7 +1043,7 @@ fn graph_reinstall_under_load() {
         // it — and never on a frame worker.
         let started = Instant::now();
         while DROPPED.load(Ordering::Acquire) < INSTALLS {
-            harness.me.pump(NanoDuration(10_000));
+            assert!(harness.me.pump(NanoDuration(10_000)).is_ok());
             std::thread::sleep(core::time::Duration::from_millis(1));
             assert!(
                 started.elapsed() < LIMIT,
@@ -1559,7 +1559,7 @@ fn an_attached_poster_always_wakes() {
         let ticket = launch(&mut harness.me, slot, Band::Frame);
         // It runs the start, the gate and a first batch, then leaves its pump for good: what
         // it posted to its own queue meanwhile was told to a worker.
-        harness.me.pump(NanoDuration(1));
+        assert!(harness.me.pump(NanoDuration(1)).is_ok());
         assert_eq!(
             ended(&harness.me, ticket),
             Some(RunOutcome::Done),
@@ -2805,7 +2805,7 @@ fn service_graph_replaced_between_lots() {
         // Every version replaced is freed, by a task of service, never on a frame worker.
         let started = Instant::now();
         while SERVICE_DROPPED.load(Ordering::Acquire) < installs {
-            harness.me.pump(NanoDuration(10_000));
+            assert!(harness.me.pump(NanoDuration(10_000)).is_ok());
             std::thread::sleep(Duration::from_millis(1));
             assert!(
                 started.elapsed() < LIMIT,
@@ -3210,7 +3210,7 @@ fn a_signal_still_to_play_keeps_a_new_graph_out() {
             Ok(()) => panic!("a graph installed under a signal still to play"),
         }
         // Played — dropped, its run gone — the slot takes the new graph.
-        harness.me.pump(NanoDuration(1_000_000));
+        assert!(harness.me.pump(NanoDuration(1_000_000)).is_ok());
         assert!(harness.scheduler.install_graph(slot, new_graph()).is_ok());
     });
 }
@@ -3366,7 +3366,7 @@ fn urgent_first() {
         urgent_first_on(
             &mut harness,
             me,
-            &mut |harness, budget| harness.me.pump(budget).ran,
+            &mut |harness, budget| harness.me.pump(budget).map_or(0, |report| report.ran),
             "an attached participant",
         );
         let main = harness
@@ -3381,7 +3381,7 @@ fn urgent_first() {
         urgent_first_on(
             &mut harness,
             main_id,
-            &mut |_, budget| main.pump(budget).ran,
+            &mut |_, budget| main.pump(budget).map_or(0, |report| report.ran),
             "the main thread",
         );
     });

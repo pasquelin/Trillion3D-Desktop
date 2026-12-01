@@ -1450,7 +1450,7 @@ mod tests {
         let graphs = &scheduler.shared.graphs;
         assert_eq!(graphs.retired.len(), 1);
         // One task played, without a rest: the retirement, which finds this participant behind.
-        assert_eq!(me.pump(NanoDuration(0)).ran, 1);
+        assert_eq!(me.pump(NanoDuration(0)).map(|report| report.ran), Ok(1));
         assert_eq!(graphs.retired.len(), 1);
         // Filled until a post is refused.
         let most = scheduler.status().global_queue_slots;
@@ -1606,7 +1606,7 @@ mod tests {
             });
             turn.wait();
             // A batch of the run, without a rest: the graph in W's cache.
-            let ran = w.pump(NanoDuration(0)).ran;
+            let ran = w.pump(NanoDuration(0)).map_or(0, |report| report.ran);
             turn.wait();
             turn.wait();
             let replaced = install_blocks(&scheduler, slot);

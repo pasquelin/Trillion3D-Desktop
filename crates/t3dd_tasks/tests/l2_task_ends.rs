@@ -1198,3 +1198,73 @@ fn a_panic_of_the_application_is_taken_up_without_capture() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }
+
+thread_local! {
+    /// The attachment B of the test of `pump` inside a task, which the task bound to A borrows.
+    static ATTACHMENT_B: core::cell::RefCell<Option<AttachedThread>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+/// What `pump` of B answered from inside the task bound to A.
+static PUMP_INSIDE: Mutex<Option<Result<(), TaskError>>> = Mutex::new(None);
+/// Whether the task bound to B ran.
+static BOUND_TO_B_RAN: AtomicBool = AtomicBool::new(false);
+
+/// The task bound to A: it pumps B, and notes the answer.
+fn pumps_b(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    let answer = ATTACHMENT_B.with(|cell| {
+        cell.borrow_mut()
+            .as_mut()
+            .map(|b| b.pump(NanoDuration(u64::MAX)).map(drop))
+    });
+    if let Ok(mut noted) = PUMP_INSIDE.lock() {
+        *noted = answer;
+    }
+}
+
+static PUMPS_B: TaskKind = TaskKind {
+    name: "test.pumps_b",
+    run: pumps_b,
+};
+
+fn bound_to_b(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    BOUND_TO_B_RAN.store(true, Ordering::Release);
+}
+
+static BOUND_TO_B: TaskKind = TaskKind {
+    name: "test.bound_to_b",
+    run: bound_to_b,
+};
+
+/// A thread attached twice, A and B, each as `Main` of its own scheduler, each with its task
+/// bound: the task bound to A, run by `A.pump`, pumps B — refused at once,
+/// `task.wait_inside_task`, the task bound to B not run; out of the task, `B.pump` runs it.
+#[test]
+fn pump_inside_a_task_is_refused_at_once() {
+    within(|| {
+        let first = Scheduler::start_with(&workers(0, 0), &one_level(4), Box::new(NoThreads))?;
+        let second = Scheduler::start_with(&workers(0, 0), &one_level(4), Box::new(NoThreads))?;
+        let mut a = first.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
+        let b = second.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
+        let (Some(a_id), Some(b_id)) = (a.id(), b.id()) else {
+            panic!("both attachments run tasks");
+        };
+        ATTACHMENT_B.with(|cell| *cell.borrow_mut() = Some(b));
+        first.spawn_fixed_to(a_id, &PUMPS_B, TaskPayload::default(), Band::Frame)?;
+        second.spawn_fixed_to(b_id, &BOUND_TO_B, TaskPayload::default(), Band::Frame)?;
+        assert!(a.pump(NanoDuration(u64::MAX))?.ran >= 1);
+        let answer = PUMP_INSIDE.lock().ok().and_then(|answer| *answer);
+        assert_eq!(answer, Some(Err(TaskError::WaitInsideTask)));
+        assert!(
+            !BOUND_TO_B_RAN.load(Ordering::Acquire),
+            "the task of B ran inside the task of A"
+        );
+        let Some(mut b) = ATTACHMENT_B.with(|cell| cell.borrow_mut().take()) else {
+            panic!("B is kept");
+        };
+        assert!(b.pump(NanoDuration(u64::MAX))?.ran >= 1);
+        assert!(BOUND_TO_B_RAN.load(Ordering::Acquire));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}

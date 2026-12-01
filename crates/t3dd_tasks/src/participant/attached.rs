@@ -356,7 +356,14 @@ impl AttachedThread {
     /// bands of a frame, and every band when no worker of service exists — until none is
     /// left or `budget` is spent. Without workers of service, the deadline of the keeper of
     /// time is checked here too.
-    pub fn pump(&mut self, budget: NanoDuration) -> PumpReport {
+    ///
+    /// # Errors
+    ///
+    /// `task.wait_inside_task` from inside a task this thread runs for another of its
+    /// attachments: at once, nothing run — a task never runs other tasks inside it.
+    pub fn pump(&mut self, budget: NanoDuration) -> Result<PumpReport, TaskError> {
+        // From inside a task, never: refused at once, as a wait is.
+        super::caller::refuse_wait(Some(self.spins_name))?;
         self.refresh_class();
         self.refresh_spins();
         self.refresh_arena();
@@ -365,7 +372,7 @@ impl AttachedThread {
         let (Some(place), Some(arena), Some(seeker)) =
             (self.place, self.arena.as_mut(), self.seeker.as_mut())
         else {
-            return PumpReport { ran: 0, idle: true };
+            return Ok(PumpReport { ran: 0, idle: true });
         };
         // A bit of its own queues may be left posed from here on, until its ordinary exit says
         // otherwise: a panic of what it runs leaves it so (§3.24 « 1 bis »).
@@ -386,7 +393,7 @@ impl AttachedThread {
                 // `find` found its own queues empty and took their bits out (amendment 25
                 // point 20).
                 self.bits_left = false;
-                return PumpReport { ran, idle: true };
+                return Ok(PumpReport { ran, idle: true });
             };
             run_found(shared, place, arena, &mut self.stage, found);
             ran += 1;
@@ -394,7 +401,7 @@ impl AttachedThread {
                 // It may stop on a task it took back from its own queue: the bit of that
                 // queue, empty now, leaves its mask here.
                 self.drop_empty_bits();
-                return PumpReport { ran, idle: false };
+                return Ok(PumpReport { ran, idle: false });
             }
         }
     }

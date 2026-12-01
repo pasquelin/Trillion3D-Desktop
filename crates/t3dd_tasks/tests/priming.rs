@@ -294,7 +294,7 @@ fn the_threadless_host_primes_on_the_caller() {
         );
         // The pump never blocks: the caller may not.
         let report = me.pump(NanoDuration(u64::MAX));
-        assert!(report.idle);
+        assert!(report.is_ok_and(|report| report.idle));
         assert_eq!(priming.state(), PrimingState::Played);
         assert_eq!(plays(at), vec![std::thread::current().id()]);
         drop(me);
