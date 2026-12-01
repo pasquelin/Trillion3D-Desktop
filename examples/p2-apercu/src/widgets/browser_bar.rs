@@ -1,12 +1,15 @@
 //! The bar of a collection (the content browser, the tree of the scene, a library): on one line,
-//! never stacked, the search, then at its end the caller's own tools of the end (the content
+//! never stacked, the caller's own tools of its start (the content browser's add, throw away,
+//! steps, filters), the search, then at its end the caller's own tools of the end (the content
 //! browser's eye), the order, the two buttons of icons and of a list, and the two buttons that
 //! make the tiles smaller and larger (hidden in a list, which has no tiles to size; a collection
 //! that shows only one way has neither the views nor the sizes). Under the title of a side panel
 //! the search takes the room left and nothing folds; in the title of a panel of the bottom band
-//! it keeps one width, shrinking to a least one, and when the room is short, the order and the
-//! sizes fold first into the menu « ⋯ », then the caller's tools of the end give way, then the
-//! views fold.
+//! it keeps one width, shrinking to a least one, and when the room is short, what does not fit
+//! folds into the menu « ⋯ » rank after rank: the order and the sizes first, then each of the
+//! caller's tools at its own rank, then the views; a tool of no rank never leaves the bar. The
+//! menu lists what folded as it stood on the bar: the caller's tools, the views, the orders, the
+//! sizes.
 
 use super::menu::{Choices, Level, Lines};
 use super::surface::Surface;
@@ -42,10 +45,32 @@ pub(crate) struct BarView<'a> {
     pub(crate) orders: &'a [&'a str],
     /// The order in force.
     pub(crate) order: usize,
-    /// The count of the caller's own tools at the end of the bar, before its order (the content
-    /// browser's eye): the bar keeps their places ([`BarPart::End`]), the caller draws them.
-    pub(crate) ends: usize,
+    /// The caller's own tools, those of the start then those of the end, each in the order it
+    /// stands: the bar keeps their places ([`BarPart::Tool`]), the caller draws them.
+    pub(crate) tools: &'a [BarTool<'a>],
 }
+
+/// A tool of the caller on its bar: the bar keeps its place, the caller draws it; folded, it is a
+/// line of « ⋯ ».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BarTool<'a> {
+    /// Its glyph.
+    pub(crate) icon: Icon,
+    /// Its name, as « ⋯ » writes it.
+    pub(crate) label: &'a str,
+    /// Whether it stands at the end of the bar, after the search (else at its start).
+    pub(crate) end: bool,
+    /// The rank at which it folds into « ⋯ » as the bar narrows (the order and the sizes fold at
+    /// [`ORDER_RANK`], the views after every tool); none: it never leaves the bar.
+    pub(crate) folds: Option<u8>,
+    /// Whether it is a switch, and on: its line of « ⋯ » ticked or not; none for a button.
+    pub(crate) tick: Option<bool>,
+    /// Whether it cannot be played: its line of « ⋯ » greyed.
+    pub(crate) disabled: bool,
+}
+
+/// The rank at which the order and the sizes fold into « ⋯ », the first to go.
+const ORDER_RANK: u8 = 1;
 
 /// The words of a bar, from the table of labels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,8 +105,8 @@ pub(crate) enum BarPart {
     Search,
     /// The button of the order.
     Order,
-    /// The caller's own tool of the end at the index.
-    End(usize),
+    /// The caller's own tool at the index of [`BarView::tools`].
+    Tool(usize),
     /// The button of icons (`true`) or of a list: the tests find them so.
     #[cfg(test)]
     View(bool),
@@ -105,29 +130,20 @@ type BarFace = (
     MenuButton,
 );
 
-/// What is folded into the menu « ⋯ », or given way.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Folds {
-    /// The order and the sizes.
-    first: bool,
-    /// The caller's tools of the end, which give way.
-    ends: bool,
-    /// The views.
-    view: bool,
-}
-
 /// Where the parts of a bar lie; `None` for a part folded or hidden.
 #[derive(Clone, Copy, Debug)]
 struct Parts {
     search: Rect,
-    /// The first of the caller's tools of the end; the others follow it a gap apart.
-    ends: Option<Rect>,
+    /// Where the caller's tools shown of the start, then of the end, start: each follows the one
+    /// before a gap apart. None when not even « ⋯ » holds.
+    tools: Option<(i64, i64)>,
     order: Option<Rect>,
     /// The buttons of icons and of a list.
     views: Option<[Rect; 2]>,
     sizes: Option<[Rect; 2]>,
     more: Option<Rect>,
-    folds: Folds,
+    /// The rank folded through: what folds at it or before is in « ⋯ ».
+    folded: u8,
 }
 
 /// The glyphs of the buttons of icons and of a list.
@@ -139,8 +155,8 @@ struct Folded<'a> {
     view: &'a BarView<'a>,
     /// Its words.
     words: &'a BarWords<'a>,
-    /// What folded.
-    folds: Folds,
+    /// The rank folded through.
+    folded: u8,
     /// The least and the greatest side of a tile.
     bounds: (i64, i64),
 }
@@ -148,14 +164,14 @@ struct Folded<'a> {
 /// A line of the menu « ⋯ ».
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fold {
-    /// The order at the index.
-    Order(usize),
-    /// A rule between two groups.
-    Rule,
-    /// Smaller (`false`) or larger tiles.
-    Size(bool),
+    /// The caller's tool at the index of [`BarView::tools`].
+    Tool(usize),
     /// Icons (`true`) or a list.
     View(bool),
+    /// The order at the index.
+    Order(usize),
+    /// Smaller (`false`) or larger tiles.
+    Size(bool),
 }
 
 impl<'a> BarView<'a> {
@@ -183,80 +199,116 @@ impl<'a> BarView<'a> {
     }
 }
 
+impl BarView<'_> {
+    /// The rank at which the views fold: after every tool of the caller.
+    fn views_rank(&self) -> u8 {
+        let tools = self.tools.iter().filter_map(|tool| tool.folds).max();
+        tools.unwrap_or(0).max(ORDER_RANK) + 1
+    }
+
+    /// How many of the caller's tools of the end (`end`) or of the start stay on the bar folded
+    /// through the rank `folded`.
+    fn shown_tools(&self, end: bool, folded: u8) -> i64 {
+        let tools = self.tools.iter();
+        let count = tools.filter(|tool| tool.end == end && tool.shown(folded));
+        i64::try_from(count.count()).unwrap_or(i64::MAX)
+    }
+
+    /// The rank past which nothing more folds.
+    fn most_rank(&self) -> u8 {
+        if self.switches() {
+            self.views_rank()
+        } else {
+            self.views_rank() - 1
+        }
+    }
+}
+
+impl BarTool<'_> {
+    /// Whether it stays on the bar folded through the rank `folded`.
+    fn shown(&self, folded: u8) -> bool {
+        self.folds.is_none_or(|rank| rank > folded)
+    }
+}
+
 impl<'a> Folded<'a> {
-    /// The lines of the menu « ⋯ » when `folds` folded, for `view` with `words`.
-    fn new(view: &'a BarView<'a>, words: &'a BarWords<'a>, folds: Folds, look: &Look) -> Self {
+    /// The lines of the menu « ⋯ » folded through the rank `folded`, for `view` with `words`.
+    fn new(view: &'a BarView<'a>, words: &'a BarWords<'a>, folded: u8, look: &Look) -> Self {
         Self {
             view,
             words,
-            folds,
+            folded,
             bounds: (look.tile.1, look.tile.2),
         }
     }
 
-    /// The count of orders, sizes and views folded.
-    fn counts(&self) -> (usize, usize, usize) {
-        let orders = if self.folds.first {
-            self.view.orders.len()
-        } else {
-            0
-        };
-        let sizes = if self.folds.first && self.view.sizes() {
+    /// The count of the caller's tools, of the views and of the orders and sizes folded.
+    fn counts(&self) -> (usize, usize, (usize, usize)) {
+        let tools = self
+            .view
+            .tools
+            .iter()
+            .filter(|tool| !tool.shown(self.folded))
+            .count();
+        let views = if self.folded >= self.view.views_rank() && self.view.switches() {
             2
         } else {
             0
         };
-        let views = if self.folds.view && self.view.switches() {
-            2
-        } else {
-            0
-        };
-        (orders, sizes, views)
+        let first = self.folded >= ORDER_RANK;
+        let orders = if first { self.view.orders.len() } else { 0 };
+        let sizes = if first && self.view.sizes() { 2 } else { 0 };
+        (tools, views, (orders, sizes))
     }
 
-    /// What the line `index` is: the groups follow one another, a rule between two.
-    fn at(&self, index: usize) -> Fold {
-        let (orders, sizes, views) = self.counts();
-        let mut index = index;
-        for (count, group) in [(orders, 0), (sizes, 1), (views, 2)] {
-            if count == 0 {
-                continue;
-            }
-            if index < count {
-                return match group {
-                    0 => Fold::Order(index),
-                    1 => Fold::Size(index == 1),
-                    _ => Fold::View(index == 0),
-                };
-            }
-            index -= count;
-            if index == 0 {
-                return Fold::Rule;
-            }
-            index -= 1;
+    /// What the line `index` is: what folded, as it stood on the bar.
+    fn at(&self, index: usize) -> Option<Fold> {
+        let (tools, views, (orders, sizes)) = self.counts();
+        if index < tools {
+            let folded = self.view.tools.iter().enumerate();
+            let mut folded = folded.filter(|(_, tool)| !tool.shown(self.folded));
+            return folded.nth(index).map(|(at, _)| Fold::Tool(at));
         }
-        Fold::Rule
+        let index = index - tools;
+        if index < views {
+            return Some(Fold::View(index == 0));
+        }
+        let index = index - views;
+        if index < orders {
+            return Some(Fold::Order(index));
+        }
+        let index = index - orders;
+        (index < sizes).then_some(Fold::Size(index == 1))
     }
 }
 
 impl Lines for Folded<'_> {
     fn count(&self) -> usize {
-        let (orders, sizes, views) = self.counts();
-        let groups = [orders, sizes, views]
-            .iter()
-            .filter(|count| **count > 0)
-            .count();
-        orders + sizes + views + groups.saturating_sub(1)
+        let (tools, views, (orders, sizes)) = self.counts();
+        tools + views + orders + sizes
     }
 
     fn entry(&self, index: usize) -> MenuEntry<'_> {
         let (least, greatest) = self.bounds;
-        match self.at(index) {
+        let Some(fold) = self.at(index) else {
+            return MenuEntry::Separator;
+        };
+        match fold {
+            Fold::Tool(at) => {
+                let Some(tool) = self.view.tools.get(at) else {
+                    return MenuEntry::Separator;
+                };
+                MenuEntry::Item(MenuItem {
+                    icon: Some((tool.icon, None)),
+                    tick: tool.tick,
+                    disabled: tool.disabled,
+                    ..MenuItem::new(tool.label)
+                })
+            }
             Fold::Order(order) => MenuEntry::Item(MenuItem {
                 tick: Some(order == self.view.order),
                 ..MenuItem::new(self.view.orders.get(order).copied().unwrap_or(""))
             }),
-            Fold::Rule => MenuEntry::Separator,
             Fold::Size(larger) => {
                 let (label, icon, disabled) = if larger {
                     (self.words.sizes.1, Icon::Plus, self.view.tile >= greatest)
@@ -340,99 +392,96 @@ impl BrowserBar {
         let order = MenuButton::width(text, look, view.order_label());
         // Each tool a button, the gap of a row after it.
         let step = side + gap;
-        let ends = step * view.ends as i64;
         let sizes = if view.sizes() { 2 * step } else { 0 };
-        let room = |folds: Folds| {
-            let mut tools = 0;
-            if !folds.ends {
-                tools += ends;
+        let views_rank = view.views_rank();
+        // The room of the caller's tools of the start, and of everything at the end, folded
+        // through `folded`.
+        let room = |folded: u8| {
+            let shown = |end: bool| step * view.shown_tools(end, folded);
+            let mut ends = shown(true);
+            if folded < ORDER_RANK {
+                ends += order + gap + sizes;
             }
-            if !folds.first {
-                tools += order + gap + sizes;
+            if folded < views_rank && view.switches() {
+                ends += 2 * step;
             }
-            if !folds.view && view.switches() {
-                tools += 2 * step;
+            if folded >= ORDER_RANK {
+                ends += step;
             }
-            if folds.first || folds.view {
-                tools += step;
-            }
-            tools
+            (shown(false), ends)
         };
-        let fits = |folds: Folds| rect.w - room(folds) >= least;
-        let first = Folds {
-            first: true,
-            ..Folds::default()
+        let fits = |folded: u8| {
+            let (starts, ends) = room(folded);
+            rect.w - starts - ends >= least
         };
-        let ended = Folds {
-            ends: true,
-            ..first
-        };
-        let folds = match lay {
+        let folded = match lay {
             // A line of its own folds nothing: its search gives way.
-            BarLay::Inline => Folds::default(),
-            BarLay::Header => [
-                Folds::default(),
-                first,
-                ended,
-                Folds {
-                    view: true,
-                    ..ended
-                },
-            ]
-            .into_iter()
-            // The views fold only where there are some.
-            .filter(|folds| !folds.view || view.switches())
-            .find(|folds| fits(*folds))
-            .unwrap_or(Folds {
-                view: view.switches(),
-                ..ended
-            }),
+            BarLay::Inline => 0,
+            BarLay::Header => {
+                let most = view.most_rank();
+                (0..=most).find(|folded| fits(*folded)).unwrap_or(most)
+            }
         };
-        let tools = room(folds);
-        if tools > rect.w {
+        let (starts, ends) = room(folded);
+        if starts + ends > rect.w {
             // Not even « ⋯ » holds: the search alone, in what there is, never a tool past the
             // start of the bar on its neighbour.
             return Parts {
                 search: Rect::new(rect.x, rect.y + (rect.h - side) / 2, rect.w.max(0), side),
-                ends: None,
+                tools: None,
                 order: None,
                 views: None,
                 sizes: None,
                 more: None,
-                folds,
+                folded,
             };
         }
         let width = match lay {
-            BarLay::Inline => rect.w - tools,
-            BarLay::Header => (rect.w - tools).min(wide),
+            BarLay::Inline => rect.w - starts - ends,
+            BarLay::Header => (rect.w - starts - ends).min(wide),
         }
         .max(0);
-        let search = Rect::new(rect.x, rect.y + (rect.h - side) / 2, width, side);
+        let search = Rect::new(rect.x + starts, rect.y + (rect.h - side) / 2, width, side);
         let y = search.y;
-        let mut x = rect.right() - tools + gap;
+        let mut x = rect.right() - ends + gap;
         let mut place = |width: i64, after: i64| {
             let at = Rect::new(x, y, width, side);
             x += width + after;
             at
         };
-        // The run of the caller's tools, then the first of them.
-        let ends = (!folds.ends && view.ends > 0).then(|| {
-            let run = place(ends - gap, gap);
-            Rect::new(run.x, run.y, side, side)
-        });
-        let order = (!folds.first).then(|| place(order, gap));
-        let views = (!folds.view && view.switches()).then(|| [place(side, gap), place(side, gap)]);
-        let sizes = (!folds.first && view.sizes()).then(|| [place(side, gap), place(side, gap)]);
-        let more = (folds.first || folds.view).then(|| place(side, gap));
+        // The caller's tools of the end, then the bar's own.
+        let ends_at = place(step * view.shown_tools(true, folded) - gap, gap);
+        let first = folded < ORDER_RANK;
+        let order = first.then(|| place(order, gap));
+        let switches = folded < views_rank && view.switches();
+        let views = switches.then(|| [place(side, gap), place(side, gap)]);
+        let sizes = (first && view.sizes()).then(|| [place(side, gap), place(side, gap)]);
+        let more = (!first).then(|| place(side, gap));
         Parts {
             search,
-            ends,
+            tools: Some((rect.x, ends_at.x)),
             order,
             views,
             sizes,
             more,
-            folds,
+            folded,
         }
+    }
+
+    /// Where the caller's tool `index` of `view` lies in `parts`, if it is shown.
+    fn tool_rect(look: &Look, view: &BarView<'_>, parts: &Parts, index: usize) -> Option<Rect> {
+        let (starts, ends) = parts.tools?;
+        let tool = view.tools.get(index)?;
+        if !tool.shown(parts.folded) {
+            return None;
+        }
+        let before = view.tools[..index]
+            .iter()
+            .filter(|other| other.end == tool.end && other.shown(parts.folded))
+            .count();
+        let x = if tool.end { ends } else { starts };
+        let x = x + (look.control + look.gap) * before as i64;
+        Some(Rect::new(x, parts.search.y, look.control, look.control))
     }
 
     /// What the line `index` of the menu « ⋯ » folded as `folded` means.
@@ -443,10 +492,11 @@ impl BrowserBar {
         index: usize,
     ) -> BarIntent {
         match folded.at(index) {
-            Fold::Order(order) => BarIntent::Order(order),
-            Fold::Size(larger) => BarIntent::Tile(Self::resized(look, view.tile, larger)),
-            Fold::View(grid) => BarIntent::View(grid),
-            Fold::Rule => BarIntent::None,
+            Some(Fold::Order(order)) => BarIntent::Order(order),
+            Some(Fold::Size(larger)) => BarIntent::Tile(Self::resized(look, view.tile, larger)),
+            Some(Fold::View(grid)) => BarIntent::View(grid),
+            // The caller's tool plays nothing from here: it does nothing yet.
+            Some(Fold::Tool(_)) | None => BarIntent::None,
         }
     }
 
@@ -462,11 +512,7 @@ impl BrowserBar {
         match part {
             BarPart::Search => Some(parts.search),
             BarPart::Order => parts.order,
-            BarPart::End(index) => parts.ends.and_then(|first| {
-                let index = i64::try_from(index).ok()?;
-                let x = first.x + index * (first.w + look.gap);
-                (index < view.ends as i64).then_some(Rect::new(x, first.y, first.w, first.h))
-            }),
+            BarPart::Tool(index) => Self::tool_rect(look, view, &parts, index),
             #[cfg(test)]
             BarPart::View(grid) => parts.views.map(|views| views[usize::from(!grid)]),
             #[cfg(test)]
@@ -592,7 +638,7 @@ impl BrowserBar {
         if let Some(at) = parts.more
             && (self.more.is_open() || event.is_pointer())
         {
-            let folded = Folded::new(view, words, parts.folds, look);
+            let folded = Folded::new(view, words, parts.folded, look);
             match self.more.event_button(event, at, &folded) {
                 Intent::Chosen(index) => {
                     return Self::folded_intent(look, view, &folded, index);
@@ -702,7 +748,7 @@ impl BrowserBar {
             return self.order.surface(list, (text, look), &view.choices());
         }
         parts.more?;
-        let folded = Folded::new(view, words, parts.folds, look);
+        let folded = Folded::new(view, words, parts.folded, look);
         self.more.surface(list, (text, look), &folded)
     }
 
@@ -720,7 +766,7 @@ impl BrowserBar {
                 .surface_cursor((Level::List, look), &view.choices(), at);
         }
         let parts = Self::parts(text, look, (rect, lay), view);
-        let folded = Folded::new(view, words, parts.folds, look);
+        let folded = Folded::new(view, words, parts.folded, look);
         self.more.surface_cursor((Level::List, look), &folded, at)
     }
 
@@ -741,7 +787,7 @@ impl BrowserBar {
             };
         }
         let parts = Self::parts(text, look, (rect, lay), view);
-        let folded = Folded::new(view, words, parts.folds, look);
+        let folded = Folded::new(view, words, parts.folded, look);
         match self.more.event_surface(at, look, &folded, size) {
             Intent::Chosen(index) => Self::folded_intent(look, view, &folded, index),
             _ => BarIntent::None,
@@ -764,7 +810,7 @@ impl BrowserBar {
             return;
         }
         let parts = Self::parts(text, look, (rect, lay), view);
-        let folded = Folded::new(view, words, parts.folds, look);
+        let folded = Folded::new(view, words, parts.folded, look);
         self.more.draw_surface(at, (text, look), &folded, size);
     }
 }

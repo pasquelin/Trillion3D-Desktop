@@ -875,7 +875,7 @@ fn bar_view(grid: bool, tile: i64) -> BarView<'static> {
         tile,
         orders: &ORDERS,
         order: 0,
-        ends: 0,
+        tools: &[],
     }
 }
 
@@ -974,50 +974,122 @@ fn the_bubble_of_a_search_hangs_from_its_field_and_not_from_its_button_that_clea
     assert_eq!(tip(&bar, center(order)), None, "nor over the order");
 }
 
+/// A caller's tools as the content browser's: one that never folds and one that folds at 3
+/// before the search, a switch that folds at 2 after it; none plays yet.
+const CALLER_TOOLS: [BarTool<'static>; 3] = [
+    BarTool {
+        icon: Icon::Plus,
+        label: "",
+        end: false,
+        folds: None,
+        tick: None,
+        disabled: true,
+    },
+    BarTool {
+        icon: Icon::ArrowLeft,
+        label: "Précédent",
+        end: false,
+        folds: Some(3),
+        tick: None,
+        disabled: true,
+    },
+    BarTool {
+        icon: Icon::EyeOff,
+        label: "Corbeille",
+        end: true,
+        folds: Some(2),
+        tick: Some(false),
+        disabled: true,
+    },
+];
+
 #[test]
-fn a_bar_keeps_the_places_of_its_callers_tools_of_the_end_between_its_search_and_its_order() {
+fn a_bar_keeps_the_places_of_its_callers_tools_and_folds_them_one_rank_after_another() {
     let (look, text) = (Look::chart(1.0), text(1.0));
-    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Header);
+    let both = (&text, &look);
     let view = BarView {
-        ends: 2,
+        tools: &CALLER_TOOLS,
         ..bar_view(true, 96)
     };
-    let part = |part| BrowserBar::part_rect((&text, &look), lay, &view, part);
-    let (Some(first), Some(second), Some(order)) = (
-        part(BarPart::End(0)),
-        part(BarPart::End(1)),
+    let step = look.control + look.gap;
+    let lay = (Rect::new(0, 0, 900, look.control), BarLay::Header);
+    let part = |part| BrowserBar::part_rect(both, lay, &view, part);
+    let (Some(add), Some(back), Some(eye), Some(order), Some(search)) = (
+        part(BarPart::Tool(0)),
+        part(BarPart::Tool(1)),
+        part(BarPart::Tool(2)),
         part(BarPart::Order),
+        part(BarPart::Search),
     ) else {
-        panic!("a wide bar shows its tools of the end and its order");
+        panic!("a wide bar shows every tool and its order");
     };
-    assert_eq!(part(BarPart::End(2)), None, "two tools only");
-    assert_eq!((first.w, first.h), (look.control, look.control));
-    assert_eq!(second.x - first.right(), look.gap);
-    assert_eq!(order.x - second.right(), look.gap, "the order after them");
-    let search = part(BarPart::Search).unwrap_or_default();
-    assert!(search.right() + look.gap <= first.x, "after the search");
-    // Narrower: the order and the sizes fold first, the tools stay.
+    // The tools of the start from its start, a gap apart, then the search; the tool of the end
+    // after the search, before the order.
+    assert_eq!((add.x, add.w, add.h), (0, look.control, look.control));
+    assert_eq!(back.x - add.right(), look.gap);
+    assert_eq!(search.x, back.right() + look.gap);
+    assert!(search.right() + look.gap <= eye.x, "after the search");
+    assert_eq!(order.x - eye.right(), look.gap, "the order after it");
+    assert_eq!(part(BarPart::More), None, "nothing folded");
+    // Narrower and narrower: the order and the sizes, then the eye (2), then back (3), then the
+    // views; add never.
     let (_, least) = look.header_search;
-    let narrow = |width| {
+    let at = |width: i64, part| {
         let lay = (Rect::new(0, 0, width, look.control), BarLay::Header);
-        let at = |part| BrowserBar::part_rect((&text, &look), lay, &view, part);
-        (
-            at(BarPart::End(0)),
-            at(BarPart::Order),
-            at(BarPart::View(true)),
-        )
+        BrowserBar::part_rect(both, lay, &view, part)
     };
-    let tools = 2 * (look.control + look.gap);
-    let views = 2 * (look.control + look.gap);
-    let more = look.control + look.gap;
-    let (end, order, icons) = narrow(least + tools + views + more);
-    assert!(
-        end.is_some() && order.is_none() && icons.is_some(),
-        "{end:?}"
+    let shown = |width| {
+        [
+            BarPart::Tool(0),
+            BarPart::Tool(1),
+            BarPart::Tool(2),
+            BarPart::Order,
+            BarPart::View(true),
+            BarPart::More,
+        ]
+        .map(|part| at(width, part).is_some())
+    };
+    let views = 2 * step;
+    assert_eq!(
+        shown(least + 2 * step + step + views + step),
+        [true, true, true, false, true, true],
+        "the order folds first"
     );
-    // Narrower still: they give way before the views.
-    let (end, _, icons) = narrow(least + views + more);
-    assert!(end.is_none() && icons.is_some(), "{end:?} {icons:?}");
+    assert_eq!(
+        shown(least + 2 * step + views + step),
+        [true, true, false, false, true, true],
+        "then the eye"
+    );
+    assert_eq!(
+        shown(least + step + views + step),
+        [true, false, false, false, true, true],
+        "then back"
+    );
+    assert_eq!(
+        shown(least + step + step),
+        [true, false, false, false, false, true],
+        "then the views; add stays"
+    );
+    // « ⋯ » lists what folded as it stood on the bar: back and the eye (greyed, passed over),
+    // the views, the orders, the sizes.
+    let width = least + step + step;
+    let lay = (Rect::new(0, 0, width, look.control), BarLay::Header);
+    let Some(more) = at(width, BarPart::More) else {
+        panic!("« ⋯ » is shown");
+    };
+    let [press, release] = click(center(more));
+    let (down, enter) = (Event::Key(Key::Down, NONE), Event::Key(Key::Enter, NONE));
+    let mut bar = BrowserBar::new(64);
+    let first = [press, release, down, enter];
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &first),
+        BarIntent::View(true)
+    );
+    let third = [press, release, down, down, down, enter];
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &third),
+        BarIntent::Order(0)
+    );
 }
 
 #[test]
@@ -1115,7 +1187,7 @@ fn a_narrow_bar_folds_the_order_and_the_sizes_first_then_the_switch() {
     let down = Event::Key(Key::Down, NONE);
     let enter = Event::Key(Key::Enter, NONE);
     let [press, release] = click(more);
-    // Three orders, a rule, smaller, larger: the fifth line that plays is « larger ».
+    // Three orders, smaller, larger, no rule between them: the fifth line is « larger ».
     let events = [press, release, down, down, down, down, down, enter];
     assert_eq!(
         play_bar(&mut bar, both, lay, &bar_view(true, 96), &events),
@@ -1132,11 +1204,12 @@ fn a_narrow_bar_folds_the_order_and_the_sizes_first_then_the_switch() {
         play_bar(&mut bar, both, lay, &bar_view(true, 96), &click(list)),
         BarIntent::View(false)
     );
-    // Narrower: the switch folds too; in a list, no sizes: the orders, a rule, icons, list.
+    // Narrower: the switch folds too; in a list, no sizes: icons, list, then the orders, as they
+    // stood on the bar.
     let lay = (Rect::new(0, 0, least + side, look.control), BarLay::Header);
     let more = ((least + side / 2) as f32, 10.0);
     let [press, release] = click(more);
-    let events = [press, release, down, down, down, down, enter];
+    let events = [press, release, down, enter];
     assert_eq!(
         play_bar(&mut bar, both, lay, &bar_view(false, 96), &events),
         BarIntent::View(true)

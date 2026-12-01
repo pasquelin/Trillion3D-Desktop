@@ -612,7 +612,7 @@ fn the_pointer_is_told_point_by_point_over_tiles_a_rail_a_bar_and_a_form() {
         tile: greatest,
         orders: &orders,
         order: 0,
-        ends: 0,
+        tools: &[],
     };
     let bar = BrowserBar::new(32);
     let at = (Rect::new(0, 0, 600, look.control), BarLay::Header);

@@ -24,9 +24,9 @@ use crate::text::{Cut, Style};
 use crate::theme;
 use crate::ui::{Fold, Hit, Paint, Rect, Tool};
 use crate::widgets::{
-    Answer, BarLay, BarPart, BarView, BarWords, BrowserBar, Button, ButtonKind, ButtonState,
-    Catalog, Column, ColumnHead, FACETS, Facet, FormField, FormKind, FormValue, LogWords, Look,
-    Models, Order, ScrolledTree, TileLay, TileSpec, ToolHost, TreeSpec,
+    Answer, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar, Button, ButtonKind,
+    ButtonState, Catalog, Column, ColumnHead, FACETS, Facet, FormField, FormKind, FormValue,
+    LogWords, Look, Models, Order, ScrolledTree, TileLay, TileSpec, ToolHost, TreeSpec,
 };
 
 /// The sections folded, per panel: a bit per section, set when folded.
@@ -2445,8 +2445,9 @@ pub(crate) struct BarSetup {
     display: bool,
     grid: bool,
     tile: i64,
-    /// The count of its own tools at the end of the bar ([`END_TOOLS`] for the content browser).
-    ends: usize,
+    /// Its own tools on the bar ([`BROWSER_TOOLS`] for the content browser), and their count.
+    tools: [BarTool<'static>; BROWSER_TOOLS.len()],
+    tool_count: usize,
 }
 
 impl BarSetup {
@@ -2471,6 +2472,15 @@ impl BarSetup {
             ),
         };
         let tile = inputs.files_tile.unwrap_or(inputs.look.tile.0);
+        // Every tool does nothing yet: greyed in « ⋯ » as on the bar.
+        let tools = BROWSER_TOOLS.map(|(icon, name, end, folds, tick)| BarTool {
+            icon,
+            label: name.map_or("", |name| name.text(language)),
+            end,
+            folds,
+            tick,
+            disabled: true,
+        });
         if place == BAR_SCENE {
             let (orders, count, order) =
                 kept_choices(LIST_SCENE_ORDER, language, &inputs.list_chosen);
@@ -2483,7 +2493,8 @@ impl BarSetup {
                 display: false,
                 grid: false,
                 tile,
-                ends: 0,
+                tools,
+                tool_count: 0,
             };
         }
         let mut orders = [""; LIST_CHOICES_MOST];
@@ -2498,7 +2509,8 @@ impl BarSetup {
             display: true,
             grid: inputs.files_grid,
             tile,
-            ends: END_TOOLS.len(),
+            tools,
+            tool_count: BROWSER_TOOLS.len(),
         }
     }
 
@@ -2510,7 +2522,7 @@ impl BarSetup {
             tile: self.tile,
             orders: &self.orders[..self.count],
             order: self.order,
-            ends: self.ends,
+            tools: &self.tools[..self.tool_count],
         }
     }
 }
@@ -2592,41 +2604,42 @@ fn draw_bar(paint: &mut Paint<'_>, rect: Rect, place: u8, descending: bool) {
     }
 }
 
-/// The tools of the browser in its line of title, before its bar: add, throw away, then the steps
-/// of the folders (back, forward, up) and its filters.
-const HEAD_TOOLS: [Icon; 6] = [
-    Icon::Plus,
-    Icon::Trash,
-    Icon::ArrowLeft,
-    Icon::ArrowRight,
-    Icon::ArrowUp,
-    Icon::Filter,
+/// A tool of the content browser on its bar: its glyph; its name as « ⋯ » writes it once folded
+/// (none for a tool that never folds); whether it stands after the search; the rank at which it
+/// folds as the bar narrows (none: never); whether it is a switch, and on.
+type BrowserTool = (Icon, Option<Label>, bool, Option<u8>, Option<bool>);
+
+/// The content browser's own tools on its bar, as the web editor's: add, throw away, back,
+/// forward, up and the filters before the search, the eye of the trash (the trash hidden) after
+/// it. Throw away folds at 4, the steps back and forward at 3, the eye at 2 (the order and the
+/// sizes at 1, the views last); add, up and the filters never leave the bar.
+const BROWSER_TOOLS: [BrowserTool; 7] = [
+    (Icon::Plus, None, false, None, None),
+    (Icon::Trash, Some(Label::BrowserTrash), false, Some(4), None),
+    (
+        Icon::ArrowLeft,
+        Some(Label::BrowserBack),
+        false,
+        Some(3),
+        None,
+    ),
+    (
+        Icon::ArrowRight,
+        Some(Label::BrowserForward),
+        false,
+        Some(3),
+        None,
+    ),
+    (Icon::ArrowUp, None, false, None, None),
+    (Icon::Filter, None, false, None, None),
+    (
+        Icon::EyeOff,
+        Some(Label::BrowserShowTrash),
+        true,
+        Some(2),
+        Some(false),
+    ),
 ];
-/// The tools of the browser at the end of its bar, after its search and before its order: the
-/// eye of the trash (the trash hidden).
-const END_TOOLS: [Icon; 1] = [Icon::EyeOff];
-/// The tools of [`HEAD_TOOLS`] that always stay; the others give way all together.
-const HEAD_TOOLS_KEPT: usize = 2;
-
-/// Where the tool `index` of the line of title of the browser lies, the first at (`x`, `y`): the
-/// gap of a row between every two (`gap-2`), as between every two parts of the line.
-fn head_tool(x: i64, y: i64, index: usize, (control, gap): (i64, i64)) -> Rect {
-    let step = control + gap;
-    Rect::new(x + step * index as i64, y, control, control)
-}
-
-/// How many of [`HEAD_TOOLS`] the line of title of the browser shows from `x` to `right`, the
-/// search keeping room for its least width `least` (the steps give way first, all together), and
-/// where its bar starts after them.
-fn head_tools(x: i64, right: i64, least: i64, sizes: (i64, i64)) -> (usize, i64) {
-    let after = |count: usize| head_tool(x, 0, count, sizes).x;
-    let count = if after(HEAD_TOOLS.len()) + least <= right {
-        HEAD_TOOLS.len()
-    } else {
-        HEAD_TOOLS_KEPT
-    };
-    (count, after(count))
-}
 
 /// Paints the files of the project (§7.4) at `rect`: the bar in its line of title, the tree of
 /// the folders on the left, the list of the folder in columns on the right, its count at the
@@ -2642,45 +2655,33 @@ pub(crate) fn files(
         band_card(paint, rect, (PanelId::Files, Label::PanelFiles), None);
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
-    let y = head.y + (head.height - control) / 2;
     let inert = Tool {
         inert: true,
         ..Tool::default()
     };
-    // Before the tools of the head (fold, close): the bar of the collection (its search, its
-    // order, the switch between icons and list, the sizes of the tiles; what does not fit folds
-    // into its menu « ⋯ »); before it the tools of the browser.
-    let least = paint.inputs.look.header_search.1;
-    let sizes = (control, paint.p(theme::GAP));
-    let (shown, start) = head_tools(x, right, least, sizes);
-    for (index, icon) in HEAD_TOOLS[..shown].iter().enumerate() {
-        paint.tool(
-            head_tool(x, y, index, sizes),
-            Hit::Inert(0),
-            *icon,
-            ToolHost::Header,
-            inert,
-        );
-    }
-    let bar = Rect::new(start, head.y, (right - start).max(0), head.height);
+    // Before the tools of the head (fold, close): the bar of the collection (the tools of the
+    // browser, its search, its order, the switch between icons and list, the sizes of the tiles;
+    // what does not fit folds into its menu « ⋯ », rank after rank).
+    let bar = Rect::new(x, head.y, (right - x).max(0), head.height);
     let descending = session.editor.descending;
     draw_bar(paint, bar, BAR_FILES, descending);
-    // Its own tools at the end of the bar, where the bar keeps their places, over it.
+    // Its own tools, where the bar keeps their places, over it.
     let setup = BarSetup::of(BAR_FILES, paint.inputs, descending, paint.language);
     let look = paint.inputs.look;
-    for (index, icon) in END_TOOLS.iter().enumerate() {
+    let view = setup.view();
+    for (index, tool) in view.tools.iter().enumerate() {
         let Some(at) = BrowserBar::part_rect(
             (paint.text, &look),
             (bar.control(), setup.lay),
-            &setup.view(),
-            BarPart::End(index),
+            &view,
+            BarPart::Tool(index),
         ) else {
-            break;
+            continue;
         };
         paint.tool(
             Rect::new(at.x, at.y, at.w, at.h),
             Hit::Inert(0),
-            *icon,
+            tool.icon,
             ToolHost::Header,
             inert,
         );
@@ -3221,36 +3222,43 @@ mod tests {
         let view = files.view();
         assert_eq!((files.lay, view.display), (BarLay::Header, true));
         assert_eq!((view.orders.len(), view.order), (2, 1));
-        // Its eye of the trash at the end of its bar; none in the tree's.
-        assert_eq!(view.ends, END_TOOLS.len());
-        assert_eq!(
+        // Its own tools on its bar; none in the tree's.
+        assert_eq!(view.tools.len(), BROWSER_TOOLS.len());
+        assert!(
             BarSetup::of(BAR_SCENE, &inputs, false, Language::French)
                 .view()
-                .ends,
-            0
+                .tools
+                .is_empty()
         );
     }
 
     #[test]
-    fn the_tools_of_the_line_of_title_of_the_browser_keep_the_gap_of_a_row_and_the_steps_give_way()
-    {
-        let sizes = (28, 8);
-        for index in 1..HEAD_TOOLS.len() {
-            let (before, tool) = (
-                head_tool(100, 4, index - 1, sizes),
-                head_tool(100, 4, index, sizes),
-            );
-            assert_eq!(tool.x - before.right(), 8, "{index}");
-        }
-        // Six tools, each with its gap after it, then the search at its least: the eye of the
-        // trash is not among them, it is at the end of the bar, before the order.
-        assert!(!HEAD_TOOLS.contains(&Icon::EyeOff) && END_TOOLS == [Icon::EyeOff]);
-        let all = 100 + 6 * 36;
-        assert_eq!(head_tools(100, all + 120, 120, sizes), (6, all));
+    fn the_tools_of_the_browser_fold_each_at_its_rank_as_the_web_editor_s() {
+        let inputs = crate::ui::Inputs::new();
+        let files = BarSetup::of(BAR_FILES, &inputs, true, Language::French);
+        let view = files.view();
+        let said: Vec<_> = view
+            .tools
+            .iter()
+            .map(|tool| (tool.icon, tool.end, tool.folds, tool.label))
+            .collect();
+        // Add, up and the filters never leave; throw away at 4, the steps at 3, the eye at 2,
+        // after the search; each folded one named as « ⋯ » writes it.
         assert_eq!(
-            head_tools(100, all + 119, 120, sizes),
-            (2, 100 + 2 * 36),
-            "the steps give way"
+            said,
+            [
+                (Icon::Plus, false, None, ""),
+                (Icon::Trash, false, Some(4), "Mettre à la corbeille"),
+                (Icon::ArrowLeft, false, Some(3), "Précédent"),
+                (Icon::ArrowRight, false, Some(3), "Suivant"),
+                (Icon::ArrowUp, false, None, ""),
+                (Icon::Filter, false, None, ""),
+                (Icon::EyeOff, true, Some(2), "Corbeille"),
+            ]
+        );
+        assert!(
+            view.tools.iter().all(|tool| tool.disabled),
+            "none plays yet"
         );
     }
 

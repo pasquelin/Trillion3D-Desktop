@@ -478,7 +478,7 @@ fn a_bar_with_no_room_puts_no_tool_on_its_neighbour_and_draws_its_sizes_as_they_
         tile: 96,
         orders: &orders,
         order: 0,
-        ends: 0,
+        tools: &[],
     };
     let narrow = (Rect::new(40, 0, 0, look.control), BarLay::Header);
     assert_eq!(
@@ -527,7 +527,7 @@ fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
         tile: 96,
         orders: &orders,
         order: 0,
-        ends: 0,
+        tools: &[],
     };
     let words = BarWords {
         search: "Chercher",
@@ -545,7 +545,8 @@ fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
     let placed = surface.place(WORK);
     assert!(placed.y >= look.control, "under the bar: {placed:?}");
     let size = (placed.w, placed.h);
-    let [down, up] = click(line_middle(&look, 1));
+    // Icons and list first, as they stood on the bar, then the orders: the fourth line, « Date ».
+    let [down, up] = click(line_middle(&look, 3));
     bar.event_surface(down, (&text, &look), lay, shown, size);
     assert_eq!(
         bar.event_surface(up, (&text, &look), lay, shown, size),

@@ -43,7 +43,7 @@
 //! | `Button`, `ToolButton`, `ButtonState` | a button with words, with a glyph | `ButtonState::event` → `Pressed` |
 //! | `Toggle` | on or off | `event` → `Toggled` |
 //! | `RadioList` | a question of a window: one answer out of a column of rounds, each with what it does under it | `event` → `Chosen`; `height`, `cursor_at` |
-//! | `BrowserBar` | the bar of a collection: search, the caller's tools of the end, order, icons, list, tile size, « ⋯ » | `event_bar` → `BarIntent`; its menus: `surface`, `event_surface`, `draw_surface`; `search_tip_at` |
+//! | `BrowserBar` | the bar of a collection: the caller's tools, search, order, icons, list, tile size, « ⋯ » where each folds at its rank | `event_bar` → `BarIntent`; its menus: `surface`, `event_surface`, `draw_surface`; `search_tip_at` |
 //! | `ModelChoice` (with `Models`) | the model in use, and the list that floats to change it | `event_field` → `ModelIntent`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `MenuButton` | a button that opens a menu | `event_button` → `Opened`, `Chosen`; its menu: `surface`, `event_surface`, `draw_surface` |
 //! | `DialogWords` | what an alert of the system says: its title, its message, its buttons | given to the system's alert |
@@ -134,7 +134,7 @@ mod vector;
 mod window;
 
 pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
-pub(crate) use browser_bar::{BarIntent, BarLay, BarPart, BarView, BarWords, BrowserBar};
+pub(crate) use browser_bar::{BarIntent, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
 pub(crate) use capture::{CaptureIntent, KeyCapture, KeyWords};
 pub(crate) use category::{Catalog, ShelfIntent, Shelves};
