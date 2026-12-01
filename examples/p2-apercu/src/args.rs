@@ -35,6 +35,24 @@ const DEFAULT_PROJECT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sample-proje
 /// an image, the rate leaves the readout.
 const DEFAULT_READOUT_PERIOD_MS: f64 = 200.0;
 
+/// Default: the share of the images a measured run asks that must be presented at least: half of
+/// those composed on the screen, and with `--spin` half of those the rate of the screen allows;
+/// fewer, and the self-test or the run fails.
+const DEFAULT_LEAST_PRESENTED: f64 = 0.5;
+
+/// Default: the most turns of the loop in a row woken by its time without an image in a measured
+/// run; more, and it fails: the loop turns empty.
+const DEFAULT_MOST_IDLE_WAKES: usize = 1000;
+
+/// What a measured run (the self-test, `--spin`) holds the images it asks to.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CadenceRules {
+    /// The share of the images asked that must be presented at least, between 0 and 1.
+    pub(crate) least_presented: f64,
+    /// The most turns of the loop in a row woken by its time without an image.
+    pub(crate) most_idle_wakes: usize,
+}
+
 /// The help the preview prints for `--help`.
 const USAGE: &str = "\
 p2-apercu: a window that shows the world of the engine in 3D, drawn on the processor (the engine
@@ -62,6 +80,14 @@ Options:
   --icon-bytes <n>   the bytes of coverage each of those generations holds (default 1048576)
   --spin <radians>   turn the camera by that much at every image (a measure of the images while
                      the view moves; the end line gives the time of each part of an image)
+  --least-presented <share>
+                     the share, between 0 and 1, of the images the self-test or --spin asks
+                     that must be presented at least (of those composed on the screen; with
+                     --spin, of those the rate of the screen allows); fewer, and the run fails
+                     (default 0.5)
+  --most-idle-wakes <n>
+                     the most turns of the loop in a row woken by its time without an image in
+                     the self-test or with --spin; more, and the run fails (default 1000)
   --settings <page>  open the window of settings at the opening, on the page: general,
                      appearance, keys, project, quality, rendering, world, physics, audio,
                      debug, compiler, view, devices, shortcuts or mcp
@@ -149,6 +175,8 @@ pub(crate) struct Options {
     /// A turn of the camera at every image, in radians, for a measure of the images while it
     /// turns.
     pub(crate) spin: Option<f64>,
+    /// What the self-test and `--spin` hold the images they ask to.
+    pub(crate) cadence: CadenceRules,
     /// The page the window of settings opens on at the opening, if it opens.
     pub(crate) settings: Option<crate::sample_data::PageId>,
     /// The line of the window of settings whose control is pressed at the opening, if one is.
@@ -204,6 +232,10 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         history: crate::history::DEPTH,
         icon_bounds: (crate::icons::CACHE_ICONS, crate::icons::CACHE_ICON_BYTES),
         spin: None,
+        cadence: CadenceRules {
+            least_presented: DEFAULT_LEAST_PRESENTED,
+            most_idle_wakes: DEFAULT_MOST_IDLE_WAKES,
+        },
         settings: None,
         open: None,
         window: None,
@@ -269,6 +301,16 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 );
             }
             "--spin" => options.spin = Some(positive(&name, arguments.next())?),
+            "--least-presented" => {
+                let share = positive(&name, arguments.next())?;
+                if share > 1.0 {
+                    return Err(format!("{name} needs a share from 0 to 1, not {share}"));
+                }
+                options.cadence.least_presented = share;
+            }
+            "--most-idle-wakes" => {
+                options.cadence.most_idle_wakes = whole(&name, arguments.next())?;
+            }
             "--language" => {
                 let code = arguments
                     .next()
@@ -356,6 +398,18 @@ mod tests {
 
     fn words(line: &str) -> Vec<OsString> {
         line.split_whitespace().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_rules_of_a_measured_run_are_read_and_a_share_is_at_most_one() {
+        let Ok(Parsed::Run(options)) = parse(words("--least-presented 0.8 --most-idle-wakes 20"))
+        else {
+            panic!("the rules are read");
+        };
+        assert_eq!(options.cadence.least_presented, 0.8);
+        assert_eq!(options.cadence.most_idle_wakes, 20);
+        assert!(parse(words("--least-presented 1.5")).is_err());
+        assert!(parse(words("--most-idle-wakes 0")).is_err());
     }
 
     #[test]

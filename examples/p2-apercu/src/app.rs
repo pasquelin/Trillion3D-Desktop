@@ -264,6 +264,79 @@ impl Stats {
     }
 }
 
+/// What a measured run (the self-test, `--spin`) checks at its end of the images it asked: that
+/// those composed on the screen were presented, that `--spin` had them presented near the rate of
+/// the screen, and that the loop never turned by its time again and again without an image.
+#[derive(Debug, Default)]
+struct Cadence {
+    /// The images composed while the window was on the screen.
+    on_screen: u64,
+    /// When `--spin` began asking an image at every turn, and the images presented before.
+    spin_since: Option<(Instant, u64)>,
+    /// The turns of the loop woken by its time since the last image composed, and the most of
+    /// them in a row.
+    idle: usize,
+    most_idle: usize,
+}
+
+impl Cadence {
+    /// An image was composed, on the screen or not.
+    fn composed(&mut self, on_screen: bool) {
+        self.on_screen += u64::from(on_screen);
+        self.idle = 0;
+    }
+
+    /// The loop was woken by its time.
+    fn woken_by_time(&mut self) {
+        self.idle += 1;
+        self.most_idle = self.most_idle.max(self.idle);
+    }
+
+    /// `--spin` asks an image at `now`, `presented` presented so far: the first time, its start.
+    fn spinning(&mut self, now: Instant, presented: u64) {
+        self.spin_since.get_or_insert((now, presented));
+    }
+
+    /// What failed, if anything, at `end`: `presented` images presented in all, the screen
+    /// presenting one every `period_ms`, held to `rules`.
+    fn failure(
+        &self,
+        presented: u64,
+        period_ms: f32,
+        end: Instant,
+        rules: &args::CadenceRules,
+    ) -> Option<String> {
+        let least = rules.least_presented;
+        if (presented as f64) < least * self.on_screen as f64 {
+            return Some(format!(
+                "images: {} composed on the screen, {presented} presented: fewer than {least} of \
+                 them (--least-presented)",
+                self.on_screen
+            ));
+        }
+        if let Some((since, before)) = self.spin_since
+            && period_ms > 0.0
+        {
+            let seconds = end.saturating_duration_since(since).as_secs_f64();
+            let expected = seconds * f64::from(MILLI) / f64::from(period_ms);
+            let spun = presented.saturating_sub(before);
+            if (spun as f64) < least * expected {
+                return Some(format!(
+                    "images: --spin asked {expected:.0} in {seconds:.2} s at the rate of the \
+                     screen, {spun} presented: fewer than {least} of them (--least-presented)"
+                ));
+            }
+        }
+        (self.most_idle > rules.most_idle_wakes).then(|| {
+            format!(
+                "the loop turned {} times in a row by its time without an image \
+                 (--most-idle-wakes {})",
+                self.most_idle, rules.most_idle_wakes
+            )
+        })
+    }
+}
+
 /// Who asked a question, and hears its answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asker {
@@ -4342,6 +4415,8 @@ struct App {
     proxy: EventLoopProxy<Wake>,
     running: Option<Running>,
     stats: Stats,
+    /// What the self-test and `--spin` check at their end of the images they asked.
+    cadence: Cadence,
     deadline: Option<Instant>,
     failure: Option<String>,
     finished: bool,
@@ -4359,6 +4434,7 @@ impl App {
             proxy,
             running: None,
             stats: Stats::default(),
+            cadence: Cadence::default(),
             deadline: None,
             failure: None,
             finished: false,
@@ -4653,6 +4729,7 @@ impl App {
             }
         }
         running.composed += 1;
+        self.cadence.composed(on_screen);
         let fingerprint = self
             .self_test
             .is_some()
@@ -6636,6 +6713,19 @@ impl App {
             eprintln!("p2-apercu: {message}");
             self.failure = Some(message);
         }
+        // A measured run fails when the images it asked were not presented, or the loop turned
+        // empty: a check that passes while the window shows nothing measures nothing.
+        if (self.self_test.is_some() || self.options.spin.is_some())
+            && let Some(message) = self.cadence.failure(
+                self.stats.presented,
+                running.period_ms,
+                Instant::now(),
+                &self.options.cadence,
+            )
+        {
+            eprintln!("p2-apercu: {message}");
+            self.failure.get_or_insert(message);
+        }
         if let Some(path) = &self.options.snapshot {
             // The main window in the file named; the window of settings, if open, in its own
             // file beside it (« -settings » after the name).
@@ -6989,6 +7079,9 @@ impl ApplicationHandler<Wake> for App {
             };
             running.events.fact(format_args!("loop woken by {woke}"));
         }
+        if let StartCause::ResumeTimeReached { .. } = cause {
+            self.cadence.woken_by_time();
+        }
         if let (StartCause::WaitCancelled { .. }, Some(test)) = (cause, self.self_test.as_mut()) {
             test.woken_by_the_machine();
         }
@@ -7252,6 +7345,7 @@ impl ApplicationHandler<Wake> for App {
             && running.showing()
         {
             running.call(Action::Camera(spin as f32, 0.0, 0.0), Source::Mouse);
+            self.cadence.spinning(now, self.stats.presented);
         }
         let testing = self.self_test.is_some();
         // The application passed to the background: what is open over the content closes. Not
@@ -7755,6 +7849,61 @@ mod tests {
             Route::Surface(widgets::Level::List)
         );
         assert_eq!(route_of(bubble, &shown, []), Route::Bubble);
+    }
+
+    #[test]
+    fn a_measured_run_fails_when_its_images_are_not_presented_or_its_loop_turns_empty() {
+        let Ok(Parsed::Run(options)) = args::parse(std::iter::empty()) else {
+            panic!("the default options");
+        };
+        let rules = options.cadence;
+        let period_ms = 1000.0 / 120.0;
+        let start = Instant::now();
+        let end = start + Duration::from_secs(5);
+        // Every image composed on the screen presented, at the rate of the screen: it passes.
+        let mut good = Cadence::default();
+        good.spinning(start, 0);
+        for _ in 0..594 {
+            good.composed(true);
+        }
+        good.woken_by_time();
+        assert_eq!(good.failure(594, period_ms, end, &rules), None);
+        // 8619 images composed on the screen, 109 presented: it fails.
+        let mut unshown = Cadence::default();
+        for _ in 0..8619 {
+            unshown.composed(true);
+        }
+        let said = unshown.failure(109, period_ms, end, &rules);
+        assert!(
+            said.as_deref()
+                .is_some_and(|said| said.contains("109 presented"))
+        );
+        // Composed while the window was off the screen: not asked to be presented.
+        let mut hidden = Cadence::default();
+        for _ in 0..8619 {
+            hidden.composed(false);
+        }
+        assert_eq!(hidden.failure(0, period_ms, end, &rules), None);
+        // `--spin` for 5 s at 120 a second, 3 images composed and presented: it fails.
+        let mut stalled = Cadence::default();
+        stalled.spinning(start, 0);
+        for _ in 0..3 {
+            stalled.composed(true);
+        }
+        let said = stalled.failure(3, period_ms, end, &rules);
+        assert!(said.as_deref().is_some_and(|said| said.contains("--spin")));
+        // The loop woken by its time again and again without an image: it fails.
+        let mut empty = Cadence::default();
+        empty.composed(true);
+        for _ in 0..=rules.most_idle_wakes {
+            empty.woken_by_time();
+        }
+        empty.composed(true);
+        let said = empty.failure(2, period_ms, end, &rules);
+        assert!(
+            said.as_deref()
+                .is_some_and(|said| said.contains("in a row"))
+        );
     }
 
     #[test]

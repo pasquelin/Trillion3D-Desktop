@@ -161,3 +161,9 @@ chosen by the tree and by the view; the camera; a move along an axis and a colou
 Cmd+Q. Every image is checked. Its mouse and keys are the ones it plays: those of a person at the
 machine are ignored meanwhile. When another window covers the preview, the system gives it no image
 and the test fails for that reason, which it says.
+
+The self-test and a run with `--spin` also fail, with a clear line and an exit code that is not zero,
+when the images they ask are not presented: fewer than a share of those composed on the screen
+(`--least-presented`, 0.5 by default), or, with `--spin`, fewer than that share of the images the
+rate of the screen allows over the run; or when the loop turns by its time again and again without
+an image (more than `--most-idle-wakes` turns in a row, 1000 by default).
