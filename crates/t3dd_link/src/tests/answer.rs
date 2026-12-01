@@ -175,14 +175,16 @@ fn the_client_refuses_a_message_past_the_announced_bound() -> Outcome {
     let played = PlayedHost::new("bound", SMALL_BOUND)?;
     // A host that welcomes, then announces a message past the bound, and reads what follows.
     let host = played.serve(|stream| {
-        welcome(stream)?;
+        welcome(stream).map_err(played_at("welcoming the client"))?;
         let mut out = Vec::new();
         wire::prefix(
             &mut out,
-            u32::try_from(SMALL_BOUND + 1).map_err(std::io::Error::other)?,
+            u32::try_from(SMALL_BOUND + 1)
+                .map_err(std::io::Error::other)
+                .map_err(played_at("sizing the prefix"))?,
         );
-        send_raw(stream, &out)?;
-        ended(stream)
+        send_raw(stream, &out).map_err(played_at("announcing a message past the bound"))?;
+        ended(stream).map_err(played_at("reading the end the client sends"))
     });
     let mut client = played.attach(&ClientIdentity::default())?;
     client.set_read_timeout(Some(READ_GUARD))?;

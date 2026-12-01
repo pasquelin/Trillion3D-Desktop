@@ -554,7 +554,7 @@ impl PlayedHost {
         then: impl FnOnce(&mut UnixStream) -> std::io::Result<bool> + Send + 'static,
     ) -> JoinHandle<std::io::Result<bool>> {
         self.serve_unread(move |stream| {
-            read_raw(stream)?;
+            read_raw(stream).map_err(played_at("reading the greeting"))?;
             then(stream)
         })
     }
@@ -566,8 +566,13 @@ impl PlayedHost {
     ) -> JoinHandle<std::io::Result<bool>> {
         let listener = self.listener.try_clone();
         std::thread::spawn(move || {
-            let (mut stream, _) = listener?.accept()?;
-            stream.set_read_timeout(Some(READ_GUARD))?;
+            let (mut stream, _) = listener
+                .map_err(played_at("sharing its listener"))?
+                .accept()
+                .map_err(played_at("accepting the connection"))?;
+            stream
+                .set_read_timeout(Some(READ_GUARD))
+                .map_err(played_at("bounding its reads"))?;
             then(&mut stream)
         })
     }
@@ -576,6 +581,12 @@ impl PlayedHost {
     fn attach(&self, identity: &ClientIdentity) -> Result<LinkClient, LinkError> {
         attach_bounded(&self.announcement, &self.token, identity)
     }
+}
+
+/// Names `step` in an error of a host played by a test, its kind kept: a failed test says where
+/// the host stopped.
+fn played_at(step: &'static str) -> impl FnOnce(std::io::Error) -> std::io::Error {
+    move |error| std::io::Error::new(error.kind(), format!("the played host, {step}: {error}"))
 }
 
 impl Drop for PlayedHost {
@@ -744,11 +755,17 @@ fn readable(stream: &UnixStream) -> bool {
     .is_ok_and(|read| read > 0)
 }
 
-/// Reads a stream to its end: whether nothing more came.
+/// Reads a stream to its end: whether nothing more came. A read that fails says how many bytes
+/// came before it.
 fn ended(stream: &mut impl std::io::Read) -> std::io::Result<bool> {
     let mut rest = Vec::new();
-    stream.read_to_end(&mut rest)?;
-    Ok(rest.is_empty())
+    match stream.read_to_end(&mut rest) {
+        Ok(_) => Ok(rest.is_empty()),
+        Err(error) => Err(std::io::Error::new(
+            error.kind(),
+            format!("{} bytes read, then {error}", rest.len()),
+        )),
+    }
 }
 
 #[test]
