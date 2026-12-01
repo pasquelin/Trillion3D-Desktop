@@ -28,8 +28,8 @@ use t3dd_frame::commands::{
     FRAME_SET, FrameStatus, StatusBoard, StatusReader, TrackEntry, TrackList,
 };
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorWaiter, FrameSettings, LatenessReader, LatenessWindow, LotKind,
-    MAIN_OUTPUT, OutputId, ParkWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle,
+    ConductorDrive, ConductorStop, ConductorWaiter, FrameSettings, LatenessReader, LatenessWindow,
+    LotKind, MAIN_OUTPUT, OutputId, ParkWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle,
 };
 use t3dd_frame::track::{SimTrack, TrackGroup, TrackState, codes as track_codes};
 
@@ -88,18 +88,25 @@ impl ConductorWaiter for OutsideWaiter {
 }
 
 /// Lets the loop of the test of the rest go when the steps of the test end, done or not: its
-/// images are no longer held and its waits no longer held at the gate. Dropped with the steps,
-/// once the stop is asked: a test whose step never comes drains its loop and fails with its own
-/// message, at its own bound.
+/// images are no longer held and its waits no longer held at the gate. Dropped with the steps: a
+/// test whose step never comes drains its loop and fails with its own message, at its own
+/// bound. A check of a step that fails stops the loop itself, as `run_until` does not then: the
+/// loop drains and the test fails at once, with the message of that check.
 struct LetGo {
     images: Arc<ImageProbe>,
     waits: Arc<WaitsSeen>,
+    stop: ConductorStop,
 }
 
 impl Drop for LetGo {
     fn drop(&mut self) {
         self.images.hold.store(false, Ordering::Release);
         self.waits.gate.store(false, Ordering::SeqCst);
+        // Asked only on a failed check: otherwise `run_until` asked it, and a stop asked once
+        // the loop ended would be kept for a later run.
+        if std::thread::panicking() {
+            self.stop.request();
+        }
     }
 }
 
@@ -772,6 +779,7 @@ fn says_the_counts_of_the_rest() {
     let let_go = LetGo {
         images: Arc::clone(&images),
         waits,
+        stop: rig.conductor.stop_handle(),
     };
     images.hold.store(true, Ordering::Release);
     rig.run_until(INNER_LIMIT / 2, move || {
