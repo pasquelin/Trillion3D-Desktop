@@ -642,8 +642,11 @@ pub(crate) struct Look {
     /// The room the system keeps for its buttons of a window at the start of a head (where it
     /// puts them there), and the space before a title where it does not.
     pub(crate) window_start: (i64, i64),
-    /// The width of the list of categories of a window, and the space inside it.
-    pub(crate) nav: (i64, i64),
+    /// The width of the list of categories of a window, the space inside it, and the space a line
+    /// of a list of wide lines keeps before its words (the pages of the settings).
+    pub(crate) nav: (i64, i64, i64),
+    /// The rule at the end of that list.
+    pub(crate) nav_rule: Pixel,
     /// The space above and under a line of a setting.
     pub(crate) setting_padding: i64,
     /// The share of a line of a setting its name takes, in thousandths.
@@ -866,7 +869,8 @@ impl Look {
             spinner_period: 900,
             title_bar: px(theme::TITLE_BAR),
             window_start: (px(theme::WINDOW_BUTTONS), px(theme::INSET)),
-            nav: (px(224.0), px(8.0)),
+            nav: (px(theme::NAV.0), px(theme::NAV.1), px(theme::NAV.2)),
+            nav_rule: theme::ELEVATED,
             setting_padding: px(12.0),
             setting_share: 400,
             setting_controls: SettingControls {

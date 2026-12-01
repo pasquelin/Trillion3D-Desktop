@@ -540,9 +540,26 @@ pub(crate) struct NavList {
     choice: Choice,
     /// Its place and its bar.
     scroll: Scroller,
+    /// Whether its lines keep the wider space before their words (the pages of the settings).
+    wide: bool,
 }
 
 impl NavList {
+    /// The same, its lines keeping the wider space before their words (the pages of a window of
+    /// settings).
+    pub(crate) const fn with_wide_lines(self) -> Self {
+        Self { wide: true, ..self }
+    }
+
+    /// The space inside a line before its words, and after them.
+    const fn line_padding(&self, look: &Look) -> i64 {
+        if self.wide {
+            look.nav.2
+        } else {
+            look.field_padding
+        }
+    }
+
     /// The view of the lines of the list at `rect`, inside its padding and its rule.
     fn view(look: &Look, rect: Rect) -> Rect {
         let inset = look.nav.1;
@@ -606,9 +623,9 @@ impl NavList {
     }
 
     /// The chevron of the page `page` on the line `line`.
-    fn chevron(look: &Look, line: Rect, page: &NavPage<'_>) -> Rect {
+    fn chevron(&self, look: &Look, line: Rect, page: &NavPage<'_>) -> Rect {
         let depth = i64::try_from(page.depth).unwrap_or(0);
-        let x = line.x + look.field_padding + depth * look.indent;
+        let x = line.x + self.line_padding(look) + depth * look.indent;
         Rect::new(x, line.y, look.glyph_small, line.h)
     }
 
@@ -639,7 +656,7 @@ impl NavList {
         {
             let page = pages.page(index);
             if let Some(open) = page.fold
-                && Self::chevron(look, place(index), &page).contains(point)
+                && self.chevron(look, place(index), &page).contains(point)
             {
                 self.choice.event(
                     Event::FocusLost,
@@ -757,7 +774,7 @@ impl NavList {
             rect.y,
             look.edge,
             rect.h,
-            look.border,
+            look.nav_rule,
         );
         let rows = self.rows(look, rect, pages.count());
         let before = paint::clip(canvas, rows.view);
@@ -774,7 +791,7 @@ impl NavList {
             if let Some(ground) = ground {
                 paint::rounded(canvas, line, look.radius_small, Some(ground), None);
             }
-            let chevron = Self::chevron(look, line, &page);
+            let chevron = self.chevron(look, line, &page);
             let mut x = chevron.x;
             if let Some(open) = page.fold {
                 let icon = if open {
@@ -794,7 +811,7 @@ impl NavList {
                 x += side + look.gap;
             }
             let top = text.centred(Style::Row, line.y, line.h);
-            let room = (line.right() - look.field_padding - x).max(0);
+            let room = (line.right() - self.line_padding(look) - x).max(0);
             text.draw_within(canvas, (x, top), Style::Row, ink, label, room, Cut::End);
         }
         canvas.restore(before);

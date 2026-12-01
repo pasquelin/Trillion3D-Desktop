@@ -506,7 +506,7 @@ impl Config {
             room: bounds,
             language,
             search: TextField::new(FieldKind::WindowSearch, "", SEARCH_BYTES),
-            nav: NavList::default(),
+            nav: NavList::default().with_wide_lines(),
             page: page
                 .and_then(|id| pages.iter().position(|known| known.id == id))
                 .unwrap_or(0),
@@ -999,7 +999,7 @@ impl Config {
             self.room.w,
             self.room.h - head_height,
         );
-        let (nav_width, inset) = look.nav;
+        let (nav_width, inset, _) = look.nav;
         let nav = Rect::new(inside.x, inside.y, nav_width.min(inside.w / 2), inside.h);
         let search = Rect::new(
             nav.x + inset,

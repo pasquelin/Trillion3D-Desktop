@@ -244,6 +244,10 @@ pub(crate) const NEW_DOCUMENT_WINDOW: ((f64, f64), (f64, f64)) = ((860.0, 680.0)
 pub(crate) const LICENCES_WINDOW: ((f64, f64), (f64, f64)) = ((720.0, 600.0), (480.0, 360.0));
 /// The columns of the table of the licences after the name: the version, the licence.
 pub(crate) const LICENCE_COLUMNS: [f64; 2] = [90.0, 200.0];
+/// The list of the categories of a window (its pages, the kinds of a new document): its width,
+/// the space inside it, and the space a line of the pages of the settings keeps before its words
+/// (those of a new document keep the space of a field).
+pub(crate) const NAV: (f64, f64, f64) = (224.0, 8.0, 12.0);
 /// The side of a tile of a template of a new document.
 pub(crate) const TEMPLATE_TILE: f64 = 96.0;
 /// The window of a new document: the space above the button that makes a project and the margin

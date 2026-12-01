@@ -987,6 +987,28 @@ fn the_button_that_makes_a_project_is_semibold_its_corners_4_edged_in_the_accent
 }
 
 #[test]
+fn a_list_of_pages_of_the_settings_writes_12_in_a_new_document_8_and_its_rule_is_the_raised_grey() {
+    // `10-reglages-et-clic-droit.md`: a page 0 12; `09-nouveau-document.md`: a kind 0 8, the
+    // column ruled at its right in rgb(60,63,68).
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 224, 100);
+    let items: [Answer<'_>; 1] = [(None, "Général")];
+    let first_ink = |nav: NavList| {
+        let mut drawn = canvas(224, 100);
+        nav.draw(&mut drawn, &text, &look, rect, (&items, 1));
+        let x = (0..rect.w).find(|&x| (0..rect.h).any(|y| drawn.pixel(x, y) == Some(look.text)));
+        (x, drawn.pixel(rect.right() - 1, 50))
+    };
+    let (plain, rule) = first_ink(NavList::default());
+    let (wide, _) = first_ink(NavList::default().with_wide_lines());
+    let (Some(plain), Some(wide)) = (plain, wide) else {
+        panic!("the words of the line");
+    };
+    assert_eq!(wide - plain, 4, "12 in, not 8");
+    assert_eq!(rule, Some(crate::canvas::rgb(60, 63, 68)));
+}
+
+#[test]
 fn the_cross_of_a_tab_is_16_and_8_from_its_end_and_the_glyph_of_its_kind_stays_muted() {
     // `07-panneaux.md`: the tab « Main » ends at 459.1, its cross of 16 at 435.1 (its margin of
     // 4, then the padding of 4 of the tab); the glyph of the kind muted on the tab chosen too.

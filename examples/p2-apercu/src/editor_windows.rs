@@ -644,7 +644,7 @@ impl EditorWindow {
                     px(between),
                 );
                 // The column of the kinds: the button that makes a project, then the list.
-                let (column, inset) = look.nav;
+                let (column, inset, _) = look.nav;
                 layout.project = Rect::new(
                     2 * inset,
                     head.bottom() + above,
