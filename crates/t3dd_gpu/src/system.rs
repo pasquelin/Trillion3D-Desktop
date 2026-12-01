@@ -322,7 +322,7 @@ fn list(backend: &mut dyn GpuBackend, os_version: u64) -> Result<Vec<GpuAdapterI
 #[cfg(test)]
 mod tests {
     use t3dd_collections::intern;
-    use t3dd_reflect::{Reflected, pattern_matches};
+    use t3dd_reflect::Reflected;
 
     use super::*;
     use crate::backend::RuntimeConstraints;
@@ -533,11 +533,14 @@ mod tests {
             .find(|field| field.name == "choice")
             .and_then(|field| field.pattern)
             .unwrap_or_else(|| panic!("gpu.adapter.choice has a pattern"));
-        // The pattern the registry checks admits exactly what `parse` reads.
+        // The pattern the registry checks, compiled with the type, admits exactly what `parse`
+        // reads.
         let admitted = |text: &str| {
-            let matches = pattern_matches(pattern, text)
-                .unwrap_or_else(|error| panic!("the pattern is read: {error:?}"));
-            assert_eq!(matches, AdapterChoice::parse(text).is_some(), "{text}");
+            assert_eq!(
+                pattern.matches(text),
+                AdapterChoice::parse(text).is_some(),
+                "{text}"
+            );
         };
         for choice in [
             AdapterChoice::Auto,
