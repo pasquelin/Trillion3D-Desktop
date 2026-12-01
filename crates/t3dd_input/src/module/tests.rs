@@ -2296,36 +2296,39 @@ static DEFERRED_INPUT: InputGivingRings = InputGivingRings {
 };
 static P_DEFERRED_INPUT: PresentModule = present("input", &[], &DEFERRED_INPUT);
 
-/// Waits, within `LOOKS` looks, until the clock of the module, which its state in `world` holds,
-/// reaches `due`: whether it did.
+/// Waits until the clock of the module, which its state in `world` holds, reaches `due`,
+/// sleeping at each look what is left of it, within `LOOKS` looks: whether it did.
 fn clock_reaches(world: &World, due: t3dd_base::Nanos) -> Outcome<bool> {
     let clock = world.resource::<InputState>()?.clock;
     let mut looks = 0;
     while clock.now() < due && looks < LOOKS {
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_nanos(
+            due.saturating_since(clock.now()).0,
+        ));
         looks += 1;
     }
     Ok(clock.now() >= due)
 }
 
+/// Fixed (structure): the tries of the test at a second overflow served within the interval of
+/// the one said before it. A try misses only when the machine stalls past the interval between
+/// two calls of the test: only a machine that never lets the test run reaches the last.
+const WITHIN_TRIES: u64 = 16;
+
 #[test]
 fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
-    // The interval the module runs with: the default, which its installation is told by the
-    // copy of its settings in the world; far longer than the few calls between its first event
-    // and its second overflow.
-    let interval_ms = InputBaseSettings::default().report_interval_ms;
     let WithWindow {
         scheduler,
         mut host,
         commands,
+        mut service,
         mut world,
         mut lease,
-        ..
     } = running_with_window_of(
         &P_DEFERRED_INPUT,
         &P_DEFERRED_LENDER,
         &LENT_TO_DEFERRED,
-        &small_rings(interval_ms),
+        &small_rings(SHORT_INTERVAL_MS),
     )?;
     let mut rings = rings_left(&DEFERRED_RINGS)?;
     let mut heard = Listener::of(&commands, &["input.ring_overflowed"])?;
@@ -2333,27 +2336,54 @@ fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
+    // The interval the module runs with, lowered in operation before any overflow: the low
+    // bound of the setting, so that the wait for the due is short.
+    let lowered = (
+        "input.report_interval_ms",
+        SettingValue::Unsigned(u64::from(SHORT_INTERVAL_MS)),
+    );
+    assert_eq!(
+        change(&mut host, &mut ctx, &mut service, &commands, lowered)?,
+        1
+    );
     let window = lease
         .value_mut()
         .downcast_mut::<ProducerRing>()
         .ok_or("the ring of the window")?;
     let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 1)?;
     // A first overflow, said at once: nothing waits, no due.
-    let first = overflow(window, keyboard, 10, 0)?;
+    let mut total = overflow(window, keyboard, 10, 0)?;
     assert_eq!(boundary(&mut rings, u64::MAX), 0);
     host.serve(&mut ctx, unbounded());
     let said = heard.said(&commands);
     let [(0, [0, _, _, told, 0, 0])] = said.as_slice() else {
         return Err(format!("one overflow of the window said: {said:?}").into());
     };
+    let mut told = *told;
     assert_eq!(host.service_due(), None, "nothing waits");
     // A second within the interval: the service says nothing, and gives the end of the
-    // interval as its due.
-    let second = overflow(window, keyboard, 20, 1)?;
-    assert_eq!(boundary(&mut rings, u64::MAX), 0);
-    host.serve(&mut ctx, unbounded());
-    assert!(heard.said(&commands).is_empty(), "within the interval");
-    let due = t3dd_base::Nanos(*told + u64::from(interval_ms) * t3dd_base::NS_PER_MS);
+    // interval as its due. One served past the interval, on a machine that stalled, is said at
+    // once, with its count: the test tries again from it.
+    let mut second = None;
+    for at in 20..20 + WITHIN_TRIES {
+        let more = overflow(window, keyboard, at, 1)?;
+        assert_eq!(boundary(&mut rings, u64::MAX), 0);
+        host.serve(&mut ctx, unbounded());
+        let said = heard.said(&commands);
+        match said.as_slice() {
+            [] => {
+                second = Some(more);
+                break;
+            }
+            [(0, [0, since, all, later, 0, 0])] if (*since, *all) == (more, total + more) => {
+                total = *all;
+                told = *later;
+            }
+            _ => return Err(format!("an overflow past the interval said: {said:?}").into()),
+        }
+    }
+    let second = second.ok_or("no overflow served within the interval")?;
+    let due = t3dd_base::Nanos(told + u64::from(SHORT_INTERVAL_MS) * t3dd_base::NS_PER_MS);
     assert_eq!(host.service_due(), Some(due), "the end of the interval");
     // At its due, the host serves the module without a request: the overflow that waited is
     // said, with its count, and nothing waits any more.
@@ -2361,10 +2391,10 @@ fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
     let served = host.serve(&mut ctx, unbounded());
     assert_eq!(served.served, 1, "{served:?}");
     let said = heard.said(&commands);
-    let [(0, [0, since, total, later, 0, 0])] = said.as_slice() else {
+    let [(0, [0, since, all, later, 0, 0])] = said.as_slice() else {
         return Err(format!("the overflow that waited said: {said:?}").into());
     };
-    assert_eq!((*since, *total), (second, first + second));
+    assert_eq!((*since, *all), (second, total + second));
     assert!(*later >= due.0);
     assert_eq!(host.service_due(), None);
     drop(lease);
