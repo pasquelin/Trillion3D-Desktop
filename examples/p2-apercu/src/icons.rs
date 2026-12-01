@@ -196,12 +196,18 @@ pub(crate) enum Icon {
     Axes,
     /// The space of the handles, its axes held: three arrows and a padlock.
     AxesLocked,
+    /// A copy: a sheet over the corner of another.
+    Copy,
+    /// Framing: four corners, rounded outside.
+    CropFree,
+    /// Isolating: an eye, a tick at its lower right.
+    EyeCheck,
 }
 
 impl Icon {
     /// Every icon, in order: the tests draw each.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 85] = [
+    pub(crate) const ALL: [Self; 88] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -287,6 +293,9 @@ impl Icon {
         Self::ThreeD,
         Self::Axes,
         Self::AxesLocked,
+        Self::Copy,
+        Self::CropFree,
+        Self::EyeCheck,
     ];
 }
 
@@ -957,6 +966,35 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Path(&[[6.0, 6.5], [7.0, 21.0], [17.0, 21.0], [18.0, 6.5]]),
             Path(&[[10.0, 10.5], [10.0, 17.0]]),
             Path(&[[14.0, 10.5], [14.0, 17.0]]),
+        ],
+        // The sheet behind shows its left and top edges only, its corner rounded.
+        Icon::Copy => &[
+            Frame([8.0, 6.0, 20.0, 22.0], 2.0),
+            Path(&[[3.0, 17.0], [3.0, 4.0]]),
+            Arc([5.0, 4.0], 2.0, 180.0, 270.0),
+            Path(&[[5.0, 2.0], [16.0, 2.0]]),
+        ],
+        // Each corner a short arm on each side and a rounded elbow, on the edge of the square.
+        Icon::CropFree => &[
+            Path(&[[4.0, 9.0], [4.0, 6.0]]),
+            Arc([6.0, 6.0], 2.0, 180.0, 270.0),
+            Path(&[[6.0, 4.0], [9.0, 4.0]]),
+            Path(&[[15.0, 4.0], [18.0, 4.0]]),
+            Arc([18.0, 6.0], 2.0, 270.0, 360.0),
+            Path(&[[20.0, 6.0], [20.0, 9.0]]),
+            Path(&[[20.0, 15.0], [20.0, 18.0]]),
+            Arc([18.0, 18.0], 2.0, 0.0, 90.0),
+            Path(&[[18.0, 20.0], [15.0, 20.0]]),
+            Path(&[[9.0, 20.0], [6.0, 20.0]]),
+            Arc([6.0, 18.0], 2.0, 90.0, 180.0),
+            Path(&[[4.0, 18.0], [4.0, 15.0]]),
+        ],
+        // The eye of `Eye`, its lower lid stopped short of the tick.
+        Icon::EyeCheck => &[
+            Arc([12.0, 15.75], 9.75, 202.6, 337.4),
+            Arc([12.0, 8.25], 9.75, 80.0, 157.4),
+            Ring([12.0, 12.0], 3.0),
+            Path(&[[15.0, 18.0], [17.5, 20.5], [22.0, 16.0]]),
         ],
     }
 }

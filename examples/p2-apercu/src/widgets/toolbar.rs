@@ -144,6 +144,9 @@ pub(crate) struct Toolbar {
     host: ToolHost,
     /// How it lies.
     lay: Lay,
+    /// The length of its frame along the way it lies past which its items wrap onto a new line,
+    /// if any (a column in a view too low for it wraps into a second column).
+    wrap: Option<i64>,
 }
 
 impl Toolbar {
@@ -159,6 +162,20 @@ impl Toolbar {
             items: vec![MenuButton::default(); count],
             host,
             lay,
+            wrap: None,
+        }
+    }
+
+    /// Wraps its items onto a new line past `length` of its frame along the way it lies, or
+    /// never (`None`).
+    pub(crate) fn wrap_at(&mut self, length: Option<i64>) {
+        self.wrap = length;
+    }
+
+    /// Closes the list open, if any, with no choice: its items changed under it.
+    pub(crate) fn close(&mut self) {
+        if let Some(open) = self.open() {
+            let _ = self.items[open].close();
         }
     }
 
@@ -192,16 +209,21 @@ impl Toolbar {
         2 * room + icon + widest + gap + look.glyph_small
     }
 
-    /// The rectangle of each item of `items` of a bar whose frame starts at `at`.
+    /// The rectangle of each item of `items` of a bar whose frame starts at `at`. A bar given a
+    /// length to wrap at starts a new line of items, the gap of two items beside the widest of the
+    /// line before, at the item that would take its frame past that length, unless that item
+    /// begins its line.
     fn places<'i>(
         (text, look): (&'i Text, &'i Look),
-        (host, lay): (ToolHost, Lay),
+        (host, lay, wrap): (ToolHost, Lay, Option<i64>),
         at: (i64, i64),
         items: &'i [ToolItem<'i>],
     ) -> impl Iterator<Item = (usize, Rect)> + 'i {
         let (side, _) = ToolButton::sizes(look, host);
         let inset = Self::inset(look);
         let mut along = inset;
+        // Where the line of items starts across the bar, and the widest item of the line.
+        let (mut line, mut widest) = (inset, 0);
         items.iter().enumerate().map(move |(index, item)| {
             let (length, across) = match (item, lay) {
                 (ToolItem::Tool(..), _) => (side, side),
@@ -213,9 +235,18 @@ impl Toolbar {
                 }
                 (ToolItem::Separator, _) => (Self::rule(look), side),
             };
+            if let Some(most) = wrap
+                && along > inset
+                && along + length + inset > most
+            {
+                line += widest + look.menu_gap;
+                along = inset;
+                widest = 0;
+            }
+            widest = widest.max(across);
             let rect = match lay {
-                Lay::Row => Rect::new(at.0 + along, at.1 + inset, length, across),
-                Lay::Column => Rect::new(at.0 + inset, at.1 + along, across, length),
+                Lay::Row => Rect::new(at.0 + along, at.1 + line, length, across),
+                Lay::Column => Rect::new(at.0 + line, at.1 + along, across, length),
             };
             along += length + look.menu_gap;
             (index, rect)
@@ -227,7 +258,12 @@ impl Toolbar {
         let inset = Self::inset(look);
         let (side, _) = ToolButton::sizes(look, self.host);
         let (mut right, mut bottom) = (inset + side, inset + side);
-        for (_, rect) in Self::places((text, look), (self.host, self.lay), (0, 0), items) {
+        for (_, rect) in Self::places(
+            (text, look),
+            (self.host, self.lay, self.wrap),
+            (0, 0),
+            items,
+        ) {
             right = right.max(rect.right());
             bottom = bottom.max(rect.bottom());
         }
@@ -241,7 +277,7 @@ impl Toolbar {
         at: (i64, i64),
         (items, index): (&[ToolItem<'_>], usize),
     ) -> Option<Rect> {
-        Self::places((text, look), (self.host, self.lay), at, items)
+        Self::places((text, look), (self.host, self.lay, self.wrap), at, items)
             .nth(index)
             .map(|(_, rect)| rect)
     }
@@ -269,14 +305,16 @@ impl Toolbar {
             if let Event::Move(..) = event {
                 // The other buttons follow the pointer still, so that none stays lit once the
                 // list closes.
-                for (index, rect) in Self::places((text, look), (self.host, self.lay), at, items) {
+                for (index, rect) in
+                    Self::places((text, look), (self.host, self.lay, self.wrap), at, items)
+                {
                     if let Some(state) = self.items.get_mut(index) {
                         state.button_mut().event(event, rect);
                     }
                 }
             }
             let lines = items.get(open).and_then(ToolItem::lines);
-            let rect = Self::places((text, look), (self.host, self.lay), at, items)
+            let rect = Self::places((text, look), (self.host, self.lay, self.wrap), at, items)
                 .nth(open)
                 .map(|(_, rect)| rect);
             let (Some(lines), Some(rect)) = (lines, rect) else {
@@ -287,7 +325,8 @@ impl Toolbar {
         if !event.is_pointer() {
             return ToolIntent::None;
         }
-        for (index, rect) in Self::places((text, look), (self.host, self.lay), at, items) {
+        for (index, rect) in Self::places((text, look), (self.host, self.lay, self.wrap), at, items)
+        {
             let item = items[index];
             let Some(state) = self.items.get_mut(index) else {
                 break;
@@ -414,7 +453,7 @@ impl Toolbar {
             Lay::Row => Placement::Top,
             Lay::Column => Placement::Right,
         };
-        Self::places((text, look), (self.host, self.lay), at, items)
+        Self::places((text, look), (self.host, self.lay, self.wrap), at, items)
             .find(|(index, _)| {
                 items[*index] != ToolItem::Separator
                     && self
@@ -444,7 +483,8 @@ impl Toolbar {
             Some(look.surface),
             Some((look.border, look.edge)),
         );
-        for (index, rect) in Self::places((text, look), (self.host, self.lay), at, items) {
+        for (index, rect) in Self::places((text, look), (self.host, self.lay, self.wrap), at, items)
+        {
             let state = self.items.get(index).copied().unwrap_or_default();
             let mut button = *state.button();
             button.disabled = items[index].disabled();

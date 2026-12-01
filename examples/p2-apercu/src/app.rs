@@ -1118,7 +1118,7 @@ impl Running {
             return Some((Owner::Settings, surface, true));
         }
         let setup = (&self.text, &self.inputs.look);
-        let state = (self.session.editor.moving, self.language);
+        let state = (view_tools::Held::of(&self.session.editor), self.language);
         let list = (widgets::Level::List, widgets::Rect::default());
         for bar in view_tools::Bar::ALL {
             if let Some(surface) = self.tools.surface(bar, list, setup, state) {
@@ -1347,7 +1347,7 @@ impl Running {
             return None;
         };
         let setup = (&self.text, &self.inputs.look);
-        let state = (self.session.editor.moving, self.language);
+        let state = (view_tools::Held::of(&self.session.editor), self.language);
         self.tools
             .surface(bar, (widgets::Level::Sub, list), setup, state)
     }
@@ -1413,7 +1413,7 @@ impl Running {
                 self.layer_stale = true;
             }
             Some(Owner::Tools(bar)) => {
-                let state = (self.session.editor.moving, self.language);
+                let state = (view_tools::Held::of(&self.session.editor), self.language);
                 let look = self.inputs.look;
                 // The clock first: a submenu the pointer asks waits from now.
                 let tick = self.tick();
@@ -1580,7 +1580,7 @@ impl Running {
                     })
             }
             Some(Owner::Tools(bar)) => {
-                let state = (self.session.editor.moving, self.language);
+                let state = (view_tools::Held::of(&self.session.editor), self.language);
                 self.tools.surface_cursor(bar, (level, &look), state, at)
             }
             Some(Owner::Project) => {
@@ -1682,7 +1682,7 @@ impl Running {
                 )
             }
             Some(Owner::Tools(bar)) => {
-                let state = (self.session.editor.moving, self.language);
+                let state = (view_tools::Held::of(&self.session.editor), self.language);
                 let tools = &mut self.tools;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
                     (&mut self.gpu, main),
@@ -2101,7 +2101,7 @@ impl Running {
     /// keeps the focus (its keys, a press away closing it), else the focus goes back at the
     /// release, so that the keys of the editor play again.
     fn give_tools(&mut self, bar: view_tools::Bar, event: widgets::Event<'_>) -> bool {
-        let state = (self.session.editor.moving, self.language);
+        let state = (view_tools::Held::of(&self.session.editor), self.language);
         let setup = (&self.text, &self.inputs.look);
         let list = (widgets::Level::List, widgets::Rect::default());
         let was_open = self.tools.surface(bar, list, setup, state).is_some();
@@ -2118,7 +2118,7 @@ impl Running {
     /// The middle of the item `index` of the bar `bar`, where the bar lays it (the self-test).
     fn tool_point(&mut self, bar: view_tools::Bar, index: usize) -> Option<(f64, f64)> {
         self.tools.frame(bar)?;
-        let state = (self.session.editor.moving, self.language);
+        let state = (view_tools::Held::of(&self.session.editor), self.language);
         let setup = (&self.text, &self.inputs.look);
         let rect = self.tools.item_rect(bar, setup, state, index)?;
         Some(((rect.x + rect.w / 2) as f64, (rect.y + rect.h / 2) as f64))
@@ -2185,7 +2185,10 @@ impl Running {
             ui: &self.ui,
             zones: &self.zones,
             language: self.language,
-            tool: self.tool_tip,
+            tool: self.tool_tip.map(|(bar, index, rect)| {
+                let chosen = self.session.editor.chosen.is_some();
+                (ViewTools::tip_of(bar, index, chosen), rect)
+            }),
             log: self.log_tip(),
             bar: self.bar_tip(),
         }
@@ -3484,7 +3487,7 @@ impl Running {
             self.give_vector(place, lost);
         }
         if let Some(bar) = self.over_tools.take() {
-            let state = (self.session.editor.moving, self.language);
+            let state = (view_tools::Held::of(&self.session.editor), self.language);
             let setup = (&self.text, &self.inputs.look);
             let _ = self.tools.event(bar, lost, setup, state);
             self.tool_tip = None;
@@ -3514,7 +3517,7 @@ impl Running {
         if let Hit::Tools(bar) = hit {
             // The item of the bar under the pointer, as the bar says; between its items, the
             // arrow.
-            let state = (self.session.editor.moving, self.language);
+            let state = (view_tools::Held::of(&self.session.editor), self.language);
             return match self.tool_tip {
                 Some((tipped, index, _)) if tipped == bar => self.tools.cursor(bar, index, state),
                 _ => Cursor::Default,
@@ -4118,7 +4121,10 @@ impl App {
         // The bars of tools over the view, each the component of a bar; what they hold, here.
         if scene {
             let inset = crate::theme::px(crate::theme::INSET, scale);
-            let state = (running.session.editor.moving, running.language);
+            let state = (
+                view_tools::Held::of(&running.session.editor),
+                running.language,
+            );
             running.tools.draw(
                 &mut running.frame,
                 (&running.text, &running.inputs.look),
@@ -4457,7 +4463,10 @@ impl App {
                 let point = (at.0 as f32, at.1 as f32);
                 for bar in [running.over_tools, tools].into_iter().flatten() {
                     let mods = mods_of(running.modifiers);
-                    let state = (running.session.editor.moving, running.language);
+                    let state = (
+                        view_tools::Held::of(&running.session.editor),
+                        running.language,
+                    );
                     let setup = (&running.text, &running.inputs.look);
                     let _ =
                         running
@@ -4468,7 +4477,10 @@ impl App {
                 running.over_tools = tools;
                 // The item under the pointer, for the tooltip that names it.
                 running.tool_tip = tools.and_then(|bar| {
-                    let state = (running.session.editor.moving, running.language);
+                    let state = (
+                        view_tools::Held::of(&running.session.editor),
+                        running.language,
+                    );
                     let setup = (&running.text, &running.inputs.look);
                     let (index, rect) = running.tools.tip(bar, setup, state)?;
                     Some((bar, index, rect))
@@ -5238,8 +5250,14 @@ impl App {
             return;
         }
         let gesture = match name.split_once('.') {
-            Some(("view", item)) => view_tools::ViewTools::item_named(item)
-                .map(|(bar, index)| Gesture::ClickTool(bar, index)),
+            Some(("view", item)) => {
+                let chosen = self
+                    .running
+                    .as_ref()
+                    .is_some_and(|running| running.session.editor.chosen.is_some());
+                view_tools::ViewTools::item_named(item, chosen)
+                    .map(|(bar, index)| Gesture::ClickTool(bar, index))
+            }
             Some(("palette", "category")) => Some(Gesture::Categories),
             Some(("browser", "order")) => Some(Gesture::BarMenu(panels::BAR_FILES)),
             Some(("outliner", "order")) => Some(Gesture::BarMenu(panels::BAR_SCENE)),
@@ -6150,8 +6168,8 @@ struct TipSources<'a> {
     ui: &'a Ui,
     zones: &'a Zones,
     language: Language,
-    /// The item of a bar of tools under the pointer, and where it lies.
-    tool: Option<(view_tools::Bar, usize, widgets::Rect)>,
+    /// What the tooltip of the item of a bar of tools under the pointer says, and where it lies.
+    tool: Option<(view_tools::ToolTip, widgets::Rect)>,
     /// The button of a filter of the journal under the pointer, and what it writes.
     log: Option<(widgets::Rect, &'a str)>,
     /// The search of the bar of a collection under the pointer, and the place of its bar.
@@ -6177,11 +6195,12 @@ fn tip_asked(
         let (anchor, tip) = sources.config?.tip()?;
         return Some((anchor, widgets::Placement::Bottom, tip, true));
     }
-    if let (Some(Hit::Tools(_)), Some((bar, index, anchor))) = (sources.ui.hovered, sources.tool) {
+    if let (Some(Hit::Tools(_)), Some((said, anchor))) = (sources.ui.hovered, sources.tool) {
+        let language = sources.language;
         let tip = widgets::Tip {
-            name: ViewTools::tip_of(bar, index).text(sources.language),
-            shortcut: "",
-            explains: "",
+            name: said.name.text(language),
+            shortcut: said.shortcut.unwrap_or_default(),
+            explains: said.explains.map_or("", |label| label.text(language)),
         };
         return Some((anchor, widgets::Placement::Bottom, tip, false));
     }

@@ -2,7 +2,9 @@
 //! §4.11, §7.2): the column of tools at its top left and the bar beside it, each the component of
 //! a bar of tools ([`widgets::Toolbar`]); here only what they hold. The column: the tools that add
 //! (their kinds a list of modes), choose and move (the one armed in the accent), and those the
-//! engine has not yet, greyed. The bar: the mode of the editor, the speed of the camera, the field
+//! engine has not yet, greyed; while an entity is chosen, the tools that act on it too (delete and
+//! frame play their commands), which leave it while nothing is; in a view too low for it, it wraps
+//! into a second column. The bar: the mode of the editor, the speed of the camera, the field
 //! of view, how what is moved lies on a surface, the steps of the grid, of an angle and of a scale,
 //! each a list whose lines open in a surface of its own; then play and stop, greyed (the engine
 //! plays no game yet). The lists hold what is chosen while the engine does not. At the foot of
@@ -10,10 +12,13 @@
 //! a submenu, a family of one view a line of its own; the view drawn ticked, the views the engine
 //! does not draw yet greyed.
 
+use t3dd_ecs::EntityHandle;
+
 use crate::canvas::Canvas;
 use crate::command::Action;
 use crate::icons::Icon;
 use crate::labels::{ENGINE_VIEW_COUNT, ENGINE_VIEW_FAMILY_COUNT, Label, Language};
+use crate::session::Editor;
 use crate::text::Text;
 use crate::theme;
 use crate::widgets::{
@@ -39,20 +44,136 @@ impl Bar {
     }
 }
 
-/// The items of the column, of the bar, and the room for either.
-const COLUMN_ITEMS: usize = 18;
+/// What the column knows of the editor: whether the tool that moves is armed, and the entity
+/// chosen, if one is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Held {
+    pub(crate) moving: bool,
+    pub(crate) chosen: Option<EntityHandle>,
+}
+
+impl Held {
+    /// What `editor` holds.
+    pub(crate) fn of(editor: &Editor) -> Self {
+        Self {
+            moving: editor.moving,
+            chosen: editor.chosen,
+        }
+    }
+}
+
+/// A place of the column: a rule between two groups, or the tool it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Rule,
+    AddShape,
+    AddLight,
+    AddFigure,
+    AddObject,
+    Choose,
+    Navigate,
+    Move,
+    Turn,
+    Size,
+    Snap,
+    HandleSpace,
+    Duplicate,
+    Group,
+    Delete,
+    Display,
+    Quad,
+    Frame,
+    Isolate,
+    Hide,
+    Views,
+}
+
+/// The column with nothing chosen, in the web editor's order: what is added (shapes, lights,
+/// figures, objects); choose, navigate, move, turn, size; snap and the space of the handles; the
+/// way the view draws and the four views; the menu of the views of the engine at its foot.
+const COLUMN_BARE: [Slot; 18] = [
+    Slot::AddShape,
+    Slot::AddLight,
+    Slot::AddFigure,
+    Slot::AddObject,
+    Slot::Rule,
+    Slot::Choose,
+    Slot::Navigate,
+    Slot::Move,
+    Slot::Turn,
+    Slot::Size,
+    Slot::Rule,
+    Slot::Snap,
+    Slot::HandleSpace,
+    Slot::Rule,
+    Slot::Display,
+    Slot::Quad,
+    Slot::Rule,
+    Slot::Views,
+];
+/// The column with an entity chosen: the same, and the tools that act on what is chosen, which
+/// leave it while nothing is: duplicate, group and delete after the space of the handles; frame,
+/// isolate and hide after the four views.
+const COLUMN_CHOSEN: [Slot; 26] = [
+    Slot::AddShape,
+    Slot::AddLight,
+    Slot::AddFigure,
+    Slot::AddObject,
+    Slot::Rule,
+    Slot::Choose,
+    Slot::Navigate,
+    Slot::Move,
+    Slot::Turn,
+    Slot::Size,
+    Slot::Rule,
+    Slot::Snap,
+    Slot::HandleSpace,
+    Slot::Rule,
+    Slot::Duplicate,
+    Slot::Group,
+    Slot::Delete,
+    Slot::Rule,
+    Slot::Display,
+    Slot::Quad,
+    Slot::Rule,
+    Slot::Frame,
+    Slot::Isolate,
+    Slot::Hide,
+    Slot::Rule,
+    Slot::Views,
+];
+
+/// The places of the column, an entity `chosen` or not.
+fn column(chosen: bool) -> &'static [Slot] {
+    if chosen { &COLUMN_CHOSEN } else { &COLUMN_BARE }
+}
+
+/// The items of the column at most, of the bar, and the room for either.
+const COLUMN_ITEMS: usize = COLUMN_CHOSEN.len();
 const ROW_ITEMS: usize = 13;
 const ITEMS_MOST: usize = if COLUMN_ITEMS > ROW_ITEMS {
     COLUMN_ITEMS
 } else {
     ROW_ITEMS
 };
-/// In the column: the tool that adds a shape, the tool that chooses, the tool that moves.
+/// In the column, an entity chosen or not: the tool that adds a shape, the tool that chooses, the
+/// tool that moves.
 pub(crate) const ADD_SHAPE: usize = 0;
 pub(crate) const CHOOSE: usize = 5;
 pub(crate) const MOVE: usize = 7;
-/// In the column: the menu of the views of the engine, at its foot.
-pub(crate) const VIEWS: usize = COLUMN_ITEMS - 1;
+
+/// In the column, an entity `chosen` or not: the menu of the views of the engine, at its foot.
+pub(crate) fn views(chosen: bool) -> usize {
+    column(chosen).len() - 1
+}
+
+/// What the tooltip of an item of a bar says: its name, what it does, its shortcut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ToolTip {
+    pub(crate) name: Label,
+    pub(crate) explains: Option<Label>,
+    pub(crate) shortcut: Option<&'static str>,
+}
 /// In the bar: the list of the mode, each list of numbers, the list of the surface, and the items
 /// that always end the bar (the rule, play, stop).
 const MODE: usize = 0;
@@ -281,47 +402,52 @@ impl<'a> Lines<'a> {
         }
     }
 
-    /// The items of `bar`; `moving` whether the tool that moves is armed; the bar keeps its first
-    /// `keep` items, then those that end it. With their count.
-    fn items(&'a self, bar: Bar, moving: bool, keep: usize) -> ([ToolItem<'a>; ITEMS_MOST], usize) {
+    /// The item of the place `slot` of the column; `moving` whether the tool that moves is armed.
+    /// The tools the engine has not yet are greyed: they do nothing.
+    fn column_item(&'a self, slot: Slot, moving: bool) -> ToolItem<'a> {
         let off = |icon| ToolItem::button(icon, false, true);
+        let with_modes = |icon, modes| {
+            ToolItem::Tool(Tool {
+                modes,
+                ..Tool::new(icon)
+            })
+        };
+        match slot {
+            Slot::Rule => ToolItem::Separator,
+            Slot::AddShape => with_modes(Icon::Shapes, &self.shapes),
+            Slot::AddLight => with_modes(Icon::Bulb, &self.lights),
+            Slot::AddFigure => off(Icon::Person),
+            Slot::AddObject => off(Icon::PlaceShapes),
+            Slot::Choose => ToolItem::button(Icon::Select, !moving, false),
+            Slot::Navigate => off(Icon::ThreeD),
+            Slot::Move => ToolItem::button(Icon::Move, moving, false),
+            Slot::Turn => off(Icon::Axes),
+            Slot::Size => off(Icon::Scale),
+            Slot::Snap => off(Icon::Magnet),
+            Slot::HandleSpace => off(Icon::AxesLocked),
+            Slot::Duplicate => off(Icon::Copy),
+            Slot::Group => off(Icon::FolderPlus),
+            Slot::Delete => ToolItem::button(Icon::Trash, false, false),
+            Slot::Display => off(Icon::Hexagon),
+            Slot::Quad => off(Icon::Grid),
+            Slot::Frame => ToolItem::button(Icon::CropFree, false, false),
+            Slot::Isolate => off(Icon::EyeCheck),
+            Slot::Hide => off(Icon::EyeOff),
+            Slot::Views => with_modes(Icon::LayersSearch, &self.views),
+        }
+    }
+
+    /// The items of `bar`, as `held` holds; the bar keeps its first `keep` items, then those that
+    /// end it. With their count.
+    fn items(&'a self, bar: Bar, held: Held, keep: usize) -> ([ToolItem<'a>; ITEMS_MOST], usize) {
         let mut items = [ToolItem::Separator; ITEMS_MOST];
         match bar {
             Bar::Column => {
-                // The glyphs and the order of the web editor's column: what is added (shapes,
-                // lights, figures, objects), then choose, navigate, move, turn, size; snap and the
-                // space of the handles; the way the view draws and the four views.
-                let column: [ToolItem<'a>; COLUMN_ITEMS] = [
-                    ToolItem::Tool(Tool {
-                        modes: &self.shapes,
-                        ..Tool::new(Icon::Shapes)
-                    }),
-                    ToolItem::Tool(Tool {
-                        modes: &self.lights,
-                        ..Tool::new(Icon::Bulb)
-                    }),
-                    off(Icon::Person),
-                    off(Icon::PlaceShapes),
-                    ToolItem::Separator,
-                    ToolItem::button(Icon::Select, !moving, false),
-                    off(Icon::ThreeD),
-                    ToolItem::button(Icon::Move, moving, false),
-                    off(Icon::Axes),
-                    off(Icon::Scale),
-                    ToolItem::Separator,
-                    off(Icon::Magnet),
-                    off(Icon::AxesLocked),
-                    ToolItem::Separator,
-                    off(Icon::Hexagon),
-                    off(Icon::Grid),
-                    ToolItem::Separator,
-                    ToolItem::Tool(Tool {
-                        modes: &self.views,
-                        ..Tool::new(Icon::LayersSearch)
-                    }),
-                ];
-                items[..COLUMN_ITEMS].copy_from_slice(&column);
-                (items, COLUMN_ITEMS)
+                let slots = column(held.chosen.is_some());
+                for (item, slot) in items.iter_mut().zip(slots) {
+                    *item = self.column_item(*slot, held.moving);
+                }
+                (items, slots.len())
             }
             Bar::Row => {
                 let list = |icon, value, lines: &'a [MenuEntry<'a>]| {
@@ -393,6 +519,8 @@ pub(crate) struct ViewTools {
     frames: [Option<Rect>; 2],
     /// The items of the bar kept before those that end it, where it was last drawn.
     keep: usize,
+    /// Whether the column was last laid with an entity chosen (its tools that act on it).
+    laid_chosen: bool,
 }
 
 impl ViewTools {
@@ -418,27 +546,35 @@ impl ViewTools {
             },
             frames: [None; 2],
             keep: ROW_ITEMS - ENDING,
+            laid_chosen: false,
         }
     }
 
-    /// Runs `with` on the bar `bar`, its items in `language` (`moving`: the tool that moves is
-    /// armed) and the top left of its frame.
+    /// Runs `with` on the bar `bar`, its items as `held` holds in `language`, and the top left of
+    /// its frame. The column laid again with or without the tools that act on what is chosen
+    /// closes its list open: its items moved under it.
     fn with<R>(
         &mut self,
         bar: Bar,
-        (moving, language): (bool, Language),
+        (held, language): (Held, Language),
         with: impl FnOnce(&mut Toolbar, &[ToolItem<'_>], (i64, i64)) -> R,
     ) -> R {
         self.words.write(language);
+        let laid_chosen = held.chosen.is_some();
+        if bar == Bar::Column && laid_chosen != self.laid_chosen {
+            self.laid_chosen = laid_chosen;
+            self.bars[Bar::Column.index()].close();
+        }
         let Self {
             bars,
             words,
             chosen,
             frames,
             keep,
+            ..
         } = self;
         let lines = Lines::new(words, *chosen, language);
-        let (items, count) = lines.items(bar, moving, *keep);
+        let (items, count) = lines.items(bar, held, *keep);
         let at = frames[bar.index()].map_or((0, 0), |frame| (frame.x, frame.y));
         with(&mut bars[bar.index()], &items[..count], at)
     }
@@ -460,12 +596,12 @@ impl ViewTools {
         bar: Bar,
         event: Event<'_>,
         (text, look): (&Text, &Look),
-        state: (bool, Language),
+        state: (Held, Language),
     ) -> ToolAsk {
         let intent = self.with(bar, state, |toolbar, items, at| {
             toolbar.event(event, (text, look), at, items)
         });
-        self.chose(bar, intent)
+        self.chose(bar, intent, state.0)
     }
 
     /// What the list open of the bar `bar` opens over the content (`Level::List`), or the submenu
@@ -476,7 +612,7 @@ impl ViewTools {
         bar: Bar,
         (level, list): (Level, Rect),
         (text, look): (&Text, &Look),
-        state: (bool, Language),
+        state: (Held, Language),
     ) -> Option<Surface> {
         self.with(bar, state, |toolbar, items, _| {
             toolbar.surface((level, list), (text, look), items)
@@ -490,12 +626,12 @@ impl ViewTools {
         bar: Bar,
         (level, event): (Level, Event<'_>),
         look: &Look,
-        (state, size): ((bool, Language), (i64, i64)),
+        (state, size): ((Held, Language), (i64, i64)),
     ) -> ToolAsk {
         let intent = self.with(bar, state, |toolbar, items, _| {
             toolbar.event_surface((level, event), look, items, size)
         });
-        self.chose(bar, intent)
+        self.chose(bar, intent, state.0)
     }
 
     /// What the pointer looks like at `point` of the surface of `level` of the list open of the
@@ -504,7 +640,7 @@ impl ViewTools {
         &mut self,
         bar: Bar,
         (level, look): (Level, &Look),
-        state: (bool, Language),
+        state: (Held, Language),
         at: ((i64, i64), (f32, f32)),
     ) -> crate::widgets::Cursor {
         self.with(bar, state, |toolbar, items, _| {
@@ -518,7 +654,7 @@ impl ViewTools {
         bar: Bar,
         (level, canvas): (Level, &mut Canvas),
         (text, look): (&Text, &Look),
-        (state, size): ((bool, Language), (i64, i64)),
+        (state, size): ((Held, Language), (i64, i64)),
     ) {
         self.with(bar, state, |toolbar, items, _| {
             toolbar.draw_surface((level, canvas), (text, look), items, size);
@@ -531,7 +667,7 @@ impl ViewTools {
         &mut self,
         bar: Bar,
         index: usize,
-        state: (bool, Language),
+        state: (Held, Language),
     ) -> crate::widgets::Cursor {
         use crate::widgets::Cursor;
         self.with(bar, state, |_, items, _| match items.get(index) {
@@ -546,7 +682,7 @@ impl ViewTools {
         &mut self,
         bar: Bar,
         (text, look): (&Text, &Look),
-        state: (bool, Language),
+        state: (Held, Language),
     ) -> Option<(usize, Rect)> {
         self.with(bar, state, |toolbar, items, at| {
             toolbar
@@ -560,7 +696,7 @@ impl ViewTools {
         &mut self,
         bar: Bar,
         (text, look): (&Text, &Look),
-        state: (bool, Language),
+        state: (Held, Language),
         index: usize,
     ) -> Option<Rect> {
         self.with(bar, state, |toolbar, items, at| {
@@ -568,17 +704,44 @@ impl ViewTools {
         })
     }
 
-    /// What the tooltip of the item `index` of the bar `bar` says: its name, or that the engine
-    /// has it not yet.
-    pub(crate) fn tip_of(bar: Bar, index: usize) -> Label {
-        match (bar, index) {
-            (Bar::Column, ADD_SHAPE) => Label::GroupShapes,
-            (Bar::Column, CHOOSE) => Label::ToolSelect,
-            (Bar::Column, MOVE) => Label::ToolMove,
-            (Bar::Column, VIEWS) => Label::EngineViews,
+    /// What the tooltip of the item `index` of the bar `bar` says, an entity `chosen` or not: its
+    /// name, and for a tool that acts on what is chosen what it does (and the shortcut of its
+    /// command, if it plays one); else that the engine has it not yet.
+    pub(crate) fn tip_of(bar: Bar, index: usize, chosen: bool) -> ToolTip {
+        let acts = |name, explains, action: Option<Action>| ToolTip {
+            name,
+            explains: Some(explains),
+            shortcut: action.and_then(crate::command::shortcut),
+        };
+        let name = match (bar, index) {
+            (Bar::Column, _) => match column(chosen).get(index) {
+                Some(Slot::AddShape) => Label::GroupShapes,
+                Some(Slot::Choose) => Label::ToolSelect,
+                Some(Slot::Move) => Label::ToolMove,
+                Some(Slot::Views) => Label::EngineViews,
+                Some(Slot::Duplicate) => {
+                    return acts(Label::ToolDuplicate, Label::ToolDuplicateHelp, None);
+                }
+                Some(Slot::Group) => return acts(Label::ToolGroup, Label::ToolGroupHelp, None),
+                Some(Slot::Delete) => {
+                    let remove = Some(Action::Remove);
+                    return acts(Label::ToolDelete, Label::ToolDeleteHelp, remove);
+                }
+                Some(Slot::Frame) => return acts(Label::ToolFrame, Label::ToolFrameHelp, None),
+                Some(Slot::Isolate) => {
+                    return acts(Label::ToolIsolate, Label::ToolIsolateHelp, None);
+                }
+                Some(Slot::Hide) => return acts(Label::ToolHide, Label::ToolHideHelp, None),
+                _ => Label::NotYet,
+            },
             (Bar::Row, MODE) => Label::ModeSelect,
             (Bar::Row, SURFACE) => Label::Oriented,
             _ => Label::NotYet,
+        };
+        ToolTip {
+            name,
+            explains: None,
+            shortcut: None,
         }
     }
 
@@ -589,9 +752,11 @@ impl ViewTools {
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         (view, inset): (Rect, i64),
-        state: (bool, Language),
+        state: (Held, Language),
     ) {
         let column_at = (view.x + inset, view.y + inset);
+        // A view too low for the column wraps it into a second column, within its inset.
+        self.bars[Bar::Column.index()].wrap_at(Some(view.h - 2 * inset));
         let (column_w, column_h) = self.with(Bar::Column, state, |toolbar, items, _| {
             toolbar.size((text, look), items)
         });
@@ -629,11 +794,19 @@ impl ViewTools {
         }
     }
 
-    /// What the intent `intent` of the bar `bar` asks: a tool armed, a box added, a line kept.
-    fn chose(&mut self, bar: Bar, intent: ToolIntent) -> ToolAsk {
+    /// What the intent `intent` of the bar `bar` asks, as `held` holds: a tool armed, a box
+    /// added, what is chosen removed or framed, a line kept.
+    fn chose(&mut self, bar: Bar, intent: ToolIntent, held: Held) -> ToolAsk {
         match (bar, intent) {
-            (Bar::Column, ToolIntent::Pressed(CHOOSE)) => ToolAsk::Play(Action::ToolSelect),
-            (Bar::Column, ToolIntent::Pressed(MOVE)) => ToolAsk::Play(Action::ToolMove),
+            (Bar::Column, ToolIntent::Pressed(index)) => {
+                match (column(held.chosen.is_some()).get(index), held.chosen) {
+                    (Some(Slot::Choose), _) => ToolAsk::Play(Action::ToolSelect),
+                    (Some(Slot::Move), _) => ToolAsk::Play(Action::ToolMove),
+                    (Some(Slot::Delete), Some(_)) => ToolAsk::Play(Action::Remove),
+                    (Some(Slot::Frame), Some(entity)) => ToolAsk::Play(Action::Frame(entity)),
+                    _ => ToolAsk::None,
+                }
+            }
             (Bar::Column, ToolIntent::Chosen(ADD_SHAPE, 0)) => ToolAsk::Play(Action::CreateBox),
             (Bar::Row, ToolIntent::Chosen(MODE, line)) => {
                 self.chosen.mode = line;
@@ -654,12 +827,12 @@ impl ViewTools {
     }
 
     /// The item of a bar named `name` (`--open view.<name>`): add, light, views, mode, speed,
-    /// field, surface, grid, angle or scale.
-    pub(crate) fn item_named(name: &str) -> Option<(Bar, usize)> {
+    /// field, surface, grid, angle or scale; an entity `chosen` or not.
+    pub(crate) fn item_named(name: &str, chosen: bool) -> Option<(Bar, usize)> {
         Some(match name {
             "add" => (Bar::Column, ADD_SHAPE),
             "light" => (Bar::Column, ADD_SHAPE + 1),
-            "views" => (Bar::Column, VIEWS),
+            "views" => (Bar::Column, views(chosen)),
             "mode" => (Bar::Row, MODE),
             "surface" => (Bar::Row, SURFACE),
             "speed" => (Bar::Row, NUMBERS[0]),
@@ -682,6 +855,18 @@ impl ViewTools {
 mod tests {
     use super::*;
 
+    /// The tool that chooses armed, nothing chosen.
+    const BARE: Held = Held {
+        moving: false,
+        chosen: None,
+    };
+
+    /// The tool that chooses armed, an entity chosen.
+    const CHOSEN: Held = Held {
+        moving: false,
+        chosen: Some(EntityHandle::DANGLING),
+    };
+
     #[test]
     fn a_number_is_written_with_the_decimals_it_needs() {
         assert_eq!(places(4.0), 0);
@@ -694,7 +879,7 @@ mod tests {
         let mut words = Words::new();
         words.write(Language::French);
         let lines = Lines::new(&words, ViewTools::new().chosen, Language::French);
-        let (items, count) = lines.items(Bar::Row, false, ROW_ITEMS);
+        let (items, count) = lines.items(Bar::Row, BARE, ROW_ITEMS);
         let tone = |item: ToolItem<'_>| match item {
             ToolItem::Tool(tool) => (tool.icon, tool.tone),
             _ => panic!("the transport is two buttons"),
@@ -720,45 +905,181 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_column_wears_the_glyphs_of_the_web_editor_s_in_its_order() {
+    /// The glyph of each item of the column as `held` holds (none: a rule), and whether it is
+    /// greyed.
+    fn column_glyphs(held: Held) -> Vec<Option<(Icon, bool)>> {
         let mut words = Words::new();
         words.write(Language::French);
         let lines = Lines::new(&words, ViewTools::new().chosen, Language::French);
-        let (items, count) = lines.items(Bar::Column, false, 0);
-        let glyphs: Vec<Option<Icon>> = items[..count]
+        let (items, count) = lines.items(Bar::Column, held, 0);
+        items[..count]
             .iter()
             .map(|item| match item {
-                ToolItem::Tool(tool) => Some(tool.icon),
+                ToolItem::Tool(tool) => Some((tool.icon, tool.disabled)),
                 _ => None,
             })
-            .collect();
-        let tool = Some;
+            .collect()
+    }
+
+    #[test]
+    fn the_column_wears_the_glyphs_of_the_web_editor_s_in_its_order() {
+        let (on, off) = (|icon| Some((icon, false)), |icon| Some((icon, true)));
+        let bare = [
+            on(Icon::Shapes),
+            on(Icon::Bulb),
+            off(Icon::Person),
+            off(Icon::PlaceShapes),
+            None,
+            on(Icon::Select),
+            off(Icon::ThreeD),
+            on(Icon::Move),
+            off(Icon::Axes),
+            off(Icon::Scale),
+            None,
+            off(Icon::Magnet),
+            off(Icon::AxesLocked),
+            None,
+            off(Icon::Hexagon),
+            off(Icon::Grid),
+            None,
+            on(Icon::LayersSearch),
+        ];
+        assert_eq!(column_glyphs(BARE), bare);
+        // An entity chosen: duplicate, group (greyed, the engine has them not) and delete after
+        // the space of the handles; frame, then isolate and hide (greyed) after the four views.
+        let mut chosen = bare[..13].to_vec();
+        chosen.extend([
+            None,
+            off(Icon::Copy),
+            off(Icon::FolderPlus),
+            on(Icon::Trash),
+            None,
+            off(Icon::Hexagon),
+            off(Icon::Grid),
+            None,
+            on(Icon::CropFree),
+            off(Icon::EyeCheck),
+            off(Icon::EyeOff),
+            None,
+            on(Icon::LayersSearch),
+        ]);
+        assert_eq!(column_glyphs(CHOSEN), chosen);
+        for held in [BARE, CHOSEN] {
+            let glyphs = column_glyphs(held);
+            assert_eq!(glyphs[ADD_SHAPE], on(Icon::Shapes));
+            assert_eq!(glyphs[CHOOSE], on(Icon::Select));
+            assert_eq!(glyphs[MOVE], on(Icon::Move));
+            let last = views(held.chosen.is_some());
+            assert_eq!(glyphs[last], on(Icon::LayersSearch));
+        }
+    }
+
+    #[test]
+    fn delete_and_frame_play_their_commands_on_what_is_chosen_and_the_tools_greyed_play_nothing() {
+        let mut tools = ViewTools::new();
+        let press = |tools: &mut ViewTools, index| {
+            tools.chose(Bar::Column, ToolIntent::Pressed(index), CHOSEN)
+        };
+        let at = |slot| COLUMN_CHOSEN.iter().position(|s| *s == slot).unwrap_or(0);
         assert_eq!(
-            glyphs,
-            [
-                tool(Icon::Shapes),
-                tool(Icon::Bulb),
-                tool(Icon::Person),
-                tool(Icon::PlaceShapes),
-                None,
-                tool(Icon::Select),
-                tool(Icon::ThreeD),
-                tool(Icon::Move),
-                tool(Icon::Axes),
-                tool(Icon::Scale),
-                None,
-                tool(Icon::Magnet),
-                tool(Icon::AxesLocked),
-                None,
-                tool(Icon::Hexagon),
-                tool(Icon::Grid),
-                None,
-                tool(Icon::LayersSearch),
-            ]
+            press(&mut tools, at(Slot::Delete)),
+            ToolAsk::Play(Action::Remove)
         );
-        assert_eq!(glyphs[CHOOSE], Some(Icon::Select));
-        assert_eq!(glyphs[MOVE], Some(Icon::Move));
+        assert_eq!(
+            press(&mut tools, at(Slot::Frame)),
+            ToolAsk::Play(Action::Frame(EntityHandle::DANGLING))
+        );
+        for slot in [Slot::Duplicate, Slot::Group, Slot::Isolate, Slot::Hide] {
+            assert_eq!(press(&mut tools, at(slot)), ToolAsk::None, "{slot:?}");
+        }
+        // Nothing chosen, the same places are other tools: none plays the commands of a choice.
+        for index in 0..COLUMN_BARE.len() {
+            let ask = tools.chose(Bar::Column, ToolIntent::Pressed(index), BARE);
+            assert!(
+                !matches!(ask, ToolAsk::Play(Action::Remove | Action::Frame(_))),
+                "{index}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_tools_that_act_on_what_is_chosen_say_their_name_and_what_they_do_in_their_bubbles() {
+        let at = |slot| COLUMN_CHOSEN.iter().position(|s| *s == slot).unwrap_or(0);
+        let tip = |slot| ViewTools::tip_of(Bar::Column, at(slot), true);
+        let french = |label: Option<Label>| label.map(|label| label.text(Language::French));
+        let delete = tip(Slot::Delete);
+        assert_eq!(
+            (delete.name.text(Language::French), french(delete.explains)),
+            (
+                "Supprimer",
+                Some("Retirer de la scène ce qui est sélectionné")
+            )
+        );
+        assert_eq!(delete.shortcut, crate::command::shortcut(Action::Remove));
+        let frame = tip(Slot::Frame);
+        assert_eq!(
+            (frame.name.text(Language::French), french(frame.explains)),
+            (
+                "Cadrer la sélection",
+                Some("Recentrer la caméra sur l’objet sélectionné")
+            )
+        );
+        for (slot, name) in [
+            (Slot::Duplicate, "Dupliquer"),
+            (Slot::Group, "Grouper"),
+            (Slot::Isolate, "Isoler la sélection"),
+            (Slot::Hide, "Masquer la sélection"),
+        ] {
+            let said = tip(slot);
+            assert_eq!(said.name.text(Language::French), name);
+            assert!(said.explains.is_some(), "{slot:?}");
+        }
+        // The menu of the views at the foot of either column.
+        for chosen in [false, true] {
+            let foot = ViewTools::tip_of(Bar::Column, views(chosen), chosen);
+            assert_eq!(foot.name, Label::EngineViews);
+        }
+    }
+
+    #[test]
+    fn a_view_too_low_for_the_column_wraps_it_into_a_second_column_beside_the_first() {
+        use crate::widgets::test_kit::text;
+        let (text, look) = (text(1.0), Look::chart(1.0));
+        let state = (CHOSEN, Language::French);
+        let inset = 8;
+        let mut tall = ViewTools::new();
+        let mut canvas = Canvas::with_capacity(1);
+        canvas.resize(1, 1);
+        let big = Rect::new(0, 0, 4000, 4000);
+        tall.draw(&mut canvas, (&text, &look), (big, inset), state);
+        let Some(one) = tall.frame(Bar::Column) else {
+            panic!("the column is laid in a tall view");
+        };
+        // A view whose inside is a little more than half the column high: two columns.
+        let low = Rect::new(0, 0, 4000, one.h / 2 + 2 * inset + look.control);
+        let mut short = ViewTools::new();
+        short.draw(&mut canvas, (&text, &look), (low, inset), state);
+        let Some(two) = short.frame(Bar::Column) else {
+            panic!("the column is laid, wrapped, in a low view");
+        };
+        assert!(two.h <= low.h - 2 * inset, "within the view");
+        assert!(two.w > one.w, "wider than one column");
+        assert!(two.w < 2 * one.w, "two columns, no third");
+        // The second column starts at the top, beside the first.
+        let first = short.item_rect(Bar::Column, (&text, &look), state, 0);
+        let last = short.item_rect(Bar::Column, (&text, &look), state, views(true));
+        let (Some(first), Some(last)) = (first, last) else {
+            panic!("the items are laid");
+        };
+        assert!(
+            last.x > first.right(),
+            "the foot of the column in the second column"
+        );
+        // The bar beside it moves past it.
+        let (Some(row), Some(row_tall)) = (short.frame(Bar::Row), tall.frame(Bar::Row)) else {
+            panic!("the bar is laid");
+        };
+        assert_eq!(row.x - row_tall.x, two.w - one.w);
     }
 
     #[test]
@@ -767,11 +1088,12 @@ mod tests {
         let mut words = Words::new();
         words.write(Language::French);
         let lines = Lines::new(&words, ViewTools::new().chosen, Language::French);
-        let (items, _) = lines.items(Bar::Column, false, 0);
-        let ToolItem::Tool(tool) = items[VIEWS] else {
+        let (items, _) = lines.items(Bar::Column, BARE, 0);
+        let foot = views(false);
+        let ToolItem::Tool(tool) = items[foot] else {
             panic!("the menu of the views is a tool");
         };
-        assert_eq!(items[VIEWS - 1], ToolItem::Separator);
+        assert_eq!(items[foot - 1], ToolItem::Separator);
         assert_eq!(tool.icon, Icon::LayersSearch, "layers and a lens");
         assert_eq!(tool.modes.len(), ENGINE_VIEW_FAMILY_COUNT);
         // The family of one view is its view: the final image, drawn, ticked, playable.
@@ -808,7 +1130,36 @@ mod tests {
         };
         assert_eq!(geometry.label, "Géométrie");
         assert_eq!(views[0], line("Rayons X", Some(false), true));
-        assert_eq!(ViewTools::tip_of(Bar::Column, VIEWS), Label::EngineViews);
+    }
+
+    #[test]
+    fn the_menu_of_the_views_closes_when_a_choice_lays_the_column_again() {
+        use crate::widgets::test_kit::{center, click, text};
+        let (text, look) = (text(1.0), Look::chart(1.0));
+        let setup = (&text, &look);
+        let mut tools = ViewTools::new();
+        let bare = (BARE, Language::French);
+        let Some(button) = tools.item_rect(Bar::Column, setup, bare, views(false)) else {
+            panic!("the menu of the views is laid");
+        };
+        for event in click(center(button)) {
+            tools.event(Bar::Column, event, setup, bare);
+        }
+        let list = (Level::List, Rect::default());
+        let Some(surface) = tools.surface(Bar::Column, list, setup, bare) else {
+            panic!("a click opens the menu of the views");
+        };
+        // The pointer resting on a family: its submenu waits to open.
+        let placed = surface.place(Rect::new(0, 0, 4000, 4000));
+        let top = look.menu_padding + look.control + look.menu_gap;
+        let over = ((placed.w / 2) as f32, (top + look.control / 2) as f32);
+        let moved = (Level::List, Event::Move(over, crate::widgets::Mods::NONE));
+        tools.event_surface(Bar::Column, moved, &look, (bare, (placed.w, placed.h)));
+        assert!(tools.due(Bar::Column).is_some());
+        // An entity chosen lays the column again: the menu closes, nothing waits.
+        let chosen = (CHOSEN, Language::French);
+        assert!(tools.surface(Bar::Column, list, setup, chosen).is_none());
+        assert_eq!(tools.due(Bar::Column), None);
     }
 
     #[test]
@@ -817,10 +1168,10 @@ mod tests {
         use crate::widgets::test_kit::{center, click, text};
         use crate::widgets::{Mods, Rect};
         let (text, look) = (text(1.0), Look::chart(1.0));
-        let (setup, state) = ((&text, &look), (false, Language::French));
+        let (setup, state) = ((&text, &look), (BARE, Language::French));
         let work = Rect::new(0, 0, 4000, 4000);
         let mut tools = ViewTools::new();
-        let Some(button) = tools.item_rect(Bar::Column, setup, state, VIEWS) else {
+        let Some(button) = tools.item_rect(Bar::Column, setup, state, views(false)) else {
             panic!("the menu of the views is laid");
         };
         for event in click(center(button)) {
@@ -866,7 +1217,7 @@ mod tests {
         let chosen = ViewTools::new().chosen;
         let lines = Lines::new(&words, chosen, Language::French);
         for keep in 0..=ROW_ITEMS - ENDING {
-            let (items, count) = lines.items(Bar::Row, false, keep);
+            let (items, count) = lines.items(Bar::Row, BARE, keep);
             let kept = &items[..count - ENDING];
             assert!(kept.last() != Some(&ToolItem::Separator), "{keep}");
             assert!(matches!(items[count - 1], ToolItem::Tool(_)));
