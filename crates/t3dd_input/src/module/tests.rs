@@ -2101,6 +2101,7 @@ fn device_events_follow_attach_and_detach() -> Outcome {
     // The slot of the mouse is free: nothing more is said.
     assert_eq!(boundary(&mut rings, 100), 0);
     assert!(heard.said(&commands).is_empty());
+    attach_lost_cases(window, &mut rings, &commands, &mut heard)?;
     drop(lease);
     drop(rings);
     let mut ctx = ServiceContext {
@@ -2109,6 +2110,79 @@ fn device_events_follow_attach_and_detach() -> Outcome {
     };
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    Ok(())
+}
+
+/// The attaches a full ring lost, in `device_events_follow_attach_and_detach`: each is said,
+/// lost, at the instant of the boundary, and always before the detach of its device; first
+/// when its detach is handed over before any resynchronisation, then at the resynchronisation.
+fn attach_lost_cases(
+    window: &mut ProducerRing,
+    rings: &mut InputRings,
+    commands: &Registry,
+    heard: &mut Listener,
+) -> Outcome {
+    let attach = |window: &mut ProducerRing, kind, name, at| -> Outcome<AttachedDevice> {
+        window
+            .attach(
+                kind,
+                InputPath::WindowEvents,
+                t3dd_collections::intern(name)?,
+                NO_WINDOW,
+                EventTime::received(t3dd_base::Nanos(at)),
+            )
+            .map_err(|refusal| format!("{refusal:?}").into())
+    };
+    let keyboard = attach(window, DeviceKind::Keyboard, "keyboard", 110)?;
+    assert_eq!(boundary(rings, 120), 0);
+    assert_eq!(
+        heard.said(commands),
+        [(0, window_device_words(keyboard, 110, false))]
+    );
+    // A mouse whose attach does not fit the full ring, detached by its producer, on its own
+    // thread, while the boundary reads the ring: the detach takes the place the boundary just
+    // freed and is handed over before the resynchronisation of the producer. The attach is
+    // said before it, lost, at the instant of the boundary.
+    overflow(window, keyboard, 130, 0)?;
+    let mouse = attach(window, DeviceKind::Mouse, "mouse", 140)?;
+    let mut leaving = Some(mouse);
+    rings.drain(t3dd_base::Nanos(160), &mut |_| {
+        if let Some(mouse) = leaving.take() {
+            let written = window.detach(
+                mouse,
+                InputKind::Button,
+                EventTime::received(t3dd_base::Nanos(150)),
+            );
+            assert_eq!(written, Written::Pushed);
+        }
+    });
+    assert!(leaving.is_none());
+    assert_eq!(
+        heard.said(commands),
+        [
+            (0, window_device_words(mouse, 160, true)),
+            (1, window_device_words(mouse, 150, false)),
+        ]
+    );
+    // A mouse whose attach does not fit the full ring: said at the resynchronisation of its
+    // producer, lost, at the instant of the boundary, and once; its detach after.
+    overflow(window, keyboard, 170, 0)?;
+    let mouse = attach(window, DeviceKind::Mouse, "mouse", 180)?;
+    assert_eq!(boundary(rings, 190), 0);
+    assert_eq!(
+        heard.said(commands),
+        [(0, window_device_words(mouse, 190, true))]
+    );
+    window.detach(
+        mouse,
+        InputKind::Button,
+        EventTime::received(t3dd_base::Nanos(200)),
+    );
+    assert_eq!(boundary(rings, 210), 0);
+    assert_eq!(
+        heard.said(commands),
+        [(1, window_device_words(mouse, 200, false))]
+    );
     Ok(())
 }
 

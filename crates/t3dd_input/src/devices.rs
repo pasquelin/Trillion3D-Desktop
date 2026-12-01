@@ -251,6 +251,9 @@ struct DeviceSlot {
     /// Whether the detach record of the device did not fit its ring: the boundary that
     /// resynchronises its producer then confirms the detach in its place.
     detach_lost: AtomicBool,
+    /// Whether the attach record of the device did not fit its ring: the boundary says the
+    /// attach in its place, at the resynchronisation of its producer or before its detach.
+    attach_lost: AtomicBool,
 }
 
 /// The table of the devices: `input.devices.max` slots, reserved when the module starts.
@@ -270,6 +273,7 @@ impl DeviceTable {
                     word: AtomicU64::new(first),
                     description: AtomicU64::new(0),
                     detach_lost: AtomicBool::new(false),
+                    attach_lost: AtomicBool::new(false),
                 })
                 .collect(),
             present: AtomicU32::new(0),
@@ -320,6 +324,8 @@ impl DeviceTable {
             {
                 continue;
             }
+            // Relaxed: published with the word attached below, before any record of the device.
+            slot.attach_lost.store(false, Ordering::Relaxed);
             // Release: a reader that sees this description sees the claim before it, so its
             // second look at the word tells a slot taken again from the one it first read.
             slot.description
@@ -389,6 +395,21 @@ impl DeviceTable {
         if let Some(slot) = self.slots.get(id.slot()) {
             slot.detach_lost.store(true, Ordering::Release);
         }
+    }
+
+    /// Notes that the attach record of `id`, attached, did not fit its ring.
+    pub(crate) fn note_attach_lost(&self, id: AttachedDevice) {
+        if let Some(slot) = self.slots.get(id.slot()) {
+            slot.attach_lost.store(true, Ordering::Release);
+        }
+    }
+
+    /// Takes the mark of an attach lost from slot `at`: whether the attach record of its device
+    /// did not fit its ring and was not said yet. One exchange, by the boundary only.
+    pub(crate) fn take_attach_lost(&self, at: usize) -> bool {
+        self.slots
+            .get(at)
+            .is_some_and(|slot| slot.attach_lost.swap(false, Ordering::AcqRel))
     }
 
     /// Whether the detach record of the device of slot `at` did not fit its ring.

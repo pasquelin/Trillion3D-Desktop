@@ -22,7 +22,8 @@ pub(crate) type Words = [u64; EVENT_PAYLOAD_WORDS];
 
 /// The words of `input.device.added` and `input.device.removed` for `device`, of `producer`, at
 /// `at`: its slot and its generation, the number of its producer, the instant, then whether the
-/// boundary gave the detach back in place of a record a full ring lost (1) or not (0).
+/// boundary said the attach or the detach itself, in place of a record a full ring lost (1), or
+/// not (0).
 pub(crate) fn device_words(
     device: AttachedDevice,
     producer: ProducerKind,
@@ -290,11 +291,13 @@ mod set {
         pub words: Vec<u64>,
     }
 
-    /// A device was attached: the boundary handed its attach over.
+    /// A device was attached: the boundary handed its attach over, or said it lost.
     ///
-    /// Its slot and generation, its identifier in `input.device.list` being
-    /// `<slot>v<generation>`; the number of its producer; the instant of its attach, on the
-    /// clock of the engine; then 0 and 0.
+    /// Always told before the detach of the device. Its slot and generation, its identifier in
+    /// `input.device.list` being `<slot>v<generation>`; the number of its producer; the
+    /// instant of its attach, on the clock of the engine; then 1 when its attach record did not
+    /// fit its ring and the boundary said the attach itself, at its own instant, 0 otherwise;
+    /// then 0.
     #[event_topic(name = "input.device.added")]
     pub(crate) type DeviceAdded = InputEventWords;
 

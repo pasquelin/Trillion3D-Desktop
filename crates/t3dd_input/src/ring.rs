@@ -631,7 +631,8 @@ impl ProducerRing {
     }
 
     /// Takes a slot for a device seen arriving, readies its slot, and writes its attach
-    /// record. Off the frame: a scan of the table at most.
+    /// record; when the record does not fit, marks the attach lost, for the boundary to say it.
+    /// Off the frame: a scan of the table at most.
     ///
     /// # Errors
     ///
@@ -653,7 +654,13 @@ impl ProducerRing {
         // The set holds every slot of the table from the opening: this never allocates.
         self.attached.insert(id.slot());
         let record = InputRecord::new(InputKind::Attach, id.compact(), window, 0, Nanos(0));
-        self.push(record, time, RecordFlags::NONE);
+        let (at, stamped) = self.stamp(time);
+        if !self.try_push(record, at, stamped) {
+            // The mark is set before the overflow is counted, as for a detach lost, so the
+            // boundary that sees the count, or a later record of the device, sees the mark.
+            self.shared.devices.note_attach_lost(id);
+            self.overflow();
+        }
         Ok(id)
     }
 
@@ -1432,7 +1439,7 @@ impl InputRings {
             let Some(record) = record else {
                 break;
             };
-            self.hand_over(&record, producer, &mut report, visit);
+            self.hand_over(&record, producer, now, &mut report, visit);
             if from.is_none() {
                 if let Some(injected) = &mut self.injected {
                     injected.note(&record);
@@ -1563,11 +1570,13 @@ impl InputRings {
     /// Hands one record of `producer` over: drops it when its device left its slot, when it
     /// is a front that changes nothing the records said, or a repeat of a key they say
     /// released; confirms a detach. Run by the module, it tells an attach and a detach it
-    /// hands over: nothing more for any other record.
+    /// hands over, and before a detach the attach of its device that a full ring lost, at
+    /// `now`: nothing more for any other record.
     fn hand_over(
         &mut self,
         record: &InputRecord,
         producer: ProducerKind,
+        now: Nanos,
         report: &mut DrainReport,
         visit: &mut dyn FnMut(&InputRecord),
     ) {
@@ -1590,6 +1599,7 @@ impl InputRings {
         match record.kind {
             InputKind::Detach => {
                 self.clear_held(slot);
+                self.tell_attach_lost(device, producer, now);
                 if let Some(gone) = self.shared.devices.confirm_detached(record.device) {
                     report.detaches_confirmed += 1;
                     if let Some(teller) = &self.teller {
@@ -1642,6 +1652,16 @@ impl InputRings {
         before != down
     }
 
+    /// Takes the mark of an attach of `device`, of `producer`, that a full ring lost, and, run
+    /// by the module, tells that attach at `now`, lost: one exchange.
+    fn tell_attach_lost(&self, device: AttachedDevice, producer: ProducerKind, now: Nanos) {
+        if self.shared.devices.take_attach_lost(device.slot())
+            && let Some(teller) = &self.teller
+        {
+            teller.added.emit(device_words(device, producer, now, true));
+        }
+    }
+
     fn clear_held(&mut self, slot: usize) {
         let words = self.shared.board.held_words_per_slot();
         if let Some(held) = self.held.get_mut(slot * words..(slot + 1) * words) {
@@ -1655,8 +1675,9 @@ impl InputRings {
     /// whose detach record was lost is confirmed, and a synthetic detach is handed over in
     /// place of its record. The board already holds the writes still in the ring: a front
     /// dated after `now` comes out up to a step early, at `now`, and its own record is then
-    /// dropped as changing nothing. Run by the module, it tells such a detach, and asks the
-    /// service of the module once per call that saw an overflow.
+    /// dropped as changing nothing. Run by the module, it tells, slot by slot, an attach a full
+    /// ring lost before such a detach, and asks the service of the module once per call that
+    /// saw an overflow.
     fn resynchronise(
         &mut self,
         now: Nanos,
@@ -1682,6 +1703,7 @@ impl InputRings {
                 if view.description.producer != kind {
                     continue;
                 }
+                self.tell_attach_lost(view.id, kind, now);
                 self.resynchronise_slot(slot, view.id, view.description.kind, now, report, visit);
                 if view.state == DeviceState::Detached
                     && self.shared.devices.detach_lost(slot)
