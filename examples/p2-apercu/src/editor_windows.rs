@@ -454,6 +454,34 @@ struct Layout {
 const NEW_FOLDER: usize = 0;
 const CANCEL: usize = 1;
 
+/// The states of the buttons of the foot of a new document at its opening: the engine makes no
+/// document, no project and no folder yet, so the new folder and create wait; cancel plays.
+fn foot_states() -> [ButtonState; 3] {
+    let waiting = || {
+        let mut state = ButtonState::default();
+        state.disabled = true;
+        state
+    };
+    [waiting(), ButtonState::default(), waiting()]
+}
+
+/// The greyed button of the foot of a new document on the page `kind` at `point`, among those
+/// at `rects` in `states`: the one whose bubble says why it waits. A project has no folder to
+/// make: its button is not drawn then.
+fn waiting_at(
+    kind: usize,
+    (rects, states): (&[Rect; 3], &[ButtonState; 3]),
+    point: (f32, f32),
+) -> Option<Rect> {
+    (0..)
+        .zip(rects.iter().zip(states))
+        .find(|(index, (rect, state))| {
+            let drawn = kind < NEW_KIND_COUNT || *index != NEW_FOLDER;
+            drawn && state.disabled && rect.contains(point)
+        })
+        .map(|(_, (rect, _))| *rect)
+}
+
 /// The page of a new document at `kind`: one of its kinds, or past them the page of a project.
 fn page_of(kind: usize) -> &'static NewKind {
     NEW_KINDS.get(kind).unwrap_or(&NEW_PROJECT)
@@ -536,12 +564,6 @@ impl EditorWindow {
                 let kind = 0;
                 let mut templates = Tiles::default();
                 templates.chosen = Some(page_of(kind).first);
-                // The engine makes no document, no project and no folder yet: their buttons wait.
-                let waiting = || {
-                    let mut state = ButtonState::default();
-                    state.disabled = true;
-                    state
-                };
                 let mut name = FileNameField::new(&offered_name(kind, language), FIELD_BYTES);
                 name.field.start_selected();
                 Content::NewDocument {
@@ -554,7 +576,7 @@ impl EditorWindow {
                     walking: false,
                     scene: Box::new(SceneQuestion::new(language)),
                     project: ButtonState::default(),
-                    buttons: [waiting(), ButtonState::default(), waiting()],
+                    buttons: foot_states(),
                 }
             }
             WindowKind::Licences => Content::Licences {
@@ -570,6 +592,27 @@ impl EditorWindow {
             modules: MODULES.map(|module| module.on),
             content,
         })
+    }
+
+    /// The bubble of what the pointer is over in it that waits for the engine, and where that
+    /// lies: a greyed button of the foot of a new document says the engine has it not yet.
+    pub(crate) fn tip(
+        &self,
+        (text, look): (&Text, &Look),
+    ) -> Option<(Rect, widgets::Tip<'static>)> {
+        let Content::NewDocument { kind, buttons, .. } = &self.content else {
+            return None;
+        };
+        let (x, y) = self.pane.cursor?;
+        let point = (x as f32, y as f32);
+        let layout = self.layout(text, look);
+        let rect = waiting_at(*kind, (&layout.buttons, buttons), point)?;
+        let tip = widgets::Tip {
+            name: Label::NotYet.text(self.language),
+            shortcut: "",
+            explains: "",
+        };
+        Some((rect, tip))
     }
 
     /// It got the focus back, after an alert or from another application: the field that held
@@ -1455,6 +1498,33 @@ mod tests {
     fn the_title_of_a_page_of_a_new_document_is_written_in_16_semibold() {
         // « Nouvelle matière » in the web editor: 16 on 24, 600.
         assert_eq!(super::PAGE_TITLE, crate::text::Style::PageTitle);
+    }
+
+    #[test]
+    fn the_greyed_new_folder_and_create_of_a_new_document_say_why_in_their_bubble() {
+        use super::{NEW_KIND_COUNT, Rect, foot_states, waiting_at};
+        let states = foot_states();
+        let rects = [
+            Rect::new(10, 600, 120, 28),
+            Rect::new(500, 600, 80, 28),
+            Rect::new(600, 600, 80, 28),
+        ];
+        let inside = |rect: Rect| ((rect.x + 4) as f32, (rect.y + 4) as f32);
+        assert_eq!(
+            waiting_at(0, (&rects, &states), inside(rects[0])),
+            Some(rects[0])
+        );
+        assert_eq!(
+            waiting_at(0, (&rects, &states), inside(rects[2])),
+            Some(rects[2])
+        );
+        assert_eq!(waiting_at(0, (&rects, &states), inside(rects[1])), None);
+        assert_eq!(waiting_at(0, (&rects, &states), (300.0, 300.0)), None);
+        // A project draws no button of a new folder: nothing to say there.
+        assert_eq!(
+            waiting_at(NEW_KIND_COUNT, (&rects, &states), inside(rects[0])),
+            None
+        );
     }
 
     #[test]

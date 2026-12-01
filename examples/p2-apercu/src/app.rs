@@ -1364,6 +1364,33 @@ impl Running {
         // pointer that has one.
         let now = self.now_ms();
         let mut tooltip = std::mem::replace(&mut self.tooltip, widgets::Tooltip::ASIDE);
+        // A window of the editor under the pointer says its own, beside it.
+        let window_tip = self.windows.iter().enumerate().find_map(|(index, window)| {
+            let (anchor, tip) = window.tip((&self.text, &self.inputs.look))?;
+            Some((index, anchor, tip))
+        });
+        if let Some((index, anchor, tip)) = window_tip {
+            tooltip.follow(Some(anchor), now);
+            let shown = if tooltip.shown(now, &self.inputs.look) {
+                tooltip.say(&tip);
+                tooltip.surface(
+                    now,
+                    (&self.text, &self.inputs.look),
+                    widgets::Placement::Bottom,
+                )
+            } else {
+                None
+            };
+            self.tooltip = tooltip;
+            let opener = &self.windows[index].pane.window;
+            self.tip_surface.follow(
+                (event_loop, &mut self.gpu, main),
+                opener,
+                shown.map(|surface| (Owner::Tip, surface)),
+            )?;
+            self.tip_surface.request();
+            return Ok(());
+        }
         let asked = match self.surface.owner() {
             None => tip_asked(self.tip_sources()),
             Some(Owner::SceneMenu) => self.scene_menu_tip(),
