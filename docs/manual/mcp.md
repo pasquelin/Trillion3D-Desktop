@@ -132,6 +132,20 @@ If the connection breaks on an error of its input, the answers already queued ar
 written, each line whole; if its output fails, they are dropped. Either way, the calls still in
 flight are cancelled; a job is cancelled only for a call you had cancelled yourself.
 
+## Writes that always wait for a person
+
+A setting marked admin (the manual of the settings lists them: `mcp.grants`,
+`mcp.confirm_classes`, the settings that choose the player's file, a program the engine runs, a
+file it writes…) is written only by a caller that holds the scope `admin`, which a connection of
+MCP does not hold by default. Without it, the call answers `command.needs_confirmation`, even
+when its class is granted (by `--grant`, or once `mcp.confirm_classes` left it out): a person
+confirms it at the moment, or it never changes anything. The answer of a client to the question
+it shows does not confirm it.
+
+A script (`script.run`) that holds such a write is refused before anything plays
+(`command.permission_denied`, naming its line): call that write alone, and a person confirms
+it. The other lines of a script given whole are confirmed with the script, as before.
+
 ## Settings
 
 Set by the user.

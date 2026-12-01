@@ -163,6 +163,47 @@ in their profile. A session value (a test, the CI) changes nothing in the profil
 - **build**: fixed when the program is built; it is read, never written while the program runs,
   and no file can set it.
 
+## Settings marked admin
+
+Some settings decide what a caller may do: they grant scopes (`mcp.grants`), lift a
+confirmation (`mcp.confirm_classes`), decide which file or which facts these values come from
+(`setting.user_file`, `setting.dev_user_dir`, `setting.facts_override`, the limits of the files
+of settings), choose a program the engine runs (`project.cargo.program`, `project.rustc.program`,
+`project.vcs.program`), a folder whose files the engine reads back (`persist.backup_dir`,
+`job.checkpoint_dir`) or a file it writes at a path no command shows (`journal.file`,
+`session.calls_file`, `setting.schema_path`). They are **marked admin**: `setting.describe`
+answers `admin: true`, the schema carries `x-t3dd-admin`, and the reference below says it under
+each of them.
+
+A command writes such a setting only with the scope `admin` of its caller. Without it (an agent
+connected through MCP, a connection of the socket out of a terminal, a host launched with a
+`--grant` that does not hold `admin`), the call **waits for a person, even when its class is
+granted**: it answers `command.needs_confirmation`, with a token and a plan that names the
+setting, the value asked and what the setting decides. A person approves it at the moment
+(`confirmation.approve` with its token, from the editor or a terminal of the host) or refuses it
+(`confirmation.reject`); nothing changes until then, and no setting and no scope other than
+`admin` removes that wait. It counts for every command that sets, clears or moves the value, in
+any source (`setting.set`, `setting.clear`, `setting.user.set`, `setting.user.clear`,
+`setting.save`, `setting.import` with values, `setting.project.set`, `setting.project.clear`,
+`setting.platform.set`, `setting.platform.clear`), for a prefix or `all` that covers such a
+setting (the plan names the settings marked it covers: name the others, or give a narrower
+prefix, to leave them out), and for `setting.fact.simulate` or `setting.fact.clear` of a fact
+their defaults read.
+
+Who writes without a confirmation: a connection from a terminal of the host, which holds
+`admin` by default, the editor, and a host launched with `--grant admin`. When no person is
+there (a host without a window, a CI), the call waits `confirmation.ttl_ms`, then answers
+`command.confirmation_expired`, nothing changed.
+
+A setting marked admin takes no value from a profile: the line of a profile that sets one is
+refused when the profiles are read (`setting.profile_admin_setting`, which
+`setting.profile.check` lists) and kept as refused; its value is written in the player's file,
+the session, `--set` or by a command. A script that holds such a write, called without
+`admin`, is refused before anything plays: call that write alone, and a person confirms it.
+
+The files read when the program starts and the `--set` of its launch are applied as written:
+they are those of the person who launches it.
+
 ## Commands
 
 Every setting is read and written by the same commands, from the terminal (`t3dd call`), MCP
