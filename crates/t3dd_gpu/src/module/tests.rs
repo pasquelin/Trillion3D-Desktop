@@ -2566,6 +2566,14 @@ mod objects_served {
         let mut ctx = installed(&mut host, &mut world)?;
         let mut gate = Gate::new(&registry)?;
         let status: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
+        // Its detail stays the reason of this host, never the device closed.
+        assert_eq!(
+            (status.state.as_str(), status.detail.as_str()),
+            (
+                "off",
+                "gpu.headless is none: no device in a host without a window"
+            )
+        );
         let unsupported = Some((
             t3dd_command::codes::UNSUPPORTED_IN_MODE,
             status.detail,
@@ -2585,18 +2593,26 @@ mod objects_served {
         installed(&mut host, &mut world)?;
         drop(host);
         let mut gate = Gate::new(&registry)?;
+        let closed_text = String::from("the device of the module gpu is closed");
         for (name, args) in DEVICE_COMMANDS {
             let closed = gate.run(&mut world, name, args)?;
             assert_eq!(
                 refusal_of(&closed),
                 Some((
                     t3dd_command::codes::UNAVAILABLE,
-                    String::from("the device of the module gpu is closed"),
+                    closed_text.clone(),
                     Some("gpu.status")
                 )),
                 "{name}"
             );
         }
+        // gpu.status, which the refusals advise, says the device closed in the same words.
+        let status: GpuStatus = gate.result(&mut world, "gpu.status", "{}")?;
+        assert_eq!(
+            (status.state.as_str(), status.detail.as_str()),
+            ("off", closed_text.as_str())
+        );
+        assert!(status.realization.is_empty() && status.hint_command.is_empty());
         scheduler.stop();
         Ok(())
     }

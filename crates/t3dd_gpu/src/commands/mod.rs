@@ -137,8 +137,9 @@ mod set {
 
     /// The device of the module: its state, realization, generation, adapter and choice.
     ///
-    /// `open`, `off` (a host without a window under `gpu.headless = none` opens none) or
-    /// `blocked` (no adapter the module may open, and what it misses); the realization and the
+    /// `open`, `off` (no device to read: a host without a window under `gpu.headless = none`
+    /// opens none, or the device is closed, the module that owned it gone; `detail` says which)
+    /// or `blocked` (no adapter the module may open, and what it misses); the realization and the
     /// generation of API it speaks; the adapter opened; the choice of adapter that named
     /// nothing at the floor, when the rule of `auto` was taken instead; the version of the
     /// system the identities carry.

@@ -31,6 +31,9 @@ const STATE_OFF: &str = "off";
 pub(crate) const STATE_BLOCKED: &str = "blocked";
 /// Fixed (format): why a host opens no device.
 const OFF_DETAIL: &str = "gpu.headless is none: no device in a host without a window";
+/// Fixed (format): why the state of the module reaches no device once the module that owned it
+/// is gone: what `gpu.status` says then, and what the commands of the device refuse with.
+pub(crate) const CLOSED_DETAIL: &str = "the device of the module gpu is closed";
 /// Fixed (format): what `gpu.status` says of a fact `os.version` absent.
 const OS_VERSION_ABSENT: &str = "absent";
 /// Fixed (format): the verdict of an adapter at the floor, and under it.
@@ -76,7 +79,9 @@ pub(crate) struct ChoiceFallback {
 #[reflect(name = "gpu.status_result", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct GpuStatus {
-    /// `open`, `off` (no device in this host) or `blocked`.
+    /// `open`, `off` or `blocked`. `off` says no device to read: none in this host
+    /// (`gpu.headless = none`), or the device closed, the module that owned it gone; `detail`
+    /// says which.
     #[reflect(trusted)]
     pub(crate) state: String,
     /// Off, why; blocked, the capability it misses (`gpu.adapter`), its reason said by the host
@@ -373,12 +378,24 @@ impl GpuState {
     }
 
     /// What `gpu.status` answers now: the copy written at the last change, what waits on its
-    /// views read on the device (0 without it).
+    /// views read on the device (0 without it). A copy that says `open` whose device is closed,
+    /// the module that owned it gone, gives the form of a state without a device instead: `off`,
+    /// and why; any other copy is given as it is.
     pub(crate) fn status_now(&self) -> GpuStatus {
-        let mut status = self.status.clone();
-        status.retire.waiting_on_views =
-            self.device().map_or(0, |device| device.waiting_on_views());
-        status
+        match self.device() {
+            Ok(device) => {
+                let mut status = self.status.clone();
+                status.retire.waiting_on_views = device.waiting_on_views();
+                status
+            }
+            Err(NoDevice::Closed) if self.status.state == STATE_OPEN => GpuStatus {
+                state: STATE_OFF.to_owned(),
+                detail: CLOSED_DETAIL.to_owned(),
+                os_version: self.status.os_version.clone(),
+                ..GpuStatus::default()
+            },
+            Err(_) => self.status.clone(),
+        }
     }
 
     /// Asks a new reading of the adapters: its number.

@@ -13,8 +13,8 @@ use t3dd_command::{CommandError, ObserveCtx};
 
 use crate::binding::ViewResource;
 use crate::commands::queue::service_text;
-use crate::commands::status::{GpuState, NoDevice};
-use crate::commands::{MODULE_NAME, refusal_with, refusal_without_state};
+use crate::commands::refusal_without_state;
+use crate::commands::status::{CLOSED_DETAIL, GpuState, NoDevice};
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
 use crate::memory::kinds::{BufferUsage, DeviceObject, MemoryKind, Placement};
@@ -549,37 +549,26 @@ fn add_to(out: &mut Vec<MemoryGroup>, mut group: MemoryGroup) {
     }
 }
 
-/// What a command of the device answers when the state of the module reaches no device: the
-/// host opens none (`gpu.headless = none`), with the reason `gpu.status` says (`detail`); or
-/// the device is closed, the module that owned it gone.
+/// What a command of the device answers when the state of the module reaches no device, with
+/// the reason `gpu.status` says (`detail`): the host opens none (`gpu.headless = none`); or the
+/// device is closed, the module that owned it gone.
 fn refusal_without_device(missing: NoDevice, state: &GpuState) -> CommandError {
-    match missing {
-        NoDevice::NotInThisHost => CommandError::new(
+    let (code, reason) = match missing {
+        NoDevice::NotInThisHost => (
             t3dd_command::codes::UNSUPPORTED_IN_MODE,
-            ErrorMessage::built(&NO_DEVICE_HERE, state.status.detail.clone(), Vec::new()),
+            state.status.detail.clone(),
         ),
-        NoDevice::Closed => refusal_with(
-            t3dd_command::codes::UNAVAILABLE,
-            &DEVICE_CLOSED,
-            &[&MODULE_NAME],
-        ),
-    }
+        NoDevice::Closed => (t3dd_command::codes::UNAVAILABLE, CLOSED_DETAIL.to_owned()),
+    };
+    CommandError::new(code, ErrorMessage::built(&NO_DEVICE, reason, Vec::new()))
 }
 
 /// Fixed (format): the command that says the state of the device.
 const SAY_THE_STATUS: &str = "gpu.status";
 
-/// A host that opens no device: the reason `gpu.status` says.
-static NO_DEVICE_HERE: MessageTemplate =
+/// A state of the module that reaches no device: the reason `gpu.status` says.
+static NO_DEVICE: MessageTemplate =
     MessageTemplate::checked("{reason}", &["reason"], None, Some(SAY_THE_STATUS));
-
-/// The device of the module closed.
-static DEVICE_CLOSED: MessageTemplate = MessageTemplate::checked(
-    "the device of the module {module} is closed",
-    &["module"],
-    None,
-    Some(SAY_THE_STATUS),
-);
 
 /// Runs `read` on the device the state of the module reaches, from a command at node S2; the
 /// device dropped before the answer, never kept. Without a state, or without a device, the
