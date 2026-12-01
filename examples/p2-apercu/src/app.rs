@@ -521,6 +521,15 @@ impl Running {
         self.woken = true;
     }
 
+    /// Calls the command of `action`, played by a key, if its key is heard now: one that acts
+    /// on what is chosen does nothing while the scene is not shown or nothing is chosen.
+    fn call_key(&mut self, action: Action) {
+        let scene_shown = self.inputs.documents.scene_shown();
+        if action.key_heard(scene_shown, self.session.editor.chosen.is_some()) {
+            self.call(action, Source::Key);
+        }
+    }
+
     /// Where the handle of `edge` lies, what it moves, and its boundary (the start of the handle),
     /// in pixels: none when its panels are not shown.
     fn sash_place(&self, edge: Edge) -> Option<(widgets::Rect, widgets::SashSpec, f64)> {
@@ -2969,7 +2978,7 @@ impl Running {
                     self.call(Action::Show(entity, shown), source);
                 }
             }
-            widgets::TreeIntent::Remove => self.call(Action::Remove, source),
+            widgets::TreeIntent::Remove => self.call_key(Action::Remove),
             widgets::TreeIntent::Menu(index, point) => self.open_scene_menu(index, point),
             // F2 with no row walked to by the tree: the entity chosen, from the view.
             widgets::TreeIntent::None
@@ -4522,7 +4531,7 @@ impl App {
             }
         }
         if let Some(action) = command::key_action(logical, physical, running.modifiers) {
-            running.call(action, Source::Key);
+            running.call_key(action);
         }
     }
 

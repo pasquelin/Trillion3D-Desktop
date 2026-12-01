@@ -490,6 +490,38 @@ pub mod preview {
         nothing(args)
     }
 
+    /// Point the camera at the entity chosen, as `preview.camera_target.set` points it at one.
+    #[command(name = "preview.camera_target.set_chosen", effect = control, errors = codes::ALL,
+              example(args = "{}"))]
+    fn camera_target_set_chosen(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        let entity = session
+            .editor
+            .chosen
+            .ok_or_else(|| refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen")))?;
+        let Some(values) = session.swarm.read(entity) else {
+            return Err(refuse(
+                &codes::GONE,
+                t3dd_base::message!("the entity is gone"),
+            ));
+        };
+        session
+            .editor
+            .camera
+            .frame(values.position.at, values.extent.half);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_target_set_chosen_plan(
+        args: &NoArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
     /// Close the editor.
     #[command(name = "preview.app.close", effect = control, example(args = "{}"))]
     fn app_close(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -1233,6 +1265,8 @@ pub(crate) enum Action {
     ToolMove,
     /// Point the camera at an entity.
     Frame(EntityHandle),
+    /// Point the camera at the entity chosen.
+    FrameChosen,
     /// Choose an entity, or none.
     Choose(EntityHandle),
     ChooseNone,
@@ -1317,6 +1351,7 @@ impl Action {
             Self::ToolSelect => ("preview.tool.set", switch(false)),
             Self::ToolMove => ("preview.tool.set", switch(true)),
             Self::Frame(entity) => ("preview.camera_target.set", Box::new(entity_args(entity))),
+            Self::FrameChosen => ("preview.camera_target.set_chosen", none()),
             Self::Choose(entity) => ("preview.selection.set", Box::new(entity_args(entity))),
             Self::ChooseNone => ("preview.selection.clear", none()),
             Self::Place(entity, at) => (
@@ -1404,6 +1439,7 @@ impl Action {
             Self::ToolSelect => Label::ToolSelect,
             Self::ToolMove => Label::ToolMove,
             Self::Frame(_) => Label::MenuFrame,
+            Self::FrameChosen => Label::FrameSelection,
             Self::Choose(_) => Label::ChooseEntity,
             Self::ChooseNone => Label::ChooseNone,
             Self::Place(..) | Self::Move(..) => Label::MoveAlong,
@@ -1456,7 +1492,8 @@ enum KeyMatch {
     Named(NamedKey),
     /// A key that gives this sign, under the layout of the keyboard.
     Sign(&'static str),
-    /// The key at this place of the keyboard, without Command.
+    /// The key at this place of the keyboard, without Command, Control nor Option: a chord of
+    /// those is another shortcut.
     Place(KeyCode),
     /// The key at this place, with Command held (and not Shift).
     CommandPlace(KeyCode),
@@ -1471,7 +1508,12 @@ impl KeyMatch {
         match self {
             Self::Named(name) => *logical == Key::Named(name),
             Self::Sign(sign) => matches!(logical, Key::Character(text) if text.as_str() == sign),
-            Self::Place(code) => !command && physical == PhysicalKey::Code(code),
+            Self::Place(code) => {
+                !command
+                    && !modifiers.control_key()
+                    && !modifiers.alt_key()
+                    && physical == PhysicalKey::Code(code)
+            }
             Self::CommandPlace(code) => {
                 command && !modifiers.shift_key() && physical == PhysicalKey::Code(code)
             }
@@ -1483,8 +1525,9 @@ impl KeyMatch {
 }
 
 /// The keys and their actions, read in this order (charte §5.4: Escape chooses nothing, Cmd+Q
-/// closes, Cmd+Z and Cmd+Shift+Z undo and redo, Delete removes).
-const KEYS: [(KeyMatch, Action); 26] = [
+/// closes, Cmd+Z and Cmd+Shift+Z undo and redo, Delete removes; F frames what is chosen, as the
+/// menu of a row of the tree says).
+const KEYS: [(KeyMatch, Action); 27] = [
     (KeyMatch::CommandPlace(KeyCode::KeyQ), Action::Quit),
     (
         KeyMatch::CommandPlace(KeyCode::Comma),
@@ -1503,6 +1546,7 @@ const KEYS: [(KeyMatch, Action); 26] = [
     (KeyMatch::Place(KeyCode::NumpadAdd), Action::MoreBoxes),
     (KeyMatch::Sign("-"), Action::FewerBoxes),
     (KeyMatch::Place(KeyCode::NumpadSubtract), Action::FewerBoxes),
+    (KeyMatch::Place(KeyCode::KeyF), Action::FrameChosen),
     (KeyMatch::Place(KeyCode::KeyC), Action::CameraBack),
     (KeyMatch::Named(NamedKey::Home), Action::CameraBack),
     (
@@ -1676,6 +1720,15 @@ pub(crate) fn key_action(
     KEYS.iter()
         .find(|(key, _)| key.matches(logical, physical, modifiers))
         .map(|(_, action)| *action)
+}
+
+impl Action {
+    /// Whether the key of this action is heard: one that acts on what is chosen in the scene is
+    /// heard only while the scene is shown and something is chosen (its row of a menu is greyed
+    /// otherwise, and the key of a greyed row does nothing); any other is always heard.
+    pub(crate) fn key_heard(self, scene_shown: bool, chosen: bool) -> bool {
+        !matches!(self, Self::Remove | Self::FrameChosen) || (scene_shown && chosen)
+    }
 }
 
 /// The shortcut a menu writes beside `action`, if it has one.
@@ -2001,6 +2054,64 @@ mod tests {
         );
     }
 
+    /// The menu of a row of the tree writes a shortcut beside each line: those of its live lines
+    /// play them (F2 is the tree's own, read by its rows), those of its greyed lines play nothing.
+    #[test]
+    fn the_shortcuts_of_the_menu_of_a_row_play_its_live_lines_and_nothing_for_the_greyed() {
+        let none = ModifiersState::empty();
+        let place = |sign: &str, code| (Key::Character(sign.into()), PhysicalKey::Code(code));
+        let (f, f_place) = place("f", KeyCode::KeyF);
+        assert_eq!(key_action(&f, f_place, none), Some(Action::FrameChosen));
+        let delete = Key::Named(NamedKey::Delete);
+        assert_eq!(
+            key_action(&delete, PhysicalKey::Code(KeyCode::Delete), none),
+            Some(Action::Remove)
+        );
+        let command = ModifiersState::SUPER;
+        let shift = ModifiersState::SHIFT;
+        let greyed = [
+            ("x", KeyCode::KeyX, command),
+            ("c", KeyCode::KeyC, command),
+            ("v", KeyCode::KeyV, command),
+            ("d", KeyCode::KeyD, command),
+            ("g", KeyCode::KeyG, command),
+            ("g", KeyCode::KeyG, command | shift),
+            (
+                "d",
+                KeyCode::KeyD,
+                ModifiersState::CONTROL | ModifiersState::ALT,
+            ),
+            ("d", KeyCode::KeyD, command | shift),
+            ("a", KeyCode::KeyA, command | shift),
+            ("b", KeyCode::KeyB, command),
+            ("/", KeyCode::Slash, none),
+            ("p", KeyCode::KeyP, command | shift),
+        ];
+        for (sign, code, held) in greyed {
+            let (key, at) = place(sign, code);
+            assert_eq!(key_action(&key, at, held), None, "{sign} with {held:?}");
+        }
+        let end = Key::Named(NamedKey::End);
+        assert_eq!(
+            key_action(&end, PhysicalKey::Code(KeyCode::End), none),
+            None
+        );
+    }
+
+    #[test]
+    fn the_keys_on_what_is_chosen_are_heard_only_on_the_scene_with_something_chosen() {
+        for action in [Action::Remove, Action::FrameChosen] {
+            assert!(action.key_heard(true, true), "{action:?}");
+            assert!(
+                !action.key_heard(true, false),
+                "{action:?} with none chosen"
+            );
+            assert!(!action.key_heard(false, true), "{action:?} off the scene");
+        }
+        assert!(Action::Undo.key_heard(false, false));
+        assert!(Action::CameraBack.key_heard(true, false));
+    }
+
     #[test]
     fn every_action_names_a_command_of_the_set() {
         let names: Vec<&str> = preview::SET.commands.iter().map(|decl| decl.name).collect();
@@ -2021,6 +2132,7 @@ mod tests {
             Action::ToolSelect,
             Action::ToolMove,
             Action::Frame(entity),
+            Action::FrameChosen,
             Action::Choose(entity),
             Action::ChooseNone,
             Action::Place(entity, Vec3::ZERO),
@@ -2220,6 +2332,42 @@ mod tests {
             LogTopic::of_command("preview.camera_target.set"),
             LogTopic::Document
         );
+    }
+
+    #[test]
+    fn the_camera_frames_the_entity_chosen_by_its_command_and_refuses_with_none_chosen() {
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let mut first = None;
+        let walked = session.swarm.visit(|entity, seen| {
+            if seen.at != crate::space::Camera::START.target() && first.is_none() {
+                first = Some((entity, seen.at));
+            }
+        });
+        let (Ok(()), Some((entity, at))) = (walked, first) else {
+            panic!("an entity away from the target");
+        };
+        let mut frame = |session: &mut crate::session::Session| {
+            let (name, args) = Action::FrameChosen.request(false);
+            host.call(name, args);
+            host.boundary(session);
+            host.answer().map(|envelope| envelope.status)
+        };
+        session.editor.chosen = None;
+        assert_ne!(frame(&mut session), Some(Status::Done), "none chosen");
+        assert_eq!(
+            session.editor.camera.target(),
+            crate::space::Camera::START.target()
+        );
+        session.editor.chosen = Some(entity);
+        assert_eq!(frame(&mut session), Some(Status::Done));
+        assert_eq!(session.editor.camera.target(), at);
     }
 
     #[test]

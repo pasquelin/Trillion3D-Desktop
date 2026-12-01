@@ -87,6 +87,7 @@ yet).
 | `preview.history.clear` | « Effacer l’historique » in the head of the history (greyed, saying why, while it is empty) |
 | `preview.camera.move`, `.restore` | a drag in the view, the wheel, A D W S Z X; C |
 | `preview.camera_target.set` | Enter on a row of the tree, or « Cadrer la sélection » of its menu: the camera frames its actor |
+| `preview.camera_target.set_chosen` | F, in the tree or in the view: the camera frames the actor chosen (with none chosen, or another document in front, F does nothing, as Delete) |
 | `preview.tool.set` | the tools of the column, V and M |
 | `preview.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
 | `preview.scroll.move`, `preview.folder.set`, `preview.sort.set` | the wheel over the tree, a row of the files, their order |
