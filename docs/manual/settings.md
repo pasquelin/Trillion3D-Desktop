@@ -188,7 +188,10 @@ any source (`setting.set`, `setting.clear`, `setting.user.set`, `setting.user.cl
 `setting.platform.set`, `setting.platform.clear`), for a prefix or `all` that covers such a
 setting (the plan names the settings marked it covers: name the others, or give a narrower
 prefix, to leave them out), and for `setting.fact.simulate` or `setting.fact.clear` of a fact
-their defaults read.
+their defaults read. A dry run of such a call says, for each setting marked admin it covers,
+its value before and after (`name: before to after`, or `name: stays value`), whether the call
+writes it by name, clears it or moves the facts its default reads; nothing is written, and no
+person is asked for a dry run.
 
 Who writes without a confirmation: a connection from a terminal of the host, which holds
 `admin` by default, the editor, and a host launched with `--grant admin`. When no person is

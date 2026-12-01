@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use t3dd_base::ModuleName;
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandSettingsChanged,
-    CommandSettingsValues, Effect, Envelope, EventSorter, Grants, InvocationId, Registry,
+    CommandSettingsValues, Effect, Envelope, EventSorter, Grants, InvocationId, Plan, Registry,
     RegistryBuilder, Status, TopicId, codes,
 };
 use t3dd_reflect::Reflect;
@@ -399,6 +399,91 @@ fn without_a_person_a_marked_write_expires_unchanged() -> Outcome {
     host.settle();
     assert_eq!(state(&mut host, SCOPES)?, before, "nothing applied");
     assert_eq!(changes.of(&mut host, SCOPES)?, 0);
+    Ok(())
+}
+
+/// The plan of a dry run of `name` from `source`, settled.
+fn planned(
+    host: &mut Host,
+    source: &mut CallSource,
+    name: &str,
+    args: &str,
+) -> Result<Plan, Failure> {
+    let ticket = host
+        .commands
+        .call(source, CallRequest::json(name, args).dry_run());
+    let envelope = match ticket {
+        CallTicket::Ready(envelope) => *envelope,
+        CallTicket::Queued(invocation) => {
+            host.settle();
+            host.answer(invocation)
+        }
+    };
+    envelope
+        .result_as::<Plan>()
+        .cloned()
+        .ok_or_else(|| format!("{name} {args}: a plan: {envelope:?}").into())
+}
+
+#[test]
+fn a_marked_dry_run_names_the_values_before_and_after() -> Outcome {
+    let mut host = host();
+    let mut caller = agent();
+    // A write by name, a clear by a prefix that covers it while the session holds a value, and
+    // a fact its default reads: each dry run of the agent, then the same call made for good
+    // with `admin`, the values read before and after.
+    let calls = [
+        (
+            "setting.set",
+            json!({"name": SCOPES, "value": "[\"admin\"]"}).to_string(),
+            SCOPES,
+        ),
+        (
+            "setting.clear",
+            json!({"prefix": "gate."}).to_string(),
+            SCOPES,
+        ),
+        (
+            "setting.fact.simulate",
+            json!({"facts": [{"name": FOLDER_FACT, "value": "/elsewhere"}]}).to_string(),
+            FOLDER,
+        ),
+    ];
+    // Every setting marked `admin` these calls may cover: those of the tests, and those of the
+    // settings whose default reads the same fact.
+    let marked = [SCOPES, FOLDER, "setting.dev_user_dir", "setting.user_file"];
+    for (name, args, setting) in calls {
+        let plan = planned(&mut host, &mut caller, name, &args)?;
+        let mut before = Vec::new();
+        for covered in marked {
+            before.push(state(&mut host, covered)?.0);
+        }
+        let done = host.run(name, &args);
+        assert_eq!(done.error_code(), None, "{name} {args}: {done:?}");
+        for (covered, before) in marked.into_iter().zip(before) {
+            let after = state(&mut host, covered)?.0;
+            let line = if before == after {
+                assert_ne!(
+                    covered, setting,
+                    "{name} {args}: the call changes {setting}"
+                );
+                format!("{covered}: stays {before}")
+            } else {
+                format!("{covered}: {before} to {after}")
+            };
+            // The setting of the call is named, and every other the plan names is right.
+            let named = plan
+                .changes
+                .iter()
+                .any(|change| change.starts_with(&format!("{covered}: ")));
+            if covered == setting || named {
+                assert!(
+                    plan.changes.contains(&line),
+                    "{name} {args}: the plan says {line}: {plan:?}"
+                );
+            }
+        }
+    }
     Ok(())
 }
 

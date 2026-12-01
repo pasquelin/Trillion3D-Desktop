@@ -18,18 +18,21 @@ use crate::commands::answer::{
     reload_text, target_text,
 };
 use crate::commands::forms::{
-    Cleared, FactArg, FactsResult, NamesArgs, SetArgs, SettingState, Written,
+    Cleared, FactArg, FactsResult, NamedValue, NamesArgs, SaveArgs, SaveTarget, SetArgs,
+    SettingState, Written,
 };
 use crate::commands::observe::{derived_reads_of, limit_texts, states_of, target_of};
 use crate::commands::service::SettingsService;
 use crate::decl::{DefaultRule, Source, TakesEffect};
-use crate::fact::FactSet;
+use crate::fact::{FactSet, FactValue, FactView};
 use crate::file::read_command_line;
+use crate::index::{Lookup, SettingKey};
 use crate::registry::SettingsRegistry;
 use crate::registry::types::{
-    ClearOutcome, ClearRequest, ClearWhat, ReplyOutcome, SettingTarget, SettingsEntry,
-    WriteOutcome, WriteRequest, WriteStatus,
+    Candidate, ClearOutcome, ClearRequest, ClearWhat, Position, ProvenanceRow, ReplyOutcome,
+    SettingTarget, SettingsEntry, WriteOutcome, WriteRequest, WriteStatus,
 };
+use crate::value::SettingValue;
 
 /// The request of a write of `value` (as text) to `target` in `source`.
 pub(crate) fn write_request(
@@ -209,10 +212,11 @@ const MARKED_ADMIN: &str = "marked admin, a person confirms it without the scope
 
 /// The plan of a write of the service: the one `planned` makes with the service the lot lends
 /// at S2 (a dry run); at the gate, where no service is lent (a call parked for a person), the
-/// one `unlent` makes of the arguments alone. Then the settings marked `admin` it touches.
+/// one `unlent` makes of the arguments alone. Then the settings marked `admin` it touches, and
+/// what `change` does to each.
 pub(crate) fn plan_of_write(
     ctx: &ObserveCtx<'_>,
-    targets: MarkedTargets<'_>,
+    (targets, change): (MarkedTargets<'_>, MarkedChange<'_>),
     planned: impl FnOnce(&SettingsService) -> Result<Plan, CommandError>,
     unlent: impl FnOnce() -> String,
 ) -> Result<Plan, CommandError> {
@@ -223,27 +227,85 @@ pub(crate) fn plan_of_write(
             ..Plan::default()
         },
     };
-    mark_plan(&mut plan, ctx.registry(), targets);
+    mark_plan(&mut plan, ctx, targets, change);
     Ok(plan)
+}
+
+/// The values a write gives by name, as the call gives them.
+#[derive(Clone, Copy)]
+pub(crate) enum GivenValues<'a> {
+    /// One setting and its value.
+    One {
+        /// The setting, with its address when it has one.
+        name: &'a str,
+        /// Its value, as on the command line.
+        value: &'a str,
+    },
+    /// Settings and their values.
+    Many(&'a [NamedValue]),
+}
+
+impl<'a> GivenValues<'a> {
+    /// Each name and its value.
+    fn pairs(self) -> impl Iterator<Item = (&'a str, &'a str)> {
+        let (one, many) = match self {
+            Self::One { name, value } => (Some((name, value)), &[][..]),
+            Self::Many(values) => (None, values),
+        };
+        one.into_iter().chain(
+            many.iter()
+                .map(|given| (given.name.as_str(), given.value.as_str())),
+        )
+    }
+}
+
+/// What a write does to the settings marked `admin` it covers, which its plan says with the
+/// value before and after (`docs/design/commandes.md` §3.9.2).
+#[derive(Clone, Copy)]
+pub(crate) enum MarkedChange<'a> {
+    /// Values written by name in a source.
+    Write {
+        /// The source the command writes.
+        source: Source,
+        /// The values given.
+        values: GivenValues<'a>,
+    },
+    /// The entries of a source removed.
+    Clear(Source),
+    /// Values of the session moved to a file.
+    Save(&'a SaveArgs),
+    /// Facts given in place of the machine's.
+    Facts(&'a [FactArg]),
+    /// Simulated facts given back to the machine, by name; all when none is named.
+    FactsBack(&'a [String]),
+    /// No value to say: no setting marked `admin` takes a value from the platform source.
+    Named,
 }
 
 /// What the plan of a write marked `admin` says beside its summary: each setting marked
 /// `admin` it touches (for a fact, those whose default reads it), with the first sentence of
 /// its description, what it decides; so that the person who confirms decides on them, and a
-/// caller can leave them out. Nothing for a write that touches none.
+/// caller can leave them out. With the service the lot lends (a dry run, at S2), one more line
+/// for each: its value before and after `change`, nothing posed. Nothing for a write that
+/// touches none.
 pub(crate) fn mark_plan(
     plan: &mut Plan,
-    commands: &t3dd_command::Registry,
+    ctx: &ObserveCtx<'_>,
     targets: MarkedTargets<'_>,
+    change: MarkedChange<'_>,
 ) {
+    let commands = ctx.registry();
     let Ok(catalog) = crate::commands::answer::catalog(commands) else {
         return;
     };
+    let covered = targets.covered(catalog);
+    if covered.is_empty() {
+        return;
+    }
     let search = crate::commands::answer::search(commands).ok();
-    let covered: Vec<String> = targets
-        .covered(catalog)
-        .into_iter()
-        .map(|name| {
+    let named: Vec<String> = covered
+        .iter()
+        .map(|&name| {
             let what = match (catalog.index().lookup(name), search) {
                 (crate::index::Lookup::Found { key, .. }, Some(search)) => {
                     crate::commands::catalog::first_sentence(search.description_of(key))
@@ -257,10 +319,152 @@ pub(crate) fn mark_plan(
             }
         })
         .collect();
-    if !covered.is_empty() {
-        plan.summary
-            .push_str(&format!("; {MARKED_ADMIN}: {}", covered.join("; ")));
+    plan.summary
+        .push_str(&format!("; {MARKED_ADMIN}: {}", named.join("; ")));
+    // At the gate no service is lent: the names alone.
+    let _ = ctx.with_module_state::<SettingsService, _>(|service| {
+        for name in covered {
+            plan.changes.extend(before_and_after(service, name, change));
+        }
+    });
+}
+
+/// The value before and after `change` of the setting marked `admin` `name`, as text: what
+/// the effective value is, and what it would be, nothing posed; `stays` when the call leaves
+/// it as it is. One line per value a write gives it; none for a change with no value to say.
+fn before_and_after(
+    service: &SettingsService,
+    name: &str,
+    change: MarkedChange<'_>,
+) -> Vec<String> {
+    let registry = service.registry();
+    let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
+        return Vec::new();
+    };
+    let mut texts = ValueTexts::new(registry.decl_index());
+    let mut line = |target: &str, before: &SettingValue, after: Option<SettingValue>| {
+        let before_text = texts.value(key, before);
+        match after.filter(|after| after != before) {
+            Some(after) => format!("{target}: {before_text} to {}", texts.value(key, &after)),
+            None => format!("{target}: stays {before_text}"),
+        }
+    };
+    if let MarkedChange::Write { source, values } = change {
+        // Each value given to it, at the address given: the verdict of the registry.
+        return values
+            .pairs()
+            .filter(|(given, _)| {
+                matches!(
+                    registry.decl_index().lookup(given_name(given)),
+                    Lookup::Found { key: held, .. } if held == key
+                )
+            })
+            .filter_map(|(given, value)| {
+                let (_, address) = target_of(registry, given).ok()?;
+                let before = registry.effective(key, address)?;
+                let after = write_request(registry, given, value, source)
+                    .ok()
+                    .and_then(|request| registry.try_write(&request).ok())
+                    .map(|outcome| outcome.value);
+                Some(line(given, before, after))
+            })
+            .collect();
     }
+    let Some(row) = registry
+        .provenance(key, crate::Address::Common)
+        .and_then(|provenance| provenance.rows.into_iter().next())
+    else {
+        return Vec::new();
+    };
+    let after = match change {
+        MarkedChange::Write { .. } | MarkedChange::Named => return Vec::new(),
+        // What comes back when the source cleared gives the value; otherwise it stays.
+        MarkedChange::Clear(source) => match row.position {
+            Position::Direct { source: holder, .. } if holder == source => {
+                row.would_return.map(|candidate| candidate.value)
+            }
+            _ => None,
+        },
+        MarkedChange::Save(args) => saved_value(&row, args),
+        MarkedChange::Facts(facts) => facts_of(registry, facts)
+            .ok()
+            .and_then(|given| ruled(registry, key, &row, given.iter())),
+        MarkedChange::FactsBack(names) => ruled(
+            registry,
+            key,
+            &row,
+            service
+                .simulated_facts()
+                .iter()
+                .filter(|(fact, _)| {
+                    names.is_empty() || names.iter().any(|wanted| **wanted == **fact)
+                })
+                .map(|(fact, real)| (&**fact, real)),
+        ),
+    };
+    vec![line(name, &row.effective, after)]
+}
+
+/// A name given without its address.
+fn given_name(given: &str) -> &str {
+    given.split_once('@').map_or(given, |(bare, _)| bare)
+}
+
+/// The value `setting.save` leaves: the entry of the session moved to the file `args.to`, the
+/// sources resolved as the call leaves them: a stronger source than that file keeps its value,
+/// otherwise the value moved wins. None when it stays: kept in the session too, or no entry of
+/// the session to move.
+fn saved_value(row: &ProvenanceRow, args: &SaveArgs) -> Option<SettingValue> {
+    if args.keep_in_session {
+        return None;
+    }
+    let to = match args.to {
+        SaveTarget::User => Source::User,
+        SaveTarget::Project => Source::Project,
+        SaveTarget::Platform => Source::Platform,
+    };
+    let of_session = |candidate: &&Candidate| {
+        matches!(
+            candidate.position,
+            Position::Direct {
+                source: Source::Session,
+                addressed: false,
+                ..
+            }
+        )
+    };
+    let moved = row.candidates.iter().find(of_session)?;
+    let stronger = row
+        .candidates
+        .iter()
+        .filter(|candidate| !of_session(candidate))
+        .find(|candidate| candidate.position.source() > to);
+    Some(stronger.unwrap_or(moved).value.clone())
+}
+
+/// The value the derived default of `key` gives on the facts of the registry with `given` in
+/// their place, when its rule gives the winning value (the default, or `auto`). None when a
+/// source holds that value: it stays.
+fn ruled<'f>(
+    registry: &SettingsRegistry,
+    key: SettingKey,
+    row: &ProvenanceRow,
+    given: impl Iterator<Item = (&'f str, &'f FactValue)>,
+) -> Option<SettingValue> {
+    if !matches!(
+        row.position,
+        Position::Default { derived: true } | Position::Direct { auto: true, .. }
+    ) {
+        return None;
+    }
+    let DefaultRule::Derived { rule, reads } = registry.info(key)?.decl.default else {
+        return None;
+    };
+    let mut facts = registry.facts().clone();
+    for (name, value) in given {
+        facts.set(name, value.clone());
+    }
+    Some(rule(&FactView::of_facts(&facts, reads)))
 }
 
 /// The clears `args` asks of `source`, in order: one per name, or the prefix, or all. A name

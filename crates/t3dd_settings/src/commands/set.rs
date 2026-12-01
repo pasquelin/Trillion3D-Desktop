@@ -94,6 +94,7 @@ pub mod commands {
         UserList, UserSaved, Written,
     };
     use crate::commands::service::SettingsService;
+    use crate::commands::session::{GivenValues, MarkedChange};
     use crate::commands::{files, observe, player, session};
     use crate::decl::Source;
 
@@ -598,7 +599,7 @@ pub mod commands {
     fn set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         session::plan_of_write(
             ctx,
-            MarkedTargets::Name(&args.name),
+            one_write(args, Source::Session),
             |service| session::write_plan(service.registry(), args, Source::Session),
             || format!("{}: to {} in the session", args.name, args.value),
         )
@@ -628,7 +629,7 @@ pub mod commands {
     fn clear_plan(args: &NamesArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         session::plan_of_write(
             ctx,
-            names(args),
+            (names(args), MarkedChange::Clear(Source::Session)),
             |service| session::clear_plan(service.registry(), args, Source::Session),
             || format!("{} removed from the session", names_text(args)),
         )
@@ -661,7 +662,10 @@ pub mod commands {
     ) -> Result<Plan, CommandError> {
         session::plan_of_write(
             ctx,
-            MarkedTargets::Facts(&args.facts),
+            (
+                MarkedTargets::Facts(&args.facts),
+                MarkedChange::Facts(&args.facts),
+            ),
             |service| session::simulate_plan(service.registry(), &args.facts),
             || {
                 let facts: Vec<&str> = args.facts.iter().map(|fact| fact.name.as_str()).collect();
@@ -693,7 +697,10 @@ pub mod commands {
     fn fact_clear_plan(args: &FactClearArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         session::plan_of_write(
             ctx,
-            MarkedTargets::FactNames(&args.names),
+            (
+                MarkedTargets::FactNames(&args.names),
+                MarkedChange::FactsBack(&args.names),
+            ),
             |service| Ok(session::clear_facts_plan(service, &args.names)),
             || match args.names.as_slice() {
                 [] => String::from("every simulated fact given back to the machine"),
@@ -721,7 +728,7 @@ pub mod commands {
     fn user_set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         session::plan_of_write(
             ctx,
-            MarkedTargets::Name(&args.name),
+            one_write(args, Source::User),
             |service| session::write_plan(service.registry(), args, Source::User),
             || format!("{}: to {} in the player's file", args.name, args.value),
         )
@@ -749,7 +756,7 @@ pub mod commands {
     fn user_clear_plan(args: &NamesArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         session::plan_of_write(
             ctx,
-            names(args),
+            (names(args), MarkedChange::Clear(Source::User)),
             |service| session::clear_plan(service.registry(), args, Source::User),
             || format!("{} removed from the player's file", names_text(args)),
         )
@@ -899,7 +906,19 @@ pub mod commands {
             "settings/project.toml: {} = {}",
             args.name, args.value
         ))?;
-        session::mark_plan(&mut plan, ctx.registry(), MarkedTargets::Name(&args.name));
+        let values = GivenValues::One {
+            name: &args.name,
+            value: &args.value,
+        };
+        session::mark_plan(
+            &mut plan,
+            ctx,
+            MarkedTargets::Name(&args.name),
+            MarkedChange::Write {
+                source: Source::Project,
+                values,
+            },
+        );
         Ok(plan)
     }
 
@@ -941,7 +960,12 @@ pub mod commands {
             "settings/project.toml: {} removed",
             names_text(args)
         ))?;
-        session::mark_plan(&mut plan, ctx.registry(), names(args));
+        session::mark_plan(
+            &mut plan,
+            ctx,
+            names(args),
+            MarkedChange::Clear(Source::Project),
+        );
         Ok(plan)
     }
 
@@ -959,6 +983,18 @@ pub mod commands {
         ctx: &mut EditCtx<'_>,
     ) -> Result<JobStep, CommandError> {
         files::written_apply(result, ctx)
+    }
+
+    /// The setting a write of `args` in `source` names, and what it does to it, for a plan.
+    fn one_write(args: &SetArgs, source: Source) -> (MarkedTargets<'_>, MarkedChange<'_>) {
+        let values = GivenValues::One {
+            name: &args.name,
+            value: &args.value,
+        };
+        (
+            MarkedTargets::Name(&args.name),
+            MarkedChange::Write { source, values },
+        )
     }
 
     /// What a clear names, for a plan.
@@ -998,7 +1034,12 @@ pub mod commands {
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         let mut plan = file_plan(format!("platform {}: {} written", args.platform, args.name))?;
-        session::mark_plan(&mut plan, ctx.registry(), MarkedTargets::Name(&args.name));
+        session::mark_plan(
+            &mut plan,
+            ctx,
+            MarkedTargets::Name(&args.name),
+            MarkedChange::Named,
+        );
         Ok(plan)
     }
 
@@ -1042,8 +1083,9 @@ pub mod commands {
         let mut plan = file_plan(format!("platform {}: entries removed", args.platform))?;
         session::mark_plan(
             &mut plan,
-            ctx.registry(),
+            ctx,
             MarkedTargets::PlatformClear(args),
+            MarkedChange::Named,
         );
         Ok(plan)
     }
@@ -1475,7 +1517,7 @@ pub mod commands {
             SaveTarget::Platform => "platform",
         };
         let mut plan = file_plan(format!("moves values of the session to the {to} file"))?;
-        session::mark_plan(&mut plan, ctx.registry(), saved(args));
+        session::mark_plan(&mut plan, ctx, saved(args), MarkedChange::Save(args));
         Ok(plan)
     }
 
@@ -1619,8 +1661,12 @@ pub mod commands {
         };
         session::mark_plan(
             &mut plan,
-            ctx.registry(),
+            ctx,
             MarkedTargets::Values(&args.values),
+            MarkedChange::Write {
+                source: Source::Session,
+                values: GivenValues::Many(&args.values),
+            },
         );
         Ok(plan)
     }
