@@ -943,11 +943,12 @@ mod tests {
         assert!(!labels.contains("Fullscreen"), "no words of its button");
     }
 
-    /// The header as drawn at 1 and 2 pixels a point: the line of its content (the chooser of the
-    /// project, the settings) has as much air under it, down to the end of the band, as over it,
-    /// from the top of the window; the rails start right at the end of the band.
+    /// The image of the window at 1 and 2 pixels a point, its header (the readout, the project,
+    /// the scene, the wheel), its rails and its panels painted: from the top of the window to the
+    /// first row the header draws, as many rows as from the last row it draws to the first row
+    /// drawn under it (the top of a panel, the first button of a rail), within a pixel.
     #[test]
-    fn the_header_keeps_as_much_air_under_its_line_as_over_it_and_the_rails_start_at_its_end() {
+    fn the_header_shows_as_much_air_under_what_it_draws_as_over_it_in_the_image() {
         let editor = Editor::new(crate::history::DEPTH);
         for scale in [1.0, 2.0] {
             let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
@@ -958,6 +959,12 @@ mod tests {
             let mut ui = crate::ui::Ui::new();
             let mut inputs = crate::ui::Inputs::new();
             inputs.look = crate::widgets::Look::chart(scale);
+            let look = inputs.look;
+            crate::widgets::Ground::window(
+                &mut canvas,
+                &look,
+                crate::widgets::Rect::new(0, 0, i64::from(size.0), i64::from(size.1)),
+            );
             let state = FrameState {
                 editor: &editor,
                 project: "sample-project",
@@ -973,28 +980,42 @@ mod tests {
                 inputs: &mut inputs,
             };
             let readout = header(&mut paint, zones.header, &state);
-            let settings = ui.rect_of(Hit::Act(Action::Settings(true)));
-            let (Some(settings), Some(project)) = (settings, ui.rect_of(Hit::Project)) else {
-                panic!("the settings and the chooser of the project in the header");
-            };
-            assert_eq!(
-                (project.y, project.bottom()),
-                (settings.y, settings.bottom()),
-                "one line"
-            );
-            let (over, under) = (settings.y, zones.header.bottom() - settings.bottom());
-            assert_eq!(
-                over, under,
-                "the air over the line and under it, at {scale}"
-            );
-            // The readout shares the middle of the line.
-            assert_eq!(
-                2 * readout.y + readout.height,
-                settings.y + settings.bottom()
-            );
-            for rail in [zones.left_rail, zones.right_rail] {
-                assert_eq!(rail.y, zones.header.bottom(), "the rail at {scale}");
+            rails(&mut paint, (zones.left_rail, zones.right_rail), &editor);
+            for card in [zones.palette, zones.tree].into_iter().flatten() {
+                paint.card(card);
             }
+            draw_readout(&mut canvas, &text, readout, "120 FPS · RAM 256 Mio");
+            let width = i64::from(size.0);
+            let drawn = |x: i64, y: i64| canvas.pixel(x, y).is_some_and(|at| at != look.chassis);
+            // The first row drawn under the header: the top of the tree, of the first button of
+            // the right rail.
+            let first_under = |x: i64| {
+                (zones.header.bottom()..i64::from(size.1))
+                    .find(|y| drawn(x, *y))
+                    .unwrap_or_default()
+            };
+            let Some(tree) = zones.tree else {
+                panic!("the tree at the opening");
+            };
+            let under = first_under(tree.x + tree.width / 2);
+            let rail = zones.right_rail;
+            assert_eq!(
+                first_under(rail.x + rail.width / 2),
+                under,
+                "the rail and the panel start on one row at {scale}"
+            );
+            // The rows the header draws, over the right half of the window.
+            let rows: Vec<i64> = (0..under)
+                .filter(|y| (width / 2..width).any(|x| drawn(x, *y)))
+                .collect();
+            let (Some(top), Some(bottom)) = (rows.first(), rows.last()) else {
+                panic!("the header draws nothing at {scale}");
+            };
+            let (over, below) = (*top, under - 1 - bottom);
+            assert!(
+                (over - below).abs() <= 1,
+                "{over} rows over what the header draws, {below} under it, at {scale}"
+            );
         }
     }
 

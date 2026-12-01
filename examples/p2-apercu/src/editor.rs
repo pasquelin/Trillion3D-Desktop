@@ -327,14 +327,14 @@ mod tests {
             panic!("the panels of the opening");
         };
         // By default: the files under the left column and the document alone, 240 high; the
-        // right column, 460 wide, down to the bottom; a gutter of 6 around every panel, the
-        // header 40 high (6 of air over and under its line of 28).
-        assert_eq!((palette.x, palette.y, palette.width), (48, 46, 320));
+        // right column, 460 wide, down to the bottom; a gutter of 6 around every panel; the
+        // panels 6 under the line of the header (28 high, 6 under the top of the window).
+        assert_eq!((palette.x, palette.y, palette.width), (48, 40, 320));
         assert_eq!(
             (low.x, low.right(), low.height),
             (48, zones.document.right(), 240)
         );
-        assert_eq!((tree.x, tree.width, tree.y), (932, 460, 46));
+        assert_eq!((tree.x, tree.width, tree.y), (932, 460, 40));
         assert_eq!(
             details.bottom(),
             low.bottom(),
