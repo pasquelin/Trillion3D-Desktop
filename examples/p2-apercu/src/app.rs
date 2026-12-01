@@ -3727,9 +3727,10 @@ impl Running {
     /// The pointer left the window: what it lit is put out, each control that follows it told so,
     /// and the pointer given back its arrow.
     fn pointer_left(&mut self) {
-        // Not the loss of the focus: a menu or a list a click opened lies in a window of its own,
-        // and the pointer leaves this one to go to it.
-        let lost = widgets::pointer_gone(mods_of(self.modifiers));
+        // A menu or a list a click opened lies in a window of its own, and the pointer leaves this
+        // one to go to it: then the controls are told the pointer is gone, not that they lost the
+        // focus, which would close it.
+        let lost = left_event(self.surface.owner().is_some(), mods_of(self.modifiers));
         if std::mem::take(&mut self.over_shelves) {
             self.give_shelves(lost);
         }
@@ -7169,6 +7170,17 @@ fn apply(window: &Window, order: WindowOrder) {
     }
 }
 
+/// What the controls of a window are told when the pointer leaves it, `open` whether a menu or a
+/// list a click opened is shown: then only that the pointer is gone, which leaves it open; else
+/// the loss of the focus, which lets go of every hover and press.
+fn left_event(open: bool, mods: widgets::Mods) -> widgets::Event<'static> {
+    if open {
+        widgets::pointer_gone(mods)
+    } else {
+        widgets::Event::FocusLost
+    }
+}
+
 /// The main window `attributes`, asked hidden: it is shown once the device, the text, the
 /// registry and the session are made, so that a window seen never ignores a click.
 fn hidden_until_ready(
@@ -7266,6 +7278,20 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_leaving_the_window_for_an_open_menu_does_not_close_it() {
+        let mods = widgets::Mods::NONE;
+        let lines = [widgets::MenuEntry::Item(widgets::MenuItem::new("Cube"))];
+        let rect = widgets::Rect::new(10, 10, 120, 28);
+        let mut button = widgets::MenuButton::default();
+        button.event_button(widgets::Event::Down((20.0, 20.0), mods), rect, &lines);
+        button.event_button(widgets::Event::Up((20.0, 20.0), mods), rect, &lines);
+        assert!(button.is_open());
+        button.event_button(left_event(button.is_open(), mods), rect, &lines);
+        assert!(button.is_open(), "still open for the pointer to reach it");
+        assert_eq!(left_event(false, mods), widgets::Event::FocusLost);
+    }
 
     #[test]
     fn the_main_window_is_asked_hidden_and_shown_once_everything_is_made() {
