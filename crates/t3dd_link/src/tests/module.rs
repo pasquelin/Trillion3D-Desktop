@@ -1,27 +1,36 @@
 //! The module `link` run by the host of the modules as a game runs it: declared, prepared in
-//! the background on a scheduler, installed in a world, switched off and on, stopped. Its
-//! settings are those a registry of settings derives for a folder of run of the user of the
-//! test's own, which goes with the test.
+//! the background on a scheduler, installed in a world, switched off and on, told of its
+//! settings, stopped. Its settings are those a registry of settings derives for a folder of run
+//! of the user of the test's own, which goes with the test.
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration, TrackId};
-use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration};
+use t3dd_command::CallSource;
 use t3dd_module::{
     ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleState,
-    PrepareInputs, PresentModule, RecordedState, ServeLent, ServiceContext, Switch, SwitchSense,
+    PrepareInputs, PresentModule, RecordedState, ServeLent, ServeReport, Switch, SwitchSense,
 };
+use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::USER_RUNTIME_DIR;
-use t3dd_settings::{FactSet, FactValue, SettingsBuilder};
+use t3dd_settings::{
+    EntryValue, FactSet, FactValue, ReplyOutcome, SettingList, SettingTarget, SettingValue,
+    SettingsBuilder, SettingsEntry, Source, WriteRequest,
+};
 use t3dd_tasks::{Count, DedicatedRole, NativeThreads, Scheduler, SchedulerConfig, ThreadKind};
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 use super::*;
-use crate::{MODULE, THREAD_NAME};
+use crate::{LinkScope, MODULE, THREAD_NAME};
 
-/// The track of the tests.
-const TRACK: TrackId = TrackId::from_raw(0);
+/// Fixed (structure): the source of calls the settings service of the tests keeps for its
+/// saves, which no test makes.
+const SAVES_SOURCE: u32 = 7;
+
+/// Fixed (structure): the invocation of the writes of settings of the tests, which no command
+/// makes.
+const WRITE_INVOCATION: u64 = 1;
 
 /// The directory of the tests: no module beyond the one present.
 static DIRECTORY: &[KnownModule] = &[];
@@ -92,26 +101,21 @@ fn scheduler() -> Result<Scheduler, Box<dyn Error>> {
     )?)
 }
 
-/// A world of the main track that reads the settings `link.*` a registry of settings derives
-/// when the folder of run of the user is `run`: its private folder is `run/t3dd`.
-fn world_reading_link(run: &Path) -> Result<World, Box<dyn Error>> {
-    let rules = EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    });
-    let mut world = World::new(&TypeRegistry::new().freeze()?, &rules)?;
+/// The settings service of a host whose settings `link.*` are those a registry of settings
+/// derives when the folder of run of the user is `run` — its private folder is `run/t3dd` —,
+/// and a world of the main track that reads them.
+fn world_reading_link(run: &Path) -> Result<(World, SettingsService), Box<dyn Error>> {
+    let mut world = world()?;
     let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
     builder.add_set(ModuleName("link"), LinkSettings::DECL)?;
     let run = run.to_str().ok_or("the temporary folder is not text")?;
     builder.add_facts(FactSet::new().with(USER_RUNTIME_DIR, FactValue::Text(run.into())));
-    let (mut settings, _) = builder.freeze()?;
-    world.install_settings(settings.track_born(TRACK, None, None))?;
-    Ok(world)
+    let (registry, _) = builder.freeze()?;
+    let compiler = registry.profile_compiler();
+    let mut settings =
+        SettingsService::new(registry, compiler, CallSource::interface(SAVES_SOURCE).id());
+    world.install_settings(settings.registry_mut().track_born(TRACK, None, None))?;
+    Ok((world, settings))
 }
 
 /// A host of the module `link` alone, off at its launch, on a scheduler of its own, its world
@@ -119,6 +123,10 @@ fn world_reading_link(run: &Path) -> Result<World, Box<dyn Error>> {
 struct Hosted {
     host: ModuleHost,
     world: World,
+    /// The settings service of the host, in which a test writes.
+    settings: SettingsService,
+    /// The registry of the commands of the host.
+    commands: Arc<Registry>,
     scheduler: Scheduler,
     // Declared last: the folder goes once the host and its threads are gone.
     run: Scratch,
@@ -139,13 +147,40 @@ impl Hosted {
             &mut |_| {},
         )?;
         host.attach_commands(Arc::clone(registry));
-        let world = world_reading_link(&run.0)?;
+        let (world, settings) = world_reading_link(&run.0)?;
         Ok(Self {
             host,
             world,
+            settings,
+            commands: Arc::clone(registry),
             scheduler,
             run,
         })
+    }
+
+    /// Writes `value` to the setting `name` from the session, then gives the pass to a service
+    /// point of the host, as node S3 takes it: an error when the write is refused, or when the
+    /// module is not told.
+    fn write(&mut self, name: &str, value: SettingValue) -> Outcome {
+        let written = self.settings.apply(
+            WRITE_INVOCATION,
+            SettingsEntry::Write(WriteRequest {
+                target: SettingTarget::Name(Box::from(name)),
+                value: EntryValue::Value(value),
+                source: Source::Session,
+                dry_run: false,
+            }),
+        );
+        if !matches!(written, ReplyOutcome::Written(Ok(_))) {
+            return Err(format!("{name}: {written:?}").into());
+        }
+        // The version for the worlds goes with the pass: the module reads the registry.
+        let _version = self.settings.close_pass(&self.commands);
+        let report = self.serve_lent(true);
+        if report.settings_told == 0 {
+            return Err(format!("{name}: the module was not told: {report:?}").into());
+        }
+        Ok(())
     }
 
     /// The private folder of the module.
@@ -164,10 +199,7 @@ impl Hosted {
 
     /// The announcement the module wrote in its private folder.
     fn announcement(&self) -> Result<HostAnnouncement, Box<dyn Error>> {
-        let path = self
-            .private_dir()
-            .join(format!("h{}.json", std::process::id()));
-        Ok(HostAnnouncement::read(&path)?)
+        announced_in(&self.private_dir())
     }
 
     /// A client of the endpoint the module serves, which calls a command and reads its answer.
@@ -225,6 +257,12 @@ impl Hosted {
 
     /// One service point of the main track, its graphs in force.
     fn serve_once(&mut self) {
+        self.serve_lent(false);
+    }
+
+    /// One service point of the main track, its graphs in force, lent the settings service
+    /// when `settings`.
+    fn serve_lent(&mut self, settings: bool) -> ServeReport {
         let wanted = self.host.board().wanted_generation();
         self.host.graphs_in_force(wanted);
         let mut ctx = ServiceContext {
@@ -234,10 +272,10 @@ impl Hosted {
         self.host.serve(
             &mut ctx,
             ServeLent {
-                settings: None,
+                settings: settings.then_some(&mut self.settings),
                 budget: None,
             },
-        );
+        )
     }
 
     /// The changes of the module the history of the host holds.
@@ -476,4 +514,221 @@ fn a_link_refuses_to_start_when_the_waker_is_taken() -> Outcome {
     assert_eq!(hosted.files()?, 0);
     assert!(!hosted.private_dir().exists(), "nothing was opened");
     hosted.end()
+}
+
+/// Sends `sent` on `raw` while the endpoint turns at `start`, then reads `count` messages: what
+/// each says (`answer_of`).
+fn exchanged(
+    stepped: &mut Stepped,
+    raw: &UnixStream,
+    sent: Vec<u8>,
+    count: usize,
+    start: Instant,
+) -> Result<Vec<String>, Box<dyn Error>> {
+    let messages = while_turning(stepped, raw, start, move |raw| {
+        send_raw(raw, &sent)?;
+        (0..count)
+            .map(|_| read_raw(raw))
+            .collect::<std::io::Result<Vec<_>>>()
+    })?;
+    messages
+        .iter()
+        .map(|message| answer_of(message).map(|(_, said)| said))
+        .collect()
+}
+
+/// A connection of `stepped` that greeted, its welcome read.
+fn greeted(stepped: &mut Stepped, start: Instant) -> Result<UnixStream, Box<dyn Error>> {
+    let mut raw = stepped.raw()?;
+    let before = stepped.endpoint.greeted();
+    send_raw(&mut raw, &hello(&stepped.token))?;
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == before + 1)?;
+    welcomed(&mut raw)?;
+    Ok(raw)
+}
+
+/// A setting that takes effect without a restart, changed while the module runs, is seen at its
+/// use; the connections open keep their places. The places through node S3 of the host the
+/// module runs in; the others through the step it calls, on an endpoint the test turns itself.
+#[test]
+fn a_hot_link_setting_takes_effect_without_a_restart() -> Outcome {
+    let registry = registry()?;
+    let mut hosted = Hosted::new(&registry)?;
+    hosted.switch_on()?;
+    let announcement = hosted.announcement()?;
+    let token = announcement.read_token()?;
+    let mut open = attach_bounded(&announcement, &token, &ClientIdentity::default())?;
+    open.call(&ClientCall::new("command.status", "{}"))?;
+    // One place written by the session while it serves: the next connection is refused at the
+    // new bound, the open one is still served.
+    hosted.write("link.max_connections", SettingValue::Unsigned(1))?;
+    let mut next = raw(&announcement)?;
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut next)?)?,
+        ToClient::Refused { code, .. } if code == "command.busy"
+    ));
+    let envelope = open.call(&ClientCall::new("command.status", "{}"))?;
+    assert!(
+        text(&envelope)?.contains(r#""status":"done""#),
+        "{envelope:?}"
+    );
+    drop((open, next));
+    hosted.end()?;
+    an_answer_unread_follows_its_deadline_set_live()?;
+    the_keys_kept_follow_their_count_set_live()?;
+    a_new_connection_takes_the_scopes_set_live()
+}
+
+/// `link.write_timeout_ms` lowered while a client takes nothing: the deadline of its answer is
+/// the new one, and it is cut there.
+fn an_answer_unread_follows_its_deadline_set_live() -> Outcome {
+    let settings = small_buffers(60_000);
+    let (registry, _jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(registry, settings.clone())?;
+    let mut told = Told::over(&stepped.endpoint)?;
+    let mut raw = stepped.raw()?;
+    let mut sent = hello(&stepped.token);
+    let long = 16 * crate::SOCKET_BUFFER_LEAST;
+    push_call(
+        &mut sent,
+        1,
+        "probe.text.get",
+        &format!(r#"{{"bytes":{long}}}"#),
+    );
+    send_raw(&mut raw, &sent)?;
+    let start = Instant::now();
+    let before = Duration::from_millis(u64::from(settings.write_timeout_ms));
+    stepped.turn_until(start, |endpoint| {
+        endpoint.next_timeout(start) == Some(before)
+    })?;
+    let lowered = LinkSettings {
+        write_timeout_ms: 10,
+        ..settings
+    };
+    told.tell(&lowered);
+    stepped.turn_until(start, |endpoint| endpoint.hot_changes_read() == 1)?;
+    let after = Duration::from_millis(u64::from(lowered.write_timeout_ms));
+    assert_eq!(stepped.endpoint.next_timeout(start), Some(after));
+    stepped.turn_now(start + after)?;
+    let status = stepped.endpoint.handle().status();
+    assert_eq!((status.cut_slow, status.open), (1, 0));
+    drop(raw);
+    Ok(())
+}
+
+/// `link.request_keys_kept` lowered to none while a source lives: a call again with its key is
+/// applied again, where a key kept gave back the first answer.
+fn the_keys_kept_follow_their_count_set_live() -> Outcome {
+    let settings = LinkSettings::default();
+    let mut stepped = Stepped::open(settings.clone())?;
+    let mut told = Told::over(&stepped.endpoint)?;
+    let start = Instant::now();
+    let raw = greeted(&mut stepped, start)?;
+    let twice = |key: &'static str| {
+        let mut sent = Vec::new();
+        for id in 1..=2 {
+            push_call_with(&mut sent, id, "command.status", "{}", |call| {
+                call.request_key = Some(key);
+            });
+        }
+        sent
+    };
+    let kept = exchanged(&mut stepped, &raw, twice("k-kept"), 2, start)?;
+    assert_eq!(kept[0], kept[1]);
+    told.tell(&LinkSettings {
+        request_keys_kept: 0,
+        ..settings
+    });
+    stepped.turn_until(start, |endpoint| endpoint.hot_changes_read() == 1)?;
+    let applied = exchanged(&mut stepped, &raw, twice("k-applied"), 2, start)?;
+    assert_ne!(applied[0], applied[1]);
+    Ok(())
+}
+
+/// `link.grants` narrowed while a connection is open: the open one keeps its scopes, the next
+/// one greets with the new ones.
+fn a_new_connection_takes_the_scopes_set_live() -> Outcome {
+    let settings = LinkSettings::default();
+    let mut stepped = Stepped::open(settings.clone())?;
+    let mut told = Told::over(&stepped.endpoint)?;
+    let start = Instant::now();
+    let open = greeted(&mut stepped, start)?;
+    told.tell(&LinkSettings {
+        grants: SettingList::of(&[LinkScope::Observe]),
+        ..settings
+    });
+    stepped.turn_until(start, |endpoint| endpoint.hot_changes_read() == 1)?;
+    let next = greeted(&mut stepped, start)?;
+    // A call of the class `control`: granted by default, no more to a new connection.
+    let mut control = Vec::new();
+    push_call(
+        &mut control,
+        1,
+        "event.unsubscribe",
+        r#"{"subscription":1}"#,
+    );
+    let kept = exchanged(&mut stepped, &open, control.clone(), 1, start)?;
+    assert!(!kept[0].contains("command.permission_denied"), "{kept:?}");
+    let narrowed = exchanged(&mut stepped, &next, control, 1, start)?;
+    assert!(
+        narrowed[0].contains("command.permission_denied"),
+        "{narrowed:?}"
+    );
+    Ok(())
+}
+
+/// A change of `link.*` reaches the loop without an allocation, nor a lock: words written, and
+/// one ring.
+#[test]
+fn a_link_setting_change_allocates_nothing() -> Outcome {
+    let settings = LinkSettings::default();
+    let mut stepped = Stepped::open(settings.clone())?;
+    let mut told = Told::over(&stepped.endpoint)?;
+    // Every value that takes effect without a restart changed, the lists of scopes included.
+    let changed = LinkSettings {
+        max_connections: 2,
+        socket_buffer_bytes: crate::SOCKET_BUFFER_LEAST,
+        request_keys_kept: 3,
+        request_keys_bytes: crate::MESSAGE_BYTES_LEAST,
+        write_timeout_ms: 20,
+        greeting_timeout_ms: 30,
+        greeting_max_bytes: 512,
+        grants: SettingList::of(&[LinkScope::Observe]),
+        terminal_grants: SettingList::of(&[crate::TerminalScope::Observe]),
+        confirm_classes: SettingList::of(&[crate::LinkClass::External]),
+        ..settings
+    };
+    let counted = allocation_counter::measure(|| told.tell(&changed));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+    assert_eq!(stepped.endpoint.hot_changes_written(), 1);
+    // The loop reads them all, and they are those told.
+    stepped.turn_until(Instant::now(), |endpoint| endpoint.hot_changes_read() == 1)?;
+    assert!(stepped.endpoint.holds_hot(&changed));
+    Ok(())
+}
+
+/// The call of the installation — every field marked, the values the endpoint opened with —, or
+/// a set whose hot values did not change: nothing is written, nothing rings, the loop sleeps on.
+#[test]
+fn an_unchanged_link_set_rings_nothing() -> Outcome {
+    let settings = LinkSettings::default();
+    let mut stepped = Stepped::open(settings.clone())?;
+    let start = Instant::now();
+    // What the opening left to read, taken.
+    stepped.turn_now(start)?;
+    let mut told = Told::over(&stepped.endpoint)?;
+    told.tell(&settings);
+    assert_eq!(stepped.endpoint.hot_changes_written(), 0);
+    stepped.turn_now(start)?;
+    assert!(stepped.events.is_empty(), "the loop was rung");
+    // A change rings it, once.
+    told.tell(&LinkSettings {
+        max_connections: 1,
+        ..settings
+    });
+    assert_eq!(stepped.endpoint.hot_changes_written(), 1);
+    stepped.turn_now(start)?;
+    assert!(!stepped.events.is_empty(), "the loop was not rung");
+    assert_eq!(stepped.endpoint.hot_changes_read(), 1);
+    Ok(())
 }

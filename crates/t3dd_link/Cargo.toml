@@ -62,10 +62,12 @@ sysctl = { workspace = true }
 socket2 = { workspace = true }
 
 # For the tests only: the host of the modules runs the module as a game runs it, in a world,
-# on a scheduler started on a machine given rather than read.
+# on a scheduler started on a machine given rather than read; the count of the allocations of
+# one thread, for the test that proves a change of the settings allocates nothing.
 [dev-dependencies]
 t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_topology = { path = "../t3dd_topology" }
+allocation-counter = { workspace = true }
 
 [lints]
 workspace = true

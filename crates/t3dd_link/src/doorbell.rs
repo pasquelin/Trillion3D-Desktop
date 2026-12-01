@@ -33,7 +33,7 @@ pub(crate) const WAKE: Token = Token(1);
 /// The loop of the entry point and its waker, for the life of the host.
 pub struct LinkDoorbell {
     /// The waker of the loop: the registry rings it when envelopes wait, a handle of the
-    /// endpoint when it stops it or posts its settings.
+    /// endpoint when it stops it or changes its settings.
     waker: Arc<Waker>,
     /// The home of the loop, and whether a life holds it.
     home: Arc<Home>,

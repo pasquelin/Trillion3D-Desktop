@@ -10,10 +10,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use t3dd_base::{HostKind, HostProfile, SessionSeed};
+use t3dd_base::{HostKind, HostProfile, SessionSeed, TrackId};
 use t3dd_command::{
     Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, ShippedOutput,
 };
+use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_module::{RunningModule, ServiceContext};
+use t3dd_settings::FieldBits;
 
 use crate::private::Scratch;
 use crate::wire::{self, Hello, ToClient, WIRE};
@@ -49,6 +52,53 @@ const EVENTS_OF_A_TURN: usize = 16;
 
 /// The number of the next folder of a test.
 static FOLDERS: AtomicU32 = AtomicU32::new(0);
+
+/// The track of the tests.
+const TRACK: TrackId = TrackId::from_raw(0);
+
+/// A world of the main track, empty.
+fn world() -> Result<World, Box<dyn Error>> {
+    let rules = EcsRules::with_rules(EcsFacts {
+        l1d_bytes: Some(128 * 1024),
+        page_bytes: 4 * 1024,
+        allowed_bytes: 16 << 30,
+        returns_to_system: true,
+        memory_budget_bytes: 8 << 30,
+        max_backlog_ticks: 16,
+        step_nanos: 8_333_333,
+    });
+    Ok(World::new(&TypeRegistry::new().freeze()?, &rules)?)
+}
+
+/// The module running over the endpoint of a test, told of its settings as node S3 tells it:
+/// at its installation and at each change of `link.*`, every field marked. Dropped, it stops
+/// the endpoint, as the module stopped does.
+struct Told {
+    running: Box<dyn RunningModule>,
+    world: World,
+    every: FieldBits,
+}
+
+impl Told {
+    /// The module running over `endpoint`.
+    fn over(endpoint: &Endpoint) -> Result<Self, Box<dyn Error>> {
+        Ok(Self {
+            running: crate::module::running_over(endpoint.handle()),
+            world: world()?,
+            every: FieldBits::all(LinkSettings::DECL.settings.len()),
+        })
+    }
+
+    /// Tells the module that `link.*` holds `settings`, every field marked.
+    fn tell(&mut self, settings: &LinkSettings) {
+        let mut ctx = ServiceContext {
+            track: TRACK,
+            world: &mut self.world,
+        };
+        self.running
+            .settings_changed(LinkSettings::DECL, &self.every, settings, &mut ctx);
+    }
+}
 
 /// The facts of the host of the tests.
 fn host() -> HostFacts {
@@ -149,11 +199,27 @@ struct Opened {
 
 /// Opens an endpoint of `registry` with `settings`, its folder set to one of the test's own,
 /// its loop borrowed from a doorbell of its own, whose waker the registry holds.
-fn open(registry: Arc<Registry>, mut settings: LinkSettings) -> Result<Opened, Box<dyn Error>> {
+fn open(registry: Arc<Registry>, settings: LinkSettings) -> Result<Opened, Box<dyn Error>> {
     let scratch = Scratch::new(&format!("e{}", FOLDERS.fetch_add(1, Ordering::Relaxed)))?;
-    settings.socket_dir = scratch
-        .0
-        .join(crate::ENGINE_SUBDIR)
+    let doorbell = LinkDoorbell::new()?;
+    doorbell.install_in(&registry)?;
+    let endpoint = open_in_folder(registry, settings, &doorbell, &scratch)?;
+    Ok(Opened {
+        endpoint,
+        doorbell,
+        scratch,
+    })
+}
+
+/// Opens an endpoint of `registry` with `settings`, its folder set to `scratch`, its loop
+/// borrowed from `doorbell`.
+fn open_in_folder(
+    registry: Arc<Registry>,
+    mut settings: LinkSettings,
+    doorbell: &LinkDoorbell,
+    scratch: &Scratch,
+) -> Result<Endpoint, Box<dyn Error>> {
+    settings.socket_dir = private_dir(scratch)
         .to_str()
         .ok_or("the temporary folder is not text")?
         .to_owned();
@@ -161,14 +227,24 @@ fn open(registry: Arc<Registry>, mut settings: LinkSettings) -> Result<Opened, B
         kind: "game".to_owned(),
         project: "demo".to_owned(),
     };
-    let doorbell = LinkDoorbell::new()?;
-    doorbell.install_in(&registry)?;
-    let endpoint = Endpoint::open_in(registry, &settings, &description, &doorbell, &scratch.0)?;
-    Ok(Opened {
-        endpoint,
+    Ok(Endpoint::open_in(
+        registry,
+        &settings,
+        &description,
         doorbell,
-        scratch,
-    })
+        &scratch.0,
+    )?)
+}
+
+/// The private folder of the endpoint of a test in `scratch`.
+fn private_dir(scratch: &Scratch) -> PathBuf {
+    scratch.0.join(crate::ENGINE_SUBDIR)
+}
+
+/// The announcement an endpoint wrote in the private folder `dir`, read from its file.
+fn announced_in(dir: &std::path::Path) -> Result<HostAnnouncement, Box<dyn Error>> {
+    let path = dir.join(format!("h{}.json", std::process::id()));
+    Ok(HostAnnouncement::read(&path)?)
 }
 
 /// Serves `registry` with `settings` (its folder set to one of the test's own), after `adjust`
@@ -210,7 +286,7 @@ struct Stepped {
     /// the wait of a turn.
     doorbell: LinkDoorbell,
     // Declared last: the folder goes once the endpoint is gone.
-    _scratch: Scratch,
+    scratch: Scratch,
 }
 
 impl Stepped {
@@ -232,13 +308,44 @@ impl Stepped {
             events: mio::Events::with_capacity(EVENTS_OF_A_TURN),
             token,
             doorbell,
-            _scratch: scratch,
+            scratch,
         })
     }
 
     /// A raw socket to the endpoint, its reads bounded.
     fn raw(&self) -> Result<UnixStream, Box<dyn Error>> {
         raw(self.endpoint.announcement())
+    }
+
+    /// The announcement its endpoint wrote, read from its file.
+    fn announced(&self) -> Result<HostAnnouncement, Box<dyn Error>> {
+        announced_in(&private_dir(&self.scratch))
+    }
+
+    /// The endpoint of the next life, as a switch-on after a switch-off makes it: this one
+    /// ended, the next opened with `settings` on `registry`, the same doorbell and folder.
+    fn restarted(
+        self,
+        registry: Arc<Registry>,
+        settings: LinkSettings,
+    ) -> Result<Self, Box<dyn Error>> {
+        let Self {
+            endpoint,
+            events,
+            doorbell,
+            scratch,
+            ..
+        } = self;
+        drop(endpoint);
+        let endpoint = open_in_folder(registry, settings, &doorbell, &scratch)?;
+        let token = endpoint.announcement().read_token()?;
+        Ok(Self {
+            endpoint,
+            events,
+            token,
+            doorbell,
+            scratch,
+        })
     }
 
     /// One turn at `now` that takes what is there, without waiting.
@@ -501,6 +608,16 @@ fn welcomed(stream: &mut impl std::io::Read) -> Result<(u32, bool), Box<dyn Erro
         ToClient::Welcome {
             source, resumed, ..
         } => Ok((source, resumed)),
+        other => Err(format!("{other:?}").into()),
+    }
+}
+
+/// What `message` says: the call it answers, and its envelope, or the code and the text of its
+/// refusal.
+fn answer_of(message: &[u8]) -> Result<(Option<u64>, String), Box<dyn Error>> {
+    match wire::read_to_client(message)? {
+        ToClient::Answer { id, envelope } => Ok((Some(id), text(envelope)?.to_owned())),
+        ToClient::Refused { id, code, message } => Ok((id, format!("{code}: {message}"))),
         other => Err(format!("{other:?}").into()),
     }
 }

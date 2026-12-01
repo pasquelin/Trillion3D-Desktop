@@ -1,7 +1,8 @@
 //! The settings `link.*` (docs/design/commandes.md §9.4): declared here, by the derivation of
 //! `t3dd_settings`, each default and each bound written once, in the attributes of its field.
-//! The module inscribes the set; the endpoint reads its values when it opens, and the ones
-//! that take effect for the next connections or the next message while it serves.
+//! The module inscribes the set; the endpoint reads its values when it opens. While it serves,
+//! the values that take effect without a restart reach its loop through atomic words, written
+//! by the module when the set changes; the others wait for the module to start again.
 
 use std::path::PathBuf;
 
@@ -11,7 +12,8 @@ use t3dd_command::{Effect, Grants};
 use t3dd_reflect::{Reflect, Reflected as _, value_as};
 use t3dd_settings::fact_names::USER_RUNTIME_DIR;
 use t3dd_settings::{
-    CombinationError, FactView, SettingChoice, SettingList, SettingSetValue, SettingValue, Settings,
+    CombinationError, FactView, SettingChoice, SettingList, SettingSetValue, SettingType,
+    SettingValue, Settings, choice_value,
 };
 
 /// Fixed (format): the folder of the engine under the folder of run of the user (§3.9.1).
@@ -176,6 +178,87 @@ const LINK_SCOPE_CHOICES: u32 = choices(LinkScope::TYPE_DESC.variants.len());
 const TERMINAL_SCOPE_CHOICES: u32 = choices(TerminalScope::TYPE_DESC.variants.len());
 /// The most classes `link.confirm_classes` holds: one of each of its choices.
 const LINK_CLASS_CHOICES: u32 = choices(LinkClass::TYPE_DESC.variants.len());
+
+/// Fixed (structure): the bits of one list of scopes in the word of the scopes, each choice
+/// at the rank of its declaration; every list holds in them.
+const LIST_BITS: u32 = 8;
+/// Fixed (structure): the first bit of `link.grants` in the word of the scopes.
+const GRANTS_AT: u32 = 0;
+/// Fixed (structure): the first bit of `link.terminal_grants` in the word of the scopes.
+const TERMINAL_GRANTS_AT: u32 = GRANTS_AT + LIST_BITS;
+/// Fixed (structure): the first bit of `link.confirm_classes` in the word of the scopes.
+const CONFIRM_CLASSES_AT: u32 = TERMINAL_GRANTS_AT + LIST_BITS;
+
+const _: () = assert!(
+    LINK_SCOPE_CHOICES <= LIST_BITS
+        && TERMINAL_SCOPE_CHOICES <= LIST_BITS
+        && LINK_CLASS_CHOICES <= LIST_BITS
+        && CONFIRM_CLASSES_AT + LIST_BITS <= u64::BITS
+);
+
+/// The three sets of scopes of a connection — `link.grants`, `link.terminal_grants`,
+/// `link.confirm_classes` — in one word, each choice its bit by the rank of its declaration
+/// from the first bit of its list: what one atomic word carries from the settings to the loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScopeWord(u64);
+
+impl ScopeWord {
+    /// The word of the scopes of `settings`: a walk of its three lists, nothing copied.
+    pub(crate) fn of(settings: &LinkSettings) -> Self {
+        Self(
+            list_bits(settings.grants.values(), GRANTS_AT)
+                | list_bits(settings.terminal_grants.values(), TERMINAL_GRANTS_AT)
+                | list_bits(settings.confirm_classes.values(), CONFIRM_CLASSES_AT),
+        )
+    }
+
+    /// The word whose bits are `bits`.
+    pub(crate) const fn from_bits(bits: u64) -> Self {
+        Self(bits)
+    }
+
+    /// Its bits.
+    pub(crate) const fn bits(self) -> u64 {
+        self.0
+    }
+
+    /// The scopes of a connection: those of a terminal when `terminal`, the others otherwise;
+    /// the classes confirmed that are not granted wait for a person. `approve` comes only with
+    /// a terminal.
+    pub(crate) fn grants(self, terminal: bool) -> Grants {
+        let mut grants = Grants::NONE;
+        for class in self.choices::<LinkClass>(CONFIRM_CLASSES_AT) {
+            grants = grants.under_confirmation(class.effect());
+        }
+        if terminal {
+            for scope in self.choices::<TerminalScope>(TERMINAL_GRANTS_AT) {
+                grants = scope.add_to(grants);
+            }
+        } else {
+            for scope in self.choices::<LinkScope>(GRANTS_AT) {
+                grants = scope.as_terminal().add_to(grants);
+            }
+        }
+        grants
+    }
+
+    /// The choices of the list whose first bit is `first`.
+    fn choices<T: SettingType>(self, first: u32) -> impl Iterator<Item = T> {
+        (0..LIST_BITS)
+            .filter(move |rank| (self.0 >> (first + rank)) & 1 == 1)
+            .filter_map(|rank| T::from_value(&choice_value(usize::try_from(rank).ok()?)).ok())
+    }
+}
+
+/// The bits of a list of choices whose first bit is `first`.
+fn list_bits(values: &[SettingValue], first: u32) -> u64 {
+    values.iter().fold(0, |bits, value| match value {
+        SettingValue::Choice(rank) if u32::from(*rank) < LIST_BITS => {
+            bits | (1 << (first + u32::from(*rank)))
+        }
+        _ => bits,
+    })
+}
 
 /// `link.socket_buffer_bytes`, as a refusal of the check of the set names it.
 const SOCKET_BUFFER_SETTING: &[&str] = &["link.socket_buffer_bytes"];
@@ -387,19 +470,6 @@ impl LinkSettings {
     /// the classes of `link.confirm_classes` that are not granted wait for a person. `approve`
     /// comes only with a terminal, by `link.terminal_grants`.
     pub fn grants_of(&self, terminal: bool) -> Grants {
-        let mut grants = Grants::NONE;
-        for class in self.confirm_classes.iter() {
-            grants = grants.under_confirmation(class.effect());
-        }
-        if terminal {
-            for scope in self.terminal_grants.iter() {
-                grants = scope.add_to(grants);
-            }
-        } else {
-            for scope in self.grants.iter() {
-                grants = scope.as_terminal().add_to(grants);
-            }
-        }
-        grants
+        ScopeWord::of(self).grants(terminal)
     }
 }

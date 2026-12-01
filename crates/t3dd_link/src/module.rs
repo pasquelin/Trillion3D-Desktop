@@ -1,6 +1,8 @@
 //! The module `link` (docs/design/commandes.md §3.1.1, §3.2, §5): the entry point of a host as
 //! a feature a project chooses. It declares its settings and its codes; its preparation, off
-//! the frame, opens the endpoint and starts its one thread; its stop asks that thread to end.
+//! the frame, opens the endpoint and starts its one thread; a change of its settings gives the
+//! loop, through atomic words, the values that take effect without a restart; its stop asks
+//! that thread to end.
 //!
 //! Not chosen, the crate is not in the game. Chosen and switched off before any switch-on, it
 //! has made nothing: no thread, no socket, no file, no doorbell. Switched off after a
@@ -26,6 +28,7 @@ use t3dd_module::{
     ServiceContext, StartOutput, StopContext,
 };
 use t3dd_reflect::value_as;
+use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 use t3dd_tasks::{CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, TaskError};
 
 use crate::doorbell::LinkDoorbell;
@@ -206,18 +209,43 @@ impl PreparedModule for Prepared {
         _output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
         Ok(Box::new(Running {
-            _serving: self.serving,
+            serving: self.serving,
         }))
     }
 }
 
 /// The module running: its endpoint, stopped with it.
 struct Running {
-    _serving: Serving,
+    serving: Serving,
+}
+
+/// The module running over the endpoint of `handle`, for the tests that tell it of its
+/// settings as node S3 does.
+#[cfg(all(test, unix))]
+pub(crate) fn running_over(handle: EndpointHandle) -> Box<dyn RunningModule> {
+    Box::new(Running {
+        serving: Serving(handle),
+    })
 }
 
 impl RunningModule for Running {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    /// The set `link.*` changed, or the module was installed (every field marked): the values
+    /// that take effect without a restart go to the words the loop reads, those that differ
+    /// alone, and the loop is rung only when one did; the others wait for the module to start
+    /// again. No lock, no allocation.
+    fn settings_changed(
+        &mut self,
+        _set: &'static SettingSetDecl,
+        _changed: &FieldBits,
+        values: &dyn SettingSetValue,
+        _ctx: &mut ServiceContext<'_>,
+    ) {
+        if let Some(settings) = value_as::<LinkSettings>(values) {
+            self.serving.0.set_live(settings);
+        }
+    }
 
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
         // The endpoint stops as the module drops.

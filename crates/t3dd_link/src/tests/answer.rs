@@ -203,34 +203,46 @@ fn the_client_refuses_a_message_past_the_announced_bound() -> Outcome {
     Ok(())
 }
 
+/// `link.max_message_bytes` changed while the module runs waits for it to start again: no word
+/// of the loop changes and nothing rings; the announcement every client read, in the endpoint
+/// and in its file, keeps the bound of the opening, and the endpoint serves by it. The next
+/// life, opened as a switch-on does with the settings it reads, writes the new bound.
 #[test]
-fn a_bound_posted_waits_for_the_reload() -> Outcome {
+fn a_reload_link_setting_waits_for_the_restart() -> Outcome {
     let opened = LinkSettings::default();
     let (registry, _jobs) = probe::registry()?;
-    let mut stepped = Stepped::open_on(registry, opened.clone())?;
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), opened.clone())?;
+    let mut told = Told::over(&stepped.endpoint)?;
     let mut raw = stepped.raw()?;
     send_raw(&mut raw, &hello(&stepped.token))?;
     let start = Instant::now();
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
-    // A bound lower posted and taken: the announcement every client read still says the
-    // bound of the opening, and the endpoint keeps it.
-    let lowered = LinkSettings {
-        max_message_bytes: SMALL_BOUND,
-        ..opened
-    };
-    stepped.endpoint.handle().post_settings(&lowered);
-    stepped.turn_until(start, |endpoint| endpoint.settings_taken() == 1)?;
+    let lowered = small();
+    told.tell(&lowered);
+    assert_eq!(stepped.endpoint.hot_changes_written(), 0);
     assert_eq!(
         stepped.endpoint.announcement().max_message_bytes,
         opened.max_message_bytes
     );
-    // A call, and its answer, both past the bound posted and under the one announced: served,
-    // its answer longer than the bound posted, where a refusal is a short sentence.
+    assert_eq!(
+        stepped.announced()?.max_message_bytes,
+        opened.max_message_bytes
+    );
+    // A call, and its answer, both past the bound told and under the one announced: served,
+    // its answer longer than the bound told, where a refusal is a short sentence.
     let past = usize::try_from(SMALL_BOUND)?;
     let args = format!(r#"{{"bytes":{past}{}}}"#, " ".repeat(past));
     let mut call = Vec::new();
     push_call(&mut call, 1, "probe.text.get", &args);
     assert!(read_while_turning(&mut stepped, &raw, call, 1, start)? > past);
     drop(raw);
+    // Switched off, then on: the next life writes the new bound.
+    drop(told);
+    let restarted = stepped.restarted(registry, lowered)?;
+    assert_eq!(
+        restarted.endpoint.announcement().max_message_bytes,
+        SMALL_BOUND
+    );
+    assert_eq!(restarted.announced()?.max_message_bytes, SMALL_BOUND);
     Ok(())
 }
