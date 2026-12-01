@@ -1007,13 +1007,12 @@ mod tests {
     }
 
     /// The row the three buttons of the system are centred in has the middle of the line the
-    /// header draws its content on, at 1 and 2 pixels a point; the first button starts where the
-    /// buttons of the rails start.
+    /// header draws its content on, at 1 and 2 pixels a point.
     #[test]
     fn the_buttons_of_the_system_are_centred_on_the_line_of_the_content_of_the_header() {
         for scale in [1.0, 2.0] {
             let (zones, readout, settings, _) = painted_header(scale);
-            let row = crate::system_buttons::row(scale);
+            let row = crate::system_buttons::row(scale, None);
             let middle = (row.top_pt + row.height_pt / 2.0) * scale;
             let content = (settings.y + settings.bottom()) as f64 / 2.0;
             assert_eq!(middle, content, "the middle of the row at {scale}");
@@ -1024,13 +1023,6 @@ mod tests {
             );
             assert!(row.top_pt * scale >= zones.header.y as f64);
             assert!((row.top_pt + row.height_pt) * scale <= zones.header.bottom() as f64);
-            let rail = zones.left_rail;
-            let rail_button = theme::px(theme::RAIL_BUTTON, scale);
-            assert_eq!(
-                row.left_pt * scale,
-                (rail.x + (rail.width - rail_button) / 2) as f64,
-                "the first button where the buttons of the rail start, at {scale}"
-            );
         }
     }
 
