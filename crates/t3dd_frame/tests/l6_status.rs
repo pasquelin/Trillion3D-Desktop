@@ -10,8 +10,11 @@
 )]
 mod l2_common;
 
+#[path = "l2_common/rest.rs"]
+mod rest;
+
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use t3dd_base::{
     HostKind, HostProfile, NanoDuration, Nanos, Rate, SessionSeed, TickIndex, TrackId,
@@ -25,19 +28,17 @@ use t3dd_frame::commands::{
     FRAME_SET, FrameStatus, StatusBoard, StatusReader, TrackEntry, TrackList,
 };
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorWaiter, FrameSettings, ImageReport, ImageRequest, ImageRequestHandle,
-    LatenessReader, LatenessWindow, LotKind, MAIN_OUTPUT, OutputId, OutputStage, ParkWaiter,
-    WaitMethod, WaitPrecision, WakeCause, WakeHandle,
+    ConductorDrive, ConductorWaiter, FrameSettings, LatenessReader, LatenessWindow, LotKind,
+    MAIN_OUTPUT, OutputId, ParkWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle,
 };
 use t3dd_frame::track::{SimTrack, TrackGroup, TrackState, codes as track_codes};
-use t3dd_settings::PublishedCopies;
-use t3dd_tasks::GraphSlot;
 
 use l2_common::settings::key;
 use l2_common::{
     INNER_LIMIT, ImageProbe, MS, Probe, Rig, STEP_120, TestStage, config, idle_service,
     image_graph, wakes, within, within_alone,
 };
+use rest::{Relay, WaitsSeen, seen_rig};
 
 /// The steps each track plays before the state is read.
 const STEPS: u64 = 12;
@@ -86,81 +87,20 @@ impl ConductorWaiter for OutsideWaiter {
     }
 }
 
-/// What the waits of the conductor's own loop say, read from the test's other thread.
-#[derive(Default)]
-struct Waits {
-    /// Inside a wait without a deadline: at rest, or waiting for a lot.
-    resting: AtomicBool,
+/// Lets the loop of the test of the rest go when the steps of the test end, done or not: its
+/// images are no longer held and its waits no longer held at the gate. Dropped with the steps,
+/// once the stop is asked: a test whose step never comes drains its loop and fails with its own
+/// message, at its own bound.
+struct LetGo {
+    images: Arc<ImageProbe>,
+    waits: Arc<WaitsSeen>,
 }
 
-/// A park of the conductor's thread that says when it waits without a deadline.
-struct RestWaiter {
-    inner: ParkWaiter,
-    waits: Arc<Waits>,
-}
-
-impl ConductorWaiter for RestWaiter {
-    fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
-        self.waits
-            .resting
-            .store(deadline.is_none(), Ordering::Release);
-        let cause = self.inner.wait_until(deadline);
-        self.waits.resting.store(false, Ordering::Release);
-        cause
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        self.images.hold.store(false, Ordering::Release);
+        self.waits.gate.store(false, Ordering::SeqCst);
     }
-
-    fn wake_handle(&self) -> WakeHandle {
-        self.inner.wake_handle()
-    }
-
-    fn precision(&self) -> WaitPrecision {
-        self.inner.precision()
-    }
-
-    fn lateness(&self) -> LatenessReader {
-        self.inner.lateness()
-    }
-}
-
-/// A stage that draws only when the system asks it and, once armed, asks the system's route
-/// for an image of every stage while the conductor asks it for its own: a request after the
-/// cycle read the summary, before the conductor goes to rest.
-struct Relay {
-    graph: GraphSlot,
-    requests: ImageRequestHandle,
-    armed: Arc<AtomicBool>,
-    pending: bool,
-}
-
-impl OutputStage for Relay {
-    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
-        if self.armed.swap(false, Ordering::AcqRel) {
-            self.requests.request_all();
-        }
-        core::mem::take(&mut self.pending).then_some(ImageRequest {
-            redraw: true,
-            ..ImageRequest::at(now)
-        })
-    }
-
-    fn next_due(&self) -> Option<Nanos> {
-        // Due at once while asked; otherwise only on news.
-        self.pending.then_some(Nanos(0))
-    }
-
-    fn system_image_requested(&mut self) {
-        self.pending = true;
-    }
-
-    fn rate(&self) -> Option<Rate> {
-        None
-    }
-
-    fn graph(&self) -> GraphSlot {
-        self.graph
-    }
-
-    fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
 }
 
 /// The facts of the host of the tests.
@@ -784,45 +724,38 @@ fn status_board_sees_every_change() {
             "{\"track\":\"l6.paused\"}",
         );
         assert_eq!(gone.error_code(), Some(track_codes::UNKNOWN_TRACK));
+        // Its loop let go: nothing of it wakes the thread the loop at rest parks.
+        drop(scene);
         says_the_counts_of_the_rest();
     });
 }
 
-/// The two counts of the conductor's own loop at rest, each moved by its path, as
+/// `frame.status`, read now: the sleeps skipped and the lots out, as the last cycle wrote them.
+fn skipped_and_out(registry: &Registry) -> (u64, u64) {
+    let status: FrameStatus = result(registry, "frame.status", "{}");
+    (status.conductor.sleeps_skipped, status.conductor.in_flight)
+}
+
+/// The two counts of the conductor's own loop at rest, each moved by its path once, as
 /// `frame.status` says them: a request of an image that wakes the conductor at rest, and a
 /// sleep skipped because the system asked for an image between the cycle's reading of the
-/// requests and the rest.
+/// requests and the rest. Every image is held until the loop waits for it, so that no image
+/// comes back before a sleep: the one sleep skipped is the relay's. Exact as long as nothing but
+/// the test and its images wakes the loop (the program's other tests are kept away).
 fn says_the_counts_of_the_rest() {
-    let waits = Arc::new(Waits::default());
-    let settings = FrameSettings::default();
-    let window = wakes(settings.wait_precision_window);
-    let waiter_waits = Arc::clone(&waits);
-    let mut rig = Rig::with_waiter(
-        &config(2, None),
-        &settings,
-        ConductorDrive::Owned,
-        move |scheduler| {
-            Box::new(RestWaiter {
-                inner: ParkWaiter::new(scheduler.clock(), NanoDuration(0), window),
-                waits: waiter_waits,
-            })
-        },
-    );
+    let (mut rig, waits) = seen_rig("l6.resting");
     let (board, reader) = StatusBoard::new();
     rig.conductor.set_status_board(Some(Box::new(board)));
-    let registry = registry(Some(reader));
-    // One paused track: at rest from the start.
-    let probe = Arc::new(Probe::default());
-    let service = idle_service(&rig.scheduler);
-    rig.add_track("l6.resting", Rate::whole(120), true, &probe, service);
+    let registry = Arc::new(registry(Some(reader)));
     let images = Arc::new(ImageProbe::default());
     let armed = Arc::new(AtomicBool::new(false));
-    let relay = Relay {
-        graph: rig.install(image_graph(&rig.scheduler, &images)),
-        requests: rig.conductor.image_requests(),
-        armed: Arc::clone(&armed),
-        pending: false,
-    };
+    // Asked by the system, it draws; armed, it asks for an image of every stage, its own.
+    let relay = Relay::new(
+        rig.install(image_graph(&rig.scheduler, &images)),
+        rig.conductor.image_requests(),
+        None,
+        Arc::clone(&armed),
+    );
     if let Err(error) =
         rig.conductor
             .add_output_stage(&rig.scheduler, key("relay"), Box::new(relay))
@@ -832,33 +765,62 @@ fn says_the_counts_of_the_rest() {
     let requests = rig.conductor.image_requests();
     let step = Arc::new(AtomicU8::new(0));
     let said = Arc::clone(&step);
-    let drawn = Arc::clone(&images);
-    // The image the first request asks is held until the loop waits for it: the request of
-    // the relay then comes at a cycle with nothing out, the cycle that takes that image back.
+    let watched = Arc::clone(&registry);
+    // The sleeps skipped before the request, as the board said them at rest.
+    let skipped_before = Arc::new(AtomicU64::new(u64::MAX));
+    let before = Arc::clone(&skipped_before);
+    let let_go = LetGo {
+        images: Arc::clone(&images),
+        waits,
+    };
     images.hold.store(true, Ordering::Release);
     rig.run_until(INNER_LIMIT / 2, move || {
+        let (drawn, seen) = (&let_go.images, &let_go.waits);
         match said.load(Ordering::Acquire) {
-            // At rest: a request of the system wakes the conductor.
-            0 if waits.resting.load(Ordering::Acquire) => {
-                requests.request_all();
-                said.store(1, Ordering::Release);
+            // At rest, and held there until the request is raised, whatever else wakes the
+            // loop: the gate closed before the rest is read, so that a loop seen resting has
+            // not left the rest when the request comes, and the request wakes it.
+            0 => {
+                seen.gate.store(true, Ordering::SeqCst);
+                if seen.resting.load(Ordering::SeqCst) {
+                    before.store(skipped_and_out(&watched).0, Ordering::Release);
+                    requests.request_all();
+                    said.store(1, Ordering::Release);
+                }
+                seen.gate.store(false, Ordering::SeqCst);
             }
-            // The image it asked drawn and held, the loop waiting for it: the relay armed,
-            // the image let go.
-            1 if drawn.images_count() >= 1 && waits.resting.load(Ordering::Acquire) => {
+            // The image it asked drawn and held, the loop waiting for it: the relay armed, the
+            // gate closed so that the loop holds once the image wakes it, the image let go.
+            1 if drawn.images_count() >= 1 && seen.resting.load(Ordering::SeqCst) => {
                 armed.store(true, Ordering::Release);
+                seen.gate.store(true, Ordering::SeqCst);
                 drawn.hold.store(false, Ordering::Release);
                 said.store(2, Ordering::Release);
             }
-            // The image the relay asked drawn too.
-            2 if drawn.done.load(Ordering::Acquire) >= 2 => said.store(3, Ordering::Release),
+            // The image ended and the loop held at the end of its wait: the next image held
+            // too, then the loop let go. Its cycle takes the image back and the relay asks for
+            // an image: the sleep after that cycle is skipped, and the next cycle draws it.
+            2 if drawn.done.load(Ordering::Acquire) >= 1 && seen.held.load(Ordering::Acquire) => {
+                drawn.hold.store(true, Ordering::Release);
+                seen.gate.store(false, Ordering::SeqCst);
+                said.store(3, Ordering::Release);
+            }
+            // The image the relay asked drawn and held, the loop waiting for it: let go.
+            3 if drawn.images_count() >= 2 && seen.resting.load(Ordering::SeqCst) => {
+                drawn.hold.store(false, Ordering::Release);
+                said.store(4, Ordering::Release);
+            }
+            // That image taken back by a cycle of the loop: nothing out when it stops.
+            4 if drawn.done.load(Ordering::Acquire) >= 2 && skipped_and_out(&watched).1 == 0 => {
+                said.store(5, Ordering::Release);
+            }
             _ => {}
         }
-        said.load(Ordering::Acquire) == 3
+        said.load(Ordering::Acquire) == 5
     });
     assert_eq!(
         step.load(Ordering::Acquire),
-        3,
+        5,
         "the test stopped before its end: a request never served"
     );
     // A cycle by hand, once the loop ended, writes the board after its last sleep.
@@ -866,7 +828,12 @@ fn says_the_counts_of_the_rest() {
     rig.settle(now);
     let status = rig.conductor.status();
     assert_eq!(status.system_image_wakes, 1, "the request at rest woke it");
-    assert!(status.sleeps_skipped >= 1, "{status:?}");
+    let before = skipped_before.load(Ordering::Acquire);
+    assert_eq!(
+        status.sleeps_skipped,
+        before + 1,
+        "the relay's request skipped one sleep: {status:?}"
+    );
     let said: FrameStatus = result(&registry, "frame.status", "{}");
     assert_eq!(said.conductor.system_image_wakes, status.system_image_wakes);
     assert_eq!(said.conductor.sleeps_skipped, status.sleeps_skipped);
