@@ -846,6 +846,24 @@ fn view_keeps_its_resource_and_heap_its_placed_resources() {
 }
 
 #[test]
+fn the_resources_not_resident_are_counted_at_the_call() {
+    let watch = Arc::new(Watch::default());
+    let device = watched_device(&watch);
+    device
+        .create_buffer(&buffer_desc(4_096), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    device
+        .create_texture(&texture_desc(4), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    assert_eq!(device.awaiting_residency(), 0);
+    // Their memory not resident yet: both are counted, at the call, by a walk of their slots.
+    watch.unready.store(true, Ordering::Relaxed);
+    assert_eq!(device.awaiting_residency(), 2);
+    watch.unready.store(false, Ordering::Relaxed);
+    assert_eq!(device.awaiting_residency(), 0);
+}
+
+#[test]
 fn a_view_of_a_buffer_not_ready_is_refused() {
     let watch = Arc::new(Watch::default());
     let device = watched_device(&watch);
