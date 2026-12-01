@@ -1409,7 +1409,17 @@ fn on_disk(
     roots: &[(crate::persist::StorageRoot, std::path::PathBuf)],
     sets: &[&'static CommandSet],
 ) -> Result<Registry, Box<dyn std::error::Error>> {
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    on_disk_with(roots, sets, &settings())
+}
+
+/// A registry over the files of `roots`, with the command sets `sets` and the settings
+/// `values`.
+fn on_disk_with(
+    roots: &[(crate::persist::StorageRoot, std::path::PathBuf)],
+    sets: &[&'static CommandSet],
+    values: &CommandSettingsValues,
+) -> Result<Registry, Box<dyn std::error::Error>> {
+    let mut builder = RegistryBuilder::new(DIRECTORY, values, host(true));
     builder.with_storage(Box::new(crate::persist::NativeFiles::new(roots.to_vec())));
     builder.add_set(&crate::commands::CORE_SET)?;
     for set in sets {
@@ -1582,6 +1592,74 @@ fn disk_a_dead_folder_adopted_resumed_given_back() -> Outcome {
         heir.checkpoints(&mut StorageCalls::immediate(heir.storage()))?
             .is_empty()
     );
+    Ok(())
+}
+
+#[test]
+fn a_panicking_resume_gives_its_point_its_place_and_its_folder_back() -> Outcome {
+    use crate::jobs::ResumePanic;
+    // Two places, the fewest a resume runs with: one for the job of the call `job.resume`
+    // (its files are reached in a job), one for the job resumed. A place lost by the panic,
+    // the next resume is refused `busy`.
+    let mut two = settings();
+    two.job_max_running = 2;
+    for at in [ResumePanic::AfterRead, ResumePanic::InArgs] {
+        let (_folder, roots) = disk("resume-panics");
+        let owner = on_disk(&roots, &[&DEMO_SET_OF])?;
+        let owner_runner = shared_runner(&owner);
+        let path = left_on_disk(&owner, &owner_runner, "demo.run")?;
+        let owner_lock = format!("{}.lock", owner.checkpoint_token);
+        drop(owner_runner);
+        drop(owner);
+        let heir = on_disk_with(&roots, &[&DEMO_SET_OF], &two)?;
+        let runner = shared_runner(&heir);
+        let resume = format!("{{\"id\":\"{}\"}}", path.relative);
+        let ask = || {
+            heir.call(&mut interface(), CallRequest::json("job.resume", &resume))
+                .ready()
+                .ok_or("now")
+        };
+        // The resume panics once, at `at`: its call is answered `internal`, the runner told.
+        let asked = ask()?;
+        heir.jobs.panic_once_at(at);
+        while runner.run_once(&heir) > 0 {}
+        let answers = drain(&heir);
+        assert_eq!(
+            answers
+                .iter()
+                .filter(|answer| answer.invocation == asked.invocation)
+                .map(|answer| (answer.status, answer.error_code()))
+                .collect::<Vec<_>>(),
+            [(Status::Failed, Some(crate::codes::INTERNAL))],
+            "{at:?}: {answers:?}"
+        );
+        assert_eq!(
+            runner
+                .panics_told
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "{at:?}"
+        );
+        // The same resume again: its point unmarked and its place given back, it starts the
+        // job, which ends done; the point erased, the folder adopted given back with its lock.
+        let again = ask()?;
+        while runner.run_once(&heir) > 0 {}
+        let ends = drain(&heir);
+        assert!(
+            again.error_code().is_none() && ends.iter().all(|end| end.error_code().is_none()),
+            "{at:?}: {again:?} {ends:?}"
+        );
+        assert!(
+            ends.iter().any(|end| end.status == Status::Done),
+            "{at:?}: {ends:?}"
+        );
+        assert!(
+            heir.checkpoints(&mut StorageCalls::immediate(heir.storage()))?
+                .is_empty(),
+            "{at:?}"
+        );
+        assert!(!root_files(&roots)?.contains(&owner_lock), "{at:?}");
+    }
     Ok(())
 }
 

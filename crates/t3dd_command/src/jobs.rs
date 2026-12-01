@@ -160,11 +160,26 @@ pub(crate) struct JobTable {
     /// before the task is kept aside.
     #[cfg(test)]
     pub(crate) before_paused_kept: std::sync::OnceLock<StepHook>,
+    /// For the tests: the moment a resume of a checkpoint panics, once, as the word of a
+    /// `ResumePanic`; zero, never.
+    #[cfg(test)]
+    resume_panics: AtomicU8,
 }
 
 /// A call a test places within a step of a job.
 #[cfg(test)]
 pub(crate) type StepHook = Box<dyn Fn(&Registry, JobId) + Send + Sync>;
+
+/// For the tests: where a resume of a checkpoint panics.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(crate) enum ResumePanic {
+    /// In the resume, right after the point is read.
+    AfterRead = 1,
+    /// At the head of the writing of the arguments of a job in JSON, wherever it is called.
+    InArgs = 2,
+}
 
 impl JobTable {
     /// Its places: one per job running or kept, what a list of one entry per job holds.
@@ -196,6 +211,26 @@ impl JobTable {
             running: AtomicU32::new(0),
             #[cfg(test)]
             before_paused_kept: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            resume_panics: AtomicU8::new(0),
+        }
+    }
+
+    /// For the tests: the next time a resume reaches `at`, it panics, once.
+    #[cfg(test)]
+    pub(crate) fn panic_once_at(&self, at: ResumePanic) {
+        self.resume_panics.store(at as u8, Ordering::Release);
+    }
+
+    /// For the tests: panics when a test chose `at`, and forgets the choice.
+    #[cfg(test)]
+    fn panic_if_chosen(&self, at: ResumePanic) {
+        if self
+            .resume_panics
+            .compare_exchange(at as u8, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            panic!("a resume of the test panics");
         }
     }
 
@@ -1153,13 +1188,32 @@ impl Registry {
         decl: &'static CommandDecl,
         resumed: (u32, Vec<u8>),
     ) {
+        // Written before the place is taken: the code of the command's type may panic, and a
+        // place reserved is never held by a local alone meanwhile.
+        let args_json = self.checkpoint_args(envelope, decl);
         match self.reserve_job(envelope.track) {
             Ok(place) => {
                 // Refused, the envelope says why; the state given back has nothing to keep.
-                let _given_back = self.launch_reserved(envelope, decl, place, resumed);
+                let _given_back = self.launch_reserved(envelope, decl, place, resumed, args_json);
             }
             Err(error) => envelope.fail(error),
         }
+    }
+
+    /// The arguments of the job of `envelope` in JSON, for its checkpoints only: written by
+    /// the code of the command's own type, which may panic, so always before a place
+    /// reserved is held by a local alone (§3.7.1).
+    fn checkpoint_args(&self, envelope: &Envelope, decl: &CommandDecl) -> Vec<u8> {
+        #[cfg(test)]
+        self.jobs.panic_if_chosen(ResumePanic::InArgs);
+        if decl.resumable != crate::decl::Resumable::Checkpoint {
+            return Vec::new();
+        }
+        envelope
+            .args
+            .as_deref()
+            .map(|args| serde_json::to_vec(&t3dd_reflect::ValueToSerde(args)).unwrap_or_default())
+            .unwrap_or_default()
     }
 
     /// Takes the place of a job before it starts, hidden until then: refused when nothing
@@ -1199,8 +1253,9 @@ impl Registry {
         decl: &'static CommandDecl,
         place: ReservedPlace,
         resumed: (u32, Vec<u8>),
+        args_json: Vec<u8>,
     ) -> Result<(), Vec<u8>> {
-        let ready = self.ready_job(envelope, decl, place, resumed)?;
+        let ready = self.ready_job(envelope, decl, place, resumed, args_json)?;
         self.launch_ready(ready).map_err(|refused| {
             let SpawnRefused { task, error } = *refused;
             envelope.status = Status::Failed;
@@ -1211,15 +1266,17 @@ impl Registry {
     }
 
     /// Readies the job of `envelope` in the place taken before, without starting it: the
-    /// task holds the job's own envelope, and `envelope` becomes its `pending`. With nothing
-    /// to run it, the place goes back free, the envelope says why, and the state it resumed
-    /// from is given back.
+    /// task holds the job's own envelope and its arguments in JSON, written before the place
+    /// was taken out of where it was held (`checkpoint_args`), and `envelope` becomes its
+    /// `pending`. With nothing to run it, the place goes back free, the envelope says why,
+    /// and the state it resumed from is given back.
     fn ready_job(
         &self,
         envelope: &mut Envelope,
         decl: &'static CommandDecl,
         place: ReservedPlace,
         resumed: (u32, Vec<u8>),
+        args_json: Vec<u8>,
     ) -> Result<ReadyJob, Vec<u8>> {
         if self.runner.get().is_none() {
             self.free_reserved_place(place);
@@ -1231,18 +1288,6 @@ impl Registry {
         if let (Some(slot), Some(command)) = (self.jobs.slot(id), envelope.command) {
             slot.command.store(command.0, Ordering::Release);
         }
-        // Its arguments in JSON, for its checkpoints only.
-        let args_json = if decl.resumable == crate::decl::Resumable::Checkpoint {
-            envelope
-                .args
-                .as_deref()
-                .map(|args| {
-                    serde_json::to_vec(&t3dd_reflect::ValueToSerde(args)).unwrap_or_default()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
         let mut job_envelope = envelope.hand_over();
         job_envelope.job = Some(id);
         job_envelope.stamp = None;
@@ -1309,6 +1354,8 @@ impl Registry {
         envelope: &mut Envelope,
         decl: &'static CommandDecl,
     ) -> Option<ReadyPrepared> {
+        // Written before the place is taken, as for any job.
+        let args_json = self.checkpoint_args(envelope, decl);
         let place = match self.reserve_job(envelope.track) {
             Ok(place) => place,
             Err(error) => {
@@ -1317,7 +1364,9 @@ impl Registry {
             }
         };
         let resumed = (0, Vec::new());
-        let ReadyJob { place, mut task } = self.ready_job(envelope, decl, place, resumed).ok()?;
+        let ReadyJob { place, mut task } = self
+            .ready_job(envelope, decl, place, resumed, args_json)
+            .ok()?;
         // Node S2 applies the call at its preparation, in this pass: its end is not applied
         // again.
         task.envelope.recorded = true;
@@ -1576,41 +1625,28 @@ impl Registry {
                     steps: None,
                     files: Some(&mut *task.control.storage),
                     invocation,
-                    spawned: task.envelope.spawned.take(),
+                    // What the handler keeps of the job it starts (its place, a refusal) stays
+                    // in the job's own envelope, for the next run of the call and for its end,
+                    // even through a panic.
+                    spawned: Some(&mut task.envelope.spawned),
                     dry_run: task.envelope.dry_run,
                     prepared: task.envelope.prepared.as_deref_mut(),
                 };
-                // What the handler keeps of the job it starts (its place, a refusal) is read
-                // back for the next run of the call.
-                let mut spawned = None;
                 let applied = match entry {
                     Entry::Persist(handler) => {
-                        let mut ctx = PersistCtx { site, world: None };
-                        let applied = handler(args, result, &mut ctx);
-                        spawned = ctx.site.spawned.take();
-                        applied
+                        handler(args, result, &mut PersistCtx { site, world: None })
                     }
                     Entry::Observe(handler) => {
-                        let mut ctx = ObserveCtx { site, world: None };
-                        let applied = handler(args, result, &mut ctx);
-                        spawned = ctx.site.spawned.take();
-                        applied
+                        handler(args, result, &mut ObserveCtx { site, world: None })
                     }
                     Entry::Control(handler) => {
-                        let mut ctx = ControlCtx { site, world: None };
-                        let applied = handler(args, result, &mut ctx);
-                        spawned = ctx.site.spawned.take();
-                        applied
+                        handler(args, result, &mut ControlCtx { site, world: None })
                     }
                     Entry::Destroy(handler) => {
-                        let mut ctx = DestroyCtx { site, world: None };
-                        let applied = handler(args, result, &mut ctx);
-                        spawned = ctx.site.spawned.take();
-                        applied
+                        handler(args, result, &mut DestroyCtx { site, world: None })
                     }
                     _ => Err(crate::gate::internal()),
                 };
-                task.envelope.spawned = spawned;
                 applied.map(|applied| {
                     unchanged = applied == crate::decl::Applied::Unchanged;
                     pending = applied == crate::decl::Applied::Pending;
@@ -2795,13 +2831,19 @@ impl Registry {
             spawned.resume = ResumeStep::Reserved(self.reserve_job(envelope.track)?);
         }
         let (decl, stage, state) = self.ready_to_resume(files, path, envelope)?;
+        #[cfg(test)]
+        self.jobs.panic_if_chosen(ResumePanic::AfterRead);
         if let ResumeStep::Reserved(_) = spawned.resume {
+            // Written while the place is still held where the resume stands: the code of the
+            // command's type may panic, and the end of the job then gives the place back.
+            let args_json = self.checkpoint_args(envelope, decl);
             let ResumeStep::Reserved(place) =
                 core::mem::replace(&mut spawned.resume, ResumeStep::Start)
             else {
                 return Err(crate::gate::internal());
             };
-            spawned.resume = match self.launch_reserved(envelope, decl, place, (stage, state)) {
+            let resumed = (stage, state);
+            spawned.resume = match self.launch_reserved(envelope, decl, place, resumed, args_json) {
                 Ok(()) => ResumeStep::Started(envelope.job.ok_or_else(crate::gate::internal)?),
                 Err(_) => ResumeStep::Refused(
                     envelope

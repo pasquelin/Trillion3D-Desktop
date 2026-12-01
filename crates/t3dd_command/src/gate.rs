@@ -1371,6 +1371,9 @@ impl Registry {
             return;
         };
         let mut warnings = Warnings::default();
+        // The caller of a job the handler starts, lent to the handler and read when the call
+        // goes on as a job.
+        let mut spawned = None;
         let site = CallSite {
             registry: self,
             track: envelope.track,
@@ -1381,12 +1384,10 @@ impl Registry {
             steps: None,
             files: None,
             invocation: envelope.invocation,
-            spawned: None,
+            spawned: Some(&mut spawned),
             dry_run: false,
             prepared: None,
         };
-        // The caller of a job the handler starts, read back when the call goes on as a job.
-        let mut spawned = None;
         // Whether the handler answered `pending` and left a wait that answers this call later
         // (`job.wait`, `event.read` with a duration): its `pending` then announces a second
         // answer. The waits of the source are read for a `pending` only: any other answer pays
@@ -1403,14 +1404,12 @@ impl Registry {
             Entry::Observe(handler) => {
                 let mut ctx = ObserveCtx { site, world: None };
                 let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
-                spawned = ctx.site.spawned.take();
                 answer_follows = follows(&outcome, &ctx.site);
                 outcome
             }
             Entry::Control(handler) => {
                 let mut ctx = ControlCtx { site, world: None };
                 let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
-                spawned = ctx.site.spawned.take();
                 answer_follows = follows(&outcome, &ctx.site);
                 outcome
             }
