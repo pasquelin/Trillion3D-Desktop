@@ -55,6 +55,12 @@ pub struct SettingsCatalog {
     /// reads it there, never from a second copy.
     ranges: Vec<core::ops::Range<usize>>,
     builds: u32,
+    /// The settings marked `admin`, made once here: what a prefix or `all` is compared with
+    /// at the gate, without a search of every setting.
+    marked: Box<[SettingKey]>,
+    /// What the derived defaults of the settings marked `admin` read: a fact simulated or
+    /// given back among them moves a marked setting.
+    marked_reads: Box<[&'static str]>,
 }
 
 impl SettingsCatalog {
@@ -62,12 +68,66 @@ impl SettingsCatalog {
     pub fn freeze(registry: &SettingsRegistry) -> Self {
         let mut builds = 0;
         let (schema, ranges) = build_schema(registry, &mut builds);
+        let index = registry.decl_index().clone();
+        let marked: Box<[SettingKey]> = (0..index.len())
+            .filter_map(crate::registry::key_at)
+            .filter(|key| index.decl(*key).is_some_and(|decl| decl.admin))
+            .collect();
+        let mut marked_reads: Vec<&'static str> = marked
+            .iter()
+            .filter_map(|key| match index.decl(*key).map(|decl| decl.default) {
+                Some(DefaultRule::Derived { reads, .. }) => Some(reads),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect();
+        marked_reads.sort_unstable();
+        marked_reads.dedup();
         Self {
-            index: registry.decl_index().clone(),
+            index,
             schema,
             ranges,
             builds,
+            marked,
+            marked_reads: marked_reads.into_boxed_slice(),
         }
+    }
+
+    /// The name of the setting marked `admin` that `name` names (by its name or a former name,
+    /// its address `@…` aside); none for another. A lookup in the frozen index: no lock, no
+    /// allocation.
+    pub(crate) fn marked_name(&self, name: &str) -> Option<&str> {
+        let bare = name.split_once('@').map_or(name, |(bare, _)| bare);
+        match self.index.lookup(bare) {
+            crate::index::Lookup::Found { key, .. } => self
+                .index
+                .decl(key)
+                .filter(|decl| decl.admin)
+                .map(|_| self.index.name(key)),
+            crate::index::Lookup::ModuleAbsent(_) | crate::index::Lookup::Unknown => None,
+        }
+    }
+
+    /// The names of the settings marked `admin`, in the order of the index.
+    pub(crate) fn marked_names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.marked.iter().map(|key| self.index.name(*key))
+    }
+
+    /// Whether the derived default of a setting marked `admin` reads the fact `fact`: by its
+    /// name, or by a family `a.*` it is under.
+    pub(crate) fn moves_a_marked_setting(&self, fact: &str) -> bool {
+        self.marked_reads
+            .iter()
+            .any(|read| match read.strip_suffix('*') {
+                Some(family) => fact.starts_with(family),
+                None => *read == fact,
+            })
+    }
+
+    /// Whether any derived default of a setting marked `admin` reads a fact or a setting.
+    pub(crate) fn marked_read_anything(&self) -> bool {
+        !self.marked_reads.is_empty()
     }
 
     /// The schema of `key` (JSON Schema 2020-12), as it lies in the full schema; `{}` for a
@@ -570,6 +630,9 @@ fn annotate(
     if decl.simulation {
         map.insert("x-t3dd-simulation".to_owned(), Value::from(true));
     }
+    if decl.admin {
+        map.insert("x-t3dd-admin".to_owned(), Value::from(true));
+    }
     if !decl.rebuilds.is_empty() {
         map.insert("x-t3dd-rebuilds".to_owned(), json!(decl.rebuilds));
     }
@@ -684,8 +747,9 @@ fn profile_schemas(
                 continue;
             };
             // A profile lies in a file of the project: a setting it sets takes a value from
-            // the project.
+            // the project. A setting marked `admin` takes no value from a profile.
             let member = info.decl.selects.is_none()
+                && !info.decl.admin
                 && info.decl.sources.contains(Source::Project)
                 && match selects {
                     Selects::Group(group) => info.group == GroupName::Named(group),
@@ -750,6 +814,11 @@ pub(crate) fn first_sentence(doc: &str) -> String {
 
 // ----- the page of the manual --------------------------------------------------------------
 
+/// Fixed (text): what the manual says under a setting marked `admin`, drawn from the mark,
+/// never copied by hand into a description.
+const ADMIN_SENTENCE: &str = " Writing it needs the scope admin; without it, a person confirms \
+                              each change at the moment it is asked.";
+
 /// The reference of the settings in the manual (`docs/manual/settings.md`), in Markdown, drawn
 /// from the full schema of `catalog`: one section per domain, one row per setting.
 pub fn settings_manual(catalog: &SettingsCatalog) -> String {
@@ -813,10 +882,12 @@ pub fn settings_manual(catalog: &SettingsCatalog) -> String {
             let description = field("description")
                 .and_then(Value::as_str)
                 .unwrap_or("No description.");
+            let marked = field("x-t3dd-admin").and_then(Value::as_bool) == Some(true);
             notes.push_str(&format!(
-                "- `{name}`: {} Why this default: {}\n",
+                "- `{name}`: {} Why this default: {}{}\n",
                 description.split_whitespace().collect::<Vec<_>>().join(" "),
-                text("x-t3dd-default-origin")
+                text("x-t3dd-default-origin"),
+                if marked { ADMIN_SENTENCE } else { "" }
             ));
         }
         out.push('\n');

@@ -12,6 +12,7 @@ use t3dd_command::{CommandError, InvocationId, Plan};
 
 use crate::address::split_address;
 use crate::codes;
+use crate::commands::admin_writes::MarkedTargets;
 use crate::commands::answer::{
     ValueTexts, failure, named_keys, nothing_named, position_text, read_value, refusal_error,
     reload_text, target_text,
@@ -192,15 +193,49 @@ pub(crate) fn write_plan(
             position_text(registry, *position)
         ));
     }
-    let summary = match outcome.status {
+    let mut summary = match outcome.status {
         WriteStatus::Unchanged => format!("{}: stays {before}", args.name),
         WriteStatus::Done => format!("{}: {before} to {after}", args.name),
     };
+    // A setting marked `admin`: the person who confirms reads what it decides.
+    if let Some(info) = registry.info(key).filter(|info| info.decl.admin) {
+        let what = info
+            .leaf
+            .texts
+            .doc()
+            .map(crate::commands::catalog::first_sentence)
+            .unwrap_or_default();
+        summary.push_str(&format!("; {MARKED_ADMIN}: {}", info.decl.name));
+        if !what.is_empty() {
+            summary.push_str(&format!(", {what}"));
+        }
+    }
     Ok(Plan {
         summary,
         changes,
         ..Plan::default()
     })
+}
+
+/// Fixed (text): how a plan says that a call writes settings marked `admin`.
+const MARKED_ADMIN: &str = "marked admin, a person confirms it without the scope admin";
+
+/// What the plan of a write marked `admin` says beside its summary: the settings marked
+/// `admin` it touches (or the facts they read), so that the person who confirms decides on
+/// them and a caller can leave them out. Nothing for a write that touches none.
+pub(crate) fn mark_plan(
+    plan: &mut Plan,
+    commands: &t3dd_command::Registry,
+    targets: MarkedTargets<'_>,
+) {
+    let Ok(catalog) = crate::commands::answer::catalog(commands) else {
+        return;
+    };
+    let covered = targets.covered(catalog);
+    if !covered.is_empty() {
+        plan.summary
+            .push_str(&format!("; {MARKED_ADMIN}: {}", covered.join(", ")));
+    }
 }
 
 /// The clears `args` asks of `source`, in order: one per name, or the prefix, or all. A name

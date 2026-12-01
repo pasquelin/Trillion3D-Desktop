@@ -72,6 +72,11 @@ pub mod commands {
     };
 
     use crate::codes;
+    use crate::commands::admin_writes::{
+        MarkedTargets, fact_clear_check, fact_simulate_check, file_clear_check, import_check,
+        names, platform_clear_check, platform_set_check, project_set_check, save_check, saved,
+        session_clear_check, session_set_check, user_set_check,
+    };
     use crate::commands::answer::{
         catalog, failure, no_service, read_service, search as published_search,
     };
@@ -559,6 +564,7 @@ pub mod commands {
     /// plain text (`fast`, `24000/1001`), or `auto` for the rule of a derived default. Answers
     /// the state read back and the version the change goes out in.
     #[command(name = "setting.set", effect = control, scope = global,
+              checked_by = session_set_check,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
               errors = WRITE)]
     pub fn set(args: &SetArgs, result: &mut Written, ctx: &mut ControlCtx<'_>) -> HandlerResult {
@@ -589,6 +595,7 @@ pub mod commands {
 
     /// Remove settings from the session: by name, by prefix, or all; what was under shows.
     #[command(name = "setting.clear", effect = control, scope = global,
+              checked_by = session_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
               errors = READ)]
     fn clear(args: &NamesArgs, result: &mut Cleared, ctx: &mut ControlCtx<'_>) -> HandlerResult {
@@ -608,13 +615,16 @@ pub mod commands {
     /// The entries each clear would remove.
     #[plan]
     fn clear_plan(args: &NamesArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        read_service(ctx, |service| {
+        let mut plan = read_service(ctx, |service| {
             session::clear_plan(service.registry(), args, Source::Session)
-        })
+        })?;
+        session::mark_plan(&mut plan, ctx.registry(), names(args));
+        Ok(plan)
     }
 
     /// Replace facts of the machine for the session, to try another machine (development).
     #[command(name = "setting.fact.simulate", effect = control, scope = global,
+              checked_by = fact_simulate_check,
               example(args = r#"{"facts":[{"name":"memory.total_bytes","value":"4294967296"}]}"#),
               errors = FACTS)]
     fn fact_simulate(
@@ -637,13 +647,16 @@ pub mod commands {
         args: &FactSimulateArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        read_service(ctx, |service| {
+        let mut plan = read_service(ctx, |service| {
             session::simulate_plan(service.registry(), &args.facts)
-        })
+        })?;
+        session::mark_plan(&mut plan, ctx.registry(), MarkedTargets::Facts(&args.facts));
+        Ok(plan)
     }
 
     /// Give simulated facts back to the machine: those named, or all.
     #[command(name = "setting.fact.clear", effect = control, scope = global,
+              checked_by = fact_clear_check,
               example(args = "{}"))]
     fn fact_clear(
         args: &FactClearArgs,
@@ -662,9 +675,15 @@ pub mod commands {
     /// The facts given back and the settings that read them.
     #[plan]
     fn fact_clear_plan(args: &FactClearArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        read_service(ctx, |service| {
+        let mut plan = read_service(ctx, |service| {
             Ok(session::clear_facts_plan(service, &args.names))
-        })
+        })?;
+        session::mark_plan(
+            &mut plan,
+            ctx.registry(),
+            MarkedTargets::FactNames(&args.names),
+        );
+        Ok(plan)
     }
 
     // ----- S2, in the pass, the file of the player -----------------------------------------
@@ -674,7 +693,7 @@ pub mod commands {
     /// The file is written `setting.user_save_delay_ms` after the last change of the profile,
     /// its former version kept; `name@user:<profile>` writes a user profile.
     #[command(name = "setting.user.set", effect = persist, scope = global,
-              prepared_at_boundary = user_set_prepare,
+              prepared_at_boundary = user_set_prepare, checked_by = user_set_check,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
               errors = WRITE)]
     fn user_set(_args: &SetArgs, _ctx: &mut PersistCtx<'_>) -> Result<Written, CommandError> {
@@ -699,7 +718,7 @@ pub mod commands {
 
     /// Remove settings from the player's file: by name, by prefix, or all.
     #[command(name = "setting.user.clear", effect = persist, scope = global,
-              prepared_at_boundary = user_clear_prepare,
+              prepared_at_boundary = user_clear_prepare, checked_by = file_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
               errors = READ)]
     fn user_clear(_args: &NamesArgs, _ctx: &mut PersistCtx<'_>) -> Result<Cleared, CommandError> {
@@ -709,9 +728,11 @@ pub mod commands {
     /// The entries each clear would remove from the player's file.
     #[plan]
     fn user_clear_plan(args: &NamesArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        read_service(ctx, |service| {
+        let mut plan = read_service(ctx, |service| {
             session::clear_plan(service.registry(), args, Source::User)
-        })
+        })?;
+        session::mark_plan(&mut plan, ctx.registry(), names(args));
+        Ok(plan)
     }
 
     fn user_clear_prepare(
@@ -840,6 +861,7 @@ pub mod commands {
     #[command(name = "setting.project.set", effect = persist, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = project_set_prepare, applied_at_boundary = written_apply,
+              checked_by = project_set_check,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
               errors = AUTHOR_PROFILE)]
     fn project_set(
@@ -852,14 +874,13 @@ pub mod commands {
 
     /// The value written in the project.
     #[plan]
-    fn project_set_plan(
-        args: &ProjectSetArgs,
-        _ctx: &ObserveCtx<'_>,
-    ) -> Result<Plan, CommandError> {
-        file_plan(format!(
+    fn project_set_plan(args: &ProjectSetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let mut plan = file_plan(format!(
             "settings/project.toml: {} = {}",
             args.name, args.value
-        ))
+        ))?;
+        session::mark_plan(&mut plan, ctx.registry(), MarkedTargets::Name(&args.name));
+        Ok(plan)
     }
 
     fn project_set_prepare(
@@ -882,7 +903,7 @@ pub mod commands {
     #[command(name = "setting.project.clear", effect = persist, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = project_clear_prepare,
-              applied_at_boundary = project_clear_apply,
+              applied_at_boundary = project_clear_apply, checked_by = file_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
               errors = AUTHOR)]
     fn project_clear(
@@ -895,11 +916,13 @@ pub mod commands {
 
     /// The values removed from the project.
     #[plan]
-    fn project_clear_plan(args: &NamesArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        file_plan(format!(
+    fn project_clear_plan(args: &NamesArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let mut plan = file_plan(format!(
             "settings/project.toml: {} removed",
             names_text(args)
-        ))
+        ))?;
+        session::mark_plan(&mut plan, ctx.registry(), names(args));
+        Ok(plan)
     }
 
     fn project_clear_prepare(
@@ -937,7 +960,7 @@ pub mod commands {
     #[command(name = "setting.platform.set", effect = persist, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = platform_set_prepare,
-              applied_at_boundary = platform_set_apply,
+              applied_at_boundary = platform_set_apply, checked_by = platform_set_check,
               example(args = r#"{"platform":"small","name":"setting.list_page_size","value":"20"}"#),
               errors = AUTHOR_PLATFORM)]
     fn platform_set(
@@ -952,9 +975,11 @@ pub mod commands {
     #[plan]
     fn platform_set_plan(
         args: &PlatformSetArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        file_plan(format!("platform {}: {} written", args.platform, args.name))
+        let mut plan = file_plan(format!("platform {}: {} written", args.platform, args.name))?;
+        session::mark_plan(&mut plan, ctx.registry(), MarkedTargets::Name(&args.name));
+        Ok(plan)
     }
 
     fn platform_set_prepare(
@@ -977,7 +1002,7 @@ pub mod commands {
     #[command(name = "setting.platform.clear", effect = persist, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = platform_clear_prepare,
-              applied_at_boundary = platform_clear_apply,
+              applied_at_boundary = platform_clear_apply, checked_by = platform_clear_check,
               example(args = r#"{"platform":"small","names":["setting.list_page_size"]}"#),
               errors = AUTHOR_PLATFORM)]
     fn platform_clear(
@@ -992,9 +1017,15 @@ pub mod commands {
     #[plan]
     fn platform_clear_plan(
         args: &PlatformClearArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        file_plan(format!("platform {}: entries removed", args.platform))
+        let mut plan = file_plan(format!("platform {}: entries removed", args.platform))?;
+        session::mark_plan(
+            &mut plan,
+            ctx.registry(),
+            MarkedTargets::PlatformClear(args),
+        );
+        Ok(plan)
     }
 
     fn platform_clear_prepare(
@@ -1385,6 +1416,7 @@ pub mod commands {
     #[command(name = "setting.save", effect = persist, phase = background, scope = global,
               priority = interactive,
               prepared_at_boundary = save_prepare, applied_at_boundary = save_apply,
+              checked_by = save_check,
               example(args = r#"{"all":true,"to":"user"}"#),
               errors = AUTHOR_PLATFORM)]
     fn save(
@@ -1397,13 +1429,15 @@ pub mod commands {
 
     /// The values moved and the file written.
     #[plan]
-    fn save_plan(args: &SaveArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    fn save_plan(args: &SaveArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let to = match args.to {
             SaveTarget::User => "user",
             SaveTarget::Project => "project",
             SaveTarget::Platform => "platform",
         };
-        file_plan(format!("moves values of the session to the {to} file"))
+        let mut plan = file_plan(format!("moves values of the session to the {to} file"))?;
+        session::mark_plan(&mut plan, ctx.registry(), saved(args));
+        Ok(plan)
     }
 
     fn save_prepare(
@@ -1522,6 +1556,7 @@ pub mod commands {
     #[command(name = "setting.import", effect = control, phase = background, scope = global,
               priority = interactive,
               prepared_at_boundary = import_prepare, applied_at_boundary = import_apply,
+              checked_by = import_check,
               example(args = r#"{"values":[{"name":"setting.list_page_size","value":"20"}]}"#),
               example(args = r#"{"path":"project:exports/settings.json"}"#),
               errors = WRITE_FROM_FILE)]
@@ -1535,14 +1570,20 @@ pub mod commands {
 
     /// The values posed in the session.
     #[plan]
-    fn import_plan(args: &ImportArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        Ok(Plan {
+    fn import_plan(args: &ImportArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let mut plan = Plan {
             summary: match &args.path {
                 Some(path) => format!("poses the values of {path} in the session"),
                 None => format!("poses {} values in the session", args.values.len()),
             },
             ..Plan::default()
-        })
+        };
+        session::mark_plan(
+            &mut plan,
+            ctx.registry(),
+            MarkedTargets::Values(&args.values),
+        );
+        Ok(plan)
     }
 
     fn import_prepare(

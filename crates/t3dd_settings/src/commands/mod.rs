@@ -20,6 +20,7 @@
 //!   frozen catalogue and its search (`SettingsSearch`), at S2 on the service, or prepared at
 //!   S2, carried out by a job and applied at S2.
 
+mod admin_writes;
 mod answer;
 mod catalog;
 mod declared;

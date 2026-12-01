@@ -294,6 +294,7 @@ pub(crate) fn describe(
             Writer::Player => "player",
         }),
         scope: String::from(decl.scope.as_str()),
+        admin: decl.admin,
         takes_effect: effect_text(decl.takes_effect),
         reason: match decl.takes_effect {
             TakesEffect::NextBoundary => String::new(),

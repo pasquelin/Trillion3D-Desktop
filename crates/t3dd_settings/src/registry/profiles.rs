@@ -306,8 +306,9 @@ impl SettingsRegistry {
         })
     }
 
-    /// Why a value of a profile is refused, if it is: outside the group of its selector, a
-    /// selector set by a free profile, or a value its setting does not admit.
+    /// Why a value of a profile is refused, if it is: a setting marked `admin`, which takes no
+    /// value from a profile; outside the group of its selector, a selector set by a free
+    /// profile, or a value its setting does not admit.
     fn check_profile_value(
         &mut self,
         key: SettingKey,
@@ -315,6 +316,9 @@ impl SettingsRegistry {
         value: &mut EntryValue,
     ) -> Option<t3dd_base::ErrorCode> {
         let info = self.info(key)?;
+        if info.decl.admin {
+            return Some(codes::PROFILE_ADMIN_SETTING);
+        }
         match group {
             Some(group) if info.group != GroupName::Named(group) => {
                 return Some(codes::PROFILE_OUTSIDE_GROUP);
