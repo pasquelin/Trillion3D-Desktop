@@ -800,8 +800,12 @@ fn sweep(main: MainThreadMarker) {
     }
 }
 
-/// The view a handle names, for the length of the borrow of the handle.
-fn view_of<'h>(pointer: NonNull<c_void>, _handle: &'h WindowHandle<'_>) -> &'h AnyObject {
+/// The view a handle names, for the length of the borrow of the handle: the one conversion of the
+/// crate, shared by the surface and the buttons of the window (P169, P210).
+pub(crate) fn view_of<'h>(
+    pointer: NonNull<c_void>,
+    _handle: &'h WindowHandle<'_>,
+) -> &'h AnyObject {
     let object = pointer.cast::<AnyObject>();
     // SAFETY: P169 — the pointer comes from a `WindowHandle<'_>`, whose pointers
     // `raw-window-handle` 0.6.2 guarantees "valid, and not dangling, for the lifetime of the

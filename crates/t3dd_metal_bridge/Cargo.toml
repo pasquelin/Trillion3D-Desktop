@@ -50,7 +50,10 @@ raw-window-handle = { workspace = true }
 
 # The views of AppKit, in safe Rust (docs/design/gpu.md §10): the child view
 # that hosts the layer, the weak reference to the view received, the constants of the resizing and
-# of the order of the subviews; and the color spaces of the layer (P191).
+# of the order of the subviews; the color spaces of the layer (P191); the window of the view, its
+# style and its three standard buttons (F35, P210). The list of the children of a view and its walk
+# (`NSArray`, `NSEnumerator` of `objc2-foundation`) are already pulled by `NSView` and
+# `objc2-metal`.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { workspace = true, features = [
     "std",
@@ -58,6 +61,9 @@ objc2-app-kit = { workspace = true, features = [
     "NSView",
     "NSGraphics",
     "NSColorSpace",
+    "NSWindow",
+    "NSButton",
+    "NSControl",
     "objc2-core-graphics",
     "objc2-quartz-core",
 ] }
