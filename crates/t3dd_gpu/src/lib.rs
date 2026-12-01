@@ -30,6 +30,7 @@ mod binding;
 mod commands;
 mod device;
 mod facts;
+mod handle_table;
 mod memory {
     pub(crate) mod budget;
     pub(crate) mod heap;
@@ -79,6 +80,7 @@ pub use commands::memory::{
 };
 pub use commands::queue::{QueueEntry, QueuePriority};
 pub use device::GpuDevice;
+pub use handle_table::{HandleTable, Resolved};
 pub use memory::budget::{BudgetChange, MemoryPressure, MemoryStatus};
 pub use memory::heap::TrimReport;
 pub use memory::kinds::{
