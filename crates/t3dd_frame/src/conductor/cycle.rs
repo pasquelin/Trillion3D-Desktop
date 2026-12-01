@@ -254,7 +254,9 @@ pub struct ConductorStatus {
     pub settings_only_lots: u64,
     /// The sleeping tracks woken by settings.
     pub woken_by_settings: u64,
-    /// The service lots launched for the deadline of the settings service.
+    /// The service lots launched for the deadline of the service of the main track: the nearer
+    /// of the deadline of the settings service and of the due of service of the modules
+    /// (`MainServiceLoad::modules_due`).
     pub service_due_lots: u64,
     /// The questions to track hooks.
     pub hook_calls: u64,
@@ -3048,7 +3050,9 @@ impl FrameConductor {
             .get(track)
             .and_then(|sim| some_duration(sim.clock.step().duration_ns));
         let now = self.last_now;
-        // Counted when it leaves: a lot of service for the deadline of the settings service.
+        // Counted when it leaves: a lot of service for the deadline of the service of the main
+        // track, the nearer of the deadline of the settings service and of the due of service of
+        // the modules (`MainServiceLoad::modules_due`).
         let for_due = is_main && self.service_due.is_some_and(|due| due <= now);
         let mut bundle = services.take(track, demand);
         let mut main = if is_main {
@@ -3770,8 +3774,10 @@ impl FrameConductor {
     }
 
     /// The next deadline: the earliest step due of a track at home that may play, image of a
-    /// stage at home, deadline of the settings service, loss of the external source; now when
-    /// something is due at once.
+    /// stage at home, deadline of the service of the main track (the nearer of the deadline of
+    /// the settings service and of the due of service of the modules,
+    /// `MainServiceLoad::modules_due`), loss of the external source; now when something is due
+    /// at once.
     fn deadline(&self, now: Nanos, paced: Paced) -> Option<Nanos> {
         let mut deadline = None;
         let master_image = self.master_next_image();

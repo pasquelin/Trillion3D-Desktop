@@ -36,9 +36,11 @@ pub(crate) fn exchange_room<T>(values: &mut Vec<T>, spare: &mut Vec<T>) {
     }
 }
 
-/// The deadline of the settings service: written by the main track's service lot on its
-/// return (node S6, frame-L3, from `SettingsService::next_due`), read by the conductor in
-/// the deadline of its sleep. `None`: nothing is due.
+/// The deadline of the service of the main track: the nearer of the deadline of the settings
+/// service (`SettingsService::next_due`) and of the due of service of the modules
+/// (`MainServiceLoad::modules_due`). Written by the main track's service lot on its return
+/// (node S6, frame-L3), read by the conductor in the deadline of its sleep. `None`: nothing is
+/// due.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct ServiceDue(pub Option<Nanos>);
 

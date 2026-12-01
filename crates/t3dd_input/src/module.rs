@@ -1,23 +1,27 @@
 //! The module `input`: what makes the input a feature a project chooses (§3.3). It declares
-//! its settings, its commands and its codes, and the ring of the window it offers to the
-//! module `window`; its preparation, off the frame, reserves the board, the table of the
-//! devices, the rings and the injection queue, opens the injected devices and the ring of the
-//! window; its stop gives everything back.
+//! its settings, its commands, its topics and its codes, and the ring of the window it offers
+//! to the module `window`; its preparation, off the frame, reserves the board, the table of
+//! the devices, the rings and the injection queue, opens the injected devices and the ring of
+//! the window, and makes the emitters of its events; its stop gives everything back.
 //!
 //! Not chosen, the crate is not in the game. Chosen and switched off, it has made nothing: no
 //! ring, no device, no thread, nothing in the world. Running, nothing of it is on the path of
-//! an image but the boundary that reads its rings.
+//! an image but the boundary that reads its rings, which tells a device attached or gone and
+//! asks the service of the module when it sees a ring that overflowed; the module then tells
+//! the overflows, at most once per `input.report_interval_ms` and per producer, and one that
+//! waits is told at the end of its interval, the due of service of the module. The ring of the
+//! window is opened and offered only when a module present takes it.
 
 use core::num::{NonZeroU16, NonZeroUsize};
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, HasErrorCode};
+use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, NS_PER_MS, NanoDuration, Nanos};
 use t3dd_collections::{NameError, intern};
 use t3dd_ecs::{EcsError, World};
 use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
-    RunningModule, ServiceContext, StartOutput, StopContext,
+    RunningModule, ServiceContext, StartOutput, StopContext, TopicEmitter,
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
@@ -26,11 +30,14 @@ use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, TaskError};
 use crate::board::BoardShape;
 use crate::codes;
 use crate::commands::status::STATE_RESOURCE;
-use crate::commands::{self, INPUT_RESOURCES, InputState};
+use crate::commands::{
+    self, DEVICE_ADDED, DEVICE_REMOVED, INPUT_RESOURCES, InputState, RING_OVERFLOWED,
+    overflow_words,
+};
 use crate::inject::InputError;
 use crate::producer::{InputProducerMaker, LentRing, PLATFORM_PRODUCERS_MOST, ProducerKind};
 use crate::record::{AXIS_CODES, BUTTON_CODES};
-use crate::ring::{FocusRules, InputRings, InputShared, RingSizes, StampRules};
+use crate::ring::{BoundaryTeller, FocusRules, InputRings, InputShared, RingSizes, StampRules};
 use crate::settings::{
     InputBaseSettings, InputDevicesSettings, InputFocusLossSettings, InputInjectSettings,
     InputTimestampSettings, InputTouchSettings, OsTimestamp, ring_records,
@@ -278,6 +285,15 @@ impl ModuleDefinition for InputModule {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(self.prepared(context)?))
+    }
+}
+
+impl InputModule {
+    /// The preparation of the module, off the frame: the board, the table of the devices, the
+    /// rings, the door of the injection, the ring of the window offered, the threads of the
+    /// kit, the emitters of its events and the state its commands read.
+    fn prepared(&self, context: &mut PrepareContext<'_>) -> Result<Prepared, EngineError> {
         if self.platform.len() > PLATFORM_PRODUCERS_MOST {
             return Err(EngineError::new(
                 codes::TOO_MANY_PLATFORM_PRODUCERS,
@@ -297,7 +313,13 @@ impl ModuleDefinition for InputModule {
             sizes,
             self.platform.len(),
         ));
+        let overflows = OverflowReport::new(context, &values.base, &shared)?;
         let mut rings = InputRings::new(Arc::clone(&shared), sizes);
+        rings.tell_through(BoundaryTeller {
+            added: context.emitter(DEVICE_ADDED.name)?,
+            removed: context.emitter(DEVICE_REMOVED.name)?,
+            service: context.opener().service_requester(),
+        });
         let names = (0..values.inject.devices)
             .map(|n| intern(&format!("{INJECTED_NAME}{n}")))
             .collect::<Result<Vec<_>, _>>()
@@ -306,10 +328,14 @@ impl ModuleDefinition for InputModule {
             .open_injection(&names)
             .ok_or_else(|| open_twice(OpenedOnce::InjectionDoor))?
             .map_err(not_attached)?;
-        let window = rings
-            .open_producer(ProducerKind::Window)
-            .ok_or_else(|| open_twice(OpenedOnce::WindowRing))?;
-        context.offer(WINDOW_RING, Box::new(window))?;
+        // The ring of the window only when a module present takes it, switched on or not: a host
+        // without a window reserves neither its records nor its places of fingers.
+        if context.offer_taken(WINDOW_RING)? {
+            let window = rings
+                .open_producer(ProducerKind::Window)
+                .ok_or_else(|| open_twice(OpenedOnce::WindowRing))?;
+            context.offer(WINDOW_RING, Box::new(window))?;
+        }
         let mut kit = Kit::default();
         for (n, maker) in self.platform.iter().enumerate() {
             kit.start(n, *maker, &mut rings, context)?;
@@ -328,7 +354,102 @@ impl ModuleDefinition for InputModule {
                 .map(|maker| maker.path_name())
                 .collect(),
         };
-        Ok(Box::new(Prepared { rings, kit, state }))
+        Ok(Prepared {
+            rings,
+            kit,
+            state,
+            overflows,
+        })
+    }
+}
+
+/// `input.report_interval_ms`, as the module tells the overflows.
+fn report_interval(base: &InputBaseSettings) -> NanoDuration {
+    NanoDuration(u64::from(base.report_interval_ms) * NS_PER_MS)
+}
+
+/// What the module last told of the overflows of one producer.
+#[derive(Clone, Copy, Default)]
+struct Told {
+    /// The records that did not fit, as last told.
+    count: u64,
+    /// When they were told; `None` before the first event.
+    at: Option<Nanos>,
+}
+
+/// What tells the overflows of the rings (`input.ring_overflowed`), at the service point the
+/// boundary asks when it sees one: per producer, at most one event per
+/// `input.report_interval_ms`, which says the records that did not fit since the last event.
+/// An overflow seen within the interval after an event waits, counted, until the end of that
+/// interval: the nearest of those ends is the due of service of the module, at which the host
+/// serves it again without a request.
+struct OverflowReport {
+    emitter: TopicEmitter,
+    clock: MonotonicClock,
+    /// `input.report_interval_ms`.
+    interval: NanoDuration,
+    shared: Arc<InputShared>,
+    /// What was told of each producer whose counts are kept, by its number.
+    told: Box<[Told]>,
+    /// The nearest end of an interval after which an overflow waits to be told, as the last
+    /// service left it; `None` when nothing waits.
+    due: Option<Nanos>,
+}
+
+impl OverflowReport {
+    /// What tells the overflows of the rings of `shared`, made by the preparation `context`, at
+    /// the interval `base` gives: nothing told yet, nothing waiting.
+    fn new(
+        context: &PrepareContext<'_>,
+        base: &InputBaseSettings,
+        shared: &Arc<InputShared>,
+    ) -> Result<Self, EngineError> {
+        Ok(Self {
+            emitter: context.emitter(RING_OVERFLOWED.name)?,
+            clock: context.clock(),
+            interval: report_interval(base),
+            shared: Arc::clone(shared),
+            told: vec![Told::default(); shared.producer_count()].into_boxed_slice(),
+            due: None,
+        })
+    }
+
+    /// Tells each open ring that overflowed since its last event, when the interval since that
+    /// event has passed; of those whose interval has not, keeps the nearest end as the due of
+    /// the module. One reading of the clock, then two relaxed loads and a comparison per
+    /// producer; nothing allocated, no lock.
+    fn tell(&mut self) {
+        let now = self.clock.now();
+        let mut due: Option<Nanos> = None;
+        for (number, told) in (0..=u8::MAX).zip(self.told.iter_mut()) {
+            let kind = ProducerKind::from_number(number);
+            let Some(overflowed) = self.shared.ring_overflowed(kind) else {
+                continue;
+            };
+            if overflowed <= told.count {
+                continue;
+            }
+            let end = told
+                .at
+                .map(|at| Nanos(at.0.saturating_add(self.interval.0)));
+            if let Some(end) = end
+                && now < end
+            {
+                due = Some(due.map_or(end, |nearest| nearest.min(end)));
+                continue;
+            }
+            self.emitter.emit(overflow_words(
+                kind,
+                overflowed - told.count,
+                overflowed,
+                now,
+            ));
+            *told = Told {
+                count: overflowed,
+                at: Some(now),
+            };
+        }
+        self.due = due;
     }
 }
 
@@ -421,11 +542,13 @@ impl Kit {
     }
 }
 
-/// The module prepared: its rings, the producers of the kit, and the state its commands read.
+/// The module prepared: its rings, the producers of the kit, the state its commands read, and
+/// what tells the overflows.
 struct Prepared {
     rings: InputRings,
     kit: Kit,
     state: InputState,
+    overflows: OverflowReport,
 }
 
 impl PreparedModule for Prepared {
@@ -434,7 +557,12 @@ impl PreparedModule for Prepared {
         ctx: &mut ServiceContext<'_>,
         output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
-        let Self { rings, kit, state } = *self;
+        let Self {
+            rings,
+            kit,
+            state,
+            overflows,
+        } = *self;
         ctx.world
             .insert_resource(state)
             .map_err(|error| not_in_world(&error))?;
@@ -445,6 +573,7 @@ impl PreparedModule for Prepared {
         Ok(Box::new(Running {
             _rings: rings,
             _kit: kit,
+            overflows,
         }))
     }
 }
@@ -480,10 +609,11 @@ fn remove_state(world: &mut World) -> bool {
 }
 
 /// The module running: the reading side of its rings, which the boundary of the steps reads,
-/// and the producers of the kit.
+/// the producers of the kit, and what tells the overflows.
 struct Running {
     _rings: InputRings,
     _kit: Kit,
+    overflows: OverflowReport,
 }
 
 impl RunningModule for Running {
@@ -496,9 +626,24 @@ impl RunningModule for Running {
         values: &dyn SettingSetValue,
         ctx: &mut ServiceContext<'_>,
     ) {
+        if let Some(base) = value_as::<InputBaseSettings>(values) {
+            self.overflows.interval = report_interval(base);
+        }
         if let Ok(mut state) = ctx.world.resource_mut::<InputState>() {
             apply(&mut state, values);
         }
+    }
+
+    /// Asked by the boundary when it saw a ring overflow, or due at the end of an interval after
+    /// which an overflow waits: tells the overflows.
+    fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
+        self.overflows.tell();
+    }
+
+    /// The nearest end of an interval after which an overflow waits to be told; `None` when
+    /// nothing waits. A changed interval counts for the dues the next service gives.
+    fn service_due(&self) -> Option<Nanos> {
+        self.overflows.due
     }
 
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {

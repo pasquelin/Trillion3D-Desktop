@@ -423,17 +423,21 @@ impl ModuleHost {
     }
 
     /// Node S3 of the service lot. At rest — nothing asked, no set changed, no fact moved, no
-    /// thread watched — it pays the load of the word of demand, the look at the sets changed,
-    /// one comparison of the generation of the facts and the test of an empty list: no clock,
-    /// no allocation, no lock. With work: the requests deposited, each decided whole; the
+    /// thread watched, no due held — it pays the load of the word of demand, the look at the
+    /// sets changed, one comparison of the generation of the facts, the test of an empty list
+    /// and the test of an `Option`: no clock, no allocation, no lock; a due held, one reading of
+    /// the clock. A due passed makes the pass serve the flags of service raised — each module
+    /// whose due passed has its due cleared and its flag raised —, and nothing else the word
+    /// of demand plays. With work: the requests deposited, each decided whole; the
     /// modules whose trim panicked torn down; the outcomes of the preparations; the stops the
     /// decider says due, in the reverse order of the sort; the recipe of the graphs of a new set is
     /// built; the modules asked on are prepared in the background, and installed once prepared,
     /// once what they require runs and once the graphs in force reach their generation; then
     /// the core and each module running are told of the sets of settings that changed, each
     /// module of the facts it reads that changed, and each module whose service was asked is
-    /// served. One unit — a stop, a recipe, an installation, a service — is done at each pass;
-    /// past the share of the lot, the rest waits for the next lot.
+    /// served, its due read after its `serve`. One unit — a stop, a recipe, an installation, a
+    /// service — is done at each pass; past the share of the lot, the rest waits for the next
+    /// lot. At the end of a pass that worked, the nearest due is made again when one changed.
     pub fn serve(&mut self, ctx: &mut ServiceContext<'_>, lent: ServeLent<'_>) -> ServeReport {
         let mut report = ServeReport::default();
         self.lent_once = true;
@@ -456,15 +460,25 @@ impl ModuleHost {
             facts_moved = self.reads.moved(service.registry().facts_generation());
         }
         let threads_wait = !self.waiting.is_empty();
-        if !(had_work || sets_changed || facts_moved || threads_wait) {
+        // A due held: the clock is read once, here, and that reading is the instant of the
+        // pass; none held, no clock is read at rest.
+        let entered = self.nearest_due.map(|_| self.clock.now());
+        let due_passed = self
+            .nearest_due
+            .zip(entered)
+            .is_some_and(|(due, now)| due <= now);
+        if !(had_work || sets_changed || facts_moved || threads_wait || due_passed) {
             return report;
         }
         // The reading of the clock at the entry of a pass that has something to do: the share
         // counts from it, the first unit begins at it, the watch of the threads and the waits
         // judge by it. Each unit then reads the clock once, as it ends.
-        let now = self.clock.now();
+        let now = entered.unwrap_or_else(|| self.clock.now());
         let mut share = Share::begin(now, budget, self.values.install_budget_fraction);
         self.keep_room();
+        if due_passed {
+            self.raise_passed_dues(now);
+        }
         if had_work {
             // The requests deposited first, in the order of the queue, each applied whole by
             // the decider; one deposited from here waits for the next pass, which its wake
@@ -501,7 +515,9 @@ impl ModuleHost {
             share.moved_on();
         }
         let registry = settings.as_deref().map(SettingsService::registry);
-        if had_work
+        // A due passed serves the flags raised, as the word of demand does; what the share
+        // leaves waits for the next lot, which the word raised here asks.
+        if (had_work || due_passed)
             && !report.unfinished
             && !self.serve_asked(ctx, registry, &mut share, &mut report)
         {
@@ -516,7 +532,23 @@ impl ModuleHost {
         if threads_wait {
             self.sweep_threads(now);
         }
+        self.renew_nearest_due();
         report
+    }
+
+    /// Each module running whose due passed at `now` has its due cleared, then its flag of
+    /// service raised, without the word of demand nor a wake: the pass serves it. A walk of the
+    /// modules present; only a module running holds a due.
+    fn raise_passed_dues(&mut self, now: Nanos) {
+        for place in 0..self.modules.len() {
+            if !self.modules[place].due.is_some_and(|due| due <= now) {
+                continue;
+            }
+            self.set_due(place, None);
+            if let Some(entry) = self.board.entries.get(place) {
+                entry.raise_service();
+            }
+        }
     }
 
     /// Switches off, in the registry of the settings, every module not running: those that
@@ -811,10 +843,17 @@ impl ModuleHost {
             let Phase::On(running) = &mut self.modules[place].phase else {
                 continue;
             };
-            if caught(|| running.serve(ctx)).is_none() {
-                report.failed += self.fail_running(place, ctx, registry, "serve");
-            } else {
-                report.served += 1;
+            // Its due is read in the guard of its `serve`: a panic there is one of `serve`.
+            let served = caught(|| {
+                running.serve(ctx);
+                running.service_due()
+            });
+            match served {
+                Some(due) => {
+                    report.served += 1;
+                    self.set_due(place, due);
+                }
+                None => report.failed += self.fail_running(place, ctx, registry, "serve"),
             }
             let who = self.modules[place].present.name.0;
             if self.unit_done(began, who, "serve", share) {
@@ -1056,6 +1095,8 @@ impl ModuleHost {
         // (4) A request deposited during the stop is refused; one its command refused itself is
         // given back without an answer.
         self.refuse_deposited();
+        // Every due fell with its life: the nearest is made again.
+        self.renew_nearest_due();
         core::mem::take(&mut self.left_by_acts)
     }
 
@@ -1183,12 +1224,12 @@ impl ModuleHost {
             entry.begin_life(instance);
         }
         self.reads.note(place, inputs.facts());
-        let offers = self.modules[place].declarations.offered().to_vec();
         let to_take = self.offers_to_take(place);
+        let inputs = self.lend_offers(place, inputs, to_take);
         let job = PrepareJob::new(
             (place, instance),
             self.modules[place].present,
-            inputs.with_offers(offers, to_take),
+            inputs,
             (
                 ModuleOpener::new(
                     opener.clone(),
@@ -1514,8 +1555,9 @@ impl ModuleHost {
         let module = &mut self.modules[place];
         module.presence.set_absent();
         module.trim_panicked = false;
-        // Its fields drop here, caught as well.
+        // Its fields drop here, caught as well; its due falls with them.
         self.drop_phase(place);
+        self.set_due(place, None);
         if let Some(ctx) = ctx {
             let _ = self.modules[place].record.clear_left_over(ctx.world);
         }
@@ -1722,6 +1764,9 @@ impl ModuleHost {
         let Phase::On(running) = core::mem::replace(&mut module.phase, Phase::Off) else {
             return None;
         };
+        // Its due falls with the value of its life running.
+        self.set_due(place, None);
+        let module = &mut self.modules[place];
         let panicked = {
             let mut stop = StopContext::new(ctx.track, ctx.world, &mut module.record);
             caught(|| running.stop(&mut stop)).is_none()
