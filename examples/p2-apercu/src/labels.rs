@@ -906,11 +906,16 @@ pub(crate) enum Label {
     GmTopDown,
     GmVehicle,
     GmAircraft,
-    // The chooser of the project of the header.
-    ProjectRecent,
+    // The menu of the file (a project, a folder of the disk, closing it).
     ProjectNew,
     ProjectOpenFolder,
     ProjectClose,
+    // The chooser of the project of the header: closing the project open, making one, opening
+    // one, the list of them all.
+    ProjectCloseOpen,
+    ProjectCreate,
+    ProjectOpen,
+    ProjectManage,
     // The bar of the view: the modes of the editor the engine has not yet; how what is moved
     // lies on a surface.
     ModeTerrain,
@@ -1646,7 +1651,10 @@ impl Label {
             L::GmTopDown => ["Vue de dessus", "Top down", "Draufsicht", "Vista desde arriba", "टॉप डाउन", "Tampilan dari atas", "Dall’alto", "見下ろし", "탑다운", "Vista de cima", "Вид сверху", "Tepeden bakış", "Nhìn từ trên xuống", "俯视", "منظور علوي"],
             L::GmVehicle => ["Véhicule", "Vehicle", "Fahrzeug", "Vehículo", "वाहन", "Kendaraan", "Veicolo", "車両", "차량", "Veículo", "Транспорт", "Araç", "Phương tiện", "载具", "مركبة"],
             L::GmAircraft => ["Avion", "Aircraft", "Flugzeug", "Avión", "विमान", "Pesawat", "Aereo", "航空機", "비행기", "Avião", "Самолёт", "Uçak", "Máy bay", "飞机", "طائرة"],
-            L::ProjectRecent => ["Projets récents", "Recent projects", "Zuletzt verwendete Projekte", "Proyectos recientes", "हाल के प्रोजेक्ट", "Proyek terbaru", "Progetti recenti", "最近のプロジェクト", "최근 프로젝트", "Projetos recentes", "Недавние проекты", "Son projeler", "Dự án gần đây", "最近的项目", "المشاريع الأخيرة"],
+            L::ProjectCloseOpen => ["Fermer le projet", "Close the project", "Projekt schließen", "Cerrar el proyecto", "प्रोजेक्ट बंद करें", "Tutup proyek", "Chiudi il progetto", "プロジェクトを閉じる", "프로젝트 닫기", "Fechar o projeto", "Закрыть проект", "Projeyi kapat", "Đóng dự án", "关闭项目", "إغلاق المشروع"],
+            L::ProjectCreate => ["Créer un projet", "New project", "Neues Projekt", "Nuevo proyecto", "नया प्रोजेक्ट", "Proyek baru", "Nuovo progetto", "プロジェクトを作成", "새 프로젝트", "Novo projeto", "Создать проект", "Yeni proje", "Dự án mới", "新建项目", "مشروع جديد"],
+            L::ProjectOpen => ["Ouvrir un projet", "Open project", "Projekt öffnen", "Abrir un proyecto", "प्रोजेक्ट खोलें", "Buka proyek", "Apri progetto", "プロジェクトを開く", "프로젝트 열기", "Abrir projeto", "Открыть проект", "Proje aç", "Mở dự án", "打开项目", "فتح مشروع"],
+            L::ProjectManage => ["Gérer les projets…", "Manage projects…", "Projekte verwalten…", "Gestionar proyectos…", "प्रोजेक्ट प्रबंधित करें…", "Kelola proyek…", "Gestisci progetti…", "プロジェクトを管理…", "프로젝트 관리…", "Gerenciar projetos…", "Управление проектами…", "Projeleri yönet…", "Quản lý dự án…", "管理项目…", "إدارة المشاريع…"],
             L::ProjectNew => ["Nouveau projet…", "New project…", "Neues Projekt…", "Nuevo proyecto…", "नया प्रोजेक्ट…", "Proyek baru…", "Nuovo progetto…", "新しいプロジェクト…", "새 프로젝트…", "Novo projeto…", "Новый проект…", "Yeni proje…", "Dự án mới…", "新建项目…", "مشروع جديد…"],
             L::ProjectOpenFolder => ["Ouvrir un dossier du disque…", "Open a Folder of the Disk…", "Ordner der Festplatte öffnen…", "Abrir una carpeta del disco…", "डिस्क का कोई फ़ोल्डर खोलें…", "Buka folder dari disk…", "Apri una cartella del disco…", "ディスクのフォルダーを開く…", "디스크의 폴더 열기…", "Abrir uma pasta do disco…", "Открыть папку на диске…", "Diskten klasör aç…", "Mở một thư mục trên đĩa…", "打开磁盘上的文件夹…", "فتح مجلد من القرص…"],
             L::ProjectClose => ["Fermer le projet", "Close Project", "Projekt schließen", "Cerrar el proyecto", "प्रोजेक्ट बंद करें", "Tutup proyek", "Chiudi il progetto", "プロジェクトを閉じる", "프로젝트 닫기", "Fechar o projeto", "Закрыть проект", "Projeyi kapat", "Đóng dự án", "关闭项目", "إغلاق المشروع"],

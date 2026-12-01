@@ -200,7 +200,7 @@ impl Toolbar {
                 MenuEntry::Item(item) | MenuEntry::Submenu(item, _) => {
                     Some(text.width(style, item.label))
                 }
-                MenuEntry::Heading(_) | MenuEntry::Separator => None,
+                MenuEntry::Separator => None,
             })
             .fold(text.width(style, list.value), i64::max);
         let (_, glyph) = ToolButton::sizes(look, host);

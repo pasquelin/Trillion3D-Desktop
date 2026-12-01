@@ -810,8 +810,7 @@ fn a_menu_shows_the_hand_over_a_line_not_allowed_over_a_greyed_one_and_the_statu
             ..MenuItem::new("Sphère")
         }),
     ];
-    const LINES: [MenuEntry<'static>; 4] = [
-        MenuEntry::Heading("Acteur"),
+    const LINES: [MenuEntry<'static>; 3] = [
         MenuEntry::Item(MenuItem::new("Dupliquer")),
         MenuEntry::Item(MenuItem {
             disabled: true,
@@ -834,7 +833,7 @@ fn a_menu_shows_the_hand_over_a_line_not_allowed_over_a_greyed_one_and_the_statu
         first(&seen, Cursor::NotAllowed),
         first(&seen, Cursor::Default),
     );
-    assert!(arrow < hand, "the arrow over the heading, above the lines");
+    assert!(arrow < hand, "the arrow over the room above the lines");
     assert!(
         hand < greyed,
         "the hand over « Dupliquer », not allowed over « Coller » under it"
@@ -845,10 +844,10 @@ fn a_menu_shows_the_hand_over_a_line_not_allowed_over_a_greyed_one_and_the_statu
         let top = look.menu_padding + index * (look.control + look.menu_gap);
         (100.0, (top + look.control / 2) as f32)
     };
-    assert_eq!(seen[row(3).1 as usize], Cursor::Pointer);
+    assert_eq!(seen[row(2).1 as usize], Cursor::Pointer);
     // Pressed, it opens at once.
     menu.event_surface(
-        (Level::List, Event::Down(row(3), NONE)),
+        (Level::List, Event::Down(row(2), NONE)),
         &look,
         &LINES,
         size,

@@ -15,7 +15,10 @@ const SUBMENU: [MenuEntry<'static>; 2] = [
     MenuEntry::Item(MenuItem::new("Sphère")),
 ];
 const ENTRIES: [MenuEntry<'static>; 6] = [
-    MenuEntry::Heading("Acteur"),
+    MenuEntry::Item(MenuItem {
+        disabled: true,
+        ..MenuItem::new("Acteur")
+    }),
     MenuEntry::Item(MenuItem {
         shortcut: "⌘D",
         ..MenuItem::new("Dupliquer")

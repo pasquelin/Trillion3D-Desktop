@@ -23,7 +23,7 @@ use super::surface::{Closes, Side, Surface, SurfaceKeys};
 use super::{Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::text::{Cut, Style, Text};
+use crate::text::{Cut, Text};
 
 /// A line of a list.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,8 +60,6 @@ pub(crate) enum MenuEntry<'a> {
     Item(MenuItem<'a>),
     /// A line that opens a submenu.
     Submenu(MenuItem<'a>, &'a [MenuEntry<'a>]),
-    /// The title of a group.
-    Heading(&'a str),
     /// A rule between two groups.
     Separator,
 }
@@ -71,7 +69,7 @@ impl MenuEntry<'_> {
     fn playable(&self) -> bool {
         match self {
             Self::Item(item) | Self::Submenu(item, _) => !item.disabled,
-            Self::Heading(_) | Self::Separator => false,
+            Self::Separator => false,
         }
     }
 
@@ -248,7 +246,6 @@ fn natural<L: Lines + ?Sized>(text: &Text, look: &Look, lines: &L) -> (i64, i64)
                 };
                 text.width(style, item.label) + shortcut
             }
-            MenuEntry::Heading(title) => text.width(Style::Group, title),
             MenuEntry::Separator => 0,
         };
         widest = widest.max(width);
@@ -911,18 +908,6 @@ fn draw_list<L: Lines + ?Sized>(
                     width,
                     look.edge,
                     look.border,
-                );
-            }
-            MenuEntry::Heading(title) => {
-                let top = text.centred(Style::Group, row.y, row.h);
-                text.draw_within(
-                    canvas,
-                    (row.x + look.field_padding, top),
-                    Style::Group,
-                    look.muted,
-                    title,
-                    row.w - 2 * look.field_padding,
-                    Cut::End,
                 );
             }
             MenuEntry::Item(item) | MenuEntry::Submenu(item, _) => {

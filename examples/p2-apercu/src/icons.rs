@@ -150,6 +150,12 @@ pub(crate) enum Icon {
     Collections,
     /// A new folder.
     FolderPlus,
+    /// A folder taken away: a folder with a cross in it.
+    FolderRemove,
+    /// A folder open: its back, and its front tipped forward.
+    FolderOpen,
+    /// Many folders: a folder over the edges of two behind it.
+    FolderStack,
     /// Code: braces.
     Code,
     /// Audio: a speaker.
@@ -207,7 +213,7 @@ pub(crate) enum Icon {
 impl Icon {
     /// Every icon, in order: the tests draw each.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 88] = [
+    pub(crate) const ALL: [Self; 91] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -270,6 +276,9 @@ impl Icon {
         Self::SelectBox,
         Self::Collections,
         Self::FolderPlus,
+        Self::FolderRemove,
+        Self::FolderOpen,
+        Self::FolderStack,
         Self::Code,
         Self::Audio,
         Self::Effects,
@@ -819,6 +828,48 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             FOLDER,
             Path(&[[12.0, 10.5], [12.0, 16.5]]),
             Path(&[[9.0, 13.5], [15.0, 13.5]]),
+        ],
+        Icon::FolderRemove => &[
+            FOLDER,
+            Path(&[[9.75, 11.25], [14.25, 15.75]]),
+            Path(&[[14.25, 11.25], [9.75, 15.75]]),
+        ],
+        Icon::FolderOpen => &[
+            Path(&[
+                [3.0, 19.0],
+                [3.0, 5.0],
+                [9.0, 5.0],
+                [11.0, 7.5],
+                [18.0, 7.5],
+                [18.0, 10.0],
+            ]),
+            Path(&[
+                [3.0, 19.0],
+                [6.0, 10.0],
+                [22.0, 10.0],
+                [19.0, 19.0],
+                [3.0, 19.0],
+            ]),
+        ],
+        Icon::FolderStack => &[
+            Path(&[
+                [5.0, 8.0],
+                [5.0, 3.0],
+                [10.0, 3.0],
+                [11.5, 5.0],
+                [22.0, 5.0],
+                [22.0, 17.0],
+                [19.0, 17.0],
+            ]),
+            Path(&[
+                [2.0, 8.0],
+                [7.0, 8.0],
+                [8.5, 10.0],
+                [19.0, 10.0],
+                [19.0, 20.0],
+                [2.0, 20.0],
+                [2.0, 8.0],
+            ]),
         ],
         Icon::Code => &[
             Path(&[

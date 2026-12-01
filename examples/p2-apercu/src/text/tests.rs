@@ -614,6 +614,14 @@ fn the_sheet_of_the_fifteen_languages() {
 }
 
 #[test]
+fn the_gauge_is_13_points_regular_its_digits_at_one_width() {
+    // The readout of the engine in the header of the web editor: 13 on 19.5, 400, `tabular-nums`.
+    let gauge = STYLES[place(Style::Gauge)];
+    assert_eq!((gauge.points, gauge.weight), (13.0, Weight::Regular));
+    assert!(gauge.tabular && gauge.family == Family::Sans);
+}
+
+#[test]
 fn a_thousand_readouts_that_change_draw_without_allocating() {
     use std::fmt::Write;
     let Some(text) = system_text(2.0) else {
@@ -624,14 +632,22 @@ fn a_thousand_readouts_that_change_draw_without_allocating() {
         let mut written = crate::widgets::Small::new();
         let number = f64::from(index) * 1.37 - 300.0;
         let written_ok = match style {
-            Style::Figures => write!(written, "{index} FPS · {:.1} Mio", number.abs()),
+            Style::Figures | Style::Gauge => {
+                write!(written, "{index} FPS · {:.1} Mio", number.abs())
+            }
             Style::Readout => write!(written, "X {number:.2} · Y {:.2} m", -number),
             _ => write!(written, "{number:.2}"),
         };
         assert!(written_ok.is_ok());
         written
     };
-    for style in [Style::Figures, Style::Readout, Style::Mini, Style::Value] {
+    for style in [
+        Style::Figures,
+        Style::Gauge,
+        Style::Readout,
+        Style::Mini,
+        Style::Value,
+    ] {
         // Warmed: the characters of the readouts are held, their glyphs at every quarter.
         for index in 0..64 {
             let shown = value(index, style);

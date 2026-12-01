@@ -78,6 +78,9 @@ pub(crate) enum Style {
     Caption,
     /// 11 points, monospace, semibold: the keys on the button of a shortcut.
     Shortcut,
+    /// 13 points, digits at one width: the readout of the engine in the header (images a second,
+    /// memory), which changes at every image.
+    Gauge,
 }
 
 /// The weights of the chart; none beyond semibold.
@@ -163,7 +166,7 @@ const fn look(style: Style, points: f32, weight: Weight) -> Look {
 }
 
 /// The looks of the styles, in the order of their places.
-const STYLES: [Look; 14] = [
+const STYLES: [Look; 15] = [
     Look {
         tabular: true,
         direct: true,
@@ -210,6 +213,11 @@ const STYLES: [Look; 14] = [
     Look {
         family: Family::Mono,
         ..look(Style::Shortcut, 11.0, Weight::Semibold)
+    },
+    Look {
+        tabular: true,
+        direct: true,
+        ..look(Style::Gauge, 13.0, Weight::Regular)
     },
 ];
 
