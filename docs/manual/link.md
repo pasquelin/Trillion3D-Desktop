@@ -86,7 +86,7 @@ most of them take effect without switching it off, each at its next use:
 
 | Setting | Takes effect |
 |---------|--------------|
-| `link.max_connections` | at the next connection; the connections open keep their places |
+| `link.max_connections` | at the next connection; the connections open keep their places; of the clients gone whose source is kept for a resume, only the latest that many stay kept, the others forgotten at once |
 | `link.socket_buffer_bytes`, `link.greeting_timeout_ms` | for the connections accepted after the change |
 | `link.greeting_max_bytes` | at the next first message read |
 | `link.request_keys_kept`, `link.request_keys_bytes` | at once, for every client, connected or come and gone |

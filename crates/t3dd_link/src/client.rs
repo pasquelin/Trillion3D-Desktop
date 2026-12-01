@@ -293,9 +293,9 @@ impl LinkClient {
             resumed: false,
             generation: 0,
         };
-        // A wait of zero is refused by the system; any other refusal is the one of a socket its
-        // host closed already: what the host said before closing is all in the socket, read
-        // without waiting.
+        // A wait of zero is refused before any call to the system; any other refusal is the one
+        // of a socket its host closed already: what the host said before closing is all in the
+        // socket, read without waiting.
         let mut host_gone = false;
         if let Some(wait) = identity.wait
             && let Err(error) = client.bound_attach(Some(wait))

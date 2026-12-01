@@ -677,8 +677,8 @@ fn a_new_connection_takes_the_scopes_set_live() -> Outcome {
     Ok(())
 }
 
-/// A change of `link.*` reaches the loop without an allocation, nor a lock: words written, and
-/// one ring.
+/// A change of `link.*` reaches the loop without an allocation: words written, and one ring.
+/// That it takes no lock is not counted here: what the loop and its handles share holds none.
 #[test]
 fn a_link_setting_change_allocates_nothing() -> Outcome {
     let settings = LinkSettings::default();
