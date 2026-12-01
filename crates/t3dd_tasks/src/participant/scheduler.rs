@@ -583,6 +583,12 @@ fn perf_hint_live(shared: &Shared) -> bool {
     shared.perf_hint_state.load(Ordering::Acquire) == PerfHintState::Active.to_u8()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The stops of this thread that posed their wait.
+    static STOPS_THAT_WAITED: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
 /// Parks the calling thread until `done` says so, woken by `wake_waiter`.
 fn park_until(mut done: impl FnMut() -> bool) {
     while !done() {
@@ -779,9 +785,10 @@ impl Scheduler {
             (Family::Service, counts.service),
         ] {
             if let Err(error) = scheduler.grow(family, size, &resolved) {
-                // The start ends here: its wait is taken off, so that the stop of the drop
-                // that follows waits for the workers it started.
-                scheduler.shared.waiter_waits.store(false, Ordering::SeqCst);
+                // The start ends here, the waiter of its own wait: it takes it off, as a stop
+                // that posed its wait does, so that the stop of the drop that follows waits for
+                // the workers it started.
+                end_wait::<Hardware>(true, &scheduler.shared.waiter_waits);
                 return Err(error);
             }
             set_wanted(&scheduler.shared.tunables, family, size, config);
@@ -1528,6 +1535,10 @@ impl Scheduler {
         let may_block = shared.provider.caller_may_block();
         let refused = may_block && super::caller::refuse_wait(None).is_err();
         let waits = may_block && !refused && begin_waiting(shared);
+        #[cfg(test)]
+        if waits {
+            STOPS_THAT_WAITED.with(|count| count.set(count.get() + 1));
+        }
         let first = !self.stopped.swap(true, Ordering::AcqRel);
         if first {
             write_stop::<Hardware>(&shared.stopping);
@@ -1661,7 +1672,7 @@ pub(crate) fn set_current_timer_slack(_ns: Option<NonZeroU64>) -> Result<(), Tas
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroUsize;
-    use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     use std::sync::Arc;
 
     use t3dd_alloc::settings::ArenaRetention;
@@ -1673,10 +1684,10 @@ mod tests {
     use crate::participant::worker::tests::until;
     use crate::participant::{
         Count, Family, Occupant, OsThreadId, PerfHintSink, PerfHintState, SchedulerConfig,
-        TaskContext, given_machine, lock,
+        TaskContext, TaskError, given_machine, lock,
     };
     use crate::queue::Band;
-    use crate::threads::{DedicatedRole, NoThreads};
+    use crate::threads::{DedicatedRole, NativeThreads, NoThreads, ThreadProvider};
     use crate::timer::TimerSpec;
 
     /// A scheduler of `config` without any thread of its own, on one fast core.
@@ -2536,6 +2547,77 @@ mod tests {
         assert_eq!(
             report.workers_left, 0,
             "a worker of frame is still in place"
+        );
+    }
+
+    /// The threads of the system for the first thread asked, refused for every other; each body
+    /// started counted as it ends.
+    struct FirstThreadOnly {
+        asked: AtomicU32,
+        ended: Arc<AtomicU32>,
+    }
+
+    impl ThreadProvider for FirstThreadOnly {
+        fn spawn(
+            &self,
+            name: &str,
+            stack_bytes: usize,
+            body: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), TaskError> {
+            if self.asked.fetch_add(1, Ordering::AcqRel) > 0 {
+                return Err(TaskError::ThreadSpawnFailed {
+                    reason: "the provider of the test gives one thread",
+                });
+            }
+            let ended = Arc::clone(&self.ended);
+            NativeThreads.spawn(
+                name,
+                stack_bytes,
+                Box::new(move || {
+                    body();
+                    ended.fetch_add(1, Ordering::AcqRel);
+                }),
+            )
+        }
+
+        fn max_threads(&self) -> u32 {
+            NativeThreads.max_threads()
+        }
+
+        fn caller_may_block(&self) -> bool {
+            true
+        }
+    }
+
+    /// A start whose family fails to grow takes its own wait off before it returns its error:
+    /// the stop of its drop poses its wait — one stop on this thread — and every worker it
+    /// started ends.
+    #[test]
+    fn a_start_that_fails_to_grow_waits_for_the_workers_it_started() {
+        let mut config = alone();
+        config.frame_workers = Count::Set(2);
+        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+            panic!("no topology");
+        };
+        let ended = Arc::new(AtomicU32::new(0));
+        let provider = FirstThreadOnly {
+            asked: AtomicU32::new(0),
+            ended: Arc::clone(&ended),
+        };
+        let before = super::STOPS_THAT_WAITED.with(core::cell::Cell::get);
+        let started = Scheduler::start_with(&config, &topology, Box::new(provider));
+        assert!(
+            matches!(started, Err(TaskError::ThreadSpawnFailed { .. })),
+            "the second worker was refused"
+        );
+        assert_eq!(
+            super::STOPS_THAT_WAITED.with(core::cell::Cell::get) - before,
+            1,
+            "the stop of the failed start did not wait"
+        );
+        assert!(
+            until(|| ended.load(Ordering::Acquire) == 1),
+            "the worker the start began never ended"
         );
     }
 
