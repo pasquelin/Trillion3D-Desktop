@@ -396,6 +396,34 @@ fn a_doorbell_lends_its_loop_to_one_life_at_a_time() -> Outcome {
     Ok(())
 }
 
+/// The waker of a doorbell rings only a loop lent to a life: the module switched off, before
+/// any life or after one, a wake makes no call to the system, and the loop holds no wake when a
+/// life borrows it again; that life is rung.
+#[test]
+fn the_waker_rings_only_a_loop_lent_to_a_life() -> Outcome {
+    let doorbell = LinkDoorbell::new()?;
+    let waker = doorbell.waker();
+    let mut events = mio::Events::with_capacity(EVENTS_OF_A_TURN);
+    let rung = |events: &mio::Events| {
+        events
+            .iter()
+            .any(|event| event.token() == crate::doorbell::WAKE)
+    };
+    // Before any life, then after one: the loop is home.
+    waker.wake();
+    let (first, _) = doorbell.lend()?;
+    drop(first);
+    waker.wake();
+    let (mut lent, _) = doorbell.lend()?;
+    lent.poll(&mut events, Some(Duration::ZERO))?;
+    assert!(!rung(&events), "a wake rang the loop while no life held it");
+    // The life that holds the loop now is rung.
+    waker.wake();
+    lent.poll(&mut events, Some(Duration::ZERO))?;
+    assert!(rung(&events), "the life that holds the loop was not rung");
+    Ok(())
+}
+
 /// A life of the endpoint removes its files before it gives its loop back: a life after, which
 /// borrows the loop and writes files of the same names, never sees them removed by the life
 /// that ends. The test holds the home of the loop, so that the life that ends waits there.

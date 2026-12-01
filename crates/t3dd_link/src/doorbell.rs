@@ -7,7 +7,16 @@
 //! until its own end; each life of the endpoint borrows the loop when it opens and gives it
 //! back when its thread ends, under a short lock, never in an image. Switched off after a first
 //! switch-on, the module holds the descriptors of the loop (a queue of the kernel, and its
-//! counter of wakes under Linux): no thread, no wake, no computing.
+//! counter of wakes under Linux): no thread, no wake, no computing — the waker the registry
+//! holds rings only a loop lent to a life.
+//!
+//! Why no life misses a wake. The mark `lent` changes with the loop, under the lock of its home:
+//! set as a life borrows it, cleared as the loop comes back, so that a life that borrows it right
+//! after never sees its mark cleared by the one before. An answer for a source of a life is put
+//! in the outbound queue after that source greeted, so after the life borrowed the loop and set
+//! the mark: the waker that follows reads it set. A wake that finds the loop home is for no
+//! life: its envelopes wait in the queue until the next turn of a life, as they do before the
+//! first switch-on, when no waker is installed.
 
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,8 +35,8 @@ pub struct LinkDoorbell {
     /// The waker of the loop: the registry rings it when envelopes wait, a handle of the
     /// endpoint when it stops it or posts its settings.
     waker: Arc<Waker>,
-    /// The loop, at home between two lives of the endpoint; lent while one serves.
-    home: Arc<Mutex<Option<Poll>>>,
+    /// The home of the loop, and whether a life holds it.
+    home: Arc<Home>,
     /// Whether the registry holds the waker of this doorbell: set once, just after the registry
     /// took it.
     installed: AtomicBool,
@@ -45,15 +54,22 @@ impl LinkDoorbell {
             .map_err(LinkError::io("making the waker of the entry point"))?;
         Ok(Self {
             waker: Arc::new(waker),
-            home: Arc::new(Mutex::new(Some(poll))),
+            home: Arc::new(Home {
+                poll: Mutex::new(Some(poll)),
+                lent: AtomicBool::new(false),
+            }),
             installed: AtomicBool::new(false),
         })
     }
 
     /// The waker the frame calls when envelopes wait for the endpoint, to install in the
-    /// registry: one call to the system, no lock, no allocation.
+    /// registry: while a life holds the loop, one call to the system; while the loop is home,
+    /// none. No lock, no allocation.
     pub fn waker(&self) -> Box<dyn OutboundWaker> {
-        Box::new(DoorbellWaker(Arc::clone(&self.waker)))
+        Box::new(DoorbellWaker {
+            waker: Arc::clone(&self.waker),
+            home: Arc::clone(&self.home),
+        })
     }
 
     /// Installs the waker of this doorbell in `registry`, once for the life of the host: a
@@ -85,12 +101,16 @@ impl LinkDoorbell {
     ///
     /// `module.earlier_thread_alive`: the loop is still lent to a life before.
     pub(crate) fn lend(&self) -> Result<(LentLoop, Arc<Waker>), LinkError> {
-        let taken = self
-            .home
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        let poll = taken.ok_or(LinkError::LoopLent)?;
+        let poll = {
+            let mut home = self
+                .home
+                .poll
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let poll = home.take().ok_or(LinkError::LoopLent)?;
+            self.home.lent.store(true, Ordering::Release);
+            poll
+        };
         Ok((
             LentLoop {
                 poll: Some(poll),
@@ -102,17 +122,17 @@ impl LinkDoorbell {
 
     /// Whether the loop is at home, lent to no life of the endpoint.
     pub fn is_home(&self) -> bool {
-        self.home
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
+        !self.home.lent.load(Ordering::Acquire)
     }
 
     /// Holds the home of the loop, for the tests that see what a life does before its loop
     /// comes home: a life that gives it back waits until the guard drops.
     #[cfg(test)]
     pub(crate) fn hold_home(&self) -> std::sync::MutexGuard<'_, Option<Poll>> {
-        self.home.lock().unwrap_or_else(PoisonError::into_inner)
+        self.home
+            .poll
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -124,12 +144,27 @@ impl core::fmt::Debug for LinkDoorbell {
     }
 }
 
-/// The waker the registry calls: `mio::Waker::wake`, one call to the system.
-struct DoorbellWaker(Arc<Waker>);
+/// The home of the loop: the loop itself between two lives, and the mark the waker reads.
+struct Home {
+    /// The loop, at home between two lives of the endpoint; lent while one serves.
+    poll: Mutex<Option<Poll>>,
+    /// Whether a life holds the loop: written under the lock of `poll`, as the loop leaves or
+    /// comes back; read without it by the waker.
+    lent: AtomicBool,
+}
+
+/// The waker the registry calls: `mio::Waker::wake`, one call to the system, when a life holds
+/// the loop; nothing when the loop is home.
+struct DoorbellWaker {
+    waker: Arc<Waker>,
+    home: Arc<Home>,
+}
 
 impl OutboundWaker for DoorbellWaker {
     fn wake(&self) {
-        ring(&self.0);
+        if self.home.lent.load(Ordering::Acquire) {
+            ring(&self.waker);
+        }
     }
 }
 
@@ -149,7 +184,7 @@ pub(crate) fn ring(waker: &Waker) {
 /// life — the end of its loop, a failed opening, a thread that never started.
 pub(crate) struct LentLoop {
     poll: Option<Poll>,
-    home: Arc<Mutex<Option<Poll>>>,
+    home: Arc<Home>,
 }
 
 impl Deref for LentLoop {
@@ -175,7 +210,14 @@ impl DerefMut for LentLoop {
 impl Drop for LentLoop {
     fn drop(&mut self) {
         if let Some(poll) = self.poll.take() {
-            *self.home.lock().unwrap_or_else(PoisonError::into_inner) = Some(poll);
+            let mut home = self
+                .home
+                .poll
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            // Cleared under the lock: a life that borrows the loop next sets it after.
+            self.home.lent.store(false, Ordering::Release);
+            *home = Some(poll);
         }
     }
 }
