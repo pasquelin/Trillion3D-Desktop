@@ -861,3 +861,68 @@ fn an_offer_knows_whether_it_is_taken() -> Outcome {
     scheduler.stop();
     Ok(())
 }
+
+/// What the preparation of a module that offers nothing read: the answer of `offer_taken`, then
+/// that of `offer`, by their codes.
+type SilentAnswers = (
+    Result<bool, t3dd_base::ErrorCode>,
+    Result<(), t3dd_base::ErrorCode>,
+);
+
+/// A module that declares no offer and asks, in its preparation, whether `RING` has a taker, then
+/// offers it.
+struct Silent {
+    answers: &'static Mutex<Option<SilentAnswers>>,
+}
+
+impl ModuleDefinition for Silent {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let taken = context.offer_taken(RING).map_err(|error| error.code);
+        let offered = context
+            .offer(RING, Box::new(()))
+            .map_err(|error| error.code);
+        *self.answers.lock().unwrap_or_else(PoisonError::into_inner) = Some((taken, offered));
+        Ok(Box::new(Inert))
+    }
+}
+
+static SILENT_ANSWERS: Mutex<Option<SilentAnswers>> = Mutex::new(None);
+static SILENT: Silent = Silent {
+    answers: &SILENT_ANSWERS,
+};
+static P_SILENT: PresentModule = present("silent_ring", &[], &SILENT);
+
+/// A module that declares no offer has no list of offers, read as an empty one: whether a name
+/// has a taker and the offer of that name are both refused `module.offer_undeclared` — never
+/// « no taker », never an offer accepted.
+#[test]
+fn an_offer_of_a_module_that_offers_nothing_is_refused() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let mut host = prepared_host(&[&P_SILENT], false, &scheduler, &commands)?;
+    switch_and_serve(&mut host, &mut ctx, "silent_ring", true)?;
+    let read = SILENT_ANSWERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .ok_or("the module was prepared")?;
+    assert_eq!(
+        read,
+        (Err(codes::OFFER_UNDECLARED), Err(codes::OFFER_UNDECLARED))
+    );
+    assert!(closed(host), "the host kept its board");
+    scheduler.stop();
+    Ok(())
+}

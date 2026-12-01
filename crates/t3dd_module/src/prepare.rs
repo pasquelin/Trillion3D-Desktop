@@ -94,11 +94,11 @@ pub struct PrepareInputs {
     settings: Vec<Box<dyn SettingSetValue>>,
     /// The clock of the engine.
     clock: MonotonicClock,
-    /// The offers the module makes, as it declared them: posed by the host.
-    offers: Vec<&'static str>,
-    /// Those of its offers a module present declares it takes, switched on or not: posed by the
-    /// host, from the merge of the declarations.
-    taken: Vec<&'static str>,
+    /// The offers the module makes, in the order it declared them, each with whether a module
+    /// present declares it takes it, switched on or not: the list the host made at the merge of
+    /// the declarations, lent by the host. `None` for a module that offers nothing, read as an
+    /// empty list.
+    offers: Option<OfferList>,
     /// The offers the module takes, each with the place of its value when the life of the
     /// module that makes it offered it: posed by the host.
     to_take: Vec<OfferToTake>,
@@ -120,6 +120,11 @@ pub(crate) struct Blocked {
     /// What it keeps for its next preparation.
     pub(crate) keep: Option<Box<dyn Any + Send>>,
 }
+
+/// The offers a module makes, in the order it declared them, each with whether a module present
+/// declares it takes it, switched on or not: made once by the host at the merge of the
+/// declarations, never written after, and lent to each preparation by a clone of the pointer.
+pub(crate) type OfferList = Arc<[(&'static str, bool)]>;
 
 /// An offer a preparation may take: the module that makes it, its name, and its place.
 pub(crate) struct OfferToTake {
@@ -152,8 +157,7 @@ impl PrepareInputs {
             facts,
             settings: Vec::new(),
             clock,
-            offers: Vec::new(),
-            taken: Vec::new(),
+            offers: None,
             to_take: Vec::new(),
             kept: None,
         }
@@ -170,14 +174,14 @@ impl PrepareInputs {
         &self.facts
     }
 
-    /// Poses what the module offers, those of its offers a module present takes, and the offers
-    /// it may take, with their places.
+    /// Poses the list of what the module offers, each offer with whether a module present takes
+    /// it (`None` when it offers nothing), and the offers it may take, with their places.
     pub(crate) fn with_offers(
         mut self,
-        offers: (Vec<&'static str>, Vec<&'static str>),
+        offers: Option<OfferList>,
         to_take: Vec<OfferToTake>,
     ) -> Self {
-        (self.offers, self.taken) = offers;
+        self.offers = offers;
         self.to_take = to_take;
         self
     }
@@ -364,7 +368,7 @@ impl<'a> PrepareContext<'a> {
         name: &'static str,
         value: Box<dyn Any + Send>,
     ) -> Result<(), EngineError> {
-        if !self.inputs.offers.contains(&name) {
+        if self.declared_offer(name).is_none() {
             return Err(offer_error(
                 codes::OFFER_UNDECLARED,
                 self.module,
@@ -395,15 +399,27 @@ impl<'a> PrepareContext<'a> {
     /// `module.offer_undeclared` (not declared by `offers`): a name mistyped never reads « no
     /// taker ».
     pub fn offer_taken(&self, name: &'static str) -> Result<bool, EngineError> {
-        if !self.inputs.offers.contains(&name) {
-            return Err(offer_error(
+        self.declared_offer(name).ok_or_else(|| {
+            offer_error(
                 codes::OFFER_UNDECLARED,
                 self.module,
                 "asks whether a module takes",
                 name,
-            ));
-        }
-        Ok(self.inputs.taken.contains(&name))
+            )
+        })
+    }
+
+    /// Whether a module present takes the offer `name`, when this module declares it makes it;
+    /// `None` when it does not, a module that offers nothing declaring none. A search in the
+    /// list the host lent.
+    fn declared_offer(&self, name: &'static str) -> Option<bool> {
+        self.inputs
+            .offers
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|&&(offered, _)| offered == name)
+            .map(|&(_, taken)| taken)
     }
 
     /// Takes the offer `name` of the module `from`, which this one requires: a lease on its

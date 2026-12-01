@@ -54,6 +54,7 @@ use crate::declarations::{ModuleDeclarations, declared_twice};
 use crate::offer::OfferPlace;
 use crate::order::place;
 use crate::output::{LeftOver, StartOutput};
+use crate::prepare::{OfferList, OfferToTake, PrepareInputs};
 use board::{BoardEntry, DeclaredNames, SwitchBoard};
 use prepare_job::{ModuleShelf, Outcomes};
 use reads::FactReads;
@@ -143,9 +144,11 @@ struct Hosted {
     /// node S3 reads them without a search. `usize::MAX` for none, which the check of the
     /// offers refuses.
     suppliers: Vec<SupplierOffer>,
-    /// Those of the offers it declares that a module present takes, switched on or not, made at
-    /// the merge of the declarations: what its preparation reads (`PrepareContext::offer_taken`).
-    taken_offers: Vec<&'static str>,
+    /// The offers it declares, in the order declared, each with whether a module present takes
+    /// it, switched on or not, made at the merge of the declarations; `None` when it offers
+    /// nothing. Lent to each of its preparations by `ModuleHost::lend_offers`
+    /// (`PrepareContext::offer`, `PrepareContext::offer_taken`).
+    offer_list: Option<OfferList>,
     /// The instant its living life wants to be served again without a request, as its last
     /// `serve` gave it (`RunningModule::service_due`): cleared at node S3 once passed, before
     /// the `serve` it causes, and when the value of its life running falls.
@@ -326,7 +329,7 @@ impl ModuleHost {
                 offered,
                 was_blocked: false,
                 suppliers: Vec::new(),
-                taken_offers: Vec::new(),
+                offer_list: None,
                 due: None,
             });
         }
@@ -358,9 +361,9 @@ impl ModuleHost {
         for (module, suppliers) in modules.iter_mut().zip(suppliers) {
             module.suppliers = suppliers;
         }
-        let taken_offers = taken_offers_of(&modules);
-        for (module, taken) in modules.iter_mut().zip(taken_offers) {
-            module.taken_offers = taken;
+        let offer_lists = offer_lists_of(&modules);
+        for (module, list) in modules.iter_mut().zip(offer_lists) {
+            module.offer_list = list;
         }
         let parts: Arc<[RecipePart]> = modules
             .iter()
@@ -523,6 +526,23 @@ impl ModuleHost {
         if core::mem::take(&mut self.dues_changed) {
             self.nearest_due = self.modules.iter().filter_map(|module| module.due).min();
         }
+    }
+
+    /// Poses on `inputs`, for a preparation of the module at `place`, the list of its offers the
+    /// host made at the merge of the declarations — a clone of the pointer, nothing copied —
+    /// and `to_take`, the offers it may take. The one place the list is lent.
+    fn lend_offers(
+        &self,
+        place: usize,
+        inputs: PrepareInputs,
+        to_take: Vec<OfferToTake>,
+    ) -> PrepareInputs {
+        let list = self
+            .modules
+            .get(place)
+            .and_then(|module| module.offer_list.as_ref())
+            .map(Arc::clone);
+        inputs.with_offers(list, to_take)
     }
 
     /// Plugs the application of the settings of the core: node S3 tells it first of the sets
@@ -903,25 +923,28 @@ fn check_offers(modules: &[Hosted]) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// For each module, in the order of `modules`, those of the offers it declares that a module
-/// present takes: every module present counts, switched on or not. At the start of the program
-/// only, after `check_offers`.
-fn taken_offers_of(modules: &[Hosted]) -> Vec<Vec<&'static str>> {
+/// For each module, in the order of `modules`, the list of the offers it declares, in the order
+/// declared, each with whether a module present takes it — every module present counts,
+/// switched on or not —; `None` for a module that offers nothing. Each list is collected
+/// straight from the walk of the offers declared, whose length is known: one allocation per
+/// module that offers. At the start of the program only, after `check_offers`.
+fn offer_lists_of(modules: &[Hosted]) -> Vec<Option<OfferList>> {
     modules
         .iter()
         .map(|offerer| {
             let from = offerer.present.name.0;
-            offerer
-                .declarations
-                .offered()
-                .iter()
-                .copied()
-                .filter(|&name| {
-                    modules
-                        .iter()
-                        .any(|taker| taker.declarations.taken().contains(&(from, name)))
-                })
-                .collect()
+            let offered = offerer.declarations.offered();
+            (!offered.is_empty()).then(|| {
+                offered
+                    .iter()
+                    .map(|&name| {
+                        let taken = modules
+                            .iter()
+                            .any(|taker| taker.declarations.taken().contains(&(from, name)));
+                        (name, taken)
+                    })
+                    .collect()
+            })
         })
         .collect()
 }
@@ -1021,7 +1044,166 @@ const SEVERAL_PROVIDERS: &str = "several modules";
 
 #[cfg(test)]
 mod tests {
-    use super::{least_switch_requests, modules_admitted, reserve_too_large};
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use t3dd_base::{
+        EngineError, HostKind, HostProfile, HostSet, ModuleName, MonotonicClock, NanoDuration,
+        SessionSeed,
+    };
+    use t3dd_command::{
+        Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder, ShippedOutput,
+    };
+    use t3dd_settings::FactSet;
+
+    use super::{
+        ModuleHost, ModuleHostValues, least_switch_requests, modules_admitted, reserve_too_large,
+    };
+    use crate::contract::{InitialState, ModuleDefinition, PreparedModule, PresentModule};
+    use crate::declarations::ModuleDeclarations;
+    use crate::fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint};
+    use crate::prepare::{PrepareContext, PrepareInputs};
+
+    /// Fixed (format): the first offer of the offerer of the tests, which the taker takes.
+    const FIRST: &str = "first";
+
+    /// Fixed (format): the second offer of the offerer of the tests, which no module takes.
+    const SECOND: &str = "second";
+
+    /// A module of the tests that declares what `declare` gives and is never prepared: the host
+    /// is only declared.
+    struct Declaring {
+        declare: fn(&mut ModuleDeclarations),
+    }
+
+    impl ModuleDefinition for Declaring {
+        fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+            let mut declared = ModuleDeclarations::new();
+            (self.declare)(&mut declared);
+            Ok(declared)
+        }
+
+        fn prepare(
+            &self,
+            _context: &mut PrepareContext<'_>,
+        ) -> Result<Box<dyn PreparedModule>, EngineError> {
+            Err(EngineError::new(
+                crate::codes::STEP_FAILED,
+                t3dd_base::message!("never prepared"),
+            ))
+        }
+    }
+
+    static OFFERER: Declaring = Declaring {
+        declare: |declared| {
+            declared.offers(FIRST);
+            declared.offers(SECOND);
+        },
+    };
+    static TAKER: Declaring = Declaring {
+        declare: |declared| declared.takes("lend_offerer", FIRST),
+    };
+
+    /// A module present of the tests, named `name`, requiring `requires`, switched off at start.
+    const fn present_off(
+        name: &'static str,
+        requires: &'static [&'static str],
+        module: &'static Declaring,
+    ) -> PresentModule {
+        PresentModule {
+            name: ModuleName(name),
+            extra_domains: &[],
+            requires,
+            hosts: HostSet::of(&[HostKind::Game]),
+            switch_needs_admin: false,
+            needs: &[],
+            initial_state: InitialState {
+                development: false,
+                shipped: false,
+            },
+            module,
+            reloadable: false,
+            fingerprint: LoadFingerprint {
+                toolchain: [0; FINGERPRINT_PART_BYTES],
+                build_options: [0; FINGERPRINT_PART_BYTES],
+                api_catalog: [0; FINGERPRINT_PART_BYTES],
+            },
+        }
+    }
+
+    static P_OFFERER: PresentModule = present_off("lend_offerer", &[], &OFFERER);
+    static P_TAKER: PresentModule = present_off("lend_taker", &["lend_offerer"], &TAKER);
+
+    /// The values the host of the tests runs with.
+    fn host_values() -> ModuleHostValues {
+        ModuleHostValues {
+            history_records: NonZeroUsize::MIN,
+            install_budget_fraction: 0.25,
+            prepare_warn: NanoDuration(1),
+            max_dedicated_threads: 1,
+            switch_requests_per_module: 4,
+            switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(63),
+            blocked_reasons_kept: 16,
+        }
+    }
+
+    /// The inputs of a preparation, over a frozen registry of the commands without a command.
+    fn inputs(clock: MonotonicClock) -> Result<PrepareInputs, Box<dyn std::error::Error>> {
+        let facts = HostFacts {
+            kind: HostKind::Game,
+            profile: HostProfile::Development,
+            output: ShippedOutput::Development,
+            capabilities: Capabilities::NONE,
+            caller_may_wait: true,
+            session_seed: SessionSeed(0x5e),
+            steps_per_second: 120,
+            project_fingerprint: 0x5e7,
+        };
+        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+        let commands = RegistryBuilder::new(&[], &settings, facts).freeze()?;
+        Ok(PrepareInputs::new(
+            Arc::new(commands),
+            FactSet::new(),
+            clock,
+        ))
+    }
+
+    /// The list of the offers a module makes is made once, at the merge of the declarations —
+    /// its offers in the order declared, each with whether a module present takes it, switched
+    /// off as it is —, and lent to a preparation without a copy: a clone of the pointer, no
+    /// allocation.
+    #[test]
+    fn lending_the_offers_allocates_nothing() -> Result<(), Box<dyn std::error::Error>> {
+        let clock = MonotonicClock::start();
+        let host = ModuleHost::declare(&[&P_OFFERER, &P_TAKER], &[], host_values(), clock)?;
+        let place = host
+            .board
+            .place_of("lend_offerer")
+            .ok_or("the offerer is present")?;
+        let list = host.modules[place]
+            .offer_list
+            .as_ref()
+            .ok_or("the offerer has a list")?;
+        assert_eq!(&list[..], [(FIRST, true), (SECOND, false)]);
+        let taker = host
+            .board
+            .place_of("lend_taker")
+            .ok_or("the taker is present")?;
+        assert!(
+            host.modules[taker].offer_list.is_none(),
+            "it offers nothing"
+        );
+        let inputs = inputs(clock)?;
+        let mut lent = None;
+        let counted = allocation_counter::measure(|| {
+            lent = Some(host.lend_offers(place, inputs, Vec::new()));
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(Arc::strong_count(list), 2, "the list is shared, not copied");
+        drop(lent);
+        assert_eq!(Arc::strong_count(list), 1);
+        Ok(())
+    }
 
     /// A reserve too large says the largest value admitted while one the setting admits
     /// exists; past the most modules its least value admits, it never advises a value the
