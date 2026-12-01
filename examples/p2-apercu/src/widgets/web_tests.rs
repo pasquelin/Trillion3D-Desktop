@@ -1034,6 +1034,36 @@ fn a_list_of_pages_of_the_settings_writes_12_in_a_new_document_8_and_its_rule_is
 }
 
 #[test]
+fn a_page_under_the_pointer_takes_the_ground_of_a_panel_and_a_page_under_another_steps_in_12() {
+    // `09-nouveau-document.md`: a kind under the pointer on rgb(25,26,28);
+    // `10-reglages-et-clic-droit.md`: the pages under « Rendu » stepped in, about 12.
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 224, 120);
+    let page = |depth| NavPage {
+        answer: (None, "Ombres"),
+        depth,
+        fold: None,
+    };
+    let pages = [page(0), page(1)];
+    let mut nav = NavList::default().with_wide_lines();
+    let first_line = (40.0, (look.nav.1 + look.control / 2) as f32);
+    nav.event_pages(Event::Move(first_line, NONE), &look, rect, (&pages, 1));
+    let mut drawn = canvas(224, 120);
+    nav.draw_pages(&mut drawn, &text, &look, rect, (&pages, 1));
+    let x = look.nav.1 + 2;
+    assert_eq!(drawn.pixel(x, first_line.1 as i64), Some(look.panel));
+    let ink_from = |top: i64| {
+        (0..rect.w)
+            .find(|&x| (top..top + look.control).any(|y| drawn.pixel(x, y) == Some(look.text)))
+    };
+    let pitch = look.control + look.menu_gap;
+    let (Some(first), Some(second)) = (ink_from(look.nav.1), ink_from(look.nav.1 + pitch)) else {
+        panic!("the words of the two pages");
+    };
+    assert_eq!(second - first, 12);
+}
+
+#[test]
 fn the_cross_of_a_tab_is_16_and_8_from_its_end_and_the_glyph_of_its_kind_stays_muted() {
     // `07-panneaux.md`: the tab « Main » ends at 459.1, its cross of 16 at 435.1 (its margin of
     // 4, then the padding of 4 of the tab); the glyph of the kind muted on the tab chosen too.

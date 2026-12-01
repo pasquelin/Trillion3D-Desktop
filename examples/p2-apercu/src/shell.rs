@@ -1030,6 +1030,19 @@ mod tests {
     }
 
     #[test]
+    fn the_right_of_the_header_keeps_12_between_its_parts_4_after_a_glyph_and_its_wheel_says_what_it_opens()
+     {
+        // `01-en-tete.md`: the readout 12 before the project, the scene 12 after it, its glyph 4
+        // before « Main »; the bubble of the wheel, word for word.
+        assert_eq!(theme::HEADER_SPACES, (12.0, 4.0));
+        assert_eq!(
+            Label::SetHelp.text(Language::French),
+            "Ouvre les réglages : l’image, le projet, l’éditeur, les raccourcis du clavier et la \
+             souris."
+        );
+    }
+
+    #[test]
     fn the_status_bar_says_where_the_project_lies_then_the_file_of_the_scene() {
         // `07-panneaux.md`: « Navigateur · Scenes/Main.scene.json », never the project's name.
         assert_eq!(
