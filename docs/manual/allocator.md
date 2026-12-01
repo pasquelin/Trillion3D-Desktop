@@ -10,8 +10,8 @@ The build setting `memory.allocator` takes one of four values:
 
 | Value | What the program runs on |
 |-------|--------------------------|
-| `auto` (the default) | the system's allocator on iOS, iPadOS and Android, and in WebAssembly; mimalloc (version 3) everywhere else |
-| `mimalloc` | mimalloc, on every target but WebAssembly |
+| `auto` (the default) | the system's allocator on iOS, iPadOS and Android, and in WebAssembly; mimalloc everywhere else |
+| `mimalloc` | mimalloc, on every target but WebAssembly: version 3, or version 2 when the option `mimalloc-v2` of the crate `t3dd_alloc` is on (one allocator per process) |
 | `mimalloc_v2` | mimalloc version 2; it needs the option `mimalloc-v2` of the crate `t3dd_alloc` |
 | `system` | the system's allocator |
 
@@ -31,8 +31,8 @@ is generated, and does not compile.
 
 ## Reading it back
 
-`t3dd_alloc::allocator_info` reads what the program runs on, the reading behind the
-command `memory.info`:
+`t3dd_alloc::allocator_info` reads what the program runs on; it is the reading the command
+`memory.info` is to give, a command the engine does not serve yet:
 
 | Field | What it holds |
 |-------|---------------|
@@ -61,5 +61,5 @@ neither reading: `readings_unavailable` stays empty there. tvOS and visionOS run
 and say the two readings are unavailable.
 
 Windows, macOS, Linux and Android are not affected: the version and the statistics are read
-there as before. The engine takes the readings back on the other systems as soon as a
-version of the library builds them there.
+there as before. When a version of the library builds the two readings on the other systems,
+the engine is updated to read them there too.
