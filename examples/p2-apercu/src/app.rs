@@ -4215,7 +4215,7 @@ impl App {
             .with_fullsize_content_view(title_bar)
             .with_active(!self.options.unattended());
         let window = event_loop
-            .create_window(attributes)
+            .create_window(hidden_until_ready(attributes))
             .map_err(|error| format!("the window: {error}"))?;
         let adapter = presenter::choose_adapter()?;
         let mut gpu = Gpu::open(&adapter)?;
@@ -6783,6 +6783,8 @@ impl ApplicationHandler<Wake> for App {
                     let entities = running.session.swarm.entities();
                     self.self_test = Some(SelfTest::new(size, scale, entities, now));
                 }
+                // Shown only now, everything made: from its first sight it answers its first click.
+                running.window.set_visible(true);
                 self.running = Some(running);
                 // `--settings`: the window of settings open at the opening, on its page.
                 if self.options.settings.is_some()
@@ -7167,6 +7169,14 @@ fn apply(window: &Window, order: WindowOrder) {
     }
 }
 
+/// The main window `attributes`, asked hidden: it is shown once the device, the text, the
+/// registry and the session are made, so that a window seen never ignores a click.
+fn hidden_until_ready(
+    attributes: winit::window::WindowAttributes,
+) -> winit::window::WindowAttributes {
+    attributes.with_visible(false)
+}
+
 /// Brings `window` to the front with the focus, the application made active; never in a run that
 /// closes by itself (`quiet`), which leaves the hand to the application the person works in.
 fn bring_front(window: &Window, quiet: bool) {
@@ -7256,6 +7266,11 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_main_window_is_asked_hidden_and_shown_once_everything_is_made() {
+        assert!(!hidden_until_ready(Window::default_attributes()).visible);
+    }
 
     #[test]
     fn the_readout_keeps_its_last_figures_at_rest_and_counts_only_images_in_a_row() {
