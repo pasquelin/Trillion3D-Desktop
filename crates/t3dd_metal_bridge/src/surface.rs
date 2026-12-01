@@ -815,6 +815,14 @@ pub(crate) fn view_of<'h>(
     unsafe { object.as_ref() }
 }
 
+/// The view of an AppKit handle, checked by its class before any message (P170): shared by the
+/// surface and the buttons of the window (`gpu.surface.window_kind_unsupported`).
+#[cfg(target_os = "macos")]
+pub(crate) fn appkit_view(view: &AnyObject) -> Result<&NSView, BridgeError> {
+    view.downcast_ref::<NSView>()
+        .ok_or(BridgeError::WindowKindUnsupported)
+}
+
 /// Attaches `layer` to the view of `window`, on the main thread (P169, P170): the kind of the
 /// handle, then the class of the view, before any message.
 fn attach(
@@ -849,9 +857,7 @@ fn attach_appkit(
     layer: &CAMetalLayer,
     main: MainThreadMarker,
 ) -> Result<Host, BridgeError> {
-    let view: &NSView = view
-        .downcast_ref::<NSView>()
-        .ok_or(BridgeError::WindowKindUnsupported)?;
+    let view = appkit_view(view)?;
     let child = NSView::initWithFrame(NSView::alloc(main), view.bounds());
     child.setLayer(Some(layer));
     child.setWantsLayer(true);

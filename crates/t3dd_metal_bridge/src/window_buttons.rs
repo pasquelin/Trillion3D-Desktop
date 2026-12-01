@@ -35,7 +35,7 @@ use objc2_app_kit::{NSButton, NSView, NSWindowButton, NSWindowStyleMask};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 #[cfg(target_os = "macos")]
-use crate::surface::view_of;
+use crate::surface::{appkit_view, view_of};
 
 /// Fixed (structure): the standard buttons of a window, in this order: close, minimize, zoom.
 #[cfg(target_os = "macos")]
@@ -210,13 +210,12 @@ pub fn restore_system_buttons(
         RawWindowHandle::AppKit(handle) => {
             let view = appkit_view(view_of(handle.ns_view, window))?;
             Ok(match TitleBar::find(view, main, tolerance_pt) {
-                Found::Bar(mut bar) => {
-                    let held = Held {
-                        bar: place.bar.clone(),
-                        place: place.place,
-                    };
-                    ButtonsPlacement::from(restore_on(&mut bar, &held, tolerance_pt))
-                }
+                Found::Bar(mut bar) => ButtonsPlacement::from(restore_on(
+                    &mut bar,
+                    &place.bar,
+                    &place.place,
+                    tolerance_pt,
+                )),
                 Found::Answer(answer) => answer,
             })
         }
@@ -539,24 +538,30 @@ fn place_on<F: BarFrames>(frames: &mut F, row: &ButtonRow) -> Result<Answer<F::B
     })
 }
 
-/// The putting back of `held` (presentation.md 15.3, `restore_system_buttons`), on frames already
-/// found.
+/// The putting back of `place`, read in the container `kept` keeps (presentation.md 15.3,
+/// `restore_system_buttons`), on frames already found; both borrowed, so that a call that only
+/// reads makes no weak reference.
 #[cfg(target_os = "macos")]
-fn restore_on<F: BarFrames>(frames: &mut F, held: &Held<F::Bar>, tolerance: f64) -> Answer<F::Bar> {
-    if !frames.holds(&held.bar) {
+fn restore_on<F: BarFrames>(
+    frames: &mut F,
+    kept: &F::Bar,
+    place: &BarPlace,
+    tolerance: f64,
+) -> Answer<F::Bar> {
+    if !frames.holds(kept) {
         return Answer::SystemPlaced;
     }
     let bar = frames.bar();
     let buttons = frames.buttons();
-    if at_place(&bar, &buttons, &bar, &held.place, tolerance) {
+    if at_place(&bar, &buttons, &bar, place, tolerance) {
         return Answer::Placed {
             group: group_of(&buttons),
             moved: false,
             before: None,
         };
     }
-    let before = read_place(&bar, &buttons, held.place.side);
-    let (_, holds) = put_back(frames, &held.place, tolerance);
+    let before = read_place(&bar, &buttons, place.side);
+    let (_, holds) = put_back(frames, place, tolerance);
     if holds {
         return Answer::Placed {
             group: group_of(&frames.buttons()),
@@ -573,18 +578,13 @@ fn restore_on<F: BarFrames>(frames: &mut F, held: &Held<F::Bar>, tolerance: f64)
     }
 }
 
-/// The view of an AppKit handle, checked by its class before any message (P170).
-#[cfg(target_os = "macos")]
-fn appkit_view(view: &objc2::runtime::AnyObject) -> Result<&NSView, BridgeError> {
-    view.downcast_ref::<NSView>()
-        .ok_or(BridgeError::WindowKindUnsupported)
-}
-
-/// The title bar of a window, found: the frame of the window (whose coordinates are the window's),
-/// the container, the three buttons and the view each is a direct child of.
+/// The title bar of a window, found: the frame of the window (whose coordinates are the window's)
+/// and its size, read once (nothing a call writes changes it), the container, the three buttons
+/// and the view each is a direct child of.
 #[cfg(target_os = "macos")]
 struct TitleBar {
     frame_view: Retained<NSView>,
+    window_size: NSSize,
     container: Retained<NSView>,
     buttons: [Retained<NSButton>; BUTTONS],
     parents: [Retained<NSView>; BUTTONS],
@@ -656,6 +656,7 @@ impl TitleBar {
             return unbuilt;
         };
         Found::Bar(TitleBar {
+            window_size: frame_view.frame().size,
             frame_view,
             container,
             buttons: [close, minimize, zoom],
@@ -663,16 +664,11 @@ impl TitleBar {
         })
     }
 
-    /// The height of the window, in its coordinates (the frame of the window covers it).
-    fn window_height(&self) -> f64 {
-        self.frame_view.frame().size.height
-    }
-
     /// A rectangle of the window's coordinates (origin at the bottom), from its top-left corner.
     fn top_left(&self, rect: NSRect) -> Rect {
         Rect {
             left: rect.origin.x,
-            top: self.window_height() - (rect.origin.y + rect.size.height),
+            top: self.window_size.height - (rect.origin.y + rect.size.height),
             width: rect.size.width,
             height: rect.size.height,
         }
@@ -681,7 +677,7 @@ impl TitleBar {
     /// A rectangle from the window's top-left corner, in the window's coordinates.
     fn window_rect(&self, rect: Rect) -> NSRect {
         NSRect::new(
-            NSPoint::new(rect.left, self.window_height() - rect.top - rect.height),
+            NSPoint::new(rect.left, self.window_size.height - rect.top - rect.height),
             NSSize::new(rect.width, rect.height),
         )
     }
@@ -692,7 +688,7 @@ impl BarFrames for TitleBar {
     type Bar = Weak<NSView>;
 
     fn window_width(&self) -> f64 {
-        self.frame_view.frame().size.width
+        self.window_size.width
     }
 
     fn bar(&self) -> Rect {
@@ -1131,7 +1127,12 @@ mod tests {
                     ..button
                 });
                 double.writes.clear();
-                let (_, moved, _) = placed(restore_on(&mut double, &before, TOLERANCE));
+                let (_, moved, _) = placed(restore_on(
+                    &mut double,
+                    &before.bar,
+                    &before.place,
+                    TOLERANCE,
+                ));
                 assert!(moved, "{side:?}: the putting back wrote nothing");
                 assert_eq!(
                     double.writes.first(),
@@ -1168,7 +1169,7 @@ mod tests {
             double.bar_id += 1;
             double.writes.clear();
             assert!(matches!(
-                restore_on(&mut double, &before, TOLERANCE),
+                restore_on(&mut double, &before.bar, &before.place, TOLERANCE),
                 Answer::SystemPlaced
             ));
             assert!(
