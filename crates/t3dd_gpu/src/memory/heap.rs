@@ -430,12 +430,10 @@ impl GpuDevice {
     ) -> Result<RawHandle, GpuError> {
         match made {
             Ok((native, backing, taken)) => {
-                let kept = info(backing, taken);
-                let taken = kept.resource().taken;
                 if taken != 0 {
                     self.objects.budget.take(taken);
                 }
-                Ok(slots.publish(index, native, kept))
+                Ok(slots.publish(index, native, info(backing, taken)))
             }
             Err(error) => {
                 slots.put_back(index);

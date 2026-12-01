@@ -82,21 +82,29 @@ impl BufferUsage {
         self.0 & (Self::COPY_DESTINATION.0 | Self::SHADER_WRITE.0) != 0
     }
 
-    /// Fixed (format): each use and its name, as the commands say it.
-    const NAMED: [(Self, &'static str); 4] = [
-        (Self::COPY_SOURCE, "copy_source"),
-        (Self::COPY_DESTINATION, "copy_destination"),
-        (Self::SHADER_READ, "shader_read"),
-        (Self::SHADER_WRITE, "shader_write"),
+    /// Fixed (format): the bits of each use and its name, as the commands say it.
+    const NAMED: [(u32, &'static str); 4] = [
+        (Self::COPY_SOURCE.0, "copy_source"),
+        (Self::COPY_DESTINATION.0, "copy_destination"),
+        (Self::SHADER_READ.0, "shader_read"),
+        (Self::SHADER_WRITE.0, "shader_write"),
     ];
 
     /// The names of the uses of this set, in the order of their bits.
     pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
-        Self::NAMED
-            .into_iter()
-            .filter(move |(usage, _)| self.contains(*usage))
-            .map(|(_, name)| name)
+        names_in(self.0, &Self::NAMED)
     }
+}
+
+/// The names of `named` whose bits are all in `bits`, in the order of `named`.
+fn names_in(
+    bits: u32,
+    named: &'static [(u32, &'static str)],
+) -> impl Iterator<Item = &'static str> {
+    named
+        .iter()
+        .filter(move |(usage, _)| bits & usage == *usage)
+        .map(|(_, name)| *name)
 }
 
 /// What a texture is used for, compared with each use.
@@ -131,21 +139,18 @@ impl TextureUsage {
         self.0
     }
 
-    /// Fixed (format): each use and its name, as the commands say it.
-    const NAMED: [(Self, &'static str); 5] = [
-        (Self::COPY_SOURCE, "copy_source"),
-        (Self::COPY_DESTINATION, "copy_destination"),
-        (Self::SHADER_READ, "shader_read"),
-        (Self::SHADER_WRITE, "shader_write"),
-        (Self::RENDER_TARGET, "render_target"),
+    /// Fixed (format): the bits of each use and its name, as the commands say it.
+    const NAMED: [(u32, &'static str); 5] = [
+        (Self::COPY_SOURCE.0, "copy_source"),
+        (Self::COPY_DESTINATION.0, "copy_destination"),
+        (Self::SHADER_READ.0, "shader_read"),
+        (Self::SHADER_WRITE.0, "shader_write"),
+        (Self::RENDER_TARGET.0, "render_target"),
     ];
 
     /// The names of the uses of this set, in the order of their bits.
     pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
-        Self::NAMED
-            .into_iter()
-            .filter(move |(usage, _)| self.contains(*usage))
-            .map(|(_, name)| name)
+        names_in(self.0, &Self::NAMED)
     }
 }
 
