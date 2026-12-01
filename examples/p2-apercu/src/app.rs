@@ -4604,8 +4604,6 @@ impl App {
             camera: &camera,
             chosen,
             towards_light,
-            text: &running.text,
-            readout: &running.texts.camera,
         };
         let frame = &mut running.frame;
         let space = &mut running.space;
@@ -4622,6 +4620,13 @@ impl App {
         running.ui.begin_over();
         // The bars of tools over the view, each the component of a bar; what they hold, here.
         if scene {
+            widgets::AxisMark::draw(
+                &mut running.frame,
+                (&running.text, &running.inputs.look),
+                widgets::Rect::new(view.left, view.top, view.width, view.height),
+                crate::space::axes_seen(&camera),
+                &running.texts.camera,
+            );
             let inset = crate::theme::px(crate::theme::INSET, scale);
             let state = (
                 view_tools::Held::of(&running.session.editor),

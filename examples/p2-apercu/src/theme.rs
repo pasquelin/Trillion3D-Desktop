@@ -203,10 +203,20 @@ pub(crate) const FOLDER_COLUMN: f64 = 200.0;
 pub(crate) const BROWSER_FOOT: f64 = CONTROL;
 /// The columns of the list of the files, from the right: modified, size, type.
 pub(crate) const FILE_COLUMNS: [f64; 3] = [100.0, 60.0, 300.0];
-/// The tripod of the axes of the view: half its size, its arms, the ball at the end of an arm.
-pub(crate) const TRIPOD_HALF: f64 = 24.0;
-pub(crate) const TRIPOD_ARM: f64 = 16.0;
-pub(crate) const TRIPOD_BALL: f64 = 5.5;
+/// The mark of the axes at the bottom right of the view, as the web editor draws it (measured on
+/// its image): the length of an arm, the radius of the disc of a positive axis (its letter in it)
+/// and of the dot of a negative one, the thickness of an arm, in points; the opacity of a dot, out
+/// of 255; where its middle is from the right and the bottom of the view, and where the readout of
+/// the camera ends from them (its right, the middle of its line), in points.
+pub(crate) const AXIS_MARK_ARM: f64 = 21.0;
+pub(crate) const AXIS_MARK_DISC: f64 = 7.0;
+pub(crate) const AXIS_MARK_DOT: f64 = 3.25;
+pub(crate) const AXIS_MARK_LINE: f64 = 2.5;
+pub(crate) const AXIS_MARK_DOT_OPACITY: u8 = 128;
+pub(crate) const AXIS_MARK_FROM_END: (f64, f64) = (38.0, 53.0);
+pub(crate) const CAMERA_READOUT_FROM_END: (f64, f64) = (7.0, 13.5);
+/// The colors of the axes x, y and z.
+pub(crate) const AXIS_COLORS: [Pixel; 3] = [AXIS_X, AXIS_Y, AXIS_Z];
 /// The lists to choose from in the bars: the least width of a list of a line.
 pub(crate) const CATEGORY_WIDTH: f64 = 100.0;
 /// The bar of a collection on a line of its own under the title of a side panel (`px-2 py-1.5`):

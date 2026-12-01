@@ -174,6 +174,36 @@ pub(crate) fn disc(canvas: &mut Canvas, (x, y): (f32, f32), radius: f32, color: 
     }
 }
 
+/// A segment of `color` from `from` to `to` (in pixels), `width` pixels thick, its ends round,
+/// smoothed.
+pub(crate) fn segment(
+    canvas: &mut Canvas,
+    (from, to): ((f32, f32), (f32, f32)),
+    width: f32,
+    color: Pixel,
+) {
+    let half = width / 2.0;
+    let reach = half + 1.0;
+    let rows = ((from.1.min(to.1) - reach).floor() as i64).max(0)
+        ..((from.1.max(to.1) + reach).ceil() as i64).min(i64::from(canvas.height()));
+    let columns = ((from.0.min(to.0) - reach).floor() as i64).max(0)
+        ..((from.0.max(to.0) + reach).ceil() as i64).min(i64::from(canvas.width()));
+    let along = (to.0 - from.0, to.1 - from.1);
+    let length = along.0 * along.0 + along.1 * along.1;
+    for row in rows {
+        for column in columns.clone() {
+            let point = (column as f32 + HALF - from.0, row as f32 + HALF - from.1);
+            let t = if length > 0.0 {
+                ((point.0 * along.0 + point.1 * along.1) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let distance = (point.0 - t * along.0).hypot(point.1 - t * along.1) - half;
+            lay(canvas, column, row, color, HALF - distance);
+        }
+    }
+}
+
 /// The soft shadow of `rect` (corners of `radius`), dropped by `drop` and blurred over `blur`
 /// pixels, in `color` (its alpha the darkest it gets).
 pub(crate) fn shadow(

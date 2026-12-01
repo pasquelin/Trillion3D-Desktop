@@ -77,6 +77,7 @@
 //! | `draw_page_title`, `page_title_height`, `draw_value` | the title of a page; a value read only | drawn only |
 //! | `Words`, `Glyph`, `Tagged` | a line of words; a glyph; a glyph with its words | drawn only |
 //! | `Rule`, `Ground` | a rule; the ground of a window, a bar, a card | drawn only |
+//! | `AxisMark` | the mark of the axes over the view, turned with the camera, and the readout of the camera under it | drawn only |
 //! | `ModuleLine` | a line of the list of modules: its name, its sentence, what it needs, its switch, its rule | `height`; `draw` |
 //!
 //! Written once and shared by them: the editing of a line of text (`edit`, inside the one field
@@ -91,6 +92,7 @@
 //! shows its caret and its selection.
 
 mod asset;
+mod axis_mark;
 mod browser_bar;
 mod button;
 mod capture;
@@ -140,6 +142,7 @@ mod vector;
 mod window;
 
 pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
+pub(crate) use axis_mark::{AxisMark, AxisMarkLook};
 pub(crate) use browser_bar::{BarIntent, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
 pub(crate) use capture::{CaptureIntent, KeyCapture, KeyWords};
@@ -759,6 +762,8 @@ pub(crate) struct Look {
     /// The width of a list to choose from at the end of a bar (the category of a panel of things
     /// to add).
     pub(crate) category_width: i64,
+    /// The mark of the axes over the view, and the readout of the camera under it.
+    pub(crate) axis_mark: AxisMarkLook,
 }
 
 /// Default (setting): the danger under the pointer, a little lighter.
@@ -950,6 +955,23 @@ impl Look {
             drop_edge: (px(theme::EDGE), px(2.0)),
             drop_open_delay: 600,
             category_width: px(theme::CATEGORY_WIDTH),
+            axis_mark: AxisMarkLook {
+                arm: (theme::AXIS_MARK_ARM * scale) as f32,
+                disc: (theme::AXIS_MARK_DISC * scale) as f32,
+                dot: (theme::AXIS_MARK_DOT * scale) as f32,
+                line: (theme::AXIS_MARK_LINE * scale) as f32,
+                dot_opacity: theme::AXIS_MARK_DOT_OPACITY,
+                from_end: (
+                    px(theme::AXIS_MARK_FROM_END.0),
+                    px(theme::AXIS_MARK_FROM_END.1),
+                ),
+                readout_from_end: (
+                    px(theme::CAMERA_READOUT_FROM_END.0),
+                    px(theme::CAMERA_READOUT_FROM_END.1),
+                ),
+                colors: theme::AXIS_COLORS,
+                letter: theme::ACCENT_CONTENT,
+            },
         }
     }
 

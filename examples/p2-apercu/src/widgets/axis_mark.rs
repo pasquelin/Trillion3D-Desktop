@@ -1,0 +1,143 @@
+//! The mark of the axes over the bottom right of the view, turned as the camera sees the world,
+//! and the readout of the camera under it, as the web editor draws them: an arm and a disc for
+//! each positive axis, its letter in white in the disc (x red, y green, z blue); a smaller dot,
+//! faint and without a letter, for each negative one; the nearest drawn last.
+
+use super::marks::Words;
+use super::{Look, Rect, paint};
+use crate::canvas::{Canvas, Pixel};
+use crate::text::{Style, Text};
+
+/// The sizes of the mark, in pixels, and its colors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AxisMarkLook {
+    /// The length of an arm, the radius of a disc and of a dot, the thickness of an arm.
+    pub(crate) arm: f32,
+    pub(crate) disc: f32,
+    pub(crate) dot: f32,
+    pub(crate) line: f32,
+    /// The opacity of a dot, out of 255.
+    pub(crate) dot_opacity: u8,
+    /// Where its middle is from the right and the bottom of the view.
+    pub(crate) from_end: (i64, i64),
+    /// Where the readout of the camera ends from them: its right, the middle of its line.
+    pub(crate) readout_from_end: (i64, i64),
+    /// The colors of the axes x, y and z, and of their letters.
+    pub(crate) colors: [Pixel; 3],
+    pub(crate) letter: Pixel,
+}
+
+/// The letters of the axes x, y and z.
+const LETTERS: [&str; 3] = ["X", "Y", "Z"];
+
+/// The words of a letter of an axis, and of the readout of the camera.
+const LETTER: Style = Style::Mini;
+const READOUT: Style = Style::Label;
+
+/// The mark of the axes.
+pub(crate) struct AxisMark;
+
+impl AxisMark {
+    /// Draws the mark over `view`, `seen` the axes x, y and z in the view of the camera (right,
+    /// up, towards the eye), and `readout` under it.
+    pub(crate) fn draw(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        view: Rect,
+        seen: [[f32; 3]; 3],
+        readout: &str,
+    ) {
+        let mark = look.axis_mark;
+        let middle = (
+            (view.right() - mark.from_end.0) as f32,
+            (view.bottom() - mark.from_end.1) as f32,
+        );
+        // The six ends, the farthest first: a negative end is the positive one turned round.
+        let mut ends = [(0.0_f32, 0_usize, true); 6];
+        for (axis, direction) in seen.iter().enumerate() {
+            ends[2 * axis] = (direction[2], axis, true);
+            ends[2 * axis + 1] = (-direction[2], axis, false);
+        }
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, axis, positive) in ends {
+            let direction = seen[axis];
+            let sign = if positive { 1.0 } else { -1.0 };
+            let end = (
+                middle.0 + sign * direction[0] * mark.arm,
+                middle.1 - sign * direction[1] * mark.arm,
+            );
+            let color = mark.colors[axis];
+            if positive {
+                paint::segment(canvas, (middle, end), mark.line, color);
+                paint::disc(canvas, end, mark.disc, color);
+                let letter = LETTERS[axis];
+                let at = (
+                    end.0.round() as i64 - text.width(LETTER, letter) / 2,
+                    end.1.round() as i64 - text.line_height(LETTER) / 2,
+                );
+                Words::write_at(
+                    canvas,
+                    text,
+                    at,
+                    (LETTER, mark.letter),
+                    letter,
+                    (view.w, crate::text::Cut::End),
+                );
+            } else {
+                let mut faint = color;
+                faint[3] = mark.dot_opacity;
+                paint::disc(canvas, end, mark.dot, faint);
+            }
+        }
+        let (right, middle) = mark.readout_from_end;
+        let line = text.line_height(READOUT);
+        Words::write_right(
+            canvas,
+            text,
+            (
+                view.right() - right,
+                view.bottom() - middle - line / 2,
+                line,
+            ),
+            (READOUT, look.text),
+            readout,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::rgb;
+
+    #[test]
+    fn a_positive_axis_has_its_disc_at_the_end_of_its_arm_and_a_negative_one_a_faint_dot() {
+        let look = Look::chart(1.0);
+        let text = crate::widgets::test_kit::text(1.0);
+        let mut canvas = Canvas::with_capacity(200 * 200);
+        canvas.resize(200, 200);
+        let ground = rgb(80, 80, 80);
+        canvas.fill(0, 0, 200, 200, ground);
+        let view = Rect::new(0, 0, 200, 200);
+        // Seen from the front: x to the right, y up, z towards the eye.
+        let seen = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        AxisMark::draw(&mut canvas, (&text, &look), view, seen, "");
+        let mark = look.axis_mark;
+        let middle = (200 - mark.from_end.0, 200 - mark.from_end.1);
+        let arm = mark.arm.round() as i64;
+        // The disc of x, right of the middle, in its colour (its letter in the middle of it).
+        let x = canvas
+            .pixel(middle.0 + arm, middle.1 + mark.disc as i64 - 2)
+            .unwrap_or_default();
+        assert_eq!(x, mark.colors[0], "the disc of x");
+        // The dot of -x, left of it: faint, between the ground and the colour of x.
+        let back = canvas.pixel(middle.0 - arm, middle.1).unwrap_or_default();
+        assert!(back != ground && back != mark.colors[0], "{back:?}");
+        // z towards the eye: its disc over the middle, drawn last, over the arm of x beside its
+        // letter.
+        let z = canvas
+            .pixel(middle.0 + mark.disc as i64 - 2, middle.1)
+            .unwrap_or_default();
+        assert_eq!(z, mark.colors[2], "the disc of z, in front of the arm of x");
+    }
+}

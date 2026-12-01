@@ -24,7 +24,6 @@ use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4};
 
 use crate::canvas::{Canvas, Pixel};
 use crate::swarm::Swarm;
-use crate::text::{Style, Text};
 use crate::theme;
 
 /// The vertical field of view of the camera, in radians (50 degrees).
@@ -112,14 +111,6 @@ const CHOSEN_INK: Pixel = theme::ACCENT;
 const CHOSEN_POINTS: f64 = 2.0;
 const CHOSEN_AXIS_LENGTH: f32 = 1.2;
 const CHOSEN_AXIS_POINTS: f64 = 3.0;
-
-/// The axes in the bottom left corner of the view, which turn with the camera: their length and
-/// their distance to the corner, in points; their thickness, in points.
-const CORNER_MARGIN_POINTS: f64 = 20.0;
-const CORNER_LINE_POINTS: f64 = 2.0;
-
-/// The letters of the axes x, y and z.
-const AXIS_LETTERS: [&str; 3] = ["X", "Y", "Z"];
 
 /// The depth of what is drawn over everything: the outline of the entity chosen, the axes of the
 /// corner. The largest, so that it passes every test; never infinite, whose sums are not numbers.
@@ -689,57 +680,6 @@ impl Scene {
         }
     }
 
-    /// The tripod of the axes in the bottom right corner of the view (§5.7), turned as the camera
-    /// sees them: an arm and a ball per axis, its letter on the ball; `readout` on its left.
-    fn tripod(&self, target: &mut Target<'_>, text: &Text, scale: f64, readout: &str) {
-        let half = to_pixels(theme::TRIPOD_HALF, scale) as f32;
-        let arm = to_pixels(theme::TRIPOD_ARM, scale) as f32;
-        let ball = to_pixels(theme::TRIPOD_BALL, scale);
-        let margin = to_pixels(CORNER_MARGIN_POINTS, scale) as f32;
-        let origin = ScreenPoint {
-            x: self.viewport.right() as f32 - margin - half,
-            y: self.viewport.bottom() as f32 - margin - half,
-            depth: ON_TOP,
-        };
-        let line = to_pixels(CORNER_LINE_POINTS, scale);
-        for ((axis, ink), letter) in AXES.into_iter().zip(AXIS_LETTERS) {
-            let seen = self.view.transform_vector(axis.to_aligned()).store();
-            let end = ScreenPoint {
-                x: origin.x + seen.x * arm,
-                y: origin.y - seen.y * arm,
-                depth: ON_TOP,
-            };
-            target.line(origin, end, ink, line);
-            target.plot(end.x as i64, end.y as i64, ON_TOP, ink, ball * 2);
-            let width = text.width(Style::Mini, letter);
-            let at = (
-                end.x as i64 - width / 2 + ball,
-                end.y as i64 - text.line_height(Style::Mini) / 2 + ball,
-            );
-            if self.viewport.contains((at.0 as f64, at.1 as f64)) {
-                text.draw(
-                    target.canvas,
-                    at,
-                    Style::Mini,
-                    theme::ACCENT_CONTENT,
-                    letter,
-                );
-            }
-        }
-        let bottom = self.viewport.bottom() - to_pixels(CORNER_MARGIN_POINTS, scale) / 2;
-        let right = (origin.x - half) as i64;
-        let top = bottom - text.line_height(Style::Readout);
-        if top > self.viewport.top {
-            text.draw_right(
-                target.canvas,
-                (right, top),
-                Style::Readout,
-                theme::TEXT,
-                readout,
-            );
-        }
-    }
-
     /// Where the entity chosen at `at` is in the view, and the ends of its three axes, as
     /// [`axis_under`] takes them; `None` when it is behind the eye.
     pub(crate) fn axis_handles(&self, at: Vec3) -> Option<AxisHandles> {
@@ -927,13 +867,21 @@ fn corner_offset(corner: usize) -> Vec3 {
 }
 
 /// What the view draws, besides the world: the camera, the entity chosen (its centre and half
-/// size), the direction towards the sun, the text and the readout of the camera.
+/// size), the direction towards the sun.
 pub(crate) struct Shot<'a> {
     pub(crate) camera: &'a Camera,
     pub(crate) chosen: Option<(Vec3, Vec3)>,
     pub(crate) towards_light: Option<Vec3>,
-    pub(crate) text: &'a Text,
-    pub(crate) readout: &'a str,
+}
+
+/// The axes x, y and z of the world as `camera` sees them: right, up, towards the eye; for the
+/// mark of the axes over the view.
+pub(crate) fn axes_seen(camera: &Camera) -> [[f32; 3]; 3] {
+    let view = camera.view();
+    [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| {
+        let seen = view.transform_vector(axis.to_aligned()).store();
+        [seen.x, seen.y, seen.z]
+    })
 }
 
 /// The view in space: the buffer of depth, reserved once for the largest screen.
@@ -1019,7 +967,6 @@ impl Space {
         if let Some(chosen) = shot.chosen {
             scene.chosen(&mut target, chosen, scale);
         }
-        scene.tripod(&mut target, shot.text, scale, shot.readout);
         Ok(())
     }
 }
