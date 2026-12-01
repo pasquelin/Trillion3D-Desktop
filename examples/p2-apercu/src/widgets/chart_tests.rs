@@ -1999,16 +1999,58 @@ fn a_list_of_a_bar_shows_its_value_and_opens_its_lines_in_a_surface_of_its_own()
             .is_none(),
         "a choice closes it"
     );
-    // Drawn, the list shows its value: something lighter than the muted ink (the color of text,
-    // its small strokes blended) between its glyph and its chevron.
-    let mut canvas = canvas(400, 60);
-    canvas.fill(0, 0, 400, 60, look.panel);
-    bar.draw(&mut canvas, (&text, &look), at, &items);
-    let lighter = |pixel: crate::canvas::Pixel| (0..3).all(|at| pixel[at] > look.muted[at]);
-    let written = (list.x + look.field_padding + look.glyph_bar..list.right())
-        .flat_map(|x| (list.y..list.bottom()).map(move |y| (x, y)))
-        .any(|(x, y)| canvas.pixel(x, y).is_some_and(lighter));
-    assert!(written, "its value is written");
+    // As wide as the web editor's (`ToggleMenu`): 4 at each end, 2 between its glyph, its value
+    // (as wide as its widest line) and its chevron.
+    let ToolItem::List(shown) = &items[2] else {
+        panic!("the third item is a list")
+    };
+    let widest = |text: &Text, look: &Look| {
+        let style = look.field_style;
+        shown
+            .lines
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(item) | MenuEntry::Submenu(item, _) => {
+                    Some(text.width(style, item.label))
+                }
+                _ => None,
+            })
+            .fold(text.width(style, shown.value), i64::max)
+    };
+    let (room, gap) = look.bar_list;
+    assert_eq!(
+        list.w,
+        2 * room + look.glyph_bar + gap + widest(&text, &look) + gap + look.glyph_small
+    );
+    // Its value in the muted ink at rest, in the color of text under the pointer, between its
+    // glyph and its chevron: seen at a density of 2, where its strokes cover whole pixels.
+    let (look, text) = (Look::chart(2.0), super::test_kit::text(2.0));
+    let (room, gap) = look.bar_list;
+    let (w, _) = Toolbar::new(items.len(), ToolHost::Bar, Lay::Row).size((&text, &look), &items);
+    let (side, _) = ToolButton::sizes(&look, ToolHost::Bar);
+    let inset = look.edge + look.menu_padding;
+    let list_x = inset + 2 * (side + look.menu_gap);
+    let list = Rect::new(list_x, inset, w - inset - list_x, side);
+    let value = (
+        list.x + room + look.glyph_bar + gap,
+        list.right() - room - look.glyph_small - gap,
+    );
+    let inks = |bar: &mut Toolbar| {
+        let mut canvas = canvas(800, 120);
+        canvas.fill(0, 0, 800, 120, look.panel);
+        bar.draw(&mut canvas, (&text, &look), at, &items);
+        let seen = |ink| {
+            (value.0..value.1)
+                .flat_map(|x| (list.y..list.bottom()).map(move |y| (x, y)))
+                .any(|(x, y)| canvas.pixel(x, y) == Some(ink))
+        };
+        (seen(look.muted), seen(look.text))
+    };
+    let mut at_rest = Toolbar::new(items.len(), ToolHost::Bar, Lay::Row);
+    assert_eq!(inks(&mut at_rest), (true, false), "muted at rest");
+    let mut over = Toolbar::new(items.len(), ToolHost::Bar, Lay::Row);
+    let _ = over.event(Event::Move(center(list), NONE), (&text, &look), at, &items);
+    assert!(inks(&mut over).1, "the color of text under the pointer");
 }
 
 #[test]

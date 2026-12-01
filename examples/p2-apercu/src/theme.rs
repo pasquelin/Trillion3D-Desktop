@@ -152,6 +152,9 @@ pub(crate) const MENU_PADDING: f64 = 4.0;
 pub(crate) const HEADER_SEARCH: f64 = 260.0;
 /// A button of a glyph with its words: the room at each end, and between the glyph and the words.
 pub(crate) const LABELLED_TOOL: (f64, f64) = (6.0, 6.0);
+/// A list of a bar of tools (`px-1`, `gap-0.5`): the room at each end, and between its glyph, its
+/// value and its chevron.
+pub(crate) const BAR_LIST: (f64, f64) = (4.0, 2.0);
 /// The column of the folders of the files.
 pub(crate) const FOLDER_COLUMN: f64 = 200.0;
 /// The columns of the list of the files, from the right: modified, size, type.

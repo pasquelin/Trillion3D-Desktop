@@ -197,8 +197,9 @@ impl Toolbar {
             })
             .fold(text.width(style, list.value), i64::max);
         let (_, glyph) = ToolButton::sizes(look, host);
-        let icon = list.icon.map_or(0, |_| glyph + look.gap / 2);
-        2 * look.field_padding + icon + widest + look.gap / 2 + look.glyph_small
+        let (room, gap) = look.bar_list;
+        let icon = list.icon.map_or(0, |_| glyph + gap);
+        2 * room + icon + widest + gap + look.glyph_small
     }
 
     /// The rectangle of each item of `items` of a bar whose frame starts at `at`.
@@ -466,8 +467,9 @@ impl Toolbar {
         }
     }
 
-    /// Draws the list `list` at `rect`: clear at rest, raised under the pointer or open; its glyph,
-    /// its value, its chevron.
+    /// Draws the list `list` at `rect`, as the web editor's list of a bar: clear at rest, raised
+    /// under the pointer or open; its glyph, its value and its chevron in one ink, muted at rest,
+    /// the color of text when raised; close together, near its edges.
     fn draw_list(
         &self,
         canvas: &mut Canvas,
@@ -487,30 +489,24 @@ impl Toolbar {
                 None,
             );
         }
-        let glyph_ink = look.faded(if raised { look.text } else { look.muted }, disabled);
+        let ink = look.faded(if raised { look.text } else { look.muted }, disabled);
         let (_, glyph) = ToolButton::sizes(look, self.host);
-        let mut x = rect.x + look.field_padding;
+        let (room, gap) = look.bar_list;
+        let mut x = rect.x + room;
         if let Some(icon) = list.icon {
-            text.icon(
-                canvas,
-                icon,
-                x,
-                rect.y + (rect.h - glyph) / 2,
-                glyph,
-                glyph_ink,
-            );
-            x += glyph + look.gap / 2;
+            text.icon(canvas, icon, x, rect.y + (rect.h - glyph) / 2, glyph, ink);
+            x += glyph + gap;
         }
         let side = look.glyph_small;
-        let chevron = rect.right() - look.field_padding - side;
+        let chevron = rect.right() - room - side;
         let style = look.field_style;
         text.draw_within(
             canvas,
             (x, text.centred(style, rect.y, rect.h)),
             style,
-            look.faded(look.text, disabled),
+            ink,
             list.value,
-            (chevron - look.gap / 2 - x).max(0),
+            (chevron - gap - x).max(0),
             Cut::End,
         );
         text.icon(
@@ -519,7 +515,7 @@ impl Toolbar {
             chevron,
             rect.y + (rect.h - side) / 2,
             side,
-            look.faded(look.muted, disabled),
+            ink,
         );
     }
 }
