@@ -9,6 +9,7 @@ use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::DriverIdentity;
 use crate::retire::DeviceObjects;
+use crate::tape::chunk_pool::Tapes;
 
 /// A device opened on one adapter by `GpuSystem::open`. Its fields drop in the order they are
 /// declared: the realization (`backend`) stays last, so that the parts of the layer drop
@@ -19,6 +20,9 @@ pub struct GpuDevice {
     capabilities: GpuCapabilities,
     /// Its objects, its tables, its queues: dropped before the realization.
     pub(crate) objects: DeviceObjects,
+    /// Its reservoir of chunks of tapes: processor memory, which tells the realization
+    /// nothing as it drops.
+    pub(crate) tapes: Tapes,
     backend: Box<dyn DeviceBackend>,
 }
 
@@ -40,6 +44,7 @@ impl GpuDevice {
             adapter,
             identity,
             objects: DeviceObjects::new(&capabilities, options, backend.as_ref())?,
+            tapes: Tapes::new(&options.tapes)?,
             capabilities,
             backend,
         })

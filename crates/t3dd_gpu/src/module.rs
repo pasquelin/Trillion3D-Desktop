@@ -41,6 +41,9 @@ use crate::settings::memory::{
     GpuBindSettings, GpuFlightSettings, GpuHandleSettings, GpuHeapSettings, GpuMemorySettings,
     GpuRetireSettings, GpuTableSettings, GpuUploadSettings, ObjectOptions, carry_memory_setting,
 };
+use crate::settings::tape::{
+    GpuEncodeSettings, GpuKeptSettings, GpuPushSettings, GpuTapeSettings, TapeOptions,
+};
 use crate::system::{AdapterChoice, GpuSystem};
 
 /// Fixed (format): the journal channel of the module.
@@ -70,6 +73,10 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuBindSettings::DECL,
     GpuMemorySettings::DECL,
     GpuHandleSettings::DECL,
+    GpuTapeSettings::DECL,
+    GpuEncodeSettings::DECL,
+    GpuKeptSettings::DECL,
+    GpuPushSettings::DECL,
 ];
 
 /// The module `gpu`: the realizations the binary holds for its platform, and the reference
@@ -412,6 +419,7 @@ struct Values {
     indirect: GpuIndirectSettings,
     path: GpuPathSettings,
     objects: ObjectOptions,
+    tapes: TapeOptions,
 }
 
 impl Values {
@@ -437,6 +445,11 @@ impl Values {
                 bind: copy_of(context, GpuBindSettings::DECL),
                 memory: copy_of(context, GpuMemorySettings::DECL),
                 objects: copy_of(context, GpuHandleSettings::DECL),
+            },
+            tapes: TapeOptions {
+                tape: copy_of(context, GpuTapeSettings::DECL),
+                encode: copy_of(context, GpuEncodeSettings::DECL),
+                kept: copy_of(context, GpuKeptSettings::DECL),
             },
         }
     }
@@ -472,6 +485,7 @@ impl Values {
             vulkan_binding: self.vulkan.binding,
             runtime: None,
             objects: self.objects.clone(),
+            tapes: self.tapes.clone(),
         })
     }
 }

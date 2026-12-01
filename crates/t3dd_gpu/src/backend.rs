@@ -16,6 +16,7 @@ use crate::model::identity::GpuAdapterInfo;
 use crate::model::path::PathForces;
 use crate::settings::base::{BackendChoice, MetalApi, VulkanBinding};
 use crate::settings::memory::ObjectOptions;
+use crate::settings::tape::TapeOptions;
 
 pub use objects::{
     CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait,
@@ -50,6 +51,8 @@ pub struct DeviceOptions {
     pub runtime: Option<RuntimeConstraints>,
     /// The sizes of its memory, its tables and its queue of retirements.
     pub objects: ObjectOptions,
+    /// The sizes of its command tapes.
+    pub tapes: TapeOptions,
 }
 
 /// What a realization reads before it lists any adapter: one field per part of the layer that

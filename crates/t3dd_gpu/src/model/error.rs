@@ -137,6 +137,13 @@ pub mod codes {
         /// (`setting.out_of_range` for the registry).
         pub SETTING_OUT_OF_RANGE = "gpu.setting_out_of_range"
     );
+    t3dd_base::error_code!(
+        /// The reservoir of chunks of the tapes was empty while a pass recorded: the whole pass
+        /// is refused, never half of it, and the commands it lost are counted. What to do:
+        /// skip the pass for this image, and raise `gpu.tape.chunks`, which takes effect at the
+        /// next opening.
+        pub TAPE_FULL = "gpu.tape_full"
+    );
 
     /// Every code of this list, in the order above.
     pub static ALL: &[&ErrorCode] = &[
@@ -161,6 +168,7 @@ pub mod codes {
         &NAME_REFUSED,
         &ACCOUNT_REFUSED,
         &SETTING_OUT_OF_RANGE,
+        &TAPE_FULL,
     ];
 }
 
@@ -290,6 +298,14 @@ pub enum GpuError {
         /// The highest value of its range.
         highest: u64,
     },
+    /// `gpu.tape_full`: the reservoir of chunks was empty while a pass recorded; the pass is
+    /// refused whole.
+    TapeFull {
+        /// The commands the pass lost.
+        dropped: u32,
+        /// The chunks of the reservoir, set by `gpu.tape.chunks`.
+        chunks: u32,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -316,6 +332,7 @@ impl HasErrorCode for GpuError {
             Self::NameRefused { .. } => codes::NAME_REFUSED,
             Self::AccountRefused { .. } => codes::ACCOUNT_REFUSED,
             Self::SettingOutOfRange { .. } => codes::SETTING_OUT_OF_RANGE,
+            Self::TapeFull { .. } => codes::TAPE_FULL,
         }
     }
 }
@@ -413,6 +430,10 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: {key} = {value} is outside its range, {lowest} to {highest}; set it inside"
             ),
+            Self::TapeFull { dropped, chunks } => write!(
+                f,
+                "{code}: the pass is refused whole, {dropped} commands lost; the reservoir of {chunks} chunks is set by gpu.tape.chunks"
+            ),
         }
     }
 }
@@ -480,6 +501,10 @@ mod tests {
                 value: 4,
                 lowest: 1_024,
                 highest: 16_777_216,
+            },
+            GpuError::TapeFull {
+                dropped: 3,
+                chunks: 16,
             },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());

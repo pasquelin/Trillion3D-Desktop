@@ -388,7 +388,7 @@ pub(crate) fn setting_key(setting: SettingRef) -> &'static str {
 /// `value`, the value of `setting`, when it is inside `range`, the bounds of its declaration:
 /// a value the registry gives is inside already; one a code fills by hand without it is
 /// refused, never brought back in silence.
-fn within<T: Copy + PartialOrd + Into<u64>>(
+pub(crate) fn within<T: Copy + PartialOrd + Into<u64>>(
     setting: SettingRef,
     range: RangeInclusive<T>,
     value: T,

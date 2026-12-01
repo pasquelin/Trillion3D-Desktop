@@ -69,7 +69,7 @@ fn device_on(backend: Box<dyn GpuBackend>, options: &DeviceOptions) -> GpuDevice
 }
 
 /// A device of the reference backend on a simulated adapter of Vulkan's column.
-fn device(options: &DeviceOptions) -> GpuDevice {
+pub(crate) fn device(options: &DeviceOptions) -> GpuDevice {
     device_on(Box::new(reference_backend()), options)
 }
 
@@ -668,7 +668,7 @@ pub(crate) fn buffer_desc(bytes: u64) -> BufferDesc {
 }
 
 /// A texture of `side` × `side` texels.
-fn texture_desc(side: u32) -> TextureDesc {
+pub(crate) fn texture_desc(side: u32) -> TextureDesc {
     TextureDesc {
         width: side,
         height: side,

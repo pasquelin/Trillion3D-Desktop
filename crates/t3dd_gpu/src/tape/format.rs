@@ -1,0 +1,777 @@
+//! The format of a command tape, written whole here: every code of operation, those the
+//! realizations encode only later included (a code not encoded yet is skipped by the encoder
+//! with `gpu.path_blocked` and its reason).
+//!
+//! A tape is a list of **words** of 32 bits in chunks of the reservoir of its device. A
+//! command is one header word (its code of operation in the low half, the count of the words
+//! that follow in the high half), then its words: handles (kind and index, then generation),
+//! offsets and sizes (two words each, low first), counts, cuts, pushed data. No pointer, no
+//! native object, no destructor: a tape is thrown away by giving its chunks back. A command
+//! never straddles two chunks: the last word of a chunk links the next one, and a command that
+//! does not fit the rest of a chunk is written at the start of the next, the rest closed by
+//! one `ChunkEnd` word. A tape counts its words as it is written: once finished, the cost of
+//! its encoding is known without an estimate.
+
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use t3dd_base::RawHandle;
+use t3dd_collections::NameId;
+
+use crate::model::handles::{AccelId, BufferId, PipelineId, TextureId};
+
+/// Fixed (format): where the count of the words of a command starts in its header word.
+pub(crate) const LENGTH_SHIFT: u32 = 16;
+/// Fixed (format): the code of operation in a header word.
+pub(crate) const OPCODE_MASK: u32 = (1 << LENGTH_SHIFT) - 1;
+/// Fixed (format): the most words a command carries after its header.
+pub(crate) const MAX_COMMAND_WORDS: u32 = u32::MAX >> LENGTH_SHIFT;
+/// Fixed (format): where the kind of a handle starts in its first word.
+const KIND_SHIFT: u32 = 28;
+/// Fixed (format): the index of a handle in its first word: 2^28 slots, past the highest bound
+/// of every table of handles (`gpu.objects.*`, `gpu.table.resource_slots`).
+const INDEX_MASK: u32 = (1 << KIND_SHIFT) - 1;
+/// Fixed (format): the words of a handle, and of a value of 64 bits: two.
+pub(crate) const PAIR: usize = 2;
+/// Fixed (format): the axes of an extent copied: its width and its height.
+pub const EXTENT_AXES: usize = 2;
+/// Fixed (format): the channels of a colour of a clear.
+pub const CHANNELS: usize = 4;
+/// Fixed (format): the fields of a place in a texture after its handle: level, layer, x, y.
+pub const PLACE_FIELDS: usize = 4;
+/// Fixed (format): the axes of a count of groups.
+pub const GROUP_AXES: usize = 3;
+
+/// The codes of operation of a tape, every one the model has.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u16)]
+pub enum Opcode {
+    /// The rest of a chunk is empty: the reader follows its link word.
+    ChunkEnd,
+    /// Opens a render pass: its attachments and what is done at their load and store.
+    BeginRender,
+    /// A group of synchronization cuts, at a boundary of passes or inside one.
+    Cuts,
+    /// Binds a pipeline.
+    SetPipeline,
+    /// Data pushed to the shaders.
+    PushData,
+    /// A draw.
+    Draw,
+    /// Draws whose arguments and count the GPU reads.
+    DrawIndirect,
+    /// A draw of mesh groups.
+    DrawMesh,
+    /// Mesh draws whose arguments and count the GPU reads.
+    DrawMeshIndirect,
+    /// A dispatch of compute groups.
+    Dispatch,
+    /// A dispatch whose groups the GPU reads.
+    DispatchIndirect,
+    /// The next tile phase of a render pass.
+    NextPhase,
+    /// A copy between two buffers.
+    CopyBuffer,
+    /// A copy between a buffer and a texture, or two textures.
+    CopyTexture,
+    /// Fills a range of a buffer with one 32-bit value.
+    FillBuffer,
+    /// Builds or updates an acceleration structure.
+    BuildAccel,
+    /// Opens a range of timing.
+    BeginTiming,
+    /// Closes the last range of timing opened.
+    EndTiming,
+    /// Copies a source into a slot of a readback ring.
+    ReadBack,
+}
+
+impl Opcode {
+    /// Fixed (format): every code, in the order of its value.
+    pub const ALL: [Opcode; 19] = [
+        Self::ChunkEnd,
+        Self::BeginRender,
+        Self::Cuts,
+        Self::SetPipeline,
+        Self::PushData,
+        Self::Draw,
+        Self::DrawIndirect,
+        Self::DrawMesh,
+        Self::DrawMeshIndirect,
+        Self::Dispatch,
+        Self::DispatchIndirect,
+        Self::NextPhase,
+        Self::CopyBuffer,
+        Self::CopyTexture,
+        Self::FillBuffer,
+        Self::BuildAccel,
+        Self::BeginTiming,
+        Self::EndTiming,
+        Self::ReadBack,
+    ];
+
+    /// The code of the value `value`, if the format has one.
+    pub fn of(value: u32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(value).ok()?).copied()
+    }
+
+    /// The name of the code, as a report says which command was skipped.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ChunkEnd => "chunk_end",
+            Self::BeginRender => "begin_render",
+            Self::Cuts => "cuts",
+            Self::SetPipeline => "set_pipeline",
+            Self::PushData => "push_data",
+            Self::Draw => "draw",
+            Self::DrawIndirect => "draw_indirect",
+            Self::DrawMesh => "draw_mesh",
+            Self::DrawMeshIndirect => "draw_mesh_indirect",
+            Self::Dispatch => "dispatch",
+            Self::DispatchIndirect => "dispatch_indirect",
+            Self::NextPhase => "next_phase",
+            Self::CopyBuffer => "copy_buffer",
+            Self::CopyTexture => "copy_texture",
+            Self::FillBuffer => "fill_buffer",
+            Self::BuildAccel => "build_accel",
+            Self::BeginTiming => "begin_timing",
+            Self::EndTiming => "end_timing",
+            Self::ReadBack => "read_back",
+        }
+    }
+}
+
+/// The header word of a command of `opcode` followed by `words` words.
+pub(crate) const fn header(opcode: Opcode, words: u32) -> u32 {
+    opcode as u32 | words << LENGTH_SHIFT
+}
+
+/// The code and the count of the words that follow, read from a header word; `None` for a
+/// code the format does not have.
+pub(crate) fn read_header(word: u32) -> Option<(Opcode, u32)> {
+    Some((Opcode::of(word & OPCODE_MASK)?, word >> LENGTH_SHIFT))
+}
+
+/// The kinds of object a handle word names.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum HandleKind {
+    /// A buffer of the device.
+    Buffer,
+    /// A texture of the device.
+    Texture,
+    /// A pipeline.
+    Pipeline,
+    /// An acceleration structure.
+    Accel,
+    /// The buffer of the upload ring of the device: index and generation 0.
+    Upload,
+}
+
+impl HandleKind {
+    /// Fixed (format): every kind, in the order of its value.
+    const ALL: [HandleKind; 5] = [
+        Self::Buffer,
+        Self::Texture,
+        Self::Pipeline,
+        Self::Accel,
+        Self::Upload,
+    ];
+}
+
+/// A handle as a tape holds it: its kind, its index and its generation, in two words.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct HandleWord {
+    /// What it names.
+    pub kind: HandleKind,
+    /// The index of its slot.
+    pub index: u32,
+    /// The generation of its occupant.
+    pub generation: u32,
+}
+
+impl HandleWord {
+    /// Fixed (format): the words of a handle.
+    pub(crate) const WORDS: u32 = PAIR as u32;
+
+    /// The handle of the buffer of the upload ring.
+    pub(crate) const UPLOAD: Self = Self {
+        kind: HandleKind::Upload,
+        index: 0,
+        generation: 0,
+    };
+
+    /// `raw`, of `kind`.
+    pub(crate) const fn of(kind: HandleKind, raw: RawHandle) -> Self {
+        Self {
+            kind,
+            index: raw.index(),
+            generation: raw.generation().get(),
+        }
+    }
+
+    /// The two words.
+    pub(crate) const fn words(self) -> [u32; PAIR] {
+        [
+            (self.kind as u32) << KIND_SHIFT | (self.index & INDEX_MASK),
+            self.generation,
+        ]
+    }
+
+    /// The handle the two words `first` and `second` hold; `None` for a kind the format does
+    /// not have.
+    pub(crate) fn read(first: u32, second: u32) -> Option<Self> {
+        let kind = HandleKind::ALL
+            .get(usize::try_from(first >> KIND_SHIFT).ok()?)
+            .copied()?;
+        Some(Self {
+            kind,
+            index: first & INDEX_MASK,
+            generation: second,
+        })
+    }
+}
+
+/// The buffer a range lies in.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum BufferRef {
+    /// A buffer of the device.
+    Buffer(BufferId),
+    /// The buffer of the upload ring: what `PassRecorder::upload` gives.
+    Upload,
+}
+
+impl BufferRef {
+    /// Its handle word.
+    pub(crate) const fn handle(self) -> HandleWord {
+        match self {
+            Self::Buffer(id) => HandleWord::of(HandleKind::Buffer, id.raw()),
+            Self::Upload => HandleWord::UPLOAD,
+        }
+    }
+}
+
+/// A range of bytes of a buffer.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BufferRange {
+    /// The buffer.
+    pub buffer: BufferRef,
+    /// The first byte.
+    pub offset: u64,
+    /// The bytes.
+    pub bytes: u64,
+}
+
+/// The arguments of a draw.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct DrawArgs {
+    /// The vertices of an instance.
+    pub vertex_count: u32,
+    /// The instances.
+    pub instance_count: u32,
+    /// The first vertex.
+    pub first_vertex: u32,
+    /// The first instance.
+    pub first_instance: u32,
+}
+
+/// Draws whose arguments and count the GPU reads (level 1 everywhere, §3.15).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct IndirectBatch {
+    /// The arguments, one record of `stride` bytes per draw.
+    pub args: BufferRange,
+    /// The count, one 32-bit value the GPU wrote.
+    pub count: BufferRange,
+    /// The most draws read, whatever the count says.
+    pub max_count: u32,
+    /// The bytes of one record of arguments.
+    pub stride: u32,
+}
+
+/// A copy between two buffers.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BufferCopy {
+    /// Where the bytes are read.
+    pub from: BufferRange,
+    /// The buffer written, and the first byte written; as many bytes as `from` holds.
+    pub to: BufferId,
+    /// The first byte written.
+    pub to_offset: u64,
+}
+
+/// A place in a texture: its level, its layer and the texel of a corner.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TextureRegion {
+    /// The texture.
+    pub texture: TextureId,
+    /// The level of detail.
+    pub mip: u32,
+    /// The layer.
+    pub layer: u32,
+    /// The column of the corner, in texels.
+    pub x: u32,
+    /// The row of the corner, in texels.
+    pub y: u32,
+}
+
+/// The texels of a buffer laid out in rows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BufferTexels {
+    /// The bytes, from the first texel.
+    pub range: BufferRange,
+    /// The bytes from the start of a row to the start of the next.
+    pub row_bytes: u32,
+}
+
+/// A copy of texels.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TextureCopy {
+    /// From the rows of a buffer into a texture.
+    BufferToTexture {
+        /// The rows read.
+        from: BufferTexels,
+        /// Where they are written.
+        to: TextureRegion,
+        /// The width and the height copied, in texels.
+        extent: [u32; EXTENT_AXES],
+    },
+    /// From a texture into the rows of a buffer.
+    TextureToBuffer {
+        /// Where the texels are read.
+        from: TextureRegion,
+        /// The rows written.
+        to: BufferTexels,
+        /// The width and the height copied, in texels.
+        extent: [u32; EXTENT_AXES],
+    },
+    /// From a texture into another, of the same format.
+    TextureToTexture {
+        /// Where the texels are read.
+        from: TextureRegion,
+        /// Where they are written.
+        to: TextureRegion,
+        /// The width and the height copied, in texels.
+        extent: [u32; EXTENT_AXES],
+    },
+}
+
+impl TextureCopy {
+    /// Its kind.
+    pub(crate) const fn kind(&self) -> CopyKind {
+        match self {
+            Self::BufferToTexture { .. } => CopyKind::BufferToTexture,
+            Self::TextureToBuffer { .. } => CopyKind::TextureToBuffer,
+            Self::TextureToTexture { .. } => CopyKind::TextureToTexture,
+        }
+    }
+}
+
+/// The kinds of a copy of texels, as their word says them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum CopyKind {
+    /// From the rows of a buffer into a texture.
+    BufferToTexture,
+    /// From a texture into the rows of a buffer.
+    TextureToBuffer,
+    /// From a texture into another.
+    TextureToTexture,
+}
+
+impl CopyKind {
+    /// Fixed (format): every kind, in the order of its value.
+    const ALL: [CopyKind; 3] = [
+        Self::BufferToTexture,
+        Self::TextureToBuffer,
+        Self::TextureToTexture,
+    ];
+
+    /// The kind its word says; `None` for a word no kind has.
+    pub fn of(word: u32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(word).ok()?).copied()
+    }
+}
+
+/// What a render pass does with an attachment at its start.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LoadAction {
+    /// Its content is kept.
+    Load,
+    /// It is cleared to one colour, linear, each channel in the unit of its format.
+    Clear([f32; CHANNELS]),
+    /// Its content does not matter.
+    DontCare,
+}
+
+/// The kinds of a load action, as their word says them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+enum LoadKind {
+    Load,
+    Clear,
+    DontCare,
+}
+
+impl LoadKind {
+    /// Fixed (format): every kind, in the order of its value.
+    const ALL: [LoadKind; 3] = [Self::Load, Self::Clear, Self::DontCare];
+}
+
+/// What a render pass does with an attachment at its end.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum StoreAction {
+    /// Its content is written to memory.
+    Store,
+    /// Its content does not matter after the pass.
+    DontCare,
+}
+
+/// A colour attachment of a render pass.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ColorAttachment {
+    /// The texture, its level and its layer (`x` and `y` are not read).
+    pub target: TextureRegion,
+    /// At the start of the pass.
+    pub load: LoadAction,
+    /// At its end.
+    pub store: StoreAction,
+}
+
+/// The depth attachment of a render pass.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DepthAttachment {
+    /// The texture, its level and its layer (`x` and `y` are not read).
+    pub target: TextureRegion,
+    /// At the start of the pass; a clear writes its first channel as the depth.
+    pub load: LoadAction,
+    /// At its end.
+    pub store: StoreAction,
+}
+
+/// A render pass, or the part of one a tape holds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RenderPassDesc<'a> {
+    /// Its colour attachments.
+    pub colors: &'a [ColorAttachment],
+    /// Its depth attachment.
+    pub depth: Option<DepthAttachment>,
+    /// The pass goes on from the tape before: the load actions are not done again.
+    pub resumes: bool,
+    /// The pass goes on in the next tape: the store actions wait for its last tape.
+    pub suspends: bool,
+}
+
+/// The label of a range of timing.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TimingLabel(pub NameId);
+
+/// An acceleration structure built or updated.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct AccelBuild {
+    /// The structure.
+    pub accel: AccelId,
+    /// What it is built from.
+    pub source: BufferRange,
+    /// The memory the build works in.
+    pub scratch: BufferRange,
+    /// An update of a structure built already, rather than a build.
+    pub update: bool,
+}
+
+/// Fixed (format): the words of an offset or a size of 64 bits.
+pub(crate) const WIDE_WORDS: u32 = PAIR as u32;
+/// Fixed (format): the words of a range of a buffer: its handle, its offset, its bytes.
+pub(crate) const RANGE_WORDS: u32 = HandleWord::WORDS + 2 * WIDE_WORDS;
+/// Fixed (format): the words of a place in a texture: its handle, level, layer, x, y.
+pub(crate) const REGION_WORDS: u32 = HandleWord::WORDS + 4;
+/// Fixed (format): the words of the rows of a buffer: its range and the bytes of a row.
+pub(crate) const TEXELS_WORDS: u32 = RANGE_WORDS + 1;
+/// Fixed (format): the words of an attachment: its place, its load (its kind and four
+/// channels), its store.
+pub(crate) const ATTACHMENT_WORDS: u32 = REGION_WORDS + 1 + 4 + 1;
+/// Fixed (format): the words of a batch of indirect draws: two ranges, the most draws and the
+/// bytes of a record.
+pub(crate) const INDIRECT_WORDS: u32 = 2 * RANGE_WORDS + 2;
+
+/// Fixed (format): the words of a typical command of the worst image the reservoir holds: an
+/// indirect draw, the end of the chain of fallbacks of the driving by the GPU (§3.10), its
+/// header included. The rule of `gpu.tape.chunks` counts the worst image with it.
+pub(crate) const TYPICAL_COMMAND_WORDS: u32 = 1 + INDIRECT_WORDS;
+
+/// The two words of `value`, low first.
+pub(crate) const fn wide(value: u64) -> [u32; PAIR] {
+    [value as u32, (value >> u32::BITS) as u32]
+}
+
+/// The value of the two words `low` and `high`.
+pub(crate) const fn read_wide(low: u32, high: u32) -> u64 {
+    low as u64 | (high as u64) << u32::BITS
+}
+
+/// The kind of a load action, as a word.
+const fn load_kind(load: LoadAction) -> u32 {
+    (match load {
+        LoadAction::Load => LoadKind::Load,
+        LoadAction::Clear(_) => LoadKind::Clear,
+        LoadAction::DontCare => LoadKind::DontCare,
+    }) as u32
+}
+
+/// The kinds of a copy of texels, as a word.
+pub(crate) const fn texture_copy_kind(copy: &TextureCopy) -> u32 {
+    copy.kind() as u32
+}
+
+/// The kinds of a store action, as their word says them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+enum StoreKind {
+    Store,
+    DontCare,
+}
+
+/// Where the words of a command are written: the recorder, which writes them into its
+/// chunks, or a test.
+pub(crate) trait WordSink {
+    /// Writes one word.
+    fn word(&mut self, word: u32);
+
+    /// Writes the words of `value`.
+    fn wide(&mut self, value: u64) {
+        let [low, high] = wide(value);
+        self.word(low);
+        self.word(high);
+    }
+
+    /// Writes a handle.
+    fn handle(&mut self, handle: HandleWord) {
+        let [first, second] = handle.words();
+        self.word(first);
+        self.word(second);
+    }
+
+    /// Writes a range of a buffer.
+    fn range(&mut self, range: &BufferRange) {
+        self.handle(range.buffer.handle());
+        self.wide(range.offset);
+        self.wide(range.bytes);
+    }
+
+    /// Writes a place in a texture.
+    fn region(&mut self, region: &TextureRegion) {
+        self.handle(HandleWord::of(HandleKind::Texture, region.texture.raw()));
+        for word in [region.mip, region.layer, region.x, region.y] {
+            self.word(word);
+        }
+    }
+
+    /// Writes the rows of a buffer.
+    fn texels(&mut self, texels: &BufferTexels) {
+        self.range(&texels.range);
+        self.word(texels.row_bytes);
+    }
+
+    /// Writes an attachment.
+    fn attachment(&mut self, target: &TextureRegion, load: LoadAction, store: StoreAction) {
+        self.region(target);
+        self.word(load_kind(load));
+        let clear = match load {
+            LoadAction::Clear(colour) => colour,
+            LoadAction::Load | LoadAction::DontCare => [0.0; CHANNELS],
+        };
+        for channel in clear {
+            self.word(channel.to_bits());
+        }
+        let kind = match store {
+            StoreAction::Store => StoreKind::Store,
+            StoreAction::DontCare => StoreKind::DontCare,
+        };
+        self.word(kind as u32);
+    }
+
+    /// Writes a batch of indirect draws.
+    fn indirect(&mut self, batch: &IndirectBatch) {
+        self.range(&batch.args);
+        self.range(&batch.count);
+        self.word(batch.max_count);
+        self.word(batch.stride);
+    }
+}
+
+/// A handle word of a pipeline.
+pub(crate) const fn pipeline_word(pipeline: PipelineId) -> HandleWord {
+    HandleWord::of(HandleKind::Pipeline, pipeline.raw())
+}
+
+/// A handle word of an acceleration structure.
+pub(crate) const fn accel_word(accel: AccelId) -> HandleWord {
+    HandleWord::of(HandleKind::Accel, accel.raw())
+}
+
+/// The words of a command, read in order: what the encoder of a realization walks. The words
+/// live in the chunks of the reservoir, each an atomic word written by one recorder and read
+/// once its tape is finished: every load is relaxed, a plain load on every machine, the
+/// handing of the finished tape to the encoder ordering it after the writes.
+#[derive(Clone, Copy, Debug)]
+pub struct CommandWords<'w> {
+    words: &'w [AtomicU32],
+    at: usize,
+}
+
+impl<'w> CommandWords<'w> {
+    /// The words `words` of one command, its header excluded.
+    pub(crate) fn new(words: &'w [AtomicU32]) -> Self {
+        Self { words, at: 0 }
+    }
+
+    /// The count of its words.
+    pub fn len(&self) -> usize {
+        self.words.len()
+    }
+
+    /// Whether it has no word.
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+
+    /// The count of the words not read yet.
+    pub fn left(&self) -> usize {
+        self.words.len().saturating_sub(self.at)
+    }
+
+    /// The next word; 0 past the end (a command shorter than its format never comes from a
+    /// recorder).
+    pub fn word(&mut self) -> u32 {
+        // Relaxed: see the type.
+        let word = self
+            .words
+            .get(self.at)
+            .map_or(0, |word| word.load(Ordering::Relaxed));
+        self.at += 1;
+        word
+    }
+
+    /// The next value of 64 bits.
+    pub fn wide(&mut self) -> u64 {
+        let low = self.word();
+        read_wide(low, self.word())
+    }
+
+    /// The next handle; `None` for a kind the format does not have.
+    pub fn handle(&mut self) -> Option<HandleWord> {
+        let first = self.word();
+        HandleWord::read(first, self.word())
+    }
+
+    /// The next range: its handle, its offset and its bytes.
+    pub fn range(&mut self) -> Option<(HandleWord, u64, u64)> {
+        let handle = self.handle();
+        let offset = self.wide();
+        let bytes = self.wide();
+        Some((handle?, offset, bytes))
+    }
+
+    /// The next place in a texture: its handle and `[mip, layer, x, y]`.
+    pub fn region(&mut self) -> Option<(HandleWord, [u32; PLACE_FIELDS])> {
+        let handle = self.handle();
+        let place = core::array::from_fn(|_| self.word());
+        Some((handle?, place))
+    }
+
+    /// The next rows of a buffer: their range and the bytes of a row.
+    pub fn texels(&mut self) -> Option<((HandleWord, u64, u64), u32)> {
+        let range = self.range();
+        let row_bytes = self.word();
+        Some((range?, row_bytes))
+    }
+
+    /// The next attachment: its place, its load action and whether it is stored.
+    pub fn attachment(&mut self) -> Option<((HandleWord, [u32; PLACE_FIELDS]), LoadAction, bool)> {
+        let region = self.region();
+        let kind = usize::try_from(self.word())
+            .ok()
+            .and_then(|kind| LoadKind::ALL.get(kind).copied());
+        let colour: [f32; CHANNELS] = core::array::from_fn(|_| f32::from_bits(self.word()));
+        let load = match kind? {
+            LoadKind::Load => LoadAction::Load,
+            LoadKind::Clear => LoadAction::Clear(colour),
+            LoadKind::DontCare => LoadAction::DontCare,
+        };
+        let stored = self.word() == StoreKind::Store as u32;
+        Some((region?, load, stored))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::num::NonZeroU32;
+
+    /// The words written, for a test.
+    struct Words(Vec<u32>);
+
+    impl WordSink for Words {
+        fn word(&mut self, word: u32) {
+            self.0.push(word);
+        }
+    }
+
+    #[test]
+    fn every_code_reads_back_from_its_header() {
+        for (value, opcode) in Opcode::ALL.iter().enumerate() {
+            assert_eq!(*opcode as usize, value);
+            let words = u32::try_from(value).unwrap_or(0) * 3 + 1;
+            assert_eq!(read_header(header(*opcode, words)), Some((*opcode, words)));
+        }
+        assert_eq!(read_header(Opcode::ALL.len() as u32), None);
+    }
+
+    #[test]
+    fn handles_ranges_and_attachments_read_back_as_written() {
+        let raw = RawHandle::new(12_345, NonZeroU32::MIN.saturating_add(6));
+        let range = BufferRange {
+            buffer: BufferRef::Buffer(BufferId::from_raw(raw)),
+            offset: u64::from(u32::MAX) + 9,
+            bytes: 4_096,
+        };
+        let target = TextureRegion {
+            texture: TextureId::from_raw(raw),
+            mip: 1,
+            layer: 2,
+            x: 3,
+            y: 4,
+        };
+        let mut sink = Words(Vec::new());
+        sink.range(&range);
+        sink.range(&BufferRange {
+            buffer: BufferRef::Upload,
+            ..range
+        });
+        sink.attachment(
+            &target,
+            LoadAction::Clear([0.25, 0.5, 0.75, 1.0]),
+            StoreAction::Store,
+        );
+        assert_eq!(
+            sink.0.len(),
+            usize::try_from(2 * RANGE_WORDS + ATTACHMENT_WORDS).unwrap_or(0)
+        );
+        let words: Vec<AtomicU32> = sink.0.iter().copied().map(AtomicU32::new).collect();
+        let mut read = CommandWords::new(&words);
+        let buffer = HandleWord::of(HandleKind::Buffer, raw);
+        assert_eq!(read.range(), Some((buffer, range.offset, range.bytes)));
+        assert_eq!(
+            read.range(),
+            Some((HandleWord::UPLOAD, range.offset, range.bytes))
+        );
+        let texture = HandleWord::of(HandleKind::Texture, raw);
+        assert_eq!(
+            read.attachment(),
+            Some((
+                (texture, [1, 2, 3, 4]),
+                LoadAction::Clear([0.25, 0.5, 0.75, 1.0]),
+                true
+            ))
+        );
+        assert_eq!(read.left(), 0);
+    }
+}

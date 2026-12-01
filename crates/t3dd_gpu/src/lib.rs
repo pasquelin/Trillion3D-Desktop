@@ -54,8 +54,15 @@ mod retire;
 mod settings {
     pub(crate) mod base;
     pub(crate) mod memory;
+    pub(crate) mod tape;
 }
 mod system;
+mod tape {
+    pub(crate) mod chunk_pool;
+    pub(crate) mod cut;
+    pub(crate) mod format;
+    pub(crate) mod recorder;
+}
 #[cfg(test)]
 mod test_support;
 
@@ -108,4 +115,16 @@ pub use settings::memory::{
     GpuFlightSettings, GpuHandleSettings, GpuHeapSettings, GpuMemorySettings, GpuRetireSettings,
     GpuTableSettings, GpuUploadSettings, OBJECTS_PIPELINES_AND_ACCELS, ObjectOptions, ObjectSizes,
 };
+pub use settings::tape::{
+    GpuEncodeSettings, GpuKeptSettings, GpuPushSettings, GpuTapeSettings, PUSH_DATA_BYTES,
+    PUSH_DATA_DEFAULT, TapeOptions, TapeSizes,
+};
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
+pub use tape::cut::{AccessMask, Layout, StageMask, SubresourceRange, SyncCut, read_cuts};
+pub use tape::format::{
+    AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CHANNELS, ColorAttachment,
+    CommandWords, CopyKind, DepthAttachment, DrawArgs, EXTENT_AXES, GROUP_AXES, HandleKind,
+    HandleWord, IndirectBatch, LoadAction, Opcode, PLACE_FIELDS, RenderPassDesc, StoreAction,
+    TextureCopy, TextureRegion, TimingLabel,
+};
+pub use tape::recorder::{CommandTape, PassHeader, PassKind, PassRecorder, TapeChunks, TapeReader};
