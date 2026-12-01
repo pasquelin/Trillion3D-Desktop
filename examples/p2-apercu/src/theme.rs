@@ -245,6 +245,9 @@ pub(crate) const FIELD_OF_VIEW_DEGREES: f64 = 50.0;
 /// fields of view and the steps of an angle (degrees), the steps of the grid (metres) and of a
 /// scale (times).
 pub(crate) const CAMERA_SPEEDS: [f64; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
+/// The decimals a speed of the camera is written with at least, as the web editor's bar writes it
+/// (« 4,0 m/s »).
+pub(crate) const CAMERA_SPEED_DECIMALS: usize = 1;
 pub(crate) const FIELDS_OF_VIEW: [f64; 4] = [30.0, 50.0, 70.0, 90.0];
 pub(crate) const GRID_STEPS: [f64; 6] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0];
 pub(crate) const ANGLE_STEPS: [f64; 6] = [5.0, 10.0, 15.0, 30.0, 45.0, 90.0];

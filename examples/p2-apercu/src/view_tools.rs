@@ -264,6 +264,14 @@ fn places(value: f64) -> usize {
     }
 }
 
+/// The decimals `value` is written with in `unit`: those it needs, and one at least for a speed.
+fn decimals(value: f64, unit: Unit) -> usize {
+    match unit {
+        Unit::Speed => places(value).max(theme::CAMERA_SPEED_DECIMALS),
+        Unit::Degrees | Unit::Metres | Unit::Times => places(value),
+    }
+}
+
 /// The words of the lists of numbers, written for a language (its decimal sign), and the lines of
 /// the views of the engine in it: written again when the language changes, never on the path of
 /// an image otherwise.
@@ -303,7 +311,7 @@ impl Words {
                     word.push('×');
                 }
                 let sign = crate::labels::decimal_sign();
-                let _ = write_number(&mut word, *value, places(*value), sign);
+                let _ = write_number(&mut word, *value, decimals(*value, unit), sign);
                 match unit {
                     Unit::Speed => word.push_str(" m/s"),
                     Unit::Degrees => word.push('°'),
@@ -888,6 +896,23 @@ mod tests {
         assert_eq!(places(4.0), 0);
         assert_eq!(places(0.5), 1);
         assert_eq!(places(0.25), 2);
+    }
+
+    #[test]
+    fn a_speed_of_the_camera_is_written_with_one_decimal_as_the_web_bar_writes_it() {
+        let mut words = Words::new();
+        words.write(Language::French);
+        let sign = crate::labels::decimal_sign();
+        let (speeds, _, _) = numbers(0);
+        let at = speeds
+            .iter()
+            .position(|speed| (*speed - theme::CAMERA_SPEED).abs() < theme::NUMBER_EPSILON)
+            .unwrap_or(usize::MAX);
+        assert_eq!(words.numbers[0].get(at), Some(&format!("4{sign}0 m/s")));
+        // The other numbers keep the decimals they need alone.
+        let (fields, _, _) = numbers(1);
+        assert_eq!(fields.first(), Some(&30.0));
+        assert_eq!(words.numbers[1].first().map(String::as_str), Some("30°"));
     }
 
     #[test]
