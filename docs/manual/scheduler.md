@@ -121,8 +121,9 @@ keeps it. To fail at the first panic — for a continuous integration — set
 
 A step of a background job that panics does not stop its worker either: the job ends in
 failure and its step is never run again — its handle reads `Failed` with the code
-`task.job_panicked`, even if it was cancelled, and a job of a command answers its caller
-`command.internal` — and the worker goes on with the next job.
+`task.job_panicked`, even if it was cancelled, as long as its place has not run another
+job since, and a job of a command answers its caller `command.internal` — and the worker
+goes on with the next job. `task.panic.on_system` does not apply to the step of a job.
 
 ## Is the machine slowing the game down?
 
