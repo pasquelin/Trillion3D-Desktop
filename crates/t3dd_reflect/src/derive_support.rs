@@ -11,6 +11,7 @@ use core::marker::PhantomData;
 
 pub use t3dd_base::is_name_segment;
 use t3dd_base::{ColorSpace, Rate, TimecodeFormat, is_dotted_name};
+pub use t3dd_reflect_macros::compiled_text_pattern;
 
 use crate::desc::{FieldDesc, NumericRange, TypeDesc, TypeKind, ValueKind};
 use crate::error::ReflectError;

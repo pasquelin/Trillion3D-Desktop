@@ -6,7 +6,7 @@
 use t3dd_base::{ColorSpace, NameKey, Rate, Timecode, TimecodeFormat};
 use t3dd_reflect::{
     FieldDesc, NumericRange, Reflected, TimecodeFormatSource, TypeKind, Unit, ValueKind,
-    VariantDesc, shape_hash,
+    VariantDesc, shape_hash, text_pattern,
 };
 
 use crate::Outcome;
@@ -81,7 +81,7 @@ const BOUNDED: &[FieldDesc] = &[FieldDesc::of::<f32>("speed")
     .with_unit(Unit::MeterPerSecond)
     .with_range(NumericRange::Float { min: 0.0, max: 1.0 })
     .with_length(1, 2)
-    .with_pattern("^x$")];
+    .with_pattern(text_pattern!("^x$"))];
 
 /// A list of texts, and the same list of keys of text.
 const TEXTS: &[FieldDesc] = &[FieldDesc::of::<Vec<String>>("lines")];

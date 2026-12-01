@@ -190,6 +190,11 @@ t3dd_base::error_code!(
     /// the receipt of a request can name. The message gives the largest value admitted.
     pub RESERVE_TOO_LARGE = "module.reserve_too_large"
 );
+t3dd_base::error_code!(
+    /// A preparation asks an emitter of a topic that none of the sets of commands of its module
+    /// declares: a module emits its own topics only.
+    pub TOPIC_NOT_ITS_OWN = "module.topic_not_its_own"
+);
 
 /// Every code of the domain `module`.
 pub static ALL: &[&ErrorCode] = &[
@@ -233,6 +238,7 @@ pub static ALL: &[&ErrorCode] = &[
     &SWITCHES_BUSY,
     &HOST_STOPPED,
     &RESERVE_TOO_LARGE,
+    &TOPIC_NOT_ITS_OWN,
 ];
 
 #[cfg(test)]

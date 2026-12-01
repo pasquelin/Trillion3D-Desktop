@@ -19,7 +19,7 @@ use t3dd_module::{
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::fact_names::{GPU_ADAPTER_COUNT, HOST_PROFILE, OS_VERSION};
-use t3dd_settings::{DeclaredKey, FactSet, FactValue, SettingSetDecl, SettingSetValue};
+use t3dd_settings::{DeclaredKey, FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetValue};
 
 use crate::backend::{BackendOptions, DeviceOptions, Realization};
 use crate::commands;
@@ -34,6 +34,10 @@ use crate::settings::base::{
     BackendChoice, GpuAdapterSettings, GpuIndirectSettings, GpuMeshSettings, GpuMetalSettings,
     GpuPathSettings, GpuQueueSettings, GpuRaysSettings, GpuSettings, GpuTileSettings,
     GpuVulkanSettings, HeadlessChoice, PATH_FORCE_KEYS, PathSettingValues, path_force_keys,
+};
+use crate::settings::memory::{
+    GpuBindSettings, GpuFlightSettings, GpuHandleSettings, GpuHeapSettings, GpuMemorySettings,
+    GpuRetireSettings, GpuTableSettings, GpuUploadSettings, ObjectOptions, carry_memory_setting,
 };
 use crate::system::{AdapterChoice, GpuSystem};
 
@@ -56,6 +60,14 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuRaysSettings::DECL,
     GpuIndirectSettings::DECL,
     GpuPathSettings::DECL,
+    GpuFlightSettings::DECL,
+    GpuTableSettings::DECL,
+    GpuHeapSettings::DECL,
+    GpuUploadSettings::DECL,
+    GpuRetireSettings::DECL,
+    GpuBindSettings::DECL,
+    GpuMemorySettings::DECL,
+    GpuHandleSettings::DECL,
 ];
 
 /// The module `gpu`: the realizations the binary holds for its platform, and the reference
@@ -397,6 +409,7 @@ struct Values {
     rays: GpuRaysSettings,
     indirect: GpuIndirectSettings,
     path: GpuPathSettings,
+    objects: ObjectOptions,
 }
 
 impl Values {
@@ -413,6 +426,16 @@ impl Values {
             rays: copy_of(context, GpuRaysSettings::DECL),
             indirect: copy_of(context, GpuIndirectSettings::DECL),
             path: copy_of(context, GpuPathSettings::DECL),
+            objects: ObjectOptions {
+                flight: copy_of(context, GpuFlightSettings::DECL),
+                table: copy_of(context, GpuTableSettings::DECL),
+                heap: copy_of(context, GpuHeapSettings::DECL),
+                upload: copy_of(context, GpuUploadSettings::DECL),
+                retire: copy_of(context, GpuRetireSettings::DECL),
+                bind: copy_of(context, GpuBindSettings::DECL),
+                memory: copy_of(context, GpuMemorySettings::DECL),
+                objects: copy_of(context, GpuHandleSettings::DECL),
+            },
         }
     }
 
@@ -446,6 +469,7 @@ impl Values {
             metal_api: self.metal.api,
             vulkan_binding: self.vulkan.binding,
             runtime: None,
+            objects: self.objects.clone(),
         })
     }
 }
@@ -638,6 +662,18 @@ struct Running {
 
 impl RunningModule for Running {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn settings_changed(
+        &mut self,
+        _set: &'static SettingSetDecl,
+        _changed: &FieldBits,
+        values: &dyn SettingSetValue,
+        _ctx: &mut ServiceContext<'_>,
+    ) {
+        if let Some(live) = &self.live {
+            carry_memory_setting(&live.opened.device, values);
+        }
+    }
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         let Some(live) = &mut self.live else {
