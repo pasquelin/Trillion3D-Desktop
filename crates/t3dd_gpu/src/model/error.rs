@@ -6,6 +6,7 @@
 
 use core::fmt;
 
+use t3dd_alloc::AccountsFull;
 use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_collections::NameError;
 
@@ -45,6 +46,70 @@ pub mod codes {
         pub NATIVE_REFUSED = "gpu.native_refused"
     );
     t3dd_base::error_code!(
+        /// A table of the device is full: its cases, or its handles of one kind. It never
+        /// grows while the device runs. What to do: give objects back, or raise the setting it
+        /// names, which takes effect at the next opening.
+        pub TABLE_FULL = "gpu.table_full"
+    );
+    t3dd_base::error_code!(
+        /// A resource not resident yet: a buffer view asked on a buffer that awaits its
+        /// residency. Nothing was taken. What to do: make the view again once `buffer_state`
+        /// says `Ready`, an image later.
+        pub NOT_RESIDENT_YET = "gpu.not_resident_yet"
+    );
+    t3dd_base::error_code!(
+        /// A handle whose object is gone: given back, its slot taken again, or of another
+        /// device. What to do: drop the handle.
+        pub STALE_HANDLE = "gpu.stale_handle"
+    );
+    t3dd_base::error_code!(
+        /// An object destroyed twice. What to do: destroy it once.
+        pub ALREADY_RETIRING = "gpu.already_retiring"
+    );
+    t3dd_base::error_code!(
+        /// An object named after its destruction. What to do: name a live object.
+        pub USE_AFTER_DESTROY = "gpu.use_after_destroy"
+    );
+    t3dd_base::error_code!(
+        /// A range, an index of a case or a placement outside its resource, its table or its
+        /// heap. What to do: keep it inside.
+        pub OUT_OF_BOUNDS = "gpu.out_of_bounds"
+    );
+    t3dd_base::error_code!(
+        /// A description refused for another reason than its bounds: a size of zero, a kind
+        /// of memory that does not fit. What to do: read the reason and correct the
+        /// description.
+        pub INVALID_DESCRIPTION = "gpu.invalid_description"
+    );
+    t3dd_base::error_code!(
+        /// A resource asked for a use it was not made for. What to do: make it with that use.
+        pub USAGE_MISMATCH = "gpu.usage_mismatch"
+    );
+    t3dd_base::error_code!(
+        /// The case asked for a view or a sampler holds one already. What to do: take a free
+        /// case.
+        pub CASE_TAKEN = "gpu.case_taken"
+    );
+    t3dd_base::error_code!(
+        /// The region of the upload ring of this image is full: it never grows while the
+        /// device runs. What to do: send less in this image, or raise
+        /// `gpu.upload.bytes_per_image`, which takes effect when the ring is made again.
+        pub UPLOAD_FULL = "gpu.upload_full"
+    );
+    t3dd_base::error_code!(
+        /// A region of the upload ring written again after its image was submitted: the GPU
+        /// may read it already, nothing is written. What to do: write into the region of the
+        /// image in progress.
+        pub REGION_SUBMITTED = "gpu.region_submitted"
+    );
+    t3dd_base::error_code!(
+        /// The queue of retirements, or its second queue, is full: every place of
+        /// `gpu.retire.capacity` is taken, the destruction was refused, nothing marked. What to
+        /// do: destroy it again after the next service point, or raise
+        /// `gpu.retire.capacity`.
+        pub RETIRE_FULL = "gpu.retire_full"
+    );
+    t3dd_base::error_code!(
         /// The realization `gpu.backend` names is not in this binary, or the binary holds no
         /// realization of its platform for `auto`. What to do: choose a realization the binary
         /// holds, as the refusal lists them (`gpu.backend`), or a binary that holds the one
@@ -52,10 +117,25 @@ pub mod codes {
         pub BACKEND_ABSENT = "gpu.backend_absent"
     );
     t3dd_base::error_code!(
-        /// A name of the layer (an adapter's, an extension's) the table of interned names
-        /// refused; the API refused nothing. What to do: read the code of the table it carries
-        /// (`name.table_full`, `name.too_long`); for a name too long, raise `name.max_bytes`.
+        /// A name of the layer (an adapter's, an extension's, that of a part of the device that
+        /// takes memory of its own) the table of interned names refused; the API refused
+        /// nothing. What to do: read the code of the table it carries (`name.table_full`,
+        /// `name.too_long`); for a name too long, raise `name.max_bytes`.
         pub NAME_REFUSED = "gpu.name_refused"
+    );
+    t3dd_base::error_code!(
+        /// An account of the memory a part of the device asks (the blocks of its heaps, its
+        /// upload ring) could not be declared: the table of the accounts of the process is
+        /// full (`memory.accounts_full`); off the frame, when the part is made. What to do:
+        /// declare fewer accounts in the modules of the project.
+        pub ACCOUNT_REFUSED = "gpu.account_refused"
+    );
+    t3dd_base::error_code!(
+        /// A size of the device set outside the range of its setting by a code that does not
+        /// go through the registry (the options of the objects filled by hand): never brought
+        /// back in silence. What to do: set it inside the range the message gives
+        /// (`setting.out_of_range` for the registry).
+        pub SETTING_OUT_OF_RANGE = "gpu.setting_out_of_range"
     );
 
     /// Every code of this list, in the order above.
@@ -65,8 +145,22 @@ pub mod codes {
         &NO_USABLE_ADAPTER,
         &PATH_BLOCKED,
         &NATIVE_REFUSED,
+        &TABLE_FULL,
+        &NOT_RESIDENT_YET,
+        &STALE_HANDLE,
+        &ALREADY_RETIRING,
+        &USE_AFTER_DESTROY,
+        &OUT_OF_BOUNDS,
+        &INVALID_DESCRIPTION,
+        &USAGE_MISMATCH,
+        &CASE_TAKEN,
+        &UPLOAD_FULL,
+        &REGION_SUBMITTED,
+        &RETIRE_FULL,
         &BACKEND_ABSENT,
         &NAME_REFUSED,
+        &ACCOUNT_REFUSED,
+        &SETTING_OUT_OF_RANGE,
     ];
 }
 
@@ -110,6 +204,61 @@ pub enum GpuError {
         /// What the API was asked to make.
         object: &'static str,
     },
+    /// `gpu.table_full`: a table of the device is full.
+    TableFull {
+        /// The table.
+        table: &'static str,
+        /// Its size.
+        capacity: u32,
+        /// The setting that fixes it.
+        setting: &'static str,
+    },
+    /// `gpu.not_resident_yet`: a buffer view on a buffer that awaits its residency.
+    NotResidentYet,
+    /// `gpu.stale_handle`: the object is gone.
+    StaleHandle {
+        /// What the handle named.
+        object: &'static str,
+    },
+    /// `gpu.already_retiring`: the object is destroyed already.
+    AlreadyRetiring,
+    /// `gpu.use_after_destroy`: the object is retiring.
+    UseAfterDestroy {
+        /// What was named.
+        object: &'static str,
+    },
+    /// `gpu.out_of_bounds`: outside its resource, its table or its heap.
+    OutOfBounds {
+        /// What was outside.
+        what: &'static str,
+    },
+    /// `gpu.invalid_description`: a description refused.
+    InvalidDescription {
+        /// Why.
+        reason: &'static str,
+    },
+    /// `gpu.usage_mismatch`: a use the resource was not made for.
+    UsageMismatch {
+        /// The use asked.
+        what: &'static str,
+    },
+    /// `gpu.case_taken`: the case holds an object already.
+    CaseTaken,
+    /// `gpu.upload_full`: the region of the upload ring of this image is full.
+    UploadFull {
+        /// The bytes asked.
+        asked: u64,
+        /// The bytes left in the region.
+        left: u64,
+    },
+    /// `gpu.region_submitted`: a region of the upload ring written again after its image was
+    /// submitted.
+    RegionSubmitted,
+    /// `gpu.retire_full`: every place of the queue of retirements is taken.
+    RetireFull {
+        /// Its size, `gpu.retire.capacity`.
+        capacity: u32,
+    },
     /// `gpu.backend_absent`: the realization asked is not in this binary.
     BackendAbsent {
         /// The value of `gpu.backend` that named it.
@@ -122,6 +271,25 @@ pub enum GpuError {
         /// Why the table refused it.
         error: NameError,
     },
+    /// `gpu.account_refused`: the table of the accounts of the process refused an account the
+    /// layer asked.
+    AccountRefused {
+        /// What had no account.
+        what: &'static str,
+        /// Why the table refused it.
+        error: AccountsFull,
+    },
+    /// `gpu.setting_out_of_range`: a size set outside the range of its setting.
+    SettingOutOfRange {
+        /// The key of the setting.
+        key: &'static str,
+        /// The value set.
+        value: u64,
+        /// The lowest value of its range.
+        lowest: u64,
+        /// The highest value of its range.
+        highest: u64,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -132,8 +300,22 @@ impl HasErrorCode for GpuError {
             Self::NoUsableAdapter { .. } => codes::NO_USABLE_ADAPTER,
             Self::PathBlocked { .. } => codes::PATH_BLOCKED,
             Self::NativeRefused { .. } => codes::NATIVE_REFUSED,
+            Self::TableFull { .. } => codes::TABLE_FULL,
+            Self::NotResidentYet => codes::NOT_RESIDENT_YET,
+            Self::StaleHandle { .. } => codes::STALE_HANDLE,
+            Self::AlreadyRetiring => codes::ALREADY_RETIRING,
+            Self::UseAfterDestroy { .. } => codes::USE_AFTER_DESTROY,
+            Self::OutOfBounds { .. } => codes::OUT_OF_BOUNDS,
+            Self::InvalidDescription { .. } => codes::INVALID_DESCRIPTION,
+            Self::UsageMismatch { .. } => codes::USAGE_MISMATCH,
+            Self::CaseTaken => codes::CASE_TAKEN,
+            Self::UploadFull { .. } => codes::UPLOAD_FULL,
+            Self::RegionSubmitted => codes::REGION_SUBMITTED,
+            Self::RetireFull { .. } => codes::RETIRE_FULL,
             Self::BackendAbsent { .. } => codes::BACKEND_ABSENT,
             Self::NameRefused { .. } => codes::NAME_REFUSED,
+            Self::AccountRefused { .. } => codes::ACCOUNT_REFUSED,
+            Self::SettingOutOfRange { .. } => codes::SETTING_OUT_OF_RANGE,
         }
     }
 }
@@ -168,6 +350,43 @@ impl fmt::Display for GpuError {
             Self::NativeRefused { object } => {
                 write!(f, "{code}: the API refused to make {object}")
             }
+            Self::TableFull {
+                table,
+                capacity,
+                setting,
+            } => write!(
+                f,
+                "{code}: the table of {table} is full ({capacity}, set by {setting}); give objects back or raise the setting"
+            ),
+            Self::NotResidentYet => write!(
+                f,
+                "{code}: the buffer awaits its residency; make the view again once buffer_state says ready"
+            ),
+            Self::StaleHandle { object } => write!(f, "{code}: the {object} is gone"),
+            Self::AlreadyRetiring => write!(f, "{code}: the object is destroyed already"),
+            Self::UseAfterDestroy { object } => {
+                write!(f, "{code}: the {object} is named after its destruction")
+            }
+            Self::OutOfBounds { what } => write!(f, "{code}: {what} is out of bounds"),
+            Self::InvalidDescription { reason } => {
+                write!(f, "{code}: the description is refused: {reason}")
+            }
+            Self::UsageMismatch { what } => {
+                write!(f, "{code}: {what} asks a use the resource was not made for")
+            }
+            Self::CaseTaken => write!(f, "{code}: the case holds an object already"),
+            Self::UploadFull { asked, left } => write!(
+                f,
+                "{code}: {asked} bytes asked, {left} left in the region of this image"
+            ),
+            Self::RegionSubmitted => write!(
+                f,
+                "{code}: the region was submitted already, nothing written; write into the region of the image in progress"
+            ),
+            Self::RetireFull { capacity } => write!(
+                f,
+                "{code}: the queue of retirements is full ({capacity}, set by gpu.retire.capacity); destroy again after the next service point"
+            ),
             Self::BackendAbsent { asked } if *asked == BackendChoice::Auto.as_str() => write!(
                 f,
                 "{code}: no realization of its platform is in this binary, and auto takes only those"
@@ -179,6 +398,20 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: {what} could not be named ({}: {error})",
                 error.code()
+            ),
+            Self::AccountRefused { what, error } => write!(
+                f,
+                "{code}: {what} has no account of the memory ({}: {error})",
+                error.code()
+            ),
+            Self::SettingOutOfRange {
+                key,
+                value,
+                lowest,
+                highest,
+            } => write!(
+                f,
+                "{code}: {key} = {value} is outside its range, {lowest} to {highest}; set it inside"
             ),
         }
     }
@@ -211,10 +444,42 @@ mod tests {
                 reason: "not_carried",
             },
             GpuError::NativeRefused { object: "device" },
+            GpuError::TableFull {
+                table: "views",
+                capacity: 1_024,
+                setting: "gpu.table.resource_slots",
+            },
+            GpuError::NotResidentYet,
+            GpuError::StaleHandle { object: "buffer" },
+            GpuError::AlreadyRetiring,
+            GpuError::UseAfterDestroy { object: "buffer" },
+            GpuError::OutOfBounds {
+                what: "a placement in its heap",
+            },
+            GpuError::InvalidDescription {
+                reason: "a buffer has bytes",
+            },
+            GpuError::UsageMismatch {
+                what: "a view a shader writes through",
+            },
+            GpuError::CaseTaken,
+            GpuError::UploadFull { asked: 2, left: 1 },
+            GpuError::RegionSubmitted,
+            GpuError::RetireFull { capacity: 1_024 },
             GpuError::BackendAbsent { asked: "metal" },
             GpuError::NameRefused {
                 what: "the name of an adapter",
                 error: NameError::TableFull,
+            },
+            GpuError::AccountRefused {
+                what: "the upload ring",
+                error: AccountsFull,
+            },
+            GpuError::SettingOutOfRange {
+                key: "gpu.retire.capacity",
+                value: 4,
+                lowest: 1_024,
+                highest: 16_777_216,
             },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
