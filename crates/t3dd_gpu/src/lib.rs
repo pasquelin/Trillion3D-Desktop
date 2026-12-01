@@ -26,9 +26,18 @@
 //!   and the integration on a machine without a graphics card (`gpu.backend = reference`).
 
 mod backend;
+mod binding;
 mod commands;
 mod device;
 mod facts;
+mod memory {
+    pub(crate) mod budget;
+    pub(crate) mod heap;
+    pub(crate) mod kinds;
+    pub(crate) mod range_buffer;
+    pub(crate) mod suballoc;
+    pub(crate) mod upload_ring;
+}
 mod model {
     pub(crate) mod capability;
     pub(crate) mod error;
@@ -37,17 +46,39 @@ mod model {
     pub(crate) mod path;
 }
 mod module;
+mod queue;
 #[cfg(any(test, feature = "reference-backend"))]
 pub mod reference;
+mod retire;
 mod settings {
     pub(crate) mod base;
+    pub(crate) mod memory;
 }
 mod system;
+#[cfg(test)]
+mod test_support;
 
 pub use backend::{
-    BackendOptions, DeviceBackend, DeviceOptions, GpuBackend, Realization, RuntimeConstraints,
+    BackendOptions, CreateRequest, DeviceBackend, DeviceOptions, Footprint, GpuBackend,
+    MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend,
+    Realization, RegionOutcome, ResourceDesc, RuntimeConstraints,
 };
+pub use binding::{
+    SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,
+};
+pub use commands::memory::{
+    MemoryGroup, MemoryGrouping, MemoryReport, ResourceEntry, ResourceSort,
+};
+pub use commands::queue::{QueueEntry, QueuePriority};
 pub use device::GpuDevice;
+pub use memory::budget::{BudgetChange, MemoryPressure, MemoryStatus};
+pub use memory::heap::TrimReport;
+pub use memory::kinds::{
+    BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, ResourceState,
+    TextureDesc, TextureFormat, TextureUsage,
+};
+pub use memory::range_buffer::{RangeBuffer, RangeId, SendSpan};
+pub use memory::upload_ring::{UploadChunk, UploadRing};
 pub use model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 pub use model::error::{GpuError, codes};
 pub use model::handles::{
@@ -61,11 +92,19 @@ pub use model::path::{
     BlockReason, Link, LinkSet, PathForces, PathId, PathRow, PathState, Technique,
 };
 pub use module::GpuModule;
+pub use queue::timeline::TimelinePoint;
+pub use queue::{QueueMap, QueueRole, QueueService};
+pub use retire::ServiceReport;
 pub use settings::base::{
     ADAPTER_CHOICE_AUTO, AutoOffChoice, BackendChoice, BackgroundQueueChoice, GpuAdapterSettings,
     GpuIndirectSettings, GpuMeshSettings, GpuMetalSettings, GpuPathSettings, GpuQueueSettings,
     GpuRaysSettings, GpuSettings, GpuTileSettings, GpuVulkanSettings, HeadlessChoice,
     INDIRECT_MAX_LEVEL_HIGHEST, INDIRECT_MAX_LEVEL_LOWEST, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi,
     OnOffChoice, PATH_FORCE_KEYS, PathForceChoice, PathSettingValues, QueueChoice, VulkanBinding,
+};
+pub use settings::memory::{
+    BLOCKS_PER_BUDGET_DEFAULT, CardLimited, DEDICATED_PERMILLE_DEFAULT, GpuBindSettings,
+    GpuFlightSettings, GpuHandleSettings, GpuHeapSettings, GpuMemorySettings, GpuRetireSettings,
+    GpuTableSettings, GpuUploadSettings, OBJECTS_PIPELINES_AND_ACCELS, ObjectOptions, ObjectSizes,
 };
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
