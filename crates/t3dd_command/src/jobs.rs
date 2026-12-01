@@ -560,6 +560,12 @@ pub trait BackgroundRunner: Send + Sync {
     /// system's `job.cancel` (a command of control, played at once): one bounded walk of the
     /// places, without a lock. Nothing by default.
     fn cancelled(&self, _job: JobId) {}
+
+    /// The handler of a job panicked on this thread: the registry caught the panic, wrote it
+    /// to the journal and answers the call itself (`Registry::step_job`). What the runner
+    /// keeps of that panic on this thread goes. Called on the thread of the panic, once per
+    /// panic, never on the way of a step that does not panic. Nothing by default.
+    fn handler_panicked(&self) {}
 }
 
 /// A job the runner refused, given back with the reason.
@@ -1406,9 +1412,50 @@ impl Registry {
             prepared.clear_staged();
         }
         let mut warnings = Warnings::default();
-        let outcome = self.run_step(&mut task, args.as_ref(), result.as_mut(), &mut warnings);
+        // The handler under the catch of a panic (§3.7.1): the job is lent to it, never moved
+        // into the catch, so that a panic leaves it here, to close in failure and answer its
+        // call. Nothing allocated and no lock when nothing panics.
+        let caught = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            self.run_step(&mut task, args.as_ref(), result.as_mut(), &mut warnings)
+        }));
         task.envelope.args = Some(args);
         task.envelope.result = Some(result);
+        let outcome = match caught {
+            Ok(outcome) => outcome,
+            Err(payload) => {
+                // A defect of the engine, answered `internal` (§3.5.3) and written once to the
+                // journal, off every frame: once per job. The way of an error the handler gave,
+                // but the step is never run again, even with an operation of storage in
+                // flight: `close_job` settles it.
+                let panic = t3dd_base::panic_text(payload.as_ref());
+                t3dd_journal::journal!(
+                    error,
+                    "command",
+                    "the handler of the command {} panicked in the job {}: a defect of the engine; the job is closed in failure and its call answered command.internal: {}",
+                    task.decl.name,
+                    task.control.id.to_string(),
+                    panic
+                );
+                // The runner, told on the thread of the panic, lets go what it keeps of it.
+                if let Some(runner) = self.runner.get() {
+                    runner.handler_panicked();
+                }
+                task.envelope.fail(built(
+                    codes::INTERNAL,
+                    format!(
+                        "a defect of the engine: the handler of the command {} panicked: {panic}",
+                        task.decl.name
+                    ),
+                ));
+                if let Some(prepared) = task.envelope.prepared.as_mut() {
+                    prepared.clear_staged();
+                }
+                for code in warnings.codes() {
+                    task.envelope.warnings.push(*code);
+                }
+                return self.close_job(slot, task, JobState::Failed);
+            }
+        };
         if task.control.storage.is_waiting() {
             // An operation of storage answers later: the step runs again from its start
             // once it has; its warnings come with that run.

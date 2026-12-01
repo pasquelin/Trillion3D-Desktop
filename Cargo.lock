@@ -1751,6 +1751,7 @@ dependencies = [
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command_macros",
+ "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect",
 ]

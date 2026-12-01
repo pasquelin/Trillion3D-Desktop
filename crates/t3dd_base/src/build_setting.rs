@@ -690,7 +690,7 @@ mod tests {
     fn stopped(given: Option<&'static str>, default: u64) -> Option<String> {
         std::panic::catch_unwind(|| BuildSetting::read(KEY, VARIABLE, given, default, BOUNDS))
             .err()
-            .and_then(|payload| payload.downcast_ref::<String>().cloned())
+            .map(|payload| crate::panic_text(payload.as_ref()).to_owned())
     }
 
     #[test]

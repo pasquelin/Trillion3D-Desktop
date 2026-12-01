@@ -90,6 +90,11 @@ pub mod codes {
         pub JOB_TABLE_FULL = "task.job_table_full"
     );
     t3dd_base::error_code!(
+        /// A step of a job in steps panicked: the state of the job carries it
+        /// (`SteppedJobState::Failed`); no call gives it as an error.
+        pub JOB_PANICKED = "task.job_panicked"
+    );
+    t3dd_base::error_code!(
         /// Every case of the table of the priming tasks is taken (`task.priming.max_entries`),
         /// or that setting is 0.
         pub PRIMING_TABLE_FULL = "task.priming_table_full"
@@ -130,6 +135,7 @@ pub mod codes {
         &TIMER_TABLE_FULL,
         &TIMER_PERIOD_INVALID,
         &JOB_TABLE_FULL,
+        &JOB_PANICKED,
         &PRIMING_TABLE_FULL,
         &PRIMING_FAILED,
         &PRIMING_PANICKED,

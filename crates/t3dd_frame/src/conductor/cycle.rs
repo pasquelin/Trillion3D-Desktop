@@ -31,6 +31,7 @@ use super::service::{ServiceBundle, ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitPrecision, WakeCause, WakeHandle};
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
+use crate::commands::{StatusBoard, TouchedMarks};
 use crate::idle::{Rest, due_to_wake, jumps_slept_steps};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
@@ -149,6 +150,25 @@ struct TrackEntry {
     /// In lockstep, the rate of the phase master (none: a master without a cadence) a stage
     /// added while its lot was out gave: its steps per image follow it when the lot comes back.
     master_moved: Option<Option<Rate>>,
+}
+
+/// What the board of the state reads of the entry of a track, copied in one search.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct TrackCounts {
+    /// The slots of its ring asked (`frame.pipeline.slots`).
+    pub(crate) slots_asked: usize,
+    /// The slots of its ring in effect.
+    pub(crate) slots: usize,
+    /// Its lots of steps and of service launched.
+    pub(crate) lots: [u64; LotKind::TRACK_KINDS],
+    /// Its lots of steps and of service refused.
+    pub(crate) refused: [u64; LotKind::TRACK_KINDS],
+    /// The steps it played.
+    pub(crate) steps: u64,
+    /// The sleeps its clock mode held awake.
+    pub(crate) sleeps_held: u64,
+    /// Whether it has a lot in flight.
+    pub(crate) in_flight: bool,
 }
 
 /// What the conductor keeps of an output stage.
@@ -361,6 +381,10 @@ pub struct FrameConductor {
     /// The settings of the main track given while the main service state was out in a lot:
     /// placed in it when it comes back.
     pub(crate) kept_settings: Option<crate::service::MainSettings>,
+    /// The board its cycles write their state on, read by `frame.status`; none: nothing.
+    status_board: Option<Box<StatusBoard>>,
+    /// The tracks and stages changed since the board last read them.
+    touched: TouchedMarks,
     service_due: Option<Nanos>,
     stages: Vec<StageEntry>,
     master: Option<(OutputId, bool)>,
@@ -582,6 +606,8 @@ impl FrameConductor {
             .map_err(|error| errors::graph(&error))?;
         let clock = scheduler.clock();
         let owners = settings.tracks_initial.saturating_add(1);
+        let mut touched = TouchedMarks::default();
+        touched.reserve(settings.tracks_initial, 0);
         let mut conductor = Self {
             settings: *settings,
             drive,
@@ -610,6 +636,8 @@ impl FrameConductor {
             ))),
             kept_service_hook: None,
             kept_settings: None,
+            status_board: None,
+            touched,
             service_due: None,
             stages: Vec::new(),
             master: None,
@@ -655,6 +683,38 @@ impl FrameConductor {
             }
             None => self.kept_service_hook = Some(hook),
         }
+    }
+
+    /// The board each cycle writes its state on, from the next cycle; none: nothing written.
+    /// A board set is written whole at its first cycle, and reads the lateness of the wakes.
+    pub fn set_status_board(&mut self, mut board: Option<Box<StatusBoard>>) {
+        if let Some(board) = board.as_deref_mut() {
+            board.read_lateness(self.waiter.lateness());
+            self.touched.every_track(&self.tracks);
+            self.touched.every_stage(self.stages.len());
+        }
+        self.status_board = board;
+    }
+
+    /// The tracks and stages changed since the board last read them.
+    pub(crate) fn touched(&self) -> &TouchedMarks {
+        &self.touched
+    }
+
+    /// The tests of the board: `track`, at home, as if node 1 had read `clock` in the copies of
+    /// its world and a lot of service of the main track had told waits for it; its clock is
+    /// read again at its next cycle at home. Whether the track is at home.
+    #[cfg(test)]
+    pub(crate) fn read_clock_again(&mut self, track: TrackId, clock: TrackClockSettings) -> bool {
+        let Some(entry) = entry_in(&mut self.entries, track) else {
+            return false;
+        };
+        let Some(lot) = track_lot(&mut entry.carrier) else {
+            return false;
+        };
+        lot.boundary = TrackBoundary::new(clock);
+        mark_clock_fresh(entry, &mut self.clock_fresh);
+        true
     }
 
     /// The time of the last cycle, or of the start: what a track added now is anchored at.
@@ -766,9 +826,10 @@ impl FrameConductor {
         &self.tracks
     }
 
-    /// The table of tracks, to change: pause, resume, groups.
+    /// The table of tracks, to change: pause, resume, groups. Every track is marked changed.
     pub fn tracks_mut(&mut self) -> &mut TrackTable {
         self.rest.recount();
+        self.touched.every_track(&self.tracks);
         &mut self.tracks
     }
 
@@ -1087,6 +1148,9 @@ impl FrameConductor {
             }
             None => self.tracks.add(sim)?,
         };
+        self.touched
+            .reserve(self.tracks.capacity(), self.stages.len());
+        self.touched.track(id);
         let main_service = graphs.service.main;
         // A failure gives back all it took: the track, and the slots of graph reserved.
         let slots = match Self::install_all(scheduler, graphs) {
@@ -1359,6 +1423,10 @@ impl FrameConductor {
             system_asked: false,
         });
         self.image_requests.reserve(usize::from(raw));
+        self.touched
+            .reserve(self.tracks.capacity(), self.stages.len());
+        // The phase master may change: every stage says whether it is.
+        self.touched.every_stage(self.stages.len());
         self.master = self.find_phase_master();
         self.order_stages();
         // The rings grow now, off the frame, to their effective count.
@@ -1401,6 +1469,7 @@ impl FrameConductor {
             };
             let (substeps, dropped) =
                 follow_master((track, entry, &mut self.rest), clock, master, now);
+            self.touched.track(id);
             if dropped {
                 mark_clock_fresh(entry, &mut self.clock_fresh);
             }
@@ -1457,6 +1526,7 @@ impl FrameConductor {
         )?;
         let cadence = feed.state().cadence;
         self.source = Some(feed);
+        self.touched.every_track(&self.tracks);
         // The beat of a source replaced is spent; the tracks that fell back to real time
         // follow the new source.
         self.beat_image = None;
@@ -1563,6 +1633,21 @@ impl FrameConductor {
         Some((self.settings.pipeline_slots, entry.ring.slots()))
     }
 
+    /// What the board of the state reads of the entry of `track`, found once: its slots, its
+    /// lots, its steps, the sleeps its clock mode held, and whether a lot of it is out.
+    pub(crate) fn track_counts(&self, track: TrackId) -> Option<TrackCounts> {
+        let entry = self.entry(track)?;
+        Some(TrackCounts {
+            slots_asked: self.settings.pipeline_slots,
+            slots: entry.ring.slots(),
+            lots: entry.lots,
+            refused: entry.refused,
+            steps: entry.steps,
+            sleeps_held: entry.sleeps_held,
+            in_flight: entry.flight.is_some(),
+        })
+    }
+
     /// The slots the ring of a track at `rate` needs: at least one
     /// free in reserve, the steps of one image of the phase master, and one per stage, so that
     /// the reserve never delays an image in steady state; the value asked is a floor. The
@@ -1593,6 +1678,7 @@ impl FrameConductor {
             .map(|(id, track)| (id, self.slots_for(track.clock.rate())))
             .collect();
         for (id, slots) in wanted {
+            self.touched.track(id);
             if let Some(entry) = self.entry_mut(id) {
                 entry.ring.grow_to(slots);
                 if let Some((_, ring)) = entry.pending_raise.as_mut() {
@@ -1781,6 +1867,7 @@ impl FrameConductor {
             for (_, track) in self.tracks.iter_mut() {
                 track.clock.re_anchor(host_time);
             }
+            self.touched.every_track(&self.tracks);
             // The delay of loss of a source posed before counts in the host's time too.
             if let Some(feed) = self.source.as_mut() {
                 feed.count_loss_from(host_time);
@@ -1886,6 +1973,11 @@ impl FrameConductor {
             self.mark(PacingMarker::SimStart, image);
         }
         report.deadline = self.deadline(now, paced);
+        if let Some(mut board) = self.status_board.take() {
+            board.publish(self, now, report.deadline);
+            self.touched.clear();
+            self.status_board = Some(board);
+        }
         Ok(report)
     }
 
@@ -2066,6 +2158,7 @@ impl FrameConductor {
         let Some(flight) = entry.flight.take() else {
             return;
         };
+        self.touched.track(track);
         let played = steps_played(&flight.plan, &back.report, back.outcome);
         sim.clock.complete_lot(&flight.plan, played);
         if let Some(moved) = entry.master_moved.take() {
@@ -2192,6 +2285,7 @@ impl FrameConductor {
             return;
         };
         entry.flight = None;
+        self.touched.track(track);
         // The base a lot reached is the base of the next, of steps or of service (§3.6).
         entry.version_base = back.report.version_base_end;
         // A stage added while the lot was out: its steps per image now, as a track at home took
@@ -2522,6 +2616,8 @@ impl FrameConductor {
                 continue;
             };
             entry.clock_fresh = false;
+            // Its speed, its bounds and its sleep may change.
+            self.touched.track(track);
             let waits = entry.clock_waits;
             if follow_clock((sim, entry, &mut self.rest), waits.over(clock), how, now) {
                 if let Some(lot) = track_lot(&mut entry.carrier) {
@@ -2598,6 +2694,7 @@ impl FrameConductor {
         let Some(input) = back.input.as_any_mut().downcast_mut::<ImageInput>() else {
             return;
         };
+        self.touched.stage(usize::from(output.0));
         // On through the rings in their order now: a stage added since it left reads them too.
         for slot in input.taken.drain(..) {
             if let Some(entry) = entry_in(&mut self.entries, slot.track()) {
@@ -2699,12 +2796,14 @@ impl FrameConductor {
                         // Woken first, in the mode it slept in.
                         self.rest.wake(track, now);
                         track.clock.set_mode(ClockMode::External, now);
+                        self.touched.track(id);
                     }
                 }
             }
-            for (_, track) in self.tracks.iter_mut() {
+            for (id, track) in self.tracks.iter_mut() {
                 if track.clock.mode() == ClockMode::External {
                     track.clock.external_beat(tick.image);
+                    self.touched.track(id);
                 }
             }
             beat = Some(tick);
@@ -2724,6 +2823,7 @@ impl FrameConductor {
                 }
                 self.rest.wake(track, now);
                 track.clock.set_mode(ClockMode::Realtime, now);
+                self.touched.track(id);
                 if let Some(entry) = entry_in(&mut self.entries, id) {
                     entry.fell_back = true;
                 }
@@ -2745,6 +2845,7 @@ impl FrameConductor {
         let stages = &mut self.stages;
         let status = &mut self.status;
         let rest = &mut self.rest;
+        let touched = &mut self.touched;
         load.route.deliver(|entry: RouteEntry| match entry.target {
             PublishTarget::Track(track) => {
                 let Some(lot) =
@@ -2760,6 +2861,7 @@ impl FrameConductor {
                             // A value changed may change what its systems do: it wakes, past
                             // the steps it slept through.
                             rest.wake(sim, now);
+                            touched.track(track);
                             status.woken_by_settings += 1;
                         }
                         None
@@ -3036,6 +3138,8 @@ impl FrameConductor {
             entry.carrier = Some(carrier);
             return;
         };
+        // Left or refused, its counts change.
+        self.touched.track(track);
         match self.attached.run_graph_owned(
             slot,
             Band::Frame,
@@ -3179,6 +3283,7 @@ impl FrameConductor {
         // A ring reserved when a stage was added in lockstep: a move,
         // no allocation.
         if take_raised_ring(sim, entry) {
+            self.touched.track(track);
             say_reloaded(track, entry, &mut self.reloaded);
             reloaded_due(&self.reloaded, &mut self.service_due, now);
         }
@@ -3219,6 +3324,7 @@ impl FrameConductor {
                 // Out of its sleep: past the steps it slept through, its real anchor kept,
                 // without a burst; in lockstep, in its turn only.
                 self.rest.wake(sim, now);
+                self.touched.track(track);
                 if sim.clock.mode() == ClockMode::Lockstep && !in_turn {
                     return StepsLaunch::Nothing;
                 }
@@ -3274,8 +3380,9 @@ impl FrameConductor {
         // more than its segment index.
         let pending = entry.ring.pending_ticks();
         // The clock as it was: put back if the scheduler refuses the lot, so that the time a
-        // refused lot planned is not lost.
+        // refused lot planned is not lost. From here the track changes: its clock, its lots.
         let clock_before = sim.clock;
+        self.touched.track(track);
         let mut plan = if due {
             sim.plan_lot(now, pending)
         } else {
@@ -3294,6 +3401,7 @@ impl FrameConductor {
                         count_skipped(
                             &self.ring_stages,
                             &mut self.stages,
+                            &mut self.touched,
                             in_ring,
                             u64::from(skipped),
                         );
@@ -3590,6 +3698,8 @@ impl FrameConductor {
                 skipped = skipped.saturating_add(u64::from(older));
             }
         }
+        // Left or refused, its counts change.
+        self.touched.stage(usize::from(output.0));
         match self.attached.run_graph_owned(
             stage.graph,
             Band::Urgent,
@@ -3649,7 +3759,13 @@ impl FrameConductor {
             }
         }
         if skipped > 0 {
-            count_skipped(&self.ring_stages, &mut self.stages, in_ring, skipped);
+            count_skipped(
+                &self.ring_stages,
+                &mut self.stages,
+                &mut self.touched,
+                in_ring,
+                skipped,
+            );
         }
     }
 
@@ -3762,11 +3878,18 @@ impl FrameConductor {
 }
 
 /// Counts `ticks` steps skipped by the stage of rank `from` in the rings and by every stage
-/// after it: none of them will show them.
-fn count_skipped(ring_stages: &[u16], stages: &mut [StageEntry], from: u16, ticks: u64) {
+/// after it: none of them will show them. Each is marked.
+fn count_skipped(
+    ring_stages: &[u16],
+    stages: &mut [StageEntry],
+    touched: &mut TouchedMarks,
+    from: u16,
+    ticks: u64,
+) {
     for &stage in ring_stages.iter().skip(usize::from(from)) {
         if let Some(later) = stages.get_mut(usize::from(stage)) {
             later.skipped = later.skipped.saturating_add(ticks);
+            touched.stage(usize::from(stage));
         }
     }
 }
