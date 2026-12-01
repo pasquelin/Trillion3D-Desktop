@@ -199,6 +199,23 @@ const SHAPES: [Label; 7] = [
 ];
 /// The lights the tool that adds a light offers; the engine adds none yet.
 const LIGHTS: [Label; 3] = [Label::PlacePoint, Label::PlaceSun, Label::PlaceSpot];
+/// The objects the tool that places an object offers, every thing to place that is neither a
+/// shape nor a light, in the order of the web editor's; the engine places none yet.
+const OBJECTS: [Label; 13] = [
+    Label::PlaceGroup,
+    Label::PlaceStart,
+    Label::PlaceTrigger,
+    Label::PlaceCamera,
+    Label::PlaceArm,
+    Label::PlaceCapsule,
+    Label::PlaceConstraint,
+    Label::PlaceParticles,
+    Label::PlaceAmbientSound,
+    Label::PlaceAudioVolume,
+    Label::PlaceSequencePlayer,
+    Label::PlaceCameraRail,
+    Label::PlaceCameraCrane,
+];
 /// The modes of the editor; the engine has the mode that chooses alone.
 const MODES: [Label; 3] = [Label::ModeSelect, Label::ModeTerrain, Label::ModePlants];
 /// How what is moved lies on a surface.
@@ -324,6 +341,7 @@ struct Chosen {
 struct Lines<'a> {
     shapes: [MenuEntry<'a>; SHAPES.len()],
     lights: [MenuEntry<'a>; LIGHTS.len()],
+    objects: [MenuEntry<'a>; OBJECTS.len()],
     modes: [MenuEntry<'a>; MODES.len()],
     surfaces: [MenuEntry<'a>; SURFACES.len()],
     numbers: [([MenuEntry<'a>; LINES_MOST], usize); NUMBER_LISTS],
@@ -376,6 +394,7 @@ impl<'a> Lines<'a> {
                 line(SHAPES[index].text(language), None, index != 0)
             }),
             lights: LIGHTS.map(|label| line(label.text(language), None, true)),
+            objects: OBJECTS.map(|label| line(label.text(language), None, true)),
             modes: std::array::from_fn(|index| {
                 line(
                     MODES[index].text(language),
@@ -414,7 +433,7 @@ impl<'a> Lines<'a> {
             Slot::Rule => ToolItem::Separator,
             Slot::AddShape => with_modes(Icon::Shapes, &self.shapes),
             Slot::AddLight => with_modes(Icon::Bulb, &self.lights),
-            Slot::AddObject => off(Icon::PlaceShapes),
+            Slot::AddObject => with_modes(Icon::PlaceShapes, &self.objects),
             Slot::Choose => ToolItem::button(Icon::Select, !moving, false),
             Slot::Navigate => off(Icon::ThreeD),
             Slot::Move => ToolItem::button(Icon::Move, moving, false),
@@ -924,7 +943,7 @@ mod tests {
         let bare = [
             on(Icon::Shapes),
             on(Icon::Bulb),
-            off(Icon::PlaceShapes),
+            on(Icon::PlaceShapes),
             None,
             on(Icon::Select),
             off(Icon::ThreeD),
@@ -972,6 +991,41 @@ mod tests {
             let last = views(held.chosen.is_some());
             assert_eq!(glyphs[last], on(Icon::LayersSearch));
         }
+    }
+
+    #[test]
+    fn the_tool_that_places_an_object_lists_every_thing_to_place_but_shapes_and_lights() {
+        // The web editor's `add:objects`: what Place Actors offers that is neither a shape nor a
+        // light, in its order; greyed, the engine places none yet.
+        let mut words = Words::new();
+        words.write(Language::French);
+        let lines = Lines::new(&words, ViewTools::new().chosen, Language::French);
+        let (items, _) = lines.items(Bar::Column, BARE, 0);
+        let ToolItem::Tool(tool) = items[ADD_SHAPE + 2] else {
+            panic!("the tool that places an object");
+        };
+        assert_eq!(tool.icon, Icon::PlaceShapes);
+        let said: Vec<_> = tool
+            .modes
+            .iter()
+            .map(|entry| match entry {
+                MenuEntry::Item(item) => (item.label, item.disabled),
+                _ => ("", false),
+            })
+            .collect();
+        let wanted: Vec<_> = OBJECTS
+            .iter()
+            .map(|label| (label.text(Language::French), true))
+            .collect();
+        assert_eq!(said, wanted);
+        assert_eq!(
+            (OBJECTS[0], OBJECTS[1], OBJECTS[12]),
+            (
+                Label::PlaceGroup,
+                Label::PlaceStart,
+                Label::PlaceCameraCrane
+            )
+        );
     }
 
     #[test]
