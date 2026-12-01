@@ -22,7 +22,7 @@ use t3dd_topology::{
 use super::attached::{AttachedRole, AttachedThread, attach};
 use super::perf_hint::{PerfHintMessage, PerfHintSession, PerfHintSink, PerfHintState};
 use super::post::{Placed, Poster, post, post_to_inbox};
-use super::rest::{at_rest, begin_wait, write_stop};
+use super::rest::{at_rest, end_wait, pose_wait, waiter_to_wake, write_stop};
 use super::take::{SleeperWork, sleeper_work};
 use super::throttle::{Throttle, ThrottleReading};
 use super::worker::spawn_worker;
@@ -181,7 +181,8 @@ pub struct TaskHandle {
 /// The scheduler.
 pub struct Scheduler {
     pub(crate) shared: Arc<Shared>,
-    stopped: bool,
+    /// Whether the stop is written: swapped once, by the first stop.
+    stopped: AtomicBool,
 }
 
 /// `count`, or the rule's `auto`.
@@ -495,8 +496,7 @@ fn refresh_budgets(shared: &Shared) {
 /// measure read) before that read, as the waiter orders its flag before its look at the
 /// condition: one of the two always sees the other.
 pub(crate) fn wake_waiter(shared: &Shared) {
-    core::sync::atomic::fence(Ordering::SeqCst);
-    if shared.waiter_waits.load(Ordering::SeqCst) {
+    if waiter_to_wake::<Hardware>(&shared.waiter_waits) {
         unpark_waiter(shared);
     }
 }
@@ -509,11 +509,18 @@ pub(crate) fn unpark_waiter(shared: &Shared) {
     }
 }
 
-/// The calling thread waits for the workers from here on (the stop): written before it
-/// writes the stop, whose barrier orders it before every look at what it waits for.
-fn begin_waiting(shared: &Shared) {
-    *lock(&shared.waiter) = Some(std::thread::current());
-    begin_wait::<Hardware>(&shared.waiter_waits);
+/// The calling thread waits for the workers from here on (a stop), if no other thread waits
+/// already: its place of waiter, then its wait posed with its own barrier, before every look at
+/// what it waits for. Whether it waits: one thread waits at a time, under the ordinary lock of
+/// the place, off the frame.
+fn begin_waiting(shared: &Shared) -> bool {
+    let mut waiter = lock(&shared.waiter);
+    if shared.waiter_waits.load(Ordering::SeqCst) {
+        return false;
+    }
+    *waiter = Some(std::thread::current());
+    pose_wait::<Hardware>(&shared.waiter_waits);
+    true
 }
 
 /// A worker of `family` took its place and waits at the gate: the start waits for those of
@@ -754,13 +761,18 @@ impl Scheduler {
         shared.throttle.refresh_factor(&shared);
         let scheduler = Scheduler {
             shared,
-            stopped: false,
+            stopped: AtomicBool::new(false),
         };
         for (family, size) in [
             (Family::Frame, counts.frame),
             (Family::Service, counts.service),
         ] {
-            scheduler.grow(family, size, &resolved)?;
+            if let Err(error) = scheduler.grow(family, size, &resolved) {
+                // The start ends here: its wait is taken off, so that the stop of the drop
+                // that follows waits for the workers it started.
+                scheduler.shared.waiter_waits.store(false, Ordering::SeqCst);
+                return Err(error);
+            }
             set_wanted(&scheduler.shared.tunables, family, size, config);
         }
         scheduler.calibrate_at_start();
@@ -1464,42 +1476,56 @@ impl Scheduler {
     /// `StopReport::workers_left` counts it. The jobs in steps and the boxed tasks still
     /// queued are dropped by the stop, never run; the other tasks still queued, which hold
     /// only words, go with the last holder of the scheduler's state.
-    pub fn stop(mut self) -> StopReport {
-        self.stop_workers()
+    ///
+    /// Asked inside a task or on a worker — of this scheduler or another —, the stop never
+    /// waits for itself: it waits for no worker, returns at once, and `workers_left` counts each
+    /// worker still in place, the calling thread included when it is one; each leaves by its
+    /// own way at its next turn. Dropping the last handle of the scheduler stops it the same way.
+    pub fn stop(self) -> StopReport {
+        self.stop_here()
     }
 
-    /// Signals the stop, wakes everyone, waits when it may.
-    fn stop_workers(&mut self) -> StopReport {
+    /// Stops the scheduler from the calling thread, whatever other handles of it live: writes
+    /// the stop if it is not written yet, then — when this thread may wait — waits as `stop`
+    /// does, even when another thread that did not wait wrote the stop before; then drops what
+    /// the stop drops. One thread waits at a time: a second call during a wait returns its
+    /// report at once. The drop of the scheduler after it has nothing left to do.
+    pub fn stop_here(&self) -> StopReport {
         let shared = &self.shared;
-        if !self.stopped {
-            self.stopped = true;
-            // A thread that may not block waits for nobody: no wait said, no look.
-            let may_block = shared.provider.caller_may_block();
-            if may_block {
-                begin_waiting(shared);
-            }
+        // The stop never waits for itself: inside a task or on a worker, it waits for nobody,
+        // as no wait of the scheduler is ever served there.
+        let may_block = shared.provider.caller_may_block();
+        let refused = may_block && super::caller::refuse_wait(None).is_err();
+        let waits = may_block && !refused && begin_waiting(shared);
+        let first = !self.stopped.swap(true, Ordering::AcqRel);
+        if first {
             write_stop::<Hardware>(&shared.stopping);
             // After the stop and its barrier: the priming tasks leave the table.
             crate::priming::clear(shared);
             shared.gate_open.store(true, Ordering::Release);
-            // The first look, before the wakes below: a worker of service woken first would
-            // take its mark off, and be waited for until it leaves.
-            let left = may_block.then(|| {
-                let mut left = vec![false; shared.worker_places];
-                look_at_workers(shared, &mut left);
-                left
-            });
+        }
+        // The first look, before the wakes below: a worker of service woken first would take
+        // its mark off, and be waited for until it leaves.
+        let left = waits.then(|| {
+            let mut left = vec![false; shared.worker_places];
+            look_at_workers(shared, &mut left);
+            left
+        });
+        if first {
             wake_all(shared);
             for place in 0..shared.worker_places {
                 super::unpark_participant(shared, place);
             }
-            if let Some(mut left) = left {
-                // Each wake looks again: a worker of service at work is waited for until its
-                // task ends — it then poses its mark and wakes this thread — not until it leaves.
-                park_until(|| look_at_workers(shared, &mut left));
-            }
-            // Nobody waits any more: a worker of service that leaves later wakes no one.
-            shared.waiter_waits.store(false, Ordering::SeqCst);
+        }
+        if let Some(mut left) = left {
+            // Each wake looks again: a worker of service at work is waited for until its task
+            // ends — it then poses its mark and wakes this thread — not until it leaves.
+            park_until(|| look_at_workers(shared, &mut left));
+        }
+        // Nobody waits any more, if this stop waited: a worker of service that leaves later
+        // wakes no one. A stop that did not wait leaves the wait of another as it is.
+        end_wait::<Hardware>(waits, &shared.waiter_waits);
+        if first || waits {
             // The jobs in steps left in the table, and the boxed tasks left queued, fall now,
             // not with the shared state, which one of them may hold; whoever waits for a boxed
             // task dropped is woken, and reads it finished.
@@ -1508,9 +1534,18 @@ impl Scheduler {
                 .pool
                 .drop_left(|waiter| super::unpark_participant(shared, waiter));
         }
-        StopReport {
+        let report = StopReport {
             workers_left: workers_in_place(shared),
+        };
+        if first && refused {
+            t3dd_journal::journal!(
+                info,
+                "task",
+                "the scheduler stops from one of its threads or from a task: it waits for no worker, {} still in place",
+                report.workers_left
+            );
         }
+        report
     }
 }
 
@@ -1550,7 +1585,10 @@ fn holds_worker(slot: &ParticipantSlot) -> bool {
 
 impl Drop for Scheduler {
     fn drop(&mut self) {
-        self.stop_workers();
+        // A stop already written (`stop`, `stop_here`) left nothing to do.
+        if !self.stopped.load(Ordering::Acquire) {
+            self.stop_here();
+        }
     }
 }
 

@@ -13,7 +13,7 @@ use t3dd_topology::{WorkerPlacement, place_current_thread, worker_placement};
 
 use super::perf_hint::{perf_hint_pending, serve_perf_hint};
 use super::post::notify_shelf;
-use super::rest::{back_from_rest, go_to_rest, stop_seen_at_work};
+use super::rest::{back_from_rest, go_to_rest, leave_place, stop_seen_at_work};
 use super::take::{Found, has_work};
 use super::{Family, Occupant, Shared, TaskContext, lock, put_cell, take_class};
 use crate::atomics::{Hardware, take_spins_before_yield};
@@ -820,13 +820,17 @@ fn leave(shared: &Shared, place: usize, thread_place: usize) {
     let slot = &shared.slots[place];
     hand_over_queues(shared, place);
     put_cell(&slot.thread, None);
-    slot.state
-        .occupant
-        .store(Occupant::Free as u8, Ordering::Release);
-    slot.state.thread_place.store(0, Ordering::Release);
-    shared.threads.release(thread_place);
-    shared.live_workers.fetch_sub(1, Ordering::AcqRel);
-    super::scheduler::wake_waiter(shared);
+    let free = || {
+        slot.state
+            .occupant
+            .store(Occupant::Free as u8, Ordering::Release);
+        slot.state.thread_place.store(0, Ordering::Release);
+        shared.threads.release(thread_place);
+        shared.live_workers.fetch_sub(1, Ordering::AcqRel);
+    };
+    if leave_place::<Hardware>(free, &shared.waiter_waits) {
+        super::scheduler::unpark_waiter(shared);
+    }
 }
 
 /// Places the calling worker on `placement` and records the answer: refused, the thread runs

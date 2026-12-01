@@ -4,18 +4,48 @@
 //! write, a barrier, a read — the stop writes the stop, then reads the marks; the worker takes
 //! its mark off, then reads the stop. Of the two, one always sees the other: the stop sees the
 //! mark taken off and waits for the worker, or the worker sees the stop and leaves, having
-//! run nothing. Written once over the atomics, for the engine and for its model.
+//! run nothing. The wait of the thread that stops has the same form: it poses its wait, a
+//! barrier, then looks; a worker that leaves writes its place free, a barrier, then reads the
+//! wait. Written once over the atomics, for the engine and for its model.
 
 use core::sync::atomic::Ordering;
 
 use crate::atomics::{AtomicWord, Atomics};
 
-/// The thread that stops says it waits, before it writes the stop: the barrier of
-/// `write_stop`, which follows, orders it before every mark the stop reads, so that a worker
-/// that sees the stop sees it waits.
+/// The thread that stops says it waits — its place of waiter written before by the caller —
+/// then a barrier of its own, whether it wrote the stop or another thread did before it: every
+/// look at the workers after it is in the total order of the barriers, so that of it and a
+/// worker that leaves or goes to rest, one always sees the other.
 #[inline]
-pub(crate) fn begin_wait<A: Atomics>(waits: &A::Bool) {
+pub(crate) fn pose_wait<A: Atomics>(waits: &A::Bool) {
     waits.store(true, Ordering::Release);
+    A::fence(Ordering::SeqCst);
+}
+
+/// The wait of a stop ends: only the stop that posed it (`posed`) takes it off, so that a stop
+/// that did not wait, ending while another waits, never takes that wait off.
+#[inline]
+pub(crate) fn end_wait<A: Atomics>(posed: bool, waits: &A::Bool) {
+    if posed {
+        waits.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Whether to wake the thread that waits for the workers, after a write it looks at (a worker
+/// gave its place back, a worker is ready, a measure is read): a barrier, then the read of its
+/// wait.
+#[inline]
+pub(crate) fn waiter_to_wake<A: Atomics>(waits: &A::Bool) -> bool {
+    A::fence(Ordering::SeqCst);
+    waits.load(Ordering::SeqCst)
+}
+
+/// A worker leaves: its place written free by `free`, then `waiter_to_wake`. Whether to wake
+/// the thread that waits.
+#[inline]
+pub(crate) fn leave_place<A: Atomics>(free: impl FnOnce(), waits: &A::Bool) -> bool {
+    free();
+    waiter_to_wake::<A>(waits)
 }
 
 /// The stop writes the stop, then a barrier: every mark it reads after is read in the total
@@ -75,7 +105,10 @@ mod tests {
     use loom::sync::atomic::{AtomicBool, Ordering};
     use loom::thread;
 
-    use super::{at_rest, back_from_rest, begin_wait, go_to_rest, stop_seen_at_work, write_stop};
+    use super::{
+        at_rest, back_from_rest, end_wait, go_to_rest, leave_place, pose_wait, stop_seen_at_work,
+        write_stop,
+    };
     use crate::atomics::{Explored, checker};
 
     /// The times a worker of the model goes from rest to work.
@@ -161,13 +194,53 @@ mod tests {
                 let marks = Arc::clone(&marks);
                 thread::spawn(move || marks.go_to_rest())
             };
-            begin_wait::<Explored>(&marks.waits);
+            pose_wait::<Explored>(&marks.waits);
             write_stop::<Explored>(&marks.stopping);
             let seen = at_rest::<Explored>(&marks.resting);
             let woken = worker.join().unwrap_or(false);
             assert!(
                 seen || woken,
                 "the stop missed a worker back at rest, and nobody woke it"
+            );
+        });
+    }
+
+    /// A stop written by a thread that did not wait; then a thread that may wait poses its
+    /// wait and looks at two workers, while one leaves its place and the other goes to rest,
+    /// and while the stop that did not wait ends. For each worker, the waiter sees it gone (its
+    /// place free, or its mark of rest posed), or the worker wakes it: no wake is ever lost,
+    /// though the waiter wrote no stop — its own barrier orders its look — and though the stop
+    /// that did not wait ends during the wait, which it never takes off.
+    #[test]
+    fn a_late_waiter_of_a_stop_written_is_always_woken() {
+        checker().check(|| {
+            let marks = Marks::new(false);
+            let held = Arc::new(AtomicBool::new(true));
+            write_stop::<Explored>(&marks.stopping);
+            let first = {
+                let marks = Arc::clone(&marks);
+                thread::spawn(move || end_wait::<Explored>(false, &marks.waits))
+            };
+            let leaving = {
+                let marks = Arc::clone(&marks);
+                let held = Arc::clone(&held);
+                thread::spawn(move || {
+                    leave_place::<Explored>(|| held.store(false, Ordering::Release), &marks.waits)
+                })
+            };
+            let resting = {
+                let marks = Arc::clone(&marks);
+                thread::spawn(move || marks.go_to_rest())
+            };
+            pose_wait::<Explored>(&marks.waits);
+            let left_seen = !held.load(Ordering::Acquire);
+            let rest_seen = at_rest::<Explored>(&marks.resting);
+            assert!(first.join().is_ok());
+            let left_woke = leaving.join().unwrap_or(false);
+            let rest_woke = resting.join().unwrap_or(false);
+            assert!(
+                (left_seen || left_woke) && (rest_seen || rest_woke),
+                "the waiter missed a worker gone, and nobody woke it"
             );
         });
     }

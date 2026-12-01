@@ -1055,6 +1055,70 @@ fn registry_ends_on_facade_thread() {
     );
 }
 
+/// A task that does nothing.
+fn nothing(_ctx: &t3dd_tasks::TaskContext<'_>, _payload: t3dd_tasks::TaskPayload) {}
+
+static NOTHING: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
+    name: "test.nothing",
+    run: nothing,
+};
+
+/// The stop of the host stops its scheduler from its own thread while another handle of it
+/// lives — held by a task under way, as a command of `task.*` holds it while it runs —: the stop
+/// waits for that task, which lets the handle go once it reads the stop written (a post refused
+/// by `task.stopping`), and says the workers left; the scheduler then falls, with the registry on
+/// the thread of the host.
+#[test]
+fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &[]);
+    let scheduler = Arc::clone(host.scheduler());
+    let gone = Arc::downgrade(&scheduler);
+    let began = Arc::new(AtomicBool::new(false));
+    let ended = Arc::new(AtomicBool::new(false));
+    let (noted_began, noted_ended) = (Arc::clone(&began), Arc::clone(&ended));
+    let held = Arc::clone(&scheduler);
+    let posted = scheduler.spawn_boxed(
+        t3dd_tasks::Band::Service,
+        t3dd_tasks::TaskTraits::default(),
+        Box::new(move |ctx| {
+            noted_began.store(true, Ordering::Release);
+            // Bounded, never panicking on its worker: past the bound, the test fails on what it
+            // reads.
+            let since = std::time::Instant::now();
+            while ctx.spawn_fixed(
+                &NOTHING,
+                t3dd_tasks::TaskPayload::default(),
+                t3dd_tasks::Band::Service,
+            ) != Err(t3dd_tasks::TaskError::Stopping)
+                && since.elapsed() < std::time::Duration::from_secs(60)
+            {
+                std::thread::yield_now();
+            }
+            drop(held);
+            noted_ended.store(true, Ordering::Release);
+        }),
+    );
+    assert!(posted.is_ok(), "{posted:?}");
+    drop(scheduler);
+    wait_for("the task that holds the scheduler began", || {
+        began.load(Ordering::Acquire)
+    });
+    let (code, report) = host.serve_and_report(Box::new(|served| {
+        drop(served);
+        Ok(())
+    }));
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    assert!(report.workers_left.is_some(), "{report:?}");
+    assert!(
+        ended.load(Ordering::Acquire),
+        "the stop did not wait for the task"
+    );
+    assert!(gone.upgrade().is_none(), "the scheduler outlived the host");
+    assert!(report.registry_ended_here, "{report:?}");
+}
+
 /// The counters of a server of the tests: they hold the registry, as those of a gate do.
 struct HeldCounters {
     /// Held, never read: the hold is what the test is about.

@@ -102,9 +102,10 @@ pub fn stop(
     // The settings service goes first: it holds the registry of settings, nothing of the
     // scheduler.
     drop(lent);
-    report.workers_left = Arc::try_unwrap(scheduler)
-        .ok()
-        .map(|scheduler| scheduler.stop().workers_left);
+    // Stopped from this thread, whatever other handles of it live: the stop waits here, where
+    // this thread may wait, then this handle is let go.
+    report.workers_left = Some(scheduler.stop_here().workers_left);
+    drop(scheduler);
     // The registry, or this hold of it, is let go here, on the thread of the facade.
     report.registry_ended_here = Arc::try_unwrap(commands).is_ok();
     report.threads_left = threads
