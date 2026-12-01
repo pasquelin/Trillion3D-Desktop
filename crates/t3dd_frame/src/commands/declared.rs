@@ -201,7 +201,7 @@ mod set {
         pub step_lots_refused: u64,
         /// Its lots of service the scheduler refused, tried again.
         pub service_lots_refused: u64,
-        /// The entries of its dated queue.
+        /// How many entries wait in its dated queue.
         pub dated_entries: u32,
         /// What its next step waits for: `at` a real instant, `now`, `next_image`,
         /// `next_beat`.

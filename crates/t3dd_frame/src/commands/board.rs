@@ -359,7 +359,7 @@ pub struct TrackRecord {
     pub step_lots_refused: u64,
     /// Its lots of service the scheduler refused.
     pub service_lots_refused: u64,
-    /// The entries of its dated queue.
+    /// How many entries wait in its dated queue.
     pub dated: u32,
     /// What its next step waits for.
     pub due: DueWord,
