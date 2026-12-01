@@ -55,7 +55,7 @@ impl ScrollBar {
     /// fits.
     fn thumb(look: &Look, view: Rect, content: f64, offset: f64) -> Option<Thumb> {
         let shown = view.h as f64;
-        let (width, least) = look.scroll_thumb;
+        let (_, width, least) = look.scroll_thumb;
         let track = Rect::new(
             view.right() - look.scroll_inset - width,
             view.y + look.scroll_inset,
@@ -195,20 +195,18 @@ impl ScrollBar {
         if !self.seen(look) {
             return;
         }
+        // Under the pointer or held it widens toward the content, its outer edge kept; its ink
+        // stays the same.
         let lit = self.track.hover() || self.grab.is_some();
-        let mut color = look.muted;
-        color[3] = if lit {
-            u8::MAX
-        } else {
-            look.scroll_rest_opacity
-        };
+        let (narrow, wide, _) = look.scroll_thumb;
+        let width = if lit { wide } else { narrow };
         let rect = Rect::new(
-            thumb.track.x,
+            thumb.track.right() - width,
             thumb.top.round() as i64,
-            thumb.track.w,
+            width,
             thumb.length.round() as i64,
         );
-        paint::rounded(canvas, rect, rect.w / 2, Some(color), None);
+        paint::rounded(canvas, rect, rect.w / 2, Some(look.scroll_ink), None);
     }
 }
 
@@ -327,6 +325,38 @@ mod tests {
             !bar.track.hover(),
             "put out as the window is no longer active"
         );
+    }
+
+    #[test]
+    fn the_thumb_is_7_wide_2_from_the_edge_in_the_text_at_35_percent_and_widens_to_11_under_the_pointer()
+     {
+        // As the web editor's bar laid over the content: a pill of 7, 2 from the edge, the text
+        // at 35 %; under the pointer 11, its outer edge kept, its ink the same.
+        let look = Look::chart(1.0);
+        assert_eq!(look.scroll_thumb, (7, 11, 24));
+        assert_eq!(look.scroll_inset, 2);
+        let mut ink = crate::canvas::rgb(223, 225, 229);
+        ink[3] = 89;
+        assert_eq!(look.scroll_ink, ink);
+        let view = Rect::new(0, 0, 100, 100);
+        let place = (1000.0, 0.0);
+        let ground = crate::canvas::rgb(25, 26, 28);
+        let columns = |bar: &ScrollBar| {
+            let mut canvas = crate::widgets::test_kit::canvas(100, 100);
+            canvas.fill(0, 0, 100, 100, ground);
+            bar.draw(&mut canvas, &look, view, place);
+            (0..100)
+                .filter(|&x| canvas.pixel(x, 20) != Some(ground))
+                .collect::<Vec<i64>>()
+        };
+        let mut bar = ScrollBar::default();
+        assert_eq!(columns(&bar), (91..98).collect::<Vec<i64>>());
+        let _ = bar.event(Event::Move((89.0, 10.0), Mods::NONE), &look, view, place);
+        assert!(
+            bar.track.hover(),
+            "the pointer finds it in its widened room"
+        );
+        assert_eq!(columns(&bar), (87..98).collect::<Vec<i64>>());
     }
 
     #[test]

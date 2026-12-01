@@ -530,12 +530,13 @@ pub(crate) struct Look {
     pub(crate) slider_keyboard_steps: f64,
     /// The most steps a bounded number of a form shows a slider for; beyond, it is typed only.
     pub(crate) slider_most_steps: f64,
-    /// The width of the thumb of a bar of scrolling, and its smallest length.
-    pub(crate) scroll_thumb: (i64, i64),
+    /// The width of the thumb of a bar of scrolling, its width under the pointer or held (the
+    /// room the pointer finds it in), and its smallest length.
+    pub(crate) scroll_thumb: (i64, i64, i64),
     /// The space between a bar of scrolling and the edge of its view.
     pub(crate) scroll_inset: i64,
-    /// The opacity of the thumb of a bar of scrolling at rest, out of 255 (full under the pointer).
-    pub(crate) scroll_rest_opacity: u8,
+    /// The ink of the thumb of a bar of scrolling: the text, partly clear.
+    pub(crate) scroll_ink: Pixel,
     /// The room a list that scrolls keeps at its end, for the bar drawn over it.
     pub(crate) scroll_room: i64,
     /// When the bars of scrolling show: the setting of the computer, given by the host after
@@ -797,9 +798,17 @@ impl Look {
             slider_thumb: px(14.0),
             slider_keyboard_steps: 100.0,
             slider_most_steps: 1000.0,
-            scroll_thumb: (px(6.0), px(24.0)),
-            scroll_inset: px(2.0),
-            scroll_rest_opacity: 128,
+            scroll_thumb: (
+                px(theme::SCROLL_THUMB.0),
+                px(theme::SCROLL_THUMB.1),
+                px(theme::SCROLL_THUMB.2),
+            ),
+            scroll_inset: px(theme::SCROLL_THUMB.3),
+            scroll_ink: {
+                let mut ink = theme::TEXT;
+                ink[3] = theme::SCROLL_THUMB.4;
+                ink
+            },
             scroll_room: px(8.0),
             scroll_shown: ScrollShown::Always,
             scroll_linger: SCROLL_LINGER,
@@ -841,7 +850,7 @@ impl Look {
             flyout_width: px(320.0),
             empty_glyph: (px(theme::ICON_EMPTY), 102),
             empty_width: px(224.0),
-            sash_step: px(8.0),
+            sash_step: px(theme::SASH_STEP),
             spinner_period: 900,
             title_bar: px(theme::TITLE_BAR),
             window_start: (px(theme::WINDOW_BUTTONS), px(theme::INSET)),

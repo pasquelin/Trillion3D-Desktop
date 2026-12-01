@@ -1194,9 +1194,10 @@ fn a_sash_moves_within_the_least_sizes_and_steps_by_the_keys_when_focused() {
         "no focus"
     );
     sash.focused = true;
+    // An arrow moves it 16 points, as the web editor's handle.
     assert_eq!(
         sash.event(right, &look, (rect, &spec), 400.0),
-        Intent::Committed(400.0 + look.sash_step as f64)
+        Intent::Committed(416.0)
     );
     assert_eq!(
         sash.event(Event::Key(Key::Left, SHIFT), &look, (rect, &spec), 400.0),

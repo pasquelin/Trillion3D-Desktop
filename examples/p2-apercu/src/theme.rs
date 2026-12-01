@@ -143,6 +143,12 @@ pub(crate) const LOW_ZONE: f64 = 240.0;
 pub(crate) const COLUMNS_PADDING: f64 = 6.0;
 /// The least a column or the low zone takes once resized.
 pub(crate) const COLUMN_LEAST: f64 = 140.0;
+/// The points a press of an arrow moves a handle between two zones by.
+pub(crate) const SASH_STEP: f64 = 16.0;
+/// The thumb of a bar of scrolling, laid over the content: its width, and under the pointer or
+/// held; its least length; its space from the edge of the view; its ink, the text at this share
+/// (35 %).
+pub(crate) const SCROLL_THUMB: (f64, f64, f64, f64, u8) = (7.0, 11.0, 24.0, 2.0, 89);
 /// The share of the right column its top half takes.
 pub(crate) const RIGHT_SPLIT: f64 = 0.5;
 /// The share of the low band its start (the files) takes when its end (the log) is open too.
