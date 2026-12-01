@@ -201,8 +201,6 @@ impl ColumnHead {
         rect: Rect,
         (columns, spans): (&[Column<'_>], &Spans),
     ) {
-        let style = look.menu_style;
-        let top = text.centred(style, rect.y, rect.h);
         // The titles cut at the head, as the lines are at the body: columns kept past its width
         // write nothing beyond it.
         let before = paint::clip(canvas, rect);
@@ -211,12 +209,15 @@ impl ColumnHead {
             let Some((left, width)) = spans[index].filter(|(_, width)| *width > 0) else {
                 continue;
             };
+            let sorted = self.sort.map(|(sorted, _)| sorted) == Some(index);
+            let (style, ink) = title_look(look, sorted);
+            let top = text.centred(style, rect.y, rect.h);
             let room = (width - 2 * look.field_padding - look.glyph_small).max(0);
             let end = text.draw_within(
                 canvas,
                 (left + look.field_padding, top),
                 style,
-                look.muted,
+                ink,
                 column.title,
                 room,
                 Cut::End,
@@ -235,11 +236,21 @@ impl ColumnHead {
                     end + look.gap / 2,
                     rect.y + (rect.h - side) / 2,
                     side,
-                    look.muted,
+                    ink,
                 );
             }
         }
         canvas.restore(before);
+    }
+}
+
+/// The style and the ink of the title of a column: the column the list is ordered by in medium,
+/// in the ink of the text, its arrow too; the others muted.
+pub(crate) fn title_look(look: &Look, sorted: bool) -> (Style, crate::canvas::Pixel) {
+    if sorted {
+        (Style::LabelStrong, look.text)
+    } else {
+        (look.menu_style, look.muted)
     }
 }
 

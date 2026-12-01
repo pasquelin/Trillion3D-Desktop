@@ -85,6 +85,8 @@ pub(crate) enum Style {
     PageTitle,
     /// 12 points, semibold: the button that makes a project.
     Strong,
+    /// 11 points, medium: the title of the column a list is ordered by.
+    LabelStrong,
 }
 
 /// The weights of the chart; none beyond semibold.
@@ -170,7 +172,7 @@ const fn look(style: Style, points: f32, weight: Weight) -> Look {
 }
 
 /// The looks of the styles, in the order of their places.
-const STYLES: [Look; 17] = [
+const STYLES: [Look; 18] = [
     Look {
         tabular: true,
         direct: true,
@@ -225,6 +227,7 @@ const STYLES: [Look; 17] = [
     },
     look(Style::PageTitle, 16.0, Weight::Semibold),
     look(Style::Strong, 12.0, Weight::Semibold),
+    look(Style::LabelStrong, 11.0, Weight::Medium),
 ];
 
 /// Default (setting): the monospace fonts tried in order: the monospace of the system, then the

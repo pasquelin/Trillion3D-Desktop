@@ -2653,6 +2653,30 @@ mod tests {
     use crate::swarm::Swarm;
     use crate::widgets::Mods;
 
+    #[test]
+    fn the_column_of_the_pages_keeps_the_wider_space_before_its_words() {
+        // `10-reglages-et-clic-droit.md`: a line of page « remplissage 0 12 », wider than a
+        // list's elsewhere.
+        let swarm = match Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_, session) = match Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let config = Config::open(
+            &session,
+            (Language::French, &look, &text),
+            Rect::new(0, 0, 1520, 1080),
+            None,
+        );
+        assert_eq!(config.nav, NavList::default().with_wide_lines());
+        assert_ne!(config.nav, NavList::default());
+    }
+
     /// The middle of `rect`.
     fn middle(rect: Rect) -> (f32, f32) {
         ((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32)

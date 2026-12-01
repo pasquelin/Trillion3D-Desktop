@@ -804,6 +804,27 @@ fn the_arrow_of_a_line_that_opens_a_submenu_is_in_the_muted_ink_of_a_shortcut() 
 }
 
 #[test]
+fn the_title_of_the_column_a_list_is_ordered_by_is_in_medium_in_the_ink_of_the_text() {
+    // `05-lignes-des-listes.md`: « Nom ⌃ », trié, 11/16.5 en 500, clair; the others muted.
+    use crate::text::Style;
+    let look = Look::chart(1.0);
+    assert_eq!(
+        super::table::title_look(&look, true),
+        (Style::LabelStrong, look.text)
+    );
+    assert_eq!(
+        super::table::title_look(&look, false),
+        (look.menu_style, look.muted)
+    );
+    // The same size as the others.
+    let text = text(1.0);
+    assert_eq!(
+        text.centred(Style::LabelStrong, 0, 28),
+        text.centred(look.menu_style, 0, 28)
+    );
+}
+
+#[test]
 fn a_menu_of_a_right_click_hangs_from_the_pointer_and_names_the_line_under_it_greyed_or_not() {
     use super::menu::Menu;
     use super::surface::Side;
