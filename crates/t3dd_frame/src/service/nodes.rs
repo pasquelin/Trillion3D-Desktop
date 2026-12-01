@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::HasErrorCode;
-use t3dd_base::{MonotonicClock, NanoDuration, TickIndex, TrackId};
+use t3dd_base::{MonotonicClock, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_command::{Registry, WorldAccess, WorldRead};
 use t3dd_ecs::World;
 use t3dd_settings::PublishTarget;
@@ -401,9 +401,10 @@ fn trim_world(world: &mut t3dd_ecs::World) {
 /// authority the graphs of the bundle were compiled for set on the world, then those graphs
 /// bound, for the conductor to install on the return of the lot; the costs of the propagation
 /// given when they changed; the mode of authority
-/// the world waits for noted; the deadline of the settings service, which the conductor keeps
-/// in its sleep. A lot without a reload, graphs nor costs pays three
-/// tests of an `Option` and one comparison. The last node of the graph.
+/// the world waits for noted; the deadline of the lot, which the conductor keeps in its sleep:
+/// the nearer of the deadline of the settings service and the due of the modules node S3 posed
+/// (`MainServiceLoad::modules_due`). A lot without a reload, graphs nor costs pays three tests
+/// of an `Option`, one comparison, and the comparison of two `Option`. The last node of the graph.
 pub(crate) struct ServiceEnd;
 
 impl ExclusiveTask for ServiceEnd {
@@ -441,9 +442,19 @@ impl ExclusiveTask for ServiceEnd {
         }
         served.authority_waiting = world.authority_check_waiting();
         if let Some(load) = served.main.as_deref_mut() {
-            load.due = ServiceDue(load.settings.as_deref().and_then(SettingsService::next_due));
+            let settings = load.settings.as_deref().and_then(SettingsService::next_due);
+            load.due = ServiceDue(nearer(settings, load.modules_due));
         }
         Ok(ExclusiveOutcome::Finish)
+    }
+}
+
+/// The nearer of two deadlines, either of which may be none: two tests of an `Option` and a
+/// comparison.
+fn nearer(first: Option<Nanos>, second: Option<Nanos>) -> Option<Nanos> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(first.min(second)),
+        (first, second) => first.or(second),
     }
 }
 

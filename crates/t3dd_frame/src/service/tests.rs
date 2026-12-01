@@ -4,7 +4,7 @@
 use core::num::NonZeroUsize;
 use std::sync::Arc;
 
-use t3dd_base::{NameKey, NanoDuration, Rate, TickIndex, TrackId};
+use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::CallSource;
 use t3dd_ecs::World;
 use t3dd_settings::commands::{SETTING_MODULE, SettingsService, UserSettings};
@@ -251,6 +251,46 @@ fn user_settings_given_back_in_p1() -> Outcome {
         registry.effective(key, Address::User(profile)),
         Some(&SettingValue::Bool((VERSIONS - 1).is_multiple_of(2)))
     );
+    Ok(())
+}
+
+/// The deadline node S6 writes after one lot of service whose main state carries the due of the
+/// modules `modules_due`, as node S3 poses it, and whose settings service has a file of a player
+/// to write when `save_due`.
+fn service_due_after(modules_due: Option<Nanos>, save_due: bool) -> Outcome<Option<Nanos>> {
+    let mut before = |lot: &mut TrackLot, _: u32| -> Outcome {
+        let load = lot.service.main.as_deref_mut().ok_or("the main state")?;
+        load.modules_due = modules_due;
+        if save_due {
+            // The file of the player changed: its save is due after the delay of the saves.
+            let service = load.settings.as_deref_mut().ok_or("the settings service")?;
+            service.mark_user_changed(None);
+        }
+        Ok(())
+    };
+    let mut input = counted_service(1, world(0)?, settings(), &mut before, &mut nothing)?;
+    let lot = lot_in(&mut *input)?;
+    let load = lot.service.main.as_deref().ok_or("the main state")?;
+    Ok(load.due.0)
+}
+
+/// Node S6 writes the deadline of the lot at the nearer of the deadline of the settings service
+/// and the due of the modules node S3 posed: either alone, or the nearer of both.
+#[test]
+fn the_service_due_is_the_nearer_of_settings_and_modules() -> Outcome {
+    assert_eq!(service_due_after(None, false)?, None);
+    // The due of the modules alone.
+    let modules = Nanos(1_000);
+    assert_eq!(service_due_after(Some(modules), false)?, Some(modules));
+    // The deadline of the settings alone: the file of the player, written later than the lot.
+    let settings = service_due_after(None, true)?.ok_or("a file of the player to write")?;
+    assert!(settings > Nanos(0), "{settings:?}");
+    // The origin of the clock comes before any deadline of the settings; its last instant after.
+    let nearest = Nanos(0);
+    assert_eq!(service_due_after(Some(nearest), true)?, Some(nearest));
+    let last = Nanos(u64::MAX);
+    let nearer = service_due_after(Some(last), true)?.ok_or("the deadline of the lot")?;
+    assert!(nearer < last, "the deadline of the settings is the nearer");
     Ok(())
 }
 
