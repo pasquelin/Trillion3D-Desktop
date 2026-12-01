@@ -1219,7 +1219,7 @@ de vider et fermer le fichier du journal, par `Scheduler::stop_here` : un arrêt
 autres poignées de l'ordonnanceur et attend, comme `stop`, la fin des pas en cours et la sortie des
 workers de frame, là où son fil peut attendre (sous le web, il n'attend pas) ; `Arc::try_unwrap` ne
 décide plus si l'hôte arrête. Essai `engine_stop_waits_while_a_task_command_holds_the_scheduler`. Lot : `tasks-fin-sans-blocage`, par
-exception sur `crates/t3dd_engine/src/stop.rs` (le seul appel de l'arrêt, la documentation de `StopReport::workers_left` et les commentaires qui nomment l'arrêt de l'hôte ; `ordonnanceur.md` amendement 34 point 20, accord du 2026-12-01, écrit par l'architecte en brouillon, sa validation revient à l'agent qui conduit, DEC-233) et sur
+exception sur `crates/t3dd_engine/src/stop.rs` (le seul appel de l'arrêt, la documentation de `StopReport::workers_left` et les commentaires qui nomment l'arrêt de l'hôte ; `ordonnanceur.md` amendement 34 point 20, accord du 2026-12-01, écrit par l'architecte, validé par DEC-233 après sa conformité) et sur
 `crates/t3dd_engine/tests/l7a_host.rs` (cet essai).
 
 **Une panique qui arrête le moteur** (point 278 (n) ; `ordonnanceur.md` §3.24 et amendement 34
