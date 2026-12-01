@@ -31,7 +31,8 @@
 //! It holds the device and its queues, the shared events and their notifications, buffers,
 //! textures, heaps and placement, views and the table of resources, the residency set, command
 //! pools and batches, the clearing pass and the copies, the upload ring, the readback slots, the
-//! submission, and the presentation layer of a window.
+//! submission, and the presentation layer of a window; under macOS, the place of the three buttons
+//! of the system of that window, in a row of its own header (F35).
 //!
 //! **Every `unsafe` of the crate** is a native call of the audit (its `// SAFETY:` names the line
 //! P of the audit it rests on and what holds it), or a mark `Send` or `Sync` of the `unsafe` of
@@ -62,8 +63,9 @@ mod surface;
 mod table;
 mod times;
 mod upload;
+mod window_buttons;
 
-// The surface of the crate: the functions of the audit it holds (F1 to F32) and the types
+// The surface of the crate: the functions of the audit it holds (F1 to F35) and the types
 // they take and give; nothing else is public.
 pub use cut::{Cut, PassStages};
 pub use device::{
@@ -93,6 +95,9 @@ pub use surface::{
 pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
 pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
 pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice};
+pub use window_buttons::{
+    ButtonRow, ButtonsPlacement, TitleBarPlace, place_system_buttons, restore_system_buttons,
+};
 
 /// Keeps a native object until the end of the process: a count of it is taken and never
 /// given back. For what the GPU may still read or write when its owner dies (P4).
@@ -190,6 +195,10 @@ pub enum BridgeError {
     /// A presentation at a time, or after a minimum duration, asked of a surface that has a live
     /// display link (`gpu.surface.target_time_with_link`, P158).
     TargetTimeWithLink,
+    /// A row of the buttons of the system not finite, negative, of no height or lower than a
+    /// button read, or a tolerance of zero or less; refused before anything is written
+    /// (`gpu.surface.button_row_invalid`, F35).
+    ButtonRowInvalid,
 }
 
 impl BridgeError {
@@ -229,6 +238,7 @@ impl BridgeError {
             Self::LinkOutOfBounds => "gpu.surface.link_out_of_bounds",
             Self::SurfaceImageStale => "gpu.surface.image_stale",
             Self::TargetTimeWithLink => "gpu.surface.target_time_with_link",
+            Self::ButtonRowInvalid => "gpu.surface.button_row_invalid",
         }
     }
 }
