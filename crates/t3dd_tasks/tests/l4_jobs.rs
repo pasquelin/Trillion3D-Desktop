@@ -1177,11 +1177,11 @@ impl t3dd_journal::JournalSink for Counting<'_> {
     fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
 }
 
-/// The messages of the channel `command` of the journal that hold `text`, once the records
-/// written so far are drained into its history.
-fn command_lines(text: &str) -> usize {
+/// The messages of the journal that hold `text`, on the channel `channel` or on every channel,
+/// once the records written so far are drained into its history.
+fn journal_lines(channel: Option<&'static str>, text: &str) -> usize {
     let filter = t3dd_journal::JournalFilter {
-        channel: Some("command"),
+        channel,
         ..t3dd_journal::JournalFilter::ALL
     };
     let _ = t3dd_journal::drain();
@@ -1204,7 +1204,8 @@ fn a_panicking_command_job_answers_its_caller() {
         settings.job_max_running = 1;
         let registry = registry_of(&scheduler, &settings)?;
         let mut source = source();
-        for round in ["first", "second"] {
+        // Each job that ended adds one line naming the command, and one only.
+        for (jobs_done, round) in (1_usize..).zip(["first", "second"]) {
             let pending = registry
                 .call(&mut source, CallRequest::json("demo.trip.run", "{}"))
                 .ready()
@@ -1252,17 +1253,28 @@ fn a_panicking_command_job_answers_its_caller() {
                 until(|| scheduler.status().jobs.in_use == 0),
                 "the {round} job kept its place in the scheduler"
             );
-            // The registry wrote the panic to the journal, once.
+            // The registry wrote the panic to the journal, once, on the channel `command`;
+            // the protection of the step of the scheduler never saw it.
             let line =
                 format!("the handler of the command demo.trip.run panicked in the job {job}:");
             assert!(
-                until(|| command_lines(&line) > 0),
+                until(|| journal_lines(Some("command"), &line) > 0),
                 "the panic of the {round} job is not in the journal"
             );
             assert_eq!(
-                command_lines(&line),
+                journal_lines(None, &line),
                 1,
                 "the panic of the {round} job in the journal"
+            );
+            assert_eq!(
+                journal_lines(Some("task"), "demo.trip.run"),
+                0,
+                "the scheduler wrote the panic of the {round} job to the journal too"
+            );
+            assert_eq!(
+                journal_lines(None, "demo.trip.run"),
+                jobs_done,
+                "the lines of the journal that name the command, at the {round} job"
             );
         }
         assert_eq!(scheduler.status().live_workers, 1);
