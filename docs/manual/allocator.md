@@ -39,7 +39,7 @@ is generated, and does not compile.
 | `installed` | the allocator that runs: `mimalloc`, `mimalloc_v2` or `system` |
 | `version` | mimalloc's version, counted as major × 10000 + minor × 100 + patch (`30302` for 3.3.2) |
 | `stats_json` | mimalloc's statistics as JSON, version 3 only |
-| `readings_unavailable` | why the version and the statistics are missing while mimalloc runs |
+| `readings_unavailable` | set when mimalloc runs and its version and statistics are not read on this target: code `memory.allocator_readings_unavailable` |
 | `purge_delay_ms` | the purge delay set before launch, if any |
 | `large_pages` | on Windows, whether mimalloc serves large pages |
 
@@ -47,19 +47,40 @@ The reading allocates: it is for a command, never for a frame.
 
 ## Where the version and the statistics are unavailable
 
-On iOS and iPadOS, tvOS and visionOS, the part of the `mimalloc` library that reads its
-version and its statistics does not build. A program for those systems still runs on
-mimalloc when the project chooses it, exactly the same allocator as elsewhere; only these
-two readings are missing. `version` and `stats_json` are then empty, and
-`readings_unavailable` says why:
+With mimalloc version 3 (the default), the part of the `mimalloc` library that reads its
+version and its statistics builds only where two libraries under it agree on the sign of a
+C `char`. That depends on the processor and on the system of the target, not on the system
+alone. The engine takes that part only there:
 
-> the version and the statistics of mimalloc are unavailable on this system: the interface
-> of the library that reads them does not build for it
+| Target | Version and statistics, in version 3 |
+|--------|---------------------------------------|
+| Windows, Linux and Android on x86 and x86-64 (consoles included) | read |
+| Linux and Android on ARM | read |
+| macOS, on Apple silicon and on Intel | read |
+| simulators of iPhone, Apple TV and Apple Watch, and Mac Catalyst, on Intel | read |
+| iOS, iPadOS, tvOS, visionOS and watchOS on ARM (devices, simulators, Mac Catalyst) | unavailable |
+| Windows on ARM | unavailable |
+| a processor the engine does not know yet | unavailable |
+
+Everywhere, the allocator itself is the same: only these two readings are missing. Where
+they are, `version` and `stats_json` are empty and `readings_unavailable` is set. Its code,
+`memory.allocator_readings_unavailable`, is what a command, a script or an AI agent checks;
+its text says why:
+
+> the engine does not take, on this target, the interface of mimalloc that reads its
+> version and its statistics: with version 3 of the library it does not build here
 
 With `memory.allocator = auto`, iOS and iPadOS run on the system's allocator, which has
-neither reading: `readings_unavailable` stays empty there. tvOS and visionOS run on mimalloc
-and say the two readings are unavailable.
+neither reading: `readings_unavailable` stays empty there.
 
-Windows, macOS, Linux and Android are not affected: the version and the statistics are read
-there as before. When a version of the library builds the two readings on the other systems,
-the engine is updated to read them there too.
+The targets marked "unavailable" did not build the engine at all in version 3 before this
+rule; they build it now, without these two readings.
+
+**Version 2** (`memory.allocator = mimalloc_v2`, option `mimalloc-v2`) keeps its own rule:
+the version is read on every target but WebAssembly, and it has no statistics as JSON. With
+it, the few processors where one of the libraries under mimalloc builds nothing (`arm64ec`,
+`loongarch64`, ...) do not build the engine; version 3 builds them.
+
+Windows on ARM, watchOS, the simulators and Mac Catalyst follow this rule but have not been
+compiled yet, in either version. When a version of the libraries builds the two readings on
+more targets, the engine is updated to read them there too.
