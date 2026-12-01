@@ -94,18 +94,26 @@ impl Outcomes {
     }
 
     /// Empties the cell of the value each module kept for the host, in the reverse order of the
-    /// sort, each value dropped caught once the lock of its cell is let go: at the end of the
-    /// host, one of the takers of that lock with the preparations, and again as the outcomes
-    /// drop, for a value a preparation handed after the end of the host.
-    pub(crate) fn drop_kept(&self) {
-        for (place, shelf) in self.shelves.iter().enumerate().rev() {
-            let kept = shelf
-                .kept
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            drop_caught(&self.board.counts, self.name_at(place), kept);
+    /// sort, as the outcomes drop: a value a preparation handed after the end of the host.
+    fn drop_kept(&self) {
+        for place in (0..self.shelves.len()).rev() {
+            self.drop_kept_at(place);
         }
+    }
+
+    /// Empties the cell of the value the module at `place` kept for the host: the value leaves
+    /// under the lock of its cell and drops caught once that lock is let go. At the end of the
+    /// host, with its module, and as the outcomes drop; nothing for a place no module holds.
+    pub(super) fn drop_kept_at(&self, place: usize) {
+        let Some(shelf) = self.shelves.get(place) else {
+            return;
+        };
+        let kept = shelf
+            .kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop_caught(&self.board.counts, self.name_at(place), kept);
     }
 
     /// Gives `outcome` of the module `name`, then wakes whoever waits, always: the push comes

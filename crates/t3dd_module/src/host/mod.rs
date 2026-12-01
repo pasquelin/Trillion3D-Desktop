@@ -252,15 +252,14 @@ impl Drop for ModuleHost {
     /// would otherwise hold itself alive. Then, in one order: the queue of the switches closes,
     /// and each request deposited is answered `module.host_stopped`, nothing applied; then,
     /// module by module in the reverse order of the sort, as every teardown goes, what it made
-    /// — prepared, running, kept or offered values — drops caught, a module before what it
-    /// requires: a drop that panics never leaves the host as it goes, during another panic too;
-    /// its state is published off and the switches waiting on it answered. Then the value each
-    /// module kept for the host, in the same order, each dropped caught out of the lock of its
-    /// cell. The outcomes not taken drop caught with their queue.
+    /// — the value of its life, its offers, then the value it kept for the host, taken out of
+    /// the lock of its cell — drops caught, a module before what it requires: a drop that
+    /// panics never leaves the host as it goes, during another panic too; its state is
+    /// published off and the switches waiting on it answered. The outcomes not taken drop
+    /// caught with their queue.
     fn drop(&mut self) {
         self.board.close_recipes();
         self.drop_all();
-        self.outcomes.drop_kept();
     }
 }
 

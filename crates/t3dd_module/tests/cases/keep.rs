@@ -10,11 +10,12 @@ use super::common::{
     Inert, Latch, Outcome, TRACK, ask, closed, commands, journal_lines_after, open_thread,
     prepared_host, present, scheduler, serve, serve_until, switch_and_serve, until, world,
 };
+use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
 use t3dd_command::Registry;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, ServiceContext, codes,
+    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, codes,
 };
 
 /// A value a module hands the host: the number of the preparation that gave it.
@@ -364,24 +365,57 @@ fn a_value_kept_for_the_host_drops_caught_at_its_end() -> Outcome {
     Ok(())
 }
 
-/// The values kept for the host by the ordered keepers, in the order they dropped.
-static DROPPED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+/// The values of the ordered keepers, in the order they dropped: the module, and whether the
+/// value was its life or the one it kept for the host.
+static DROPPED: Mutex<Vec<(&'static str, &'static str)>> = Mutex::new(Vec::new());
 
-/// A value that notes, as it drops, the module that kept it.
+/// Notes that `what` of `module` dropped.
+fn note_dropped(module: &'static str, what: &'static str) {
+    DROPPED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((module, what));
+}
+
+/// The value an ordered keeper hands the host: it notes its drop.
 struct Noted {
     module: &'static str,
 }
 
 impl Drop for Noted {
     fn drop(&mut self) {
-        DROPPED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(self.module);
+        note_dropped(self.module, "kept");
     }
 }
 
-/// A module whose preparation hands the host a value that notes its drop.
+/// The value of a life of an ordered keeper, prepared then running: it notes its drop.
+struct NotedLife {
+    module: &'static str,
+}
+
+impl Drop for NotedLife {
+    fn drop(&mut self) {
+        note_dropped(self.module, "life");
+    }
+}
+
+impl PreparedModule for NotedLife {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for NotedLife {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+/// A module whose life and whose value handed to the host both note their drop.
 struct OrderedKeeper {
     module: &'static str,
 }
@@ -398,7 +432,9 @@ impl ModuleDefinition for OrderedKeeper {
         context.keep_for_host(Arc::new(Noted {
             module: self.module,
         }));
-        Ok(Box::new(Inert))
+        Ok(Box::new(NotedLife {
+            module: self.module,
+        }))
     }
 }
 
@@ -412,10 +448,11 @@ static ORDERED_SECOND: OrderedKeeper = OrderedKeeper {
 static P_ORDERED_SECOND: PresentModule =
     present("ordered_second", &["ordered_first"], &ORDERED_SECOND);
 
-/// At the end of the host, the values kept for it drop in the reverse order of the start: the
-/// value of a module before the value of the module it requires.
+/// At the end of the host, the value a module kept for it drops with its module, after the
+/// value of its life, in the reverse order of the start: all of a module before anything of the
+/// module it requires.
 #[test]
-fn the_values_kept_for_the_host_drop_in_the_reverse_order_of_the_start() -> Outcome {
+fn the_values_kept_for_the_host_drop_with_their_module() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let host = prepared_host(
@@ -428,7 +465,15 @@ fn the_values_kept_for_the_host_drop_in_the_reverse_order_of_the_start() -> Outc
     drop(commands);
     assert!(closed(host), "the host kept its board");
     let dropped = core::mem::take(&mut *DROPPED.lock().unwrap_or_else(PoisonError::into_inner));
-    assert_eq!(dropped, ["ordered_second", "ordered_first"]);
+    assert_eq!(
+        dropped,
+        [
+            ("ordered_second", "life"),
+            ("ordered_second", "kept"),
+            ("ordered_first", "life"),
+            ("ordered_first", "kept"),
+        ]
+    );
     Ok(())
 }
 
