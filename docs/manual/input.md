@@ -67,11 +67,14 @@ carries six numbers.
 |-------|------|-------------|
 | `input.device.added` | the boundary of a step hands the attach of a device over, or says it itself when the attach did not fit a full ring; always before the detach of the device | its slot and its generation (its identifier in `input.device.list` is `<slot>v<generation>`), its producer, the instant of its attach, then 1 when its attach did not fit a full ring and the boundary said it itself, at its own instant, 0 otherwise; then 0 |
 | `input.device.removed` | the boundary confirms the detach of a device: its slot is free | its slot and its generation, its producer, the instant of its detach, then 1 when its detach did not fit a full ring and the boundary gave it back itself, at its own instant, 0 otherwise; then 0 |
-| `input.ring_overflowed` | records of a producer did not fit its ring, at most once per producer and per `input.report_interval_ms` | the producer, the records that did not fit since its last event, all those since the module started, the instant the module told it |
+| `input.ring_overflowed` | records of a producer did not fit its ring, at most once per producer and per `input.report_interval_ms` | the producer, the records that did not fit since its last event, all those since the module started, the instant the module told it, 0, 0 |
 
 A producer is a number: 0 the window, 1 GameController, 2 the gamepads, 3 the raw input,
 5 onwards the producers of a console's kit. An instant is in nanoseconds on the clock of the
 engine. An injected device is opened with the module and never detached: no event says it.
+The injection queue never enters `input.ring_overflowed`: a full queue refuses its caller,
+who reads it in the answer (`input.ring_full`), and `input.status` counts what it did not
+take.
 
 A client always sees the attach of a device before its detach. A client that subscribes
 after a device came is not told that attach: it reads `input.device.list` first, then
