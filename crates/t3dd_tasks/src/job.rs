@@ -1778,11 +1778,33 @@ mod energy_tests {
 }
 
 #[cfg(test)]
-mod panic_tests {
+pub(crate) mod panic_tests {
+    use std::backtrace::Backtrace;
+
     use t3dd_command::BackgroundRunner;
 
     use crate::participant::{Count, Scheduler, SchedulerConfig, given_machine};
     use crate::threads::NoThreads;
+
+    /// This thread taken off the capture of stacks when it drops, even past a panic.
+    struct CaptureOn;
+
+    impl Drop for CaptureOn {
+        fn drop(&mut self) {
+            crate::diagnostics::capture_for_this_thread(None);
+        }
+    }
+
+    /// Runs `run` on this thread capturing the stacks of its panics, as a thread of the
+    /// scheduler does: what it gives, and the stack its panics left on the thread, if any.
+    pub(crate) fn stack_left_by<R>(run: impl FnOnce() -> R) -> (R, Option<Backtrace>) {
+        crate::diagnostics::install_panic_hook();
+        let switch = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(true));
+        crate::diagnostics::capture_for_this_thread(Some(&switch));
+        let _on = CaptureOn;
+        let given = run();
+        (given, crate::diagnostics::take_panic_stack())
+    }
 
     /// The registry caught the panic of a handler on this thread and told the runner: the
     /// stack the hook kept for that panic is let go, not kept until the next panic.
@@ -1799,15 +1821,12 @@ mod panic_tests {
             panic!("no scheduler");
         };
         let runner = scheduler.job_runner(std::sync::Weak::new());
-        // This thread captures the stacks of its panics, as a worker does.
-        crate::diagnostics::install_panic_hook();
-        let switch = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(true));
-        crate::diagnostics::capture_for_this_thread(Some(&switch));
-        let caught = std::panic::catch_unwind(|| panic!("a handler of the test panics"));
+        let (caught, left) = stack_left_by(|| {
+            let caught = std::panic::catch_unwind(|| panic!("a handler of the test panics"));
+            runner.handler_panicked();
+            caught
+        });
         assert!(caught.is_err());
-        runner.handler_panicked();
-        let left = crate::diagnostics::take_panic_stack();
-        crate::diagnostics::capture_for_this_thread(None);
         assert!(
             left.is_none(),
             "the stack of a panic the registry caught outlives it"

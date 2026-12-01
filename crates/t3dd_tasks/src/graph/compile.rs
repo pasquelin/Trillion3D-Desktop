@@ -485,6 +485,7 @@ mod tests {
     use crate::graph::spec::{
         BindError, FrameTask, GraphSpec, NodeKind, NodeSpec, PlanInput, TaskFault, WorkPlan,
     };
+    use crate::job::panic_tests::stack_left_by;
     use crate::participant::TaskContext;
 
     /// A node whose binding panics.
@@ -518,12 +519,7 @@ mod tests {
         )) else {
             panic!("not compiled");
         };
-        crate::diagnostics::install_panic_hook();
-        let switch = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(true));
-        crate::diagnostics::capture_for_this_thread(Some(&switch));
-        let refused = compiled.bind(&mut ());
-        let left = crate::diagnostics::take_panic_stack();
-        crate::diagnostics::capture_for_this_thread(None);
+        let (refused, left) = stack_left_by(|| compiled.bind(&mut ()));
         match refused {
             Err(refused) => {
                 assert_eq!(refused.node, "binds");
