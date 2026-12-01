@@ -864,4 +864,18 @@ mod tests {
         }
         assert_eq!(allocator_info(InstalledAllocator::System).version, None);
     }
+
+    #[test]
+    fn mimalloc_is_read_on_x86_64_and_on_macos_on_arm() {
+        // A witness, not the rule: the engine is measured and checked on these targets
+        // today, so a fault copied the same into the five writings of the condition shows here.
+        if cfg!(any(
+            target_arch = "x86_64",
+            all(target_arch = "aarch64", target_os = "macos")
+        )) {
+            let info = allocator_info(MIMALLOC_BUILT);
+            assert!(info.version.is_some(), "{info:?}");
+            assert_eq!(info.readings_unavailable, None);
+        }
+    }
 }
