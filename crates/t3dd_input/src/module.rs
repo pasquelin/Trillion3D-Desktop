@@ -8,7 +8,9 @@
 //! ring, no device, no thread, nothing in the world. Running, nothing of it is on the path of
 //! an image but the boundary that reads its rings, which tells a device attached or gone and
 //! asks the service of the module when it sees a ring that overflowed; the module then tells
-//! the overflows, at most once per `input.report_interval_ms` and per producer.
+//! the overflows, at most once per `input.report_interval_ms` and per producer, and one that
+//! waits is told at the end of its interval, the due of service of the module. The ring of the
+//! window is opened and offered only when a module present takes it.
 
 use core::num::{NonZeroU16, NonZeroUsize};
 use std::sync::Arc;
@@ -311,13 +313,7 @@ impl InputModule {
             sizes,
             self.platform.len(),
         ));
-        let overflows = OverflowReport {
-            emitter: context.emitter(RING_OVERFLOWED.name)?,
-            clock: context.clock(),
-            interval: report_interval(&values.base),
-            shared: Arc::clone(&shared),
-            told: vec![Told::default(); shared.producer_count()].into_boxed_slice(),
-        };
+        let overflows = OverflowReport::new(context, &values.base, &shared)?;
         let mut rings = InputRings::new(Arc::clone(&shared), sizes);
         rings.tell_through(BoundaryTeller {
             added: context.emitter(DEVICE_ADDED.name)?,
@@ -332,10 +328,14 @@ impl InputModule {
             .open_injection(&names)
             .ok_or_else(|| open_twice(OpenedOnce::InjectionDoor))?
             .map_err(not_attached)?;
-        let window = rings
-            .open_producer(ProducerKind::Window)
-            .ok_or_else(|| open_twice(OpenedOnce::WindowRing))?;
-        context.offer(WINDOW_RING, Box::new(window))?;
+        // The ring of the window only when a module present takes it, switched on or not: a host
+        // without a window reserves neither its records nor its places of fingers.
+        if context.offer_taken(WINDOW_RING)? {
+            let window = rings
+                .open_producer(ProducerKind::Window)
+                .ok_or_else(|| open_twice(OpenedOnce::WindowRing))?;
+            context.offer(WINDOW_RING, Box::new(window))?;
+        }
         let mut kit = Kit::default();
         for (n, maker) in self.platform.iter().enumerate() {
             kit.start(n, *maker, &mut rings, context)?;
@@ -380,7 +380,9 @@ struct Told {
 /// What tells the overflows of the rings (`input.ring_overflowed`), at the service point the
 /// boundary asks when it sees one: per producer, at most one event per
 /// `input.report_interval_ms`, which says the records that did not fit since the last event.
-/// An overflow seen within the interval after an event waits, counted, for the next one.
+/// An overflow seen within the interval after an event waits, counted, until the end of that
+/// interval: the nearest of those ends is the due of service of the module, at which the host
+/// serves it again without a request.
 struct OverflowReport {
     emitter: TopicEmitter,
     clock: MonotonicClock,
@@ -389,24 +391,51 @@ struct OverflowReport {
     shared: Arc<InputShared>,
     /// What was told of each producer whose counts are kept, by its number.
     told: Box<[Told]>,
+    /// The nearest end of an interval after which an overflow waits to be told, as the last
+    /// service left it; `None` when nothing waits.
+    due: Option<Nanos>,
 }
 
 impl OverflowReport {
+    /// What tells the overflows of the rings of `shared`, made by the preparation `context`, at
+    /// the interval `base` gives: nothing told yet, nothing waiting.
+    fn new(
+        context: &PrepareContext<'_>,
+        base: &InputBaseSettings,
+        shared: &Arc<InputShared>,
+    ) -> Result<Self, EngineError> {
+        Ok(Self {
+            emitter: context.emitter(RING_OVERFLOWED.name)?,
+            clock: context.clock(),
+            interval: report_interval(base),
+            shared: Arc::clone(shared),
+            told: vec![Told::default(); shared.producer_count()].into_boxed_slice(),
+            due: None,
+        })
+    }
+
     /// Tells each open ring that overflowed since its last event, when the interval since that
-    /// event has passed. One reading of the clock, then two relaxed loads per producer;
-    /// nothing allocated, no lock.
+    /// event has passed; of those whose interval has not, keeps the nearest end as the due of
+    /// the module. One reading of the clock, then two relaxed loads and a comparison per
+    /// producer; nothing allocated, no lock.
     fn tell(&mut self) {
         let now = self.clock.now();
+        let mut due: Option<Nanos> = None;
         for (number, told) in (0..=u8::MAX).zip(self.told.iter_mut()) {
             let kind = ProducerKind::from_number(number);
             let Some(overflowed) = self.shared.ring_overflowed(kind) else {
                 continue;
             };
-            if overflowed <= told.count
-                || told
-                    .at
-                    .is_some_and(|at| now.saturating_since(at).0 < self.interval.0)
+            if overflowed <= told.count {
+                continue;
+            }
+            let end = told
+                .at
+                .map(|at| Nanos(at.0.saturating_add(self.interval.0)));
+            if let Some(end) = end
+                && now < end
             {
+                due = Some(due.map_or(end, |nearest| nearest.min(end)));
                 continue;
             }
             self.emitter.emit(overflow_words(
@@ -420,6 +449,7 @@ impl OverflowReport {
                 at: Some(now),
             };
         }
+        self.due = due;
     }
 }
 
@@ -604,9 +634,16 @@ impl RunningModule for Running {
         }
     }
 
-    /// Asked by the boundary when it saw a ring overflow: tells the overflows.
+    /// Asked by the boundary when it saw a ring overflow, or due at the end of an interval after
+    /// which an overflow waits: tells the overflows.
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
         self.overflows.tell();
+    }
+
+    /// The nearest end of an interval after which an overflow waits to be told; `None` when
+    /// nothing waits. A changed interval counts for the dues the next service gives.
+    fn service_due(&self) -> Option<Nanos> {
+        self.overflows.due
     }
 
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
