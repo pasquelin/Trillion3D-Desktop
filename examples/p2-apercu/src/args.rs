@@ -31,7 +31,7 @@ const DEFAULT_PROJECT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sample-proje
 
 /// Default: how often the readout of the header is worked out again while images are drawn, in
 /// milliseconds: the figure moves as a person sees a rate move; past one period without an
-/// image, it gives the dash.
+/// image, the rate leaves the readout.
 const DEFAULT_READOUT_PERIOD_MS: f64 = 200.0;
 
 /// The help the preview prints for `--help`.
@@ -88,9 +88,11 @@ Options:
                      code 0 if every check passed); the mouse and keys of a person are ignored
                      meanwhile
   --readout-period <ms>
-                     how often the readout of the header (images a second, memory) is worked
-                     out again while images are drawn (default 200); a period without an image
-                     shows « – FPS »
+                     how often the readout of the header (memory, and the images a second of
+                     the last image: one second over the time since the image before it, no
+                     average) is read again while images are drawn (default 200); after a
+                     period without an image, or an image after a pause longer than it, the
+                     memory alone
   --events-log <path>
                      write to <path> one line a fact, the milliseconds since the opening first:
                      each event a window gets from the system, each row of the bar of menus the

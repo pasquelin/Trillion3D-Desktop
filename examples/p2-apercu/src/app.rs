@@ -60,12 +60,11 @@ use crate::widgets::{self, Intent};
 /// The title of the window: the mark alone; the figures are in the header.
 const TITLE: Label = Label::Brand;
 
-/// The images a second of a period of the readout, as the web editor works it out: the images
-/// drawn in it over its length; none when none was drawn (the dash: the editor draws only when
-/// something changed).
-fn rate_of(images: u32, elapsed: Duration) -> Option<f64> {
-    let seconds = elapsed.as_secs_f64();
-    (images > 0 && seconds > 0.0).then(|| f64::from(images) / seconds)
+/// The images a second of the last image: one over the time between it and the image before it;
+/// none without that time (the editor draws only when something changed). No average.
+fn rate_of(gap: Option<Duration>) -> Option<f64> {
+    let seconds = gap?.as_secs_f64();
+    (seconds > 0.0).then(|| 1.0 / seconds)
 }
 
 /// Fixed (unit): the bytes of a kibibyte, and each unit of a size so many of the one before.
@@ -92,23 +91,21 @@ fn write_bytes(out: &mut String, bytes: u64, language: Language) {
     let _ = write!(out, "\u{a0}{}", units[unit].text(language));
 }
 
-/// Writes the readout of the header in `language` into `out`, as the web editor's: the images
-/// drawn a second over the last period, or the dash when none was; then the memory the program
-/// holds, when the system says it. No allocation once its room is made.
+/// Writes the readout of the header in `language` into `out`: the images a second of the last
+/// image, nothing of it without one (no dash, unlike the web editor: at rest there is no rate to
+/// show); then the memory the program holds, when the system says it. No allocation once its room
+/// is made.
 fn write_readout(out: &mut String, rate: Option<f64>, memory: Option<u64>, language: Language) {
     out.clear();
-    let per_second = Label::PerSecond.text(language);
-    match rate {
-        Some(rate) => {
-            let _ = widgets::write_number(out, rate, 0, labels::decimal_sign());
-            let _ = write!(out, " {per_second}");
-        }
-        None => {
-            let _ = write!(out, "– {per_second}");
-        }
+    if let Some(rate) = rate {
+        let _ = widgets::write_number(out, rate, 0, labels::decimal_sign());
+        let _ = write!(out, " {}", Label::PerSecond.text(language));
     }
     if let Some(bytes) = memory {
-        let _ = write!(out, " · {} ", Label::ReadoutMemory.text(language));
+        if !out.is_empty() {
+            out.push_str(" · ");
+        }
+        let _ = write!(out, "{} ", Label::ReadoutMemory.text(language));
         write_bytes(out, bytes, language);
     }
 }
@@ -376,8 +373,9 @@ struct Floating {
     windows: [bool; WindowKind::ALL.len()],
 }
 
-/// The readout of the header, worked out once a period while images are drawn, as the web
-/// editor's: the images drawn in the period over its length; the dash after a period without one.
+/// The readout of the header, worked out once a period while images are drawn: the rate of the
+/// last image presented (one over the time since the image before it), never an average; no rate
+/// at all after a period without an image, the memory alone.
 #[derive(Debug)]
 struct Readout {
     /// How often it is worked out (`--readout-period`).
@@ -386,9 +384,16 @@ struct Readout {
     since: Instant,
     /// The images presented in it.
     images: u32,
+    /// When the last image counted was presented.
+    last: Option<Instant>,
+    /// The time between the last image counted and the one before it, when that one was presented
+    /// at most a period before: a longer time is a pause of the editor, not the time of an image.
+    gap: Option<Duration>,
     /// Whether it shows a rate: then it is written again at the end of the period, an image
-    /// asked for that alone, until it gives the dash.
+    /// asked for that alone, until it shows none.
     rate_shown: bool,
+    /// Whether it was worked out once: the first image writes it.
+    written: bool,
     /// The next image is asked only to write it again: it is not counted.
     refresh: bool,
     /// Where it is written over each image.
@@ -403,7 +408,10 @@ impl Readout {
             period,
             since: now,
             images: 0,
+            last: None,
+            gap: None,
             rate_shown: false,
+            written: false,
             refresh: false,
             place: shell::ReadoutPlace::default(),
             facts: t3dd_alloc::read_machine_memory_facts(
@@ -412,11 +420,18 @@ impl Readout {
         }
     }
 
-    /// An image was presented: counted, unless it was asked only to write the readout again.
-    fn presented(&mut self, counted: bool) {
-        if counted {
-            self.images += 1;
+    /// An image was presented at `at`: counted, unless it was asked only to write the readout
+    /// again; its time since the image before it kept, unless that one is older than a period.
+    fn presented(&mut self, counted: bool, at: Instant) {
+        if !counted {
+            return;
         }
+        self.images += 1;
+        self.gap = self
+            .last
+            .map(|last| at.saturating_duration_since(last))
+            .filter(|gap| *gap <= self.period);
+        self.last = Some(at);
     }
 
     /// Whether the period under way has ended at `now`.
@@ -425,15 +440,19 @@ impl Readout {
     }
 
     /// When it must be written again though nothing else asks an image: at the end of its period
-    /// while it shows a rate or counts images; never at rest, once it shows the dash.
+    /// while it shows a rate or counts images; never at rest, once it shows none.
     fn wake_at(&self) -> Option<Instant> {
         (self.rate_shown || self.images > 0).then(|| self.since + self.period)
     }
 
-    /// Ends the period at `now` and begins the next: the rate of the one ended, none without an
-    /// image.
+    /// Ends the period at `now` and begins the next: the rate of the last image of the one ended,
+    /// none without an image in it, or when its last image came after a pause.
     fn turn(&mut self, now: Instant) -> Option<f64> {
-        let rate = rate_of(self.images, now.saturating_duration_since(self.since));
+        let rate = if self.images > 0 {
+            rate_of(self.gap)
+        } else {
+            None
+        };
         self.since = now;
         self.images = 0;
         self.rate_shown = rate.is_some();
@@ -448,9 +467,10 @@ impl Readout {
     /// Before an image at `now`: when its period has ended (or nothing is written yet), works it
     /// out again into `out`, in `language`; whether it did.
     fn follow(&mut self, out: &mut String, now: Instant, language: Language) -> bool {
-        if !self.due(now) && !out.is_empty() {
+        if !self.due(now) && self.written {
             return false;
         }
+        self.written = true;
         let rate = self.turn(now);
         write_readout(out, rate, self.memory(), language);
         true
@@ -4750,9 +4770,10 @@ impl App {
             }
         }
         if let Some(shown) = shown {
-            self.stats.count(shown, Instant::now());
+            let now = Instant::now();
+            self.stats.count(shown, now);
             if shown == Shown::Presented {
-                running.readout.presented(counted);
+                running.readout.presented(counted, now);
             }
         }
         Ok(())
@@ -7278,7 +7299,7 @@ impl ApplicationHandler<Wake> for App {
         if let Some(running) = self.running.as_mut() {
             running.tell_floating();
             // The readout shows a rate: at the end of its period it is worked out again, one
-            // image asked for that alone when none other is drawn, until it gives the dash.
+            // image asked for that alone when none other is drawn, until it shows no rate.
             // A window that shows nothing draws no image to write it in: no wake for it then.
             if readout_wants_image(
                 running
@@ -7677,65 +7698,96 @@ mod tests {
     #[test]
     fn the_readout_follows_the_images_a_drag_of_the_camera_asks_one_after_another() {
         // The maintainer's case: the camera dragged, nothing else moving (no reason of its own
-        // to draw), each image asked by a move of the mouse: 120 a second, then 60, then 90.
+        // to draw), each image asked by a move of the mouse, the images 8, 20 and 11 ms apart in
+        // turn: each time it is worked out, the readout says the rate of the last image (125, 50
+        // or 91 a second), never the average of the period (77).
         let start = Instant::now();
         let (mut readout, mut text) = readout_at(start);
         assert_eq!(readout.period, Duration::from_millis(200));
+        let gaps = [8_u64, 20, 11];
         let mut shown = Vec::new();
         let mut at = start;
-        for (rate, images) in [(120_u64, 120), (60, 60), (90, 90)] {
-            for _ in 0..images {
-                at += Duration::from_nanos(1_000_000_000 / rate);
-                if readout.follow(&mut text, at, Language::French) {
-                    shown.push(figure(&text));
-                }
-                readout.presented(true);
+        let mut last_gap = None;
+        for gap in gaps.iter().cycle().take(240) {
+            at += Duration::from_millis(*gap);
+            if readout.follow(&mut text, at, Language::French) {
+                let expected = last_gap.map(|gap: u64| (1000.0 / gap as f64).round() as u32);
+                assert_eq!(figure(&text), expected, "{text}");
+                shown.push(figure(&text));
             }
+            readout.presented(true, at);
+            last_gap = Some(*gap);
         }
-        // Worked out again each period of 200 ms: fifteen times in three seconds.
-        assert!((14..=15).contains(&shown.len()), "{shown:?}");
-        // The figure follows the images: never the same for the whole drag, each near its rate.
-        assert!(shown.contains(&Some(120)) && shown.contains(&Some(60)));
-        assert!(
-            shown
-                .iter()
-                .any(|one| one.is_some_and(|n| (88..=92).contains(&n)))
-        );
+        // Worked out again each period of 200 ms: fifteen times in the 3.1 seconds of the drag.
+        assert!((14..=16).contains(&shown.len()), "{shown:?}");
+        // The figure follows the last image: it moves from period to period.
+        for rate in [125, 50, 91] {
+            assert!(shown.contains(&Some(rate)), "{rate} in {shown:?}");
+        }
         assert!(
             text.ends_with("FPS · RAM") || text.contains(" · RAM "),
             "{text}"
         );
     }
 
+    /// Whether the readout `text` shows no rate at all: neither a figure, nor a dash, nor the
+    /// word of the rate, nor a separator before the memory.
+    fn no_rate(text: &str) -> bool {
+        !text.contains("FPS") && !text.contains('–') && !text.contains('·')
+    }
+
     #[test]
-    fn the_dash_comes_back_one_period_after_the_last_image_and_then_nothing_wakes() {
+    fn the_rate_leaves_one_period_after_the_last_image_and_then_nothing_wakes() {
         let start = Instant::now();
         let (mut readout, mut text) = readout_at(start);
-        // At rest from the start: the dash, and no wake for it.
-        assert!(text.starts_with("– FPS"), "{text}");
+        // At rest from the start: no rate, the memory alone, and no wake for it.
+        assert!(no_rate(&text), "{text}");
+        assert!(text.is_empty() || text.starts_with("RAM "), "{text}");
         assert_eq!(readout.wake_at(), None);
         // A few images, then none.
         let mut at = start;
         for _ in 0..10 {
             at += Duration::from_millis(10);
             readout.follow(&mut text, at, Language::French);
-            readout.presented(true);
+            readout.presented(true, at);
         }
         // The end of the period wakes the loop, though nothing else asks an image.
         let due = readout.wake_at().unwrap_or(at);
         assert!(readout_wants_image(Some(due), due, false));
         assert!(!readout_wants_image(Some(due), due, true), "drawn anyway");
-        // That image writes the rate of the period, and is not counted.
+        // That image writes the rate of the last image (10 ms after the one before), and is not
+        // counted.
         assert!(readout.follow(&mut text, due, Language::French));
-        assert_eq!(figure(&text), Some(50));
-        readout.presented(false);
-        // One period later, no image counted: the dash, and nothing wakes any more.
+        assert_eq!(figure(&text), Some(100));
+        readout.presented(false, due);
+        // One period later, no image counted: the rate leaves, and nothing wakes any more.
         let next = readout.wake_at().unwrap_or(due);
         assert_eq!(next, due + readout.period);
         assert!(readout.follow(&mut text, next, Language::French));
-        assert!(text.starts_with("– FPS"), "{text}");
-        readout.presented(false);
+        assert!(no_rate(&text), "{text}");
+        readout.presented(false, next);
         assert_eq!(readout.wake_at(), None);
+        // One image alone after the rest (a click): its time since the image before it is the
+        // rest, not the time of an image: no rate again, never a false figure.
+        let alone = next + readout.period * 10;
+        readout.presented(true, alone);
+        assert!(
+            readout.wake_at().is_some(),
+            "an image counted wakes the readout"
+        );
+        assert!(readout.follow(&mut text, alone + readout.period, Language::French));
+        assert!(no_rate(&text), "{text}");
+    }
+
+    #[test]
+    fn the_readout_writes_the_rate_before_the_memory_and_the_memory_alone_without_one() {
+        let mut out = String::new();
+        write_readout(&mut out, Some(120.0), Some(237 << 20), Language::French);
+        assert_eq!(out, "120 FPS · RAM 237\u{a0}Mio");
+        write_readout(&mut out, None, Some(237 << 20), Language::French);
+        assert_eq!(out, "RAM 237\u{a0}Mio");
+        write_readout(&mut out, None, None, Language::French);
+        assert_eq!(out, "");
     }
 
     #[test]
