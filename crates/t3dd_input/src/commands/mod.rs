@@ -18,7 +18,7 @@ pub(crate) use set::{DEVICE_ADDED, DEVICE_REMOVED, RING_OVERFLOWED, SET};
 pub(crate) use status::{INPUT_RESOURCES, InputState};
 
 /// The words of an event of the domain.
-type Words = [u64; EVENT_PAYLOAD_WORDS];
+pub(crate) type Words = [u64; EVENT_PAYLOAD_WORDS];
 
 /// The words of `input.device.added` and `input.device.removed` for `device`, of `producer`, at
 /// `at`: its slot and its generation, the number of its producer, the instant, then whether the

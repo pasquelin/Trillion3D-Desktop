@@ -30,9 +30,9 @@ use t3dd_settings::{
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
 
 use super::*;
-use crate::commands::INPUT_RESOURCES;
 use crate::commands::inject::{SimulateArgs, SimulateResult, SimulatedEvent};
 use crate::commands::status::{DeviceDetail, DeviceList, InputStatus, StateList};
+use crate::commands::{INPUT_RESOURCES, Words};
 use crate::devices::{AttachedDevice, DeviceKind, InputPath};
 use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, ProducerRing, Written};
@@ -1889,7 +1889,7 @@ impl ModuleDefinition for InputGivingRings {
             Arc::clone(&prepared.state.shared),
             RingSizes {
                 records: NonZeroUsize::MIN,
-                touch_points: core::num::NonZeroU16::MIN,
+                touch_points: NonZeroU16::MIN,
             },
         );
         let rings = core::mem::replace(&mut prepared.rings, unread);
@@ -1912,9 +1912,6 @@ struct Listener {
     sorter: t3dd_command::EventSorter,
     after: u64,
 }
-
-/// The words of one event.
-type Words = [u64; t3dd_command::EVENT_PAYLOAD_WORDS];
 
 impl Listener {
     /// Subscribes to the topics `names` of `commands`, and takes its one sorter of events.
