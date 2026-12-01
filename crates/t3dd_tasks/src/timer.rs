@@ -760,11 +760,17 @@ fn next_due(due: u64, period: u64, now: u64) -> (u64, u64) {
 }
 
 /// The task of the table, on the keeper: every timer whose due passed fires, in the order of
-/// their dues; then the deadline is set again. The dues are sorted in the arena of the task:
-/// no allocation.
+/// their dues; then the deadline is set again, as the guard of the round falls — on the return
+/// as on the unwinding of a panic of a timer: the timers due the round did not fire stay armed,
+/// their due past, and the next round fires them at once. The dues are sorted in the arena of
+/// the task: no allocation.
 fn fire(ctx: &TaskContext<'_>, _payload: TaskPayload) {
     let shared = ctx.shared;
     let table = &shared.timers;
+    let _round = RoundEnd {
+        shared,
+        poser: ctx.participant,
+    };
     let now = shared.clock.now().0;
     let due = ctx
         .scratch()
@@ -789,12 +795,29 @@ fn fire(ctx: &TaskContext<'_>, _payload: TaskPayload) {
             fire_case(ctx, table, case, now);
         }
     }
-    table_changed::<Hardware>(&table.version);
-    settle(shared, Some(ctx.participant));
+}
+
+/// The end of a round of the table: the version moved, then the deadline set again from the
+/// table, as it falls.
+struct RoundEnd<'a> {
+    shared: &'a Shared,
+    /// The participant that ran the round.
+    poser: usize,
+}
+
+impl Drop for RoundEnd<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        table_changed::<Hardware>(&self.shared.timers.version);
+        settle(self.shared, Some(self.poser));
+    }
 }
 
 /// Fires the timer of `case` when its due passed at `now`: what it runs is copied first, then
-/// the departure begins by an exchange that proves nothing was written since.
+/// the departure begins by an exchange that proves nothing was written since; its end — the
+/// next due of a periodic timer, the case armed again or its place given back — is played as
+/// the guard of the departure falls, a panic of the timer included. A timer that panics is not
+/// counted fired.
 fn fire_case(ctx: &TaskContext<'_>, table: &TimerTable, case: &TimerCase, now: u64) {
     let seen = case.words.word.load(Ordering::Acquire);
     let Some(entry) = copy_cell(&case.entry) else {
@@ -803,18 +826,56 @@ fn fire_case(ctx: &TaskContext<'_>, table: &TimerTable, case: &TimerCase, now: u
     let Some(due) = case.words.begin_fire(seen, now) else {
         return;
     };
+    let mut departure = Departure {
+        table,
+        case,
+        seen,
+        due,
+        now,
+        returned: false,
+    };
     (entry.kind.run)(ctx, entry.payload);
+    departure.returned = true;
     table.fired.fetch_add(1, Ordering::Relaxed);
-    let period = case.words.period_after_fire();
-    let next = (period > 0).then(|| {
-        let (next, skipped) = next_due(due, period, now);
-        table.skipped.fetch_add(skipped, Ordering::Relaxed);
-        next
-    });
-    let given = case.tolerance_given.load(Ordering::Relaxed);
-    case.words.end_fire(generation_of(seen), next, |period| {
-        (!given).then(|| table.derived_tolerance(period))
-    });
+}
+
+/// The departure of a timer: its end played as it falls; unwound by a panic of the timer, it
+/// first marks the thread with the number of that panic, a panic of the application (§3.24
+/// « 1 bis »). Atomic operations and a bounded wait only: nothing in it can panic.
+struct Departure<'a> {
+    table: &'a TimerTable,
+    case: &'a TimerCase,
+    /// The word of the case when the departure began.
+    seen: u64,
+    /// The due it fired for.
+    due: u64,
+    /// The time of the round.
+    now: u64,
+    /// Whether the timer returned.
+    returned: bool,
+}
+
+impl Drop for Departure<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if !self.returned {
+            crate::diagnostics::mark_application_panic();
+        }
+        let (table, case) = (self.table, self.case);
+        // Bounded on the unwinding as on the return: only `retime` holds the phase it waits out,
+        // between its exchange and a few writes of the crate, with no code of the application.
+        let period = case.words.period_after_fire();
+        let next = (period > 0).then(|| {
+            let (next, skipped) = next_due(self.due, period, self.now);
+            table.skipped.fetch_add(skipped, Ordering::Relaxed);
+            next
+        });
+        let given = case.tolerance_given.load(Ordering::Relaxed);
+        case.words
+            .end_fire(generation_of(self.seen), next, |period| {
+                (!given).then(|| table.derived_tolerance(period))
+            });
+    }
 }
 
 #[cfg(test)]

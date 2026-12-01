@@ -12,12 +12,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 
 use l2_common::{one_level, quiet_config, until, within};
 use released::Released;
-use t3dd_base::NanoDuration;
+use t3dd_base::{ModuleName, NanoDuration, Nanos};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, Family, GraphError,
     NativeThreads, NoThreads, OsThreadId, ParticipantIndex, PerfHintSink, PerfHintState, PortId,
     RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, TaskContext, TaskError, TaskKind,
-    TaskPayload, TaskSettings, TaskTraits, ThreadProvider, WaitReport,
+    TaskPayload, TaskSettings, TaskTraits, ThreadProvider, TimerSpec, WaitReport,
 };
 
 /// The tests that stop a scheduler without a wait, one at a time: each reads the lines of the
@@ -982,6 +982,108 @@ fn a_panic_out_of_a_wait_gives_its_search_back() {
         );
         release.store(true, Ordering::Release);
         assert!(matches!(sleeper.join(), Ok(Ok(WaitReport::Done))));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The period of the timers of the tests of time kept.
+const TIMER_PERIOD: NanoDuration = NanoDuration(5_000_000);
+
+/// The rounds of `PANICS_ONCE` and of `KEEPS_TIME`, and whether the first panicked.
+static PANICS_ONCE_FIRED: AtomicU32 = AtomicU32::new(0);
+static KEEPS_TIME_FIRED: AtomicU32 = AtomicU32::new(0);
+static TIMER_PANICKED: AtomicBool = AtomicBool::new(false);
+
+/// A periodic timer that panics at its first due, and counts the next.
+fn panics_once(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    if !TIMER_PANICKED.swap(true, Ordering::AcqRel) {
+        panic!("a timer of the test panics at its first due");
+    }
+    PANICS_ONCE_FIRED.fetch_add(1, Ordering::AcqRel);
+}
+
+static PANICS_ONCE: TaskKind = TaskKind {
+    name: "test.panics_once",
+    run: panics_once,
+};
+
+fn keeps_time(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    KEEPS_TIME_FIRED.fetch_add(1, Ordering::AcqRel);
+}
+
+static KEEPS_TIME: TaskKind = TaskKind {
+    name: "test.keeps_time",
+    run: keeps_time,
+};
+
+/// A timer of `kind`, first due one period from now, periodic or not.
+fn timer(scheduler: &Scheduler, kind: &'static TaskKind, periodic: bool) -> TimerSpec {
+    TimerSpec {
+        name: kind.name,
+        module: ModuleName("test"),
+        kind,
+        payload: TaskPayload::default(),
+        first_due: Nanos(scheduler.clock().now().0 + TIMER_PERIOD.0),
+        period: periodic.then_some(TIMER_PERIOD),
+        tolerance_ns: None,
+    }
+}
+
+/// CR2, a timer: two periodic timers armed before the panic, on the worker of service that
+/// keeps time; one panics at its first due. Both still fire after it, without any arming since:
+/// the timer that panicked is armed again, and the deadline was set again.
+#[test]
+fn a_timer_that_panics_leaves_time_kept() {
+    within(|| {
+        let (scheduler, bodies) = counted(&workers(1, 1))?;
+        scheduler.arm_timer(timer(&scheduler, &PANICS_ONCE, true))?;
+        scheduler.arm_timer(timer(&scheduler, &KEEPS_TIME, true))?;
+        assert!(until(|| TIMER_PANICKED.load(Ordering::Acquire)));
+        let kept = KEEPS_TIME_FIRED.load(Ordering::Acquire);
+        assert!(
+            until(|| PANICS_ONCE_FIRED.load(Ordering::Acquire) >= 2
+                && KEEPS_TIME_FIRED.load(Ordering::Acquire) >= kept + 2),
+            "time stopped: {} rounds of the timer that panicked, {} of the other",
+            PANICS_ONCE_FIRED.load(Ordering::Acquire),
+            KEEPS_TIME_FIRED.load(Ordering::Acquire)
+        );
+        assert!(bodies.none_ended(), "the worker of service ended");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Whether `ONE_SHOT_PANICS` ran.
+static ONE_SHOT_PANICKED: AtomicBool = AtomicBool::new(false);
+
+fn one_shot_panics(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    ONE_SHOT_PANICKED.store(true, Ordering::Release);
+    panic!("a timer of one due of the test panics");
+}
+
+static ONE_SHOT_PANICS: TaskKind = TaskKind {
+    name: "test.one_shot_panics",
+    run: one_shot_panics,
+};
+
+/// CR2, a timer of one due that panics gives its place back: the list no longer shows it, and
+/// `task.max_timers` timers are armed again.
+#[test]
+fn a_one_shot_timer_that_panics_gives_its_place_back() {
+    within(|| {
+        let mut config = workers(1, 1);
+        config.timers.max_timers = 2;
+        let (scheduler, _bodies) = counted(&config)?;
+        scheduler.arm_timer(timer(&scheduler, &ONE_SHOT_PANICS, false))?;
+        assert!(until(|| ONE_SHOT_PANICKED.load(Ordering::Acquire)));
+        assert!(
+            until(|| scheduler.timer_list().is_empty()),
+            "the timer that panicked is still listed"
+        );
+        for _ in 0..config.timers.max_timers {
+            scheduler.arm_timer(timer(&scheduler, &KEEPS_TIME, true))?;
+        }
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

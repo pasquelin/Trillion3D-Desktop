@@ -1738,6 +1738,77 @@ pub(super) mod tests {
         Ok(())
     }
 
+    /// The place of the keeper that ran `panicking_due`, plus one.
+    static PANICKED_ON: AtomicU64 = AtomicU64::new(0);
+    /// Whether `noted_due` ran.
+    static NOTED_DUE: AtomicBool = AtomicBool::new(false);
+
+    fn panicking_due(ctx: &TaskContext<'_>, _: TaskPayload) {
+        PANICKED_ON.store(
+            u64::try_from(ctx.participant).unwrap_or(u64::MAX - 1) + 1,
+            Ordering::Release,
+        );
+        panic!("a timer of the test panics on its keeper");
+    }
+
+    static PANICKING_DUE: TaskKind = TaskKind {
+        name: "test.panicking_due",
+        run: panicking_due,
+    };
+
+    fn noted_due(_: &TaskContext<'_>, _: TaskPayload) {
+        NOTED_DUE.store(true, Ordering::Release);
+    }
+
+    static NOTED_DUE_KIND: TaskKind = TaskKind {
+        name: "test.noted_due",
+        run: noted_due,
+    };
+
+    /// A timer that panics on the worker of service that keeps time leaves no mark of the
+    /// returning keeper: a deadline that worker poses later, as any poser, wakes a sleeper of
+    /// service to keep it — two workers of service asleep, no keeper, and the deadline is kept.
+    #[test]
+    fn a_panicking_timer_takes_the_mark_of_the_returning_keeper_off() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(2);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        let service = &shared.sleep.sleepers[Family::Service.index()];
+        assert!(until(|| service.count() == 2));
+        scheduler.arm_timer(crate::timer::TimerSpec {
+            name: "test.panicking_due",
+            module: t3dd_base::ModuleName("test"),
+            kind: &PANICKING_DUE,
+            payload: TaskPayload::default(),
+            first_due: shared.clock.now(),
+            period: None,
+            tolerance_ns: None,
+        })?;
+        assert!(until(|| PANICKED_ON.load(Ordering::Acquire) != 0));
+        let keeper = usize::try_from(PANICKED_ON.load(Ordering::Acquire) - 1)
+            .map_err(|_| TaskError::Stopping)?;
+        // Both asleep again, nobody keeping time, nothing set.
+        assert!(until(|| service.count() == 2
+            && shared.sleep.keeper_place().is_none()
+            && shared.sleep.deadline().is_none()));
+        assert_eq!(scheduler.status().live_workers, 3, "a worker ended");
+        let soon = t3dd_base::Nanos(shared.clock.now().0 + 1_000_000);
+        crate::sleep::Sleep::set_deadline_from(
+            shared,
+            Some((soon, &NOTED_DUE_KIND, TaskPayload::default())),
+            keeper,
+        );
+        assert!(
+            until(|| NOTED_DUE.load(Ordering::Acquire)),
+            "the deadline was left to nobody: the mark of the returning keeper stayed"
+        );
+        Ok(())
+    }
+
     /// The stop clears the table of priming: an enlistment is in it no more, even while the
     /// state the scheduler shared lives on — held here through the stop.
     #[test]
