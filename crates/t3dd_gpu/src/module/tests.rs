@@ -1784,8 +1784,8 @@ mod objects_served {
     use super::*;
     use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
     use crate::commands::memory::{
-        DescriptionResult, MemoryReport, PRESSURE_CHANGED, ResourceEntryResult, ResourceListResult,
-        TRIMMED,
+        DescriptionResult, MemoryReport, MemoryStatusResult, PRESSURE_CHANGED, QueueListResult,
+        ResourceEntryResult, ResourceListResult, TRIMMED,
     };
     use crate::commands::status::NoDevice;
     use crate::memory::heap::TrimReport;
@@ -2430,12 +2430,22 @@ mod objects_served {
         Ok(report)
     }
 
+    /// Fixed (format): the command that says the memory of the device.
+    const STATUS: &str = "gpu.memory.status";
+
+    /// The blocks open and the heaps held, as `gpu.memory.status` says them through `gate`.
+    fn blocks_said(gate: &mut Gate, world: &mut World) -> Outcome<(u32, u32)> {
+        let said: MemoryStatusResult = gate.result(world, STATUS, "{}")?;
+        Ok((said.blocks, said.heaps))
+    }
+
     #[test]
     fn a_trim_answers_what_it_gave_back() -> Outcome {
         let mut running = ServingHost::start(&P_OPENS)?;
         let mut gate = running.gate()?;
         let before = block_emptied(&mut running)?;
-        let device = Arc::clone(&running.device);
+        let counted = (before.blocks, before.heaps);
+        assert_eq!(blocks_said(&mut gate, &mut running.world)?, counted);
         // The dry run says its bytes and its block, and changes nothing.
         let planned = gate.call(&mut running.world, CallRequest::json(TRIM, "{}").dry_run())?;
         let plan = planned
@@ -2447,9 +2457,10 @@ mod objects_served {
             "{}",
             plan.summary
         );
-        assert_eq!(device.memory_report().blocks, 1);
+        assert_eq!(blocks_said(&mut gate, &mut running.world)?, counted);
         assert!(!running.asked());
-        // The call trims, answers what it gave back, and asks the lot that gives it back.
+        // The call trims, answers what it gave back, and asks the lot that gives it back:
+        // after it, the memory counts a block less.
         let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
         assert_eq!(
             trimmed,
@@ -2458,11 +2469,12 @@ mod objects_served {
                 refused_blocks: 0,
             }
         );
-        assert_eq!(device.memory_report().blocks, 0);
         assert!(running.asked());
         assert_eq!(running.lot(), 1);
-        assert_eq!(device.memory_report().heaps, before.heaps - 1);
-        drop(device);
+        assert_eq!(
+            blocks_said(&mut gate, &mut running.world)?,
+            (before.blocks - 1, before.heaps - 1)
+        );
         running.stop();
         Ok(())
     }
@@ -2490,18 +2502,34 @@ mod objects_served {
         Ok(())
     }
 
+    /// The five commands of the device, each with arguments it takes.
+    const DEVICE_COMMANDS: [(&str, &str); 5] = [
+        (TRIM, "{}"),
+        (STATUS, "{}"),
+        ("gpu.queue.list", "{}"),
+        (LIST, "{}"),
+        (GET, r#"{"handle":"buffer:0v1"}"#),
+    ];
+
     #[test]
     fn the_memory_commands_say_why_they_cannot_answer() -> Outcome {
         let scheduler = scheduler()?;
-        let refused = |host: ModuleHost, registry: &Arc<Registry>| -> Outcome<_> {
+        // What each of the five commands of the device answers on `host`: its code and the
+        // command it advises.
+        let refused = |host: ModuleHost, registry: &Arc<Registry>| -> Outcome<Vec<_>> {
             let mut host = host;
             let mut world = new_world(&host)?;
             let mut ctx = installed(&mut host, &mut world)?;
             let mut gate = Gate::new(registry)?;
-            let said = refusal_of(&gate.run(ctx.world, TRIM, "{}")?);
+            let mut said = Vec::new();
+            for (name, args) in DEVICE_COMMANDS {
+                let refusal = refusal_of(&gate.run(ctx.world, name, args)?);
+                said.push(refusal.map(|(code, _, hint)| (code, hint)));
+            }
             host.stop_all(&mut ctx, ChangeCause::HostStop);
-            Ok(said.map(|(code, _, hint)| (code, hint)))
+            Ok(said)
         };
+        let every = |answer| vec![answer; DEVICE_COMMANDS.len()];
         // Off: no state.
         let off = Start {
             on: false,
@@ -2510,14 +2538,20 @@ mod objects_served {
         let (host, registry) = host_with_commands(&P_OPENS, &off, &scheduler, Capabilities::GPU)?;
         assert_eq!(
             refused(host, &registry)?,
-            Some((t3dd_command::codes::MODULE_OFF, Some(READ_THE_JOURNAL)))
+            every(Some((
+                t3dd_command::codes::MODULE_OFF,
+                Some(READ_THE_JOURNAL)
+            )))
         );
         // Blocked: no state either.
         let on = Start::on(Vec::new());
         let (host, registry) = host_with_commands(&P_WAITS, &on, &scheduler, Capabilities::GPU)?;
         assert_eq!(
             refused(host, &registry)?,
-            Some((t3dd_command::codes::UNAVAILABLE, Some(READ_THE_JOURNAL)))
+            every(Some((
+                t3dd_command::codes::UNAVAILABLE,
+                Some(READ_THE_JOURNAL)
+            )))
         );
         // A state without a device: the reason gpu.status says.
         let headless = Start::headless_none();
@@ -2527,17 +2561,17 @@ mod objects_served {
         let mut ctx = installed(&mut host, &mut world)?;
         let mut gate = Gate::new(&registry)?;
         let status: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
-        let without = gate.run(ctx.world, TRIM, "{}")?;
-        assert_eq!(
-            refusal_of(&without),
-            Some((
-                t3dd_command::codes::UNSUPPORTED_IN_MODE,
-                status.detail,
-                Some("gpu.status")
-            ))
-        );
+        let unsupported = Some((
+            t3dd_command::codes::UNSUPPORTED_IN_MODE,
+            status.detail,
+            Some("gpu.status"),
+        ));
+        for (name, args) in DEVICE_COMMANDS {
+            let without = gate.run(ctx.world, name, args)?;
+            assert_eq!(refusal_of(&without), unsupported, "{name}");
+        }
         let planned = gate.call(ctx.world, CallRequest::json(TRIM, "{}").dry_run())?;
-        assert_eq!(refusal_of(&planned), refusal_of(&without));
+        assert_eq!(refusal_of(&planned), unsupported);
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         // The host dropped without a stop: the state left in the world reaches a device closed.
         let (mut host, registry) =
@@ -2546,16 +2580,145 @@ mod objects_served {
         installed(&mut host, &mut world)?;
         drop(host);
         let mut gate = Gate::new(&registry)?;
-        let closed = gate.run(&mut world, TRIM, "{}")?;
-        assert_eq!(
-            refusal_of(&closed),
-            Some((
-                t3dd_command::codes::UNAVAILABLE,
-                String::from("the device of the module gpu is closed"),
-                Some("gpu.status")
-            ))
-        );
+        for (name, args) in DEVICE_COMMANDS {
+            let closed = gate.run(&mut world, name, args)?;
+            assert_eq!(
+                refusal_of(&closed),
+                Some((
+                    t3dd_command::codes::UNAVAILABLE,
+                    String::from("the device of the module gpu is closed"),
+                    Some("gpu.status")
+                )),
+                "{name}"
+            );
+        }
         scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn the_memory_commands_read_the_device_of_the_module() -> Outcome {
+        let scheduler = scheduler()?;
+        let (mut host, registry) = host_with_commands(
+            &P_OPENS,
+            &Start::on(Vec::new()),
+            &scheduler,
+            Capabilities::GPU,
+        )?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let mut gate = Gate::new(&registry)?;
+        // The queues first, before the test reaches the device.
+        let queues: QueueListResult = gate.result(ctx.world, "gpu.queue.list", "{}")?;
+        let roles: Vec<&str> = queues
+            .queues
+            .iter()
+            .map(|queue| queue.role.as_str())
+            .collect();
+        assert_eq!(roles, QueueRole::ALL.map(QueueRole::as_str));
+        let weak = weak_device(ctx.world)?;
+        assert!(weak.strong_count() == 1, "after gpu.queue.list");
+        // A buffer, a texture and its view, made on the device the state reaches; then the
+        // test lets it go: the module alone owns it.
+        let owned = buffer_desc(256);
+        let shaped = made_texture();
+        let (buffer, texture, view) = {
+            let device = weak.upgrade().ok_or("the device of the module is open")?;
+            let buffer = device.create_buffer(&owned, None)?;
+            let texture = device.create_texture(&shaped, None)?;
+            let view = view_of(&device, ViewResource::Texture(texture));
+            (buffer, texture, view)
+        };
+        let alone = |weak: &Weak<GpuDevice>| weak.strong_count() == 1;
+        assert!(alone(&weak));
+        // The memory, without and with groups.
+        let said: MemoryStatusResult = gate.result(ctx.world, STATUS, "{}")?;
+        assert!(said.buffers >= 1 && said.textures >= 1, "{said:?}");
+        assert_eq!(said.groups, None);
+        assert!(alone(&weak), "after {STATUS}");
+        let account = owned.account.stats().name;
+        let said: MemoryStatusResult = gate.result(ctx.world, STATUS, r#"{"by":"account"}"#)?;
+        let group = said
+            .groups
+            .unwrap_or_default()
+            .into_iter()
+            .find(|group| group.key == account)
+            .ok_or("a group of the account of the tests")?;
+        assert_eq!(group.bytes, owned.bytes + shaped.packed_bytes());
+        assert!(alone(&weak), "after {STATUS} by account");
+        // The list: the buffer and the texture of the account.
+        let listed: ResourceListResult =
+            gate.result(ctx.world, LIST, &format!(r#"{{"account":"{account}"}}"#))?;
+        let handles: Vec<&str> = listed
+            .resources
+            .iter()
+            .map(|line| line.handle.as_str())
+            .collect();
+        assert_eq!(
+            handles,
+            [
+                handle_of("buffer", buffer.raw()),
+                handle_of("texture", texture.raw())
+            ]
+        );
+        assert!(alone(&weak), "after {LIST}");
+        // The texture, with the case of its view.
+        let got: ResourceEntryResult = gate.result(
+            ctx.world,
+            GET,
+            &get_args(&handle_of("texture", texture.raw())),
+        )?;
+        assert_eq!(got.views, vec![view.raw().index()]);
+        assert!(alone(&weak), "after {GET}");
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        assert!(weak.upgrade().is_none());
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// The budget the devices of `budget_seen` read.
+    static SEEN_BUDGET: AtomicU64 = AtomicU64::new(SIMULATED_BUDGET_BYTES);
+
+    /// A card whose budget a test moves from outside the device.
+    fn budget_seen(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(budget_read_from(&SEEN_BUDGET)))
+    }
+
+    static SEES: GpuModule = GpuModule::new(&[realization(budget_seen)], None);
+    static P_SEES: PresentModule = present(&SEES);
+
+    /// Fixed (test): the share of the budget the memory in use takes in
+    /// `a_memory_setting_changed_while_running_is_seen_through_the_module`: half of it, under
+    /// the default thresholds, over the lowest bound of the warning.
+    const BUDGET_PER_USE: u64 = 2;
+
+    #[test]
+    fn a_memory_setting_changed_while_running_is_seen_through_the_module() -> Outcome {
+        let mut running = ServingHost::start(&P_SEES)?;
+        let mut gate = running.gate()?;
+        let pressure = |gate: &mut Gate, world: &mut World| -> Outcome<String> {
+            let said: MemoryStatusResult = gate.result(world, STATUS, "{}")?;
+            Ok(said.pressure)
+        };
+        // The memory in use at half the budget: normal under the default thresholds.
+        let said: MemoryStatusResult = gate.result(&mut running.world, STATUS, "{}")?;
+        let used = said.used_bytes.unwrap_or(said.taken_bytes);
+        assert!(used > 0, "the device holds memory of its own");
+        SEEN_BUDGET.store(used * BUDGET_PER_USE, Ordering::Relaxed);
+        running.requester.request();
+        running.lot();
+        assert_eq!(pressure(&mut gate, &mut running.world)?, "normal");
+        // The warning lowered by the registry, the module running: after a lot of service, the
+        // memory says the pressure it classes now.
+        let lowest = *GpuMemorySettings::WARNING_PERMILLE_RANGE.start();
+        running.change(
+            "gpu.memory.warning_permille",
+            SettingValue::Unsigned(u64::from(lowest)),
+        )?;
+        running.requester.request();
+        running.lot();
+        assert_eq!(pressure(&mut gate, &mut running.world)?, "warning");
+        running.stop();
         Ok(())
     }
 
@@ -2817,6 +2980,24 @@ mod objects_served {
     /// apart from the others: its width, height, levels and layers.
     const MADE_SHAPE: (u32, u32, u32, u32) = (64, 32, 3, 2);
 
+    /// A texture of `MADE_SHAPE`, of the account and the name of the buffers of the tests.
+    fn made_texture() -> TextureDesc {
+        let owned = buffer_desc(256);
+        let (width, height, mips, layers) = MADE_SHAPE;
+        TextureDesc {
+            width,
+            height,
+            mips,
+            layers,
+            samples: 1,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsage::SHADER_READ.with(TextureUsage::COPY_DESTINATION),
+            kind: MemoryKind::Device,
+            account: owned.account,
+            name: owned.name,
+        }
+    }
+
     #[test]
     fn a_resource_is_described_as_it_was_made() -> Outcome {
         let mut running = ServingHost::start(&P_OPENS)?;
@@ -2824,21 +3005,7 @@ mod objects_served {
         let device = Arc::clone(&running.device);
         let owned = buffer_desc(256);
         let (width, height, mips, layers) = MADE_SHAPE;
-        let texture = device.create_texture(
-            &TextureDesc {
-                width,
-                height,
-                mips,
-                layers,
-                samples: 1,
-                format: TextureFormat::Rgba16Float,
-                usage: TextureUsage::SHADER_READ.with(TextureUsage::COPY_DESTINATION),
-                kind: MemoryKind::Device,
-                account: owned.account,
-                name: owned.name,
-            },
-            None,
-        )?;
+        let texture = device.create_texture(&made_texture(), None)?;
         let view = view_of(&device, ViewResource::Texture(texture));
         let buffer = device.create_buffer(&owned, None)?;
         drop(device);
