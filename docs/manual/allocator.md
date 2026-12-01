@@ -54,18 +54,18 @@ alone. The engine takes that part only there:
 
 | Target | Version and statistics, in version 3 |
 |--------|---------------------------------------|
-| Windows, Linux and Android on x86 and x86-64 (consoles included) | read |
-| Linux and Android on ARM | read |
+| every system on x86, x86-64, MIPS and SPARC64 (Windows, Linux, Android, consoles on x86-64) | read |
+| every system but Windows, Apple's and the PlayStation Vita on ARM, PowerPC, RISC-V and s390x (Linux and Android on ARM among them) | read |
 | macOS, on Apple silicon and on Intel | read |
 | simulators of iPhone, Apple TV and Apple Watch, and Mac Catalyst, on Intel | read |
 | iOS, iPadOS, tvOS, visionOS and watchOS on ARM (devices, simulators, Mac Catalyst) | unavailable |
-| Windows on ARM | unavailable |
-| a processor the engine does not know yet | unavailable |
+| Windows on ARM, and the PlayStation Vita | unavailable |
+| any other processor, one the engine does not list yet | unavailable |
 
-Everywhere, the allocator itself is the same: only these two readings are missing. Where
-they are, `version` and `stats_json` are empty and `readings_unavailable` is set. Its code,
-`memory.allocator_readings_unavailable`, is what a command, a script or an AI agent checks;
-its text says why:
+The allocator itself is the same on every target: only these two readings differ. Where
+they are unavailable, `version` and `stats_json` are empty and `readings_unavailable` is
+set. Its code, `memory.allocator_readings_unavailable`, is what a command, a script or an
+AI agent checks; its text says why:
 
 > the engine does not take, on this target, the interface of mimalloc that reads its
 > version and its statistics: with version 3 of the library it does not build here

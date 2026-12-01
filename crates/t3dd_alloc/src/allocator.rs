@@ -278,8 +278,8 @@ const MIMALLOC_READINGS: Option<MimallocReadings> = Some(mimalloc_readings::read
 )))]
 const MIMALLOC_READINGS: Option<MimallocReadings> = None;
 
-/// Whether this build reads mimalloc's version and statistics: where it does not,
-/// `allocator_info` says [`MimallocReadingsUnavailable`] while mimalloc runs.
+/// Whether this build reads mimalloc's version, and in version 3 its statistics: where it
+/// does not, `allocator_info` says [`MimallocReadingsUnavailable`] while mimalloc runs.
 pub const MIMALLOC_READINGS_BUILT: bool = MIMALLOC_READINGS.is_some();
 
 /// Windows: what mimalloc's large pages give. The variables are read once, as mimalloc
@@ -774,9 +774,10 @@ mod tests {
                 "{item}"
             );
         }
+        let option_start = format!("{MIMALLOC_V2_OPTION} = ");
         let option = include_str!("../Cargo.toml")
             .lines()
-            .find(|line| line.starts_with(&format!("{MIMALLOC_V2_OPTION} = ")))
+            .find(|line| line.starts_with(&option_start))
             .unwrap_or("");
         assert!(option.contains(r#""mimalloc/extended""#), "{option}");
     }
