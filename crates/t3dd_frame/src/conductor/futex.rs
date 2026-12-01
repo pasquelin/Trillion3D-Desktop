@@ -17,7 +17,8 @@ use rustix::time::{ClockId, clock_gettime};
 use t3dd_base::{MonotonicClock, NS_PER_SECOND, Nanos};
 
 use super::waiter::{
-    ConductorWaiter, LatenessWindow, WaitMethod, WaitPrecision, WakeCause, WakeHandle,
+    ConductorWaiter, LatenessReader, LatenessWindow, WaitMethod, WaitPrecision, WakeCause,
+    WakeHandle,
 };
 
 /// The word a futex wait sleeps on: a count of wakes, and whether the conductor sleeps, so
@@ -125,6 +126,10 @@ impl ConductorWaiter for FutexDeadlineWaiter {
 
     fn precision(&self) -> WaitPrecision {
         self.window.precision(WaitMethod::FutexDeadline)
+    }
+
+    fn lateness(&self) -> LatenessReader {
+        self.window.reader(WaitMethod::FutexDeadline)
     }
 }
 

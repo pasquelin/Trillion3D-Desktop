@@ -1,2 +1,223 @@
-//! The settings the commands and the history of the steps read, declared by the lot
-//! frame-L6.
+//! The settings of the blend an output stage plays (`docs/design/frame.md` §9, §3.14): how
+//! long the blend of the interpolation lasts when its case or the display changes. It is a
+//! duration, the same time on screen at any rate, turned into steps of the track whose image
+//! is drawn by its rule `auto`, or a number of steps the author writes. The helpers of the
+//! wait of the conductor under Windows and Xbox, which the host reads when it builds that
+//! wait. And the inscription of every set `frame.*` of the crate, to show them in a host that
+//! runs no conductor.
+
+use t3dd_base::{MS_PER_SECOND, Rate};
+use t3dd_reflect::Reflect;
+use t3dd_settings::{SettingSetDecl, Settings, SettingsBuilder, SettingsError};
+
+use super::{
+    FrameCadenceSettings, FrameClockSourceSettings, FrameFamilyBudgets, FrameFamilySettings,
+    FrameIdleSettings, FrameInterpolationSettings, FrameLockstepSettings, FrameMailboxSettings,
+    FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FramePublishProbeSettings,
+    FramePublishSettings, FrameReloadSettings, FrameServiceSettings, FrameSimSettings,
+    FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
+};
+use crate::step::FRAME_MODULE;
+
+/// The name of the set of keys of `frame.family.*.budget_permille`: one key per family of
+/// systems the host knows. The host declares it, with its families or none, before it
+/// inscribes the sets `frame.*`; a host with no family declares it empty, and shows no budget.
+pub const FAMILY_KEYS: &str = "frame_families";
+
+/// Every set `frame.*` this crate declares, once each, in the order `declare_sets_to_show`
+/// inscribes them: the list a host reads, never copied. A set enters it in the work that
+/// declares it.
+pub static SETTING_SETS: &[&SettingSetDecl] = &[
+    FrameTimeSettings::DECL,
+    FrameTracksSettings::DECL,
+    FramePipelineSettings::DECL,
+    FrameSimSettings::DECL,
+    FrameVariableStepSettings::DECL,
+    FrameLockstepSettings::DECL,
+    FrameMailboxSettings::DECL,
+    FrameClockSourceSettings::DECL,
+    FrameOutputSettings::DECL,
+    FramePacingSettings::DECL,
+    FrameWaitSettings::DECL,
+    FrameFamilySettings::DECL,
+    FrameFamilyBudgets::DECL,
+    FrameReloadSettings::DECL,
+    FrameServiceSettings::DECL,
+    FrameIdleSettings::DECL,
+    FramePublishSettings::DECL,
+    FramePublishProbeSettings::DECL,
+    FrameInterpolationSettings::DECL,
+    FrameInterpolationBlendSettings::DECL,
+    FrameCadenceSettings::DECL,
+    FrameWaitHelperSettings::DECL,
+];
+
+/// Declares every set of `SETTING_SETS` in `builder`, under the module `frame`, and nothing
+/// else, for a host with no conductor and no track: the settings there are checked and shown,
+/// and no value of the scope `track` can be set, for want of a track. A host that runs a
+/// conductor does not call it: it inscribes only the sets whose every setting has a reader at
+/// its scope.
+///
+/// The host declares the set of keys `FAMILY_KEYS` in `builder` before, with the families it
+/// knows, none if it has none: the budget of each family is a setting per key of it.
+///
+/// # Errors
+///
+/// What the builder refuses (a name declared twice, a set of keys not declared before).
+pub fn declare_sets_to_show(builder: &mut SettingsBuilder) -> Result<(), SettingsError> {
+    for decl in SETTING_SETS {
+        builder.add_set(FRAME_MODULE, decl)?;
+    }
+    Ok(())
+}
+
+/// The steps that cover `span_ms` at `rate`, rounded to the nearest (a half up), within
+/// `bounds`: `span_ms × num / (1 000 × den)`. With 67 ms, 8 steps at 120 per second, 4 at
+/// 60, 16 at 240, 10 at 144. The one rule that turns the duration of a blend into steps.
+fn steps_for_span(span_ms: u32, rate: Rate, bounds: core::ops::RangeInclusive<u32>) -> u32 {
+    let per = MS_PER_SECOND * u64::from(rate.den());
+    let product = u64::from(span_ms) * u64::from(rate.num());
+    // One more when the remainder is half the divisor or more: the nearest, a half up.
+    let rest = product % per;
+    let steps = product / per + u64::from(rest >= per - rest);
+    u32::try_from(steps)
+        .unwrap_or(u32::MAX)
+        .clamp(*bounds.start(), *bounds.end())
+}
+
+/// The settings `frame.interpolation.blend_*`: the blend of the instants an output stage
+/// shows when the case of its interpolation or its display changes, so that the image never
+/// jumps.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.interpolation_blend_settings", version = 1, default)]
+#[settings(domain = "frame.interpolation", group = none)]
+pub struct FrameInterpolationBlendSettings {
+    /// How long the blend lasts on screen, whatever the rate of the track: what its empty
+    /// `blend_ticks` turns into steps.
+    #[reflect(range(1..=10_000), unit = "ms")]
+    #[setting(default = 67, machine = none,
+              origin = "to_measure: bench/frame-pipeline (TM-F5: no jump of the instant shown when the case changes, at 60, 120, 144 and 240 per second); the blend of 8 steps at 120 steps a second, the default rate, which it leaves as it was",
+              scope = output, sources = "project", writer = author,
+              takes_effect = next_boundary)]
+    pub blend_span_ms: u32,
+
+    /// The steps the blend lasts. Empty (`{}` in a file, `null` in JSON): the rule `auto`,
+    /// `blend_span_ms` turned into steps of the track whose image is drawn, rounded to the
+    /// nearest, at least one.
+    #[reflect(range(1..=1024), unit = "ticks")]
+    #[setting(default = None, machine = none,
+              origin = "reasoning: empty is the rule auto; a blend is what a person sees pass in time, so it lasts the same time on screen at any rate",
+              scope = output, sources = "project", writer = author,
+              takes_effect = next_boundary)]
+    pub blend_ticks: Option<u32>,
+}
+
+impl FrameInterpolationBlendSettings {
+    /// The steps of the blend for a track at `rate`: `blend_ticks` when written, its rule
+    /// `auto` otherwise.
+    pub fn ticks_at(&self, rate: Rate) -> u32 {
+        self.blend_ticks
+            .unwrap_or_else(|| steps_for_span(self.blend_span_ms, rate, Self::BLEND_TICKS_RANGE))
+    }
+}
+
+/// The settings `frame.wait.helper_*` of the wait with helpers, the way the conductor waits
+/// under Windows and Xbox: the helpers sleep to the deadline and wake the conductor.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.wait_helper_settings", version = 1, default)]
+#[settings(domain = "frame.wait", group = none)]
+pub struct FrameWaitHelperSettings {
+    /// The helper threads of the wait: one sleeps to the deadline under way, a second takes at
+    /// once a deadline brought forward meanwhile.
+    #[reflect(range(1..=4), unit = "count(threads)")]
+    #[setting(default = 2, machine = none,
+              origin = "to_measure: B1, the part Windows of prep-frame-attente; a third helper serves only when two deadlines brought forward follow each other in one sleep",
+              sources = "platform", writer = author,
+              takes_effect = reload(host, reason = "the helpers are made when the host builds the wait"))]
+    pub helper_threads: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{HostKind, HostProfile};
+    use t3dd_settings::{DeclaredKey, SettingsBuilder};
+
+    use super::super::conductor::CONDUCTOR_SETS;
+    use super::super::{FrameFamilyBudgets, PUBLISH_SETS};
+    use super::{FAMILY_KEYS, SETTING_SETS, declare_sets_to_show};
+
+    /// The published list holds each set once, among them every set the conductor reads,
+    /// every set the publication reads and the budgets of the families, and the inscription to
+    /// show them inscribes it whole, and nothing else, once the host has declared its families,
+    /// here none.
+    #[test]
+    fn sets_to_show_are_all_declared() {
+        // A host with no family: the keys of the budgets, declared empty.
+        let families: &[DeclaredKey] = &[];
+        assert_eq!(
+            FrameFamilyBudgets::BUDGET_PERMILLE
+                .decl()
+                .and_then(|setting| setting.keys),
+            Some(FAMILY_KEYS),
+            "the budget of a family is a setting per key of FAMILY_KEYS"
+        );
+        for (rank, set) in SETTING_SETS.iter().enumerate() {
+            let twice = SETTING_SETS
+                .iter()
+                .skip(rank + 1)
+                .any(|other| other.type_name == set.type_name);
+            assert!(!twice, "{} is listed once", set.type_name);
+        }
+        for (set, reader) in CONDUCTOR_SETS
+            .iter()
+            .map(|set| (set, "the conductor"))
+            .chain(PUBLISH_SETS.iter().map(|set| (set, "the publication")))
+            .chain([(&FrameFamilyBudgets::DECL, "the boundary of a step")])
+        {
+            assert!(
+                SETTING_SETS
+                    .iter()
+                    .any(|listed| listed.type_name == set.type_name),
+                "{}, which {reader} reads, is listed",
+                set.type_name
+            );
+        }
+        let frozen = |show: bool| {
+            let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+            builder.declare_keys(FAMILY_KEYS, families);
+            if show && let Err(error) = declare_sets_to_show(&mut builder) {
+                panic!("the sets frame.* are taken: {error}");
+            }
+            match builder.freeze() {
+                Ok((registry, _)) => registry,
+                Err(error) => panic!("the registry of settings freezes: {error}"),
+            }
+        };
+        let registry = frozen(true);
+        for set in SETTING_SETS {
+            assert!(
+                registry.current(set, None).is_some(),
+                "{} inscribed",
+                set.type_name
+            );
+        }
+        // Beside what a registry declares by itself, the settings of the list, no other: a
+        // setting per key once per key the host declared, none here.
+        let listed: usize = SETTING_SETS
+            .iter()
+            .flat_map(|set| set.settings)
+            .map(|setting| match setting.keys {
+                Some(keys) => {
+                    assert_eq!(keys, FAMILY_KEYS, "{} has its keys", setting.name);
+                    families.len()
+                }
+                None => 1,
+            })
+            .sum();
+        assert_eq!(
+            registry.decl_index().len(),
+            frozen(false).decl_index().len() + listed,
+            "nothing inscribed beyond the list"
+        );
+    }
+}

@@ -7,13 +7,19 @@ use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::GpuAdapterInfo;
+use crate::reference::memory::{ReferenceRing, objects_of};
+use crate::reference::retire::ReferenceObjects;
 use crate::system::find_adapter;
 
 /// A device of the reference backend: the adapter it simulates, the capabilities it was
 /// opened with and the options it read. Each holds its own state; nothing is shared between
 /// two of them.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ReferenceDevice {
+    /// Its native objects, their counters and their cases: given back before its own state.
+    pub(super) objects: ReferenceObjects,
+    /// Its upload ring.
+    pub(super) ring: ReferenceRing,
     adapter: AdapterId,
     capabilities: GpuCapabilities,
     runtime: Option<RuntimeConstraints>,
@@ -50,7 +56,10 @@ pub(super) fn open(
     options: &DeviceOptions,
 ) -> Result<Box<dyn DeviceBackend>, GpuError> {
     find_adapter(adapters, adapter)?;
+    let (objects, ring) = objects_of(capabilities, &options.objects)?;
     Ok(Box::new(ReferenceDevice {
+        objects,
+        ring,
         adapter,
         capabilities: *capabilities,
         runtime: options.runtime.clone(),

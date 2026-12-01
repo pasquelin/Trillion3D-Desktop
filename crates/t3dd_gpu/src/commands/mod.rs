@@ -4,6 +4,8 @@
 //! command that asks something of the module writes it in that state and asks its service,
 //! and the module does the work at node S3 of the same lot (`RunningModule::serve`).
 
+pub(crate) mod memory;
+pub(crate) mod queue;
 pub(crate) mod status;
 
 use std::sync::Arc;

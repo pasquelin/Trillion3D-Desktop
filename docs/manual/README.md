@@ -24,6 +24,7 @@ Each work package adds the pages for what it ships.
 | [Input](input.md) | choose the module, read the devices from a terminal, the events of the devices and of the rings, inject keys, touches and texts, the focus of the process, the settings that matter |
 | [Following the engine from an AI agent](mcp.md) | the topics of events as MCP resources: list, read, subscribe at both revisions, be told when they change, the settings `mcp.*` of the subscriptions |
 | [The settings host](settings-host.md) | serve every setting of the engine to an MCP client from a program without a window: launch it, read and write a setting, what takes effect when |
+| [The engine's allocator](allocator.md) | choose the global allocator per target, the one line that installs it, read back which one runs, its version and statistics, and where these are unavailable |
 
 ## What belongs here
 

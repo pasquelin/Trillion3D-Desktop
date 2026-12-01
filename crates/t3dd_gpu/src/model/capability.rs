@@ -26,6 +26,10 @@ pub struct GpuLimits {
     pub max_group_threads: u32,
     /// The size of one descriptor of the resource table, in bytes, where the API gives one.
     pub descriptor_bytes: u32,
+    /// The step a slice of the upload ring is aligned on, at least 1, not always a power of
+    /// two: the smallest that makes a slice the valid source of any copy the realization
+    /// takes; its `upload_write` applies this same value.
+    pub upload_align_bytes: u32,
 }
 
 /// The memory of an adapter, read at the listing.
