@@ -307,6 +307,8 @@ struct Texts {
     counts: String,
     camera: String,
     items: String,
+    /// What the bubble of the scene of the header says: the file of the scene open.
+    scene_tip: String,
 }
 
 /// The open window and what draws into it. The presenter is first, so that the surface ends
@@ -2350,6 +2352,7 @@ impl Running {
             }),
             log: self.log_tip(),
             bar: self.bar_tip(),
+            scene: &self.texts.scene_tip,
         }
     }
 
@@ -2475,6 +2478,7 @@ impl Running {
         self.language = asked;
         self.layer_stale = true;
         self.woken = true;
+        self.texts.scene_tip.clear();
         self.window.set_title(TITLE.text(asked));
         match SystemMenu::install(asked, &self.session.editor) {
             Ok(menu) => self.system_menu = menu,
@@ -3818,7 +3822,7 @@ impl Running {
                 .map_or(Cursor::Default, widgets::Select::cursor),
             Hit::Inert(_) | Hit::Refused(_) => Cursor::NotAllowed,
             // A name read: the arrow, as the column of names of the web.
-            Hit::Name(_) => Cursor::Default,
+            Hit::Name(_) | Hit::Scene => Cursor::Default,
             Hit::Act(_)
             | Hit::Fold(_)
             | Hit::LibraryKinds
@@ -3834,6 +3838,15 @@ impl Running {
     fn write_texts(&mut self, now: Instant) {
         let language = self.language;
         let texts = &mut self.texts;
+        // The bubble of the scene of the header: its file; written again only once the language
+        // changed (which empties it).
+        if texts.scene_tip.is_empty() {
+            labels::fill(
+                &mut texts.scene_tip,
+                Label::OpenSceneHint.text(language),
+                &[panels::SCENE_FILE],
+            );
+        }
         if now - self.readout_since >= READOUT_PERIOD || texts.readout.is_empty() {
             texts.readout.clear();
             let seconds = self.readout_total.as_secs_f64();
@@ -3929,6 +3942,7 @@ impl Running {
                 counts: String::new(),
                 camera: String::new(),
                 items: String::new(),
+                scene_tip: String::new(),
             },
         );
         self.layer.fill(
@@ -4197,6 +4211,7 @@ impl App {
                 counts: text_bytes(),
                 camera: text_bytes(),
                 items: text_bytes(),
+                scene_tip: text_bytes(),
             },
             project: Project::read(&self.options.project),
             log: Log::new(),
@@ -6393,6 +6408,8 @@ struct TipSources<'a> {
     log: Option<(widgets::Rect, &'a str)>,
     /// The search of the bar of a collection under the pointer, and the place of its bar.
     bar: Option<(widgets::Rect, u8)>,
+    /// What the bubble of the scene of the header says.
+    scene: &'a str,
 }
 
 /// The bubble of the search of the bar of place `place`: its name, and what it finds.
@@ -6438,6 +6455,15 @@ fn tip_asked(
     }
     let hit = sources.ui.hovered?;
     let anchor = sources.ui.rect_of(hit)?;
+    // The scene of the header: its file, and what its mark says.
+    if hit == Hit::Scene {
+        let tip = widgets::Tip {
+            name: "",
+            shortcut: "",
+            explains: sources.scene,
+        };
+        return Some((anchor.control(), widgets::Placement::Bottom, tip, false));
+    }
     let (name, shortcut, explains) = tip_of(hit)?;
     let language = sources.language;
     let tip = widgets::Tip {
@@ -6540,6 +6566,18 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
         Hit::Act(action @ Action::ClearHistory) => {
             (action.label(), None, Some(Label::HistoryClearHelp))
         }
+        // The button of the header that fills the screen, or gives it back.
+        Hit::Act(Action::Fullscreen(fill)) => (
+            if fill {
+                Label::HeaderFullscreen
+            } else {
+                Label::HeaderExitFullscreen
+            },
+            None,
+            None,
+        ),
+        // The chooser of the project: what its menu offers.
+        Hit::Project => (Label::ProjectSwitchHint, None, None),
         Hit::Act(action) => (action.label(), command::shortcut(action), None),
         Hit::Inert(_) => (Label::NotYet, None, None),
         // A control greyed for now: why.
@@ -6592,6 +6630,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Status(_)
         | Hit::Inert(_)
         | Hit::Refused(_)
+        | Hit::Scene
         | Hit::Name(_) => {}
         Hit::LogShowAll => running.show_all_log(),
         Hit::Fold(fold) => {
@@ -7124,6 +7163,35 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bubbles_of_the_header_are_the_web_editor_s_words() {
+        let words = |hit: Hit| tip_of(hit).map(|(name, _, _)| name.text(Language::French));
+        assert_eq!(
+            words(Hit::Act(Action::Fullscreen(true))),
+            Some("Plein écran")
+        );
+        assert_eq!(
+            words(Hit::Act(Action::Fullscreen(false))),
+            Some("Quitter le plein écran")
+        );
+        assert_eq!(
+            words(Hit::Project),
+            Some("Ouvrir un autre projet de cette machine, ou en créer un")
+        );
+        let mut scene = String::new();
+        labels::fill(
+            &mut scene,
+            Label::OpenSceneHint.text(Language::French),
+            &[panels::SCENE_FILE],
+        );
+        assert_eq!(
+            scene,
+            "La scène ouverte : Scenes/Main.scene.json. Un point orange après son nom dit \
+             qu’elle a des modifications non enregistrées."
+        );
+        assert!(tip_of(Hit::Scene).is_none(), "its words are its file's");
+    }
 
     #[test]
     fn the_button_that_clears_the_history_says_what_it_forgets_or_why_it_is_greyed() {

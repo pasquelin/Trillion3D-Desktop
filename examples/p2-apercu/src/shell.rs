@@ -537,6 +537,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         Tool::default(),
     );
     let mut right = settings.x - paint.p(theme::GAP);
+    let scene_end = right;
     let (between, glyph_gap) = (
         paint.p(theme::HEADER_SPACES.0),
         paint.p(theme::HEADER_SPACES.1),
@@ -555,6 +556,11 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         (right, row),
         state.scene,
         (Icon::Scene, theme::TINT_SCENE),
+    );
+    // Its glyph, its name and its mark: its bubble says its file.
+    paint.note(
+        Rect::new(right, row.y, scene_end - right, row.height),
+        Hit::Scene,
     );
     right -= between;
     // The chooser of the project, a flat button of the title bar with the glyph of a folder,

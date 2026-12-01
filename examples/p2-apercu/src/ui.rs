@@ -171,6 +171,8 @@ pub(crate) enum Hit {
     /// The name of a line of property cut in its column: it does nothing; its tooltip is its
     /// whole name.
     Name(Label),
+    /// The scene open, named in the header: it does nothing; its tooltip says its file.
+    Scene,
     /// A control that cannot be played now, though the engine has it (nothing to clear): it does
     /// nothing; its tooltip says why.
     Refused(Label),
