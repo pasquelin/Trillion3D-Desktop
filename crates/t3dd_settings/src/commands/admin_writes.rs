@@ -11,12 +11,15 @@
 
 use t3dd_command::{CommandError, Effect, Grants, Registry};
 
+use crate::codes;
 use crate::commands::answer::{catalog, failure};
 use crate::commands::catalog::SettingsCatalog;
 use crate::commands::forms::{
     FactArg, FactClearArgs, FactSimulateArgs, ImportArgs, NamedValue, NamesArgs, PlatformClearArgs,
     PlatformSetArgs, ProjectSetArgs, SaveArgs, SetArgs,
 };
+use crate::index::{Lookup, SettingKey};
+use crate::registry::SettingsRegistry;
 
 /// What the arguments of a write name, which a setting marked `admin` may be among.
 #[derive(Clone, Copy)]
@@ -267,6 +270,40 @@ pub(crate) fn names(args: &NamesArgs) -> MarkedTargets<'_> {
         prefix: args.prefix.as_deref(),
         all: args.all,
     }
+}
+
+/// Refuses a value a command would write in a profile for a setting kept out of the profiles
+/// (`SettingsRegistry::kept_out_of_profiles`), `name` as the call gives it: for every caller,
+/// one with the scope `admin` too; it is no confirmation, nothing is written.
+pub(crate) fn admitted_in_a_profile(
+    registry: &SettingsRegistry,
+    key: SettingKey,
+    name: &str,
+) -> Result<(), CommandError> {
+    if !registry.kept_out_of_profiles(key) {
+        return Ok(());
+    }
+    Err(failure(
+        codes::PROFILE_ADMIN_SETTING,
+        format!(
+            "{name}: marked admin, it takes no value from a profile; write it in the player's file, the session, with --set or by a command"
+        ),
+    ))
+}
+
+/// The refusal of the plan of a command that writes `values` in a profile: the first value
+/// whose setting is kept out of the profiles, as the call itself refuses it. A name that is
+/// no setting is the call's to refuse.
+pub(crate) fn values_admitted_in_a_profile(
+    registry: &SettingsRegistry,
+    values: &[NamedValue],
+) -> Result<(), CommandError> {
+    for given in values {
+        if let Lookup::Found { key, .. } = registry.decl_index().lookup(&given.name) {
+            admitted_in_a_profile(registry, key, &given.name)?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether `grants` hold the class `effect`: `Ok(false)` granted, `Ok(true)` under

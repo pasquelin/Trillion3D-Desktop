@@ -306,19 +306,26 @@ impl SettingsRegistry {
         })
     }
 
-    /// Why a value of a profile is refused, if it is: a setting marked `admin`, which takes no
-    /// value from a profile; outside the group of its selector, a selector set by a free
-    /// profile, or a value its setting does not admit.
+    /// Whether `key` takes no value from a profile: a setting marked `admin`, for every caller,
+    /// one with the scope `admin` too. The one rule the reading of the profiles and the
+    /// commands that write a profile both ask.
+    pub(crate) fn kept_out_of_profiles(&self, key: SettingKey) -> bool {
+        self.info(key).is_some_and(|info| info.decl.admin)
+    }
+
+    /// Why a value of a profile is refused, if it is: a setting kept out of the profiles;
+    /// outside the group of its selector, a selector set by a free profile, or a value its
+    /// setting does not admit.
     fn check_profile_value(
         &mut self,
         key: SettingKey,
         group: Option<&'static str>,
         value: &mut EntryValue,
     ) -> Option<t3dd_base::ErrorCode> {
-        let info = self.info(key)?;
-        if info.decl.admin {
+        if self.kept_out_of_profiles(key) {
             return Some(codes::PROFILE_ADMIN_SETTING);
         }
+        let info = self.info(key)?;
         match group {
             Some(group) if info.group != GroupName::Named(group) => {
                 return Some(codes::PROFILE_OUTSIDE_GROUP);

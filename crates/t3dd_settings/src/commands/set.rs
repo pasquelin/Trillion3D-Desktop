@@ -75,7 +75,7 @@ pub mod commands {
     use crate::commands::admin_writes::{
         MarkedTargets, fact_clear_check, fact_simulate_check, file_clear_check, import_check,
         names, platform_clear_check, platform_set_check, project_set_check, save_check, saved,
-        session_clear_check, session_set_check, user_set_check,
+        session_clear_check, session_set_check, user_set_check, values_admitted_in_a_profile,
     };
     use crate::commands::answer::{
         catalog, failure, no_service, read_service, search as published_search,
@@ -208,12 +208,20 @@ pub mod commands {
         codes::PLATFORM_NOT_LISTED,
         codes::FACT_UNKNOWN
     ];
+    /// The refusals of a write of a profile, those of a file of the author, then `$more`.
+    macro_rules! profile_codes {
+        ($($more:path),* $(,)?) => {
+            author_codes![
+                codes::PROFILE_EXISTS, codes::PROFILE_OUTSIDE_GROUP, codes::PROFILE_IN_USE,
+                $($more),*
+            ]
+        };
+    }
+
     /// A write of a profile.
-    const AUTHOR_PROFILE: &[&ErrorCode] = author_codes![
-        codes::PROFILE_EXISTS,
-        codes::PROFILE_OUTSIDE_GROUP,
-        codes::PROFILE_IN_USE
-    ];
+    const AUTHOR_PROFILE: &[&ErrorCode] = profile_codes![];
+    /// A write of the values of a profile, which refuses a setting kept out of the profiles.
+    const AUTHOR_PROFILE_VALUES: &[&ErrorCode] = profile_codes![codes::PROFILE_ADMIN_SETTING];
 
     /// The answer of the `persist` handlers of `setting.user.set`, `user.clear` and
     /// `user.create`, which are never called: the macro asks a handler of a `persist` command,
@@ -1254,7 +1262,7 @@ pub mod commands {
               prepared_at_boundary = profile_create_prepare,
               applied_at_boundary = profile_create_apply,
               example(args = r#"{"selector":"render.level","profile":"ultra","extends":"high"}"#),
-              errors = AUTHOR_PROFILE)]
+              errors = AUTHOR_PROFILE_VALUES)]
     fn profile_create(
         _args: &ProfileWriteArgs,
         result: &mut FileWritten,
@@ -1267,12 +1275,30 @@ pub mod commands {
     #[plan]
     fn profile_create_plan(
         args: &ProfileWriteArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        file_plan(format!(
-            "creates the profile {} of {}",
-            args.profile, args.selector
-        ))
+        profile_plan(
+            args,
+            ctx,
+            format!("creates the profile {} of {}", args.profile, args.selector),
+        )
+    }
+
+    /// The plan of a write of the values of a profile: refused as the call refuses a value
+    /// whose setting is kept out of the profiles, read on the service the lot lends at S2 (a
+    /// dry run); `summary` otherwise, and at the gate, where no service is lent (the call is
+    /// checked again when it runs).
+    fn profile_plan(
+        args: &ProfileWriteArgs,
+        ctx: &ObserveCtx<'_>,
+        summary: String,
+    ) -> Result<Plan, CommandError> {
+        if let Ok(admitted) = ctx.with_module_state::<SettingsService, _>(|service| {
+            values_admitted_in_a_profile(service.registry(), &args.values)
+        }) {
+            admitted?;
+        }
+        file_plan(summary)
     }
 
     fn profile_create_prepare(
@@ -1297,7 +1323,7 @@ pub mod commands {
               prepared_at_boundary = profile_set_prepare,
               applied_at_boundary = profile_set_apply,
               example(args = r#"{"selector":"render.level","profile":"high","values":[{"name":"setting.list_page_size","value":"20"}]}"#),
-              errors = AUTHOR_PROFILE)]
+              errors = AUTHOR_PROFILE_VALUES)]
     fn profile_set(
         _args: &ProfileWriteArgs,
         result: &mut FileWritten,
@@ -1310,12 +1336,13 @@ pub mod commands {
     #[plan]
     fn profile_set_plan(
         args: &ProfileWriteArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        file_plan(format!(
-            "changes the profile {} of {}",
-            args.profile, args.selector
-        ))
+        profile_plan(
+            args,
+            ctx,
+            format!("changes the profile {} of {}", args.profile, args.selector),
+        )
     }
 
     fn profile_set_prepare(

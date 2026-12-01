@@ -197,7 +197,9 @@ there (a host without a window, a CI), the call waits `confirmation.ttl_ms`, the
 
 A setting marked admin takes no value from a profile: the line of a profile that sets one is
 refused when the profiles are read (`setting.profile_admin_setting`, which
-`setting.profile.check` lists) and kept as refused; its value is written in the player's file,
+`setting.profile.check` lists) and kept as refused; `setting.profile.create` and
+`setting.profile.set` refuse such a value with the same code, their dry runs too, for every
+caller, one with `admin` included, and write nothing. Its value is written in the player's file,
 the session, `--set` or by a command. A script that holds such a write, called without
 `admin`, is refused before anything plays: call that write alone, and a person confirms it.
 

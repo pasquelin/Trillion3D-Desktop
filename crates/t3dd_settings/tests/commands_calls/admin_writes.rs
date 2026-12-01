@@ -525,6 +525,36 @@ fn a_marked_setting_takes_no_value_from_a_profile() -> Outcome {
     assert_eq!(chosen.status, Status::Done, "{chosen:?}");
     assert_eq!(state(&mut host, COUNT)?.0, "3");
     assert_eq!(state(&mut host, FOLDER)?, before);
+    // The person, with `admin`, writes the marked setting in a new free profile, then in the
+    // free profile that exists: each is refused, in a dry run too, and no file changes.
+    let folder = json!([{"name": FOLDER, "value": "\"elsewhere\""}]);
+    let writes = [
+        (
+            "setting.profile.create",
+            json!({"selector": "calls.turbo", "profile": "turbo", "values": folder}),
+        ),
+        (
+            "setting.profile.set",
+            json!({"selector": "calls.night", "profile": "night", "values": folder}),
+        ),
+    ];
+    let files = host.storage.snapshot();
+    for (name, args) in &writes {
+        let args = args.to_string();
+        let dry = host.run_dry(name, &args);
+        assert_eq!(
+            dry.error_code(),
+            Some(t3dd_settings::codes::PROFILE_ADMIN_SETTING),
+            "{name}, dry run: {dry:?}"
+        );
+        let refused = host.run(name, &args);
+        assert_eq!(
+            refused.error_code(),
+            Some(t3dd_settings::codes::PROFILE_ADMIN_SETTING),
+            "{name}: {refused:?}"
+        );
+        assert!(host.storage.snapshot() == files, "{name}: no file written");
+    }
     Ok(())
 }
 
