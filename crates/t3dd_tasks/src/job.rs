@@ -1030,6 +1030,16 @@ pub(crate) fn drop_left(shared: &Shared) {
     }
 }
 
+/// A step that answered `Continue` reads the stop written: it does not post its job again, and
+/// takes it back from its place to let it go — what it guards gives its outcome as it drops —,
+/// unless the walk of the stop took it first; the place is left as that walk leaves it. Once per
+/// job, at the stop.
+#[cold]
+#[inline(never)]
+fn let_go_at_the_stop(held: &JobPlace) {
+    drop(held.work.pop());
+}
+
 /// Puts `work` back in its place, empty while its step ran: never refused.
 fn put_work(held: &JobPlace, work: Work) {
     let kept = held.work.push(work).is_ok();
@@ -1217,7 +1227,16 @@ pub(crate) fn run_step(
             match step {
                 JobStep::Continue => {
                     put_work(held, Work::Stepped(job));
-                    requeue(shared, held, place, generation, tell);
+                    // Facing a stop that does not wait, whose walk of the places may have passed
+                    // already (§3.13): the job put back, a barrier, then the stop read. Of the
+                    // two barriers one comes first: the walk finds the job, or the step reads the
+                    // stop and lets the job go itself.
+                    core::sync::atomic::fence(Ordering::SeqCst);
+                    if shared.stopping.load(Ordering::Relaxed) {
+                        let_go_at_the_stop(held);
+                    } else {
+                        requeue(shared, held, place, generation, tell);
+                    }
                 }
                 JobStep::Done => {
                     drop(job);

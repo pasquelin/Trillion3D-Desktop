@@ -13,11 +13,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use l2_common::{one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::{ModuleName, NanoDuration, Nanos};
+use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, Family, GraphError,
-    NativeThreads, NoThreads, OsThreadId, ParticipantIndex, PerfHintSink, PerfHintState, PortId,
-    RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, TaskContext, TaskError, TaskKind,
-    TaskPayload, TaskSettings, TaskTraits, ThreadProvider, TimerSpec, WaitReport,
+    JobTraits, NativeThreads, NoThreads, OsThreadId, ParticipantIndex, PerfHintSink, PerfHintState,
+    PortId, RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, SteppedJob, TaskContext,
+    TaskError, TaskKind, TaskPayload, TaskSettings, TaskTraits, ThreadProvider, TimerSpec,
+    WaitReport,
 };
 
 /// The tests that stop a scheduler without a wait, one at a time: each reads the lines of the
@@ -982,6 +984,87 @@ fn a_panic_out_of_a_wait_gives_its_search_back() {
         );
         release.store(true, Ordering::Release);
         assert!(matches!(sleeper.join(), Ok(Ok(WaitReport::Done))));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A job in steps whose step waits for the test to let it go, then goes on; it holds a handle
+/// of its scheduler — the cycle a job of the registry makes — and notes its drop.
+struct HeldStep {
+    began: Arc<AtomicBool>,
+    release: Arc<AtomicBool>,
+    dropped: Arc<AtomicBool>,
+    _scheduler: Arc<Scheduler>,
+}
+
+impl SteppedJob for HeldStep {
+    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        self.began.store(true, Ordering::Release);
+        let _ = until(|| self.release.load(Ordering::Acquire));
+        JobStep::Continue
+    }
+}
+
+impl Drop for HeldStep {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::Release);
+    }
+}
+
+/// A step that runs through a stop that does not wait — asked by a task the test thread runs —
+/// answers `Continue` once the stop passed: it posts its job no more and lets it go, so that its
+/// drop gives its outcome, and every thread of the scheduler ends.
+#[test]
+fn a_step_running_through_a_stop_that_does_not_wait_gives_its_outcome() {
+    within(|| {
+        let (scheduler, bodies) = counted(&workers(1, 1))?;
+        let (began, release, dropped) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let _released = Released(Arc::clone(&release));
+        scheduler.job_spawner().spawn_job(
+            Box::new(HeldStep {
+                began: Arc::clone(&began),
+                release: Arc::clone(&release),
+                dropped: Arc::clone(&dropped),
+                _scheduler: Arc::clone(&scheduler),
+            }),
+            JobTraits {
+                priority: JobPriority::Normal,
+                blocking: false,
+            },
+        )?;
+        assert!(until(|| began.load(Ordering::Acquire)));
+        let mut me = scheduler.attach_current_thread(
+            AttachedRole::Participant("stopper"),
+            CoreOccupancy::Sleeping,
+        )?;
+        let stopper = Arc::clone(&scheduler);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let noted = Arc::clone(&stopped);
+        scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(move |_| {
+                let _ = stopper.stop_here();
+                noted.store(true, Ordering::Release);
+            }),
+        )?;
+        assert!(until(|| {
+            let _ = me.pump(NanoDuration(u64::MAX));
+            stopped.load(Ordering::Acquire)
+        }));
+        drop(me);
+        release.store(true, Ordering::Release);
+        assert!(
+            until(|| dropped.load(Ordering::Acquire)),
+            "the job of the step was never let go"
+        );
+        drop(scheduler);
+        assert!(bodies.all_ended(), "a thread of the scheduler never ended");
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
