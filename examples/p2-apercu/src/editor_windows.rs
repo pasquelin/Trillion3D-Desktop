@@ -1201,7 +1201,9 @@ impl EditorWindow {
         modules: &[bool],
         main: MainThreadMarker,
     ) -> Result<(), String> {
-        self.pane.begin(gpu, main)?;
+        if !self.pane.begin(gpu, main)? {
+            return Ok(());
+        }
         let layout = self.layout(text, look);
         let bounds = self.pane.bounds();
         let tile_side = theme::px(theme::TEMPLATE_TILE, look.scale);

@@ -165,7 +165,9 @@ impl PickerWindow {
         (field, words): (&mut ColorField, (&str, &str)),
         main: MainThreadMarker,
     ) -> Result<(), String> {
-        self.pane.begin(gpu, main)?;
+        if !self.pane.begin(gpu, main)? {
+            return Ok(());
+        }
         let size = self.content_size(look);
         self.content.resize(
             u32::try_from(size.0).unwrap_or(0),

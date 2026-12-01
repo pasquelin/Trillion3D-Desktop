@@ -9,7 +9,6 @@
 //!
 //! A pane draws only when what it shows changed ([`Pane::stale`]); at rest it asks nothing.
 
-use raw_window_handle::HasWindowHandle;
 use t3dd_metal_bridge::{LayerExtent, MainThreadMarker};
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event_loop::ActiveEventLoop;
@@ -162,11 +161,8 @@ impl Pane {
             width: size.width.max(1),
             height: size.height.max(1),
         };
-        let handle = window
-            .window_handle()
-            .map_err(|error| format!("the handle of a window of the system: {error}"))?;
         let pixels = pixel_count(extent.width, extent.height);
-        let presenter = Presenter::new(gpu, &handle, extent, pixels, main)?;
+        let presenter = Presenter::new(gpu, &window, extent, pixels, main)?;
         Ok(Self {
             window,
             presenter,
@@ -194,9 +190,25 @@ impl Pane {
         widgets::Rect::new(0, 0, i64::from(size.width), i64::from(size.height))
     }
 
-    /// Readies its canvas at the size of the window (its surface follows a change of size); the
-    /// caller draws into it, then calls [`Self::present`]. Off the image when the size changed.
-    pub(crate) fn begin(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
+    /// Asks the system to draw it when it is `wanted` (stale and shown) and its display link holds
+    /// an image; the link runs while it is wanted, paused otherwise. Nothing waits: without an
+    /// image yet, the link wakes the loop when it has one. On the main thread.
+    pub(crate) fn follow_link(
+        &mut self,
+        wanted: bool,
+        main: MainThreadMarker,
+    ) -> Result<(), String> {
+        if self.presenter.ask(wanted, main)? && wanted {
+            self.window.request_redraw();
+        }
+        Ok(())
+    }
+
+    /// Readies its canvas at the size of the window (its surface follows a change of size), if
+    /// its display link holds an image to present it in: the caller then draws into it and calls
+    /// [`Self::present`]. Without one, nothing is drawn, it stays stale, drawn once the link
+    /// gives one: nothing waits. Off the image when the size changed.
+    pub(crate) fn begin(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<bool, String> {
         let size = self.window.inner_size();
         let extent = LayerExtent {
             width: size.width.max(1),
@@ -205,9 +217,13 @@ impl Pane {
         if extent != self.presenter.extent() {
             self.presenter.resize(gpu, extent, main)?;
         }
+        if !self.presenter.ask(true, main)? {
+            self.stale = true;
+            return Ok(false);
+        }
         let extent = self.presenter.extent();
         self.canvas.resize(extent.width, extent.height);
-        Ok(())
+        Ok(true)
     }
 
     /// Presents what its canvas holds; it is no longer stale once presented.

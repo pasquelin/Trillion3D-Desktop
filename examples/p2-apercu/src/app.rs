@@ -13,7 +13,6 @@ use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
 
-use raw_window_handle::HasWindowHandle;
 use t3dd_metal_bridge::{ApiPath, LayerExtent, MainThreadMarker, main_thread};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
@@ -142,11 +141,12 @@ const MILLI: f32 = 1000.0;
 const DEGREES: f32 = 180.0 / std::f32::consts::PI;
 
 /// What wakes the loop besides the window: a row of the bar of menus of the system, a world made
-/// on its thread.
+/// on its thread, a display link that holds an image for a window that wants one.
 #[derive(Debug)]
 pub(crate) enum Wake {
     Menu(muda::MenuEvent),
     WorldMade,
+    Link,
 }
 
 /// Runs the preview: reads the command line, opens the window, runs its loop until it closes.
@@ -176,8 +176,8 @@ pub(crate) fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // At rest the loop waits for an event; it turns without waiting only while something asks
-    // for images (`about_to_wait`).
+    // The loop waits for an event; while something asks for images, the display link of the
+    // window wakes it at each refresh of the screen (`about_to_wait`).
     event_loop.set_control_flow(ControlFlow::Wait);
     let events = match EventsLog::open(options.events_log.as_deref(), Instant::now()) {
         Ok(events) => events,
@@ -1131,9 +1131,8 @@ impl Running {
                 bring_front(&window.pane.window, self.quiet);
             }
             window.lie_over(active);
-            if window.pane.stale {
-                window.pane.window.request_redraw();
-            }
+            let wanted = window.pane.stale;
+            window.pane.follow_link(wanted, main_marker()?)?;
         }
         Ok(())
     }
@@ -1370,7 +1369,9 @@ impl Running {
         let (Some(pane), Some(config)) = (self.settings_pane.as_mut(), self.config.as_mut()) else {
             return Ok(());
         };
-        pane.begin(&mut self.gpu, main_marker()?)?;
+        if !pane.begin(&mut self.gpu, main_marker()?)? {
+            return Ok(());
+        }
         let bounds = pane.bounds();
         config.resize(bounds, &self.text, &self.inputs.look);
         config.draw(&mut pane.canvas, (&self.text, &self.inputs.look));
@@ -1600,7 +1601,7 @@ impl Running {
         let opener = opener_of(&self.window, self.settings_pane.as_ref(), from_settings);
         self.surface
             .follow((event_loop, &mut self.gpu, main), opener, asked)?;
-        self.surface.request();
+        self.surface.request(main)?;
         // The submenu open from a line of the list, from the same window, at the right of the
         // list where it was placed.
         let sub = match (self.surface.owner(), self.surface.placed()) {
@@ -1612,7 +1613,7 @@ impl Running {
         let opener = opener_of(&self.window, self.settings_pane.as_ref(), from_settings);
         self.sub_surface
             .follow((event_loop, &mut self.gpu, main), opener, sub)?;
-        self.sub_surface.request();
+        self.sub_surface.request(main)?;
         // The bubble of help of the control under the pointer, once it has rested there; while a
         // list or a menu is open over the content, only that of the line of a menu under the
         // pointer that has one.
@@ -1642,8 +1643,7 @@ impl Running {
                 opener,
                 shown.map(|surface| (Owner::Tip, surface)),
             )?;
-            self.tip_surface.request();
-            return Ok(());
+            return self.tip_surface.request(main);
         }
         let asked = match self.surface.owner() {
             None => tip_asked(self.tip_sources()),
@@ -1667,8 +1667,7 @@ impl Running {
             opener,
             shown.map(|(asked, _)| asked),
         )?;
-        self.tip_surface.request();
-        Ok(())
+        self.tip_surface.request(main)
     }
 
     /// The clock the controls read: the milliseconds since the opening.
@@ -4408,7 +4407,9 @@ impl App {
             .create_window(hidden_until_ready(attributes))
             .map_err(|error| format!("the window: {error}"))?;
         let adapter = presenter::choose_adapter()?;
-        let mut gpu = Gpu::open(&adapter)?;
+        let linked = self.proxy.clone();
+        let waker = presenter::LinkWaker::start(move || linked.send_event(Wake::Link).is_ok())?;
+        let mut gpu = Gpu::open(&adapter, waker)?;
         let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
         let largest_pixels = event_loop
@@ -4420,10 +4421,7 @@ impl App {
             .max()
             .unwrap_or_default()
             .max(pixel_count(extent.width, extent.height));
-        let handle = window
-            .window_handle()
-            .map_err(|error| format!("the handle of the window: {error}"))?;
-        let presenter = Presenter::new(&mut gpu, &handle, extent, largest_pixels, main)?;
+        let presenter = Presenter::new(&mut gpu, &window, extent, largest_pixels, main)?;
         let period_ms = screen_period_ms(&window);
         let rate_hz = window
             .current_monitor()
@@ -4571,6 +4569,16 @@ impl App {
                 .presenter
                 .resize(&mut running.gpu, extent, main_marker()?)?;
             running.layer_stale = true;
+        }
+        // The display link holds no image yet: nothing is composed and nothing waits; the image
+        // is drawn when the link gives one, its link woken for it.
+        if on_screen && !running.presenter.ask(true, main_marker()?)? {
+            running.woken = true;
+            running.readout.refresh |= !counted;
+            running.events.fact(format_args!(
+                "main: image by {cause} waits for the display link"
+            ));
+            return Ok(());
         }
         let now = Instant::now();
         running.write_texts(now);
@@ -5409,10 +5417,10 @@ impl App {
                     pane.cursor = None;
                 }
             }
-            // The system gave the window another size: its content is drawn again at it.
+            // The system gave the window another size: its content is drawn again at it, once its
+            // display link holds an image (`follow_surfaces`, each turn).
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 running.host(level).touch();
-                running.host(level).request();
             }
             WindowEvent::MouseInput {
                 state,
@@ -7007,16 +7015,22 @@ impl ApplicationHandler<Wake> for App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        running.woken = true;
         match wake {
+            // A display link has an image: the windows that want one are drawn in this turn
+            // (`about_to_wait`); it asks no image by itself.
+            Wake::Link => running.gpu.link_turn_taken(),
             Wake::Menu(event) => {
+                running.woken = true;
                 running.events.fact(format_args!(
                     "system menu: row {} taken by the loop",
                     event.id.0
                 ));
                 running.menu_event(&event);
             }
-            Wake::WorldMade => running.events.fact(format_args!("a world was made")),
+            Wake::WorldMade => {
+                running.woken = true;
+                running.events.fact(format_args!("a world was made"));
+            }
         }
     }
 
@@ -7316,6 +7330,43 @@ impl ApplicationHandler<Wake> for App {
                 running.readout.refresh = true;
             }
         }
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let live = running.live_reason().is_some() || testing;
+        let wanted = wants_image(running.woken, live, running.composes(testing));
+        let showing = running.showing();
+        // The window of settings and the other windows draw only when what they show changed,
+        // the main window when an image is wanted; each once its display link holds an image,
+        // which wakes the loop when it comes. Nothing waits for one; at rest every link is paused.
+        let linked = main_marker().and_then(|main| {
+            if let Some(pane) = running.settings_pane.as_mut() {
+                let stale = pane.stale;
+                pane.follow_link(stale, main)?;
+            }
+            for window in &mut running.windows {
+                let stale = window.pane.stale;
+                window.pane.follow_link(stale, main)?;
+            }
+            running.presenter.ask(wanted && showing, main)
+        });
+        let ready = match linked {
+            Ok(ready) => ready,
+            Err(message) => {
+                self.fail(event_loop, message);
+                return;
+            }
+        };
+        if wanted && !showing {
+            // Covered while the self-test runs: the system asks no drawing of the window, so the
+            // image the test checks is composed here, and presented nowhere.
+            event_loop.set_control_flow(ControlFlow::Poll);
+            self.draw_or_fail(event_loop);
+            if !live {
+                self.stats.pause();
+            }
+            return;
+        }
         let Some(running) = &self.running else {
             return;
         };
@@ -7329,22 +7380,9 @@ impl ApplicationHandler<Wake> for App {
             .into_iter()
             .flatten()
             .min();
-        // The window of settings and the other windows draw only when what they show changed.
-        if let Some(pane) = running.settings_pane.as_ref().filter(|pane| pane.stale) {
-            pane.window.request_redraw();
-        }
-        for window in running.windows.iter().filter(|window| window.pane.stale) {
-            window.pane.window.request_redraw();
-        }
-        let live = running.live_reason().is_some() || testing;
-        if wants_image(running.woken, live, running.composes(testing)) {
-            event_loop.set_control_flow(ControlFlow::Poll);
-            if running.showing() {
+        if wanted {
+            if ready {
                 running.window.request_redraw();
-            } else {
-                // Covered while the self-test runs: the system asks no drawing of the window, so
-                // the image the test checks is composed here.
-                self.draw_or_fail(event_loop);
             }
             if !live {
                 self.stats.pause();
@@ -7366,12 +7404,14 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             self.stats.pause();
-            let until = match (wake, self.deadline) {
-                (Some(wake), Some(deadline)) => Some(wake.min(deadline)),
-                (wake, deadline) => wake.or(deadline),
-            };
-            event_loop.set_control_flow(until.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
         }
+        // The loop waits for an event: one of the window, a display link that holds an image,
+        // the instants above, the end asked.
+        let until = match (wake, self.deadline) {
+            (Some(wake), Some(deadline)) => Some(wake.min(deadline)),
+            (wake, deadline) => wake.or(deadline),
+        };
+        event_loop.set_control_flow(until.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     /// Also reached by Cmd+Q from the menu of the application: the end is written here.
