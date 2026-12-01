@@ -4006,7 +4006,9 @@ impl Running {
         // place.
         if let Some(rect) = zones.properties {
             match under {
-                Some(PanelId::Quality) => panels::quality(&mut paint, rect, &self.session.samples),
+                Some(PanelId::Quality) => {
+                    panels::quality(&mut paint, rect, (&self.session.samples, &self.folds));
+                }
                 Some(PanelId::GameMode) => {
                     panels::game_mode(&mut paint, rect, &self.folds, &mut self.game_scroll);
                 }

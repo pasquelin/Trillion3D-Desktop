@@ -355,33 +355,51 @@ pub(crate) fn empty_panel(
     );
 }
 
-/// Paints the quality of the rendering at `rect` (§3 « Qualité du rendu »): the preset and the
-/// level of each group, as the settings of example hold them; each list opens in a surface of
-/// its own, and a choice is written by the command of the settings.
-pub(crate) fn quality(paint: &mut Paint<'_>, rect: Rect, samples: &crate::sample_data::Samples) {
-    use crate::sample_data::ROWS;
-    let body = paint.panel(rect, (PanelId::Quality, Label::PanelQuality), false, None);
-    let control = paint.p(theme::CONTROL);
-    let inset = paint.p(theme::INSET);
-    let gap = paint.p(theme::GAP);
-    let mut y = body.y + inset;
-    for place in LIST_QUALITY_FIRST..LIST_QUALITY_END {
-        let Some((rank, _)) = list_setting(place) else {
-            continue;
-        };
-        if y + control > body.bottom() {
+/// The sections of the quality of the rendering this preview shows, in the order of the editor of
+/// the style, each with its title and the places of its lists: the preset, then the groups.
+const QUALITY_SECTIONS: [(Label, std::ops::Range<u8>); 2] = [
+    (
+        Label::RowQualityPreset,
+        LIST_QUALITY_FIRST..LIST_QUALITY_FIRST + 1,
+    ),
+    (
+        Label::QualityGroups,
+        LIST_QUALITY_FIRST + 1..LIST_QUALITY_END,
+    ),
+];
+
+/// Paints the quality of the rendering at `rect` (§3 « Qualité du rendu »): its sections that
+/// fold, its button that folds them all; the preset and the level of each group, as the settings
+/// of example hold them; each list opens in a surface of its own, and a choice is written by the
+/// command of the settings.
+pub(crate) fn quality(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    (samples, folds): (&crate::sample_data::Samples, &Folds),
+) {
+    let panel = PanelId::Quality;
+    let body = paint.panel(rect, (panel, Label::PanelQuality), true, None);
+    let mut lines = Lines {
+        panel,
+        area: body,
+        y: body.y + paint.p(4.0),
+        control: paint.p(theme::CONTROL),
+        inset: paint.p(theme::INSET),
+        gap: paint.p(theme::GAP),
+        filter: "",
+        title_holds: true,
+        headed: false,
+    };
+    for (section, (title, places)) in (0..).zip(QUALITY_SECTIONS) {
+        let open = folds.open(panel, section);
+        if !lines.head(paint, (section, title, ""), open, None) {
             return;
         }
-        let Some(title) = ROWS.get(rank).map(|row| row.title) else {
-            continue;
-        };
-        let line = Rect::new(body.x + inset, y, body.width - 2 * inset, control);
-        let room = paint.property(line, title);
-        let chosen = &paint.inputs.list_chosen;
-        let (words, count, chosen) = list_choices(place, paint.language, (samples, chosen));
-        let shown = words[..count].get(chosen).copied().unwrap_or("");
-        paint.list(room, place, shown);
-        y += control + gap;
+        if open {
+            for place in places {
+                lines.setting(paint, place, samples);
+            }
+        }
     }
 }
 
@@ -1991,6 +2009,23 @@ impl Lines<'_> {
 
     /// A line whose value is the list of place `place` the list keeps (the engine does not hold
     /// it yet), as wide as its room: it opens in a surface of its own.
+    /// A line of a setting of example chosen in the list of place `place`: named as the setting,
+    /// showing the choice `samples` hold.
+    fn setting(&mut self, paint: &mut Paint<'_>, place: u8, samples: &crate::sample_data::Samples) {
+        let Some(name) = list_setting(place)
+            .and_then(|(rank, _)| crate::sample_data::ROWS.get(rank))
+            .map(|row| row.title)
+        else {
+            return;
+        };
+        let chosen = &paint.inputs.list_chosen;
+        let (words, count, chosen) = list_choices(place, paint.language, (samples, chosen));
+        let shown = words[..count].get(chosen).copied().unwrap_or("");
+        if let Some(row) = self.next(paint, name) {
+            paint.list(row, place, shown);
+        }
+    }
+
     fn choice(&mut self, paint: &mut Paint<'_>, name: Label, place: u8) {
         let (words, count, chosen) = kept_choices(place, paint.language, &paint.inputs.list_chosen);
         let shown = words[..count].get(chosen).copied().unwrap_or("");
@@ -3006,6 +3041,44 @@ fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_quality_folds_in_the_web_editor_s_sections_the_preset_then_the_groups() {
+        let titles: Vec<&str> = QUALITY_SECTIONS
+            .iter()
+            .map(|(title, _)| title.text(Language::French))
+            .collect();
+        assert_eq!(titles, ["Préréglage", "Groupes de qualité"]);
+        let names = |places: &std::ops::Range<u8>| -> Vec<&str> {
+            places
+                .clone()
+                .filter_map(list_setting)
+                .map(|(_, name)| name)
+                .collect()
+        };
+        assert_eq!(names(&QUALITY_SECTIONS[0].1), ["quality.preset"]);
+        let groups = names(&QUALITY_SECTIONS[1].1);
+        assert_eq!(groups.len(), 8, "every group in its section: {groups:?}");
+        assert_eq!(groups[0], "quality.view_distance");
+        assert_eq!(groups[7], "quality.indirect_light");
+        // Every list of the quality in one section, once.
+        let all: usize = QUALITY_SECTIONS
+            .iter()
+            .map(|(_, places)| places.len())
+            .sum();
+        assert_eq!(all, usize::from(LIST_QUALITY_END - LIST_QUALITY_FIRST));
+        // The button of the head folds them all, then unfolds them.
+        let mut folds = Folds::OPENING;
+        assert!(folds.open(PanelId::Quality, 0) && folds.open(PanelId::Quality, 1));
+        let all = Fold {
+            panel: PanelId::Quality,
+            section: u8::MAX,
+        };
+        folds.toggle(all);
+        assert!(!folds.open(PanelId::Quality, 0) && !folds.open(PanelId::Quality, 1));
+        folds.toggle(all);
+        assert!(folds.open(PanelId::Quality, 1));
+    }
 
     #[test]
     fn a_light_wears_the_warning_s_ink_and_the_floor_the_tint_of_3d() {
