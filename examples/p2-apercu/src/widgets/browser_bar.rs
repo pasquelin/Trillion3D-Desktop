@@ -278,6 +278,11 @@ impl BrowserBar {
         self.search.text()
     }
 
+    /// Empties its search: the folder shown whole again.
+    pub(crate) fn clear_query(&mut self) {
+        self.search.set("");
+    }
+
     /// The side of a tile one step smaller (`larger` false) or larger than `tile`, within the
     /// least and the greatest.
     fn resized(look: &Look, tile: i64, larger: bool) -> i64 {

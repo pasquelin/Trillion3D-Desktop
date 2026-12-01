@@ -114,6 +114,8 @@ pub(crate) enum Hit {
     Fold(Fold),
     /// The tree of the scene: its rows, their eyes, its bar.
     Tree,
+    /// The trail of folders at the foot of the content browser.
+    Crumbs,
     /// Drags the edge of a zone to resize it.
     Edge(Edge),
     /// A line of a vector of the actor chosen, by its place in [`Inputs::vectors`]: its name that
@@ -343,6 +345,8 @@ pub(crate) struct Inputs {
     /// it last went to.
     pub(crate) tree: widgets::ScrolledTree,
     pub(crate) tree_first: usize,
+    /// The trail of folders at the foot of the content browser.
+    pub(crate) crumbs: widgets::Crumbs,
     /// The fields of a file of the panels (the sky of the scene, the files of the game mode), by
     /// their places, and the file of example each chose, if one.
     pub(crate) assets: [widgets::AssetField; crate::sample_data::ASSET_FIELDS],
@@ -410,6 +414,7 @@ impl Inputs {
             shelves: widgets::Shelves::new(crate::panels::PALETTE_CATEGORIES, SEARCH_BYTES),
             tree: widgets::ScrolledTree::default(),
             tree_first: 0,
+            crumbs: widgets::Crumbs::default(),
             browser: widgets::BrowserBar::new(SEARCH_BYTES),
             files_grid: false,
             files_tile: None,

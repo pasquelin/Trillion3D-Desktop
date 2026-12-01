@@ -336,10 +336,11 @@ struct Running {
     inputs: Inputs,
     focus: Option<Hit>,
     /// Whether the pointer was over the panel of things to place, over the bar of the browser,
-    /// over the bar of the log, over the tree of the scene.
+    /// over the bar of the log, over the tree of the scene, over the trail of folders.
     over_browser: bool,
     over_shelves: bool,
     over_tree: bool,
+    over_crumbs: bool,
     over_log_bar: bool,
     /// The piece of the documents the pointer was over: their band of tabs, or the welcome.
     over_documents: Option<Hit>,
@@ -2683,6 +2684,32 @@ impl Running {
         intent != widgets::TreeIntent::None || event.is_pointer()
     }
 
+    /// Gives `event` to the trail of folders at the foot of the content browser: the folder shown
+    /// (the project's, the browser walks no other yet), chosen, is shown whole again, its search
+    /// emptied. Drawn again only when what it shows changed.
+    fn give_crumbs(&mut self, event: widgets::Event<'_>) {
+        let Some(rect) = self.ui.rect_of(Hit::Crumbs) else {
+            return;
+        };
+        let before = self.inputs.crumbs;
+        let items = [self.project.name.as_str()];
+        let intent = self.inputs.crumbs.event(
+            event,
+            (&self.text, &self.inputs.look),
+            rect.control(),
+            &items,
+        );
+        if self.inputs.crumbs != before {
+            self.layer_stale = true;
+            self.woken = true;
+        }
+        if intent == Intent::Chosen(items.len() - 1) {
+            self.inputs.browser.clear_query();
+            self.filter(3, String::new());
+            self.layer_stale = true;
+        }
+    }
+
     /// The row of rank `rank` among the rows of entities of the tree drawn, where it lies and its
     /// entity (the self-test).
     fn tree_row(&self, rank: usize) -> Option<((f64, f64), EntityHandle)> {
@@ -2757,6 +2784,10 @@ impl Running {
                 return true;
             }
             Hit::Tree => return self.give_tree(event),
+            Hit::Crumbs => {
+                self.give_crumbs(event);
+                return true;
+            }
             Hit::Tools(bar) => return self.give_tools(bar, event),
             Hit::Browser => {
                 self.give_browser(event);
@@ -3142,6 +3173,9 @@ impl Running {
         if std::mem::take(&mut self.over_tree) {
             self.give_tree(lost);
         }
+        if std::mem::take(&mut self.over_crumbs) {
+            self.give_crumbs(lost);
+        }
         if std::mem::take(&mut self.over_browser) {
             self.give_browser(lost);
         }
@@ -3211,6 +3245,7 @@ impl Running {
         match hit {
             Hit::Shelves => inputs.shelves.cursor(&panels::Palette(self.language)),
             Hit::Tree => inputs.tree.cursor(),
+            Hit::Crumbs => inputs.crumbs.cursor(),
             Hit::Tabs => inputs.documents.cursor_at(setup, rect, point),
             Hit::Form(place) => {
                 let (fields, count) = panels::form_fields(place, self.language);
@@ -3623,6 +3658,7 @@ impl App {
             focus: None,
             over_shelves: false,
             over_tree: false,
+            over_crumbs: false,
             gesture: None,
             button_down: false,
             fullscreen_asked: false,
@@ -4020,6 +4056,14 @@ impl App {
                     let mods = mods_of(running.modifiers);
                     running.give_tree(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
                 }
+                // The trail of folders of the browser, the same: the crumb under the pointer is
+                // underlined.
+                let over = running.ui.at(at) == Some(Hit::Crumbs);
+                if over || running.over_crumbs {
+                    running.over_crumbs = over;
+                    let mods = mods_of(running.modifiers);
+                    running.give_crumbs(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                }
                 // The bar of the content browser, the same (drawn again only when what it shows
                 // changed).
                 let over = running.ui.at(at) == Some(Hit::Browser);
@@ -4195,6 +4239,7 @@ impl App {
                     | Hit::Colour(_)
                     | Hit::Shelves
                     | Hit::Tree
+                    | Hit::Crumbs
                     | Hit::Form(_)
                     | Hit::LibraryKinds
                     | Hit::LibraryTiles
@@ -5810,6 +5855,7 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
         Hit::Act(action) => (action.label(), command::shortcut(action), None),
         Hit::Inert(_) => (Label::NotYet, None, None),
         Hit::Search(_) => (Label::Search, None, None),
+        Hit::Crumbs => (Label::CrumbHere, None, None),
         Hit::Vector(place) => (
             match place {
                 panels::VECTOR_POSITION => Label::FieldPosition,
@@ -5835,6 +5881,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Colour(_)
         | Hit::Shelves
         | Hit::Tree
+        | Hit::Crumbs
         | Hit::Form(_)
         | Hit::LibraryKinds
         | Hit::LibraryTiles

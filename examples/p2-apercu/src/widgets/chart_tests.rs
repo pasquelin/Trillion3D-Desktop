@@ -1719,6 +1719,66 @@ fn a_chip_plays_through_the_one_button() {
     assert_eq!(state.event(up, chip), Intent::Pressed);
 }
 
+#[test]
+fn a_trail_opens_each_of_its_folders_the_last_included_and_gives_way_at_its_start() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let items = ["Projet", "Contenu", "Matières", "Bois"];
+    let wide = Rect::new(0, 0, 600, look.control);
+    let mut crumbs = Crumbs::default();
+    let play = |crumbs: &mut Crumbs, rect, event| crumbs.event(event, (&text, &look), rect, &items);
+    let first = (5.0, 10.0);
+    play(&mut crumbs, wide, Event::Down(first, NONE));
+    assert_eq!(
+        play(&mut crumbs, wide, Event::Up(first, NONE)),
+        Intent::Chosen(0)
+    );
+    // The last (the folder shown) opens too: it is shown whole again.
+    let mut canvas = canvas(600, 40);
+    crumbs.draw(&mut canvas, &text, &look, wide, &items);
+    let middle = look.control / 2;
+    let last_x = (0..600)
+        .rev()
+        .find(|x| canvas.pixel(*x, middle) != canvas.pixel(599, 39))
+        .unwrap_or(0);
+    assert!(last_x > 0, "the trail is drawn on the row read");
+    // Its words are the small text, a chevron and a gap on each side between two crumbs.
+    let mini = |word| text.width(crate::text::Style::Mini, word);
+    assert!(mini("Projet") < text.width(crate::text::Style::Row, "Projet"));
+    let joint = look.glyph_small + 2 * look.gap;
+    let start_of_last = items[..3]
+        .iter()
+        .map(|word| mini(word) + joint)
+        .sum::<i64>();
+    assert!(last_x >= start_of_last, "the last is drawn where it lies");
+    let last = ((start_of_last + mini("Bois") / 2) as f32, 10.0);
+    play(&mut crumbs, wide, Event::Down(last, NONE));
+    assert_eq!(
+        play(&mut crumbs, wide, Event::Up(last, NONE)),
+        Intent::Chosen(3)
+    );
+    let second = (mini("Projet") + joint + 2) as f32;
+    play(&mut crumbs, wide, Event::Down((second, 10.0), NONE));
+    assert_eq!(
+        play(&mut crumbs, wide, Event::Up((second, 10.0), NONE)),
+        Intent::Chosen(1)
+    );
+    // Narrow: the start gives way; a press at the start opens nothing (an ellipsis).
+    let narrow = Rect::new(0, 0, 120, look.control);
+    play(&mut crumbs, narrow, Event::Down(first, NONE));
+    assert_eq!(
+        play(&mut crumbs, narrow, Event::Up(first, NONE)),
+        Intent::None
+    );
+    // A last folder wider than the whole trail is cut at its end, never drawn past it.
+    let long = ["Projet", "Un dossier au nom bien trop long pour la place"];
+    let room = Rect::new(0, 0, 120, look.control);
+    let mut cut = super::test_kit::canvas(600, 40);
+    let ground = cut.pixel(599, 39);
+    Crumbs::default().draw(&mut cut, &text, &look, room, &long);
+    let past = (room.right()..600).all(|x| (0..40).all(|y| cut.pixel(x, y) == ground));
+    assert!(past, "nothing past the trail");
+}
+
 const TOOLS: [ToolItem<'static>; 5] = [
     ToolItem::button(Icon::Select, true, false),
     ToolItem::button(Icon::Move, false, false),

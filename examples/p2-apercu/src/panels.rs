@@ -2517,14 +2517,18 @@ pub(crate) fn files(
             y += control;
         }
     }
-    // The foot: where the browser is, and how many items.
+    // The foot: where the browser is (the trail of its folders: the project's alone, the folder
+    // shown), and how many items.
     let foot_rect = Rect::new(body.x, area.bottom(), body.width, foot);
-    paint.write(
-        (foot_rect.x + inset * 2, foot_rect.y, foot),
-        Style::Label,
-        theme::TEXT,
-        &project.name,
-        foot_rect.width / 2,
+    let trail = crumbs_rect(paint, foot_rect);
+    paint.note(trail, Hit::Crumbs);
+    let look = paint.inputs.look;
+    paint.inputs.crumbs.draw(
+        paint.canvas,
+        paint.text,
+        &look,
+        trail.control(),
+        &[project.name.as_str()],
     );
     count.clear();
     let template = paint.word(if total == 1 {
@@ -2539,6 +2543,18 @@ pub(crate) fn files(
         theme::MUTED,
         count,
     );
+}
+
+/// Where the trail of folders lies in the foot `foot` of the content browser: from its start, a
+/// gutter in, over the half of the foot.
+fn crumbs_rect(paint: &Paint<'_>, foot: Rect) -> Rect {
+    let inset = paint.p(theme::INSET);
+    Rect::new(
+        foot.x + inset * 2,
+        foot.y,
+        (foot.width / 2 - inset * 2).max(0),
+        foot.height,
+    )
 }
 
 /// A value of a family of filters: its words, and its glyph if it has one.

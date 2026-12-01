@@ -912,6 +912,8 @@ pub(crate) enum Label {
     EngineViews,
     EngineViewFamily(usize),
     EngineView(usize),
+    // The bubble of the crumb of the folder shown, at the foot of the content browser.
+    CrumbHere,
 }
 
 impl Label {
@@ -1609,6 +1611,7 @@ impl Label {
             L::EngineViews => ["Vues du moteur", "Engine views", "Engine-Ansichten", "Vistas del motor", "इंजन व्यू", "Tampilan mesin", "Viste del motore", "エンジンビュー", "엔진 뷰", "Vistas do motor", "Виды движка", "Motor görünümleri", "Chế độ xem của engine", "引擎视图", "مناظر المحرّك"],
             L::EngineViewFamily(index) => ENGINE_VIEW_FAMILIES.get(index).copied().unwrap_or([""; 15]),
             L::EngineView(index) => ENGINE_VIEWS.get(index).copied().unwrap_or([""; 15]),
+            L::CrumbHere => ["Le dossier affiché ; un clic le remontre en entier, sans la recherche en cours", "The folder shown; a click shows it whole again, without the current search", "Der angezeigte Ordner; ein Klick zeigt ihn wieder vollständig, ohne die laufende Suche", "La carpeta mostrada; un clic la muestra completa de nuevo, sin la búsqueda en curso", "दिखाया जा रहा फ़ोल्डर; एक क्लिक उसे पूरा दोबारा दिखाता है, चल रही खोज के बिना", "Folder yang ditampilkan; satu klik menampilkannya utuh kembali, tanpa pencarian yang sedang berjalan", "La cartella visualizzata; un clic la mostra di nuovo per intero, senza la ricerca in corso", "表示中のフォルダー。クリックすると、現在の検索を外して全体を表示し直します。", "표시 중인 폴더입니다. 클릭하면 현재 검색을 해제하고 폴더 전체를 다시 보여 줍니다.", "A pasta exibida; um clique a mostra inteira de novo, sem a busca em andamento", "Открытая папка; щелчок показывает её целиком, без текущего поиска", "Gösterilen klasör; tıklamak onu, devam eden arama olmadan, eksiksiz yeniden gösterir", "Thư mục đang hiển thị; nhấp để hiện lại toàn bộ, không còn kết quả tìm kiếm hiện tại", "当前显示的文件夹；单击可完整显示它，并取消当前搜索", "المجلد المعروض؛ نقرة تُظهره كاملًا من جديد، دون البحث الجاري"],
         }
     }
 }

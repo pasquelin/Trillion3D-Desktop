@@ -61,6 +61,7 @@
 //! | `ColumnHead` | the titles of columns that sort, over a table or a tree | `event` → the new sort |
 //! | `TreeRow` | a row of a tree, a button at its end if asked | `event` (`event_with` for the button) → `RowIntent`; renamed by a `TextField` |
 //! | `ScrolledTree` (with `Branches`) | a tree that scrolls, only its rows in view read | `in_view` (the rows to read); `event` → `TreeIntent` |
+//! | `Crumbs` | a trail of folders | `event` → `Chosen` (the last too: shown whole again) |
 //! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
 //! | `Tip`, `Placement` | what the bubble of help of the system says, and at which side | given to the system with the control's rectangle |
@@ -91,6 +92,7 @@ mod category;
 mod chip;
 mod choice;
 mod color;
+mod crumbs;
 mod dialog;
 mod edit;
 mod empty;
@@ -136,6 +138,7 @@ pub(crate) use category::{Catalog, ShelfIntent, Shelves};
 pub(crate) use chip::{Chip, draw_keys};
 pub(crate) use choice::{Answer, Segmented};
 pub(crate) use color::{ColorField, ColorIntent};
+pub(crate) use crumbs::Crumbs;
 pub(crate) use dialog::DialogWords;
 pub(crate) use empty::EmptyState;
 pub(crate) use field::{FieldKind, TextField};
