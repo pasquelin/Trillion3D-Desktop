@@ -72,6 +72,7 @@
 //! | `draw_status_task`, `status_task_width` | the face of a task under way in the status bar | drawn only |
 //! | `StatusFlyout` (with `StatusLine`) | the flyout a face of the status bar opens: tasks, activity | `event_face` → `Opened`, `Closed`; `surface`, `event_surface` → `Chosen`, `Closed`; `draw_surface` |
 //! | `draw_readout`, `draw_help`, `draw_block` | words of a line | drawn only |
+//! | `draw_field_name` | the name over a field of a form | drawn only |
 //! | `draw_legend`, `legend_height` | the legend of a page, wrapped on its lines | drawn only |
 //!
 //! Written once and shared by them: the editing of a line of text (`edit`, inside the one field
@@ -156,8 +157,8 @@ pub(crate) use number::{NumberField, NumberSpec};
 pub(crate) use panel_head::PanelHead;
 pub(crate) use progress::{draw_status_task, draw_task, status_task_width};
 pub(crate) use property::{
-    AlertLine, PropertyLine, ResetButton, draw_block, draw_help, draw_legend, draw_readout,
-    legend_height,
+    AlertLine, PropertyLine, ResetButton, draw_block, draw_field_name, draw_help, draw_legend,
+    draw_readout, legend_height,
 };
 pub(crate) use rename::{NameEdit, NameIntent};
 pub(crate) use sash::{Sash, SashAxis, SashSpec};

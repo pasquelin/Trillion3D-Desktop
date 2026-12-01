@@ -877,3 +877,20 @@ fn a_list_framed_under_a_search_shows_the_hand_over_its_lines_and_the_bar_of_tex
     );
     assert_eq!(at(first), Cursor::Pointer);
 }
+
+#[test]
+fn the_name_over_a_field_of_a_form_is_written_in_the_words_of_the_form_as_the_web_editor_s() {
+    // The captions of a new document (its name, its template, its place): 12 points, muted.
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let words = "Emplacement";
+    let mut named = canvas(200, 40);
+    draw_field_name(&mut named, (&text, &look), ((0, 0), 200), words);
+    let mut row = canvas(200, 40);
+    let style = crate::text::Style::Row;
+    let cut = crate::text::Cut::End;
+    text.draw_within(&mut row, (0, 0), style, look.muted, words, 200, cut);
+    assert!(named.bytes() == row.bytes(), "in the words of the form");
+    let mut help = canvas(200, 40);
+    draw_help(&mut help, &text, &look, (0, 0), 200, words);
+    assert!(named.bytes() != help.bytes(), "not in the words of a help");
+}

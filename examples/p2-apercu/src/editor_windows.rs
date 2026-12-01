@@ -651,7 +651,7 @@ impl EditorWindow {
                     (bounds.h - head.h - above - pad).max(0),
                 );
                 layout.body = page;
-                let caption = text.line_height(look.menu_style);
+                let caption = text.line_height(look.form_style);
                 let name_top = page.y + text.line_height(Style::Title) + under_title;
                 layout.field =
                     Rect::new(page.x, name_top, page.w, FileNameField::height(text, look));
@@ -1272,12 +1272,10 @@ impl EditorWindow {
                 );
                 let [templates_top, scene_top, place_top] = layout.captions;
                 let caption = |canvas: &mut Canvas, top: i64, words: Label| {
-                    widgets::draw_help(
+                    widgets::draw_field_name(
                         canvas,
-                        text,
-                        look,
-                        (page_rect.x, top),
-                        page_rect.w,
+                        (text, look),
+                        ((page_rect.x, top), page_rect.w),
                         words.text(language),
                     );
                 };

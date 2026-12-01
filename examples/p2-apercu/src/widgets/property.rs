@@ -216,6 +216,25 @@ impl ResetButton {
     }
 }
 
+/// Draws the name over a field of a form from `at` within `width`: muted, in the words of the
+/// form, one line cut with an ellipsis.
+pub(crate) fn draw_field_name(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    (at, width): ((i64, i64), i64),
+    words: &str,
+) {
+    text.draw_within(
+        canvas,
+        at,
+        look.form_style,
+        look.muted,
+        words,
+        width,
+        Cut::End,
+    );
+}
+
 /// Draws a line of help under a line of property, from `at` within `width`: muted.
 pub(crate) fn draw_help(
     canvas: &mut Canvas,

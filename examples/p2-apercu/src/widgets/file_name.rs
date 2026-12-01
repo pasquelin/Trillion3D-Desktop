@@ -101,14 +101,11 @@ impl FileNameField {
     ) {
         let parts = Self::parts(text, look, rect, extension);
         let style = look.form_style;
-        text.draw_within(
+        super::draw_field_name(
             canvas,
-            (parts.label.x, parts.label.y),
-            style,
-            look.muted,
+            (text, look),
+            ((parts.label.x, parts.label.y), parts.label.w),
             label,
-            parts.label.w,
-            Cut::End,
         );
         self.field.set_style(style);
         self.field.draw(canvas, text, look, parts.field, "");
