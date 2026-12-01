@@ -70,22 +70,33 @@ const GRID_MAJOR: i32 = 5;
 const GRID_INK: Pixel = theme::VIEWPORT_LINE;
 const GRID_MAJOR_INK: Pixel = theme::VIEWPORT_LINE_MAJOR;
 
-/// The thickness of a line of the floor, and of an axis, in points.
+/// The thickness of a line of the floor, and of an axis of the floor, in points.
 const GRID_POINTS: f64 = 1.0;
-const AXIS_POINTS: f64 = 2.0;
-
-/// The length of an axis drawn at the origin, in metres.
-const AXIS_LENGTH: f32 = 3.0;
+const AXIS_POINTS: f64 = 1.0;
 
 /// The height of the axes above the floor, in metres: above its lines, never mixed with them.
 const AXIS_LIFT: f32 = 0.01;
 
-/// The axes x, y and z, and their colours.
-const AXES: [(Vec3, Pixel); 3] = [
-    (Vec3::X, theme::AXIS_X),
-    (Vec3::Y, theme::AXIS_Y),
-    (Vec3::Z, theme::AXIS_Z),
-];
+/// The axes of the floor, x and z, and their colours, as the web editor draws them: two lines
+/// across the whole floor through the origin, none standing up.
+const FLOOR_AXES: [(Vec3, Pixel); 2] = [(Vec3::X, theme::AXIS_X), (Vec3::Z, theme::AXIS_Z)];
+
+/// The handles that move the entity chosen, as the web editor's (its unit handle, an arrow, is a
+/// shaft to its tip and a cone): the share of the height of the view a handle stands, far from
+/// a small entity (a gizmo of size 1, a quarter of it times 1.9 times 0.6 over the height of the
+/// view, halved); at most this many times the half diagonal of the entity, so that the handles of
+/// a small entity reach no farther than it (the tip at 0.6 where the farthest handle stands at
+/// 0.5); the length of a tip, the radius of its cone at its base, and the radius of a shaft, in
+/// lengths of a handle.
+const HANDLE_SHARE: f32 = 0.1425;
+const HANDLE_REACH: f32 = 1.2;
+const HANDLE_TIP: f32 = 0.2 * 5.0 / 6.0;
+const HANDLE_TIP_RADIUS: f32 = HANDLE_TIP / 2.0 * 0.8;
+const HANDLE_SHAFT_RADIUS: f32 = 0.04 * 0.55;
+
+/// The colour of the handle of each axis, x, y and z, and of the one under the pointer or dragged.
+const HANDLE_INKS: [Pixel; 3] = [theme::HANDLE_X, theme::HANDLE_Y, theme::HANDLE_Z];
+const HANDLE_LIT: Pixel = theme::HANDLE_LIT;
 
 /// Where the fixed light comes from (towards it), in the world; made of unit length at its use.
 const LIGHT_TOWARDS: Vec3 = Vec3::new(0.35, 1.0, 0.55);
@@ -105,12 +116,9 @@ const CUBES_AT_MOST: u64 = 40_000;
 /// The side of the dot of an entity, in points.
 const DOT_ENTITY_POINTS: f64 = 1.0;
 
-/// The outline of the entity chosen, and its thickness in points; the length of its axes, in
-/// metres, and their thickness in points.
+/// The outline of the entity chosen, and its thickness in points.
 const CHOSEN_INK: Pixel = theme::ACCENT;
 const CHOSEN_POINTS: f64 = 2.0;
-const CHOSEN_AXIS_LENGTH: f32 = 1.2;
-const CHOSEN_AXIS_POINTS: f64 = 3.0;
 
 /// The depth of what is drawn over everything: the outline of the entity chosen, the axes of the
 /// corner. The largest, so that it passes every test; never infinite, whose sums are not numbers.
@@ -653,8 +661,7 @@ impl Scene {
         }
     }
 
-    /// The outline of the cube of the entity chosen, at `at`, and its three axes, over
-    /// everything.
+    /// The outline of the cube of the entity chosen, at `at`, over everything.
     fn chosen(&self, target: &mut Target<'_>, (at, half): (Vec3, Vec3), scale: f64) {
         let size = to_pixels(CHOSEN_POINTS, scale);
         for corner in 0..CORNERS {
@@ -668,24 +675,101 @@ impl Scene {
                 }
             }
         }
-        let size = to_pixels(CHOSEN_AXIS_POINTS, scale);
-        for (axis, ink) in AXES {
-            self.segment(
-                target,
-                (at, at + axis * CHOSEN_AXIS_LENGTH),
-                ink,
-                size,
-                true,
-            );
+    }
+
+    /// The height of the view in metres at the depth of `at`, and how many pixels a metre is
+    /// there.
+    fn height_at(&self, at: Vec3) -> (f32, f32) {
+        let depth = (-self.in_view(at).z).max(NEAR);
+        let height = 2.0 * depth * tan_f32(FIELD_OF_VIEW * HALF);
+        (height, self.viewport.height.max(1) as f32 / height)
+    }
+
+    /// The length of a handle of the entity chosen at `at`, `half` its half size, in metres: the
+    /// share of the height of the view the web editor gives it, never past the reach it allows
+    /// round the entity.
+    fn handle_length(&self, (at, half): (Vec3, Vec3)) -> f32 {
+        let (height, _) = self.height_at(at);
+        let length = HANDLE_SHARE * height;
+        let radius = half.length();
+        if radius > 0.0 {
+            length.min(HANDLE_REACH * radius)
+        } else {
+            length
         }
     }
 
-    /// Where the entity chosen at `at` is in the view, and the ends of its three axes, as
+    /// Where the entity chosen at `at` (of half size `half`) is in the view, and for each of its
+    /// three axes the end of its arrow and the base and the end of its tip on the other side, as
     /// [`axis_under`] takes them; `None` when it is behind the eye.
-    pub(crate) fn axis_handles(&self, at: Vec3) -> Option<AxisHandles> {
+    pub(crate) fn axis_handles(&self, (at, half): (Vec3, Vec3)) -> Option<AxisHandles> {
         let centre = self.screen_of(at)?;
-        let ends = AXIS_DIRECTIONS.map(|axis| self.screen_of(at + axis * CHOSEN_AXIS_LENGTH));
+        let length = self.handle_length((at, half));
+        let back = length * (1.0 - HANDLE_TIP);
+        let ends = AXIS_DIRECTIONS.map(|axis| {
+            Some([
+                self.screen_of(at + axis * length)?,
+                self.screen_of(at - axis * back)?,
+                self.screen_of(at - axis * length)?,
+            ])
+        });
         Some((centre, ends))
+    }
+
+    /// The handles that move the entity chosen at `at` (of half size `half`), over everything, as
+    /// the web editor's: on each axis a thin shaft from its centre to the base of a tip, the
+    /// tip, and a tip alone on the other side; the axis `lit` (under the pointer or dragged) in
+    /// yellow.
+    fn handles(&self, target: &mut Target<'_>, (at, half): (Vec3, Vec3), lit: Option<usize>) {
+        let length = self.handle_length((at, half));
+        let (_, per_metre) = self.height_at(at);
+        let shaft = ((2.0 * HANDLE_SHAFT_RADIUS * length * per_metre).round() as i64).max(1);
+        let radius = HANDLE_TIP_RADIUS * length * per_metre;
+        let base = length * (1.0 - HANDLE_TIP);
+        for (index, (axis, ink)) in AXIS_DIRECTIONS.into_iter().zip(HANDLE_INKS).enumerate() {
+            let ink = if lit == Some(index) { HANDLE_LIT } else { ink };
+            self.segment(target, (at, at + axis * base), ink, shaft, true);
+            for side in [1.0, -1.0] {
+                self.tip(
+                    target,
+                    (at + axis * (side * base), at + axis * (side * length)),
+                    radius,
+                    ink,
+                );
+            }
+        }
+    }
+
+    /// The tip of a handle from its base `from` to its point `to`, `radius` pixels wide at its
+    /// base, over everything: the cone seen from the side, a triangle.
+    fn tip(&self, target: &mut Target<'_>, (from, to): (Vec3, Vec3), radius: f32, ink: Pixel) {
+        let (Some(base), Some(point)) = (self.screen_of(from), self.screen_of(to)) else {
+            return;
+        };
+        let (across, down) = ((point.0 - base.0) as f32, (point.1 - base.1) as f32);
+        let long = across.hypot(down);
+        // Seen along its axis, a cone is a disc: its base, at least a pixel.
+        let (nx, ny) = if long > f32::EPSILON {
+            (-down / long, across / long)
+        } else {
+            (1.0, 0.0)
+        };
+        let corner = |x: f64, y: f64, side: f32| ScreenPoint {
+            x: x as f32 + nx * radius * side,
+            y: y as f32 + ny * radius * side,
+            depth: ON_TOP,
+        };
+        let peak = ScreenPoint {
+            x: point.0 as f32,
+            y: point.1 as f32,
+            depth: ON_TOP,
+        };
+        target.fill_triangle(
+            corner(base.0, base.1, 1.0),
+            corner(base.0, base.1, -1.0),
+            peak,
+            ink,
+        );
     }
 
     /// Where the point `at` of the world is in the view, in pixels, if in front of the eye.
@@ -798,35 +882,36 @@ pub(crate) fn hit(ray: &Ray, (at, half): (Vec3, Vec3)) -> Option<f32> {
     ray.hits_aabb(&cube).then(|| (at - ray.origin()).length())
 }
 
-/// Where an entity is in the view, in pixels, and the ends of its three axes (`None` behind the
-/// eye).
-pub(crate) type AxisHandles = ((f64, f64), [Option<(f64, f64)>; 3]);
+/// Where an entity is in the view, in pixels, and for each of its three axes the end of its arrow,
+/// the base and the end of its tip on the other side (`None` behind the eye).
+pub(crate) type AxisHandles = ((f64, f64), [Option<[(f64, f64); 3]>; 3]);
 
 /// The three axes of the world, x, y and z: those an entity is moved along.
 pub(crate) const AXIS_DIRECTIONS: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
 
-/// How near an axis of the entity chosen the mouse must be pressed to take it, in points.
-const GRAB_POINTS: f64 = 6.0;
+/// How near a handle of the entity chosen the mouse takes it, in points, as the web editor's.
+const GRAB_POINTS: f64 = 5.0;
 
 /// Below this, a ray runs along an axis: no point of the axis is nearer it than another.
 const PARALLEL: f32 = 1.0e-6;
 
 /// The axis of the entity chosen under `point`, in pixels, if any: `centre` is where the entity is
-/// in the view, `ends` where the ends of its three axes are (`None` behind the eye); the nearest
-/// axis within [`GRAB_POINTS`] at `scale`.
+/// in the view, `ends` where the handles of its three axes end (`None` behind the eye); the
+/// nearest handle within [`GRAB_POINTS`] at `scale`, its arrow or its tip on the other side.
 pub(crate) fn axis_under(
     centre: (f64, f64),
-    ends: [Option<(f64, f64)>; 3],
+    ends: [Option<[(f64, f64); 3]>; 3],
     point: (f64, f64),
     scale: f64,
 ) -> Option<usize> {
     let grab = GRAB_POINTS * scale;
     let mut nearest: Option<(f64, usize)> = None;
     for (axis, end) in ends.into_iter().enumerate() {
-        let Some(end) = end else {
+        let Some([end, back, back_end]) = end else {
             continue;
         };
-        let distance = distance_to_segment(point, centre, end);
+        let distance =
+            distance_to_segment(point, centre, end).min(distance_to_segment(point, back, back_end));
         if distance <= grab && nearest.is_none_or(|(best, _)| distance < best) {
             nearest = Some((distance, axis));
         }
@@ -867,11 +952,14 @@ fn corner_offset(corner: usize) -> Vec3 {
 }
 
 /// What the view draws, besides the world: the camera, the entity chosen (its centre and half
-/// size), the direction towards the sun.
+/// size), the direction towards the sun; whether the handles that move the entity chosen show
+/// (the tool that moves is armed: the tool that chooses arms none), and the axis of the one lit.
 pub(crate) struct Shot<'a> {
     pub(crate) camera: &'a Camera,
     pub(crate) chosen: Option<(Vec3, Vec3)>,
     pub(crate) towards_light: Option<Vec3>,
+    pub(crate) handles: bool,
+    pub(crate) lit: Option<usize>,
 }
 
 /// The axes x, y and z of the world as `camera` sees them: right, up, towards the eye; for the
@@ -941,12 +1029,12 @@ impl Space {
                 scene.segment(&mut target, edge, ink, size, false);
             }
         }
-        let origin = Vec3::new(0.0, AXIS_LIFT * 2.0, 0.0);
+        let lift = Vec3::new(0.0, AXIS_LIFT * 2.0, 0.0);
         let size = to_pixels(AXIS_POINTS, scale);
-        for (axis, ink) in AXES {
+        for (axis, ink) in FLOOR_AXES {
             scene.segment(
                 &mut target,
-                (origin, origin + axis * AXIS_LENGTH),
+                (lift - axis * extent, lift + axis * extent),
                 ink,
                 size,
                 false,
@@ -966,6 +1054,9 @@ impl Space {
         })?;
         if let Some(chosen) = shot.chosen {
             scene.chosen(&mut target, chosen, scale);
+            if shot.handles {
+                scene.handles(&mut target, chosen, shot.lit);
+            }
         }
         Ok(())
     }
@@ -1343,9 +1434,23 @@ mod tests {
 
     #[test]
     fn an_axis_is_taken_near_its_line_and_followed_by_the_mouse() {
-        let ends = [Some((100.0, 50.0)), Some((50.0, 0.0)), None];
+        let ends = [
+            Some([(100.0, 50.0), (8.0, 50.0), (0.0, 50.0)]),
+            Some([(50.0, 0.0), (50.0, 92.0), (50.0, 100.0)]),
+            None,
+        ];
         assert_eq!(axis_under((50.0, 50.0), ends, (90.0, 53.0), 1.0), Some(0));
         assert_eq!(axis_under((50.0, 50.0), ends, (52.0, 10.0), 1.0), Some(1));
+        assert_eq!(
+            axis_under((50.0, 50.0), ends, (4.0, 52.0), 1.0),
+            Some(0),
+            "its tip on the other side"
+        );
+        assert_eq!(
+            axis_under((50.0, 50.0), ends, (25.0, 50.0), 1.0),
+            None,
+            "no shaft on the other side"
+        );
         assert_eq!(
             axis_under((50.0, 50.0), ends, (90.0, 60.0), 1.0),
             None,
@@ -1375,6 +1480,131 @@ mod tests {
             None,
             "along the line"
         );
+    }
+
+    /// The pixels of `image` of colour `ink`.
+    fn count(image: &Canvas, ink: Pixel) -> usize {
+        image
+            .bytes()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| **pixel == ink)
+            .count()
+    }
+
+    /// Whether `image` has a pixel of `ink` within `reach` pixels of `point`.
+    fn ink_near(image: &Canvas, ink: Pixel, point: (f64, f64), reach: i64) -> bool {
+        let (x, y) = (point.0 as i64, point.1 as i64);
+        (x - reach..=x + reach)
+            .flat_map(|x| (y - reach..=y + reach).map(move |y| (x, y)))
+            .any(|(x, y)| image.pixel(x, y) == Some(ink))
+    }
+
+    #[test]
+    fn the_handles_wear_a_shaft_and_a_tip_per_axis_in_pure_colours_the_one_lit_in_yellow() {
+        // A view as tall as a window's, where a tip is many pixels long.
+        let view = Viewport {
+            left: 0,
+            top: 0,
+            width: 1200,
+            height: 800,
+        };
+        let camera = Camera::START;
+        let scene = Scene::new(&camera, view, None);
+        let chosen = (TARGET, Vec3::splat(CUBE_HALF));
+        let draw = |lit| {
+            let mut image = Canvas::with_capacity(1200 * 800);
+            image.resize(1200, 800);
+            let mut depth = vec![FAR; 1200 * 800];
+            let Some(mut target) = Target::new(&mut image, &mut depth, view) else {
+                panic!("a view");
+            };
+            scene.handles(&mut target, chosen, lit);
+            image
+        };
+        let image = draw(None);
+        for ink in HANDLE_INKS {
+            assert!(count(&image, ink) > 0, "each axis in its pure colour");
+        }
+        assert_eq!(count(&image, HANDLE_LIT), 0);
+        // The tip of the arrow x is wider than its shaft; the other side has a tip and no shaft.
+        let length = scene.handle_length(chosen);
+        let x = Vec3::X;
+        let place = |along: f32| {
+            let Some(point) = scene.screen_of(TARGET + x * along) else {
+                panic!("in front");
+            };
+            point
+        };
+        let red = HANDLE_INKS[0];
+        assert!(ink_near(
+            &image,
+            red,
+            place(length * (1.0 - HANDLE_TIP / 2.0)),
+            1
+        ));
+        assert!(
+            ink_near(&image, red, place(-length * (1.0 - HANDLE_TIP / 2.0)), 1),
+            "a tip on the other side"
+        );
+        assert!(
+            !ink_near(&image, red, place(-length * 0.4), 0),
+            "no shaft on the other side"
+        );
+        let lit = draw(Some(0));
+        assert_eq!(count(&lit, red), 0, "the axis lit is yellow");
+        assert!(count(&lit, HANDLE_LIT) >= count(&image, red));
+    }
+
+    #[test]
+    fn the_handles_stand_a_share_of_the_view_and_no_farther_than_a_small_entity() {
+        let camera = Camera::START;
+        let scene = Scene::new(&camera, VIEW, None);
+        let (height, _) = scene.height_at(TARGET);
+        let large = scene.handle_length((TARGET, Vec3::splat(100.0)));
+        assert!((large - HANDLE_SHARE * height).abs() < 1e-4, "{large}");
+        let half = Vec3::splat(0.01);
+        let small = scene.handle_length((TARGET, half));
+        assert!(
+            (small - HANDLE_REACH * half.length()).abs() < 1e-6,
+            "{small}"
+        );
+    }
+
+    #[test]
+    fn the_floor_shows_its_axes_x_and_z_across_it_and_none_standing_up() {
+        let mut swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(message) => panic!("{message}"),
+        };
+        let mut space = Space::new(240 * 140);
+        let mut image = canvas();
+        let camera = Camera::START;
+        let shot = Shot {
+            camera: &camera,
+            chosen: None,
+            towards_light: None,
+            handles: false,
+            lit: None,
+        };
+        if let Err(message) = space.draw(&mut image, VIEW, 1.0, &mut swarm, &shot) {
+            panic!("{message}");
+        }
+        let scene = Scene::new(&camera, VIEW, None);
+        let lift = Vec3::new(0.0, AXIS_LIFT * 2.0, 0.0);
+        for (axis, ink) in FLOOR_AXES {
+            // Past where the old axes ended, on both sides of the origin.
+            for along in [-4.0, 4.0] {
+                if let Some(point) = scene
+                    .screen_of(lift + axis * along)
+                    .filter(|point| VIEW.contains(*point))
+                {
+                    assert!(ink_near(&image, ink, point, 1), "{axis:?} at {along}");
+                }
+            }
+        }
+        assert_eq!(count(&image, theme::AXIS_Y), 0, "no axis standing up");
     }
 
     #[test]

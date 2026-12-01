@@ -461,6 +461,8 @@ struct ViewKey {
     chosen: Option<(Vec3, Vec3)>,
     towards_light: Option<Vec3>,
     changes: u64,
+    /// Whether the handles show, and the axis of the one lit.
+    handles: (bool, Option<usize>),
 }
 
 /// The last image of the view in space, kept: an image for the interface alone lays it again
@@ -690,6 +692,8 @@ struct Running {
     over_tools: Option<view_tools::Bar>,
     /// The item of a bar of tools under the pointer, and where it lies: its tooltip.
     tool_tip: Option<(view_tools::Bar, usize, widgets::Rect)>,
+    /// The axis of the handle of the entity chosen under the pointer, lit in the view.
+    axis_lit: Option<usize>,
     folds: Folds,
     tree_rows: TreeRows,
     /// The folders the list of the content browser shows, in its order.
@@ -3258,6 +3262,22 @@ impl Running {
     /// With the tool that moves, the axis of the entity chosen under the mouse pressed at `at`,
     /// taken to drag the entity along it; else none.
     fn take_axis(&mut self, at: (f64, f64)) -> Option<Drag> {
+        let (entity, axis, from) = self.axis_at(at)?;
+        let view = self.zones.viewport();
+        let camera = self.session.editor.camera;
+        let ray = space::ray_through(&camera, view, at);
+        let grab = space::along_axis(&ray, from, space::AXIS_DIRECTIONS[axis])?;
+        Some(Drag::Axis {
+            entity,
+            axis,
+            from,
+            grab,
+        })
+    }
+
+    /// With the tool that moves, the handle of the entity chosen under the pointer at `at`: the
+    /// entity, the axis and where the entity stands; else none (the tool that chooses arms none).
+    fn axis_at(&mut self, at: (f64, f64)) -> Option<(EntityHandle, usize, Vec3)> {
         let editor = &self.session.editor;
         let entity = editor.chosen.filter(|_| editor.moving)?;
         let values = self.session.swarm.read(entity)?;
@@ -3267,16 +3287,23 @@ impl Running {
         let from = values.position.at;
         let view = self.zones.viewport();
         let camera = self.session.editor.camera;
-        let (centre, ends) = space::Scene::new(&camera, view, None).axis_handles(from)?;
+        let (centre, ends) =
+            space::Scene::new(&camera, view, None).axis_handles((from, values.extent.half))?;
         let axis = space::axis_under(centre, ends, at, self.scale())?;
-        let ray = space::ray_through(&camera, view, at);
-        let grab = space::along_axis(&ray, from, space::AXIS_DIRECTIONS[axis])?;
-        Some(Drag::Axis {
-            entity,
-            axis,
-            from,
-            grab,
-        })
+        Some((entity, axis, from))
+    }
+
+    /// The handle under the pointer at `at` (none away from the view or from a handle) is lit:
+    /// the view is drawn again when that changed.
+    fn light_axis(&mut self, at: Option<(f64, f64)>) {
+        let lit = at
+            .filter(|at| self.ui.at(*at).is_none() && self.in_scene(*at))
+            .and_then(|at| self.axis_at(at))
+            .map(|(_, axis, _)| axis);
+        if lit != self.axis_lit {
+            self.axis_lit = lit;
+            self.woken = true;
+        }
     }
 
     /// Where the drag of an axis puts its entity, the mouse at `at`.
@@ -4135,6 +4162,7 @@ impl Running {
             self.tool_tip = None;
             self.follow_menu_due();
         }
+        self.light_axis(None);
         self.layer_stale = true;
         self.woken = true;
         self.hover();
@@ -4666,6 +4694,7 @@ impl App {
             bars_due: None,
             menu_due: None,
             tool_tip: None,
+            axis_lit: None,
             folds: Folds::OPENING,
             tree_rows: TreeRows::new(),
             file_rows: panels::FileRows::default(),
@@ -4768,6 +4797,13 @@ impl App {
             .map(|values| (values.position.at, values.extent.half));
         let towards_light = running.session.swarm.towards_sun();
         let camera = running.session.editor.camera;
+        // The handles show with the tool that moves; the one dragged is lit, else the one under
+        // the pointer.
+        let handles = running.session.editor.moving && chosen.is_some();
+        let lit = match running.drag {
+            Some(Drag::Axis { axis, .. }) => Some(axis),
+            _ => running.axis_lit,
+        };
         let key = ViewKey {
             camera,
             view,
@@ -4775,6 +4811,7 @@ impl App {
             chosen,
             towards_light,
             changes: running.session.swarm.changes(),
+            handles: (handles, lit.filter(|_| handles)),
         };
         let scene = running.inputs.documents.scene_shown();
         let moving = running.session.swarm.moving();
@@ -4800,6 +4837,8 @@ impl App {
             camera: &camera,
             chosen,
             towards_light,
+            handles,
+            lit,
         };
         let frame = &mut running.frame;
         let space = &mut running.space;
@@ -5196,6 +5235,8 @@ impl App {
                 }
                 running.follow_menu_due();
                 running.over_tools = tools;
+                // The handle of the entity chosen under the pointer is lit.
+                running.light_axis(Some(at));
                 // The item under the pointer, for the tooltip that names it.
                 running.tool_tip = tools.and_then(|bar| {
                     let state = (
@@ -6747,20 +6788,15 @@ impl App {
     /// its length on the screen, releases.
     fn drag_axis(&mut self) -> Result<(), String> {
         let handles = self.running.as_mut().and_then(|running| {
-            let at = running
-                .session
-                .swarm
-                .read(running.session.editor.chosen?)?
-                .position
-                .at;
+            let values = running.session.swarm.read(running.session.editor.chosen?)?;
             space::Scene::new(
                 &running.session.editor.camera,
                 running.zones.viewport(),
                 None,
             )
-            .axis_handles(at)
+            .axis_handles((values.position.at, values.extent.half))
         });
-        let Some((centre, [Some(end), ..])) = handles else {
+        let Some((centre, [Some([end, ..]), ..])) = handles else {
             return Err("no axis x of an entity chosen in the view".to_owned());
         };
         let along = (end.0 - centre.0, end.1 - centre.1);
@@ -8097,6 +8133,7 @@ mod tests {
             chosen: None,
             towards_light: None,
             changes: 0,
+            handles: (false, None),
         }
     }
 

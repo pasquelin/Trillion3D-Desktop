@@ -44,6 +44,13 @@ pub(crate) const AXIS_X: Pixel = rgb(0xe0, 0x31, 0x31);
 pub(crate) const AXIS_Y: Pixel = rgb(0x2b, 0x8a, 0x3e);
 pub(crate) const AXIS_Z: Pixel = rgb(0x19, 0x71, 0xc2);
 
+/// The handles that move the entity chosen in the view, as the web editor's: each axis in its pure
+/// color, the handle under the pointer or dragged in yellow.
+pub(crate) const HANDLE_X: Pixel = rgb(0xff, 0x00, 0x00);
+pub(crate) const HANDLE_Y: Pixel = rgb(0x00, 0xff, 0x00);
+pub(crate) const HANDLE_Z: Pixel = rgb(0x00, 0x00, 0xff);
+pub(crate) const HANDLE_LIT: Pixel = rgb(0xff, 0xff, 0x00);
+
 /// The height of a control, of a row of a list, of a line of a property, of a button of a bar.
 pub(crate) const CONTROL: f64 = 28.0;
 /// The gutter of the frame between two panels.
