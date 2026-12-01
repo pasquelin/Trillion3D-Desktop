@@ -859,6 +859,29 @@ fn a_menu_shows_the_hand_over_a_line_not_allowed_over_a_greyed_one_and_the_statu
 }
 
 #[test]
+fn a_button_may_wear_a_glyph_before_its_words_6_from_them_the_two_centred() {
+    // « Créer un projet » and « Nouveau dossier » of the web editor: a new folder before the
+    // words.
+    use crate::icons::Icon;
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let words = "Nouveau dossier";
+    let plain = Button::width(&text, &look, words);
+    let with = Button::width_with(&text, &look, (words, Some(Icon::FolderPlus)));
+    assert_eq!(with - plain, 14 + 6);
+    let rect = Rect::new(0, 0, with, look.control);
+    let mut canvas = canvas(with as u32, look.control as u32);
+    Button::draw_with(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        (words, ButtonKind::Primary, Some(Icon::FolderPlus)),
+        &ButtonState::AT_REST,
+    );
+    let glyph = Rect::new(look.button_padding, (look.control - 14) / 2, 14, 14);
+    assert!(drawn(&canvas, glyph, look.accent), "the glyph at the start");
+}
+
+#[test]
 fn a_menu_keeps_8_at_its_end_for_its_bar_writes_its_shortcuts_in_10_and_grows_to_512() {
     // As the web editor's menus: their room 4 8 4 4, a shortcut in 10 points, 512 high at most.
     use super::menu::Menu;

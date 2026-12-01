@@ -85,7 +85,17 @@ pub(crate) struct Button;
 impl Button {
     /// The width of a button showing `label`.
     pub(crate) fn width(text: &Text, look: &Look, label: &str) -> i64 {
-        text.width(look.button_style, label) + 2 * look.button_padding
+        Self::width_with(text, look, (label, None))
+    }
+
+    /// The width of a button showing `label`, `glyph` before it if any.
+    pub(crate) fn width_with(
+        text: &Text,
+        look: &Look,
+        (label, glyph): (&str, Option<Icon>),
+    ) -> i64 {
+        let glyph = glyph.map_or(0, |_| look.glyph_row + look.label_glyph_gap);
+        text.width(look.button_style, label) + glyph + 2 * look.button_padding
     }
 
     /// Draws the button of `kind` at `rect` showing `label`.
@@ -95,6 +105,18 @@ impl Button {
         look: &Look,
         rect: Rect,
         (label, kind): (&str, ButtonKind),
+        state: &ButtonState,
+    ) {
+        Self::draw_with(canvas, (text, look), rect, (label, kind, None), state);
+    }
+
+    /// Draws the button of `kind` at `rect` showing `label`, `glyph` before it if any (in the ink
+    /// of its words, the space of the name of a line from them), the two centred together.
+    pub(crate) fn draw_with(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (label, kind, glyph): (&str, ButtonKind, Option<Icon>),
         state: &ButtonState,
     ) {
         let disabled = state.disabled;
@@ -112,14 +134,21 @@ impl Button {
             None,
         );
         let style = look.button_style;
-        let room = (rect.w - 2 * look.button_padding).max(0);
+        let ink = look.faded(ink, disabled);
+        let lead = glyph.map_or(0, |_| look.glyph_row + look.label_glyph_gap);
+        let room = (rect.w - 2 * look.button_padding - lead).max(0);
         let fitted = text.fit_cut(style, label, room, Cut::End);
-        let left = rect.x + (rect.w - fitted.width()) / 2;
+        let mut left = rect.x + (rect.w - lead - fitted.width()) / 2;
+        if let Some(icon) = glyph {
+            let side = look.glyph_row;
+            text.icon(canvas, icon, left, rect.y + (rect.h - side) / 2, side, ink);
+            left += lead;
+        }
         text.draw_fitted(
             canvas,
             (left, text.centred(style, rect.y, rect.h)),
             style,
-            look.faded(ink, disabled),
+            ink,
             fitted,
         );
     }

@@ -41,6 +41,10 @@ const FIELD_BYTES: usize = 64;
 /// The title of a page of a window of a new document: 16 points, semibold, as the web editor's.
 const PAGE_TITLE: Style = Style::PageTitle;
 
+/// The glyph before the words of the buttons that make a project and a folder: a new folder, as
+/// the web editor's.
+const NEW_GLYPH: Icon = Icon::FolderPlus;
+
 /// The folders of the project a new document goes to, walked as a browser in columns: the name of
 /// the project and where it lies; the folders of each column (the project's, then those of each
 /// folder chosen, read from the disk when it is chosen, at any depth); the folder chosen in each
@@ -697,7 +701,12 @@ impl EditorWindow {
                 let create = Rect::new(page.right() - create, foot, create, look.control);
                 let cancel = width(Label::SetCancel);
                 let cancel = Rect::new(create.x - look.gap - cancel, foot, cancel, look.control);
-                let folder = Rect::new(page.x, foot, width(Label::DocNewFolder), look.control);
+                let folder = Button::width_with(
+                    text,
+                    look,
+                    (Label::DocNewFolder.text(language), Some(NEW_GLYPH)),
+                );
+                let folder = Rect::new(page.x, foot, folder, look.control);
                 layout.buttons = [folder, cancel, create];
             }
             WindowKind::Licences => {
@@ -1253,12 +1262,15 @@ impl EditorWindow {
                 buttons,
                 ..
             } => {
-                Button::draw(
+                Button::draw_with(
                     canvas,
-                    text,
-                    look,
+                    (text, look),
                     layout.project,
-                    (Label::DocCreateProject.text(language), ButtonKind::Primary),
+                    (
+                        Label::DocCreateProject.text(language),
+                        ButtonKind::Primary,
+                        Some(NEW_GLYPH),
+                    ),
                     project,
                 );
                 let tints: [Pixel; NEW_KIND_COUNT] = std::array::from_fn(|one| page_of(one).tint);
@@ -1321,9 +1333,17 @@ impl EditorWindow {
                     );
                 }
                 let words = [
-                    (Label::DocNewFolder.text(language), ButtonKind::Primary),
-                    (Label::SetCancel.text(language), ButtonKind::Neutral),
-                    (Label::NewDocumentCreate.text(language), ButtonKind::Primary),
+                    (
+                        Label::DocNewFolder.text(language),
+                        ButtonKind::Primary,
+                        Some(NEW_GLYPH),
+                    ),
+                    (Label::SetCancel.text(language), ButtonKind::Neutral, None),
+                    (
+                        Label::NewDocumentCreate.text(language),
+                        ButtonKind::Primary,
+                        None,
+                    ),
                 ];
                 for ((rect, words), state) in
                     layout.buttons.into_iter().zip(words).zip(buttons.iter())
@@ -1331,7 +1351,7 @@ impl EditorWindow {
                     if *kind >= NEW_KIND_COUNT && rect == layout.buttons[NEW_FOLDER] {
                         continue;
                     }
-                    Button::draw(canvas, text, look, rect, words, state);
+                    Button::draw_with(canvas, (text, look), rect, words, state);
                 }
             }
             Content::Licences {
