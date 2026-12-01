@@ -54,7 +54,7 @@ Without the option nothing is written and nothing allocated.
   system on every system (`muda`, `src/sysmenu.rs`; on macOS the bar of menus of the system),
   built from one table (`shell::MENUS`), each row a command of the registry. What the window of the
   system offers (full screen, minimize, close, quit) is not drawn again either: the full screen is
-  a command of the menu Fenêtre, with the shortcut of the system. On macOS the header is the bar of
+  the system's (the green button of the window), and the header has no button for it. On macOS the header is the bar of
   the title of the window (its three buttons at its start, its title hidden: `winit`, no `unsafe`).
 - **The two rails of icons**: on the left the « + » that makes a box, the palette, and at the
   bottom the files; on the right the tree, the properties, and at the bottom the log. A button is
@@ -125,7 +125,8 @@ yet).
 | `preview.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
 | `preview.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the content browser, Right and Left on them |
 | `preview.swarm.add`, `.remove`, `preview.world.pause`, `.resume` | `+`, `-`, P |
-| `preview.fullscreen.set`, `preview.app.close` | the button of the header; Cmd+Q |
+| `preview.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command plays it from a terminal |
+| `preview.app.close` | Quit of the menu of the system; Cmd+Q |
 
 Undo keeps `--history` edits (64 by default). A world made again (the swarm) carries over the
 actors that do not move, under new handles: their edits are kept; those of the boxes of the swarm

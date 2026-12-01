@@ -1288,8 +1288,6 @@ pub(crate) enum Action {
     FolderBranch(u32, bool),
     /// The files sorted from Z to A, or from A to Z.
     Sort(bool),
-    /// The window filling the screen, or not.
-    Fullscreen(bool),
     /// The window of settings opened, or closed.
     Settings(bool),
     /// A window of the editor opened, or closed.
@@ -1397,7 +1395,6 @@ impl Action {
                 Box::new(BranchArgs { branch, on }),
             ),
             Self::Sort(on) => ("preview.sort.set", switch(on)),
-            Self::Fullscreen(on) => ("preview.fullscreen.set", switch(on)),
             Self::Settings(true) => ("preview.settings.open", none()),
             Self::Settings(false) => ("preview.settings.close", none()),
             Self::Window(kind, open) => (
@@ -1448,7 +1445,6 @@ impl Action {
             Self::Scroll(_) | Self::SceneOpen(_) => Label::PanelOutline,
             Self::Folder(_) | Self::FolderBranch(..) => Label::ChooseFolder,
             Self::Sort(_) => Label::SortFolders,
-            Self::Fullscreen(_) => Label::Fullscreen,
             Self::Settings(_) => Label::SetTitle,
             Self::Window(kind, _) => window_row(kind),
             Self::Module(..) => Label::ModulesTitle,
@@ -2144,7 +2140,6 @@ mod tests {
             Action::Folder(0),
             Action::FolderBranch(1, false),
             Action::Sort(true),
-            Action::Fullscreen(true),
             Action::Settings(true),
             Action::Settings(false),
             Action::Window(WindowKind::Modules, true),

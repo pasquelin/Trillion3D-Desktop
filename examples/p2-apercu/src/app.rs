@@ -4243,7 +4243,7 @@ impl Running {
             ui: &mut self.ui,
             inputs: &mut self.inputs,
         };
-        self.readout.place = shell::header(&mut paint, zones.header, zones.left_rail.width, &state);
+        self.readout.place = shell::header(&mut paint, zones.header, &state);
         shell::rails(
             &mut paint,
             (zones.left_rail, zones.right_rail),
@@ -6912,16 +6912,6 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
         Hit::Act(action @ Action::ClearHistory) => {
             (action.label(), None, Some(Label::HistoryClearHelp))
         }
-        // The button of the header that fills the screen, or gives it back.
-        Hit::Act(Action::Fullscreen(fill)) => (
-            if fill {
-                Label::HeaderFullscreen
-            } else {
-                Label::HeaderExitFullscreen
-            },
-            None,
-            None,
-        ),
         // The chooser of the project: what its menu offers.
         Hit::Project => (Label::ProjectSwitchHint, None, None),
         Hit::Act(action) => (action.label(), command::shortcut(action), None),
@@ -7856,14 +7846,6 @@ mod tests {
     #[test]
     fn the_bubbles_of_the_header_are_the_web_editor_s_words() {
         let words = |hit: Hit| tip_of(hit).map(|(name, _, _)| name.text(Language::French));
-        assert_eq!(
-            words(Hit::Act(Action::Fullscreen(true))),
-            Some("Plein écran")
-        );
-        assert_eq!(
-            words(Hit::Act(Action::Fullscreen(false))),
-            Some("Quitter le plein écran")
-        );
         assert_eq!(
             words(Hit::Project),
             Some("Ouvrir un autre projet de cette machine, ou en créer un")

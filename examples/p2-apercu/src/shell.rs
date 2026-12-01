@@ -493,12 +493,7 @@ pub(crate) fn project_ask(line: usize, recent: usize) -> Option<ProjectAsk> {
 /// Paints the header at `rect` (§1.3): the mark, and at its end the project, the scene and the
 /// settings; gives where the readout goes, before the project. What the window of the system
 /// offers (full screen, minimize, close, quit, the menus) is not drawn again.
-pub(crate) fn header(
-    paint: &mut Paint<'_>,
-    rect: Rect,
-    rail: i64,
-    state: &FrameState<'_>,
-) -> ReadoutPlace {
+pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) -> ReadoutPlace {
     paint.ground(rect);
     let look = paint.inputs.look;
     let row = Rect::new(rect.x, rect.y, rect.width, WindowHead::height(&look));
@@ -506,28 +501,12 @@ pub(crate) fn header(
     // editor of the style its start holds the menus alone, which are the system's here (its bar
     // of menus); the buttons of the window are the system's, at its start.
     WindowHead::WINDOW.draw(paint.canvas, (paint.text, &look), row.width, "");
-    // At the end, in a cell as wide as the rail, the button of the full screen, a button of the
-    // rail in size and place, over the right rail; before it, a gutter in: the settings (8 after
-    // the scene), the scene (12 after the project), the project, the readout (12 before it), as
-    // the editor of the style lays them.
+    // At the end, a gutter in, as the header begins: the settings (8 after the scene), the scene
+    // (12 after the project), the project, the readout (12 before it), as the editor of the style
+    // lays them. No button of the full screen: the system's window has it.
     let button = paint.p(theme::CONTROL);
-    let rail_button = paint.p(theme::RAIL_BUTTON);
-    let full = Rect::new(
-        rect.right() - rail + (rail - rail_button) / 2,
-        row.y + (row.height - rail_button) / 2,
-        rail_button,
-        rail_button,
-    );
-    let fullscreen = state.editor.fullscreen;
-    paint.tool(
-        full,
-        Hit::Act(Action::Fullscreen(!fullscreen)),
-        Icon::Fullscreen,
-        ToolHost::Rail,
-        Tool::default(),
-    );
     let settings = Rect::new(
-        rect.right() - rail - paint.p(theme::GUTTER) - button,
+        rect.right() - paint.p(theme::GUTTER) - button,
         row.y + (row.height - button) / 2,
         button,
         button,
@@ -938,6 +917,35 @@ mod tests {
     use crate::session::Host;
     use crate::swarm::Swarm;
 
+    /// The full screen is the system's (the button of the window, its menu): the header never
+    /// draws a button for it, nor a place, a glyph or words for one; the settings end the header,
+    /// a gutter in.
+    #[test]
+    fn the_header_carries_no_button_of_the_full_screen() {
+        let ours = include_str!("shell.rs");
+        let begun = ours.find("pub(crate) fn header(").unwrap_or(0);
+        let body = &ours[begun..];
+        let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
+        let lower = body.to_lowercase();
+        for named in ["fullscreen", "full_screen", "full screen"] {
+            assert!(
+                !lower
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .any(|line| line.contains(named)),
+                "the header names {named}"
+            );
+        }
+        assert!(
+            body.contains("rect.right() - paint.p(theme::GUTTER) - button"),
+            "the settings end the header, a gutter in"
+        );
+        let icons = include_str!("icons.rs");
+        assert!(!icons.contains("Fullscreen"), "no glyph of the full screen");
+        let labels = include_str!("labels.rs");
+        assert!(!labels.contains("Fullscreen"), "no words of its button");
+    }
+
     #[test]
     fn the_status_bar_is_its_line_of_small_text_over_a_gutter_and_its_buttons_overhang_it() {
         // As the web editor measures it: 22.5 high, its line of 16.5 over a gutter of 6, its
@@ -1132,8 +1140,8 @@ mod tests {
                 );
                 continue;
             };
-            // Closing the editor and filling the screen ask the window: named, not played.
-            if matches!(action, Action::Quit | Action::Fullscreen(_)) {
+            // Closing the editor asks the window: named, not played.
+            if matches!(action, Action::Quit) {
                 continue;
             }
             let was_open = matches!(row, Row::Panel(panel) if session.editor.open(*panel));

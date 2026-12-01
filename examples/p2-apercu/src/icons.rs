@@ -62,8 +62,6 @@ pub(crate) enum Icon {
     File,
     /// Settings: a gear.
     Settings,
-    /// Full screen: four corners.
-    Fullscreen,
     /// Select: a pointer.
     Select,
     /// Move: four arrows.
@@ -227,7 +225,7 @@ pub(crate) enum Icon {
 impl Icon {
     /// Every icon, in order: the tests draw each.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 98] = [
+    pub(crate) const ALL: [Self; 97] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -246,7 +244,6 @@ impl Icon {
         Self::FolderHome,
         Self::File,
         Self::Settings,
-        Self::Fullscreen,
         Self::Select,
         Self::Move,
         Self::Scale,
@@ -493,12 +490,6 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Path(&[[16.95, 16.95], [18.7, 18.7]]),
             Path(&[[18.7, 5.3], [16.95, 7.05]]),
             Path(&[[7.05, 16.95], [5.3, 18.7]]),
-        ],
-        Icon::Fullscreen => &[
-            Path(&[[4.0, 9.0], [4.0, 4.0], [9.0, 4.0]]),
-            Path(&[[15.0, 4.0], [20.0, 4.0], [20.0, 9.0]]),
-            Path(&[[20.0, 15.0], [20.0, 20.0], [15.0, 20.0]]),
-            Path(&[[9.0, 20.0], [4.0, 20.0], [4.0, 15.0]]),
         ],
         Icon::Select => &[Path(&[
             [6.0, 3.5],
