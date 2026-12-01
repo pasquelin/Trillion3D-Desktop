@@ -488,6 +488,10 @@ pub(crate) struct NewKind {
 /// The count of the kinds of a new document.
 pub(crate) const NEW_KIND_COUNT: usize = 14;
 
+/// The kind of a new document, by its place in [`NEW_KINDS`], whose page asks the scene it works
+/// with: the sequence.
+pub(crate) const NEW_SEQUENCE: usize = 4;
+
 /// The templates of a scene, which a new project starts from too.
 const SCENE_TEMPLATES: &[Label] = &[
     Label::TemplateEmpty,

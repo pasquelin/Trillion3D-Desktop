@@ -2751,3 +2751,90 @@ fn a_tree_under_columns_writes_its_cells_quiet_and_grounds_the_whole_row_chosen(
     assert!(quiet <= light(look.muted), "quiet");
     assert!(lightest(&canvas, &look, (rect, 2), kind) > light(look.muted));
 }
+
+const ROUNDS: [Round<'static>; 2] = [
+    (
+        "Liée à Main",
+        "Son onglet montre le monde de cette scène, et le modèle choisi se construit avec ses \
+         caméras et ses acteurs",
+    ),
+    (
+        "Aucune",
+        "Un film à part, sur une scène vide : il apporte lui-même ses caméras et ses acteurs. \
+         Vous pourrez le lier à une scène dans ses Détails",
+    ),
+];
+
+#[test]
+fn a_list_of_rounds_lays_each_answer_with_what_it_does_and_a_click_on_a_line_chooses_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let width = 400;
+    let height = RadioList::height(&text, &look, width, &ROUNDS);
+    let rect = Rect::new(10, 20, width, height);
+    // Each line: its padding above and under, its name, what it does wrapped under it.
+    let style = look.caption.1;
+    let line = text.line_height(style);
+    assert!(
+        height >= 2 * (2 * look.setting_padding + 2 * line),
+        "{height}"
+    );
+    let mut list = RadioList::default();
+    let first_name = (
+        rect.x as f32 + 40.0,
+        (rect.y + look.setting_padding + 4) as f32,
+    );
+    let last = (
+        rect.x as f32 + 40.0,
+        (rect.bottom() - look.setting_padding - 4) as f32,
+    );
+    let play = |list: &mut RadioList, point, chosen| {
+        let [down, up] = click(point);
+        list.event(down, (&text, &look), rect, (&ROUNDS, chosen));
+        list.event(up, (&text, &look), rect, (&ROUNDS, chosen))
+    };
+    assert_eq!(
+        play(&mut list, last, 0),
+        Intent::Chosen(1),
+        "the line of « none »"
+    );
+    assert_eq!(play(&mut list, last, 1), Intent::None, "the one chosen");
+    assert_eq!(play(&mut list, first_name, 1), Intent::Chosen(0));
+    // The hand over a round, the arrow over the words.
+    let round = (
+        (rect.x + look.tick / 2) as f32,
+        (rect.y + look.setting_padding + look.round.0 + look.tick / 2) as f32,
+    );
+    let cursor = |point| RadioList::cursor_at((&text, &look), rect, &ROUNDS, point);
+    assert_eq!(cursor(round), Cursor::Pointer);
+    assert_eq!(cursor(first_name), Cursor::Default);
+}
+
+#[test]
+fn a_list_of_rounds_fills_the_one_chosen_rules_between_its_lines_and_draws_without_allocating() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let width = 400;
+    let height = RadioList::height(&text, &look, width, &ROUNDS);
+    let rect = Rect::new(0, 0, width, height);
+    let mut canvas = canvas(width as u32, height as u32);
+    canvas.fill(0, 0, width, height, look.chassis);
+    let list = RadioList::default();
+    list.draw(&mut canvas, (&text, &look), rect, (&ROUNDS, 1));
+    // The round of the second line holds its dot in the color of text; the first none.
+    let dot = |line_top: i64| {
+        let top = line_top + look.setting_padding + look.round.0;
+        canvas.pixel(look.tick / 2, top + look.tick / 2)
+    };
+    let second_top = RadioList::height(&text, &look, width, &ROUNDS[..1]);
+    assert_eq!(dot(second_top), Some(look.text), "the answer chosen");
+    assert_eq!(dot(0), Some(look.chassis), "the other, empty");
+    // A rule under the first line, none under the last.
+    let rule = second_top - look.edge;
+    assert_eq!(canvas.pixel(width - 1, rule), Some(look.border));
+    assert_eq!(canvas.pixel(width - 1, height - 1), Some(look.chassis));
+    let counted = allocation_counter::measure(|| {
+        for _ in 0..16 {
+            list.draw(&mut canvas, (&text, &look), rect, (&ROUNDS, 0));
+        }
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}

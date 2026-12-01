@@ -1,10 +1,13 @@
 //! One answer out of several, written once: the engine that lights a line under the pointer,
 //! chooses on a click released on the line it went down on, and moves the choice by the arrows;
-//! and what an answer is. The list of categories of a window ([`super::NavList`]) and the tabs
-//! wear it.
+//! and what an answer is. The list of categories of a window ([`super::NavList`]), the tabs and
+//! the list of rounds of a window ([`RadioList`]) wear it.
 
-use super::{Event, Intent, Key, Rect};
+use super::empty::{Align, draw_lines, lines_height};
+use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
+use crate::canvas::Canvas;
 use crate::icons::Icon;
+use crate::text::{Cut, Text};
 
 /// The engine of one answer out of `count`, the places of the answers given by the caller.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,3 +69,145 @@ impl Choice {
 
 /// An answer: a glyph, a word, or both.
 pub(crate) type Answer<'a> = (Option<Icon>, &'a str);
+
+/// An answer of a list of rounds: its name, and what it does, said under it.
+pub(crate) type Round<'a> = (&'a str, &'a str);
+
+/// A question a window asks, its answers in a column of rounds, one filled: one answer out of a
+/// list (a box to check is the other half, for a list that keeps several). Each answer on a line
+/// of its own: its round, its name, what it does under it in the words that explain (wrapped, no
+/// wider than a legend), a rule between two lines. A click on a line chooses it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RadioList {
+    /// The engine.
+    choice: Choice,
+}
+
+impl RadioList {
+    /// Where the words of a line at `line` start, and how wide they may be.
+    fn words(look: &Look, line: Rect) -> (i64, i64) {
+        let x = line.x + look.tick + look.gap;
+        (x, (line.right() - x).max(0))
+    }
+
+    /// The height of the line of `round` in a list `width` wide.
+    fn line_height(text: &Text, look: &Look, width: i64, (_, about): Round<'_>) -> i64 {
+        let (_, words) = Self::words(look, Rect::new(0, 0, width, 0));
+        let style = look.caption.1;
+        let help = lines_height(text, style, about, words.min(look.legend_width));
+        2 * look.setting_padding + (text.line_height(style) + help).max(look.round.0 + look.tick)
+    }
+
+    /// The height of the list of `rounds` `width` wide.
+    pub(crate) fn height(text: &Text, look: &Look, width: i64, rounds: &[Round<'_>]) -> i64 {
+        rounds
+            .iter()
+            .map(|round| Self::line_height(text, look, width, *round))
+            .sum()
+    }
+
+    /// The line of the answer `index` of the list of `rounds` at `rect`.
+    fn place(text: &Text, look: &Look, rect: Rect, rounds: &[Round<'_>], index: usize) -> Rect {
+        let above = Self::height(text, look, rect.w, &rounds[..index.min(rounds.len())]);
+        let height = rounds
+            .get(index)
+            .map_or(0, |round| Self::line_height(text, look, rect.w, *round));
+        Rect::new(rect.x, rect.y + above, rect.w, height)
+    }
+
+    /// The round of the line at `line`.
+    fn round(look: &Look, line: Rect) -> Rect {
+        let top = line.y + look.setting_padding + look.round.0;
+        Rect::new(line.x, top, look.tick, look.tick)
+    }
+
+    /// What the pointer looks like over `point` of the list of `rounds` at `rect`: the hand over a
+    /// round, the arrow elsewhere.
+    pub(crate) fn cursor_at(
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        rounds: &[Round<'_>],
+        point: (f32, f32),
+    ) -> Cursor {
+        let over = (0..rounds.len()).any(|index| {
+            Self::round(look, Self::place(text, look, rect, rounds, index)).contains(point)
+        });
+        if over {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        }
+    }
+
+    /// Takes `event` for the list of `rounds` at `rect`, `chosen` chosen: a click on a line gives
+    /// [`Intent::Chosen`] for it.
+    pub(crate) fn event(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (rounds, chosen): (&[Round<'_>], usize),
+    ) -> Intent {
+        let place = |index| Self::place(text, look, rect, rounds, index);
+        self.choice
+            .event(event, (rounds.len(), place), chosen, (Key::Down, Key::Up))
+    }
+
+    /// Draws the list of `rounds` at `rect`, `chosen` filled: its edge and its dot in the color of
+    /// text; the others edged at rest.
+    pub(crate) fn draw(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (rounds, chosen): (&[Round<'_>], usize),
+    ) {
+        let style = look.caption.1;
+        let (_, dot, rest) = look.round;
+        let mut y = rect.y;
+        for (index, round) in rounds.iter().enumerate() {
+            let (name, about) = *round;
+            let line = Rect::new(
+                rect.x,
+                y,
+                rect.w,
+                Self::line_height(text, look, rect.w, *round),
+            );
+            y = line.bottom();
+            let at = Self::round(look, line);
+            let filled = index == chosen;
+            let edge = if filled { look.text } else { rest };
+            paint::rounded(canvas, at, at.w / 2, None, Some((edge, look.edge)));
+            if filled {
+                let middle = (
+                    (at.x as f32) + at.w as f32 / 2.0,
+                    (at.y as f32) + at.h as f32 / 2.0,
+                );
+                paint::disc(canvas, middle, at.w as f32 * dot, look.text);
+            }
+            let (x, width) = Self::words(look, line);
+            let top = line.y + look.setting_padding;
+            text.draw_within(canvas, (x, top), style, look.text, name, width, Cut::End);
+            draw_lines(
+                canvas,
+                text,
+                (
+                    (x, top + text.line_height(style)),
+                    width.min(look.legend_width),
+                ),
+                (style, look.caption.0, Align::Start),
+                about,
+            );
+            // A rule under every line but the last.
+            if index + 1 < rounds.len() {
+                canvas.fill(
+                    line.x,
+                    line.bottom() - look.edge,
+                    line.w,
+                    look.edge,
+                    look.border,
+                );
+            }
+        }
+    }
+}

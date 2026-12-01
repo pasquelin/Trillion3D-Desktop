@@ -281,6 +281,10 @@ pub(crate) const LABEL_GLYPH_GAP: f64 = 6.0;
 pub(crate) const WINDOW_BUTTON: f64 = 24.0;
 /// The words that explain a line of a window: the text at this share over the ground (70 %).
 pub(crate) const CAPTION_SHARE: u8 = 179;
+/// A round of a list of answers of a window (`radio-sm`, the side of a box to check): its drop
+/// under the top of the line of its words (`mt-0.5`), the radius of its dot as a share of its side,
+/// and the share of the text over the ground in its edge at rest (a fifth).
+pub(crate) const ROUND: (f64, f32, u8) = (2.0, 0.25, 51);
 /// The glyph in the frame of a picture that has none: the muted ink at this share (30 %).
 pub(crate) const PICTURE_GLYPH_SHARE: u8 = 77;
 /// The space between the name of a field of a form of a window and the field under it.

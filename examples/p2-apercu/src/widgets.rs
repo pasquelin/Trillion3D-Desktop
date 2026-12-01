@@ -42,6 +42,7 @@
 //! | `AssetField` | a file of the project | `event_field` → `AssetIntent`; `draw`; its search and list: `surface`, `event_surface`, `draw_surface` |
 //! | `Button`, `ToolButton`, `ButtonState` | a button with words, with a glyph | `ButtonState::event` → `Pressed` |
 //! | `Toggle` | on or off | `event` → `Toggled` |
+//! | `RadioList` | a question of a window: one answer out of a column of rounds, each with what it does under it | `event` → `Chosen`; `height`, `cursor_at` |
 //! | `BrowserBar` | the bar of a collection: search, the caller's tools of the end, order, icons, list, tile size, « ⋯ » | `event_bar` → `BarIntent`; its menus: `surface`, `event_surface`, `draw_surface`; `search_tip_at` |
 //! | `ModelChoice` (with `Models`) | the model in use, and the list that floats to change it | `event_field` → `ModelIntent`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `MenuButton` | a button that opens a menu | `event_button` → `Opened`, `Chosen`; its menu: `surface`, `event_surface`, `draw_surface` |
@@ -137,7 +138,7 @@ pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
 pub(crate) use capture::{CaptureIntent, KeyCapture, KeyWords};
 pub(crate) use category::{Catalog, ShelfIntent, Shelves};
 pub(crate) use chip::{Chip, draw_keys};
-pub(crate) use choice::Answer;
+pub(crate) use choice::{Answer, RadioList, Round};
 pub(crate) use color::{ColorField, ColorIntent};
 pub(crate) use crumbs::Crumbs;
 pub(crate) use dialog::DialogWords;
@@ -644,6 +645,9 @@ pub(crate) struct Look {
     pub(crate) setting_style: Style,
     /// The words that explain a line of a window, and their style.
     pub(crate) caption: (Pixel, Style),
+    /// A round of a list of answers: its drop under the top of the line of its words, the radius
+    /// of its dot as a share of its side, its edge at rest.
+    pub(crate) round: (i64, f32, Pixel),
     /// The side of a button of a glyph in a line of a window.
     pub(crate) window_button: i64,
     /// How much of the muted ink the glyph of a frame of a picture with none takes, out of 255.
@@ -854,6 +858,11 @@ impl Look {
             caption: (
                 crate::canvas::mix(theme::CHASSIS, theme::TEXT, theme::CAPTION_SHARE),
                 Style::Row,
+            ),
+            round: (
+                px(theme::ROUND.0),
+                theme::ROUND.1,
+                crate::canvas::mix(theme::CHASSIS, theme::TEXT, theme::ROUND.2),
             ),
             window_button: px(theme::WINDOW_BUTTON),
             picture_glyph: theme::PICTURE_GLYPH_SHARE,

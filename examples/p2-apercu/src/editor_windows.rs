@@ -22,8 +22,8 @@ use crate::labels::{self, Label, Language};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
 use crate::sample_data::{
-    LICENCES, MODULE_COUNT, MODULES, NEW_KIND_COUNT, NEW_KINDS, NEW_PROJECT, NEW_TILES_MOST,
-    NewKind,
+    LICENCES, MODULE_COUNT, MODULES, NEW_KIND_COUNT, NEW_KINDS, NEW_PROJECT, NEW_SEQUENCE,
+    NEW_TILES_MOST, NewKind,
 };
 use crate::session::WindowKind;
 use crate::text::{Cut, Style, Text};
@@ -31,8 +31,8 @@ use crate::theme;
 use crate::widgets::WindowHead;
 use crate::widgets::{
     self, Button, ButtonKind, ButtonState, Cells, Column, Cursor, EmptyState, Event, FieldKind,
-    FileNameField, FolderColumns, FolderTree, Intent, Key, Look, NavList, Order, Rect, ScrollBar,
-    Table, TableIntent, TextField, TileIntent, TileLay, TileSpec, Tiles, Toggle,
+    FileNameField, FolderColumns, FolderTree, Intent, Key, Look, NavList, Order, RadioList, Rect,
+    Round, ScrollBar, Table, TableIntent, TextField, TileIntent, TileLay, TileSpec, Tiles, Toggle,
 };
 
 /// The room of the words of a search and of a name, in bytes.
@@ -227,6 +227,31 @@ fn off_question(place: usize, along: [bool; MODULE_COUNT], language: Language) -
     }
 }
 
+/// The question of the scene a new sequence works with: its rounds, the answer chosen (0 linked
+/// to the scene open, 1 none), and the words of the first answer, the scene named.
+#[derive(Debug)]
+struct SceneQuestion {
+    list: RadioList,
+    linked: usize,
+    words: String,
+}
+
+impl SceneQuestion {
+    /// The question in `language`, linked to the scene open. Off the images.
+    fn new(language: Language) -> Self {
+        Self {
+            list: RadioList::default(),
+            linked: 0,
+            words: linked_words(language),
+        }
+    }
+
+    /// Its answers, in `language`.
+    fn rounds(&self, language: Language) -> [Round<'_>; 2] {
+        scene_rounds(&self.words, language)
+    }
+}
+
 /// What a window holds, and the state of its controls.
 #[derive(Debug)]
 enum Content {
@@ -251,6 +276,9 @@ enum Content {
         folders: FolderColumns,
         places: Places,
         walking: bool,
+        /// The scene a new sequence works with (made with the window: kept off the other kinds
+        /// of windows).
+        scene: Box<SceneQuestion>,
         /// The button that makes a project.
         project: ButtonState,
         /// The buttons of the foot: a new folder, cancel, create.
@@ -401,8 +429,10 @@ struct Layout {
     nav: Rect,
     /// The button that makes a project, over the list of the kinds (a new document).
     project: Rect,
-    /// The tops of the captions of the templates and of the place (a new document).
-    captions: [i64; 2],
+    /// The tops of the captions of the templates, of the scene and of the place (a new document).
+    captions: [i64; 3],
+    /// The answers of the scene a new sequence works with; none on another page.
+    scene: Rect,
     /// The path and the folders in columns under it (a new document).
     folders: Rect,
     /// The buttons of the foot, by their places: a new folder, cancel, create (a new document).
@@ -424,6 +454,30 @@ fn page_of_window(content: &Content) -> &'static NewKind {
         Content::NewDocument { kind, .. } => page_of(*kind),
         _ => &NEW_PROJECT,
     }
+}
+
+/// The words of the answer of a new sequence linked to the scene open, in `language`. Off the
+/// images.
+fn linked_words(language: Language) -> String {
+    let mut words = String::new();
+    labels::fill(
+        &mut words,
+        Label::SequenceSceneLinked.text(language),
+        &[crate::panels::SCENE_NAME],
+    );
+    words
+}
+
+/// The answers of the scene a new sequence works with, in `language`: linked to the scene open
+/// (`linked`, its words), or none; each with what it does.
+fn scene_rounds(linked: &str, language: Language) -> [Round<'_>; 2] {
+    [
+        (linked, Label::SequenceSceneLinkedHelp.text(language)),
+        (
+            Label::SequenceSceneNone.text(language),
+            Label::SequenceSceneNoneHelp.text(language),
+        ),
+    ]
 }
 
 /// The name a new document of `kind` is offered, in `language`: the name of its kind and the first
@@ -487,6 +541,7 @@ impl EditorWindow {
                     folders: FolderColumns::default(),
                     places: Places::new(project, page_of(kind).folder),
                     walking: false,
+                    scene: Box::new(SceneQuestion::new(language)),
                     project: ButtonState::default(),
                     buttons: [waiting(), ButtonState::default(), waiting()],
                 }
@@ -530,8 +585,10 @@ impl EditorWindow {
         }
         self.language = language;
         self.pane.window.set_title(title(self.kind).text(language));
-        if let Content::Modules { captions: kept, .. } = &mut self.content {
-            *kept = captions(language);
+        match &mut self.content {
+            Content::Modules { captions: kept, .. } => *kept = captions(language),
+            Content::NewDocument { scene, .. } => scene.words = linked_words(language),
+            Content::Licences { .. } => {}
         }
         self.pane.stale = true;
     }
@@ -602,13 +659,28 @@ impl EditorWindow {
                 // One line of cards, the name inside each.
                 let tiles = theme::px(theme::TEMPLATE_TILE, look.scale);
                 layout.list = Rect::new(page.x, templates_top + caption + to_field, page.w, tiles);
-                let place_top = if page_of_window(&self.content).templates.is_empty() {
+                let scene_top = if page_of_window(&self.content).templates.is_empty() {
                     templates_top
                 } else {
                     layout.list.bottom() + between
                 };
+                // A sequence asks the scene it works with, between its templates and its place.
+                let place_top = match &self.content {
+                    Content::NewDocument {
+                        kind: NEW_SEQUENCE,
+                        scene,
+                        ..
+                    } => {
+                        let rounds = scene.rounds(language);
+                        let top = scene_top + caption + to_field;
+                        let height = RadioList::height(text, look, page.w, &rounds);
+                        layout.scene = Rect::new(page.x, top, page.w, height);
+                        layout.scene.bottom() + between
+                    }
+                    _ => scene_top,
+                };
                 let path_top = place_top + caption + to_field;
-                layout.captions = [templates_top, place_top];
+                layout.captions = [templates_top, scene_top, place_top];
                 // Between the caption of the place and the foot: the path and the folders.
                 let foot = page.bottom() - look.control;
                 layout.folders = Rect::new(
@@ -796,6 +868,7 @@ impl EditorWindow {
                 folders,
                 places,
                 walking,
+                scene,
                 project,
                 buttons,
             } => {
@@ -816,7 +889,23 @@ impl EditorWindow {
                     places.go_home(page.folder);
                     *folders = FolderColumns::default();
                     *walking = false;
+                    // A sequence opens linked to the scene open.
+                    scene.linked = 0;
                     return None;
+                }
+                // The scene of a sequence: a click on one of its answers chooses it.
+                if *kind == NEW_SEQUENCE && event.is_pointer() {
+                    let SceneQuestion {
+                        list,
+                        linked,
+                        words,
+                    } = &mut **scene;
+                    let rounds = scene_rounds(words, language);
+                    if let Intent::Chosen(index) =
+                        list.event(event, (text, look), layout.scene, (&rounds, *linked))
+                    {
+                        *linked = index;
+                    }
                 }
                 // The keys go to the folders once pressed there, to the name otherwise.
                 let has_place = *kind < NEW_KIND_COUNT;
@@ -996,10 +1085,15 @@ impl EditorWindow {
                 places,
                 project,
                 buttons,
+                scene,
                 ..
             } => {
                 let page = page_of(*kind);
                 let has_place = *kind < NEW_KIND_COUNT;
+                if *kind == NEW_SEQUENCE && layout.scene.contains(point) {
+                    let rounds = scene.rounds(self.language);
+                    return RadioList::cursor_at((text, look), layout.scene, &rounds, point);
+                }
                 if layout.project.contains(point) {
                     return project.cursor();
                 }
@@ -1151,6 +1245,7 @@ impl EditorWindow {
                 templates,
                 folders,
                 places,
+                scene,
                 project,
                 buttons,
                 ..
@@ -1175,7 +1270,7 @@ impl EditorWindow {
                     page_rect.w,
                     Cut::End,
                 );
-                let [templates_top, place_top] = layout.captions;
+                let [templates_top, scene_top, place_top] = layout.captions;
                 let caption = |canvas: &mut Canvas, top: i64, words: Label| {
                     widgets::draw_help(
                         canvas,
@@ -1201,6 +1296,14 @@ impl EditorWindow {
                         (TileLay::Cards(tile_side), &specs[..tile_count]),
                         None,
                     );
+                }
+                if *kind == NEW_SEQUENCE {
+                    caption(canvas, scene_top, Label::SequenceScene);
+                    let rounds = scene.rounds(language);
+                    let at = layout.scene;
+                    scene
+                        .list
+                        .draw(canvas, (text, look), at, (&rounds, scene.linked));
                 }
                 // A project has no place in a project.
                 if *kind < NEW_KIND_COUNT {
@@ -1321,6 +1424,29 @@ fn draw_module(
 #[cfg(test)]
 mod tests {
     use super::{FolderTree, Language, Places, WindowKind, captions, named, snapshot_name};
+    use super::{Label, NEW_KINDS, NEW_SEQUENCE, linked_words, scene_rounds};
+
+    #[test]
+    fn a_new_sequence_asks_the_scene_it_works_with_linked_to_the_one_open_or_none() {
+        // The page that asks it is the sequence's.
+        assert_eq!(NEW_KINDS[NEW_SEQUENCE].name, Label::DocumentSequence);
+        for rank in 0..15 {
+            let Some(language) = Language::of_rank(rank) else {
+                panic!("15 languages");
+            };
+            let linked = linked_words(language);
+            assert!(
+                linked.contains(crate::panels::SCENE_NAME) && !linked.contains("{}"),
+                "{linked}"
+            );
+            let [open, none] = scene_rounds(&linked, language);
+            assert_eq!(open.0, linked);
+            assert_eq!(open.1, Label::SequenceSceneLinkedHelp.text(language));
+            assert_eq!(none.0, Label::SequenceSceneNone.text(language));
+            assert_eq!(none.1, Label::SequenceSceneNoneHelp.text(language));
+        }
+        assert_eq!(linked_words(Language::French), "Liée à Main");
+    }
 
     /// The folders of a project of example, by the path of their folder.
     fn inside(path: &std::path::Path) -> Vec<String> {
