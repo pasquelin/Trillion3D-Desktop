@@ -1250,7 +1250,7 @@ impl Endpoint {
         while let Some(found) = wire::whole_message(&inbox[taken..], most) {
             match found {
                 Ok(span) => {
-                    self.take_message(slot, &inbox[taken + span.start..taken + span.end]);
+                    self.take_message(slot, &inbox[taken + span.start..taken + span.end], now);
                     taken += span.end;
                 }
                 Err(fault) => {
@@ -1308,18 +1308,18 @@ impl Endpoint {
         connection.refuse(id, code, why, closing);
     }
 
-    /// Takes one message of the connection in `slot`.
-    fn take_message(&mut self, slot: usize, message: &[u8]) {
+    /// Takes one message of the connection in `slot`, read at `now`.
+    fn take_message(&mut self, slot: usize, message: &[u8], now: Instant) {
         match wire::read_to_host(message) {
             Err((fault, id)) => self.refuse_malformed(slot, fault, id),
-            Ok(ToHost::Hello(hello)) => self.greet(slot, &hello),
+            Ok(ToHost::Hello(hello)) => self.greet(slot, &hello, now),
             Ok(ToHost::Call(header, args)) => self.call(slot, &header, args),
         }
     }
 
     /// A greeting: the wire, then the token; a source of calls for the connection, or the one
-    /// it held before a cut.
-    fn greet(&mut self, slot: usize, hello: &Hello) {
+    /// it held before a cut, read at `now`.
+    fn greet(&mut self, slot: usize, hello: &Hello, now: Instant) {
         let counters = &self.shared.counters;
         let Some(connection) = self.connections.get(slot).and_then(Option::as_ref) else {
             return;
@@ -1364,7 +1364,7 @@ impl Endpoint {
             Some(_) => None,
             None => hello
                 .resume
-                .and_then(|number| self.take_back(slot, number, hello.terminal)),
+                .and_then(|number| self.take_back(slot, number, hello.terminal, now)),
         };
         let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
             return;
@@ -1431,25 +1431,47 @@ impl Endpoint {
     /// other way round —: one kept from a connection gone, or the one of an older connection
     /// of the client whose input ended or whose socket failed while a call still waited. That
     /// connection is closed now: its calls are answered to the keys of request of the source,
-    /// which the client asks again.
-    fn take_back(&mut self, slot: usize, number: u32, terminal: bool) -> Option<Retired> {
-        let left = self
+    /// which the client asks again. Its end may still wait unread: a client that comes back at
+    /// once can be accepted in the same burst as another connection, before any wait of the
+    /// loop gave that end; so a connection that holds the source and has not ended is read
+    /// first, at `now`.
+    fn take_back(
+        &mut self,
+        slot: usize,
+        number: u32,
+        terminal: bool,
+        now: Instant,
+    ) -> Option<Retired> {
+        let holds = |connection: &Connection| {
+            connection.terminal == terminal
+                && connection
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.id().number == number)
+        };
+        let ended = |connection: &Connection| connection.input_ended || connection.gone;
+        let held = self
             .connections
             .iter()
             .enumerate()
-            .position(|(at, connection)| {
-                connection.as_ref().is_some_and(|connection| {
-                    at != slot
-                        && (connection.input_ended || connection.gone)
-                        && connection.terminal == terminal
-                        && connection
-                            .source
-                            .as_ref()
-                            .is_some_and(|source| source.id().number == number)
-                })
-            });
-        if let Some(at) = left {
-            self.close(at);
+            .position(|(at, connection)| at != slot && connection.as_ref().is_some_and(holds));
+        if let Some(at) = held {
+            let unread = self
+                .connections
+                .get(at)
+                .and_then(Option::as_ref)
+                .is_some_and(|connection| !ended(connection));
+            if unread {
+                self.read_from(at, now);
+            }
+            let left = self
+                .connections
+                .get(at)
+                .and_then(Option::as_ref)
+                .is_some_and(|connection| holds(connection) && ended(connection));
+            if left {
+                self.close(at);
+            }
         }
         let at = self.retired.iter().position(|retired| {
             retired.source.id().number == number && retired.terminal == terminal

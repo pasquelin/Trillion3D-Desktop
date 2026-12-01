@@ -291,6 +291,25 @@ fn a_connection_takes_its_number_from_the_registry() -> Outcome {
     Ok(())
 }
 
+/// A client that comes back at once takes its source back even when the loop accepts it in the
+/// burst of another connection, before any wait gave the end of the connection it left.
+#[test]
+fn a_client_back_in_a_burst_takes_its_source_back() -> Outcome {
+    let mut stepped = Stepped::open(LinkSettings::default())?;
+    let start = Instant::now();
+    let mut first = greet_raw(&stepped)?;
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    let (number, _) = welcomed(&mut first)?;
+    drop(first);
+    let mut back = stepped.raw()?;
+    send_raw(&mut back, &hello_with(&stepped.token, Some(number)))?;
+    // No wait of the loop: the acceptance alone takes the greeting, the end of the connection
+    // left still unread.
+    stepped.endpoint.accept_all(start);
+    assert_eq!(welcomed(&mut back)?, (number, true));
+    Ok(())
+}
+
 /// The loop of a doorbell is lent to one life of the endpoint at a time and comes back as the
 /// life ends, whatever ends it: an opening that fails, a life served and stopped. Its waker is
 /// installed once in a registry; a registry that holds another refuses it.
