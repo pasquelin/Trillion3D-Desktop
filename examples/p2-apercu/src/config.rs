@@ -1017,7 +1017,8 @@ impl Config {
         let down = look.gap * 2;
         let left = nav.right() + across;
         let width = (inside.right() - across - left).max(0);
-        let title_height = text.line_height(Style::Title);
+        // The title of the page: 16 points semibold, as the web editor's.
+        let title_height = text.line_height(Style::PageTitle);
         let scopes = self
             .scoped()
             .then(|| self.scope_rects(text, look, (head.right() - across, head.y, head.h)));
@@ -2011,7 +2012,7 @@ impl Config {
         text.draw_within(
             canvas,
             (layout.title.x, layout.title.y),
-            Style::Title,
+            Style::PageTitle,
             look.text,
             title,
             layout.title.w,
@@ -2964,7 +2965,8 @@ mod tests {
             Ok(opened) => opened,
             Err(error) => panic!("the registry: {error}"),
         };
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let mut text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        text.prepare(1.0);
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = Config::open(
@@ -2977,6 +2979,9 @@ mod tests {
         config.resize(Rect::new(0, 0, 2000, 1500), &text, &look);
         let _ = config.event(Event::Move((1.0, 1.0), Mods::NONE), setup, &session);
         let layout = config.layout(&text, &look);
+        // The title of the page in 16 points semibold, as the web editor's.
+        assert_eq!(layout.title.h, text.line_height(Style::PageTitle));
+        assert!(text.line_height(Style::PageTitle) > text.line_height(Style::Title));
         assert_eq!(config.cursor_at(setup, middle(layout.search)), Cursor::Text);
         // OK and Cancel play; Apply waits for a value changed.
         assert_eq!(
