@@ -67,6 +67,7 @@ mod apple {
         final_copy: FinalCopy::Copy,
         extended_range: false,
         color_space: LayerColorSpace::Srgb,
+        opaque: true,
     };
 
     /// The times of the surfaces of the tests: a history of four places, the images presented
@@ -97,6 +98,7 @@ mod apple {
         final_copy: FinalCopy::Copy,
         extended_range: false,
         color_space: LayerColorSpace::Srgb,
+        opaque: true,
     };
 
     /// A time already past in the clock of Core Animation: its start.
@@ -139,7 +141,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 28] = [
+    const TESTS: [Test; 29] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -214,6 +216,11 @@ mod apple {
             name: "layer_takes_its_color_space",
             allocation: false,
             body: layer_takes_its_color_space,
+        },
+        Test {
+            name: "a_layer_says_the_opacity_it_was_given",
+            allocation: false,
+            body: a_layer_says_the_opacity_it_was_given,
         },
         Test {
             name: "presented_image_is_kept_until_its_time",
@@ -477,9 +484,18 @@ mod apple {
         surface: Option<BridgeSurface>,
     }
 
-    /// A device of the path `api`, a parent view, and a surface on it, or `None` without an
-    /// adapter at the floor that takes the path.
+    /// A device of the path `api`, a parent view, and a surface on it made with [`COPY_LAYER`], or
+    /// `None` without an adapter at the floor that takes the path.
     fn made(main: MainThreadMarker, api: ApiPath) -> Result<Option<Made>, String> {
+        made_with(main, api, &COPY_LAYER)
+    }
+
+    /// As [`made`], the surface made with `desc`.
+    fn made_with(
+        main: MainThreadMarker,
+        api: ApiPath,
+        desc: &LayerDesc,
+    ) -> Result<Option<Made>, String> {
         let Some(opened) = device(api)? else {
             return Ok(None);
         };
@@ -488,7 +504,7 @@ mod apple {
             create_surface(
                 &opened.device,
                 &handle_of(&parent),
-                &COPY_LAYER,
+                desc,
                 EXTENT,
                 TIMES,
                 main,
@@ -1157,6 +1173,31 @@ mod apple {
                 )?;
             }
         }
+        Ok(Outcome::Passed)
+    }
+
+    /// `a_layer_says_the_opacity_it_was_given` (§3.20): a surface made not opaque has a layer
+    /// that says it is not; `configure` makes it opaque, then not opaque again. Each way is set,
+    /// so the test fails whatever the default of the class is. On each path.
+    fn a_layer_says_the_opacity_it_was_given(main: MainThreadMarker) -> Ran {
+        each_path(main, opacity_on)
+    }
+
+    fn opacity_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let see_through = LayerDesc {
+            opaque: false,
+            ..COPY_LAYER
+        };
+        let Some(mut made) = made_with(main, api, &see_through)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let layer = layer_of(&made.parent)?;
+        check(!layer.isOpaque(), "a layer made not opaque")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        must(surface.configure(&COPY_LAYER), "configure, opaque")?;
+        check(layer.isOpaque(), "a layer set opaque")?;
+        must(surface.configure(&see_through), "configure, not opaque")?;
+        check(!layer.isOpaque(), "a layer set not opaque again")?;
         Ok(Outcome::Passed)
     }
 
