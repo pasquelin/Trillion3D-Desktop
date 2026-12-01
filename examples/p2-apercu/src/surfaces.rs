@@ -284,16 +284,12 @@ impl SurfaceHost {
         }
     }
 
-    /// Asks the system to draw the surface shown, when it changed and its display link holds an
-    /// image; the link of a surface hidden or unchanged is paused.
-    pub(crate) fn request(&mut self, main: MainThreadMarker) -> Result<(), String> {
-        let shown = self.shown.is_some();
-        match self.pane.as_mut() {
-            Some((pane, _)) => {
-                let wanted = shown && pane.stale;
-                pane.follow_link(wanted, main)
-            }
-            None => Ok(()),
+    /// Asks the system to draw the surface shown, when it changed.
+    pub(crate) fn request(&self) {
+        if let (Some(_), Some((pane, _))) = (self.shown, self.pane.as_ref())
+            && pane.stale
+        {
+            pane.window.request_redraw();
         }
     }
 
@@ -307,9 +303,7 @@ impl SurfaceHost {
         let Some((pane, _)) = self.pane.as_mut().filter(|_| self.shown.is_some()) else {
             return Ok(());
         };
-        if !pane.begin(gpu, main)? {
-            return Ok(());
-        }
+        pane.begin(gpu, main)?;
         // At the size of the canvas, the window's, less the margins of its shadow: the content
         // fills it whole, never a band of it left undrawn when the system rounded the window to
         // its points.
