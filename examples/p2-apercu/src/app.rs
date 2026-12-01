@@ -2192,16 +2192,21 @@ impl Running {
     }
 
     /// The search of the bar of a collection under the pointer, where it lies, and the place of
-    /// its bar: none over its other parts, which have their own words.
+    /// its bar: none over its button that clears nor over its other parts, which have their own
+    /// words.
     fn bar_tip(&self) -> Option<(widgets::Rect, u8)> {
         let at = self.cursor?;
         let Some(Hit::Bar(place)) = self.ui.at(at) else {
             return None;
         };
-        let search = self.bar_part(place, widgets::BarPart::Search)?;
-        search
-            .contains((at.0 as f32, at.1 as f32))
-            .then_some((search, place))
+        let rect = self.ui.rect_of(Hit::Bar(place))?;
+        let kept = self.bar_setup(place);
+        let search = self.inputs.bars.get(usize::from(place))?.search_tip_at(
+            (&self.text, &self.inputs.look),
+            (rect.control(), kept.lay),
+            (&kept.view(), (at.0 as f32, at.1 as f32)),
+        )?;
+        Some((search, place))
     }
 
     /// The button of a filter of the journal under the pointer, and what it writes.

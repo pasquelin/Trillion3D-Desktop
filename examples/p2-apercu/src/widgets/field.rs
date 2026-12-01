@@ -296,6 +296,13 @@ impl TextField {
         )
     }
 
+    /// Whether `point` is on the button that clears the search at `rect` (none while it is
+    /// empty).
+    pub(crate) fn over_clear_at(&self, rect: Rect, look: &Look, point: (f32, f32)) -> bool {
+        self.clear_button(rect, look)
+            .is_some_and(|button| button.contains(point))
+    }
+
     /// The button that clears a search holding text.
     fn clear_button(&self, rect: Rect, look: &Look) -> Option<Rect> {
         (self.searches() && !self.edit.text().is_empty()).then(|| {

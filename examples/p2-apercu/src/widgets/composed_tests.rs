@@ -875,6 +875,7 @@ fn bar_view(grid: bool, tile: i64) -> BarView<'static> {
         tile,
         orders: &ORDERS,
         order: 0,
+        ends: 0,
     }
 }
 
@@ -937,7 +938,8 @@ fn a_bar_in_a_line_of_title_keeps_the_gap_of_a_row_between_every_two_parts() {
     let part = |part| BrowserBar::part_rect((&text, &look), lay, &view, part).unwrap_or_default();
     let line = [
         BarPart::Order,
-        BarPart::View,
+        BarPart::View(true),
+        BarPart::View(false),
         BarPart::Smaller,
         BarPart::Larger,
     ]
@@ -945,7 +947,77 @@ fn a_bar_in_a_line_of_title_keeps_the_gap_of_a_row_between_every_two_parts() {
     for pair in line.windows(2) {
         assert_eq!(pair[1].x - pair[0].right(), look.gap, "{pair:?}");
     }
-    assert_eq!(line[3].right(), 600, "the last part at the end of the bar");
+    assert_eq!(line[4].right(), 600, "the last part at the end of the bar");
+    // Icons and list: two buttons of a glyph, apart, each the side of a control.
+    assert_eq!((line[1].w, line[2].w), (look.control, look.control));
+}
+
+#[test]
+fn the_bubble_of_a_search_hangs_from_its_field_and_not_from_its_button_that_clears() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Header);
+    let both = (&text, &look);
+    let view = bar_view(true, 96);
+    let mut bar = BrowserBar::new(64);
+    let search = BrowserBar::part_rect(both, lay, &view, BarPart::Search).unwrap_or_default();
+    let tip = |bar: &BrowserBar, point| bar.search_tip_at(both, lay, (&view, point));
+    assert_eq!(tip(&bar, center(search)), Some(search));
+    let [down, up] = click(center(search));
+    play_bar(&mut bar, both, lay, &view, &[down, up, Event::Text("sol")]);
+    let clear = (
+        (search.right() - look.field_padding / 2 - look.glyph_row / 2) as f32,
+        center(search).1,
+    );
+    assert_eq!(tip(&bar, clear), None, "not over its button that clears");
+    assert_eq!(tip(&bar, center(search)), Some(search), "over the words");
+    let order = BrowserBar::part_rect(both, lay, &view, BarPart::Order).unwrap_or_default();
+    assert_eq!(tip(&bar, center(order)), None, "nor over the order");
+}
+
+#[test]
+fn a_bar_keeps_the_places_of_its_callers_tools_of_the_end_between_its_search_and_its_order() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Header);
+    let view = BarView {
+        ends: 2,
+        ..bar_view(true, 96)
+    };
+    let part = |part| BrowserBar::part_rect((&text, &look), lay, &view, part);
+    let (Some(first), Some(second), Some(order)) = (
+        part(BarPart::End(0)),
+        part(BarPart::End(1)),
+        part(BarPart::Order),
+    ) else {
+        panic!("a wide bar shows its tools of the end and its order");
+    };
+    assert_eq!(part(BarPart::End(2)), None, "two tools only");
+    assert_eq!((first.w, first.h), (look.control, look.control));
+    assert_eq!(second.x - first.right(), look.gap);
+    assert_eq!(order.x - second.right(), look.gap, "the order after them");
+    let search = part(BarPart::Search).unwrap_or_default();
+    assert!(search.right() + look.gap <= first.x, "after the search");
+    // Narrower: the order and the sizes fold first, the tools stay.
+    let (_, least) = look.header_search;
+    let narrow = |width| {
+        let lay = (Rect::new(0, 0, width, look.control), BarLay::Header);
+        let at = |part| BrowserBar::part_rect((&text, &look), lay, &view, part);
+        (
+            at(BarPart::End(0)),
+            at(BarPart::Order),
+            at(BarPart::View(true)),
+        )
+    };
+    let tools = 2 * (look.control + look.gap);
+    let views = 2 * (look.control + look.gap);
+    let more = look.control + look.gap;
+    let (end, order, icons) = narrow(least + tools + views + more);
+    assert!(
+        end.is_some() && order.is_none() && icons.is_some(),
+        "{end:?}"
+    );
+    // Narrower still: they give way before the views.
+    let (end, _, icons) = narrow(least + views + more);
+    assert!(end.is_none() && icons.is_some(), "{end:?} {icons:?}");
 }
 
 #[test]
@@ -956,13 +1028,11 @@ fn a_bar_searches_switches_orders_and_sizes_its_tiles_within_their_bounds() {
     let gap = look.gap;
     let mut bar = BrowserBar::new(64);
     let both = (&text, &look);
-    // From the end: larger, smaller, the switch.
+    // From the end: larger, smaller, list, icons, each a button a gap apart.
     let larger = (600.0 - side as f32 / 2.0, 10.0);
     let smaller = (larger.0 - (side + gap) as f32, 10.0);
-    let list = (
-        smaller.0 - side as f32 / 2.0 - gap as f32 - side as f32 / 2.0 - 4.0,
-        10.0,
-    );
+    let list = (smaller.0 - (side + gap) as f32, 10.0);
+    let icons = (list.0 - (side + gap) as f32, 10.0);
     let view = bar_view(true, 96);
     assert_eq!(
         play_bar(&mut bar, both, lay, &view, &click(larger)),
@@ -989,6 +1059,19 @@ fn a_bar_searches_switches_orders_and_sizes_its_tiles_within_their_bounds() {
         play_bar(&mut bar, both, lay, &view, &click(list)),
         BarIntent::View(false)
     );
+    // The one shown plays nothing; the other plays from a list.
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &click(icons)),
+        BarIntent::None
+    );
+    // In a list, no sizes: the two views at the end.
+    let listed = bar_view(false, 96);
+    let icons = BrowserBar::part_rect(both, lay, &listed, BarPart::View(true)).unwrap_or_default();
+    assert_eq!(icons.right(), 600 - side - gap);
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &listed, &click(center(icons))),
+        BarIntent::View(true)
+    );
     // The search.
     let [down, up] = click((20.0, 10.0));
     let typed = [down, up, Event::Text("sol")];
@@ -999,11 +1082,7 @@ fn a_bar_searches_switches_orders_and_sizes_its_tiles_within_their_bounds() {
     assert_eq!(bar.query(), "sol");
     // The order: its button opens the list of orders, the arrows and Enter choose.
     let order = MenuButton::width(&text, &look, ORDERS[0]);
-    let switch = Segmented::total(
-        &text,
-        &look,
-        &[(Some(Icon::GridView), ""), (Some(Icon::ListView), "")],
-    );
+    let switch = 2 * side + gap;
     let order_at = (
         600.0 - (2 * side + 2 * gap + switch + gap + order / 2) as f32,
         10.0,
@@ -1027,12 +1106,8 @@ fn a_narrow_bar_folds_the_order_and_the_sizes_first_then_the_switch() {
     let both = (&text, &look);
     let side = look.control;
     let (_, least) = look.header_search;
-    let switch = Segmented::total(
-        &text,
-        &look,
-        &[(Some(Icon::GridView), ""), (Some(Icon::ListView), "")],
-    );
-    // Room for the search, the switch and « ⋯ » only.
+    let switch = 2 * side + look.gap;
+    // Room for the search, the two views and « ⋯ » only.
     let width = least + switch + side + 2 * look.gap;
     let lay = (Rect::new(0, 0, width, look.control), BarLay::Header);
     let more = ((width - side / 2) as f32, 10.0);
@@ -1101,7 +1176,8 @@ fn a_bar_on_its_own_line_grows_its_search_to_its_order_at_the_end_and_folds_noth
         assert_eq!(search.right() + look.gap, at.x, "{width}");
         // Shown one way: no switch, no sizes; on its own line: nothing folds.
         for gone in [
-            BarPart::View,
+            BarPart::View(true),
+            BarPart::View(false),
             BarPart::Smaller,
             BarPart::Larger,
             BarPart::More,
@@ -1144,7 +1220,10 @@ fn a_bar_in_a_title_that_shows_one_way_folds_only_its_order() {
     // Room for the search and « ⋯ » only: the order folds; there is no switch to fold.
     let lay = (Rect::new(0, 0, least + side, look.control), BarLay::Header);
     let part = |part| BrowserBar::part_rect(both, lay, &view, part);
-    assert_eq!((part(BarPart::Order), part(BarPart::View)), (None, None));
+    assert_eq!(
+        (part(BarPart::Order), part(BarPart::View(true))),
+        (None, None)
+    );
     let Some(more) = part(BarPart::More) else {
         panic!("its order folded into « ⋯ »");
     };
@@ -1746,11 +1825,11 @@ fn a_legend_of_a_page_wraps_on_its_lines_within_the_widest_it_runs() {
 
 #[test]
 fn a_window_keeps_room_in_its_bar_for_controls_that_do_not_move_it() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
+    let look = Look::chart(1.0);
     let size = (600, 400);
-    let scopes: [Answer<'_>; 2] = [(None, "Tout le projet"), (None, "Cette scène seulement")];
     let mut head = WindowHead::WINDOW;
-    head.tools = Segmented::total(&text, &look, &scopes);
+    // Two buttons of a glyph, a gap apart.
+    head.tools = 2 * look.control + look.gap;
     let tools = head.tools_rect(&look, size.0);
     assert_eq!(tools.w, head.tools);
     let (side, _) = ToolButton::sizes(&look, ToolHost::Header);
@@ -1764,20 +1843,18 @@ fn a_window_keeps_room_in_its_bar_for_controls_that_do_not_move_it() {
         tools.y >= 0 && tools.bottom() <= WindowHead::height(&look),
         "in the head"
     );
-    // A press on them is the content, not the head that moves the window; the switch in them
-    // chooses.
+    // A press on them is the content, not the head that moves the window; the button in them
+    // plays.
     let second = (tools.right() as f32 - 10.0, center(tools).1);
     assert_eq!(
         head.part_at(&look, (size, true), second),
         WindowPart::Content
     );
-    let mut switch = Segmented::default();
+    let button = Rect::new(tools.right() - look.control, tools.y, look.control, tools.h);
+    let mut state = ButtonState::default();
     let [down, up] = click(second);
-    switch.event(down, (&text, &look), tools, (&scopes, 0));
-    assert_eq!(
-        switch.event(up, (&text, &look), tools, (&scopes, 0)),
-        Intent::Chosen(1)
-    );
+    state.event(down, button);
+    assert_eq!(state.event(up, button), Intent::Pressed);
     // Elsewhere on the head, pulling moves the window.
     let away = (
         (look.window_start.0 + 10) as f32,

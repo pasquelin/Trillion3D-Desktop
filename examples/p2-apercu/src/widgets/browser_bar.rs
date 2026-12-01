@@ -1,16 +1,18 @@
 //! The bar of a collection (the content browser, the tree of the scene, a library): on one line,
-//! never stacked, the search, then at its end the order, the switch between icons and list, and
-//! the two buttons that make the tiles smaller and larger (hidden in a list, which has no tiles to
-//! size; a collection that shows only one way has neither the switch nor the sizes). Under the
-//! title of a side panel the search takes the room left and nothing folds; in the title of a
-//! panel of the bottom band it keeps one width, shrinking to a least one, and when the room is
-//! short, the order and the sizes fold first into the menu « ⋯ », then the switch.
+//! never stacked, the search, then at its end the caller's own tools of the end (the content
+//! browser's eye), the order, the two buttons of icons and of a list, and the two buttons that
+//! make the tiles smaller and larger (hidden in a list, which has no tiles to size; a collection
+//! that shows only one way has neither the views nor the sizes). Under the title of a side panel
+//! the search takes the room left and nothing folds; in the title of a panel of the bottom band
+//! it keeps one width, shrinking to a least one, and when the room is short, the order and the
+//! sizes fold first into the menu « ⋯ », then the caller's tools of the end give way, then the
+//! views fold.
 
 use super::menu::{Choices, Level, Lines};
 use super::surface::Surface;
 use super::{
-    Answer, ButtonState, Event, FieldKind, Intent, Look, MenuButton, MenuEntry, MenuItem, Rect,
-    Segmented, TextField, ToolButton, ToolHost,
+    ButtonState, Event, FieldKind, Intent, Look, MenuButton, MenuEntry, MenuItem, Rect, TextField,
+    ToolButton, ToolHost,
 };
 use crate::canvas::Canvas;
 use crate::icons::Icon;
@@ -40,6 +42,9 @@ pub(crate) struct BarView<'a> {
     pub(crate) orders: &'a [&'a str],
     /// The order in force.
     pub(crate) order: usize,
+    /// The count of the caller's own tools at the end of the bar, before its order (the content
+    /// browser's eye): the bar keeps their places ([`BarPart::End`]), the caller draws them.
+    pub(crate) ends: usize,
 }
 
 /// The words of a bar, from the table of labels.
@@ -75,9 +80,11 @@ pub(crate) enum BarPart {
     Search,
     /// The button of the order.
     Order,
-    /// The switch between icons and list: the tests find it so.
+    /// The caller's own tool of the end at the index.
+    End(usize),
+    /// The button of icons (`true`) or of a list: the tests find them so.
     #[cfg(test)]
-    View,
+    View(bool),
     /// The button of smaller tiles: the tests find it so.
     #[cfg(test)]
     Smaller,
@@ -93,17 +100,19 @@ pub(crate) enum BarPart {
 type BarFace = (
     (bool, bool, bool, (usize, usize, usize)),
     MenuButton,
-    Segmented,
+    [ButtonState; 2],
     [ButtonState; 2],
     MenuButton,
 );
 
-/// What is folded into the menu « ⋯ ».
+/// What is folded into the menu « ⋯ », or given way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Folds {
     /// The order and the sizes.
     first: bool,
-    /// The switch.
+    /// The caller's tools of the end, which give way.
+    ends: bool,
+    /// The views.
     view: bool,
 }
 
@@ -111,15 +120,18 @@ struct Folds {
 #[derive(Clone, Copy, Debug)]
 struct Parts {
     search: Rect,
+    /// The first of the caller's tools of the end; the others follow it a gap apart.
+    ends: Option<Rect>,
     order: Option<Rect>,
-    view: Option<Rect>,
+    /// The buttons of icons and of a list.
+    views: Option<[Rect; 2]>,
     sizes: Option<[Rect; 2]>,
     more: Option<Rect>,
     folds: Folds,
 }
 
-/// The two answers of the switch, glyphs alone.
-const VIEWS: [Answer<'static>; 2] = [(Some(Icon::GridView), ""), (Some(Icon::ListView), "")];
+/// The glyphs of the buttons of icons and of a list.
+const VIEWS: [Icon; 2] = [Icon::GridView, Icon::ListView];
 
 /// The lines of the menu « ⋯ »: what folded into it, in the order of the bar, read one by one.
 struct Folded<'a> {
@@ -276,8 +288,8 @@ pub(crate) struct BrowserBar {
     search: TextField,
     /// The order.
     order: MenuButton,
-    /// The switch between icons and list.
-    view: Segmented,
+    /// Icons, a list: two buttons, the one shown lit in the accent.
+    views: [ButtonState; 2],
     /// Smaller, larger.
     sizes: [ButtonState; 2],
     /// The menu « ⋯ ».
@@ -290,7 +302,7 @@ impl BrowserBar {
         Self {
             search: TextField::new(FieldKind::Search, "", capacity),
             order: MenuButton::default(),
-            view: Segmented::default(),
+            views: [ButtonState::default(); 2],
             sizes: [ButtonState::default(); 2],
             more: MenuButton::default(),
         }
@@ -326,44 +338,54 @@ impl BrowserBar {
         // the two sizes as two buttons (`gap-2`).
         let gap = look.gap;
         let order = MenuButton::width(text, look, view.order_label());
-        let switch = Segmented::total(text, look, &VIEWS);
-        let sizes = if view.sizes() { 2 * side + gap } else { 0 };
+        // Each tool a button, the gap of a row after it.
+        let step = side + gap;
+        let ends = step * view.ends as i64;
+        let sizes = if view.sizes() { 2 * step } else { 0 };
         let room = |folds: Folds| {
             let mut tools = 0;
+            if !folds.ends {
+                tools += ends;
+            }
             if !folds.first {
-                tools += order + gap + sizes + if view.sizes() { gap } else { 0 };
+                tools += order + gap + sizes;
             }
             if !folds.view && view.switches() {
-                tools += switch + gap;
+                tools += 2 * step;
             }
             if folds.first || folds.view {
-                tools += side + gap;
+                tools += step;
             }
             tools
         };
         let fits = |folds: Folds| rect.w - room(folds) >= least;
-        let all = Folds {
+        let first = Folds {
             first: true,
-            view: true,
+            ..Folds::default()
+        };
+        let ended = Folds {
+            ends: true,
+            ..first
         };
         let folds = match lay {
             // A line of its own folds nothing: its search gives way.
             BarLay::Inline => Folds::default(),
             BarLay::Header => [
                 Folds::default(),
+                first,
+                ended,
                 Folds {
-                    first: true,
-                    view: false,
+                    view: true,
+                    ..ended
                 },
-                all,
             ]
             .into_iter()
-            // The switch folds only where there is one.
+            // The views fold only where there are some.
             .filter(|folds| !folds.view || view.switches())
             .find(|folds| fits(*folds))
             .unwrap_or(Folds {
-                first: true,
                 view: view.switches(),
+                ..ended
             }),
         };
         let tools = room(folds);
@@ -372,8 +394,9 @@ impl BrowserBar {
             // start of the bar on its neighbour.
             return Parts {
                 search: Rect::new(rect.x, rect.y + (rect.h - side) / 2, rect.w.max(0), side),
+                ends: None,
                 order: None,
-                view: None,
+                views: None,
                 sizes: None,
                 more: None,
                 folds,
@@ -392,14 +415,20 @@ impl BrowserBar {
             x += width + after;
             at
         };
+        // The run of the caller's tools, then the first of them.
+        let ends = (!folds.ends && view.ends > 0).then(|| {
+            let run = place(ends - gap, gap);
+            Rect::new(run.x, run.y, side, side)
+        });
         let order = (!folds.first).then(|| place(order, gap));
-        let view_at = (!folds.view && view.switches()).then(|| place(switch, gap));
+        let views = (!folds.view && view.switches()).then(|| [place(side, gap), place(side, gap)]);
         let sizes = (!folds.first && view.sizes()).then(|| [place(side, gap), place(side, gap)]);
         let more = (folds.first || folds.view).then(|| place(side, gap));
         Parts {
             search,
+            ends,
             order,
-            view: view_at,
+            views,
             sizes,
             more,
             folds,
@@ -433,8 +462,13 @@ impl BrowserBar {
         match part {
             BarPart::Search => Some(parts.search),
             BarPart::Order => parts.order,
+            BarPart::End(index) => parts.ends.and_then(|first| {
+                let index = i64::try_from(index).ok()?;
+                let x = first.x + index * (first.w + look.gap);
+                (index < view.ends as i64).then_some(Rect::new(x, first.y, first.w, first.h))
+            }),
             #[cfg(test)]
-            BarPart::View => parts.view,
+            BarPart::View(grid) => parts.views.map(|views| views[usize::from(!grid)]),
             #[cfg(test)]
             BarPart::Smaller => parts.sizes.map(|sizes| sizes[0]),
             #[cfg(test)]
@@ -465,11 +499,30 @@ impl BrowserBar {
         {
             let bound = [view.tile <= least, view.tile >= greatest];
             super::Cursor::hand(bound[index])
-        } else if over(parts.order) || over(parts.view) || over(parts.more) {
+        } else if over(parts.order)
+            || parts
+                .views
+                .is_some_and(|views| views.iter().any(|at| at.contains(point)))
+            || over(parts.more)
+        {
             super::Cursor::Pointer
         } else {
             super::Cursor::Default
         }
+    }
+
+    /// Where the search of the bar at `rect` laid as `lay` showing `view` lies, when `point` is
+    /// on it: its bubble hangs from it. None over its button that clears, nor over the other
+    /// parts, which have their own words.
+    pub(crate) fn search_tip_at(
+        &self,
+        (text, look): (&Text, &Look),
+        (rect, lay): (Rect, BarLay),
+        (view, point): (&BarView<'_>, (f32, f32)),
+    ) -> Option<Rect> {
+        let search = Self::parts(text, look, (rect, lay), view).search;
+        (search.contains(point) && !self.search.over_clear_at(search, look, point))
+            .then_some(search)
     }
 
     /// The buttons of smaller and larger tiles that cannot play at the side of `view`: smaller at
@@ -485,7 +538,7 @@ impl BrowserBar {
         (
             self.search.face(),
             self.order,
-            self.view,
+            self.views,
             self.sizes,
             self.more,
         )
@@ -560,12 +613,13 @@ impl BrowserBar {
         if !event.is_pointer() {
             return BarIntent::None;
         }
-        if let Some(at) = parts.view {
-            let chosen = usize::from(!view.grid);
-            if let Intent::Chosen(index) =
-                self.view.event(event, (text, look), at, (&VIEWS, chosen))
-            {
-                return BarIntent::View(index == 0);
+        if let Some(views) = parts.views {
+            // The one shown plays nothing: it is shown already.
+            for (index, (state, at)) in self.views.iter_mut().zip(views).enumerate() {
+                let grid = index == 0;
+                if state.event(event, at) == Intent::Pressed && grid != view.grid {
+                    return BarIntent::View(grid);
+                }
             }
         }
         if let Some(sizes) = parts.sizes {
@@ -593,9 +647,19 @@ impl BrowserBar {
         if let Some(at) = parts.order {
             self.order.draw(canvas, text, look, at, view.order_label());
         }
-        if let Some(at) = parts.view {
-            let chosen = usize::from(!view.grid);
-            self.view.draw(canvas, text, look, at, (&VIEWS, chosen));
+        if let Some(views) = parts.views {
+            // The one shown lit and in the accent, as a pair of one answer.
+            for (index, (state, at)) in self.views.iter().zip(views).enumerate() {
+                let shown = (index == 0) == view.grid;
+                ToolButton::draw_kept(
+                    canvas,
+                    (text, look),
+                    (ToolHost::Header, VIEWS[index]),
+                    (at.x, at.y),
+                    state,
+                    (shown, shown, None),
+                );
+            }
         }
         if let Some(sizes) = parts.sizes {
             // The side may have changed from elsewhere (the menu « ⋯ », a command) since the last

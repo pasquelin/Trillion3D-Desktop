@@ -24,9 +24,9 @@ use crate::text::{Cut, Style};
 use crate::theme;
 use crate::ui::{Fold, Hit, Paint, Rect, Tool};
 use crate::widgets::{
-    Answer, BarLay, BarView, BarWords, Button, ButtonKind, ButtonState, Catalog, Column,
-    ColumnHead, FACETS, Facet, FormField, FormKind, FormValue, LogWords, Look, Models, Order,
-    ScrolledTree, TileLay, TileSpec, ToolHost, TreeSpec,
+    Answer, BarLay, BarPart, BarView, BarWords, BrowserBar, Button, ButtonKind, ButtonState,
+    Catalog, Column, ColumnHead, FACETS, Facet, FormField, FormKind, FormValue, LogWords, Look,
+    Models, Order, ScrolledTree, TileLay, TileSpec, ToolHost, TreeSpec,
 };
 
 /// The sections folded, per panel: a bit per section, set when folded.
@@ -2403,6 +2403,8 @@ pub(crate) struct BarSetup {
     display: bool,
     grid: bool,
     tile: i64,
+    /// The count of its own tools at the end of the bar ([`END_TOOLS`] for the content browser).
+    ends: usize,
 }
 
 impl BarSetup {
@@ -2439,6 +2441,7 @@ impl BarSetup {
                 display: false,
                 grid: false,
                 tile,
+                ends: 0,
             };
         }
         let mut orders = [""; LIST_CHOICES_MOST];
@@ -2453,6 +2456,7 @@ impl BarSetup {
             display: true,
             grid: inputs.files_grid,
             tile,
+            ends: END_TOOLS.len(),
         }
     }
 
@@ -2464,6 +2468,7 @@ impl BarSetup {
             tile: self.tile,
             orders: &self.orders[..self.count],
             order: self.order,
+            ends: self.ends,
         }
     }
 }
@@ -2546,16 +2551,18 @@ fn draw_bar(paint: &mut Paint<'_>, rect: Rect, place: u8, descending: bool) {
 }
 
 /// The tools of the browser in its line of title, before its bar: add, throw away, then the steps
-/// of the folders (back, forward, up), its filters and the folders hidden.
-const HEAD_TOOLS: [Icon; 7] = [
+/// of the folders (back, forward, up) and its filters.
+const HEAD_TOOLS: [Icon; 6] = [
     Icon::Plus,
     Icon::Trash,
     Icon::ArrowLeft,
     Icon::ArrowRight,
     Icon::ArrowUp,
     Icon::Filter,
-    Icon::EyeOff,
 ];
+/// The tools of the browser at the end of its bar, after its search and before its order: the
+/// eye of the trash (the trash hidden).
+const END_TOOLS: [Icon; 1] = [Icon::EyeOff];
 /// The tools of [`HEAD_TOOLS`] that always stay; the others give way all together.
 const HEAD_TOOLS_KEPT: usize = 2;
 
@@ -2616,6 +2623,26 @@ pub(crate) fn files(
     let bar = Rect::new(start, head.y, (right - start).max(0), head.height);
     let descending = session.editor.descending;
     draw_bar(paint, bar, BAR_FILES, descending);
+    // Its own tools at the end of the bar, where the bar keeps their places, over it.
+    let setup = BarSetup::of(BAR_FILES, paint.inputs, descending, paint.language);
+    let look = paint.inputs.look;
+    for (index, icon) in END_TOOLS.iter().enumerate() {
+        let Some(at) = BrowserBar::part_rect(
+            (paint.text, &look),
+            (bar.control(), setup.lay),
+            &setup.view(),
+            BarPart::End(index),
+        ) else {
+            break;
+        };
+        paint.tool(
+            Rect::new(at.x, at.y, at.w, at.h),
+            Hit::Inert(0),
+            *icon,
+            ToolHost::Header,
+            inert,
+        );
+    }
     // The tree of the folders, over the foot and its rule.
     let foot = paint.p(theme::BROWSER_FOOT);
     let (rule, foot_rect) = browser_foot(body, foot);
@@ -3071,6 +3098,14 @@ mod tests {
         let view = files.view();
         assert_eq!((files.lay, view.display), (BarLay::Header, true));
         assert_eq!((view.orders.len(), view.order), (2, 1));
+        // Its eye of the trash at the end of its bar; none in the tree's.
+        assert_eq!(view.ends, END_TOOLS.len());
+        assert_eq!(
+            BarSetup::of(BAR_SCENE, &inputs, false, Language::French)
+                .view()
+                .ends,
+            0
+        );
     }
 
     #[test]
@@ -3084,9 +3119,11 @@ mod tests {
             );
             assert_eq!(tool.x - before.right(), 8, "{index}");
         }
-        // Seven tools, each with its gap after it, then the search at its least.
-        let all = 100 + 7 * 36;
-        assert_eq!(head_tools(100, all + 120, 120, sizes), (7, all));
+        // Six tools, each with its gap after it, then the search at its least: the eye of the
+        // trash is not among them, it is at the end of the bar, before the order.
+        assert!(!HEAD_TOOLS.contains(&Icon::EyeOff) && END_TOOLS == [Icon::EyeOff]);
+        let all = 100 + 6 * 36;
+        assert_eq!(head_tools(100, all + 120, 120, sizes), (6, all));
         assert_eq!(
             head_tools(100, all + 119, 120, sizes),
             (2, 100 + 2 * 36),

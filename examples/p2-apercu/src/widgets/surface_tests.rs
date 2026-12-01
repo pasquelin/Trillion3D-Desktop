@@ -478,6 +478,7 @@ fn a_bar_with_no_room_puts_no_tool_on_its_neighbour_and_draws_its_sizes_as_they_
         tile: 96,
         orders: &orders,
         order: 0,
+        ends: 0,
     };
     let narrow = (Rect::new(40, 0, 0, look.control), BarLay::Header);
     assert_eq!(
@@ -526,6 +527,7 @@ fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
         tile: 96,
         orders: &orders,
         order: 0,
+        ends: 0,
     };
     let words = BarWords {
         search: "Chercher",

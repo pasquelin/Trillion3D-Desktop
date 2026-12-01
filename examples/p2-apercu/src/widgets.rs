@@ -42,8 +42,7 @@
 //! | `AssetField` | a file of the project | `event_field` → `AssetIntent`; `draw`; its search and list: `surface`, `event_surface`, `draw_surface` |
 //! | `Button`, `ToolButton`, `ButtonState` | a button with words, with a glyph | `ButtonState::event` → `Pressed` |
 //! | `Toggle` | on or off | `event` → `Toggled` |
-//! | `Segmented` | one answer out of several, in buttons | `event` → `Chosen` |
-//! | `BrowserBar` | the bar of a collection: search, order, icons or list, tile size, « ⋯ » | `event_bar` → `BarIntent`; its menus: `surface`, `event_surface`, `draw_surface` |
+//! | `BrowserBar` | the bar of a collection: search, the caller's tools of the end, order, icons, list, tile size, « ⋯ » | `event_bar` → `BarIntent`; its menus: `surface`, `event_surface`, `draw_surface`; `search_tip_at` |
 //! | `ModelChoice` (with `Models`) | the model in use, and the list that floats to change it | `event_field` → `ModelIntent`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `MenuButton` | a button that opens a menu | `event_button` → `Opened`, `Chosen`; its menu: `surface`, `event_surface`, `draw_surface` |
 //! | `DialogWords` | what an alert of the system says: its title, its message, its buttons | given to the system's alert |
@@ -138,7 +137,7 @@ pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
 pub(crate) use capture::{CaptureIntent, KeyCapture, KeyWords};
 pub(crate) use category::{Catalog, ShelfIntent, Shelves};
 pub(crate) use chip::{Chip, draw_keys};
-pub(crate) use choice::{Answer, Segmented};
+pub(crate) use choice::Answer;
 pub(crate) use color::{ColorField, ColorIntent};
 pub(crate) use crumbs::Crumbs;
 pub(crate) use dialog::DialogWords;

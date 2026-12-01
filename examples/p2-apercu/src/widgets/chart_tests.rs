@@ -1694,28 +1694,6 @@ fn the_sheet_of_the_components_of_the_windows() {
 }
 
 #[test]
-fn a_switch_chooses_by_click_and_by_arrows_and_a_click_on_the_chosen_changes_nothing() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
-    let options: [Answer<'_>; 2] = [(Some(Icon::GridView), ""), (Some(Icon::ListView), "")];
-    let rect = Rect::new(0, 0, Segmented::total(&text, &look, &options), look.control);
-    let mut switch = Segmented::default();
-    let play = |switch: &mut Segmented, event, chosen| {
-        switch.event(event, (&text, &look), rect, (&options, chosen))
-    };
-    let second = ((rect.right() - look.control / 2) as f32, 10.0);
-    play(&mut switch, Event::Down(second, NONE), 0);
-    assert_eq!(
-        play(&mut switch, Event::Up(second, NONE), 0),
-        Intent::Chosen(1)
-    );
-    play(&mut switch, Event::Down(second, NONE), 1);
-    assert_eq!(play(&mut switch, Event::Up(second, NONE), 1), Intent::None);
-    let left = Event::Key(Key::Left, NONE);
-    assert_eq!(play(&mut switch, left, 1), Intent::Chosen(0));
-    assert_eq!(play(&mut switch, left, 0), Intent::None);
-}
-
-#[test]
 fn a_chip_plays_through_the_one_button() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let chip = Rect::new(0, 0, Chip::width(&text, &look, "Images"), look.control);
@@ -2093,26 +2071,6 @@ fn draw_small(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut SmallSt
         x += width + look.gap / 2;
     }
     y += unit + look.gap;
-    let views: [Answer<'_>; 2] = [(Some(Icon::GridView), ""), (Some(Icon::ListView), "")];
-    let width = Segmented::total(text, look, &views);
-    state.switch.draw(
-        canvas,
-        text,
-        look,
-        Rect::new(unit / 2, y, width, unit),
-        (&views, 1),
-    );
-    let scopes: [Answer<'_>; 2] = [(None, "Tout le projet"), (None, "Cette scène")];
-    let left = unit + width;
-    let width = Segmented::total(text, look, &scopes);
-    state.switch.draw(
-        canvas,
-        text,
-        look,
-        Rect::new(left, y, width, unit),
-        (&scopes, 0),
-    );
-    y += unit + look.gap;
     let keys = Rect::new(6 * unit, y, 6 * unit, unit);
     draw_keys(canvas, (text, look), (keys.x, keys), &["⌘", "⇧", "Z"]);
     y += unit + look.gap;
@@ -2135,7 +2093,6 @@ fn draw_small(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut SmallSt
 /// The state of the small components drawn.
 struct SmallState {
     button: ButtonState,
-    switch: Segmented,
     toolbar: Toolbar,
     lists: Toolbar,
 }
@@ -2144,7 +2101,6 @@ impl SmallState {
     fn new() -> Self {
         Self {
             button: ButtonState::default(),
-            switch: Segmented::default(),
             toolbar: Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Row),
             lists: Toolbar::new(3, ToolHost::Bar, Lay::Row),
         }
