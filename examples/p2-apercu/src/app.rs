@@ -449,6 +449,59 @@ struct Floating {
     windows: [bool; WindowKind::ALL.len()],
 }
 
+/// What the view in space shows: the camera, the rectangle of the view and its density, the entity
+/// chosen (its centre and half size), the light, and the edits made to the world. An image for the
+/// interface alone changes none of them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ViewKey {
+    camera: space::Camera,
+    view: space::Viewport,
+    scale: f64,
+    chosen: Option<(Vec3, Vec3)>,
+    towards_light: Option<Vec3>,
+    changes: u64,
+}
+
+/// The last image of the view in space, kept: an image for the interface alone lays it again
+/// rather than drawing the view, and counts no rate. One image of the view in memory (at most the
+/// largest screen, reserved once).
+struct ViewKept {
+    image: Canvas,
+    /// What the image kept shows; none before the first, or once the world was made again.
+    key: Option<ViewKey>,
+    /// The times the view was drawn.
+    drawn: u64,
+}
+
+impl ViewKept {
+    /// Room for an image of the view of `largest_pixels` pixels. Off the images: it allocates.
+    fn new(largest_pixels: usize) -> Self {
+        Self {
+            image: Canvas::with_capacity(largest_pixels),
+            key: None,
+            drawn: 0,
+        }
+    }
+
+    /// Whether an image that shows `key`, the scene `shown` in its document and the world `moving`
+    /// (stepped at each image), draws the view again: under the scene, when the world moves or
+    /// what the view shows changed; then counted, and `key` kept as what it shows. Only such an
+    /// image has a rate in the readout.
+    fn draws(&mut self, key: ViewKey, (shown, moving): (bool, bool)) -> bool {
+        let draws = shown && (moving || self.key != Some(key));
+        if draws {
+            self.key = Some(key);
+            self.drawn += 1;
+        }
+        draws
+    }
+
+    /// The world was made again: what was kept shows another.
+    fn forget(&mut self) {
+        self.key = None;
+    }
+}
+
 /// The readout of the header, written at each image: the rate of that image (one over the time
 /// since the image before it), never an average; no rate at all for an image after a pause longer
 /// than a period, nor one period after the last image, the memory alone. The memory is read once a
@@ -562,6 +615,8 @@ struct Running {
     host: Host,
     session: Session,
     space: Space,
+    /// The last image of the view in space, laid again while it does not change.
+    view_kept: ViewKept,
     zones: Zones,
     sizes: Sizes,
     /// The handles between the zones, by the rank of their edge.
@@ -3146,6 +3201,7 @@ impl Running {
             eprintln!("p2-apercu: {forgotten} edits of boxes no longer there forgotten");
         }
         let before = std::mem::replace(&mut self.session.swarm, made);
+        self.view_kept.forget();
         let ended = std::thread::Builder::new()
             .name("world-ender".to_owned())
             .spawn(move || drop(before));
@@ -4536,6 +4592,7 @@ impl App {
             host,
             session,
             space: Space::new(largest_pixels),
+            view_kept: ViewKept::new(largest_pixels),
             zones: Zones::default(),
             sizes: Sizes::OPENING,
             sashes: [widgets::Sash::default(); Edge::ALL.len()],
@@ -4660,8 +4717,32 @@ impl App {
             running.layer_stale = true;
         }
         let now = Instant::now();
-        running.write_texts(now, counted);
         running.place(extent.width, extent.height);
+        let scale = running.scale();
+        let view = running.zones.viewport();
+        let chosen = running
+            .session
+            .editor
+            .chosen
+            .and_then(|entity| running.session.swarm.read(entity))
+            .filter(|values| EntityKind::of(values.kind).has_shape())
+            .map(|values| (values.position.at, values.extent.half));
+        let towards_light = running.session.swarm.towards_sun();
+        let camera = running.session.editor.camera;
+        let key = ViewKey {
+            camera,
+            view,
+            scale,
+            chosen,
+            towards_light,
+            changes: running.session.swarm.changes(),
+        };
+        let scene = running.inputs.documents.scene_shown();
+        let moving = running.session.swarm.moving();
+        // The view is drawn again only when what it shows changed or the world moves: only such an
+        // image has a rate; one for the interface alone lays the view kept and shows the memory.
+        let draws_view = running.view_kept.draws(key, (scene, moving));
+        running.write_texts(now, counted && draws_view);
         if running.layer_stale {
             running.paint_layer()?;
         }
@@ -4676,17 +4757,6 @@ impl App {
             &running.texts.readout,
         );
         let copied = Instant::now();
-        let scale = running.scale();
-        let view = running.zones.viewport();
-        let chosen = running
-            .session
-            .editor
-            .chosen
-            .and_then(|entity| running.session.swarm.read(entity))
-            .filter(|values| EntityKind::of(values.kind).has_shape())
-            .map(|values| (values.position.at, values.extent.half));
-        let towards_light = running.session.swarm.towards_sun();
-        let camera = running.session.editor.camera;
         let shot = Shot {
             camera: &camera,
             chosen,
@@ -4695,14 +4765,23 @@ impl App {
         let frame = &mut running.frame;
         let space = &mut running.space;
         // The world steps whatever the document shown; the view draws it only under the scene.
-        let scene = running.inputs.documents.scene_shown();
-        running.session.swarm.step_and_draw(|swarm| {
-            if scene {
-                space.draw(frame, view, scale, swarm, &shot)
-            } else {
-                Ok(())
-            }
-        })?;
+        if moving || draws_view {
+            running.session.swarm.step_and_draw(|swarm| {
+                if draws_view {
+                    space.draw(frame, view, scale, swarm, &shot)
+                } else {
+                    Ok(())
+                }
+            })?;
+        }
+        let area = (view.left, view.top, view.width, view.height);
+        if draws_view {
+            running.view_kept.image.copy_part(&running.frame, area);
+        } else if scene {
+            running
+                .frame
+                .paste(&running.view_kept.image, (view.left, view.top));
+        }
         let viewed = Instant::now();
         running.ui.begin_over();
         // The bars of tools over the view, each the component of a bar; what they hold, here.
@@ -7930,6 +8009,107 @@ mod tests {
     /// The figure of images a second the readout `text` shows, if one.
     fn figure(text: &str) -> Option<u32> {
         text.split(' ').next()?.parse().ok()
+    }
+
+    /// The view of the opening, at 1440 by 900 at 2 pixels a point, the world still: what an
+    /// image shows of it, the camera `camera`.
+    fn view_key(camera: space::Camera) -> ViewKey {
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        let zones =
+            crate::editor::arrange((2880, 1800), 2.0, &editor, crate::editor::Sizes::OPENING);
+        ViewKey {
+            camera,
+            view: zones.viewport(),
+            scale: 2.0,
+            chosen: None,
+            towards_light: None,
+            changes: 0,
+        }
+    }
+
+    /// One image as `draw` composes it: whether it draws the view, and the readout written for it
+    /// at `at`.
+    fn image(
+        (kept, readout, text): (&mut ViewKept, &mut Readout, &mut String),
+        key: ViewKey,
+        at: Instant,
+    ) -> bool {
+        let draws = kept.draws(key, (true, false));
+        readout.follow(text, at, draws, Language::French);
+        draws
+    }
+
+    #[test]
+    fn a_click_on_the_interface_composes_an_image_with_no_rate_and_draws_no_view() {
+        let start = Instant::now();
+        let (mut readout, mut text) = readout_at(start);
+        let mut kept = ViewKept::new(0);
+        let mut camera = crate::session::Editor::new(crate::history::DEPTH).camera;
+        let mut at = start;
+        // The view drawn, then the camera turned: a rate.
+        for _ in 0..2 {
+            camera.turn(0.01, 0.0);
+            at += Duration::from_millis(8);
+            assert!(image(
+                (&mut kept, &mut readout, &mut text),
+                view_key(camera),
+                at
+            ));
+        }
+        assert_eq!(figure(&text), Some(125), "{text}");
+        // A click on a button of a panel, 8 ms later: an image of the interface alone.
+        let drawn = kept.drawn;
+        at += Duration::from_millis(8);
+        let key = view_key(camera);
+        assert!(!image((&mut kept, &mut readout, &mut text), key, at));
+        assert_eq!(kept.drawn, drawn, "the view is not drawn again");
+        assert!(no_rate(&text), "{text}");
+    }
+
+    #[test]
+    fn hovers_and_clicks_in_the_panels_never_show_a_rate() {
+        // The maintainer's sixteen images, the scene still, the mouse over a button of a panel:
+        // images of the interface alone, as many milliseconds apart as his readout said.
+        let start = Instant::now();
+        let (mut readout, mut text) = readout_at(start);
+        let mut kept = ViewKept::new(0);
+        let key = view_key(crate::session::Editor::new(crate::history::DEPTH).camera);
+        assert!(
+            kept.draws(key, (true, false)),
+            "the first image draws the view"
+        );
+        let mut at = start;
+        for rate in [
+            60_u64, 62, 59, 30, 78, 38, 99, 100, 100, 67, 62, 100, 100, 62, 39,
+        ] {
+            at += Duration::from_millis(1000 / rate);
+            assert!(!image((&mut kept, &mut readout, &mut text), key, at));
+            assert!(no_rate(&text), "{text}");
+        }
+        assert_eq!(kept.drawn, 1);
+    }
+
+    #[test]
+    fn the_camera_dragged_shows_the_rate_image_by_image() {
+        let start = Instant::now();
+        let (mut readout, mut text) = readout_at(start);
+        let mut kept = ViewKept::new(0);
+        let mut camera = crate::session::Editor::new(crate::history::DEPTH).camera;
+        let mut at = start;
+        for (index, gap) in [8_u64, 20, 11].iter().cycle().take(30).enumerate() {
+            camera.turn(0.02, 0.01);
+            at += Duration::from_millis(*gap);
+            assert!(image(
+                (&mut kept, &mut readout, &mut text),
+                view_key(camera),
+                at
+            ));
+            if index > 0 {
+                let expected = (1000.0 / *gap as f64).round() as u32;
+                assert_eq!(figure(&text), Some(expected), "{text}");
+            }
+        }
+        assert_eq!(kept.drawn, 30);
     }
 
     #[test]

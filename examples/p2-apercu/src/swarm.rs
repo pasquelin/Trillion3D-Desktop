@@ -431,6 +431,9 @@ pub(crate) struct Swarm {
     no_nodes: NodeSet,
     anchor: RateAnchor,
     steps: u64,
+    /// The edits made to what the view shows (a place, a colour, a visibility, an entity made or
+    /// removed), counted: the view is drawn again only when it changed.
+    changes: u64,
 }
 
 impl Swarm {
@@ -542,6 +545,7 @@ impl Swarm {
                 no_nodes: NodeSet::with_capacity(0),
                 anchor: RateAnchor::at_birth(Rate::whole(rate_hz)),
                 steps: 0,
+                changes: 0,
             },
             handles,
         ))
@@ -581,6 +585,17 @@ impl Swarm {
     /// The steps the world played.
     pub(crate) fn steps(&self) -> u64 {
         self.steps
+    }
+
+    /// The edits made to what the view shows since the world was made.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// `done`, an edit of what the view shows, counted when it was made.
+    fn changed(&mut self, done: bool) -> bool {
+        self.changes += u64::from(done);
+        done
     }
 
     /// Whether the world stands still.
@@ -743,26 +758,32 @@ impl Swarm {
         } else {
             at
         };
-        self.world
+        let placed = self
+            .world
             .query(&mut self.placing, WorldVersion(0))
             .and_then(|mut query| query.get_mut(entity, |mut position| position.at = kept))
-            .is_ok()
+            .is_ok();
+        self.changed(placed)
     }
 
     /// Gives `entity` the colour `tint`; whether it lives.
     pub(crate) fn paint(&mut self, entity: EntityHandle, tint: Tint) -> bool {
-        self.world
+        let painted = self
+            .world
             .query(&mut self.painting, WorldVersion(0))
             .and_then(|mut query| query.get_mut(entity, |mut colour| *colour = tint))
-            .is_ok()
+            .is_ok();
+        self.changed(painted)
     }
 
     /// Shows `entity` in the view, or hides it; whether it lives.
     pub(crate) fn show(&mut self, entity: EntityHandle, shown: bool) -> bool {
-        self.world
+        let set = self
+            .world
             .query(&mut self.showing, WorldVersion(0))
             .and_then(|mut query| query.get_mut(entity, |mut seen| seen.shown = shown))
-            .is_ok()
+            .is_ok();
+        self.changed(set)
     }
 
     /// Gives `entity` the name `naming`; whether it lives.
@@ -778,6 +799,7 @@ impl Swarm {
         let entity = create(&mut self.world, values)
             .map_err(|error| format!("an entity made: {error:?}"))?;
         self.entities += 1;
+        self.changed(true);
         Ok(entity)
     }
 
@@ -790,6 +812,7 @@ impl Swarm {
             .destroy_now(entity)
             .map_err(|error| format!("an entity removed: {error:?}"))?;
         self.entities = self.entities.saturating_sub(1);
+        self.changed(true);
         Ok(Some(values))
     }
 

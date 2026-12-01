@@ -112,6 +112,29 @@ impl Canvas {
         self.pixels.copy_from_slice(&other.pixels);
     }
 
+    /// Takes the pixels of the rectangle of `other` of corner `x`, `y` and of size `width` by
+    /// `height` (within `other`), at that size. No allocation within the storage reserved.
+    pub(crate) fn copy_part(&mut self, other: &Self, (x, y, width, height): (i64, i64, i64, i64)) {
+        let left = x.clamp(0, i64::from(other.width));
+        let top = y.clamp(0, i64::from(other.height));
+        let width = width.clamp(0, i64::from(other.width) - left);
+        let height = height.clamp(0, i64::from(other.height) - top);
+        self.resize(
+            u32::try_from(width).unwrap_or(0),
+            u32::try_from(height).unwrap_or(0),
+        );
+        let (from, count, stride) = (left as usize, width as usize, other.width as usize);
+        if count == 0 {
+            return;
+        }
+        for (row, line) in (top as usize..).zip(self.pixels.chunks_exact_mut(count)) {
+            let start = row * stride + from;
+            if let Some(source) = other.pixels.get(start..start + count) {
+                line.copy_from_slice(source);
+            }
+        }
+    }
+
     /// Lays the pixels of `other` with its top left at `x`, `y`, their part inside the clip. No
     /// allocation.
     pub(crate) fn paste(&mut self, other: &Self, (x, y): (i64, i64)) {
@@ -302,6 +325,25 @@ mod tests {
     use super::*;
 
     const RED: Pixel = rgb(255, 0, 0);
+
+    #[test]
+    fn a_part_taken_and_laid_back_gives_the_same_pixels_and_allocates_nothing() {
+        let mut image = Canvas::with_capacity(64);
+        image.resize(8, 8);
+        image.fill(0, 0, 8, 8, rgb(1, 2, 3));
+        image.fill(2, 3, 4, 2, RED);
+        let mut part = Canvas::with_capacity(64);
+        let room = part.pixels.as_ptr();
+        part.copy_part(&image, (2, 3, 4, 2));
+        assert_eq!((part.width(), part.height()), (4, 2));
+        assert!(part.pixels.iter().all(|pixel| *pixel == RED));
+        assert_eq!(part.pixels.as_ptr(), room, "no allocation");
+        let mut other = Canvas::with_capacity(64);
+        other.resize(8, 8);
+        other.fill(0, 0, 8, 8, rgb(1, 2, 3));
+        other.paste(&part, (2, 3));
+        assert_eq!(other.pixels, image.pixels);
+    }
 
     #[test]
     fn pixels_are_in_the_order_of_the_layer() {

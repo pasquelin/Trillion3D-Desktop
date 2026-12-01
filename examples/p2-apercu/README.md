@@ -40,7 +40,9 @@ Without the option nothing is written and nothing allocated.
 ## What it shows
 
 - **The header** (`src/shell.rs`): the mark, and at its end the readout of the engine, as the web
-  editor's (« 96 FPS · RAM 180 Mio »: the rate of each image, written on that image, one second
+  editor's (« 96 FPS · RAM 180 Mio »: the rate of each image of the view in space, written on that
+  image (an image for the interface alone, a hover or a click, draws no view, lays the last one
+  kept, and shows the memory alone), one second
   over the time between it and the image before it, never an average; then the memory the program
   holds, read again once a period while images are drawn, 200 ms by default,
   `--readout-period`. After a period without an
