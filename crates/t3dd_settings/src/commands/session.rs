@@ -8,7 +8,7 @@
 //! later; a replayed call marks nothing (`docs/design/frame.md`, amendment 7, point 7).
 
 use t3dd_base::ErrorCode;
-use t3dd_command::{CommandError, InvocationId, Plan};
+use t3dd_command::{CommandError, InvocationId, ObserveCtx, Plan};
 
 use crate::address::split_address;
 use crate::codes;
@@ -193,23 +193,10 @@ pub(crate) fn write_plan(
             position_text(registry, *position)
         ));
     }
-    let mut summary = match outcome.status {
+    let summary = match outcome.status {
         WriteStatus::Unchanged => format!("{}: stays {before}", args.name),
         WriteStatus::Done => format!("{}: {before} to {after}", args.name),
     };
-    // A setting marked `admin`: the person who confirms reads what it decides.
-    if let Some(info) = registry.info(key).filter(|info| info.decl.admin) {
-        let what = info
-            .leaf
-            .texts
-            .doc()
-            .map(crate::commands::catalog::first_sentence)
-            .unwrap_or_default();
-        summary.push_str(&format!("; {MARKED_ADMIN}: {}", info.decl.name));
-        if !what.is_empty() {
-            summary.push_str(&format!(", {what}"));
-        }
-    }
     Ok(Plan {
         summary,
         changes,
@@ -220,9 +207,30 @@ pub(crate) fn write_plan(
 /// Fixed (text): how a plan says that a call writes settings marked `admin`.
 const MARKED_ADMIN: &str = "marked admin, a person confirms it without the scope admin";
 
-/// What the plan of a write marked `admin` says beside its summary: the settings marked
-/// `admin` it touches (or the facts they read), so that the person who confirms decides on
-/// them and a caller can leave them out. Nothing for a write that touches none.
+/// The plan of a write of the service: the one `planned` makes with the service the lot lends
+/// at S2 (a dry run); at the gate, where no service is lent (a call parked for a person), the
+/// one `unlent` makes of the arguments alone. Then the settings marked `admin` it touches.
+pub(crate) fn plan_of_write(
+    ctx: &ObserveCtx<'_>,
+    targets: MarkedTargets<'_>,
+    planned: impl FnOnce(&SettingsService) -> Result<Plan, CommandError>,
+    unlent: impl FnOnce() -> String,
+) -> Result<Plan, CommandError> {
+    let mut plan = match ctx.with_module_state::<SettingsService, _>(planned) {
+        Ok(plan) => plan?,
+        Err(_) => Plan {
+            summary: unlent(),
+            ..Plan::default()
+        },
+    };
+    mark_plan(&mut plan, ctx.registry(), targets);
+    Ok(plan)
+}
+
+/// What the plan of a write marked `admin` says beside its summary: each setting marked
+/// `admin` it touches (for a fact, those whose default reads it), with the first sentence of
+/// its description, what it decides; so that the person who confirms decides on them, and a
+/// caller can leave them out. Nothing for a write that touches none.
 pub(crate) fn mark_plan(
     plan: &mut Plan,
     commands: &t3dd_command::Registry,
@@ -231,10 +239,27 @@ pub(crate) fn mark_plan(
     let Ok(catalog) = crate::commands::answer::catalog(commands) else {
         return;
     };
-    let covered = targets.covered(catalog);
+    let search = crate::commands::answer::search(commands).ok();
+    let covered: Vec<String> = targets
+        .covered(catalog)
+        .into_iter()
+        .map(|name| {
+            let what = match (catalog.index().lookup(name), search) {
+                (crate::index::Lookup::Found { key, .. }, Some(search)) => {
+                    crate::commands::catalog::first_sentence(search.description_of(key))
+                }
+                _ => String::new(),
+            };
+            if what.is_empty() {
+                String::from(name)
+            } else {
+                format!("{name} ({what})")
+            }
+        })
+        .collect();
     if !covered.is_empty() {
         plan.summary
-            .push_str(&format!("; {MARKED_ADMIN}: {}", covered.join(", ")));
+            .push_str(&format!("; {MARKED_ADMIN}: {}", covered.join("; ")));
     }
 }
 

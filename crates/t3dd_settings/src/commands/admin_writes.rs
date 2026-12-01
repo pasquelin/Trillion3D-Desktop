@@ -18,9 +18,6 @@ use crate::commands::forms::{
     PlatformSetArgs, ProjectSetArgs, SaveArgs, SetArgs,
 };
 
-/// Fixed (text): what the plan of `setting.fact.clear` without names says it gives back.
-const EVERY_FACT: &str = "every simulated fact";
-
 /// What the arguments of a write name, which a setting marked `admin` may be among.
 #[derive(Clone, Copy)]
 pub(crate) enum MarkedTargets<'a> {
@@ -70,7 +67,7 @@ impl MarkedTargets<'_> {
     }
 
     /// What the plan of the call names for a person: the settings marked `admin` it touches,
-    /// by their names, or the facts it gives that such a setting reads. Made when a call is
+    /// by their names (for a fact, those whose derived default reads it). Made when a call is
     /// parked for a person or planned, never at the check.
     pub(crate) fn covered<'s>(&'s self, catalog: &'s SettingsCatalog) -> Vec<&'s str> {
         let named = |names: &'s [String], prefix: Option<&'s str>, all: bool| {
@@ -98,23 +95,30 @@ impl MarkedTargets<'_> {
                 covered.dedup();
                 covered
             }
-            Self::Facts(facts) => facts
-                .iter()
-                .map(|fact| fact.name.as_str())
-                .filter(|fact| catalog.moves_a_marked_setting(fact))
-                .collect(),
-            Self::FactNames(names) if names.is_empty() => catalog
-                .marked_read_anything()
-                .then_some(EVERY_FACT)
-                .into_iter()
-                .collect(),
-            Self::FactNames(names) => names
-                .iter()
-                .map(String::as_str)
-                .filter(|fact| catalog.moves_a_marked_setting(fact))
-                .collect(),
+            Self::Facts(facts) => {
+                reading(catalog, facts.iter().map(|fact| Some(fact.name.as_str())))
+            }
+            Self::FactNames(names) if names.is_empty() => reading(catalog, [None]),
+            Self::FactNames(names) => {
+                reading(catalog, names.iter().map(|name| Some(name.as_str())))
+            }
         }
     }
+}
+
+/// The settings marked `admin` whose derived default reads one of `facts` (anything, for
+/// `None`), each once.
+fn reading<'s>(
+    catalog: &'s SettingsCatalog,
+    facts: impl IntoIterator<Item = Option<&'s str>>,
+) -> Vec<&'s str> {
+    let mut covered: Vec<&str> = facts
+        .into_iter()
+        .flat_map(|fact| catalog.marked_reading(fact))
+        .collect();
+    covered.sort_unstable();
+    covered.dedup();
+    covered
 }
 
 /// Whether a setting marked `admin` of `catalog` has its name under `prefix`.
@@ -281,4 +285,81 @@ fn class_admits(effect: Effect, grants: Grants) -> Result<bool, CommandError> {
             effect.as_str()
         ),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{HostKind, HostProfile, SessionSeed};
+    use t3dd_command::{
+        Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder, ShippedOutput,
+    };
+
+    use super::*;
+    use crate::SettingsBuilder;
+    use crate::commands::declared::declare_sets;
+
+    /// A registry of commands with the catalogue of the settings `setting.*` published.
+    fn published() -> Registry {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        let built = declare_sets(&mut builder).map_err(|error| error.to_string());
+        assert_eq!(built, Ok(()));
+        let registry = match builder.freeze() {
+            Ok((registry, _)) => registry,
+            Err(error) => panic!("the settings freeze: {error}"),
+        };
+        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+        let facts = HostFacts {
+            kind: HostKind::Game,
+            profile: HostProfile::Development,
+            output: ShippedOutput::Development,
+            capabilities: Capabilities::NONE,
+            caller_may_wait: true,
+            session_seed: SessionSeed(0xad),
+            steps_per_second: 60,
+            project_fingerprint: 0xad,
+        };
+        let mut commands = RegistryBuilder::new(&[], &settings, facts);
+        let catalog = SettingsCatalog::freeze(&registry);
+        assert!(commands.publish(Box::new(catalog)).is_ok());
+        match commands.freeze() {
+            Ok(commands) => commands,
+            Err(error) => panic!("the commands freeze: {error}"),
+        }
+    }
+
+    /// The check at the gate, by name, by prefix, for all and for a fact, takes nothing from
+    /// the heap: a lookup in the frozen index, a pass over the lists made at the freeze.
+    #[test]
+    fn the_check_of_the_gate_allocates_nothing() {
+        let commands = published();
+        let agent = Grants::NONE.grant_all();
+        let by_name = SetArgs {
+            name: String::from("setting.user_file"),
+            value: String::from("\"elsewhere.json\""),
+        };
+        let by_prefix = NamesArgs {
+            prefix: Some(String::from("setting.")),
+            ..NamesArgs::default()
+        };
+        let all = NamesArgs {
+            all: true,
+            ..NamesArgs::default()
+        };
+        let fact = FactClearArgs {
+            names: vec![String::from("os.user_config_dir")],
+        };
+        let mut answers = [Ok(false), Ok(false), Ok(false), Ok(false)];
+        let counted = allocation_counter::measure(|| {
+            answers = [
+                session_set_check(&commands, &by_name, agent),
+                session_clear_check(&commands, &by_prefix, agent),
+                session_clear_check(&commands, &all, agent),
+                fact_clear_check(&commands, &fact, agent),
+            ];
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        for answer in answers {
+            assert!(matches!(answer, Ok(true)), "a person confirms: {answer:?}");
+        }
+    }
 }

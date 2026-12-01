@@ -117,17 +117,32 @@ impl SettingsCatalog {
     /// Whether the derived default of a setting marked `admin` reads the fact `fact`: by its
     /// name, or by a family `a.*` it is under.
     pub(crate) fn moves_a_marked_setting(&self, fact: &str) -> bool {
-        self.marked_reads
-            .iter()
-            .any(|read| match read.strip_suffix('*') {
-                Some(family) => fact.starts_with(family),
-                None => *read == fact,
-            })
+        self.marked_reads.iter().any(|read| reads(read, fact))
     }
 
     /// Whether any derived default of a setting marked `admin` reads a fact or a setting.
     pub(crate) fn marked_read_anything(&self) -> bool {
         !self.marked_reads.is_empty()
+    }
+
+    /// The names of the settings marked `admin` whose derived default reads `fact`, or reads
+    /// anything when `fact` is none: what a plan names for a person.
+    pub(crate) fn marked_reading<'s>(
+        &'s self,
+        fact: Option<&'s str>,
+    ) -> impl Iterator<Item = &'s str> + 's {
+        self.marked.iter().filter_map(move |key| {
+            let Some(DefaultRule::Derived { reads: read, .. }) =
+                self.index.decl(*key).map(|decl| decl.default)
+            else {
+                return None;
+            };
+            let moved = match fact {
+                Some(fact) => read.iter().any(|read| reads(read, fact)),
+                None => !read.is_empty(),
+            };
+            moved.then(|| self.index.name(*key))
+        })
     }
 
     /// The schema of `key` (JSON Schema 2020-12), as it lies in the full schema; `{}` for a
@@ -154,6 +169,14 @@ impl SettingsCatalog {
     /// How many times this catalogue built its schema: once, at its freeze.
     pub fn schema_builds(&self) -> u32 {
         self.builds
+    }
+}
+
+/// Whether the read `read` of a derived default (a name, or a family `a.*`) reads `fact`.
+fn reads(read: &str, fact: &str) -> bool {
+    match read.strip_suffix('*') {
+        Some(family) => fact.starts_with(family),
+        None => read == fact,
     }
 }
 

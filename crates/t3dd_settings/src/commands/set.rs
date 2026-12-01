@@ -588,9 +588,12 @@ pub mod commands {
     /// The value before and after, the consumers told, what they redo, the reload awaited.
     #[plan]
     fn set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        read_service(ctx, |service| {
-            session::write_plan(service.registry(), args, Source::Session)
-        })
+        session::plan_of_write(
+            ctx,
+            MarkedTargets::Name(&args.name),
+            |service| session::write_plan(service.registry(), args, Source::Session),
+            || format!("{}: to {} in the session", args.name, args.value),
+        )
     }
 
     /// Remove settings from the session: by name, by prefix, or all; what was under shows.
@@ -615,11 +618,12 @@ pub mod commands {
     /// The entries each clear would remove.
     #[plan]
     fn clear_plan(args: &NamesArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let mut plan = read_service(ctx, |service| {
-            session::clear_plan(service.registry(), args, Source::Session)
-        })?;
-        session::mark_plan(&mut plan, ctx.registry(), names(args));
-        Ok(plan)
+        session::plan_of_write(
+            ctx,
+            names(args),
+            |service| session::clear_plan(service.registry(), args, Source::Session),
+            || format!("{} removed from the session", names_text(args)),
+        )
     }
 
     /// Replace facts of the machine for the session, to try another machine (development).
@@ -647,11 +651,15 @@ pub mod commands {
         args: &FactSimulateArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        let mut plan = read_service(ctx, |service| {
-            session::simulate_plan(service.registry(), &args.facts)
-        })?;
-        session::mark_plan(&mut plan, ctx.registry(), MarkedTargets::Facts(&args.facts));
-        Ok(plan)
+        session::plan_of_write(
+            ctx,
+            MarkedTargets::Facts(&args.facts),
+            |service| session::simulate_plan(service.registry(), &args.facts),
+            || {
+                let facts: Vec<&str> = args.facts.iter().map(|fact| fact.name.as_str()).collect();
+                format!("facts simulated: {}", facts.join(", "))
+            },
+        )
     }
 
     /// Give simulated facts back to the machine: those named, or all.
@@ -675,15 +683,15 @@ pub mod commands {
     /// The facts given back and the settings that read them.
     #[plan]
     fn fact_clear_plan(args: &FactClearArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let mut plan = read_service(ctx, |service| {
-            Ok(session::clear_facts_plan(service, &args.names))
-        })?;
-        session::mark_plan(
-            &mut plan,
-            ctx.registry(),
+        session::plan_of_write(
+            ctx,
             MarkedTargets::FactNames(&args.names),
-        );
-        Ok(plan)
+            |service| Ok(session::clear_facts_plan(service, &args.names)),
+            || match args.names.as_slice() {
+                [] => String::from("every simulated fact given back to the machine"),
+                names => format!("facts given back to the machine: {}", names.join(", ")),
+            },
+        )
     }
 
     // ----- S2, in the pass, the file of the player -----------------------------------------
@@ -703,9 +711,12 @@ pub mod commands {
     /// The value before and after in the player's file.
     #[plan]
     fn user_set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        read_service(ctx, |service| {
-            session::write_plan(service.registry(), args, Source::User)
-        })
+        session::plan_of_write(
+            ctx,
+            MarkedTargets::Name(&args.name),
+            |service| session::write_plan(service.registry(), args, Source::User),
+            || format!("{}: to {} in the player's file", args.name, args.value),
+        )
     }
 
     fn user_set_prepare(
@@ -728,11 +739,12 @@ pub mod commands {
     /// The entries each clear would remove from the player's file.
     #[plan]
     fn user_clear_plan(args: &NamesArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let mut plan = read_service(ctx, |service| {
-            session::clear_plan(service.registry(), args, Source::User)
-        })?;
-        session::mark_plan(&mut plan, ctx.registry(), names(args));
-        Ok(plan)
+        session::plan_of_write(
+            ctx,
+            names(args),
+            |service| session::clear_plan(service.registry(), args, Source::User),
+            || format!("{} removed from the player's file", names_text(args)),
+        )
     }
 
     fn user_clear_prepare(
