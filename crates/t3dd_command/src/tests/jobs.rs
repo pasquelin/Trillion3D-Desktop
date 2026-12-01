@@ -1640,6 +1640,18 @@ fn a_panicking_resume_gives_its_point_its_place_and_its_folder_back() -> Outcome
             1,
             "{at:?}"
         );
+        // The end of the failed job gave the folder adopted back, in memory: its lock is free,
+        // its files stay, the point with them, to resume.
+        let lock =
+            crate::persist::StoragePath::new(crate::persist::StorageRoot::Checkpoint, &owner_lock)
+                .ok_or("a path")?;
+        assert!(
+            heir.storage()
+                .try_lock(&lock)
+                .is_ok_and(|taken| taken.is_some()),
+            "{at:?}: the folder adopted is still held"
+        );
+        assert!(root_files(&roots)?.contains(&owner_lock), "{at:?}");
         // The same resume again: its point unmarked and its place given back, it starts the
         // job, which ends done; the point erased, the folder adopted given back with its lock.
         let again = ask()?;
