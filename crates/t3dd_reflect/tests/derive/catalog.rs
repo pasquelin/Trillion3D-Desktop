@@ -4,8 +4,8 @@
 
 use serde_json::Value;
 use t3dd_reflect::{
-    CATALOG_FORMAT, CatalogFingerprint, FieldDesc, FieldFlags, NumericRange, Reflected, TypeDesc,
-    catalog_fingerprint, export_catalog,
+    CATALOG_FORMAT, CatalogFingerprint, FieldDesc, FieldFlags, NumericRange, Reflected,
+    TextPattern, TypeDesc, catalog_fingerprint, export_catalog,
 };
 
 use crate::Outcome;
@@ -115,7 +115,7 @@ fn same_fields(read: &[Value], fields: &[FieldDesc], owner: &str) -> Outcome {
         );
         assert_eq!(
             field.get("pattern").and_then(Value::as_str),
-            field_desc.pattern
+            field_desc.pattern.map(TextPattern::text)
         );
         assert_eq!(
             field

@@ -53,7 +53,7 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
                     text: String,
                 }
             },
-            "ecs.reflect_pattern_unsupported",
+            "the pattern of the field `text` of `Tag` is outside the subset the reflection checks",
         ),
         (
             parse_quote! {
@@ -516,9 +516,10 @@ fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String>
 }
 
 #[test]
-fn a_pattern_too_big_names_the_settings_to_raise() -> Result<(), String> {
-    use crate::pattern::{PATTERN_INTERVAL_CAPACITY, PATTERN_PROGRAM_CAPACITY};
-    // More instructions than any room the build settings admit.
+fn a_refusal_names_the_field_and_the_setting_to_raise() -> Result<(), String> {
+    use crate::pattern::tables::PROGRAM_CAPACITY_SETTING;
+    let capacity = PROGRAM_CAPACITY_SETTING.value();
+    // More instructions than any capacity the build setting admits.
     let input: DeriveInput = parse_quote! {
         #[reflect(name = "demo.code")]
         struct Code {
@@ -527,20 +528,17 @@ fn a_pattern_too_big_names_the_settings_to_raise() -> Result<(), String> {
         }
     };
     let text = refused(&input)?;
-    holds(&text, "ecs.reflect_pattern_too_complex")?;
     holds(
         &text,
         &format!(
-            "{PATTERN_PROGRAM_CAPACITY} instructions (the build setting \
-             reflect.pattern.program_capacity, T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY)"
+            "the pattern of the field `text` of `Code` needs more than {capacity} instructions \
+             once its repetitions are unrolled"
         ),
     )?;
+    // The setting it hangs on, by its key, whatever its value; what to write, the setting to
+    // raise or the pattern to simplify, is held by the test of the refusal itself.
     holds(
         &text,
-        &format!(
-            "{PATTERN_INTERVAL_CAPACITY} intervals (reflect.pattern.interval_capacity, \
-             T3DD_REFLECT_PATTERN_INTERVAL_CAPACITY)"
-        ),
-    )?;
-    holds(&text, "more than 32767 instructions")
+        "the build setting `reflect.pattern.program_capacity`",
+    )
 }
