@@ -2519,7 +2519,8 @@ mod tests {
     /// reported, is let go on the thread that read it — the stack of the system is the node's.
     #[test]
     fn a_panicking_step_mark_lets_its_stack_go() {
-        // The capture on whatever its default: off, no stack is kept and nothing is proved.
+        // The capture turned on, whatever its default: with it off, no stack is kept and the
+        // test proves nothing.
         let mut config = SchedulerConfig::default();
         config.graph.capture_backtrace = true;
         let (scheduler, mut me, slot) = with_config(
