@@ -18,9 +18,10 @@ use t3dd_base::{Nanos, TrackId};
 use t3dd_collections::{BitSet, FixedRecord, RingRead, RingReader, SequencedRing};
 
 use crate::clock::{ClockMode, Due, StepMode, tick_start};
-use crate::clock_source::ClockSourceKind;
+use crate::clock_source::{ClockSourceKind, ClockSourceState};
 use crate::conductor::{
-    FrameConductor, LatenessReader, LotKind, MainServiceLoad, OutputId, WaitMethod, WaitPrecision,
+    ConductorStatus, FrameConductor, LatenessReader, LotKind, MainServiceLoad, OutputId,
+    WaitMethod, WaitPrecision,
 };
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
 
@@ -941,9 +942,12 @@ impl StatusBoard {
             .main_service_load()
             .map_or(previous, |load| ServiceCounts::of(load));
         let conductor = &*conductor;
+        // Read once for the counts of the cycle and the record of the conductor.
+        let status = conductor.status();
+        let source = conductor.clock_source();
         self.shared
             .cycle
-            .store(&cycle_counts(conductor, now, deadline));
+            .store(&cycle_counts(conductor, &status, source, now, deadline));
         let marks = conductor.touched();
         for at in marks.tracks.iter() {
             let Ok(raw) = u16::try_from(at) else {
@@ -968,7 +972,7 @@ impl StatusBoard {
         }
         #[cfg(debug_assertions)]
         self.guard(conductor);
-        let record = conductor_record(conductor, service, self.wait_method);
+        let record = conductor_record(conductor, &status, source, service, self.wait_method);
         if self.conductor_last != Some(record) {
             self.conductor.push(record);
             self.conductor_last = Some(record);
@@ -1119,8 +1123,7 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
     let next = clock.next_tick();
     let limits = clock.limits();
     let dropped = clock.dropped();
-    let (slots_asked, slots) = conductor.pipeline_slots(id).unwrap_or_default();
-    let (lots, refused) = conductor.track_lots(id).unwrap_or_default();
+    let counts = conductor.track_counts(id).unwrap_or_default();
     let narrow = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
     TrackRecord {
         live: true,
@@ -1146,16 +1149,16 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         drops: dropped.events,
         dropped_ticks: dropped.ticks,
         dropped_ns: dropped.real_ns,
-        steps_played: conductor.track_steps(id).unwrap_or_default(),
+        steps_played: counts.steps,
         steps_slept: track.steps_slept(),
-        sleeps_held: conductor.sleeps_held(id).unwrap_or_default(),
-        slots_asked: narrow(slots_asked),
-        slots: narrow(slots),
-        in_flight: conductor.in_flight_of(id),
-        step_lots: count_of(&lots, LotKind::Step),
-        service_lots: count_of(&lots, LotKind::Service),
-        step_lots_refused: count_of(&refused, LotKind::Step),
-        service_lots_refused: count_of(&refused, LotKind::Service),
+        sleeps_held: counts.sleeps_held,
+        slots_asked: narrow(counts.slots_asked),
+        slots: narrow(counts.slots),
+        in_flight: counts.in_flight,
+        step_lots: count_of(&counts.lots, LotKind::Step),
+        service_lots: count_of(&counts.lots, LotKind::Service),
+        step_lots_refused: count_of(&counts.refused, LotKind::Step),
+        service_lots_refused: count_of(&counts.refused, LotKind::Service),
         dated: narrow(track.queue.len()),
         due,
         due_at,
@@ -1182,9 +1185,15 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
     })
 }
 
-/// What the cycle of `conductor` at `now`, which sleeps until `deadline`, changed at once.
-fn cycle_counts(conductor: &FrameConductor, now: Nanos, deadline: Option<Nanos>) -> CycleCounts {
-    let status = conductor.status();
+/// What the cycle of `conductor` at `now`, which sleeps until `deadline`, changed at once; its
+/// counts `status` and the state of its external source `source`.
+fn cycle_counts(
+    conductor: &FrameConductor,
+    status: &ConductorStatus,
+    source: Option<ClockSourceState>,
+    now: Nanos,
+    deadline: Option<Nanos>,
+) -> CycleCounts {
     CycleCounts {
         now: now.0,
         deadline: deadline.map(|at| at.0),
@@ -1192,7 +1201,7 @@ fn cycle_counts(conductor: &FrameConductor, now: Nanos, deadline: Option<Nanos>)
         wakes_at_deadline: status.wakes_at_deadline,
         wakes_woken: status.wakes_woken,
         in_flight: u64::try_from(conductor.in_flight()).unwrap_or(u64::MAX),
-        source_beats: conductor.clock_source().map_or(0, |state| state.beats),
+        source_beats: source.map_or(0, |state| state.beats),
         sleeps_skipped: status.sleeps_skipped,
     }
 }
@@ -1223,15 +1232,15 @@ impl ServiceCounts {
     }
 }
 
-/// The record of `conductor`, with the counts of its main service `service`, which waits by
-/// `wait_method`.
+/// The record of `conductor`, with its counts `status`, the state of its external source
+/// `source` and the counts of its main service `service`, which waits by `wait_method`.
 fn conductor_record(
     conductor: &FrameConductor,
+    status: &ConductorStatus,
+    source: Option<ClockSourceState>,
     service: ServiceCounts,
     wait_method: WaitMethod,
 ) -> ConductorRecord {
-    let status = conductor.status();
-    let source = conductor.clock_source();
     let master = conductor.phase_master();
     ConductorRecord {
         run_refused: status.run_refused,

@@ -152,6 +152,25 @@ struct TrackEntry {
     master_moved: Option<Option<Rate>>,
 }
 
+/// What the board of the state reads of the entry of a track, copied in one search.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct TrackCounts {
+    /// The slots of its ring asked (`frame.pipeline.slots`).
+    pub(crate) slots_asked: usize,
+    /// The slots of its ring in effect.
+    pub(crate) slots: usize,
+    /// Its lots of steps and of service launched.
+    pub(crate) lots: [u64; LotKind::TRACK_KINDS],
+    /// Its lots of steps and of service refused.
+    pub(crate) refused: [u64; LotKind::TRACK_KINDS],
+    /// The steps it played.
+    pub(crate) steps: u64,
+    /// The sleeps its clock mode held awake.
+    pub(crate) sleeps_held: u64,
+    /// Whether it has a lot in flight.
+    pub(crate) in_flight: bool,
+}
+
 /// What the conductor keeps of an output stage.
 struct StageEntry {
     name: NameKey,
@@ -1612,6 +1631,21 @@ impl FrameConductor {
     pub fn pipeline_slots(&self, track: TrackId) -> Option<(usize, usize)> {
         let entry = self.entry(track)?;
         Some((self.settings.pipeline_slots, entry.ring.slots()))
+    }
+
+    /// What the board of the state reads of the entry of `track`, found once: its slots, its
+    /// lots, its steps, the sleeps its clock mode held, and whether a lot of it is out.
+    pub(crate) fn track_counts(&self, track: TrackId) -> Option<TrackCounts> {
+        let entry = self.entry(track)?;
+        Some(TrackCounts {
+            slots_asked: self.settings.pipeline_slots,
+            slots: entry.ring.slots(),
+            lots: entry.lots,
+            refused: entry.refused,
+            steps: entry.steps,
+            sleeps_held: entry.sleeps_held,
+            in_flight: entry.flight.is_some(),
+        })
     }
 
     /// The slots the ring of a track at `rate` needs: at least one
