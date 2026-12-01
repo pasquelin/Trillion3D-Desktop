@@ -48,7 +48,7 @@ mod apple {
         ActivationPolicy, EventLoopBuilderExtMacOS, WindowAttributesExtMacOS,
     };
     use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle, WindowHandle};
     use winit::window::{Window, WindowAttributes, WindowId};
 
     /// The row of the header of the editor, comfortable density: 40 points under a gutter of 6,
@@ -61,12 +61,15 @@ mod apple {
         tolerance_pt: 0.5,
     };
 
+    /// The middle of the row, in points down from the window's top.
+    const ROW_CENTRE: f64 = ROW.top_pt + ROW.height_pt / 2.0;
+
     /// The size of the windows of the tests, in points.
-    const SIZE: (f64, f64) = (800.0, 500.0);
+    const SIZE: LogicalSize<f64> = LogicalSize::new(800.0, 500.0);
 
     /// A larger size, then a narrower one, for the resizing.
-    const LARGER: (f64, f64) = (1000.0, 600.0);
-    const NARROWER: (f64, f64) = (640.0, 420.0);
+    const LARGER: LogicalSize<f64> = LogicalSize::new(1000.0, 600.0);
+    const NARROWER: LogicalSize<f64> = LogicalSize::new(640.0, 420.0);
 
     /// The points of the row right of the group of buttons where the header has its controls, from
     /// the window's right edge (the reading of the web editor: the settings, the project, the
@@ -316,15 +319,8 @@ mod apple {
         }
 
         /// A window of the editor's options, of `size` points, shown and laid out.
-        fn editor_window(&mut self, size: (f64, f64)) -> Result<Made, String> {
-            self.open(
-                Window::default_attributes()
-                    .with_title("window buttons")
-                    .with_inner_size(LogicalSize::new(size.0, size.1))
-                    .with_titlebar_transparent(true)
-                    .with_title_hidden(true)
-                    .with_fullsize_content_view(true),
-            )
+        fn editor_window(&mut self, size: LogicalSize<f64>) -> Result<Made, String> {
+            self.open(editor_attributes(size))
         }
 
         /// The window `attributes` describe, shown and laid out.
@@ -368,23 +364,38 @@ mod apple {
 
         /// The placement of `row` on the window, by the function.
         fn place(&self, made: &Made, row: &ButtonRow) -> Result<ButtonsPlacement, String> {
-            let handle = made
-                .window
-                .window_handle()
-                .map_err(|error| format!("the handle: {error}"))?;
-            place_system_buttons(&handle, self.main, row)
+            place_system_buttons(&handle_of(&made.window)?, self.main, row)
                 .map_err(|error| format!("place_system_buttons refused: {error}"))
         }
 
         /// The putting back of `place` on the window, by the function.
         fn restore(&self, made: &Made, place: &TitleBarPlace) -> Result<ButtonsPlacement, String> {
-            let handle = made
-                .window
-                .window_handle()
-                .map_err(|error| format!("the handle: {error}"))?;
-            restore_system_buttons(&handle, self.main, place, ROW.tolerance_pt)
-                .map_err(|error| format!("restore_system_buttons refused: {error}"))
+            restore_system_buttons(
+                &handle_of(&made.window)?,
+                self.main,
+                place,
+                ROW.tolerance_pt,
+            )
+            .map_err(|error| format!("restore_system_buttons refused: {error}"))
         }
+    }
+
+    /// The attributes of a window of the editor's options (a transparent title bar, the title
+    /// hidden, the content under the bar), of `size` points.
+    fn editor_attributes(size: LogicalSize<f64>) -> WindowAttributes {
+        Window::default_attributes()
+            .with_title("window buttons")
+            .with_inner_size(size)
+            .with_titlebar_transparent(true)
+            .with_title_hidden(true)
+            .with_fullsize_content_view(true)
+    }
+
+    /// The handle of a window of winit.
+    fn handle_of(window: &Window) -> Result<WindowHandle<'_>, String> {
+        window
+            .window_handle()
+            .map_err(|error| format!("the handle: {error}"))
     }
 
     /// The window of AppKit of a window of winit: among the windows of the application, the one
@@ -394,9 +405,7 @@ mod apple {
         main: MainThreadMarker,
         window: &Window,
     ) -> Result<Retained<NSWindow>, String> {
-        let handle = window
-            .window_handle()
-            .map_err(|error| format!("the handle: {error}"))?;
+        let handle = handle_of(window)?;
         let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
             return Err("a handle of another kind than AppKit".to_owned());
         };
@@ -452,46 +461,76 @@ mod apple {
 
     impl Seen {
         fn same(&self, other: &Seen) -> bool {
-            let bars = match (self.bar, other.bar) {
-                (Some(mine), Some(theirs)) => mine.near(&theirs),
-                (None, None) => true,
-                _ => false,
-            };
-            bars && self
-                .buttons
-                .iter()
-                .zip(other.buttons.iter())
-                .all(|(mine, theirs)| mine.near(theirs))
+            both_or_neither(self.bar.as_ref(), other.bar.as_ref(), Frame::near)
+                && self
+                    .buttons
+                    .iter()
+                    .zip(other.buttons.iter())
+                    .all(|(mine, theirs)| mine.near(theirs))
         }
 
-        fn group_right(&self) -> f64 {
-            self.buttons
+        /// The rectangle that holds the three buttons.
+        fn group(&self) -> Frame {
+            let left = self
+                .buttons
+                .iter()
+                .map(|b| b.left)
+                .fold(f64::INFINITY, f64::min);
+            let top = self
+                .buttons
+                .iter()
+                .map(|b| b.top)
+                .fold(f64::INFINITY, f64::min);
+            let right = self
+                .buttons
                 .iter()
                 .map(Frame::right)
-                .fold(f64::NEG_INFINITY, f64::max)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let bottom = self
+                .buttons
+                .iter()
+                .map(|b| b.top + b.height)
+                .fold(f64::NEG_INFINITY, f64::max);
+            Frame {
+                left,
+                top,
+                width: right - left,
+                height: bottom - top,
+            }
         }
     }
 
-    /// The three standard buttons of a window, if it has them.
-    fn buttons_of(window: &NSWindow) -> Option<[Retained<objc2_app_kit::NSButton>; 3]> {
+    /// Whether two values that may be absent are both absent, or both present and `same`.
+    fn both_or_neither<T>(mine: Option<&T>, theirs: Option<&T>, same: fn(&T, &T) -> bool) -> bool {
+        match (mine, theirs) {
+            (Some(mine), Some(theirs)) => same(mine, theirs),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// The three standard buttons of a window, or the failure if one is missing.
+    fn buttons_of(window: &NSWindow) -> Result<[Retained<objc2_app_kit::NSButton>; 3], String> {
         let [Some(close), Some(minimize), Some(zoom)] = [
             NSWindowButton::CloseButton,
             NSWindowButton::MiniaturizeButton,
             NSWindowButton::ZoomButton,
         ]
         .map(|kind| window.standardWindowButton(kind)) else {
-            return None;
+            return Err("a standard button is missing".to_owned());
         };
-        Some([close, minimize, zoom])
+        Ok([close, minimize, zoom])
     }
 
-    /// The frame of the window (the view close shares with the content view).
-    fn frame_view(window: &NSWindow) -> Result<Retained<NSView>, String> {
-        let buttons = buttons_of(window).ok_or("a standard button is missing")?;
+    /// The frame of the window: the view its close button shares with the content view.
+    fn frame_view(
+        window: &NSWindow,
+        close: &objc2_app_kit::NSButton,
+    ) -> Result<Retained<NSView>, String> {
         let content = window
             .contentView()
             .ok_or("the window has no content view")?;
-        buttons[0]
+        close
             .ancestorSharedWithView(&content)
             .ok_or_else(|| "close and the content share no view".to_owned())
     }
@@ -505,8 +544,8 @@ mod apple {
             width: rect.size.width,
             height: rect.size.height,
         };
-        let buttons = buttons_of(window).ok_or("a standard button is missing")?;
-        let bar = frame_view(window).ok().and_then(|frame| {
+        let buttons = buttons_of(window)?;
+        let bar = frame_view(window, &buttons[0]).ok().and_then(|frame| {
             frame
                 .subviews()
                 .iter()
@@ -529,13 +568,12 @@ mod apple {
     /// Whether the buttons are at the row: each centred in it, the first at the margin, the gaps
     /// the system put between them (read in `system`) kept.
     fn at_row(seen: &Seen, system: &Seen) -> Result<(), String> {
-        let centre = ROW.top_pt + ROW.height_pt / 2.0;
         for (index, button) in seen.buttons.iter().enumerate() {
             check(
-                (button.centre_down() - centre).abs() <= ROW.tolerance_pt,
+                (button.centre_down() - ROW_CENTRE).abs() <= ROW.tolerance_pt,
                 || {
                     format!(
-                        "button {index} centred at {} down, the row at {centre}",
+                        "button {index} centred at {} down, the row at {ROW_CENTRE}",
                         button.centre_down()
                     )
                 },
@@ -595,28 +633,14 @@ mod apple {
         let now = seen(&made.appkit)?;
         println!("    note: placed: {now:?}");
         at_row(&now, &system)?;
+        let [left, top, width, height] = group;
         let group = Frame {
-            left: group[0],
-            top: group[1],
-            width: group[2],
-            height: group[3],
-        };
-        let top = now
-            .buttons
-            .iter()
-            .map(|b| b.top)
-            .fold(f64::INFINITY, f64::min);
-        let bottom = now
-            .buttons
-            .iter()
-            .map(|b| b.top + b.height)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let read = Frame {
-            left: now.buttons[0].left,
+            left,
             top,
-            width: now.group_right() - now.buttons[0].left,
-            height: bottom - top,
+            width,
+            height,
         };
+        let read = now.group();
         check(group.near(&read), || {
             format!("the group answered {group:?}, read {read:?}")
         })?;
@@ -667,10 +691,7 @@ mod apple {
                 ..ROW
             },
         ];
-        let handle = made
-            .window
-            .window_handle()
-            .map_err(|error| format!("the handle: {error}"))?;
+        let handle = handle_of(&made.window)?;
         for row in rows {
             let answer = place_system_buttons(&handle, session.main, &row);
             check(matches!(answer, Err(BridgeError::ButtonRowInvalid)), || {
@@ -688,7 +709,7 @@ mod apple {
     fn system_buttons_absent_without_title_bar(session: &mut Session) -> Ran {
         let bare = session.open(
             Window::default_attributes()
-                .with_inner_size(LogicalSize::new(SIZE.0, SIZE.1))
+                .with_inner_size(SIZE)
                 .with_decorations(false),
         )?;
         let before = seen(&bare.appkit).ok();
@@ -698,22 +719,11 @@ mod apple {
         })?;
         let after = seen(&bare.appkit).ok();
         check(
-            match (&before, &after) {
-                (Some(before), Some(after)) => before.same(after),
-                (None, None) => true,
-                _ => false,
-            },
+            both_or_neither(before.as_ref(), after.as_ref(), Seen::same),
             || "a frame of a window without decorations moved".to_owned(),
         )?;
         drop(bare);
-        let hidden = session.open(
-            Window::default_attributes()
-                .with_inner_size(LogicalSize::new(SIZE.0, SIZE.1))
-                .with_titlebar_transparent(true)
-                .with_title_hidden(true)
-                .with_fullsize_content_view(true)
-                .with_titlebar_buttons_hidden(true),
-        )?;
+        let hidden = session.open(editor_attributes(SIZE).with_titlebar_buttons_hidden(true))?;
         let before = seen(&hidden.appkit)?;
         let answer = session.place(&hidden, &ROW)?;
         check(matches!(answer, ButtonsPlacement::NoButtons), || {
@@ -730,13 +740,12 @@ mod apple {
     /// a view in it): the grown container takes no click of the header.
     fn system_buttons_clicks_reach_them_and_the_header_beside(session: &mut Session) -> Ran {
         let (made, _, _) = placed_window(session)?;
-        let frame = frame_view(&made.appkit)?;
+        let buttons = buttons_of(&made.appkit)?;
+        let frame = frame_view(&made.appkit, &buttons[0])?;
         let content = made.appkit.contentView().ok_or("no content view")?;
-        let buttons = buttons_of(&made.appkit).ok_or("a standard button is missing")?;
         let now = seen(&made.appkit)?;
-        let height = made.appkit.frame().size.height;
-        let width = made.appkit.frame().size.width;
-        let at = |left: f64, down: f64| frame.hitTest(NSPoint::new(left, height - down));
+        let size = made.appkit.frame().size;
+        let at = |left: f64, down: f64| frame.hitTest(NSPoint::new(left, size.height - down));
         for (index, (button, read)) in buttons.iter().zip(now.buttons.iter()).enumerate() {
             let hit = at(read.left + read.width / 2.0, read.centre_down());
             check(
@@ -744,15 +753,12 @@ mod apple {
                 || format!("the centre of button {index} gives {hit:?}"),
             )?;
         }
-        let centre = ROW.top_pt + ROW.height_pt / 2.0;
-        let mut points = vec![now.group_right() + BESIDE_THE_GROUP];
-        points.extend(
-            CONTROLS_FROM_RIGHT
-                .iter()
-                .map(|from_right| width - from_right),
-        );
-        for left in points {
-            let hit = at(left, centre);
+        let beside = now.group().right() + BESIDE_THE_GROUP;
+        let controls = CONTROLS_FROM_RIGHT
+            .iter()
+            .map(|from_right| size.width - from_right);
+        for left in core::iter::once(beside).chain(controls) {
+            let hit = at(left, ROW_CENTRE);
             check(
                 hit.as_ref()
                     .is_some_and(|view| view.isDescendantOf(&content)),
@@ -768,9 +774,7 @@ mod apple {
         let (made, system, _) = placed_window(session)?;
         // The call comes right after the resizing, before the layout of the next image, as the
         // call on `Resized` does; then the loop lays the window out and draws it.
-        let _ = made
-            .window
-            .request_inner_size(LogicalSize::new(LARGER.0, LARGER.1));
+        let _ = made.window.request_inner_size(LARGER);
         let kept = at_row(&seen(&made.appkit)?, &system).is_ok();
         let (_, moved, _) = placed(session.place(&made, &ROW)?)?;
         session.still(&made.appkit)?;
@@ -910,9 +914,7 @@ mod apple {
             let (made, _, before) = placed_window(session)?;
             // Put back right after the resizing, the container already at the new width, before
             // AppKit lays the bar out again for the next image.
-            let _ = made
-                .window
-                .request_inner_size(LogicalSize::new(size.0, size.1));
+            let _ = made.window.request_inner_size(size);
             let (_, moved, _) = placed(session.restore(&made, &before)?)?;
             session.still(&made.appkit)?;
             println!("    note: {size:?}: the putting back moved: {moved}");
@@ -948,7 +950,8 @@ mod apple {
         let content = made.appkit.contentRectForFrameRect(made.appkit.frame());
         let now = seen(&made.appkit)?;
         drop(made);
-        let fresh = session.editor_window((content.size.width, content.size.height))?;
+        let fresh =
+            session.editor_window(LogicalSize::new(content.size.width, content.size.height))?;
         let system = seen(&fresh.appkit)?;
         check(now.same(&system), || {
             format!("out of full screen: put back at {now:?}, a window never placed has {system:?}")
@@ -969,13 +972,13 @@ mod apple {
                 return 1;
             }
         };
+        let chosen: Vec<&Test> = TESTS.iter().filter(|test| choice.takes(test)).collect();
         if choice.list {
-            for test in TESTS.iter().filter(|test| choice.takes(test)) {
+            for test in &chosen {
                 println!("{}: test", test.name);
             }
             return 0;
         }
-        let chosen: Vec<&Test> = TESTS.iter().filter(|test| choice.takes(test)).collect();
         if chosen.is_empty() {
             println!("test result: ok. 0 passed; 0 skipped");
             return 0;
