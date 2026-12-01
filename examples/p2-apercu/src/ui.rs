@@ -168,6 +168,9 @@ pub(crate) enum Hit {
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
+    /// The name of a line of property cut in its column: it does nothing; its tooltip is its
+    /// whole name.
+    Name(Label),
 }
 
 /// The places of the faces of the status bar that open a flyout: the generations under way, the
@@ -788,12 +791,20 @@ impl Paint<'_> {
         widgets::ResetButton::default().draw_kept(self.canvas, (self.text, &look), at, differs);
     }
 
-    /// A line of property (§3.3) at `rect`: the component of a line, its name drawn; the room
-    /// of its control.
+    /// A line of property (§3.3) at `rect`: the component of a line, its name drawn (noted as a
+    /// piece that tells its whole name when the column cuts it); the room of its control.
     pub(crate) fn property(&mut self, rect: Rect, name: Label) -> Rect {
         let line = widgets::PropertyLine::at(&self.inputs.look, rect.control());
         let words = self.word(name);
         line.draw_label(self.canvas, self.text, &self.inputs.look, words, None);
+        // A name cut in its column gives its whole name in a tooltip; one read in full, none.
+        if line.label_cut(self.text, &self.inputs.look, words, false) {
+            let label = line.label;
+            self.note(
+                Rect::new(label.x, label.y, label.w, label.h),
+                Hit::Name(name),
+            );
+        }
         let control = line.control;
         Rect::new(control.x, control.y, control.w, control.h)
     }

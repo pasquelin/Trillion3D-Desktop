@@ -3574,6 +3574,8 @@ impl Running {
                 .get(usize::from(place))
                 .map_or(Cursor::Default, widgets::Select::cursor),
             Hit::Inert(_) => Cursor::NotAllowed,
+            // A name read: the arrow, as the column of names of the web.
+            Hit::Name(_) => Cursor::Default,
             Hit::Act(_)
             | Hit::Fold(_)
             | Hit::LibraryKinds
@@ -6153,6 +6155,8 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
         Hit::Act(action @ Action::ClearLog) => (action.label(), None, Some(Label::LogClearHelp)),
         Hit::Act(action) => (action.label(), command::shortcut(action), None),
         Hit::Inert(_) => (Label::NotYet, None, None),
+        // A name cut in its column: its whole name.
+        Hit::Name(name) => (name, None, None),
         Hit::Search(_) => (Label::Search, None, None),
         Hit::Crumbs => (Label::CrumbHere, None, None),
         Hit::Vector(place) => (
@@ -6197,7 +6201,8 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Tabs
         | Hit::Home
         | Hit::Status(_)
-        | Hit::Inert(_) => {}
+        | Hit::Inert(_)
+        | Hit::Name(_) => {}
         Hit::LogShowAll => running.show_all_log(),
         Hit::Fold(fold) => {
             running.folds.toggle(fold);
@@ -6710,6 +6715,14 @@ mod tests {
             "a world that moves asks them all"
         );
         assert!(!wants_image(true, true, false), "never for a window hidden");
+    }
+
+    #[test]
+    fn a_name_cut_in_its_column_tells_its_whole_name_and_plays_nothing() {
+        assert_eq!(
+            tip_of(Hit::Name(Label::FieldBackgroundColour)),
+            Some((Label::FieldBackgroundColour, None, None))
+        );
     }
 
     #[test]

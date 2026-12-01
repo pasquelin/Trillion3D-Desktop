@@ -165,6 +165,11 @@ fn a_line_of_property_keeps_its_columns_and_its_reset_plays_only_when_the_value_
     // Too narrow for its actions: they shrink, never over the column of the name.
     let narrow = PropertyLine::at(&look, Rect::new(0, 0, 60, look.control));
     assert!(narrow.actions.x > narrow.label.right());
+    // A name cut in its column is for a tooltip; one read in full is not.
+    let text = text(1.0);
+    assert!(line.label_cut(&text, &look, "Un nom de propriété bien trop long", false));
+    assert!(!wide.label_cut(&text, &look, "Nom", true));
+    assert!(!line.label_cut(&text, &look, "Nom", false));
     let mut reset = ResetButton::default();
     let button = line.action(&look, 1);
     let mut intents = Vec::new();

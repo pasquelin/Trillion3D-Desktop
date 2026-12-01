@@ -52,6 +52,13 @@ impl PropertyLine {
         (look.control - look.glyph_row) / 2
     }
 
+    /// Whether `name` (with a glyph before it if `icon`) is cut in the column of the name: its
+    /// whole name is then for a tooltip.
+    pub(crate) fn label_cut(&self, text: &Text, look: &Look, name: &str, icon: bool) -> bool {
+        let glyph = icon.then_some(look.glyph_row);
+        text.width(look.menu_style, name) > self.label_room(look, glyph)
+    }
+
     /// The room of the name in the column of the name, after a glyph of `glyph` pixels if any:
     /// the space of a gap is kept before its rule.
     fn label_room(&self, look: &Look, glyph: Option<i64>) -> i64 {
