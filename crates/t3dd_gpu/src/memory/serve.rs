@@ -92,15 +92,17 @@ impl ObjectService {
             self.trimmed
                 .emit(trimmed_words(report.trim, TRIMMED_UNDER_PRESSURE));
         }
-        let deposited = ctx
-            .world
-            .resource_mut::<GpuState>()
-            .map(|mut state| core::mem::take(&mut state.asked.trims));
-        if let Ok(trims) = deposited
-            && trims != TrimReport::default()
-        {
-            self.trimmed.emit(trimmed_words(trims, TRIMMED_BY_COMMAND));
+        let Ok(mut state) = ctx.world.resource_mut::<GpuState>() else {
+            return;
+        };
+        // Read before it is taken: a service point the command deposited nothing for leaves
+        // the state unwritten.
+        if state.asked.trims == TrimReport::default() {
+            return;
         }
+        let trims = core::mem::take(&mut state.asked.trims);
+        drop(state);
+        self.trimmed.emit(trimmed_words(trims, TRIMMED_BY_COMMAND));
     }
 }
 

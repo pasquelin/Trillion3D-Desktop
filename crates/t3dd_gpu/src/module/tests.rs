@@ -1782,7 +1782,10 @@ mod objects_served {
     use core::sync::atomic::AtomicU64;
     use std::sync::Weak;
 
+    use t3dd_base::{Rate, RateAnchor};
     use t3dd_command::{EVENT_PAYLOAD_WORDS, EventSorter, SourceId, TopicId};
+    use t3dd_ecs::StepTime;
+    use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
     use t3dd_module::ServiceRequester;
     use t3dd_settings::commands::SettingsService;
     use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
@@ -2882,6 +2885,55 @@ mod objects_served {
         running.requester.request();
         running.lot();
         assert_eq!(heard.trimmed(&running.registry), Vec::<Words>::new());
+        running.stop();
+        Ok(())
+    }
+
+    /// Moves the boundary of `world` past its version by a step that writes nothing: what a
+    /// write made after it is marked at.
+    fn boundary_moved(world: &mut World) -> Outcome {
+        let start = world.version().0.saturating_add(1);
+        let step = VersionRange {
+            start: WorldVersion(start),
+            end: WorldVersion(start.saturating_add(1)),
+        };
+        world.open_step(
+            step,
+            StepTime {
+                tick: TickIndex(start),
+                anchor: RateAnchor::at_birth(Rate::new(STEPS_PER_SECOND, 1)?),
+                variable_step: false,
+            },
+        )?;
+        if world.written_in(step, &NodeSet::with_capacity(0)) {
+            return Err("an empty step wrote nothing".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_service_point_without_a_trim_of_the_command_leaves_the_state_unwritten() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut gate = running.gate()?;
+        let state = running
+            .world
+            .types()
+            .resources()
+            .key_of::<GpuState>()
+            .ok_or("the world declares the state of the module")?;
+        boundary_moved(&mut running.world)?;
+        let written = running.world.resource_version(state);
+        // A lot nothing was deposited for: the state is read, never written.
+        running.requester.request();
+        assert_eq!(running.lot(), 1);
+        assert_eq!(running.world.resource_version(state), written);
+        // A trim deposited, then the boundary moved: the lot that takes it writes the state.
+        block_emptied(&mut running)?;
+        let _: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        boundary_moved(&mut running.world)?;
+        let deposited = running.world.resource_version(state);
+        running.lot();
+        assert!(running.world.resource_version(state) > deposited);
         running.stop();
         Ok(())
     }
