@@ -425,48 +425,36 @@ fn planned(
         .ok_or_else(|| format!("{name} {args}: a plan: {envelope:?}").into())
 }
 
-#[test]
-fn a_marked_dry_run_names_the_values_before_and_after() -> Outcome {
-    let mut host = host();
+/// A call whose dry run names the values before and after: the command, its arguments, the
+/// setting marked `admin` it is about, and whether the call changes its value.
+type DryRun = (&'static str, String, &'static str, bool);
+
+/// The dry run of each of `calls` by the agent, then the same call made for good with `admin`:
+/// the plan names the value of its setting before and after, as `setting.get` reads them, and
+/// every other setting marked `admin` it names is right too.
+fn dry_runs_say_the_values(host: &mut Host, calls: Vec<DryRun>) -> Outcome {
     let mut caller = agent();
-    // A write by name, a clear by a prefix that covers it while the session holds a value, and
-    // a fact its default reads: each dry run of the agent, then the same call made for good
-    // with `admin`, the values read before and after.
-    let calls = [
-        (
-            "setting.set",
-            json!({"name": SCOPES, "value": "[\"admin\"]"}).to_string(),
-            SCOPES,
-        ),
-        (
-            "setting.clear",
-            json!({"prefix": "gate."}).to_string(),
-            SCOPES,
-        ),
-        (
-            "setting.fact.simulate",
-            json!({"facts": [{"name": FOLDER_FACT, "value": "/elsewhere"}]}).to_string(),
-            FOLDER,
-        ),
-    ];
     // Every setting marked `admin` these calls may cover: those of the tests, and those of the
     // settings whose default reads the same fact.
     let marked = [SCOPES, FOLDER, "setting.dev_user_dir", "setting.user_file"];
-    for (name, args, setting) in calls {
-        let plan = planned(&mut host, &mut caller, name, &args)?;
+    for (name, args, setting, changes) in calls {
+        let plan = planned(host, &mut caller, name, &args)?;
         let mut before = Vec::new();
         for covered in marked {
-            before.push(state(&mut host, covered)?.0);
+            before.push(state(host, covered)?.0);
         }
         let done = host.run(name, &args);
         assert_eq!(done.error_code(), None, "{name} {args}: {done:?}");
         for (covered, before) in marked.into_iter().zip(before) {
-            let after = state(&mut host, covered)?.0;
-            let line = if before == after {
-                assert_ne!(
-                    covered, setting,
-                    "{name} {args}: the call changes {setting}"
+            let after = state(host, covered)?.0;
+            if covered == setting {
+                assert_eq!(
+                    before != after,
+                    changes,
+                    "{name} {args}: {before} then {after}"
                 );
+            }
+            let line = if before == after {
                 format!("{covered}: stays {before}")
             } else {
                 format!("{covered}: {before} to {after}")
@@ -485,6 +473,61 @@ fn a_marked_dry_run_names_the_values_before_and_after() -> Outcome {
         }
     }
     Ok(())
+}
+
+#[test]
+fn a_marked_dry_run_names_the_values_before_and_after() -> Outcome {
+    let set = |setting: &str, value: &str| json!({"name": setting, "value": value}).to_string();
+    // By name, in each source: the session, then the player's file and the project while the
+    // session holds a value, which masks them; a clear by a prefix that covers it; the value of
+    // the session moved to the player's file, which stays the value.
+    let mut calls: Vec<DryRun> = vec![
+        ("setting.set", set(SCOPES, "[\"admin\"]"), SCOPES, true),
+        ("setting.user.set", set(SCOPES, "[\"edit\"]"), SCOPES, false),
+        (
+            "setting.clear",
+            json!({"prefix": "gate."}).to_string(),
+            SCOPES,
+            true,
+        ),
+        ("setting.set", set(SCOPES, "[\"admin\"]"), SCOPES, true),
+        (
+            "setting.save",
+            json!({"names": [SCOPES], "to": "user"}).to_string(),
+            SCOPES,
+            false,
+        ),
+    ];
+    if cfg!(feature = "author-files") {
+        calls.push(("setting.set", set(FOLDER, "\"held\""), FOLDER, true));
+        calls.push((
+            "setting.project.set",
+            set(FOLDER, "\"elsewhere\""),
+            FOLDER,
+            false,
+        ));
+    }
+    dry_runs_say_the_values(&mut host(), calls)?;
+    // A fact the default reads, on a host where no source holds a value of that setting:
+    // simulated, then given back to the machine.
+    let fact = || json!([{"name": FOLDER_FACT, "value": "/elsewhere"}]);
+    dry_runs_say_the_values(
+        &mut host(),
+        vec![
+            (
+                "setting.fact.simulate",
+                json!({"facts": fact()}).to_string(),
+                FOLDER,
+                true,
+            ),
+            (
+                "setting.fact.clear",
+                json!({"names": [FOLDER_FACT]}).to_string(),
+                FOLDER,
+                true,
+            ),
+        ],
+    )
 }
 
 #[test]
