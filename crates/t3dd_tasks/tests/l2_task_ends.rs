@@ -14,9 +14,9 @@ use l2_common::{one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Count, NativeThreads, OsThreadId, PerfHintSink,
-    PerfHintState, Scheduler, SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload,
-    TaskTraits, ThreadProvider,
+    AttachedRole, Band, CompletionPort, CoreOccupancy, Count, GraphError, NativeThreads,
+    OsThreadId, PerfHintSink, PerfHintState, PortId, RunInput, RunOutcome, RunReport, Scheduler,
+    SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, ThreadProvider,
 };
 
 /// The tests that stop a scheduler without a wait, one at a time: each reads the lines of the
@@ -402,6 +402,56 @@ fn a_stop_without_wait_says_it_once() {
         );
         assert!(bodies.all_ended(), "a thread of the scheduler never ended");
         assert_eq!(stop_lines(), before + 1);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A port of end whose destructor reads its own cell: it unregisters itself again, and notes
+/// the answer.
+struct SelfReadingPort {
+    scheduler: Weak<Scheduler>,
+    id: Arc<Mutex<Option<PortId>>>,
+    answer: Arc<Mutex<Option<Result<(), GraphError>>>>,
+}
+
+impl CompletionPort for SelfReadingPort {
+    fn finish(&self, _input: Box<dyn RunInput>, _report: &RunReport, _outcome: RunOutcome) {}
+}
+
+impl Drop for SelfReadingPort {
+    fn drop(&mut self) {
+        let id = self.id.lock().ok().and_then(|id| *id);
+        if let (Some(scheduler), Some(id)) = (self.scheduler.upgrade(), id) {
+            let answer = scheduler.unregister_port(id);
+            if let Ok(mut noted) = self.answer.lock() {
+                *noted = Some(answer);
+            }
+        }
+    }
+}
+
+/// CR1, a port: unregistered, it leaves its cell, the cell is given back, then it is dropped —
+/// its destructor, which reads that cell, finds it free and the port gone, never held.
+#[test]
+fn unregister_port_drops_the_port_outside_its_cell() {
+    within(|| {
+        let (scheduler, _bodies) = counted(&workers(1, 0))?;
+        let id = Arc::new(Mutex::new(None));
+        let answer = Arc::new(Mutex::new(None));
+        let port = scheduler
+            .register_port(Arc::new(SelfReadingPort {
+                scheduler: Arc::downgrade(&scheduler),
+                id: Arc::clone(&id),
+                answer: Arc::clone(&answer),
+            }))
+            .unwrap_or_else(|error| panic!("{error}"));
+        if let Ok(mut id) = id.lock() {
+            *id = Some(port);
+        }
+        assert_eq!(scheduler.unregister_port(port), Ok(()));
+        let answer = answer.lock().ok().and_then(|answer| *answer);
+        assert_eq!(answer, Some(Err(GraphError::UnknownPort)));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

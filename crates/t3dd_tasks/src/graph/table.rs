@@ -1056,8 +1056,10 @@ impl GraphRuntime {
             .ports
             .get(usize::from(port.0))
             .ok_or(GraphError::UnknownPort)?;
-        let mut place = cell.try_borrow_mut().map_err(|_| GraphError::Busy)?;
-        place.take().map(drop).ok_or(GraphError::UnknownPort)
+        // The port leaves its cell, the cell is given back, then the port is dropped: its
+        // destructor, code of the application, may read the cell again.
+        let taken = cell.try_borrow_mut().map_err(|_| GraphError::Busy)?.take();
+        taken.map(drop).ok_or(GraphError::UnknownPort)
     }
 
     /// Whether `port` is registered.
