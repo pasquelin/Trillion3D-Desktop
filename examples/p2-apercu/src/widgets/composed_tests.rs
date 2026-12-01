@@ -1,6 +1,9 @@
 //! The tests of the components made of the others: the events of a real use give the intent
 //! expected, they draw again without allocating, and their sheet.
 
+use super::category::ShelfPart;
+use super::form::FormIntent;
+use super::name::draw_document_name;
 use super::test_kit::*;
 use super::*;
 use std::cell::Cell;
@@ -9,135 +12,17 @@ use crate::canvas::Canvas;
 use crate::icons::Icon;
 use crate::text::{Style, Text};
 
-/// A slider of 0 to 100 by ones, whose value at a point `x` is `(x - 7) / 2` at the scale 1.
+/// A slider of 0 to 100 by ones.
 const PERCENT: SliderSpec = SliderSpec {
     min: 0.0,
     max: 100.0,
     step: 1.0,
 };
 
-/// The point of the slider of [`PERCENT`] at `value`.
-fn on_rail(value: f64) -> (f32, f32) {
-    ((7.0 + 2.0 * value) as f32, 5.0)
-}
-
 #[test]
-fn a_span_takes_the_nearer_thumb_and_its_thumbs_meet_without_crossing() {
+fn a_key_at_the_end_of_a_slider_moves_nothing_and_a_step_counts_from_its_start() {
     let look = Look::chart(1.0);
     let rect = Rect::new(0, 0, 200 + look.slider_thumb, look.control);
-    let mut slider = Slider::default();
-    let play =
-        |slider: &mut Slider, event, span| slider.event_span(event, rect, &look, &PERCENT, span);
-    let span = Span::new(60.0, 20.0);
-    assert_eq!(
-        span,
-        Span {
-            from: 20.0,
-            to: 60.0
-        },
-        "kept in order"
-    );
-    // Between them, the nearer thumb.
-    assert_eq!(
-        play(&mut slider, Event::Down(on_rail(30.0), NONE), span),
-        SpanIntent::Changed(Span::new(30.0, 60.0)),
-        "the start is nearer"
-    );
-    let moved = Span::new(30.0, 60.0);
-    play(&mut slider, Event::Up(on_rail(30.0), NONE), moved);
-    assert_eq!(
-        play(&mut slider, Event::Down(on_rail(50.0), NONE), span),
-        SpanIntent::Changed(Span::new(20.0, 50.0)),
-        "the end is nearer"
-    );
-    let moved = Span::new(20.0, 50.0);
-    play(&mut slider, Event::Up(on_rail(50.0), NONE), moved);
-    assert_eq!(
-        play(&mut slider, Event::Down(on_rail(70.0), NONE), span),
-        SpanIntent::Changed(Span::new(20.0, 70.0)),
-        "past the end, the end"
-    );
-    let span = Span::new(20.0, 70.0);
-    assert_eq!(
-        play(&mut slider, Event::Move(on_rail(10.0), NONE), span),
-        SpanIntent::Changed(Span::new(20.0, 20.0)),
-        "stops on the start"
-    );
-    let span = Span::new(20.0, 20.0);
-    assert_eq!(
-        play(&mut slider, Event::Up(on_rail(10.0), NONE), span),
-        SpanIntent::Committed(span)
-    );
-    // Met below the top, a press on them takes the end.
-    assert_eq!(
-        play(&mut slider, Event::Down(on_rail(20.0), NONE), span),
-        SpanIntent::None
-    );
-    assert_eq!(
-        play(&mut slider, Event::Move(on_rail(30.0), NONE), span),
-        SpanIntent::Changed(Span::new(20.0, 30.0)),
-        "the end moves"
-    );
-    let moved = Span::new(20.0, 30.0);
-    play(&mut slider, Event::Up(on_rail(30.0), NONE), moved);
-    // Met, a press below them takes the start; the arrows then move it.
-    assert_eq!(
-        play(&mut slider, Event::Down(on_rail(10.0), NONE), span),
-        SpanIntent::Changed(Span::new(10.0, 20.0))
-    );
-    let moved = Span::new(10.0, 20.0);
-    play(&mut slider, Event::Up(on_rail(10.0), NONE), moved);
-    // Five steps from the end, ten steps stop on it.
-    let near = Span::new(15.0, 20.0);
-    assert_eq!(
-        play(&mut slider, Event::Key(Key::Right, SHIFT), near),
-        SpanIntent::Committed(Span::new(20.0, 20.0)),
-        "ten steps, stopped on the end"
-    );
-    // Met at the top, only the start can part them.
-    let top = Span::new(100.0, 100.0);
-    assert_eq!(
-        play(&mut slider, Event::Down(on_rail(100.0), NONE), top),
-        SpanIntent::None
-    );
-    assert_eq!(
-        play(&mut slider, Event::Move(on_rail(50.0), NONE), top),
-        SpanIntent::Changed(Span::new(50.0, 100.0))
-    );
-    play(
-        &mut slider,
-        Event::Up(on_rail(50.0), NONE),
-        Span::new(50.0, 100.0),
-    );
-    // Met in the middle, the first move chooses: to the left, the start parts.
-    let middle = Span::new(40.0, 40.0);
-    play(&mut slider, Event::Down(on_rail(40.0), NONE), middle);
-    assert_eq!(
-        play(&mut slider, Event::Move(on_rail(35.0), NONE), middle),
-        SpanIntent::Changed(Span::new(35.0, 40.0)),
-        "the start parts to the left"
-    );
-    play(
-        &mut slider,
-        Event::Up(on_rail(35.0), NONE),
-        Span::new(35.0, 40.0),
-    );
-    play(&mut slider, Event::Down(on_rail(40.0), NONE), middle);
-    assert_eq!(
-        play(&mut slider, Event::Move(on_rail(45.0), NONE), middle),
-        SpanIntent::Changed(Span::new(40.0, 45.0)),
-        "the end parts to the right"
-    );
-    play(
-        &mut slider,
-        Event::Up(on_rail(45.0), NONE),
-        Span::new(40.0, 45.0),
-    );
-    // A key against the other thumb, or at the end, moves nothing: no step of undo.
-    assert_eq!(
-        play(&mut slider, Event::Key(Key::Left, NONE), middle),
-        SpanIntent::None
-    );
     let mut single = Slider::default();
     assert_eq!(
         single.event(Event::Key(Key::Right, NONE), rect, &look, &PERCENT, 100.0),
@@ -157,470 +42,6 @@ fn a_span_takes_the_nearer_thumb_and_its_thumbs_meet_without_crossing() {
     };
     assert_eq!(stepped, 0.35);
     assert_eq!(NumberSpec::new(0.1, 2).within(0.05, 1.0).snap(0.21), 0.25);
-    slider.disabled = true;
-    assert_eq!(
-        play(&mut slider, Event::Down(on_rail(30.0), NONE), span),
-        SpanIntent::None
-    );
-}
-
-/// A tree of `count` rows laid flat, in fours: a branch open, a branch open under it, two leaves;
-/// it counts the rows read.
-struct Forest {
-    count: usize,
-    reads: Cell<usize>,
-}
-
-const LEAVES: [&str; 4] = ["Sol", "Arbre", "Lumière du soleil", "Caméra"];
-
-impl Forest {
-    fn new(count: usize) -> Self {
-        Self {
-            count,
-            reads: Cell::new(0),
-        }
-    }
-}
-
-impl Branches for Forest {
-    fn count(&self) -> usize {
-        self.count
-    }
-
-    fn row(&self, index: usize) -> TreeSpec<'_> {
-        self.reads.set(self.reads.get() + 1);
-        let depth = [0, 1, 2, 2][index % 4];
-        TreeSpec {
-            depth,
-            branch: (depth < 2).then_some(true),
-            icon: Some((Icon::Cube, None)),
-            name: LEAVES[index % LEAVES.len()],
-            suffix: "",
-            chosen: index == 4,
-            shown: Some(!index.is_multiple_of(5)),
-        }
-    }
-}
-
-/// Ten rows of a tree at the scale 1.
-fn tree_rect(look: &Look) -> Rect {
-    Rect::new(0, 0, 300, 10 * look.control)
-}
-
-/// The middle of the row `row` in view of the tree at `rect`.
-fn on_row(look: &Look, rect: Rect, row: i64) -> (f32, f32) {
-    (
-        150.0,
-        (rect.y + row * look.control + look.control / 2) as f32,
-    )
-}
-
-#[test]
-fn a_tree_of_twenty_thousand_rows_reads_only_those_in_view() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
-    let rect = tree_rect(&look);
-    let forest = Forest::new(20_000);
-    let mut tree = ScrolledTree::default();
-    let mut canvas = canvas(300, 400);
-    tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
-    assert!(forest.reads.get() <= 11, "{} rows read", forest.reads.get());
-    // The end of the tree: the view follows, the last row is under the bottom of the view.
-    forest.reads.set(0);
-    assert_eq!(
-        tree.event(Event::Key(Key::End, NONE), &look, rect, &forest),
-        TreeIntent::Row(
-            19_999,
-            RowIntent::Choose {
-                extend: false,
-                add: false
-            }
-        )
-    );
-    tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
-    assert!(forest.reads.get() <= 11, "{} rows read", forest.reads.get());
-    assert_eq!(
-        tree.event(
-            Event::Down(on_row(&look, rect, 9), NONE),
-            &look,
-            rect,
-            &forest
-        ),
-        TreeIntent::Row(
-            19_999,
-            RowIntent::Choose {
-                extend: false,
-                add: false
-            }
-        )
-    );
-    let counted =
-        allocation_counter::measure(|| tree.draw(&mut canvas, (&text, &look), rect, &forest, None));
-    assert_eq!(counted.count_total, 0, "{counted:?}");
-}
-
-#[test]
-fn a_row_pressed_keeps_the_pointer_until_released_and_a_loss_of_the_focus_lets_it_go() {
-    let look = Look::chart(1.0);
-    let rect = tree_rect(&look);
-    let forest = Forest::new(30);
-    let mut tree = ScrolledTree::default();
-    // The eye of the second row (shown: it is not a fifth).
-    let eye = |row: i64| {
-        let end = rect.w - look.scroll_room - look.row_padding - look.control_inline / 2;
-        (end as f32, on_row(&look, rect, row).1)
-    };
-    let mut play = |event| tree.event(event, &look, rect, &forest);
-    play(Event::Down(eye(1), NONE));
-    play(Event::Move(eye(2), NONE));
-    play(Event::Move(eye(1), NONE));
-    assert_eq!(
-        play(Event::Up(eye(1), NONE)),
-        TreeIntent::Row(1, RowIntent::Show(false)),
-        "out and back over the eye pressed, released on it: it toggles"
-    );
-    play(Event::Down(eye(1), NONE));
-    play(Event::Move(eye(2), NONE));
-    assert_eq!(
-        play(Event::Up(eye(2), NONE)),
-        TreeIntent::None,
-        "pressed on one eye, released on another: neither toggles"
-    );
-    // The chevron of the first row (a branch open) folds at its press; out to the next row and
-    // back, its release does nothing more.
-    let chevron = (
-        (rect.x + look.row_padding + look.glyph_small / 2) as f32,
-        on_row(&look, rect, 0).1,
-    );
-    assert_eq!(
-        play(Event::Down(chevron, NONE)),
-        TreeIntent::Row(0, RowIntent::Fold(false))
-    );
-    play(Event::Move(on_row(&look, rect, 1), NONE));
-    play(Event::Move(chevron, NONE));
-    assert_eq!(play(Event::Up(chevron, NONE)), TreeIntent::None);
-    play(Event::Down(eye(1), NONE));
-    play(Event::FocusLost);
-    assert_eq!(
-        play(Event::Up(eye(1), NONE)),
-        TreeIntent::None,
-        "a release with no press since the focus was lost plays on nothing"
-    );
-}
-
-#[test]
-fn the_empty_room_of_the_chevron_of_a_leaf_chooses_its_row() {
-    let look = Look::chart(1.0);
-    let rect = tree_rect(&look);
-    let forest = Forest::new(30);
-    let mut tree = ScrolledTree::default();
-    // The third row is a leaf two deep.
-    let start = rect.x + look.row_padding + 2 * look.indent;
-    let chevron_room = (
-        (start + look.glyph_small / 2) as f32,
-        on_row(&look, rect, 2).1,
-    );
-    assert!(matches!(
-        tree.event(Event::Down(chevron_room, NONE), &look, rect, &forest),
-        TreeIntent::Row(2, RowIntent::Choose { .. })
-    ));
-}
-
-#[test]
-fn a_tree_walks_by_its_arrows_into_a_branch_and_back_to_its_parent() {
-    let look = Look::chart(1.0);
-    let rect = tree_rect(&look);
-    let forest = Forest::new(30);
-    let mut tree = ScrolledTree::default();
-    let key = |tree: &mut ScrolledTree, key, mods| match tree.event(
-        Event::Key(key, mods),
-        &look,
-        rect,
-        &forest,
-    ) {
-        TreeIntent::Row(index, RowIntent::Choose { extend, .. }) => Some((index, extend)),
-        _ => None,
-    };
-    assert_eq!(key(&mut tree, Key::Down, NONE), Some((0, false)));
-    assert_eq!(
-        key(&mut tree, Key::Right, NONE),
-        Some((1, false)),
-        "into the branch"
-    );
-    assert_eq!(key(&mut tree, Key::Down, SHIFT), Some((2, true)), "extends");
-    assert_eq!(
-        tree.event(Event::Key(Key::Right, NONE), &look, rect, &forest),
-        TreeIntent::None,
-        "a leaf has nothing inside"
-    );
-    assert_eq!(
-        key(&mut tree, Key::Left, NONE),
-        Some((1, false)),
-        "to the parent"
-    );
-    assert_eq!(key(&mut tree, Key::Up, NONE), Some((0, false)));
-    assert_eq!(
-        key(&mut tree, Key::Up, NONE),
-        Some((0, false)),
-        "the first stays"
-    );
-    for _ in 0..3 {
-        key(&mut tree, Key::Down, NONE);
-    }
-    assert_eq!(tree.lead(), Some(3));
-    assert_eq!(
-        key(&mut tree, Key::Left, NONE),
-        Some((1, false)),
-        "over its sibling, to the parent"
-    );
-    assert_eq!(key(&mut tree, Key::Home, NONE), Some((0, false)));
-    assert_eq!(
-        tree.event(Event::Key(Key::Enter, NONE), &look, rect, &forest),
-        TreeIntent::Row(0, RowIntent::Open)
-    );
-    assert_eq!(
-        tree.event(Event::Key(Key::Rename, NONE), &look, rect, &forest),
-        TreeIntent::Row(0, RowIntent::Rename)
-    );
-    assert_eq!(
-        tree.event(Event::Key(Key::Delete, NONE), &look, rect, &forest),
-        TreeIntent::Remove
-    );
-    assert_eq!(
-        tree.event(Event::Key(Key::Letter('a'), COMMAND), &look, rect, &forest),
-        TreeIntent::ChooseAll
-    );
-    assert_eq!(
-        tree.event(Event::Key(Key::Letter('d'), COMMAND), &look, rect, &forest),
-        TreeIntent::Duplicate
-    );
-}
-
-#[test]
-fn a_tree_folds_by_a_chevron_scrolls_by_the_wheel_and_asks_its_menu() {
-    let look = Look::chart(1.0);
-    let rect = tree_rect(&look);
-    let forest = Forest::new(30);
-    let mut tree = ScrolledTree::default();
-    let play = |tree: &mut ScrolledTree, event| tree.event(event, &look, rect, &forest);
-    let chevron = (
-        (look.row_padding + look.glyph_small / 2) as f32,
-        on_row(&look, rect, 0).1,
-    );
-    // The chevron folds at its press; its release, here or on another row, does nothing more.
-    let [down, up] = click(chevron);
-    assert_eq!(
-        play(&mut tree, down),
-        TreeIntent::Row(0, RowIntent::Fold(false))
-    );
-    assert_eq!(play(&mut tree, up), TreeIntent::None);
-    play(&mut tree, Event::Down(chevron, NONE));
-    play(&mut tree, Event::Move(on_row(&look, rect, 3), NONE));
-    assert_eq!(
-        play(&mut tree, Event::Up(on_row(&look, rect, 3), NONE)),
-        TreeIntent::None
-    );
-    // Three rows down by the wheel: the top row is the fourth.
-    let wheel = Event::Wheel(on_row(&look, rect, 0), (3 * look.control) as f32);
-    assert_eq!(play(&mut tree, wheel), TreeIntent::None);
-    assert_eq!(
-        play(&mut tree, Event::Down(on_row(&look, rect, 0), NONE)),
-        TreeIntent::Row(
-            3,
-            RowIntent::Choose {
-                extend: false,
-                add: false
-            }
-        )
-    );
-    assert_eq!(
-        play(&mut tree, Event::Secondary(on_row(&look, rect, 1), NONE)),
-        TreeIntent::Menu(
-            Some(4),
-            (
-                on_row(&look, rect, 1).0 as i64,
-                on_row(&look, rect, 1).1 as i64
-            )
-        )
-    );
-    // A short tree: under its rows, the menu of the tree.
-    let short = Forest::new(2);
-    let mut tree = ScrolledTree::default();
-    assert_eq!(
-        tree.event(
-            Event::Secondary(on_row(&look, rect, 5), NONE),
-            &look,
-            rect,
-            &short
-        ),
-        TreeIntent::Menu(
-            None,
-            (
-                on_row(&look, rect, 5).0 as i64,
-                on_row(&look, rect, 5).1 as i64
-            )
-        )
-    );
-}
-
-/// One open branch and its leaves under it, a source that knows the parent of each row; it counts
-/// the rows read.
-struct Broad {
-    count: usize,
-    reads: Cell<usize>,
-}
-
-impl Branches for Broad {
-    fn count(&self) -> usize {
-        self.count
-    }
-
-    fn row(&self, index: usize) -> TreeSpec<'_> {
-        self.reads.set(self.reads.get() + 1);
-        TreeSpec {
-            depth: usize::from(index > 0),
-            branch: (index == 0).then_some(true),
-            icon: None,
-            name: LEAVES[index % LEAVES.len()],
-            suffix: "",
-            chosen: false,
-            shown: None,
-        }
-    }
-
-    fn parent(&self, index: usize) -> Option<usize> {
-        (index > 0).then_some(0)
-    }
-}
-
-#[test]
-fn a_row_hidden_is_struck_through_and_a_name_cut_is_for_a_tooltip() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
-    let rect = tree_rect(&look);
-    // The first row of the forest is hidden (a fifth), a branch at the root named « Sol ».
-    let forest = Forest::new(30);
-    let tree = ScrolledTree::default();
-    let mut canvas = canvas(300, 400);
-    tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
-    let name_x =
-        rect.x + look.row_padding + look.glyph_small + look.gap / 2 + look.glyph_row + look.gap / 2;
-    let middle = text.centred(Style::Row, rect.y, look.control) + text.line_height(Style::Row) / 2;
-    let struck = (name_x..rect.right())
-        .filter(|x| canvas.pixel(*x, middle) == Some(look.muted))
-        .count();
-    let width = text.width(Style::Row, "Sol");
-    assert!(
-        struck + 1 >= usize::try_from(width).unwrap_or(0),
-        "{struck} of {width} pixels struck"
-    );
-    // A narrow tree cuts « Lumière du soleil » (the third row): its whole name is for a tooltip;
-    // a wide one does not.
-    let third = on_row(&look, rect, 2);
-    for (width, cut) in [(120, Some(2)), (600, None)] {
-        let rect = Rect::new(0, 0, width, rect.h);
-        let mut tree = ScrolledTree::default();
-        tree.event(Event::Move((10.0, third.1), NONE), &look, rect, &forest);
-        assert_eq!(
-            tree.cut_under((&text, &look), rect, &forest),
-            cut,
-            "{width}"
-        );
-    }
-}
-
-#[test]
-fn left_from_the_last_of_a_hundred_thousand_children_asks_its_parent_of_the_source() {
-    let look = Look::chart(1.0);
-    let rect = tree_rect(&look);
-    let broad = Broad {
-        count: 100_000,
-        reads: Cell::new(0),
-    };
-    let mut tree = ScrolledTree::default();
-    tree.event(Event::Key(Key::End, NONE), &look, rect, &broad);
-    broad.reads.set(0);
-    assert_eq!(
-        tree.event(Event::Key(Key::Left, NONE), &look, rect, &broad),
-        TreeIntent::Row(
-            0,
-            RowIntent::Choose {
-                extend: false,
-                add: false
-            }
-        )
-    );
-    assert!(broad.reads.get() <= 2, "{} rows read", broad.reads.get());
-}
-
-#[test]
-fn a_tree_scrolled_under_a_pointer_that_stays_lights_the_eye_now_under_it() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
-    let rect = tree_rect(&look);
-    let forest = Forest::new(30);
-    let mut tree = ScrolledTree::default();
-    let side = look.control_inline;
-    let end = rect.w - look.scroll_room - look.row_padding;
-    let eye = ((end - side / 2) as f32, on_row(&look, rect, 1).1);
-    // The ground of the eye of the row seen at `row`, beside its glyph.
-    let ground = |canvas: &Canvas, row: i64| {
-        canvas.pixel(
-            end - side + look.edge * 2,
-            on_row(&look, rect, row).1 as i64,
-        )
-    };
-    tree.event(Event::Move(eye, NONE), &look, rect, &forest);
-    tree.event(Event::Wheel(eye, look.control as f32), &look, rect, &forest);
-    let mut canvas = canvas(300, 400);
-    tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
-    assert_eq!(
-        ground(&canvas, 1),
-        Some(look.elevated),
-        "the eye under the pointer is lit"
-    );
-    assert_ne!(
-        ground(&canvas, 0),
-        Some(look.elevated),
-        "the eye scrolled away from the pointer is not"
-    );
-}
-
-#[test]
-fn an_empty_or_flat_tree_takes_every_event_without_harm() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
-    let empty = Forest::new(0);
-    let mut canvas = canvas(300, 400);
-    for rect in [
-        tree_rect(&look),
-        Rect::new(0, 0, 0, 0),
-        Rect::new(5, 5, 3, 2),
-    ] {
-        let mut tree = ScrolledTree::default();
-        for event in [
-            Event::Key(Key::Down, NONE),
-            Event::Key(Key::End, NONE),
-            Event::Key(Key::Left, NONE),
-            Event::Down((1.0, 1.0), NONE),
-            Event::Up((1.0, 1.0), NONE),
-            Event::Wheel((1.0, 1.0), 400.0),
-        ] {
-            assert_eq!(tree.event(event, &look, rect, &empty), TreeIntent::None);
-        }
-        tree.draw(&mut canvas, (&text, &look), rect, &empty, None);
-        let full = Forest::new(50);
-        tree.event(Event::Key(Key::End, NONE), &look, rect, &full);
-        tree.draw(&mut canvas, (&text, &look), rect, &full, None);
-        // The rows shrink under the row walked to: the keys start again from the end.
-        let few = Forest::new(3);
-        assert_eq!(
-            tree.event(Event::Key(Key::Up, NONE), &look, rect, &few),
-            TreeIntent::Row(
-                2,
-                RowIntent::Choose {
-                    extend: false,
-                    add: false
-                }
-            )
-        );
-    }
 }
 
 /// The things to place, by category; or one category of `many` cubes. It counts the things read,
@@ -653,7 +74,7 @@ const SHAPES: [TileSpec<'static>; 3] = [
 
 const LIGHTS: [TileSpec<'static>; 3] = [
     TileSpec {
-        kind: (Icon::Light, [240, 200, 80, 255]),
+        kind: (Icon::Bulb, [240, 200, 80, 255]),
         title: "Ponctuelle",
         sentence: "Rayonne partout",
     },
@@ -663,7 +84,7 @@ const LIGHTS: [TileSpec<'static>; 3] = [
         sentence: "Le soleil",
     },
     TileSpec {
-        kind: (Icon::Light, [240, 200, 80, 255]),
+        kind: (Icon::Spotlight, [240, 200, 80, 255]),
         title: "Spot",
         sentence: "Un cône de lumière",
     },
@@ -1475,7 +896,7 @@ fn play_bar(
 #[test]
 fn a_bar_gives_where_its_parts_lie_and_says_when_what_it_shows_changed() {
     let (look, text) = (Look::chart(1.0), text(1.0));
-    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Inline);
+    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Header);
     let both = (&text, &look);
     let view = bar_view(true, 96);
     let mut bar = BrowserBar::new(64);
@@ -1510,7 +931,7 @@ fn a_bar_gives_where_its_parts_lie_and_says_when_what_it_shows_changed() {
 #[test]
 fn a_bar_searches_switches_orders_and_sizes_its_tiles_within_their_bounds() {
     let (look, text) = (Look::chart(1.0), text(1.0));
-    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Inline);
+    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Header);
     let side = look.control;
     let gap = look.gap / 2;
     let mut bar = BrowserBar::new(64);
@@ -1593,7 +1014,7 @@ fn a_narrow_bar_folds_the_order_and_the_sizes_first_then_the_switch() {
     );
     // Room for the search, the switch and « ⋯ » only.
     let width = least + switch + side + look.gap;
-    let lay = (Rect::new(0, 0, width, look.control), BarLay::Inline);
+    let lay = (Rect::new(0, 0, width, look.control), BarLay::Header);
     let more = ((width - side / 2) as f32, 10.0);
     let mut bar = BrowserBar::new(64);
     let down = Event::Key(Key::Down, NONE);
@@ -1617,7 +1038,7 @@ fn a_narrow_bar_folds_the_order_and_the_sizes_first_then_the_switch() {
         BarIntent::View(false)
     );
     // Narrower: the switch folds too; in a list, no sizes: the orders, a rule, icons, list.
-    let lay = (Rect::new(0, 0, least + side, look.control), BarLay::Inline);
+    let lay = (Rect::new(0, 0, least + side, look.control), BarLay::Header);
     let more = ((least + side / 2) as f32, 10.0);
     let [press, release] = click(more);
     let events = [press, release, down, down, down, down, enter];
@@ -1631,7 +1052,7 @@ fn a_narrow_bar_folds_the_order_and_the_sizes_first_then_the_switch() {
 }
 
 #[test]
-fn in_a_title_the_search_keeps_its_width_and_inline_it_takes_the_room_left() {
+fn in_a_title_the_search_keeps_its_width() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let both = (&text, &look);
     let rect = Rect::new(0, 0, 900, look.control);
@@ -1644,231 +1065,6 @@ fn in_a_title_the_search_keeps_its_width_and_inline_it_takes_the_room_left() {
     assert_eq!(
         play_bar(&mut bar, both, (rect, BarLay::Header), &view, &typed),
         BarIntent::None
-    );
-    let mut bar = BrowserBar::new(64);
-    assert_eq!(
-        play_bar(&mut bar, both, (rect, BarLay::Inline), &view, &typed),
-        BarIntent::Searched
-    );
-}
-
-#[test]
-fn a_group_that_waits_is_deaf_greyed_says_why_and_ends_a_gesture_held() {
-    let look = Look::chart(1.0);
-    let group = Rect::new(0, 0, 200, look.control);
-    let button = Rect::new(10, 0, 80, look.control);
-    let mut waiting = Waiting::default();
-    let mut state = ButtonState::default();
-    let play = |waiting: &mut Waiting, state: &mut ButtonState, event, wait| {
-        waiting
-            .pass(event, group, wait)
-            .map_or(Intent::None, |event| state.event(event, button))
-    };
-    let [down, up] = click(center(button));
-    play(&mut waiting, &mut state, down, true);
-    assert_eq!(
-        play(&mut waiting, &mut state, up, true),
-        Intent::None,
-        "deaf"
-    );
-    assert!(!waiting.says_why(true));
-    play(
-        &mut waiting,
-        &mut state,
-        Event::Move(center(button), NONE),
-        true,
-    );
-    assert!(waiting.says_why(true));
-    assert_eq!(waiting.cursor(true), Some(Cursor::NotAllowed));
-    assert!(!waiting.says_why(false));
-    assert_eq!(
-        play(&mut waiting, &mut state, Event::Key(Key::Enter, NONE), true),
-        Intent::None,
-        "deaf to the keys"
-    );
-    let away = Event::Move((300.0, 5.0), NONE);
-    play(&mut waiting, &mut state, away, true);
-    assert!(!waiting.says_why(true), "the pointer left it");
-    // Pressed while it waits, released once it acts: nothing.
-    play(&mut waiting, &mut state, down, true);
-    assert_eq!(play(&mut waiting, &mut state, up, false), Intent::None);
-    play(&mut waiting, &mut state, down, false);
-    assert_eq!(play(&mut waiting, &mut state, up, false), Intent::Pressed);
-    // Pressed while it acts, released once it waits: nothing, and nothing after either.
-    play(&mut waiting, &mut state, down, false);
-    assert_eq!(play(&mut waiting, &mut state, up, true), Intent::None);
-    assert_eq!(play(&mut waiting, &mut state, up, false), Intent::None);
-    // Greyed as a control that cannot be played is.
-    let mut canvas = canvas(200, 40);
-    canvas.fill(0, 0, 200, 40, look.surface);
-    Waiting::draw(&mut canvas, &look, group, true);
-    let grey = look.faded(look.surface, true);
-    let drawn = canvas.pixel(5, 5).unwrap_or_default();
-    let near = drawn.iter().zip(grey).all(|(a, b)| a.abs_diff(b) <= 1);
-    assert!(near, "{drawn:?} against {grey:?}");
-    // Nothing is drawn outside the canvas, however large the group.
-    Waiting::draw(
-        &mut canvas,
-        &look,
-        Rect::new(-50, -50, 10_000, 10_000),
-        true,
-    );
-}
-
-#[test]
-fn a_place_takes_a_drop_released_on_it_opens_after_a_rest_and_refuses_in_danger() {
-    let look = Look::chart(1.0);
-    let rect = Rect::new(10, 10, 100, look.control);
-    let inside = center(rect);
-    let away = (300.0, 300.0);
-    let takes = Some(DropTone::Takes);
-    let mut zone = DropZone::default();
-    zone.event(Event::Move(inside, NONE), &look, rect, takes);
-    assert!(zone.is_over());
-    assert_eq!(
-        zone.event(Event::Tick(1_000), &look, rect, takes),
-        DropIntent::None
-    );
-    let rested = 1_000 + look.drop_open_delay;
-    assert_eq!(
-        zone.event(Event::Tick(rested - 1), &look, rect, takes),
-        DropIntent::None
-    );
-    assert_eq!(
-        zone.event(Event::Tick(rested), &look, rect, takes),
-        DropIntent::Open
-    );
-    assert_eq!(
-        zone.event(Event::Tick(rested + 900), &look, rect, takes),
-        DropIntent::None,
-        "once"
-    );
-    assert_eq!(
-        zone.event(Event::Up(inside, NONE), &look, rect, takes),
-        DropIntent::Dropped
-    );
-    assert!(!zone.is_over());
-    // Released away (with or without a move there first), or with no drag, or where it is
-    // refused: nothing.
-    zone.event(Event::Move(inside, NONE), &look, rect, takes);
-    zone.event(Event::Move(away, NONE), &look, rect, takes);
-    assert_eq!(
-        zone.event(Event::Up(away, NONE), &look, rect, takes),
-        DropIntent::None
-    );
-    zone.event(Event::Move(inside, NONE), &look, rect, takes);
-    assert_eq!(
-        zone.event(Event::Up(away, NONE), &look, rect, takes),
-        DropIntent::None,
-        "released away straight from over it"
-    );
-    zone.event(Event::Move(inside, NONE), &look, rect, None);
-    assert!(!zone.is_over(), "no drag");
-    assert_eq!(
-        zone.event(Event::Up(inside, NONE), &look, rect, None),
-        DropIntent::None
-    );
-    let refuses = Some(DropTone::Refuses);
-    zone.event(Event::Move(inside, NONE), &look, rect, refuses);
-    let mut canvas = canvas(200, 60);
-    zone.draw(&mut canvas, &look, rect, (refuses, false));
-    let edge = canvas
-        .pixel(rect.x + rect.w / 2, rect.y)
-        .unwrap_or_default();
-    assert_eq!(edge, look.danger, "the outline in danger");
-    // Rested there the whole delay, it still does not open.
-    for now in [5_000, 5_000 + look.drop_open_delay] {
-        assert_eq!(
-            zone.event(Event::Tick(now), &look, rect, refuses),
-            DropIntent::None
-        );
-    }
-    assert_eq!(
-        zone.event(Event::Up(inside, NONE), &look, rect, refuses),
-        DropIntent::None
-    );
-}
-
-#[test]
-fn a_drop_over_a_row_lands_before_into_or_after_it() {
-    let look = Look::chart(1.0);
-    let row = Rect::new(0, 100, 200, 40);
-    let at = |down: f32| (50.0, 100.0 + down);
-    assert_eq!(DropZone::landing(row, at(5.0), true), Landing::Before);
-    assert_eq!(DropZone::landing(row, at(20.0), true), Landing::Into);
-    assert_eq!(DropZone::landing(row, at(35.0), true), Landing::After);
-    assert_eq!(DropZone::landing(row, at(15.0), false), Landing::Before);
-    assert_eq!(DropZone::landing(row, at(25.0), false), Landing::After);
-    assert_eq!(
-        DropZone::landing(Rect::new(0, 0, 10, 0), (1.0, 1.0), true),
-        Landing::Before
-    );
-    // The rule of insertion starts at the level aimed at.
-    let mut canvas = canvas(200, 200);
-    // A row with no width left draws nothing and never stops the editor.
-    DropZone::draw_landing(
-        &mut canvas,
-        &look,
-        (Rect::new(50, 0, -8, 20), 60),
-        Landing::After,
-    );
-    DropZone::draw_landing(&mut canvas, &look, (row, 60), Landing::After);
-    let y = row.bottom() - 1;
-    assert_eq!(canvas.pixel(100, y), Some(look.accent));
-    assert_ne!(
-        canvas.pixel(30, y),
-        Some(look.accent),
-        "not before its level"
-    );
-}
-
-const MONITOR_TOOLS: [ToolItem<'static>; 3] = [
-    ToolItem::button(Icon::Play, false, false),
-    ToolItem::button(Icon::Stop, false, false),
-    ToolItem::button(Icon::Fullscreen, false, true),
-];
-
-#[test]
-fn a_monitor_gives_its_surface_what_its_bar_and_its_line_leave_and_plays_its_bar() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
-    let rect = Rect::new(0, 0, 400, 300);
-    let mut monitor = Monitor::new(MONITOR_TOOLS.len());
-    let parts = monitor.parts((&text, &look), rect, &MONITOR_TOOLS);
-    let role = text.line_height(look.menu_style);
-    let side = look.control;
-    let inset = look.edge + look.menu_padding;
-    let (length, bar) = (2 * inset + 3 * side + 2 * look.menu_gap, 2 * inset + side);
-    assert_eq!(parts.surface.h, 300 - bar - role - 2 * look.gap);
-    assert_eq!(parts.role.bottom(), rect.bottom(), "the line at the bottom");
-    assert_eq!(parts.bar.0, (400 - length) / 2, "the bar in the middle");
-    let second = (
-        (parts.bar.0 + inset + side + look.menu_gap + side / 2) as f32,
-        (parts.bar.1 + inset + side / 2) as f32,
-    );
-    let [down, up] = click(second);
-    monitor.event(down, (&text, &look), rect, &MONITOR_TOOLS);
-    assert_eq!(
-        monitor.event(up, (&text, &look), rect, &MONITOR_TOOLS),
-        Some(1)
-    );
-    let mut canvas = canvas(400, 300);
-    let surface = monitor.draw(
-        &mut canvas,
-        (&text, &look),
-        rect,
-        (&MONITOR_TOOLS, "Source"),
-    );
-    assert_eq!(surface, parts.surface);
-    assert_eq!(canvas.pixel(200, 10), Some(look.chassis));
-    // No room: the surface is empty, nothing breaks.
-    let tiny = Rect::new(0, 0, 10, 10);
-    let parts = monitor.parts((&text, &look), tiny, &MONITOR_TOOLS);
-    assert_eq!(parts.surface.h, 0);
-    monitor.draw(
-        &mut canvas,
-        (&text, &look),
-        tiny,
-        (&MONITOR_TOOLS, "Programme"),
     );
 }
 
@@ -1907,9 +1103,7 @@ fn a_name_not_saved_keeps_the_room_of_its_mark_and_gives_way_itself() {
     assert!(!marked(room..400), "nothing of the mark past the room");
 }
 
-const QUALITIES: [&str; 3] = ["Basse", "Moyenne", "Haute"];
-
-const FIELDS: [FormField<'static>; 6] = [
+const FIELDS: [FormField<'static>; 4] = [
     FormField {
         name: "Ombres",
         kind: FormKind::Switch,
@@ -1934,18 +1128,6 @@ const FIELDS: [FormField<'static>; 6] = [
         required: true,
         default: FormValue::Text(""),
     },
-    FormField {
-        name: "Qualité",
-        kind: FormKind::Choice(&QUALITIES),
-        required: false,
-        default: FormValue::Choice(1),
-    },
-    FormField {
-        name: "Teinte",
-        kind: FormKind::Color,
-        required: false,
-        default: FormValue::Color([200, 120, 40, 255]),
-    },
 ];
 
 /// The control of the line `index` of a form 400 wide at the scale 1, and its line.
@@ -1955,7 +1137,7 @@ fn form_line(look: &Look, index: i64) -> PropertyLine {
 }
 
 #[test]
-fn a_form_bounds_its_numbers_takes_the_default_for_a_value_of_another_kind_and_says_what_is_missing()
+fn a_form_bounds_its_numbers_takes_the_default_for_a_value_of_another_kind_and_shows_what_is_missing()
  {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = (Rect::new(0, 0, 400, 600), 0);
@@ -1994,18 +1176,11 @@ fn a_form_bounds_its_numbers_takes_the_default_for_a_value_of_another_kind_and_s
             FormIntent::None
         );
     }
-    // The name required is empty: the form says it, and its field shows it.
-    assert_eq!(form.missing(&fields), Some(2));
+    // The name required is empty: its field shows it.
     let mut drawn = canvas(400, 200);
     form.draw(&mut drawn, (&text, &look), rect, &fields);
     let name = form_line(&look, 2).control;
     assert_eq!(drawn.pixel(name.x + name.w / 2, name.y), Some(look.danger));
-    let typed = center(name);
-    for event in click(typed) {
-        form.event_form(event, (&text, &look), rect, &fields);
-    }
-    form.event_form(Event::Text("Lune"), (&text, &look), rect, &fields);
-    assert_eq!(form.missing(&fields), None);
 }
 
 #[test]
@@ -2070,16 +1245,6 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
         play(&mut form, Event::Key(Key::Enter, NONE)),
         FormIntent::Committed(3)
     );
-    assert_eq!(form.value(3), Some(FormValue::Text("Sol")));
-    // A list: it opens, the arrows and Enter choose.
-    clicked(&mut form, center(form_line(&look, 4).control));
-    play(&mut form, Event::Key(Key::Down, NONE));
-    assert_eq!(
-        play(&mut form, Event::Key(Key::Enter, NONE)),
-        FormIntent::Committed(4)
-    );
-    assert_eq!(form.value(4), Some(FormValue::Choice(2)));
-    // The keys go only to the field pressed last.
     assert_eq!(form.value(3), Some(FormValue::Text("Sol")));
 }
 
@@ -2669,9 +1834,6 @@ fn the_lists_that_scroll_cut_their_lines_at_their_edges_and_so_does_text() {
         canvas
     };
     let mut canvas = fresh();
-    ScrolledTree::default().draw(&mut canvas, (&text, &look), rect, &Forest::new(40), None);
-    assert!(!spills(&canvas, rect, band, ground), "the tree");
-    let mut canvas = fresh();
     Table::default().draw(&mut canvas, &text, &look, (rect, 0), (&HEADS, &ManyFiles));
     assert!(!spills(&canvas, rect, band, ground), "the table");
     let mut canvas = fresh();
@@ -2680,7 +1842,7 @@ fn the_lists_that_scroll_cut_their_lines_at_their_edges_and_so_does_text() {
         &mut canvas,
         (&text, &look),
         (tall, 0),
-        (TileLay::Lines, &[SHAPES[0]; 8]),
+        (TileLay::Grid(look.tile_row), &[SHAPES[0]; 8]),
         None,
     );
     assert!(!spills(&canvas, tall, band, ground), "the tiles");
@@ -2726,18 +1888,10 @@ fn sheet_rect() -> Rect {
 fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut ComposedState) {
     let unit = look.control;
     let rail = Rect::new(unit / 2, unit / 2, 8 * unit, unit);
-    state
-        .slider
-        .draw_span(canvas, look, rail, &PERCENT, Span::new(25.0, 70.0));
+    state.slider.draw(canvas, look, rail, &PERCENT, 40.0);
     let readout = rail.right() + look.gap + look.readout_width;
-    draw_readout(canvas, text, look, rail, readout, "25 – 70");
-    let single = Rect::new(readout + unit, rail.y, 8 * unit, unit);
-    state.slider.draw(canvas, look, single, &PERCENT, 40.0);
-    let tree = Rect::new(unit / 2, 2 * unit, 9 * unit, 8 * unit);
-    state
-        .tree
-        .draw(canvas, (text, look), tree, &state.forest, None);
-    let panel = Rect::new(tree.right() + unit, 2 * unit, 9 * unit, 14 * unit);
+    draw_readout(canvas, text, look, rail, readout, "40");
+    let panel = Rect::new(10 * unit, 2 * unit, 9 * unit, 14 * unit);
     state.panel.draw(
         canvas,
         (text, look),
@@ -2748,8 +1902,8 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
     let mut y = panel.bottom() + unit;
     for (width, lay) in [
         (20 * unit, BarLay::Header),
-        (11 * unit, BarLay::Inline),
-        (8 * unit, BarLay::Inline),
+        (11 * unit, BarLay::Header),
+        (8 * unit, BarLay::Header),
     ] {
         let rect = (Rect::new(unit / 2, y, width, unit), lay);
         let view = bar_view(true, 96);
@@ -2758,10 +1912,9 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
             .draw(canvas, (text, look), rect, (&view, &BAR_WORDS));
         y += unit + look.gap;
     }
-    // A group that waits: a button and a slider, greyed together.
-    let group = Rect::new(unit / 2, y, 12 * unit, unit);
+    // A button, and a name not saved.
     let width = Button::width(text, look, "Importer");
-    let button = Rect::new(group.x, y, width, unit);
+    let button = Rect::new(unit / 2, y, width, unit);
     Button::draw(
         canvas,
         text,
@@ -2770,26 +1923,8 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
         ("Importer", ButtonKind::Primary),
         &ButtonState::default(),
     );
-    let rail = Rect::new(button.right() + unit, y, 6 * unit, unit);
-    state.slider.draw(canvas, look, rail, &PERCENT, 60.0);
-    Waiting::draw(canvas, look, group, true);
-    // Places a drag is over: a field that takes, a list that refuses, a row landed after.
-    let y = y + unit + look.gap;
-    for (index, tone, list) in [(0, DropTone::Takes, false), (1, DropTone::Refuses, true)] {
-        let place = Rect::new(unit / 2 + index * 7 * unit, y, 6 * unit, unit);
-        let mut zone = DropZone::default();
-        zone.event(Event::Move(center(place), NONE), look, place, Some(tone));
-        paint::field_frame(canvas, look, place, false, None);
-        zone.draw(canvas, look, place, (Some(tone), list));
-    }
-    let row = Rect::new(15 * unit, y, 6 * unit, unit);
-    DropZone::draw_landing(canvas, look, (row, row.x + look.indent), Landing::After);
-    // A monitor, and a name not saved.
     let y = y + unit + look.gap;
     let frame = Rect::new(unit / 2, y, 8 * unit, 5 * unit);
-    state
-        .monitor
-        .draw(canvas, (text, look), frame, (&MONITOR_TOOLS, "Source"));
     let at = (frame.right() + unit, text.centred(Style::Row, y, unit));
     draw_document_name(
         canvas,
@@ -2827,12 +1962,9 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
 /// The state of the components drawn.
 struct ComposedState {
     slider: Slider,
-    tree: ScrolledTree,
-    forest: Forest,
     panel: Shelves,
     shelf: Shelf,
     bar: BrowserBar,
-    monitor: Monitor,
     form: Form,
     model: ModelChoice,
     /// The canvas of the surface of the list of the model, and its size.
@@ -2856,12 +1988,9 @@ impl ComposedState {
         model.event_surface(Event::Key(Key::Down, NONE), (text, look), &studio, size);
         Self {
             slider: Slider::default(),
-            tree: ScrolledTree::default(),
-            forest: Forest::new(40),
             panel: Shelves::new(3, 64),
             shelf: shelf(0),
             bar: BrowserBar::new(64),
-            monitor: Monitor::new(MONITOR_TOOLS.len()),
             form: Form::new(
                 &FIELDS,
                 &[FormValue::On(false), FormValue::Number(3.5)],

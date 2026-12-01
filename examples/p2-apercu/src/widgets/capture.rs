@@ -49,7 +49,9 @@ impl KeyCapture {
         self.waiting
     }
 
-    /// Takes `event` for the field at `rect`, no combination held by another command.
+    /// Takes `event` for the field at `rect`, no combination held by another command: the tests
+    /// play it so.
+    #[cfg(test)]
     pub(crate) fn event(&mut self, event: Event<'_>, rect: Rect) -> CaptureIntent {
         self.event_against(event, rect, &|_| None)
     }

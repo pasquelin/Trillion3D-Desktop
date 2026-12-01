@@ -37,7 +37,6 @@ use parley::{
     FontVariations, FontWeight, GenericFamily, Layout, LayoutContext, PositionedLayoutItem,
     StyleProperty, setting::Tag,
 };
-use skrifa::MetadataProvider;
 
 use crate::canvas::{Canvas, Pixel};
 use crate::font;
@@ -313,12 +312,14 @@ pub(crate) struct Fitted<'t> {
 }
 
 impl<'t> Fitted<'t> {
-    /// The part of the text kept.
+    /// The part of the text kept: the tests read it.
+    #[cfg(test)]
     pub(crate) fn kept(&self) -> &'t str {
         self.pieces[self.kept]
     }
 
-    /// Whether the text was cut.
+    /// Whether the text was cut: the tests read it.
+    #[cfg(test)]
     pub(crate) fn is_cut(&self) -> bool {
         self.cut
     }
@@ -361,9 +362,6 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 /// Fixed (format): the tag of the axis of optical size.
 const OPTICAL_SIZE: Tag = Tag::new(b"opsz");
 
-/// Fixed (format): the tag of the axis of weight.
-const WEIGHT_AXIS: [u8; 4] = *b"wght";
-
 /// Fixed (format): the feature of digits at one width.
 const TABULAR: [FontFeature; 1] = [FontFeature::new(Tag::new(b"tnum"), 1)];
 
@@ -377,8 +375,6 @@ struct Smooth {
     sans: String,
     /// The family of the monospace read, if any.
     mono: Option<String>,
-    /// Whether the sans-serif has an axis of weight.
-    variable: bool,
     /// The lines laid out.
     layouts: Layouts,
     /// The glyphs drawn.
@@ -435,19 +431,15 @@ impl Text {
     /// lack. Off the images.
     pub(crate) fn try_load(sans: &Path, mono: &[&Path]) -> Result<Self, TextError> {
         let mut fonts = FontContext::new();
-        let (sans, variable) = register(&mut fonts, sans)?;
+        let sans = register(&mut fonts, sans)?;
         prefer_fallbacks(&mut fonts, &HAN_FALLBACKS);
-        let mono = mono
-            .iter()
-            .find_map(|path| register(&mut fonts, path).ok())
-            .map(|(family, _)| family);
+        let mono = mono.iter().find_map(|path| register(&mut fonts, path).ok());
         Ok(Self {
             smooth: Some(RefCell::new(Smooth {
                 fonts,
                 shaper: LayoutContext::new(),
                 sans,
                 mono,
-                variable,
                 layouts: Layouts::new(CACHE_LAYOUTS),
                 glyphs: Glyphs::new(
                     (CACHE_GLYPHS, CACHE_COVERAGE_BYTES),
@@ -537,6 +529,7 @@ impl Text {
     /// The family and the weight in its table of each face that draws `text` in `style`.
     #[cfg(test)]
     pub(crate) fn faces(&self, style: Style, text: &str) -> Vec<(String, f32)> {
+        use skrifa::MetadataProvider as _;
         let Some(smooth) = &self.smooth else {
             return Vec::new();
         };
@@ -590,15 +583,6 @@ impl Text {
             .is_some_and(|smooth| smooth.borrow().mono.is_some())
     }
 
-    /// Whether each weight of the sans-serif is drawn in its own design (false for a static font,
-    /// which draws them all in its one weight).
-    #[cfg(test)]
-    pub(crate) fn exact_weights(&self) -> bool {
-        self.smooth
-            .as_ref()
-            .is_some_and(|smooth| smooth.borrow().variable)
-    }
-
     /// Makes the text ready for `scale` pixels to the point, unless ready for it already: once
     /// per density, never at every image. The signs of the interface are laid out and rasterized
     /// now.
@@ -610,14 +594,15 @@ impl Text {
         self.reset();
     }
 
-    /// The scale of the text.
+    /// The scale of the text: the tests read it.
+    #[cfg(test)]
     pub(crate) fn text_scale(&self) -> f32 {
         self.text_scale
     }
 
     /// Sets the scale of the text, brought within its bounds and to its step; the lines and the
-    /// glyphs are made again when it changes. Off the images.
-    pub(crate) fn set_text_scale(&mut self, text_scale: f32) {
+    /// glyphs are made again when it changes, and it says so. Off the images.
+    pub(crate) fn set_text_scale(&mut self, text_scale: f32) -> bool {
         let text_scale = if text_scale.is_finite() {
             ((text_scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX) / TEXT_SCALE_STEP).round()
                 * TEXT_SCALE_STEP)
@@ -625,10 +610,12 @@ impl Text {
         } else {
             DEFAULT_TEXT_SCALE
         };
-        if text_scale != self.text_scale {
-            self.text_scale = text_scale;
-            self.reset();
+        if text_scale == self.text_scale {
+            return false;
         }
+        self.text_scale = text_scale;
+        self.reset();
+        true
     }
 
     /// Empties the caches, measures the lines and lays out and rasterizes the signs of the
@@ -1244,25 +1231,21 @@ fn prefer_fallbacks(fonts: &mut FontContext, families: &[&str]) {
     }
 }
 
-/// Reads the font at `path` into `fonts`: its family, and whether it has an axis of weight.
-fn register(fonts: &mut FontContext, path: &Path) -> Result<(String, bool), TextError> {
+/// Reads the font at `path` into `fonts`: its family.
+fn register(fonts: &mut FontContext, path: &Path) -> Result<String, TextError> {
     let failed = |reason: String| TextError {
         path: path.to_owned(),
         reason,
     };
     let bytes = std::fs::read(path).map_err(|error| failed(error.to_string()))?;
-    let variable = skrifa::FontRef::from_index(&bytes, 0)
-        .map_err(|error| failed(error.to_string()))?
-        .axes()
-        .iter()
-        .any(|axis| axis.tag().to_be_bytes() == WEIGHT_AXIS);
+    skrifa::FontRef::from_index(&bytes, 0).map_err(|error| failed(error.to_string()))?;
     let families = fonts.collection.register_fonts(Blob::from(bytes), None);
     let family = families
         .first()
         .and_then(|(id, _)| fonts.collection.family_name(*id))
         .ok_or_else(|| failed("no family of fonts in it".to_owned()))?
         .to_owned();
-    Ok((family, variable))
+    Ok(family)
 }
 
 /// Paints the glyphs of `layout` from `x`, its first baseline on the line `baseline`, in `color`,

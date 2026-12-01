@@ -880,7 +880,11 @@ impl Running {
             self.language,
         );
         let intent = field.map_or(widgets::ColorIntent::None, |(field, _)| {
-            let intent = field.event_window(event, (&self.text, &look), (size, words));
+            let (intent, changed) =
+                field.event_window_seen(event, (&self.text, &look), (size, words));
+            if let Some(window) = self.picker.as_mut() {
+                window.content_changed(changed);
+            }
             // The pointer as the part under it says: its head, or its content in its pixels.
             if let Some(window) = self.picker.as_mut()
                 && let Some(at) = window.pane.cursor
@@ -1015,6 +1019,29 @@ impl Running {
             bring_front(&pane.window, self.quiet);
         }
         self.follow_language();
+        self.follow_text_scale();
+    }
+
+    /// The text of the whole interface follows the line of its size in the window of settings:
+    /// the controls keep their sizes, and every place that lays text out does it again.
+    fn follow_text_scale(&mut self) {
+        let Some(asked) = self.session.samples.text_scale() else {
+            return;
+        };
+        if !self.text.set_text_scale(asked) {
+            return;
+        }
+        self.layer_stale = true;
+        self.woken = true;
+        if let Some(pane) = self.settings_pane.as_mut() {
+            pane.stale = true;
+        }
+        for window in &mut self.windows {
+            window.pane.stale = true;
+        }
+        if let Some(config) = self.config.as_mut() {
+            config.text_resized(&self.text, &self.inputs.look);
+        }
     }
 
     /// The window of the system of the settings: its frame and its title the system's, its
@@ -4050,6 +4077,17 @@ impl App {
                     });
                 }
             }
+            // The second button: what its control does with it (a list open closes, a context
+            // menu is asked).
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                if let Some(point) = at {
+                    running.give_settings(widgets::Event::Secondary(point, mods));
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(point) = at {
                     let scale = running
@@ -4147,6 +4185,15 @@ impl App {
                         ElementState::Pressed => widgets::Event::Down(point, mods),
                         ElementState::Released => widgets::Event::Up(point, mods),
                     });
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                if let Some(point) = at {
+                    running.give_surface(widgets::Event::Secondary(point, mods));
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -4262,6 +4309,15 @@ impl App {
                     );
                 }
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                if let Some(point) = at {
+                    running.give_window(index, widgets::Event::Secondary(point, mods));
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(point) = at {
                     let scale = running
@@ -4362,6 +4418,15 @@ impl App {
                         ElementState::Pressed => widgets::Event::Down(point, mods),
                         ElementState::Released => widgets::Event::Up(point, mods),
                     });
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                if let Some(point) = at {
+                    running.give_picker(widgets::Event::Secondary(point, mods));
                 }
             }
             WindowEvent::Focused(false) => running.give_picker(widgets::Event::FocusLost),
@@ -4621,16 +4686,7 @@ impl App {
                     .rect_of(Hit::Shelves)
                     .ok_or("no panel of things to place drawn")?;
                 // Its list, at the end of its bar, where the panel lays it.
-                let catalog = panels::Palette(running.language);
-                let list = running
-                    .inputs
-                    .shelves
-                    .part_rect(
-                        &running.inputs.look,
-                        (rect.control(), true),
-                        &catalog,
-                        widgets::ShelfPart::Categories,
-                    )
+                let list = widgets::Shelves::categories_rect(&running.inputs.look, rect.control())
                     .ok_or("the panel of things to place shows no list of categories")?;
                 let point = ((list.x + list.w / 2) as f64, (list.y + list.h / 2) as f64);
                 self.cursor_moved(Some(point));

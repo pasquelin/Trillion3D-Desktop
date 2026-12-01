@@ -46,8 +46,6 @@ pub(crate) enum TabKind {
         /// Whether its group has the focus.
         focused: bool,
     },
-    /// The tabs of a window.
-    Window,
 }
 
 /// What a band of tabs means.
@@ -411,7 +409,6 @@ impl TabStrip {
                     Some(if focused { look.elevated } else { look.surface }),
                     look.text,
                 ),
-                (TabKind::Window, true) => (Some(look.accent), look.accent_content),
                 (_, false) => (hovered.then_some(look.surface), look.muted),
             };
             if let Some(ground) = ground {

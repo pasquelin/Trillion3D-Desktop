@@ -53,7 +53,8 @@ impl Edit {
         &self.text
     }
 
-    /// The text last copied or cut.
+    /// The text last copied or cut: the tests read it (no host puts it on a clipboard yet).
+    #[cfg(test)]
     pub(crate) fn clip(&self) -> &str {
         &self.clip
     }

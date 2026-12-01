@@ -46,14 +46,10 @@ pub(crate) enum Icon {
     EyeOff,
     /// A scene: a landscape in a frame.
     Scene,
-    /// An entity: a diamond.
-    Entity,
     /// A cube.
     Cube,
     /// A sphere, with its equator and a meridian.
     Sphere,
-    /// A point light: a bulb.
-    Light,
     /// A directional light: a sun.
     Sun,
     /// A camera.
@@ -74,24 +70,14 @@ pub(crate) enum Icon {
     Rotate,
     /// Scale: a small box, the larger one it grows to, and an arrow between them.
     Scale,
-    /// Snap: a magnet.
-    Snap,
     /// A grid.
     Grid,
     /// An angle.
     Angle,
-    /// A speed: a gauge.
-    Speed,
-    /// A field of view: two rays and their arc.
-    FieldOfView,
     /// Play.
     Play,
     /// Stop.
     Stop,
-    /// Undo.
-    Undo,
-    /// Redo.
-    Redo,
     /// The tree of the scene.
     Tree,
     /// Properties: sliders.
@@ -104,8 +90,6 @@ pub(crate) enum Icon {
     Log,
     /// Filter: three lines, each shorter than the one above.
     Filter,
-    /// Sort: an arrow up and an arrow down.
-    Sort,
     /// A list.
     ListView,
     /// Tiles.
@@ -174,20 +158,8 @@ pub(crate) enum Icon {
     Effects,
     /// Controls: a round gamepad.
     Controls,
-    /// Shapes to place: a triangle over a square and a circle.
-    Shapes,
-    /// Placing actors: a square, a circle, a triangle and a plus.
-    PlaceShapes,
-    /// The 3D view: the letters 3 and D drawn in strokes.
-    ThreeD,
-    /// The axes of a transform: three arrows from one point.
-    Axes,
-    /// The axes held: three arrows and a padlock.
-    AxesLocked,
     /// A mesh: a hexagon.
     Hexagon,
-    /// Framing the selection: a diamond and a lens.
-    FocusOn,
     /// Dropping onto the ground: an arrow down onto a line.
     Ground,
     /// The assistant: the head of a robot.
@@ -215,8 +187,9 @@ pub(crate) enum Icon {
 }
 
 impl Icon {
-    /// Every icon, in order.
-    pub(crate) const ALL: [Self; 93] = [
+    /// Every icon, in order: the tests draw each.
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 79] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -227,10 +200,8 @@ impl Icon {
         Self::Eye,
         Self::EyeOff,
         Self::Scene,
-        Self::Entity,
         Self::Cube,
         Self::Sphere,
-        Self::Light,
         Self::Sun,
         Self::Camera,
         Self::Folder,
@@ -241,22 +212,16 @@ impl Icon {
         Self::Move,
         Self::Rotate,
         Self::Scale,
-        Self::Snap,
         Self::Grid,
         Self::Angle,
-        Self::Speed,
-        Self::FieldOfView,
         Self::Play,
         Self::Stop,
-        Self::Undo,
-        Self::Redo,
         Self::Tree,
         Self::Properties,
         Self::Create,
         Self::Files,
         Self::Log,
         Self::Filter,
-        Self::Sort,
         Self::ListView,
         Self::GridView,
         Self::ArrowLeft,
@@ -291,13 +256,7 @@ impl Icon {
         Self::Audio,
         Self::Effects,
         Self::Controls,
-        Self::Shapes,
-        Self::PlaceShapes,
-        Self::ThreeD,
-        Self::Axes,
-        Self::AxesLocked,
         Self::Hexagon,
-        Self::FocusOn,
         Self::Ground,
         Self::Bot,
         Self::Check,
@@ -402,13 +361,6 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             ]),
             Ring([16.0, 8.5], 1.5),
         ],
-        Icon::Entity => &[Path(&[
-            [12.0, 3.5],
-            [20.5, 12.0],
-            [12.0, 20.5],
-            [3.5, 12.0],
-            [12.0, 3.5],
-        ])],
         Icon::Cube => &[
             Path(&[
                 [12.0, 3.0],
@@ -426,11 +378,6 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Ring([12.0, 12.0], 9.0),
             Arc([12.0, 0.0], 15.0, 53.13, 126.87),
             Arc([0.0, 12.0], 15.0, -36.87, 36.87),
-        ],
-        Icon::Light => &[
-            Arc([12.0, 9.5], 6.0, 140.0, 400.0),
-            Path(&[[7.4, 13.36], [9.5, 16.5], [14.5, 16.5], [16.6, 13.36]]),
-            Path(&[[10.0, 20.0], [14.0, 20.0]]),
         ],
         Icon::Sun => &[
             Ring([12.0, 12.0], 4.0),
@@ -511,13 +458,6 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Path(&[[9.5, 14.5], [16.0, 8.0]]),
             Path(&[[11.5, 8.0], [16.0, 8.0], [16.0, 12.5]]),
         ],
-        Icon::Snap => &[
-            Arc([12.0, 12.0], 7.0, 0.0, 180.0),
-            Path(&[[5.0, 12.0], [5.0, 4.0]]),
-            Path(&[[19.0, 12.0], [19.0, 4.0]]),
-            Path(&[[3.0, 8.0], [7.0, 8.0]]),
-            Path(&[[17.0, 8.0], [21.0, 8.0]]),
-        ],
         Icon::Grid => &[
             Frame([4.0, 4.0, 20.0, 20.0], 1.5),
             Path(&[[9.33, 4.0], [9.33, 20.0]]),
@@ -529,30 +469,8 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Path(&[[16.0, 4.0], [4.0, 19.0], [20.0, 19.0]]),
             Arc([4.0, 19.0], 9.0, -51.3, 0.0),
         ],
-        Icon::Speed => &[
-            Arc([12.0, 15.0], 9.0, 180.0, 360.0),
-            Path(&[[12.0, 15.0], [16.5, 9.5]]),
-            Dot([12.0, 15.0], 2.0),
-            Path(&[[3.0, 15.0], [21.0, 15.0]]),
-        ],
-        Icon::FieldOfView => &[
-            Path(&[[19.0, 5.0], [4.0, 12.0], [19.0, 19.0]]),
-            Arc([4.0, 12.0], 11.0, -25.0, 25.0),
-        ],
         Icon::Play => &[Fill(&[[7.0, 4.5], [19.5, 12.0], [7.0, 19.5]])],
         Icon::Stop => &[Block([6.0, 6.0, 18.0, 18.0], 1.5)],
-        Icon::Undo => &[
-            Arc([13.0, 14.0], 6.0, -90.0, 90.0),
-            Path(&[[13.0, 20.0], [7.0, 20.0]]),
-            Path(&[[13.0, 8.0], [5.0, 8.0]]),
-            Path(&[[8.0, 5.0], [5.0, 8.0], [8.0, 11.0]]),
-        ],
-        Icon::Redo => &[
-            Arc([11.0, 14.0], 6.0, 90.0, 270.0),
-            Path(&[[11.0, 20.0], [17.0, 20.0]]),
-            Path(&[[11.0, 8.0], [19.0, 8.0]]),
-            Path(&[[16.0, 5.0], [19.0, 8.0], [16.0, 11.0]]),
-        ],
         Icon::Tree => &[
             Frame([3.0, 3.0, 10.0, 8.0], 1.0),
             Path(&[[6.5, 8.0], [6.5, 18.0], [13.0, 18.0]]),
@@ -595,12 +513,6 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Path(&[[3.5, 7.0], [20.5, 7.0]]),
             Path(&[[6.5, 12.0], [17.5, 12.0]]),
             Path(&[[10.5, 17.0], [13.5, 17.0]]),
-        ],
-        Icon::Sort => &[
-            Path(&[[8.0, 4.0], [8.0, 20.0]]),
-            Path(&[[4.5, 7.5], [8.0, 4.0], [11.5, 7.5]]),
-            Path(&[[16.0, 4.0], [16.0, 20.0]]),
-            Path(&[[12.5, 16.5], [16.0, 20.0], [19.5, 16.5]]),
         ],
         Icon::ListView => &[
             Path(&[[9.0, 6.0], [20.0, 6.0]]),
@@ -887,64 +799,6 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Path(&[[1.9, 6.8], [4.48, 9.26], [7.3, 7.6]]),
             Dot([12.0, 12.0], 1.8),
         ],
-        Icon::Shapes => &[
-            Path(&[[12.0, 3.0], [16.0, 9.5], [8.0, 9.5], [12.0, 3.0]]),
-            Frame([3.5, 13.5, 10.5, 20.5], 1.0),
-            Ring([17.0, 17.0], 3.5),
-        ],
-        Icon::PlaceShapes => &[
-            Frame([3.5, 3.5, 10.5, 10.5], 1.0),
-            Ring([17.0, 7.0], 3.5),
-            Path(&[[7.0, 13.5], [10.5, 20.0], [3.5, 20.0], [7.0, 13.5]]),
-            Path(&[[17.0, 13.5], [17.0, 20.5]]),
-            Path(&[[13.5, 17.0], [20.5, 17.0]]),
-        ],
-        Icon::ThreeD => &[
-            Path(&[
-                [3.5, 7.0],
-                [5.0, 5.5],
-                [8.5, 5.5],
-                [10.0, 7.0],
-                [10.0, 10.0],
-                [8.5, 11.5],
-                [6.5, 11.5],
-            ]),
-            Path(&[
-                [8.5, 11.5],
-                [10.0, 13.0],
-                [10.0, 16.5],
-                [8.5, 18.0],
-                [5.0, 18.0],
-                [3.5, 16.5],
-            ]),
-            Path(&[
-                [13.5, 5.5],
-                [17.0, 5.5],
-                [20.0, 8.5],
-                [20.0, 15.0],
-                [17.0, 18.0],
-                [13.5, 18.0],
-                [13.5, 5.5],
-            ]),
-        ],
-        Icon::Axes => &[
-            Path(&[[12.0, 13.0], [12.0, 4.0]]),
-            Path(&[[9.8, 6.2], [12.0, 4.0], [14.2, 6.2]]),
-            Path(&[[12.0, 13.0], [4.5, 18.0]]),
-            Path(&[[5.8, 14.5], [4.5, 18.0], [8.2, 18.2]]),
-            Path(&[[12.0, 13.0], [19.5, 18.0]]),
-            Path(&[[18.2, 14.5], [19.5, 18.0], [15.8, 18.2]]),
-        ],
-        Icon::AxesLocked => &[
-            Path(&[[10.0, 14.0], [10.0, 5.0]]),
-            Path(&[[7.8, 7.2], [10.0, 5.0], [12.2, 7.2]]),
-            Path(&[[10.0, 14.0], [3.5, 18.5]]),
-            Path(&[[4.7, 15.1], [3.5, 18.5], [7.1, 18.8]]),
-            Path(&[[10.0, 14.0], [16.5, 18.5]]),
-            Path(&[[15.3, 15.1], [16.5, 18.5], [12.9, 18.8]]),
-            Block([14.5, 7.0, 21.0, 12.0], 1.0),
-            Arc([17.75, 7.0], 2.0, 180.0, 360.0),
-        ],
         Icon::Hexagon => &[Path(&[
             [12.0, 3.5],
             [19.4, 7.75],
@@ -954,18 +808,6 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             [4.6, 7.75],
             [12.0, 3.5],
         ])],
-        Icon::FocusOn => &[
-            Path(&[
-                [12.5, 14.5],
-                [10.0, 17.0],
-                [3.0, 10.0],
-                [10.0, 3.0],
-                [17.0, 10.0],
-                [15.0, 12.0],
-            ]),
-            Ring([16.0, 16.0], 3.0),
-            Path(&[[18.2, 18.2], [21.0, 21.0]]),
-        ],
         Icon::Ground => &[
             Path(&[[12.0, 4.0], [12.0, 15.0]]),
             Path(&[[8.5, 11.5], [12.0, 15.0], [15.5, 11.5]]),

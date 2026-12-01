@@ -3,14 +3,13 @@
 //! window), its events in its own pixels, what closes it, and nothing allocated at a second
 //! opening.
 
-use super::test_kit::{NONE, canvas, center, click, drag, drawn_tooltip, text};
+use super::test_kit::{NONE, canvas, center, click, drag, text};
+use super::window::Grip;
 use super::{
     AssetField, AssetIntent, AssetSpec, BarIntent, BarLay, BarView, BarWords, BrowserBar,
-    ColorField, ColorIntent, Combo, ComboIntent, Dialog, DialogIntent, DialogKind, DialogWords,
-    Event, FieldKind, Form, FormField, FormIntent, FormKind, FormValue, Grip, Intent, Key, Level,
-    Look, MenuButton, MenuEntry, MenuItem, Placement, PropertyLine, Rect, SYSTEM_BUTTONS,
-    SYSTEM_TIPS, Select, StatusFlyout, StatusLine, SurfaceKeys, Tip, Tooltip, WindowButton,
-    WindowHead, WindowPart, draw_status_task, status_task_width,
+    ColorField, ColorIntent, Event, Intent, Key, Level, Look, MenuButton, MenuEntry, MenuItem,
+    Rect, SYSTEM_BUTTONS, Select, StatusFlyout, StatusLine, WindowButton, WindowHead, WindowPart,
+    draw_status_task, status_task_width,
 };
 use super::{ModelChoice, ModelIntent, Models, TileSpec};
 use crate::canvas::Canvas;
@@ -306,91 +305,6 @@ fn a_list_opened_again_allocates_nothing() {
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
-const TIP: Tip<'static> = Tip {
-    name: "Déplacer",
-    shortcut: "W",
-    explains: "Déplace ce qui est choisi le long de ses axes.",
-};
-
-#[test]
-fn where_the_system_shows_the_bubbles_of_help_ours_opens_nothing_nor_wakes_the_host() {
-    let (text, look) = (text(1.0), Look::chart(1.0));
-    let mut tip = Tooltip::default();
-    tip.hover(Some(7), 1000);
-    tip.event(Event::Tick(1000 + look.tooltip_delay), &look);
-    let at = (Rect::new(300, 380, 24, 20), Placement::Bottom);
-    let opened = tip.surface((&text, &look), at, &TIP).is_some();
-    assert_eq!(opened, !SYSTEM_TIPS, "ours only where the system has none");
-    let mut systems = drawn_tooltip();
-    systems.drawn = false;
-    systems.hover(Some(7), 1000);
-    assert_eq!(systems.due(&look), None, "no wake for a bubble never shown");
-    systems.event(Event::Tick(1000 + look.tooltip_delay), &look);
-    assert_eq!(systems.shown(), None);
-    assert!(systems.surface((&text, &look), at, &TIP).is_none());
-}
-
-#[test]
-fn a_tooltip_opens_in_a_surface_the_pointer_goes_through_past_the_edge_of_its_window() {
-    let (text, look) = (text(1.0), Look::chart(1.0));
-    let control = Rect::new(300, 380, 24, 20);
-    let mut tip = drawn_tooltip();
-    tip.hover(Some(7), 1000);
-    let at = (control, Placement::Bottom);
-    assert!(tip.surface((&text, &look), at, &TIP).is_none(), "not yet");
-    tip.event(Event::Tick(1000 + look.tooltip_delay), &look);
-    let Some(surface) = tip.surface((&text, &look), at, &TIP) else {
-        panic!("shown after its delay");
-    };
-    assert_eq!(surface.keys, SurfaceKeys::Leaves);
-    assert!(surface.pointer_through);
-    let placed = surface.place(WORK);
-    assert_eq!(placed.y, control.bottom() + look.tooltip_offset);
-    assert_eq!(
-        placed.x,
-        control.x + (control.w - placed.w) / 2,
-        "in the middle"
-    );
-    assert!(placed.bottom() > 400, "past the edge of its window");
-    let mut own = canvas(placed.w as u32, placed.h as u32);
-    tip.draw_surface(&mut own, (&text, &look), &TIP, (placed.w, placed.h));
-    assert_eq!(own.pixel(0, 0), Some(look.border), "its frame from (0, 0)");
-    let inside = (look.tooltip_padding.1..placed.h - look.tooltip_padding.1)
-        .any(|y| (look.tooltip_padding.0..placed.w).any(|x| own.pixel(x, y) != Some(look.surface)));
-    assert!(inside, "its words drawn");
-}
-
-#[test]
-fn a_tooltip_closed_stays_closed_over_the_same_control_and_says_when_it_opens() {
-    let look = Look::chart(1.0);
-    let delay = look.tooltip_delay;
-    let mut tip = drawn_tooltip();
-    tip.hover(Some(7), 1000);
-    assert_eq!(tip.due(&look), Some(1000 + delay));
-    tip.event(Event::Tick(1000 + delay), &look);
-    assert_eq!(tip.shown(), Some(7));
-    assert_eq!(tip.due(&look), None, "open");
-    for closing in [
-        Event::Key(Key::Escape, NONE),
-        Event::Wheel((0.0, 0.0), 10.0),
-        Event::Down((0.0, 0.0), NONE),
-        Event::FocusLost,
-    ] {
-        tip.hover(Some(8), 10_000);
-        tip.event(Event::Tick(10_000 + delay), &look);
-        assert_eq!(tip.shown(), Some(8));
-        tip.event(closing, &look);
-        tip.hover(Some(8), 20_000);
-        tip.event(Event::Tick(20_000 + 10 * delay), &look);
-        assert_eq!(tip.shown(), None, "{closing:?} keeps it closed");
-        assert_eq!(tip.due(&look), None);
-        tip.hover(None, 30_000);
-    }
-    tip.hover(Some(9), 40_000);
-    tip.event(Event::Tick(40_000 + delay), &look);
-    assert_eq!(tip.shown(), Some(9), "another control opens it again");
-}
-
 #[test]
 fn a_color_opens_its_picker_in_a_window_of_its_own_that_says_when_it_is_to_be_drawn_again() {
     let (text, look) = (text(1.0), Look::chart(1.0));
@@ -488,96 +402,6 @@ fn a_picker_opened_again_allocates_nothing() {
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
-const NAMES: [&str; 4] = ["Bois clair", "Bois sombre", "Pierre", "Bois flotté"];
-
-#[test]
-fn a_field_that_proposes_opens_its_list_in_a_surface_and_keeps_the_text_typed() {
-    let (text, look) = (text(1.0), Look::chart(1.0));
-    let rect = Rect::new(20, 20, 200, look.control);
-    let mut combo = Combo::new(FieldKind::Text, "", 64);
-    let typing = |combo: &mut Combo, event| combo.event_field(event, (&text, &look), rect, &NAMES);
-    for event in click(center(rect)) {
-        typing(&mut combo, event);
-    }
-    assert_eq!(typing(&mut combo, Event::Text("bois")), ComboIntent::Edited);
-    let Some(surface) = combo.surface((&text, &look), &NAMES) else {
-        panic!("open as it is typed");
-    };
-    let lines = 3 * look.control + 2 * look.menu_gap + 2 * look.menu_padding;
-    assert_eq!(surface.size.1, lines, "the three lines found");
-    assert_eq!(
-        surface.keys,
-        SurfaceKeys::Shares,
-        "the text stays in the field"
-    );
-    // The wheel of its window closes it.
-    assert_eq!(
-        typing(&mut combo, Event::Wheel(center(rect), 10.0)),
-        ComboIntent::None
-    );
-    assert!(combo.surface((&text, &look), &NAMES).is_none());
-    // A line lit, then a letter more: no line lit any more, Enter keeps what is typed.
-    typing(&mut combo, Event::Text(" "));
-    typing(&mut combo, Event::Key(Key::Down, NONE));
-    typing(&mut combo, Event::Text("s"));
-    assert_eq!(
-        typing(&mut combo, Event::Key(Key::Enter, NONE)),
-        ComboIntent::Submitted
-    );
-    // A line chosen in its own pixels fills the field.
-    for event in click(center(rect)) {
-        typing(&mut combo, event);
-    }
-    typing(
-        &mut combo,
-        Event::Key(Key::Letter('a'), super::test_kit::COMMAND),
-    );
-    typing(&mut combo, Event::Text("flo"));
-    let Some(surface) = combo.surface((&text, &look), &NAMES) else {
-        panic!("open");
-    };
-    let placed = surface.place(WORK);
-    let size = (placed.w, placed.h);
-    let [down, up] = click(line_middle(&look, 0));
-    combo.event_surface(down, (&text, &look), (rect, &NAMES), size);
-    assert_eq!(
-        combo.event_surface(up, (&text, &look), (rect, &NAMES), size),
-        ComboIntent::Chosen(3)
-    );
-    assert_eq!(combo.text(), "Bois flotté");
-}
-
-#[test]
-fn a_field_that_proposes_copies_and_cuts_and_a_drag_from_it_never_chooses() {
-    let (text, look) = (text(1.0), Look::chart(1.0));
-    let command = super::test_kit::COMMAND;
-    let rect = Rect::new(20, 20, 200, look.control);
-    let mut combo = Combo::new(FieldKind::Text, "", 64);
-    let typing = |combo: &mut Combo, event| combo.event_field(event, (&text, &look), rect, &NAMES);
-    for event in click(center(rect)) {
-        typing(&mut combo, event);
-    }
-    typing(&mut combo, Event::Text("pierre"));
-    typing(&mut combo, Event::Key(Key::Letter('a'), command));
-    assert_eq!(
-        typing(&mut combo, Event::Key(Key::Letter('c'), command)),
-        ComboIntent::Copy
-    );
-    assert_eq!(combo.clip(), "pierre");
-    assert_eq!(
-        typing(&mut combo, Event::Key(Key::Letter('x'), command)),
-        ComboIntent::Cut
-    );
-    assert_eq!((combo.clip(), combo.text()), ("pierre", ""));
-    assert!(combo.is_open(), "the list follows the text cut");
-    // A press in the field dragged down over where its list hangs, then released: the field
-    // selects, no line is chosen.
-    let below = (center(rect).0, (rect.bottom() + 2 * look.control) as f32);
-    for event in drag(center(rect), below, NONE) {
-        assert!(!matches!(typing(&mut combo, event), ComboIntent::Chosen(_)));
-    }
-}
-
 #[test]
 fn a_bar_with_no_room_puts_no_tool_on_its_neighbour_and_draws_its_sizes_as_they_are_now() {
     let (text, look) = (text(1.0), Look::chart(1.0));
@@ -594,14 +418,14 @@ fn a_bar_with_no_room_puts_no_tool_on_its_neighbour_and_draws_its_sizes_as_they_
         orders: &orders,
         order: 0,
     };
-    let narrow = (Rect::new(40, 0, 0, look.control), BarLay::Inline);
+    let narrow = (Rect::new(40, 0, 0, look.control), BarLay::Header);
     assert_eq!(
         BrowserBar::part_rect((&text, &look), narrow, &view, super::BarPart::More),
         None,
         "nothing of « ⋯ » past the start of the bar"
     );
     // The side set to the greatest from elsewhere: « larger » is drawn unplayable at once.
-    let wide = (Rect::new(0, 0, 900, look.control), BarLay::Inline);
+    let wide = (Rect::new(0, 0, 900, look.control), BarLay::Header);
     let largest = BarView {
         tile: greatest,
         ..view
@@ -632,7 +456,7 @@ fn a_bar_with_no_room_puts_no_tool_on_its_neighbour_and_draws_its_sizes_as_they_
 fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     let (side, least) = (look.control, look.header_search.1);
-    let lay = (Rect::new(0, 0, least + side, look.control), BarLay::Inline);
+    let lay = (Rect::new(0, 0, least + side, look.control), BarLay::Header);
     let more = ((least + side / 2) as f32, 10.0);
     let orders = ["Nom", "Date", "Taille"];
     let view = BarView {
@@ -676,95 +500,13 @@ fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
     for event in click(more) {
         bar.event_bar(event, (&text, &look), lay, shown);
     }
-    let wide = (Rect::new(0, 0, 2000, look.control), BarLay::Inline);
+    let wide = (Rect::new(0, 0, 2000, look.control), BarLay::Header);
     assert!(bar.surface((&text, &look), wide, shown).is_none());
     bar.event_bar(Event::Move((5.0, 5.0), NONE), (&text, &look), wide, shown);
     assert!(
         bar.surface((&text, &look), lay, shown).is_none(),
         "closed once its button is gone"
     );
-}
-
-const QUESTION: DialogWords<'static> = DialogWords {
-    title: "Fermer sans appliquer ?",
-    message: "Trois réglages changés seront perdus.",
-    confirm: "Fermer",
-    cancel: "Annuler",
-};
-
-#[test]
-fn a_dialog_is_the_content_of_its_window_and_enter_never_approves_a_loss() {
-    let (text, look) = (text(1.0), Look::chart(1.0));
-    let loses = DialogKind::Confirm { danger: true };
-    let size = Dialog::size(loses, (&text, &look), &QUESTION);
-    assert_eq!(size.0, look.dialog_width);
-    let mut dialog = Dialog::in_window(loses, (&text, &look), (&QUESTION, 64));
-    let play =
-        |dialog: &mut Dialog, event| dialog.event_window(event, (&text, &look), &QUESTION, size);
-    assert_eq!(
-        play(&mut dialog, Event::Key(Key::Enter, NONE)),
-        DialogIntent::Cancelled,
-        "Enter keeps the work"
-    );
-    assert_eq!(
-        play(&mut dialog, Event::Key(Key::Escape, NONE)),
-        DialogIntent::Cancelled
-    );
-    let mut safe = Dialog::in_window(
-        DialogKind::Confirm { danger: false },
-        (&text, &look),
-        (&QUESTION, 64),
-    );
-    assert_eq!(
-        safe.event_window(
-            Event::Key(Key::Enter, NONE),
-            (&text, &look),
-            &QUESTION,
-            size
-        ),
-        DialogIntent::Confirmed
-    );
-    // Drawn from (0, 0) of its own canvas, no veil: its ground is the chassis to its edges.
-    let mut own = canvas(size.0 as u32, size.1 as u32);
-    dialog.draw_window(&mut own, (&text, &look), &QUESTION, size);
-    assert_eq!(own.pixel(0, size.1 - 1), Some(look.chassis));
-    assert_eq!(own.pixel(size.0 - 1, 0), Some(look.chassis));
-    // The button that loses work is in danger; pressing it is the only way to confirm.
-    let x = size.0 - look.dialog_padding - 4;
-    let Some(y) = (0..size.1)
-        .rev()
-        .find(|y| own.pixel(x, *y) == Some(look.danger))
-    else {
-        panic!("the button that loses work is in danger");
-    };
-    let [down, up] = click((x as f32, (y - 2) as f32));
-    play(&mut dialog, down);
-    assert_eq!(play(&mut dialog, up), DialogIntent::Confirmed);
-}
-
-#[test]
-fn a_prompt_keeps_what_is_typed_after_a_press_away_from_its_field() {
-    let (text, look) = (text(1.0), Look::chart(1.0));
-    let words = DialogWords {
-        title: "Renommer",
-        message: "Le nouveau nom de la scène.",
-        confirm: "Renommer",
-        cancel: "Annuler",
-    };
-    let size = Dialog::size(DialogKind::Prompt, (&text, &look), &words);
-    let mut prompt = Dialog::in_window(DialogKind::Prompt, (&text, &look), (&words, 64));
-    let play =
-        |prompt: &mut Dialog, event| prompt.event_window(event, (&text, &look), &words, size);
-    play(&mut prompt, Event::Text("Sol"));
-    let message = (
-        (look.dialog_padding + 4) as f32,
-        (WindowHead::height(&look) + 4) as f32,
-    );
-    for event in click(message) {
-        play(&mut prompt, event);
-    }
-    play(&mut prompt, Event::Text("eil"));
-    assert_eq!(prompt.typed(), "Soleil");
 }
 
 #[test]
@@ -995,109 +737,6 @@ fn a_list_of_files_opened_again_allocates_nothing() {
     open_draw_close(&mut asset);
     let counted = allocation_counter::measure(|| open_draw_close(&mut asset));
     assert_eq!(counted.count_total, 0, "{counted:?}");
-}
-
-const GRADES: [&str; 3] = ["Basse", "Moyenne", "Haute"];
-
-const FORM: [FormField<'static>; 3] = [
-    FormField {
-        name: "Qualité",
-        kind: FormKind::Choice(&GRADES),
-        required: false,
-        default: FormValue::Choice(1),
-    },
-    FormField {
-        name: "Teinte",
-        kind: FormKind::Color,
-        required: false,
-        default: FormValue::Color([40, 80, 160, 255]),
-    },
-    FormField {
-        name: "Lueur",
-        kind: FormKind::Color,
-        required: false,
-        default: FormValue::Color([200, 180, 20, 255]),
-    },
-];
-
-/// The words of the two buttons of the window of a picker.
-const PICKER: (&str, &str) = ("Valider", "Annuler");
-
-#[test]
-fn a_form_opens_its_list_in_a_surface_and_its_picker_in_a_window_one_at_a_time() {
-    let (text, look) = (text(1.0), Look::chart(1.0));
-    let place = (Rect::new(0, 0, 360, 200), 0);
-    let line = |index: i64| {
-        let y = index * (look.control + look.gap);
-        PropertyLine::at(&look, Rect::new(0, y, 360, look.control)).control
-    };
-    let mut closed = canvas(400, 400);
-    Form::new(&FORM, &[], &look).draw(&mut closed, (&text, &look), place, &FORM);
-    let mut form = Form::new(&FORM, &[], &look);
-    let [down, up] = click(center(line(0)));
-    form.event_form(down, (&text, &look), place, &FORM);
-    form.event_form(up, (&text, &look), place, &FORM);
-    let mut window = canvas(400, 400);
-    form.draw(&mut window, (&text, &look), place, &FORM);
-    assert!(
-        window.bytes() == closed.bytes(),
-        "nothing of its list in its window"
-    );
-    let Some(surface) = form.surface((&text, &look), &FORM) else {
-        panic!("the list of the choice is open");
-    };
-    let placed = surface.place(WORK);
-    assert_eq!(placed.y, line(0).bottom() + look.menu_gap);
-    let size = (placed.w, placed.h);
-    let [down, up] = click(line_middle(&look, 2));
-    form.event_surface(down, &look, &FORM, size);
-    assert_eq!(
-        form.event_surface(up, &look, &FORM, size),
-        FormIntent::Committed(0)
-    );
-    assert_eq!(form.value(0), Some(FormValue::Choice(2)));
-    assert!(form.surface((&text, &look), &FORM).is_none(), "closed");
-    // The swatch of a color opens its picker in a window of its own: no surface; a press
-    // elsewhere in the form leaves it open.
-    let swatch = |index: i64| Rect::new(line(index).x, line(index).y, look.swatch.0, look.control);
-    for event in click(center(swatch(1))) {
-        form.event_form(event, (&text, &look), place, &FORM);
-    }
-    assert_eq!(form.picker(), Some(1));
-    assert!(form.surface((&text, &look), &FORM).is_none());
-    form.event_form(
-        Event::Down((390.0, 390.0), NONE),
-        (&text, &look),
-        place,
-        &FORM,
-    );
-    assert_eq!(form.picker(), Some(1), "a press elsewhere leaves it open");
-    // A drag in its square, in the pixels of its window, changes the color as it goes.
-    let window = (ColorField::window_size(&look), PICKER);
-    let corner = ((look.gap + 200) as f32, (look.gap + 1) as f32);
-    let intents: Vec<FormIntent> = drag(center(Rect::new(0, 0, 100, 100)), corner, NONE)
-        .into_iter()
-        .map(|event| form.event_picker(event, (&text, &look), window))
-        .collect();
-    assert!(intents.contains(&FormIntent::Changed(1)), "{intents:?}");
-    let Some(FormValue::Color(changed)) = form.value(1) else {
-        panic!("a color");
-    };
-    // The picker of another field closes the first, keeping its color in one step.
-    let mut opened = FormIntent::None;
-    for event in click(center(swatch(2))) {
-        let intent = form.event_form(event, (&text, &look), place, &FORM);
-        if intent != FormIntent::None {
-            opened = intent;
-        }
-    }
-    assert_eq!(opened, FormIntent::Committed(1));
-    assert_eq!(form.value(1), Some(FormValue::Color(changed)));
-    assert_ne!(changed, [40, 80, 160, 255], "the drag changed it");
-    assert_eq!(form.picker(), Some(2), "one picker open at a time");
-    // Its window closed by the system: closed, nothing changed, no step.
-    assert_eq!(form.close_picker(), FormIntent::None);
-    assert_eq!(form.picker(), None);
 }
 
 /// Three models to choose from, the last refused.

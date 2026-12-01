@@ -32,26 +32,6 @@ fn a_chip_cuts_its_word_within_its_rectangle_and_fades_its_ground_when_it_cannot
 }
 
 #[test]
-fn a_field_of_values_that_differ_or_of_none_starts_its_typing_empty() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
-    let spec = NumberSpec::new(1.0, 0);
-    let rect = Rect::new(10, 10, 120, look.control);
-    for shown in [Shown::Mixed, Shown::Unset] {
-        let mut field = NumberField::new(42.0);
-        field.shown = shown;
-        for event in click(center(rect)) {
-            field.event(event, rect, &spec, &look, &text);
-        }
-        assert!(field.is_editing(), "{shown:?}");
-        assert_eq!(
-            field.event(Event::Text("5"), rect, &spec, &look, &text),
-            Intent::Changed(5.0),
-            "{shown:?}: typed alone, never into a value unseen"
-        );
-    }
-}
-
-#[test]
 fn a_field_of_an_axis_that_cannot_play_fades_beside_its_band_too() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let spec = NumberSpec::new(1.0, 0).axis(look.axes[0]);
@@ -88,70 +68,6 @@ fn the_controls_pressed_or_dragged_show_the_one_hand_or_not_allowed() {
     }
     assert_eq!(Cursor::hand(true), Cursor::NotAllowed);
     assert_eq!(Cursor::hand(false), Cursor::Pointer);
-}
-
-#[test]
-fn a_button_of_a_rail_is_36_points_with_a_glyph_of_22_and_lights_whole_under_the_pointer() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
-    let rect = ToolButton::rect(&look, ToolHost::Rail, (2, 2));
-    assert_eq!((rect.w, rect.h), (36, 36));
-    assert_eq!(ToolButton::sizes(&look, ToolHost::Rail).1, 22);
-    let mut state = ButtonState::default();
-    state.event(Event::Move(center(rect), NONE), rect);
-    let mut canvas = canvas(40, 40);
-    canvas.fill(0, 0, 40, 40, look.panel);
-    ToolButton::draw_kept(
-        &mut canvas,
-        (&text, &look),
-        (ToolHost::Rail, crate::icons::Icon::Reset),
-        (rect.x, rect.y),
-        &state,
-        (false, false, None),
-    );
-    assert_eq!(
-        canvas.pixel(rect.x + look.radius_middle, rect.y + 1),
-        Some(look.elevated)
-    );
-    assert_eq!(
-        canvas.pixel(rect.right() - 1 - look.radius_middle, rect.bottom() - 2),
-        Some(look.elevated)
-    );
-    assert_eq!(
-        canvas.pixel(rect.right(), rect.y + rect.h / 2),
-        Some(look.panel)
-    );
-}
-
-#[test]
-fn the_items_of_a_bar_give_the_hand_not_allowed_or_the_arrow_over_a_rule() {
-    let lines: [MenuEntry<'static>; 0] = [];
-    let list = |disabled| {
-        ToolItem::List(ToolList {
-            icon: None,
-            value: "4,0 m/s",
-            lines: &lines,
-            disabled,
-        })
-    };
-    let items = [
-        ToolItem::button(crate::icons::Icon::Reset, false, false),
-        ToolItem::button(crate::icons::Icon::Reset, false, true),
-        list(false),
-        list(true),
-        ToolItem::Separator,
-    ];
-    let cursors: Vec<Cursor> = (0..6).map(|at| Toolbar::item_cursor(&items, at)).collect();
-    assert_eq!(
-        cursors,
-        [
-            Cursor::Pointer,
-            Cursor::NotAllowed,
-            Cursor::Pointer,
-            Cursor::NotAllowed,
-            Cursor::Default,
-            Cursor::Default
-        ]
-    );
 }
 
 #[test]
@@ -532,18 +448,6 @@ fn a_press_away_from_a_field_being_typed_validates_it_as_enter_does() {
         vector.event(away, rect, &spec, &look, &text),
         VectorIntent::Axis(0, Intent::Committed(7.0))
     );
-    // A field that proposes, its list open: the text typed is kept.
-    let mut combo = Combo::new(FieldKind::Text, "", 64);
-    let names = ["Bois", "Métal"];
-    for event in click(inside) {
-        combo.event_field(event, (&text, &look), rect, &names);
-    }
-    combo.event_field(Event::Text("Verre"), (&text, &look), rect, &names);
-    assert_eq!(
-        combo.event_field(away, (&text, &look), rect, &names),
-        ComboIntent::Submitted
-    );
-    assert_eq!(combo.text(), "Verre");
 }
 
 #[test]
@@ -860,7 +764,7 @@ fn a_flat_button_of_a_menu_is_clear_at_rest_and_raised_under_the_pointer() {
     let corner = (rect.x + look.radius_middle, rect.y + 2);
     let drawn = |button: &MenuButton, canvas: &mut Canvas| {
         canvas.fill(0, 0, 200, 40, look.chassis);
-        button.draw_flat(canvas, (&text, &look), rect, "Mon projet");
+        button.draw_flat_with(canvas, (&text, &look), rect, (None, "Mon projet"));
         canvas.pixel(corner.0, corner.1)
     };
     assert_eq!(
@@ -927,43 +831,6 @@ fn a_sentence_of_ideographs_or_kana_wraps_between_its_characters_but_never_befor
     // A Latin word is never cut.
     let lines: Vec<_> = empty::lines_of(&text, Style::Row, "ab cd", 1).collect();
     assert_eq!(lines, vec![(0, 2), (3, 5)]);
-}
-
-#[test]
-fn a_long_list_found_by_a_search_reads_only_its_lines_in_view_and_searches_once() {
-    let (look, text) = (Look::chart(2.0), text(2.0));
-    let names: Vec<String> = (0..5000).map(|at| format!("fichier {at}.png")).collect();
-    let all: Vec<&str> = names.iter().map(String::as_str).collect();
-    let rect = Rect::new(10, 10, 300, look.control);
-    let mut combo = Combo::new(FieldKind::Text, "", 64);
-    combo.event_field(Event::Down(center(rect), NONE), (&text, &look), rect, &all);
-    combo.event_field(Event::Text("1"), (&text, &look), rect, &all);
-    let Some(surface) = combo.surface((&text, &look), &all) else {
-        panic!("the list opens as the text changes");
-    };
-    let size = surface.size;
-    let mut canvas = canvas(size.0 as u32, size.1 as u32);
-    combo.draw_surface(&mut canvas, (&text, &look), &all, size);
-    let read = || combo::READ.with(std::cell::Cell::get);
-    let before = read();
-    combo.draw_surface(&mut canvas, (&text, &look), &all, size);
-    for step in 0..8 {
-        let point = (20.0, 10.0 + step as f32 * 6.0);
-        combo.event_surface(Event::Move(point, NONE), (&text, &look), (rect, &all), size);
-        combo.event_surface(
-            Event::Wheel(point, 400.0),
-            (&text, &look),
-            (rect, &all),
-            size,
-        );
-    }
-    combo.draw_surface(&mut canvas, (&text, &look), &all, size);
-    let lines = usize::try_from(size.1 / look.control).unwrap_or(0) + 2;
-    assert!(
-        read() - before <= 18 * lines,
-        "{} lines read",
-        read() - before
-    );
 }
 
 #[test]
@@ -1201,7 +1068,7 @@ fn the_head_of_a_section_draws_its_chevron_in_the_ink_of_its_title_and_its_value
 }
 
 #[test]
-fn a_switch_and_a_box_turn_on_a_click_on_them() {
+fn a_switch_turns_on_a_click_on_it() {
     let look = Look::chart(1.0);
     let rect = Rect::new(0, 0, look.toggle.0, look.toggle.1);
     let mut toggle = Toggle::new();
@@ -1217,19 +1084,6 @@ fn a_switch_and_a_box_turn_on_a_click_on_them() {
     assert_eq!(
         toggle.event(Event::Key(Key::Space, NONE), rect, true),
         Intent::Toggled(false)
-    );
-    let mut tick = Checkbox::default();
-    let box_rect = Rect::new(0, 0, look.tick, look.tick);
-    tick.event(Event::Down(inside, NONE), box_rect, Tick::Mixed);
-    assert_eq!(
-        tick.event(Event::Up(inside, NONE), box_rect, Tick::Mixed),
-        Intent::Toggled(true)
-    );
-    tick.disabled = true;
-    tick.event(Event::Down(inside, NONE), box_rect, Tick::On);
-    assert_eq!(
-        tick.event(Event::Up(inside, NONE), box_rect, Tick::On),
-        Intent::None
     );
 }
 
@@ -1350,13 +1204,12 @@ fn every_glyph_of_a_control_is_kept_by_the_text_and_drawn_again_with_no_allocati
     let state = ButtonState::default();
     let more = MenuButton::default();
     let reset = ResetButton::default();
-    let checkbox = Checkbox::default();
     let tile = TileSpec {
         kind: (Icon::Cloud, look.accent),
         title: "Nuage",
         sentence: "",
     };
-    let draws: [&dyn Fn(&mut Canvas); 5] = [
+    let draws: [&dyn Fn(&mut Canvas); 4] = [
         &|canvas| {
             ToolButton::draw_kept(
                 canvas,
@@ -1376,7 +1229,6 @@ fn every_glyph_of_a_control_is_kept_by_the_text_and_drawn_again_with_no_allocati
                 (4, 4),
             )
         },
-        &|canvas| checkbox.draw(canvas, (&text, &look), (4, 4), Tick::Mixed),
         &|canvas| {
             tile::draw_tile_line(
                 canvas,
@@ -1488,7 +1340,6 @@ fn a_bar_shows_always_or_only_while_scrolling_as_the_computer_is_set() {
     let always = Look::chart(1.0);
     let mut bar = ScrollBar::default();
     assert!(drawn(&bar, &always), "always: shown at rest");
-    assert_eq!(bar.due(&always), None);
     let look = Look {
         scroll_shown: ScrollShown::WhileScrolling,
         ..always
@@ -1497,7 +1348,6 @@ fn a_bar_shows_always_or_only_while_scrolling_as_the_computer_is_set() {
     bar.event(Event::Tick(5_000), &look, view, content);
     bar.event(Event::Wheel((50.0, 50.0), 30.0), &look, view, content);
     assert!(drawn(&bar, &look), "shown as it scrolls");
-    assert_eq!(bar.due(&look), Some(5_000 + look.scroll_linger));
     bar.event(
         Event::Tick(5_000 + look.scroll_linger),
         &look,
@@ -1505,29 +1355,10 @@ fn a_bar_shows_always_or_only_while_scrolling_as_the_computer_is_set() {
         content,
     );
     assert!(!drawn(&bar, &look), "hidden a moment after");
-    assert_eq!(bar.due(&look), None);
     // Under the pointer, it shows.
     let x = (200 - look.scroll_inset - look.scroll_thumb.0 / 2) as f32;
     bar.event(Event::Move((x, 50.0), NONE), &look, view, content);
     assert!(drawn(&bar, &look), "shown under the pointer");
-}
-
-#[test]
-fn a_tooltip_waits_its_delay_and_closes_at_once() {
-    let look = Look::chart(1.0);
-    let delay = look.tooltip_delay;
-    let mut tip = drawn_tooltip();
-    tip.hover(Some(7), 1000);
-    tip.event(Event::Tick(1000 + delay - 1), &look);
-    assert_eq!(tip.shown(), None);
-    tip.event(Event::Tick(1000 + delay), &look);
-    assert_eq!(tip.shown(), Some(7));
-    tip.hover(Some(8), 2100 + delay);
-    assert_eq!(tip.shown(), None, "another control closes it");
-    tip.event(Event::Tick(2100 + 2 * delay), &look);
-    assert_eq!(tip.shown(), Some(8));
-    tip.event(Event::Key(Key::Escape, NONE), &look);
-    assert_eq!(tip.shown(), None);
 }
 
 /// Draws every control in its states on `canvas` at `scale` from `x`, `y`.
@@ -1569,27 +1400,13 @@ fn sheet(
         );
         field.draw(canvas, text, look, spec, rect);
     }
-    let spec = NumberSpec::new(1.0, 0).within(0.0, 100.0).unit("%");
+    let spec = NumberSpec::new(1.0, 0).within(0.0, 100.0);
     state.disabled.draw(
         canvas,
         text,
         look,
         &spec,
         Rect::new(left, row(3.0), third, look.control),
-    );
-    state.follows.draw(
-        canvas,
-        text,
-        look,
-        &spec,
-        Rect::new(left + third + look.gap, row(3.0), third, look.control),
-    );
-    state.mixed.draw(
-        canvas,
-        text,
-        look,
-        &spec,
-        Rect::new(left + 2 * (third + look.gap), row(3.0), third, look.control),
     );
     for (index, (open, enable)) in [(true, None), (false, Some(true)), (false, Some(false))]
         .into_iter()
@@ -1627,19 +1444,6 @@ fn sheet(
         Rect::new(left + at(72.0), ticks_y, look.toggle.0, look.toggle.1),
         true,
     );
-    let tick_y = row(7.0) + (look.control - look.tick) / 2;
-    let mut checkbox = Checkbox::default();
-    for (index, tick) in [Tick::Off, Tick::On, Tick::Mixed].into_iter().enumerate() {
-        let column = i64::try_from(index).unwrap_or_default();
-        checkbox.draw(
-            canvas,
-            (text, look),
-            (left + at(120.0) + column * at(28.0), tick_y),
-            tick,
-        );
-    }
-    checkbox.disabled = true;
-    checkbox.draw(canvas, (text, look), (left + at(204.0), tick_y), Tick::On);
     // A list, its menu open (in a window of its own, not drawn here); a slider; buttons; tools; a
     // view that scrolls.
     let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
@@ -1725,7 +1529,7 @@ fn sheet(
         ),
         (
             ToolHost::Bar,
-            crate::icons::Icon::Snap,
+            crate::icons::Icon::Grid,
             false,
             false,
             false,
@@ -1812,8 +1616,6 @@ struct SheetState {
     numbers: [NumberField; 3],
     specs: [NumberSpec; 3],
     disabled: NumberField,
-    follows: NumberField,
-    mixed: NumberField,
     list: Select,
 }
 
@@ -1834,10 +1636,6 @@ impl SheetState {
         typed.event(Event::Key(Key::Left, SHIFT), rect, look, text);
         let mut disabled = NumberField::new(40.0);
         disabled.disabled = true;
-        let mut follows = NumberField::new(60.0);
-        follows.shown = Shown::Follows;
-        let mut mixed = NumberField::new(0.0);
-        mixed.shown = Shown::Mixed;
         let list = Select::default();
         Self {
             search: TextField::new(FieldKind::Search, "", 64),
@@ -1849,8 +1647,6 @@ impl SheetState {
             ],
             specs,
             disabled,
-            follows,
-            mixed,
             list,
         }
     }
@@ -1938,26 +1734,10 @@ fn a_number_dragged_over_a_thousand_values_draws_without_allocating() {
 }
 
 #[test]
-fn a_shortcut_captured_with_control_keeps_it_apart_from_command() {
-    let rect = Rect::new(0, 0, 200, 28);
-    let mut capture = KeyCapture::default();
-    capture.event(Event::Key(Key::Enter, NONE), rect);
-    let control = NONE.with_control(true);
-    assert_eq!(
-        capture.event(Event::Key(Key::Letter('k'), control), rect),
-        CaptureIntent::Captured(Key::Letter('k'), control)
-    );
-    assert_ne!(control, COMMAND, "Control is not Command");
-}
-
-#[test]
 fn every_button_shows_the_hand_over_it_and_not_allowed_when_it_cannot_play() {
     let mut button = ButtonState::default();
     assert_eq!(button.cursor(), Cursor::Pointer, "a button that plays");
-    assert_eq!(ResetButton::default().cursor(), Cursor::Pointer);
-    assert_eq!(MenuButton::default().cursor(), Cursor::Pointer);
     assert_eq!(Toggle::new().cursor(), Cursor::Pointer);
-    assert_eq!(SectionHead::new(true).cursor(), Cursor::Pointer);
     button.disabled = true;
     assert_eq!(button.cursor(), Cursor::NotAllowed, "one that cannot");
 }
@@ -1965,12 +1745,7 @@ fn every_button_shows_the_hand_over_it_and_not_allowed_when_it_cannot_play() {
 #[test]
 fn what_is_chosen_from_shows_the_hand_and_a_field_typed_in_the_bar_of_text() {
     for cursor in [
-        Menu::default().cursor(),
         TabStrip::default().cursor(),
-        Crumbs::default().cursor(),
-        Segmented::default().cursor(),
-        RadioList::default().cursor(),
-        ScrolledTree::default().cursor(),
         Table::default().cursor(),
         Tiles::default().cursor(),
         AssetField::new().cursor(),
@@ -1982,7 +1757,6 @@ fn what_is_chosen_from_shows_the_hand_and_a_field_typed_in_the_bar_of_text() {
         TextField::new(FieldKind::Text, "", 8).cursor(),
         Cursor::Text
     );
-    assert_eq!(Combo::new(FieldKind::Text, "", 8).cursor(), Cursor::Text);
     // A number drags across at rest, as the web field does, and is typed once edited.
     assert_eq!(NumberField::new(1.0).cursor(), Cursor::ResizeHorizontal);
     let columns = SashSpec {

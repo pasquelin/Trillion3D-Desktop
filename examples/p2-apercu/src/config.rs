@@ -1114,6 +1114,11 @@ impl Config {
         }
     }
 
+    /// The text changed its size: the page is laid out again, where it is.
+    pub(crate) fn text_resized(&mut self, text: &Text, look: &Look) {
+        self.show(text, look);
+    }
+
     /// The tooltip of what the pointer is over: where it is, and what it says.
     pub(crate) fn tip(&self) -> Option<(Rect, widgets::Tip<'_>)> {
         let (id, rect) = self.tip?;

@@ -153,16 +153,6 @@ impl Toolbar {
         super::Cursor::hand(tools.get(index).is_some_and(|tool| tool.disabled))
     }
 
-    /// What the pointer looks like over the item `index` of `items`: the hand over a tool or a
-    /// list (not allowed when it cannot be played), the arrow over a rule.
-    pub(crate) fn item_cursor(items: &[ToolItem<'_>], index: usize) -> super::Cursor {
-        match items.get(index) {
-            Some(ToolItem::Tool(tool)) => super::Cursor::hand(tool.disabled),
-            Some(ToolItem::List(list)) => super::Cursor::hand(list.disabled),
-            Some(ToolItem::Separator) | None => super::Cursor::Default,
-        }
-    }
-
     /// A bar of `count` items. Off the images: it allocates their states.
     pub(crate) fn new(count: usize, host: ToolHost, lay: Lay) -> Self {
         Self {

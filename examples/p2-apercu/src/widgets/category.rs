@@ -14,7 +14,7 @@
 
 use std::cell::{Ref, RefCell};
 
-use super::combo::{Searched, digest, holds, searches};
+use super::found::{Searched, digest, holds, searches};
 use super::menu::{Lines, MenuEntry, MenuItem};
 use super::paint;
 use super::scroll::{Scroller, bounded, revealed};
@@ -66,7 +66,8 @@ pub(crate) enum ShelfIntent {
     Shown(Option<usize>),
 }
 
-/// A part of a panel of categories, whose place a caller asks.
+/// A part of a panel of categories, whose place the tests ask to play on it.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShelfPart {
     /// The search of its bar.
@@ -223,18 +224,21 @@ impl Shelves {
         }
     }
 
-    /// The words searched.
+    /// The words searched: the tests read them.
+    #[cfg(test)]
     pub(crate) fn query(&self) -> &str {
         self.search.text()
     }
 
-    /// The thing lit.
+    /// The thing lit: the tests read it.
+    #[cfg(test)]
     pub(crate) fn lit(&self) -> Option<(usize, usize)> {
         self.lit
     }
 
-    /// The thing under the pointer, greyed or not: the one its tooltip names. Read after each
-    /// event: a change of it alone changes nothing seen, and gives no [`ShelfIntent::Changed`].
+    /// The thing under the pointer, greyed or not: the tests read it. A change of it alone
+    /// changes nothing seen, and gives no [`ShelfIntent::Changed`].
+    #[cfg(test)]
     pub(crate) fn hovered(&self) -> Option<(usize, usize)> {
         self.hover
     }
@@ -287,10 +291,17 @@ impl Shelves {
         (field, list, body)
     }
 
+    /// Where the list of the categories lies, at the end of the bar of the panel at `rect`: what
+    /// a gesture of the host presses.
+    pub(crate) fn categories_rect(look: &Look, rect: Rect) -> Option<Rect> {
+        Self::parts(look, rect, true).1
+    }
+
     /// Where `part` of the panel at `rect` showing `catalog` lies, with the list of its categories
     /// at the end of its bar if `listed`: `None` for a part not shown (a head or a thing out of
     /// view, a category left out, the list without `listed`). A line partly in view reaches past
-    /// the body.
+    /// the body. The tests find every part so.
+    #[cfg(test)]
     pub(crate) fn part_rect<C: Catalog + ?Sized>(
         &self,
         look: &Look,
@@ -581,7 +592,9 @@ impl Shelves {
         }
     }
 
-    /// Takes `event` for the panel at `rect` showing `catalog`, with no list of categories.
+    /// Takes `event` for the panel at `rect` showing `catalog`, with no list of categories: the
+    /// tests play it so; the panel plays it with its list ([`Self::event_listed`]).
+    #[cfg(test)]
     pub(crate) fn event<C: Catalog + ?Sized>(
         &mut self,
         event: Event<'_>,
@@ -798,7 +811,8 @@ impl Shelves {
     }
 
     /// Draws the panel at `rect` showing `catalog`, with no list of categories, `placeholder` in
-    /// its empty search (it says what the search finds).
+    /// its empty search (it says what the search finds): the tests draw it so.
+    #[cfg(test)]
     pub(crate) fn draw<C: Catalog + ?Sized>(
         &mut self,
         canvas: &mut Canvas,

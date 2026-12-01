@@ -6,7 +6,7 @@
 
 use super::pointer::Pointer;
 use super::tick::Toggle;
-use super::{Cursor, Event, Intent, Look, Rect};
+use super::{Event, Intent, Look, Rect};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
@@ -41,11 +41,6 @@ impl SectionHead {
             pointer: Pointer::AT_REST,
             toggle: Toggle::new(),
         }
-    }
-
-    /// What the pointer looks like over it.
-    pub(crate) fn cursor(&self) -> Cursor {
-        Cursor::Pointer
     }
 
     /// The rectangle of the switch of the head at `row`.

@@ -18,8 +18,6 @@ use crate::text::Text;
 /// Where a bar lies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BarLay {
-    /// A line of its own under the title of a side panel: the search takes the room left.
-    Inline,
     /// In the title of a panel of the bottom band: the search keeps one width.
     Header,
 }
@@ -66,17 +64,19 @@ pub(crate) enum BarIntent {
 /// A part of a bar, whose place a caller asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BarPart {
-    /// The search.
-    Search,
     /// The button of the order.
     Order,
-    /// The switch between icons and list.
-    View,
-    /// The button of smaller tiles.
+    /// The search: the tests find it so.
+    #[cfg(test)]
+    Search,
+    /// The button of smaller tiles: the tests find it so.
+    #[cfg(test)]
     Smaller,
-    /// The button of larger tiles.
+    /// The button of larger tiles: the tests find it so.
+    #[cfg(test)]
     Larger,
-    /// The menu « ⋯ ».
+    /// The menu « ⋯ »: the tests find it so.
+    #[cfg(test)]
     More,
 }
 
@@ -343,7 +343,6 @@ impl BrowserBar {
             };
         }
         let width = match lay {
-            BarLay::Inline => rect.w - tools,
             BarLay::Header => (rect.w - tools).min(wide),
         }
         .max(0);
@@ -394,11 +393,14 @@ impl BrowserBar {
     ) -> Option<Rect> {
         let parts = Self::parts(text, look, (rect, lay), view);
         match part {
-            BarPart::Search => Some(parts.search),
             BarPart::Order => parts.order,
-            BarPart::View => parts.view,
+            #[cfg(test)]
+            BarPart::Search => Some(parts.search),
+            #[cfg(test)]
             BarPart::Smaller => parts.sizes.map(|sizes| sizes[0]),
+            #[cfg(test)]
             BarPart::Larger => parts.sizes.map(|sizes| sizes[1]),
+            #[cfg(test)]
             BarPart::More => parts.more,
         }
     }

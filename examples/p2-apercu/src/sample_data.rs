@@ -203,6 +203,9 @@ const FLIES: &[Choice] = &[
 /// The accent of the chart, the default of the color of the accent.
 const ACCENT: Pixel = crate::theme::ACCENT;
 
+/// The name of the line of the size of the text, which the text of the interface follows.
+const TEXT_SIZE: &str = "appearance.font_scale";
+
 const fn row(
     page: PageId,
     name: &'static str,
@@ -237,7 +240,7 @@ pub(crate) static ROWS: &[SampleRow] = &[
     row(PageId::Appearance, "appearance.theme", (Label::RowTheme, Some(Label::RowThemeHelp)), Kind::Choice(THEMES), Initial::Choice(0)),
     row(PageId::Appearance, "appearance.density", (Label::RowDensity, Some(Label::RowDensityHelp)), Kind::Choice(DENSITIES), Initial::Choice(0)),
     row(PageId::Appearance, "appearance.accent", (Label::RowAccent, Some(Label::RowAccentHelp)), Kind::Color, Initial::Color(ACCENT)),
-    row(PageId::Appearance, "appearance.font_scale", (Label::RowFontScale, Some(Label::RowFontScaleHelp)), Kind::Slider { min: 0.85, max: 1.4, step: 0.05 }, Initial::Number(1.0)),
+    row(PageId::Appearance, TEXT_SIZE,(Label::RowFontScale, Some(Label::RowFontScaleHelp)), Kind::Slider { min: 0.85, max: 1.4, step: 0.05 }, Initial::Number(1.0)),
     row(PageId::Appearance, "appearance.reduce_motion", (Label::RowReduceMotion, Some(Label::RowReduceMotionHelp)), Kind::Toggle, Initial::Bool(false)),
     row(PageId::Project, "project.title", (Label::RowProjectName, Some(Label::RowProjectNameHelp)), Kind::Text, Initial::Text(PROJECT_NAME)),
     row(PageId::Project, "project.summary", (Label::RowProjectSummary, Some(Label::RowProjectSummaryHelp)), Kind::Text, Initial::Text("")),
@@ -825,7 +828,7 @@ pub(crate) static MODELS: [SampleModel; 3] = [
 /// required, its default.
 pub(crate) type SampleField = (
     Label,
-    crate::widgets::FormKind<'static>,
+    crate::widgets::FormKind,
     bool,
     crate::widgets::FormValue<'static>,
 );
@@ -863,22 +866,14 @@ pub(crate) static GENERATION_FIELDS: [SampleField; 5] = {
 };
 
 /// A number of a field of example: `step`, `decimals`, within `min` and `max`.
-const fn bounded(
-    step: f64,
-    decimals: usize,
-    (min, max): (f64, f64),
-) -> crate::widgets::FormKind<'static> {
+const fn bounded(step: f64, decimals: usize, (min, max): (f64, f64)) -> crate::widgets::FormKind {
     crate::widgets::FormKind::Number(
         crate::widgets::NumberSpec::new(step, decimals).within(min, max),
     )
 }
 
 /// A field of example that is a number, not required.
-const fn number_field(
-    name: Label,
-    kind: crate::widgets::FormKind<'static>,
-    default: f64,
-) -> SampleField {
+const fn number_field(name: Label, kind: crate::widgets::FormKind, default: f64) -> SampleField {
     (
         name,
         kind,
@@ -888,7 +883,7 @@ const fn number_field(
 }
 
 /// The speeds of a body, in metres a second.
-const SPEED: crate::widgets::FormKind<'static> = bounded(0.1, 1, (0.0, 20.0));
+const SPEED: crate::widgets::FormKind = bounded(0.1, 1, (0.0, 20.0));
 
 /// The groups of the settings of the character of example the panel of the game mode folds: the
 /// title of each, whether it is open at the opening (what a game is tuned by first), its fields
@@ -987,6 +982,15 @@ impl Samples {
     /// The value of the line of rank `rank`.
     pub(crate) fn value(&self, rank: usize) -> Option<&Value> {
         self.values.get(rank)
+    }
+
+    /// The scale of the text the line « Text size » of the page Appearance holds: the text of the
+    /// whole interface follows it.
+    pub(crate) fn text_scale(&self) -> Option<f32> {
+        match self.value(Self::rank(TEXT_SIZE)?)? {
+            Value::Number(scale) => Some(*scale as f32),
+            _ => None,
+        }
     }
 
     /// Whether the line of rank `rank` holds another value than its default.
@@ -1211,6 +1215,17 @@ mod tests {
             templates_of(&NEW_PROJECT),
             "Vide · Base ✓ · 1re personne · 3e personne · Vue de dessus · Voiture · Avion · Studio photo · Cinéma · Architecture · Post-traitement · Voir plus"
         );
+    }
+
+    #[test]
+    fn the_line_of_the_size_of_the_text_gives_the_scale_the_text_follows() {
+        let mut samples = Samples::new();
+        assert_eq!(samples.text_scale(), Some(1.0));
+        let Some(rank) = Samples::rank(TEXT_SIZE) else {
+            panic!("the line of the size of the text");
+        };
+        assert_eq!(samples.set(rank, "1.2"), Ok(()));
+        assert_eq!(samples.text_scale(), Some(1.2));
     }
 
     #[test]

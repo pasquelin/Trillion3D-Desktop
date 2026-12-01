@@ -77,8 +77,6 @@ enum Drag {
 /// The parts of the picker.
 #[derive(Clone, Copy, Debug)]
 struct Picker {
-    /// The whole.
-    frame: Rect,
     /// The square.
     square: Rect,
     /// The band of hues.
@@ -152,7 +150,8 @@ impl ColorField {
         }
     }
 
-    /// The color.
+    /// The color: the tests read it (the host reads the color an intent carries).
+    #[cfg(test)]
     pub(crate) fn color(&self) -> Pixel {
         self.color
     }
@@ -275,7 +274,8 @@ impl ColorField {
     }
 
     /// The rectangles of the two buttons of the content of the window of the picker, `size` large,
-    /// `words` their words: the one that puts back, the one that keeps.
+    /// `words` their words: the one that puts back, the one that keeps. The tests press them so.
+    #[cfg(test)]
     pub(crate) fn window_buttons(
         (text, look): (&Text, &Look),
         (size, words): ((i64, i64), PickerWords<'_>),
@@ -451,7 +451,6 @@ impl ColorField {
             )
         };
         Picker {
-            frame,
             square,
             hue,
             channels: [channel(0), channel(1), channel(2)],

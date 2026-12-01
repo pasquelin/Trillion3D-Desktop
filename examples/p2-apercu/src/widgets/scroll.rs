@@ -99,13 +99,6 @@ impl ScrollBar {
             || self.clock < self.shown_until
     }
 
-    /// When it hides, on the clock of the caller, while it shows after a scroll: the caller wakes
-    /// then to draw again.
-    pub(crate) fn due(&self, look: &Look) -> Option<u64> {
-        (look.scroll_shown == ScrollShown::WhileScrolling && self.clock < self.shown_until)
-            .then_some(self.shown_until)
-    }
-
     /// Takes `event` for the view at `view` showing `content` pixels from `offset`; gives
     /// [`Intent::Scrolled`] with its new place. Time that passes (`Tick`, the clock of the
     /// caller) hides it a moment after a scroll where it shows only while scrolling.
@@ -323,7 +316,7 @@ mod tests {
         let mut bar = ScrollBar::default();
         let on_track = ((view.right() - look.scroll_inset - 2) as f32, 10.0);
         let away = (10.0, 10.0);
-        let mut play = |bar: &mut ScrollBar, event| bar.event(event, &look, view, place);
+        let play = |bar: &mut ScrollBar, event| bar.event(event, &look, view, place);
         play(&mut bar, Event::Move(on_track, Mods::NONE));
         assert!(bar.track.hover(), "lit under the pointer");
         play(&mut bar, Event::Move(away, Mods::NONE));
@@ -400,16 +393,6 @@ impl Scroller {
             return true;
         }
         self.bar.holds()
-    }
-
-    /// What the pointer looks like over its bar: the arrow, as over the bar of the system.
-    pub(crate) fn cursor(&self) -> super::Cursor {
-        super::Cursor::Default
-    }
-
-    /// When its bar hides, on the clock of the caller ([`ScrollBar::due`]).
-    pub(crate) fn due(&self, look: &Look) -> Option<u64> {
-        self.bar.due(look)
     }
 
     /// Draws the bar of the view at `view` showing `content` pixels, over it.

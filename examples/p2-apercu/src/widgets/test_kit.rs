@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::{Event, Mods, Rect, Tooltip};
+use super::{Event, Mods, Rect};
 use crate::canvas::Canvas;
 use crate::text::Text;
 
@@ -51,14 +51,6 @@ pub(super) fn drag(from: (f32, f32), to: (f32, f32), mods: Mods) -> [Event<'stat
         Event::Move(to, mods),
         Event::Up(to, mods),
     ]
-}
-
-/// The tooltip of the window drawn by us whatever the system the tests run on: what a system
-/// without bubbles of its own shows.
-pub(super) fn drawn_tooltip() -> Tooltip {
-    let mut tip = Tooltip::default();
-    tip.drawn = true;
-    tip
 }
 
 /// Writes `canvas` where the variable of the environment `name` says, if it is set: a sheet to be

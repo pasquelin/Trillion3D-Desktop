@@ -1,17 +1,13 @@
 //! What waits: the bar of progress (a rail on the surface, 4 points high, small corners, filled
 //! with the accent), the line of a task (its name, its bar, its percentage in digits of one width),
 //! its face in the status bar (its words in the small text of the bar, muted, a bar 48 points
-//! wide), and the spinner for a wait that cannot be measured (dots on a ring, the brightest turning once
-//! in a period of the look).
+//! wide).
 
 use std::fmt::Write;
 
 use super::{Look, Rect, Small, paint};
-use crate::canvas::{Canvas, Pixel, mix};
+use crate::canvas::{Canvas, Pixel};
 use crate::text::{Cut, Style, Text};
-
-/// Fixed (format): the dots of a spinner.
-const SPINNER_DOTS: u64 = 8;
 
 /// Fixed (format): the widest percentage, which sets the room of the figures.
 const WIDEST: &str = "100 %";
@@ -157,27 +153,4 @@ pub(crate) fn draw_status_task(
         (bar_x - look.gap - rect.x).max(0),
         Cut::End,
     );
-}
-
-/// Draws a spinner in `rect` at `now` milliseconds.
-pub(crate) fn draw_spinner(canvas: &mut Canvas, look: &Look, rect: Rect, now: u64) {
-    let side = rect.w.min(rect.h) as f32;
-    let center = (
-        rect.x as f32 + rect.w as f32 / 2.0,
-        rect.y as f32 + rect.h as f32 / 2.0,
-    );
-    let radius = side / 2.0 - side / 8.0;
-    let period = look.spinner_period.max(1);
-    let lead = (now % period) * SPINNER_DOTS / period;
-    for dot in 0..SPINNER_DOTS {
-        let angle = dot as f32 / SPINNER_DOTS as f32 * std::f32::consts::TAU;
-        let behind = (lead + SPINNER_DOTS - dot) % SPINNER_DOTS;
-        let strength = 255 - (behind * 200 / SPINNER_DOTS) as u8;
-        let color = mix(look.panel, look.text, strength);
-        let at = (
-            center.0 + radius * angle.cos(),
-            center.1 + radius * angle.sin(),
-        );
-        paint::disc(canvas, at, side / 12.0, color);
-    }
 }

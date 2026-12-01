@@ -1,22 +1,9 @@
-//! A switch and a box to check: a press and a release on it turn it (Space too, when the caller
-//! gives it the key). The caller keeps whether it is on; the control gives the new state.
+//! A switch: a press and a release on it turn it (Space too, when the caller gives it the key).
+//! The caller keeps whether it is on; the control gives the new state.
 
 use super::pointer::Pointer;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
-use crate::icons::Icon;
-use crate::text::Text;
-
-/// What a box to check holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tick {
-    /// Clear.
-    Off,
-    /// Checked.
-    On,
-    /// Checked for some of what is chosen, clear for the rest.
-    Mixed,
-}
 
 /// Takes `event` for a control that turns at `rect`: whether it turns (a click on it, or Space
 /// when the caller gives it the key).
@@ -93,69 +80,5 @@ impl Toggle {
             rect.x as f32 + inset as f32 + radius
         };
         paint::disc(canvas, (center_x, center_y), radius, ink);
-    }
-}
-
-/// The state of a box to check, kept by the caller with what it holds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Checkbox {
-    /// The pointer over it.
-    pointer: Pointer,
-    /// Whether it cannot be played.
-    pub(crate) disabled: bool,
-}
-
-impl Checkbox {
-    /// Takes `event` for the box at `rect` holding `tick`; gives [`Intent::Toggled`] with its new
-    /// state when it turns (a mixed box turns on).
-    pub(crate) fn event(&mut self, event: Event<'_>, rect: Rect, tick: Tick) -> Intent {
-        if !self.disabled && turns(&mut self.pointer, event, rect) {
-            Intent::Toggled(tick != Tick::On)
-        } else {
-            Intent::None
-        }
-    }
-
-    /// What the pointer looks like over it.
-    pub(crate) fn cursor(&self) -> Cursor {
-        Cursor::hand(self.disabled)
-    }
-
-    /// Draws the box of side `look.tick` at the top left `x`, `y`, its mark from the cache of
-    /// icons of `text`.
-    pub(crate) fn draw(
-        &self,
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        (x, y): (i64, i64),
-        tick: Tick,
-    ) {
-        let disabled = self.disabled;
-        let rect = Rect::new(x, y, look.tick, look.tick);
-        let (fill, edge) = match tick {
-            Tick::Off => (look.surface, look.border),
-            Tick::On | Tick::Mixed => (look.accent, look.accent),
-        };
-        paint::rounded(
-            canvas,
-            rect,
-            look.radius_small,
-            Some(look.faded(fill, disabled)),
-            Some((look.faded(edge, disabled), look.edge)),
-        );
-        let mark = match tick {
-            Tick::Off => return,
-            Tick::On => Icon::Check,
-            Tick::Mixed => Icon::Minus,
-        };
-        let side = look.glyph_small;
-        text.icon(
-            canvas,
-            mark,
-            x + (look.tick - side) / 2,
-            y + (look.tick - side) / 2,
-            side,
-            look.faded(look.accent_content, disabled),
-        );
     }
 }

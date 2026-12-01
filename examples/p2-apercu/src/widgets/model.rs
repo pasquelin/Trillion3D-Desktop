@@ -7,8 +7,8 @@
 
 use std::cell::Ref;
 
-use super::combo::{Finds, holds};
 use super::empty::Align;
+use super::found::{Finds, holds};
 use super::scroll::{Rows, Scroller};
 use super::surface::{Closes, Side, Surface, SurfaceKeys};
 use super::tile::draw_picture_line;
@@ -70,7 +70,8 @@ impl ModelChoice {
         }
     }
 
-    /// Whether its list is open.
+    /// Whether its list is open: the tests read it.
+    #[cfg(test)]
     pub(crate) fn is_open(&self) -> bool {
         self.open
     }

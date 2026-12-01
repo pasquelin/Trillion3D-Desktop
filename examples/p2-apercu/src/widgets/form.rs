@@ -1,35 +1,29 @@
 //! A form drawn from a schema (the settings of the engine, the details of a thing the editor knows
 //! only by its description): one line of property per field, its name in the column of names
 //! (starred when the field is required), its control the one the editor draws for its kind (a
-//! switch, a number with its slider when its bounds hold few enough steps, a line of text, a list,
-//! a color), and the button that puts back its default at the end of the line. Nothing of its
-//! own: every part is a control written elsewhere. Only the lines in view are played and drawn.
+//! switch, a number with its slider when its bounds hold few enough steps, a line of text), and
+//! the button that puts back its default at the end of the line. Nothing of its own: every part
+//! is a control written elsewhere. Only the lines in view are played and drawn.
 
 use super::Cursor;
-use super::color::PickerWords;
 use super::paint;
 use super::scroll::Rows;
-use super::surface::Surface;
 use super::{
-    ColorField, ColorIntent, Event, FieldKind, Intent, Look, NumberField, NumberSpec, PropertyLine,
-    Rect, ResetButton, Select, Slider, SliderSpec, Small, TextField, Toggle,
+    Event, FieldKind, Intent, Look, NumberField, NumberSpec, PropertyLine, Rect, ResetButton,
+    Slider, SliderSpec, Small, TextField, Toggle,
 };
-use crate::canvas::{Canvas, Pixel};
+use crate::canvas::Canvas;
 use crate::text::Text;
 
 /// The kind of a field of a schema, and what its control needs.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum FormKind<'a> {
+pub(crate) enum FormKind {
     /// On or off.
     Switch,
     /// A number; a slider beside it when it is bounded and its steps are few enough.
     Number(NumberSpec),
     /// A line of text, holding so many bytes.
     Text(usize),
-    /// One of a closed list.
-    Choice(&'a [&'a str]),
-    /// A color.
-    Color,
 }
 
 /// A value of a field.
@@ -41,10 +35,6 @@ pub(crate) enum FormValue<'a> {
     Number(f64),
     /// A text.
     Text(&'a str),
-    /// The index of a choice.
-    Choice(usize),
-    /// A color.
-    Color(Pixel),
 }
 
 /// A field of a schema.
@@ -53,7 +43,7 @@ pub(crate) struct FormField<'a> {
     /// Its name, from the table of labels.
     pub(crate) name: &'a str,
     /// Its kind.
-    pub(crate) kind: FormKind<'a>,
+    pub(crate) kind: FormKind,
     /// Whether the schema requires it: its name is starred.
     pub(crate) required: bool,
     /// Its default.
@@ -84,10 +74,6 @@ enum Control {
     Number(NumberField, Option<(Slider, SliderSpec)>),
     /// A line of text.
     Text(TextField),
-    /// A list, and the choice.
-    Choice(Select, usize),
-    /// A color (its picker is large: held apart, so that the other fields stay small).
-    Color(Box<ColorField>),
 }
 
 /// The state of a form, kept by the caller: a control per field, holding its value.
@@ -99,22 +85,15 @@ pub(crate) struct Form {
     resets: Vec<ResetButton>,
     /// The field that takes the keys: the one pressed last.
     focus: Option<usize>,
-    /// The field of a color whose picker is open, in a window of its own: one at a time.
-    picker: Option<usize>,
 }
 
-/// Fixed (format): the color of a field of a color whose schema gives none of its kind.
-const NO_COLOR: Pixel = [0, 0, 0, 0];
-
 /// Whether `value` is of the kind of the field `kind`.
-fn fits(kind: FormKind<'_>, value: FormValue<'_>) -> bool {
+fn fits(kind: FormKind, value: FormValue<'_>) -> bool {
     matches!(
         (kind, value),
         (FormKind::Switch, FormValue::On(_))
             | (FormKind::Number(_), FormValue::Number(_))
             | (FormKind::Text(_), FormValue::Text(_))
-            | (FormKind::Choice(_), FormValue::Choice(_))
-            | (FormKind::Color, FormValue::Color(_))
     )
 }
 
@@ -130,8 +109,6 @@ impl<'a> FormField<'a> {
                 FormKind::Switch => FormValue::On(false),
                 FormKind::Number(_) => FormValue::Number(0.0),
                 FormKind::Text(_) => FormValue::Text(""),
-                FormKind::Choice(_) => FormValue::Choice(0),
-                FormKind::Color => FormValue::Color(NO_COLOR),
             }
         };
         self.bounded(value)
@@ -191,12 +168,6 @@ impl Form {
                     (FormKind::Text(capacity), FormValue::Text(typed)) => {
                         Control::Text(TextField::new(FieldKind::Text, typed, capacity))
                     }
-                    (FormKind::Choice(_), FormValue::Choice(chosen)) => {
-                        Control::Choice(Select::default(), chosen)
-                    }
-                    (FormKind::Color, FormValue::Color(color)) => {
-                        Control::Color(Box::new(ColorField::new(color, None)))
-                    }
                     // The switch: the value fits its field, every other kind is above.
                     (_, value) => {
                         Control::Switch(Toggle::new(), matches!(value, FormValue::On(true)))
@@ -208,7 +179,6 @@ impl Form {
             controls,
             resets: vec![ResetButton::default(); fields.len()],
             focus: None,
-            picker: None,
         }
     }
 
@@ -218,8 +188,6 @@ impl Form {
             Control::Switch(_, on) => FormValue::On(*on),
             Control::Number(field, _) => FormValue::Number(field.value()),
             Control::Text(field) => FormValue::Text(field.text()),
-            Control::Choice(_, chosen) => FormValue::Choice(*chosen),
-            Control::Color(field) => FormValue::Color(field.color()),
         })
     }
 
@@ -229,20 +197,8 @@ impl Form {
             (Some(Control::Switch(_, on)), FormValue::On(value)) => *on = value,
             (Some(Control::Number(field, _)), FormValue::Number(value)) => field.set(value),
             (Some(Control::Text(field)), FormValue::Text(value)) => field.set(value),
-            (Some(Control::Choice(_, chosen)), FormValue::Choice(value)) => *chosen = value,
-            (Some(Control::Color(field)), FormValue::Color(value)) => field.set(value),
             _ => {}
         }
-    }
-
-    /// The first field of `fields` the schema requires and that is left empty: the caller refuses
-    /// the form while there is one (its field shows its edge in the color of danger).
-    pub(crate) fn missing(&self, fields: &[FormField<'_>]) -> Option<usize> {
-        fields
-            .iter()
-            .enumerate()
-            .find(|(index, field)| field.left_empty(self.value(*index)))
-            .map(|(index, _)| index)
     }
 
     /// The lines of `fields` (those that have a control) in `rect` scrolled by `offset`.
@@ -275,144 +231,10 @@ impl Form {
         (slider, number)
     }
 
-    /// What the list of the field with the focus opens over the content, if one is open.
-    pub(crate) fn surface(
-        &self,
-        (text, look): (&Text, &Look),
-        fields: &[FormField<'_>],
-    ) -> Option<Surface> {
-        let index = self.focus?;
-        match (self.controls.get(index)?, fields.get(index)?.kind) {
-            (Control::Choice(select, chosen), FormKind::Choice(options)) => {
-                select.surface((text, look), (options, *chosen))
-            }
-            _ => None,
-        }
-    }
-
-    /// Takes `event`, in the pixels of the surface of the list of the field with the focus
-    /// (`size` large).
-    pub(crate) fn event_surface(
-        &mut self,
-        event: Event<'_>,
-        look: &Look,
-        fields: &[FormField<'_>],
-        size: (i64, i64),
-    ) -> FormIntent {
-        let Some(index) = self.focus else {
-            return FormIntent::None;
-        };
-        let kind = fields.get(index).map(|field| field.kind);
-        if let (Some(Control::Choice(select, chosen)), Some(FormKind::Choice(options))) =
-            (self.controls.get_mut(index), kind)
-            && let Intent::Chosen(value) =
-                select.event_surface(event, look, (options, *chosen), size)
-        {
-            *chosen = value;
-            return FormIntent::Committed(index);
-        }
-        FormIntent::None
-    }
-
-    /// Draws the list of the field with the focus at (0, 0) of the canvas of its surface, `size`
-    /// large.
-    pub(crate) fn draw_surface(
-        &mut self,
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        fields: &[FormField<'_>],
-        size: (i64, i64),
-    ) {
-        let Some(index) = self.focus else {
-            return;
-        };
-        let kind = fields.get(index).map(|field| field.kind);
-        if let (Some(Control::Choice(select, chosen)), Some(FormKind::Choice(options))) =
-            (self.controls.get_mut(index), kind)
-        {
-            select.draw_surface(canvas, (text, look), (options, *chosen), size);
-        }
-    }
-
-    /// The field of a color whose picker is open: the host shows it in a window of the editor of
-    /// its own ([`ColorField::window_size`]), titled with the name of the field.
-    pub(crate) fn picker(&self) -> Option<usize> {
-        self.picker
-    }
-
-    /// The field of a color whose picker is open, and the field itself.
-    fn picker_field(&mut self) -> Option<(usize, &mut ColorField)> {
-        let index = self.picker?;
-        match self.controls.get_mut(index)? {
-            Control::Color(field) => Some((index, field)),
-            _ => None,
-        }
-    }
-
-    /// What `intent` of the field of a color at `index` means for the form.
-    fn color_meant(index: usize, intent: ColorIntent) -> FormIntent {
-        match intent {
-            ColorIntent::Changed(_) => FormIntent::Changed(index),
-            ColorIntent::Committed(_) => FormIntent::Committed(index),
-            ColorIntent::Cancelled(_) => FormIntent::Cancelled(index),
-            ColorIntent::None | ColorIntent::Opened | ColorIntent::Closed => FormIntent::None,
-        }
-    }
-
-    /// What `intent` of the picker of the field at `index` means for the form; the picker closed,
-    /// the form has none open.
-    fn picked(&mut self, index: usize, intent: ColorIntent) -> FormIntent {
-        if matches!(
-            intent,
-            ColorIntent::Committed(_) | ColorIntent::Cancelled(_) | ColorIntent::Closed
-        ) {
-            self.picker = None;
-        }
-        Self::color_meant(index, intent)
-    }
-
-    /// Takes `event`, in the pixels of the content of the window of the picker open (`size`
-    /// large, `words` the words of its buttons).
-    pub(crate) fn event_picker(
-        &mut self,
-        event: Event<'_>,
-        (text, look): (&Text, &Look),
-        window: ((i64, i64), PickerWords<'_>),
-    ) -> FormIntent {
-        let Some((index, field)) = self.picker_field() else {
-            return FormIntent::None;
-        };
-        let intent = field.event_window(event, (text, look), window);
-        self.picked(index, intent)
-    }
-
-    /// Closes the picker open keeping its color (its window closed by the system, the form gone):
-    /// [`FormIntent::Committed`] when the color changed while it was open.
-    pub(crate) fn close_picker(&mut self) -> FormIntent {
-        let Some((index, field)) = self.picker_field() else {
-            return FormIntent::None;
-        };
-        let intent = field.close_window();
-        self.picked(index, intent)
-    }
-
-    /// Draws the content of the window of the picker open at (0, 0) of its canvas, `size` large,
-    /// `words` the words of its buttons.
-    pub(crate) fn draw_picker(
-        &mut self,
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        window: ((i64, i64), PickerWords<'_>),
-    ) {
-        if let Some((_, field)) = self.picker_field() {
-            field.draw_window(canvas, (text, look), window);
-        }
-    }
-
     /// What the pointer looks like over `point` of the form at `rect` (scrolled by `offset`) of
     /// `fields`: over a control what it says (the double arrow over a number, the bar of text over
-    /// a line of text, the hand over a switch, a slider, a list, a color), over the button of the
-    /// default the hand (not allowed while the value is its default); the arrow elsewhere.
+    /// a line of text, the hand over a switch, a slider), over the button of the default the hand
+    /// (not allowed while the value is its default); the arrow elsewhere.
     pub(crate) fn cursor_at(
         &self,
         look: &Look,
@@ -449,14 +271,11 @@ impl Form {
                 }
             }
             Some(Control::Text(text)) if control.contains(point) => text.cursor(),
-            Some(Control::Choice(select, _)) if control.contains(point) => select.cursor(),
-            Some(Control::Color(color)) if control.contains(point) => color.cursor(),
             _ => Cursor::Default,
         }
     }
 
-    /// Takes `event` of the window the form at `rect` (scrolled by `offset`) of `fields` is in,
-    /// what floats in a surface of its own.
+    /// Takes `event` of the window the form at `rect` (scrolled by `offset`) of `fields` is in.
     pub(crate) fn event_form(
         &mut self,
         event: Event<'_>,
@@ -488,8 +307,7 @@ impl Form {
     }
 
     /// Takes `event` once the focus is where it goes: the keys to the field with the focus, the
-    /// pointer to the field whose list is open first (a press away closes it), then to the lines
-    /// in view.
+    /// pointer to the lines in view.
     fn take_focused(
         &mut self,
         event: Event<'_>,
@@ -503,11 +321,6 @@ impl Form {
                 None => FormIntent::None,
             };
         }
-        if let Some(index) = self.focus
-            && self.floats(index)
-        {
-            return self.play(index, event, (text, look), (&rows, fields));
-        }
         let mut found = FormIntent::None;
         for index in rows.seen() {
             let intent = self.play(index, event, (text, look), (&rows, fields));
@@ -516,12 +329,6 @@ impl Form {
             }
         }
         found
-    }
-
-    /// Whether the field at `index` has a list open (the picker of a color, in a window of its
-    /// own, leaves the form playable).
-    fn floats(&self, index: usize) -> bool {
-        matches!(self.controls.get(index), Some(Control::Choice(select, _)) if select.is_open())
     }
 
     /// Plays `event` on the field at `index`.
@@ -582,36 +389,9 @@ impl Form {
                 Intent::Submitted => Intent::Committed(0.0),
                 other => other,
             },
-            (Control::Choice(select, chosen), FormKind::Choice(options)) => {
-                match select.event_field(event, rect, (options, *chosen)) {
-                    Intent::Chosen(value) => {
-                        *chosen = value;
-                        Intent::Committed(0.0)
-                    }
-                    other => other,
-                }
-            }
-            (Control::Color(color), _) => {
-                let intent = color.event_field(event, rect, look, text);
-                return self.color_played(index, intent);
-            }
             _ => Intent::None,
         };
         Self::meant(index, intent)
-    }
-
-    /// What `intent` of the field of a color at `index` means for the form: its picker opened
-    /// closes the one of another field first, keeping its color (one open at a time).
-    fn color_played(&mut self, index: usize, intent: ColorIntent) -> FormIntent {
-        if intent != ColorIntent::Opened {
-            return Self::color_meant(index, intent);
-        }
-        let closed = match self.picker {
-            Some(other) if other != index => self.close_picker(),
-            _ => FormIntent::None,
-        };
-        self.picker = Some(index);
-        closed
     }
 
     /// What `intent` of the control of the field at `index` means for the form.
@@ -670,11 +450,6 @@ impl Form {
                     field.alert = left_empty && !field.is_editing();
                     field.draw(canvas, text, look, rect, "");
                 }
-                (Control::Choice(select, chosen), FormKind::Choice(options)) => {
-                    let label = options.get(*chosen).copied().unwrap_or("");
-                    select.draw(canvas, text, look, rect, label);
-                }
-                (Control::Color(color), _) => color.draw(canvas, text, look, rect),
                 _ => {}
             }
         }

@@ -57,8 +57,6 @@ pub(crate) enum SurfaceKeys {
     /// To the window that opened it, which keeps the focus and gives them to the control: a list
     /// (its arrows, Enter, Escape), a field that proposes (the text typed stays in the field).
     Shares,
-    /// Nowhere in it: a tooltip.
-    Leaves,
 }
 
 /// What closes a surface, besides what the control decides (a choice).
@@ -243,7 +241,7 @@ mod tests {
             gap: 6,
             size: (100, 40),
             least: (100, 40),
-            keys: SurfaceKeys::Leaves,
+            keys: SurfaceKeys::Shares,
             pointer_through: true,
             closes: Closes::ALL,
         };

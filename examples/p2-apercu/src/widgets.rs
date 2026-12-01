@@ -35,24 +35,23 @@
 //! | `FileNameField` | the name of a file to create: its name above, the field, its extension after | `event` → the field's intents; `draw`; `height` |
 //! | `FolderColumns` (with `FolderTree`) | the folders in columns, each the content of the one chosen before it; the path above | `event` → `Chosen`; `draw` |
 //! | `NumberField`, `VectorField` | a number dragged or typed; X Y Z | `event` → `Changed`, `Committed` |
-//! | `Slider` | a value on a rail; a span, two thumbs on it | `event` → `Changed`, `Committed`; `event_span` → `SpanIntent` |
+//! | `Slider` | a value on a rail | `event` → `Changed`, `Committed` |
 //! | `Select` | a list to choose from | `event_field` → `Opened`, `Chosen`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Menu` | the list of a menu, a submenu (`Level`) | `open_under`, `open_beside`; `event_opener`; `surface`, `sub_surface`, `event_surface` → `Chosen`, `ChosenIn` |
 //! | `ColorField` | a swatch, its value, its picker | `event_field` → `ColorIntent`; `draw`; its picker, in a window of its own, one open at a time: `window_size`, `event_window`, `draw_window`, `close_window` |
 //! | `AssetField` | a file of the project | `event_field` → `AssetIntent`; `draw`; its search and list: `surface`, `event_surface`, `draw_surface` |
 //! | `Button`, `ToolButton`, `ButtonState` | a button with words, with a glyph | `ButtonState::event` → `Pressed` |
-//! | `Toggle`, `Checkbox` | on or off | `event` → `Toggled` |
-//! | `Segmented`, `RadioList`, `Palette` | one answer out of several: buttons, rounds, swatches | `event` → `Chosen` |
+//! | `Toggle` | on or off | `event` → `Toggled` |
+//! | `Segmented` | one answer out of several, in buttons | `event` → `Chosen` |
 //! | `BrowserBar` | the bar of a collection: search, order, icons or list, tile size, « ⋯ » | `event_bar` → `BarIntent`; its menus: `surface`, `event_surface`, `draw_surface` |
-//! | `Combo` | a field that proposes: free entry, search with suggestions | `event_field` → `ComboIntent`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `ModelChoice` (with `Models`) | the model in use, and the list that floats to change it | `event_field` → `ModelIntent`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `MenuButton` | a button that opens a menu | `event_button` → `Opened`, `Chosen`; its menu: `surface`, `event_surface`, `draw_surface` |
-//! | `Dialog` | confirm, alert, prompt: the content of a window of its own | `size`, `in_window`; `event_window` → `DialogIntent`; `draw_window`; `buttons` where they are |
+//! | `DialogWords` | what an alert of the system says: its title, its message, its buttons | given to the system's alert |
 //! | `Shelves` (with `Catalog`) | things to add by category: a search, the list of categories at its end, sections, lines, greyed lines | `event_listed` → `ShelfIntent` (`None` when nothing seen changed, `Changed` to draw again); `draw_listed`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
 //! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed, on a button | `event` → `CaptureIntent`; `draw_with_help`; `shortcut_words` |
-//! | `Chip`, `Link`, `draw_tag`, `draw_keys` | a filter, a link, a tag, the keys of a shortcut | `ButtonState` for the first two |
-//! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event_form` → `FormIntent`; `value`; `draw`; its list: `surface`, `event_surface`, `draw_surface`; its picker, in a window of its own: `picker`, `event_picker`, `draw_picker`, `close_picker` |
+//! | `Chip`, `draw_keys` | a filter, the keys of a shortcut | `ButtonState` for the first |
+//! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event_form` → `FormIntent`; `value`; `draw` |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
 //! | `SettingLine` | a line of a window of settings | `SettingLine::at`, then its control and reset |
 //! | `AlertLine` | a line of alert with a button that acts on it (a shortcut held: replace it) | under a setting at `SettingLine::alert_row`; `event` → `Pressed`; `draw`; `parts` |
@@ -60,21 +59,16 @@
 //! | `TabStrip`, `NavList` | tabs; the categories of a window, two levels, scrolling | `event` → `TabIntent`; `Chosen`; `event_pages` → `NavIntent` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
 //! | `ColumnHead` | the titles of columns that sort, over a table or a tree | `event` → the new sort |
-//! | `TreeRow` | a row of a tree, a button at its end if asked | `event` (`event_with` for the button) → `RowIntent`; renamed by a `TextField` |
-//! | `ScrolledTree` (with `Branches`) | a tree that scrolls, only its rows in view read | `event` → `TreeIntent` |
-//! | `Crumbs` | a trail of folders | `event` → `Chosen` |
+//! | `TreeRow` | a row of a tree, a button at its end if asked | `event_with` (with the button, if any) → `RowIntent`; renamed by a `TextField` |
 //! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
-//! | `Tooltip` | the bubble of help | `hover`, `Tick`, `due`; `surface`, `draw_surface` |
+//! | `Tip`, `Placement` | what the bubble of help of the system says, and at which side | given to the system with the control's rectangle |
 //! | `WindowHead` | the head of every window of the editor | `draw`; `part_at` (content, pulled, button, edge); `tools_rect`; `event` → a button |
-//! | `DropZone` | where a thing dragged is dropped: its outline, a row's landing | `event` → `DropIntent`; `landing` |
-//! | `Waiting` | a group greyed while it waits on something else, saying why | `pass` filters its events; `draw` after its controls |
-//! | `Monitor` | the frame of a monitor: its surface, its bar, which it is | `event` → the tool pressed; `draw` gives the surface |
-//! | `draw_document_name`, `draw_unsaved_mark` | a document's name and the mark of a file not saved | drawn only |
-//! | `EmptyState`, `draw_progress`, `draw_task`, `draw_spinner` | waiting and empty | drawn only |
+//! | `draw_unsaved_mark` | the mark of a file not saved | drawn only |
+//! | `EmptyState`, `draw_task` | waiting and empty | drawn only |
 //! | `draw_status_task`, `status_task_width` | the face of a task under way in the status bar | drawn only |
 //! | `StatusFlyout` (with `StatusLine`) | the flyout a face of the status bar opens: tasks, activity | `event_face` → `Opened`, `Closed`; `surface`, `event_surface` → `Chosen`, `Closed`; `draw_surface` |
-//! | `draw_readout`, `draw_help`, `draw_alert`, `draw_block` | words of a line | drawn only |
+//! | `draw_readout`, `draw_help`, `draw_block` | words of a line | drawn only |
 //! | `draw_legend`, `legend_height` | the legend of a page, wrapped on its lines | drawn only |
 //!
 //! Written once and shared by them: the editing of a line of text (`edit`, inside the one field
@@ -82,7 +76,7 @@
 //! a part (`pointer`); one answer out of several (`choice`); the frame of a field and the surface
 //! of what floats (`paint`); the floating list (`menu`: the context menu, a submenu, the list of
 //! a select, the list of a file, the proposals of a field); the filter of a list by the words
-//! typed (`combo::Found`); the lines in view of a list, a table, a tree, a grid (`scroll::Rows`).
+//! typed (`found::Found`); the lines in view of a list, a table, a tree, a grid (`scroll::Rows`).
 //!
 //! Drawing a control already seen allocates nothing; the text a field edits lives in storage
 //! reserved when its state is made. No ring of focus (the chart forbids it): a field being edited
@@ -96,25 +90,21 @@ mod category;
 mod chip;
 mod choice;
 mod color;
-mod combo;
-mod crumbs;
 mod dialog;
-mod drop;
 mod edit;
 mod empty;
 mod field;
 mod file_name;
 mod folders;
 mod form;
+mod found;
 mod log_bar;
 mod menu;
 mod menu_button;
 mod model;
-mod monitor;
 mod name;
 mod number;
 mod paint;
-mod palette;
 mod panel_head;
 mod pointer;
 mod progress;
@@ -135,60 +125,51 @@ mod toolbar;
 mod tooltip;
 mod tree;
 mod vector;
-mod waiting;
 mod window;
 
 pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
 pub(crate) use browser_bar::{BarIntent, BarLay, BarPart, BarView, BarWords, BrowserBar};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
 pub(crate) use capture::{CaptureIntent, KeyCapture, KeyWords};
-pub(crate) use category::{Catalog, ShelfIntent, ShelfPart, Shelves};
-pub(crate) use chip::{Chip, Link, draw_keys, draw_tag};
-pub(crate) use choice::{Answer, RadioList, Segmented};
+pub(crate) use category::{Catalog, ShelfIntent, Shelves};
+pub(crate) use chip::{Chip, draw_keys};
+pub(crate) use choice::{Answer, Segmented};
 pub(crate) use color::{ColorField, ColorIntent};
-pub(crate) use combo::{Combo, ComboIntent};
-pub(crate) use crumbs::Crumbs;
-pub(crate) use dialog::{Dialog, DialogIntent, DialogKind, DialogWords};
-pub(crate) use drop::{DropIntent, DropTone, DropZone, Landing};
-pub(crate) use empty::{Align, EmptyState};
+pub(crate) use dialog::DialogWords;
+pub(crate) use empty::EmptyState;
 pub(crate) use field::{FieldKind, TextField};
-pub(crate) use file_name::{FileNameField, FileNameParts};
+pub(crate) use file_name::FileNameField;
 pub(crate) use folders::{FolderColumns, FolderTree};
-pub(crate) use form::{Form, FormField, FormIntent, FormKind, FormValue};
+pub(crate) use form::{Form, FormField, FormKind, FormValue};
 pub(crate) use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
-pub(crate) use menu::{Choices, Level, Menu, MenuEntry, MenuItem};
+pub(crate) use menu::{Level, MenuEntry, MenuItem};
 pub(crate) use menu_button::MenuButton;
 pub(crate) use model::{ModelChoice, ModelIntent, Models};
-pub(crate) use monitor::{Monitor, MonitorParts};
-pub(crate) use name::{draw_document_name, draw_unsaved_mark};
-pub(crate) use number::{NumberField, NumberSpec, Shown};
-pub(crate) use palette::Palette;
+pub(crate) use name::draw_unsaved_mark;
+pub(crate) use number::{NumberField, NumberSpec};
 pub(crate) use panel_head::PanelHead;
-pub(crate) use progress::{
-    draw_progress, draw_spinner, draw_status_task, draw_task, status_task_width,
-};
+pub(crate) use progress::{draw_status_task, draw_task, status_task_width};
 pub(crate) use property::{
-    AlertLine, PropertyLine, ResetButton, draw_alert, draw_block, draw_help, draw_legend,
-    draw_readout, legend_height,
+    AlertLine, PropertyLine, ResetButton, draw_block, draw_help, draw_legend, draw_readout,
+    legend_height,
 };
 pub(crate) use sash::{Sash, SashAxis, SashSpec};
 pub(crate) use scroll::{ScrollBar, ScrollShown};
 pub(crate) use section::{SectionHead, SectionSpec};
 pub(crate) use select::Select;
 pub(crate) use setting::SettingLine;
-pub(crate) use slider::{Slider, SliderSpec, Span, SpanIntent};
+pub(crate) use slider::{Slider, SliderSpec};
 pub(crate) use status::{StatusFlyout, StatusLine};
-pub(crate) use surface::{Closes, Side, Surface, SurfaceKeys};
+pub(crate) use surface::{Surface, SurfaceKeys};
 pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabStrip};
-pub(crate) use tick::{Checkbox, Tick, Toggle};
+pub(crate) use tick::Toggle;
 pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
 pub(crate) use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar};
-pub(crate) use tooltip::{Placement, SYSTEM_TIPS, Tip, Tooltip};
-pub(crate) use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
+pub(crate) use tooltip::{Placement, Tip};
+pub(crate) use tree::{RowIntent, TreeRow, TreeSpec};
 pub(crate) use vector::{VectorField, VectorIntent};
-pub(crate) use waiting::Waiting;
-pub(crate) use window::{Grip, SYSTEM_BUTTONS, WindowButton, WindowHead, WindowPart};
+pub(crate) use window::{SYSTEM_BUTTONS, WindowButton, WindowHead, WindowPart};
 
 use crate::canvas::{Pixel, rgb};
 use crate::text::Style;
@@ -254,9 +235,6 @@ pub(crate) struct Mods {
     pub(crate) command: bool,
     /// Option on a Mac, Alt elsewhere.
     pub(crate) alt: bool,
-    /// Control on a Mac, where it is a key of its own beside Command; never set where Control
-    /// stands for Command.
-    pub(crate) control: bool,
 }
 
 impl Mods {
@@ -266,16 +244,7 @@ impl Mods {
         shift: false,
         command: false,
         alt: false,
-        control: false,
     };
-
-    /// The same, Control held when `held`, where it is a key of its own beside Command (a Mac).
-    pub(crate) const fn with_control(self, held: bool) -> Self {
-        Self {
-            control: held,
-            ..self
-        }
-    }
 
     /// The same, Shift held when `held`.
     pub(crate) const fn with_shift(self, held: bool) -> Self {
@@ -332,8 +301,6 @@ pub(crate) enum Key {
     Space,
     /// A letter with Command: select all (`a`), copy (`c`), cut (`x`). Pasting is text given.
     Letter(char),
-    /// Rename what is chosen (F2 on most systems, Return in the file browser of a Mac).
-    Rename,
 }
 
 /// An event, in pixels of the canvas.

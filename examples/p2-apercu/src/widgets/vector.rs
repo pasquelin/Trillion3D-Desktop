@@ -13,8 +13,8 @@
 
 use super::property::{PropertyLine, ResetButton};
 use super::{
-    ButtonState, Cursor, Event, Intent, Key, Look, NumberField, NumberSpec, Rect, Shown,
-    ToolButton, ToolHost,
+    ButtonState, Cursor, Event, Intent, Key, Look, NumberField, NumberSpec, Rect, ToolButton,
+    ToolHost,
 };
 use crate::canvas::Canvas;
 use crate::icons::Icon;
@@ -93,8 +93,6 @@ pub(crate) struct VectorField {
     holds: Option<[ButtonState; AXES]>,
     /// The button of the default of each axis.
     resets: [ResetButton; AXES],
-    /// Whether the whole field cannot be played.
-    disabled: bool,
 }
 
 impl VectorField {
@@ -113,7 +111,6 @@ impl VectorField {
             held: [false; AXES],
             holds: None,
             resets: [ResetButton::default(); AXES],
-            disabled: false,
         }
     }
 
@@ -144,7 +141,8 @@ impl VectorField {
         }
     }
 
-    /// The axes held.
+    /// The axes held: the tests read them.
+    #[cfg(test)]
     pub(crate) fn held(&self) -> [bool; AXES] {
         self.held
     }
@@ -160,10 +158,8 @@ impl VectorField {
     /// Whether the value of `axis` differs from its default (none without defaults), the field
     /// played.
     fn moved(&self, axis: usize) -> bool {
-        !self.disabled
-            && self
-                .defaults
-                .is_some_and(|defaults| self.fields[axis].value() != defaults[axis])
+        self.defaults
+            .is_some_and(|defaults| self.fields[axis].value() != defaults[axis])
     }
 
     /// Whether the button of the default of `axis` plays: its value moved and it is not held.
@@ -177,17 +173,10 @@ impl VectorField {
         (0..AXES).any(|axis| self.moved(axis))
     }
 
-    /// Gives each part the state the field and its held axes make: an axis held or a field
-    /// disabled cannot be played.
+    /// Gives each value the state its held axis makes: an axis held cannot be played.
     fn sync(&mut self) {
         for (field, held) in self.fields.iter_mut().zip(self.held) {
-            field.disabled = self.disabled || held;
-        }
-        if let Some(lock) = self.lock.as_mut() {
-            lock.disabled = self.disabled;
-        }
-        for hold in self.holds.iter_mut().flatten() {
-            hold.disabled = self.disabled;
+            field.disabled = held;
         }
     }
 
@@ -282,14 +271,14 @@ impl VectorField {
             return Cursor::hand(!self.differs());
         }
         if over(parts.lock) {
-            return Cursor::hand(self.disabled);
+            return Cursor::Pointer;
         }
         for axis in 0..AXES {
             if over(parts.resets[axis]) {
                 return Cursor::hand(!self.resettable(axis));
             }
             if over(parts.holds[axis]) {
-                return Cursor::hand(self.disabled);
+                return Cursor::Pointer;
             }
         }
         if over(parts.fold) {
@@ -340,20 +329,6 @@ impl VectorField {
         }
     }
 
-    /// Shows the value of the axis `axis` as `shown`: values that differ over what is chosen, or
-    /// none, or inherited.
-    pub(crate) fn set_shown(&mut self, axis: usize, shown: Shown) {
-        if let Some(field) = self.fields.get_mut(axis) {
-            field.shown = shown;
-        }
-    }
-
-    /// Makes the whole field playable or not: its three values, its link and its padlocks.
-    pub(crate) fn set_disabled(&mut self, disabled: bool) {
-        self.disabled = disabled;
-        self.sync();
-    }
-
     /// The axis whose value is being typed, if any.
     pub(crate) fn editing(&self) -> Option<usize> {
         self.fields.iter().position(NumberField::is_editing)
@@ -364,7 +339,9 @@ impl VectorField {
         spec.axis(look.axes[axis])
     }
 
-    /// Takes `event` for the field at `rect`, each value of `spec` (its axis set here).
+    /// Takes `event` for the field alone at `rect`, each value of `spec` (its axis set here): the
+    /// tests play it so; the panels play it in its line ([`Self::event_line`]).
+    #[cfg(test)]
     pub(crate) fn event(
         &mut self,
         event: Event<'_>,

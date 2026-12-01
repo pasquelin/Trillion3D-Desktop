@@ -37,9 +37,6 @@ pub(crate) struct NumberSpec {
     pub(crate) step: f64,
     /// The decimals shown.
     pub(crate) decimals: usize,
-    /// A unit shown after the value, in the muted color (none when empty: the unit is usually in
-    /// the label).
-    pub(crate) unit: &'static str,
     /// The color of the band of an axis at the start of the field, if it is one.
     pub(crate) axis: Option<Pixel>,
     /// The letter of the axis, written muted before the value (the color alone names nothing).
@@ -56,7 +53,6 @@ impl NumberSpec {
             max: f64::INFINITY,
             step,
             decimals,
-            unit: "",
             axis: None,
             letter: "",
             exact_typing: false,
@@ -79,11 +75,6 @@ impl NumberSpec {
     /// The same, the letter `letter` of its axis written before the value.
     pub(crate) const fn letter(self, letter: &'static str) -> Self {
         Self { letter, ..self }
-    }
-
-    /// The same, `unit` shown after the value.
-    pub(crate) const fn unit(self, unit: &'static str) -> Self {
-        Self { unit, ..self }
     }
 
     /// `value` within the bounds, its decimals rounded: what a drag or an arrow gives.
@@ -149,19 +140,6 @@ fn round_to(value: f64, decimals: usize) -> f64 {
     if rounded.is_finite() { rounded } else { value }
 }
 
-/// What a field shows of its value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Shown {
-    /// The value.
-    Value,
-    /// The value is not the same over all that is chosen: a dash.
-    Mixed,
-    /// No value: empty.
-    Unset,
-    /// The value is inherited: shown muted.
-    Follows,
-}
-
 /// What is seen of the field of a number: its value, and the face of its text.
 pub(super) type NumberFace = (u64, (bool, bool, bool, (usize, usize, usize)));
 
@@ -193,8 +171,6 @@ pub(crate) struct NumberField {
     press: Option<Press>,
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
-    /// What it shows of its value.
-    pub(crate) shown: Shown,
 }
 
 impl NumberField {
@@ -206,7 +182,6 @@ impl NumberField {
             field: TextField::new(FieldKind::Bare, "", NUMBER_BYTES),
             press: None,
             disabled: false,
-            shown: Shown::Value,
         }
     }
 
@@ -237,11 +212,6 @@ impl NumberField {
     /// selection). Two equal faces draw the same.
     pub(super) fn face(&self) -> NumberFace {
         (self.value.to_bits(), self.field.face())
-    }
-
-    /// The text last copied or cut.
-    pub(crate) fn clip(&self) -> &str {
-        self.field.clip()
     }
 
     /// What the pointer looks like over it.
@@ -330,7 +300,7 @@ impl NumberField {
                 }
                 // A click: the field is edited, the caret where it was clicked.
                 self.set_typed_from(spec, look);
-                let room = value_room(rect, spec, look, text);
+                let room = inner(rect, spec, look);
                 self.field.start(room, look, text, point.0);
                 Intent::None
             }
@@ -345,11 +315,7 @@ impl NumberField {
     /// that differ or none, never a value unseen.
     fn set_typed_from(&mut self, spec: &NumberSpec, look: &Look) {
         let formatted = format(self.value, spec, look);
-        let shown = match self.shown {
-            Shown::Value | Shown::Follows => formatted.as_str(),
-            Shown::Mixed | Shown::Unset => "",
-        };
-        self.field.set(shown);
+        self.field.set(formatted.as_str());
     }
 
     /// Begins its editing, all its text selected, as Tab reaches it from the field before; nothing
@@ -381,7 +347,7 @@ impl NumberField {
             self.field.replace(format(self.value, spec, look).as_str());
             return Intent::Changed(self.value);
         }
-        let room = value_room(rect, spec, look, text);
+        let room = inner(rect, spec, look);
         match self.field.event_in(event, (rect, room), look, text) {
             Intent::Edited => match self.typed(spec, look) {
                 Some(value) => {
@@ -451,53 +417,22 @@ impl NumberField {
                 spec.letter,
             );
         }
-        let value_room = value_room(rect, spec, look, text);
         if self.is_editing() {
-            self.field.draw_text(canvas, text, look, value_room, "");
+            self.field.draw_text(canvas, text, look, inner, "");
         } else {
             let top = text.centred(style, inner.y, inner.h);
             let formatted = format(self.value, spec, look);
-            let (shown, color) = match self.shown {
-                Shown::Value => (formatted.as_str(), look.text),
-                Shown::Follows => (formatted.as_str(), look.muted),
-                Shown::Mixed => (MIXED, look.muted),
-                Shown::Unset => ("", look.muted),
-            };
             text.draw_within(
                 canvas,
                 (inner.x, top),
                 style,
-                look.faded(color, disabled),
-                shown,
-                value_room.w,
+                look.faded(look.text, disabled),
+                formatted.as_str(),
+                inner.w,
                 Cut::End,
             );
         }
-        if !spec.unit.is_empty() {
-            let top = text.centred(style, inner.y, inner.h);
-            text.draw_right(
-                canvas,
-                (inner.right(), top),
-                style,
-                look.faded(look.muted, disabled),
-                spec.unit,
-            );
-        }
     }
-}
-
-/// Fixed (format): what a field shows of values that differ.
-const MIXED: &str = "\u{2014}";
-
-/// The room of the value of the field at `rect`: its text, without its unit.
-fn value_room(rect: Rect, spec: &NumberSpec, look: &Look, text: &Text) -> Rect {
-    let inner = inner(rect, spec, look);
-    let unit = if spec.unit.is_empty() {
-        0
-    } else {
-        text.width(look.value_style, spec.unit) + look.gap / 2
-    };
-    Rect::new(inner.x, inner.y, inner.w - unit, inner.h)
 }
 
 /// The room of the text of the field at `rect`.

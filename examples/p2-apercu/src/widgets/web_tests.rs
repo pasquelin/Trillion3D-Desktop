@@ -596,13 +596,6 @@ fn the_pointer_is_told_point_by_point_over_tiles_a_rail_a_bar_and_a_form() {
         tiles.cursor_at((&text, &look), (rect, 0), lay, (390.0, 390.0)),
         Cursor::Default
     );
-    // A rail: the hand over a button, not allowed over one greyed, the arrow between.
-    let side = look.rail_button.0;
-    let rail = [((6, 6), false), ((6, 6 + side + 4), true)];
-    let over = |y: i64| ToolButton::cursor_at(&look, ToolHost::Rail, &rail, (12.0, y as f32));
-    assert_eq!(over(10), Cursor::Pointer);
-    assert_eq!(over(6 + side + 10), Cursor::NotAllowed);
-    assert_eq!(over(6 + side + 2), Cursor::Default);
     // The bar of a collection: the bar of text over its search, not allowed over larger at its
     // greatest.
     let (_, _, greatest) = look.tile;
@@ -614,7 +607,7 @@ fn the_pointer_is_told_point_by_point_over_tiles_a_rail_a_bar_and_a_form() {
         order: 0,
     };
     let bar = BrowserBar::new(32);
-    let at = (Rect::new(0, 0, 600, look.control), BarLay::Inline);
+    let at = (Rect::new(0, 0, 600, look.control), BarLay::Header);
     let search = BrowserBar::part_rect((&text, &look), at, &view, BarPart::Search)
         .map_or((0.0, 0.0), center);
     assert_eq!(
@@ -644,33 +637,7 @@ fn the_pointer_is_told_point_by_point_over_tiles_a_rail_a_bar_and_a_form() {
 }
 
 #[test]
-fn a_menu_shows_the_hand_over_a_line_not_allowed_over_a_greyed_one_and_the_status_bar_the_arrow() {
-    let look = Look::chart(1.0);
-    const LINES: [MenuEntry<'static>; 3] = [
-        MenuEntry::Heading("Acteur"),
-        MenuEntry::Item(MenuItem::new("Dupliquer")),
-        MenuEntry::Item(MenuItem {
-            disabled: true,
-            ..MenuItem::new("Coller")
-        }),
-    ];
-    let menu = Menu::default();
-    let size = (200, 200);
-    let seen: Vec<Cursor> = (0..size.1)
-        .map(|y| menu.cursor_at((Level::List, &look), &LINES[..], (size, (100.0, y as f32))))
-        .collect();
-    let first = |cursor: Cursor| seen.iter().position(|seen| *seen == cursor);
-    let (hand, greyed, arrow) = (
-        first(Cursor::Pointer),
-        first(Cursor::NotAllowed),
-        first(Cursor::Default),
-    );
-    assert!(arrow < hand, "the arrow over the heading, above the lines");
-    assert!(
-        hand < greyed,
-        "the hand over « Dupliquer », not allowed over « Coller » under it"
-    );
-    assert!(greyed.is_some());
+fn the_status_bar_shows_the_arrow() {
     assert_eq!(StatusFlyout::cursor(), Cursor::Default);
 }
 
@@ -735,45 +702,6 @@ fn a_search_writes_from_28_after_its_lens_and_the_search_of_a_window_from_12_wit
     // Every field writes in 11 points, the form of a new document in 12.
     assert_eq!(look.field_style, crate::text::Style::Label);
     assert_eq!(look.form_style, crate::text::Style::Row);
-}
-
-#[test]
-fn in_an_alert_enter_and_space_play_the_button_with_the_focus_tab_moves_it_escape_cancels() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
-    const WORDS: DialogWords<'static> = DialogWords {
-        title: "Enregistrer ?",
-        message: "La scène a changé.",
-        confirm: "Enregistrer",
-        cancel: "Annuler",
-    };
-    let key = |dialog: &mut Dialog, key: Key| {
-        let size = Dialog::size(
-            DialogKind::Confirm { danger: false },
-            (&text, &look),
-            &WORDS,
-        );
-        dialog.event_window(Event::Key(key, NONE), (&text, &look), &WORDS, size)
-    };
-    let open = |kind| Dialog::in_window(kind, (&text, &look), (&WORDS, 32));
-    let confirm = DialogKind::Confirm { danger: false };
-    assert_eq!(key(&mut open(confirm), Key::Space), DialogIntent::Confirmed);
-    let mut moved = open(confirm);
-    assert_eq!(key(&mut moved, Key::Tab), DialogIntent::None);
-    assert_eq!(key(&mut moved, Key::Enter), DialogIntent::Cancelled);
-    assert_eq!(key(&mut moved, Key::Space), DialogIntent::Cancelled);
-    // A confirmation that loses work opens on the button that cancels.
-    let danger = DialogKind::Confirm { danger: true };
-    assert_eq!(key(&mut open(danger), Key::Space), DialogIntent::Cancelled);
-    // An alert has one button: Tab keeps it; Escape cancels all the same.
-    let mut alert = open(DialogKind::Alert);
-    key(&mut alert, Key::Tab);
-    assert_eq!(key(&mut alert, Key::Enter), DialogIntent::Confirmed);
-    assert_eq!(key(&mut alert, Key::Escape), DialogIntent::Cancelled);
-    // In a prompt, Space types.
-    assert_eq!(
-        key(&mut open(DialogKind::Prompt), Key::Space),
-        DialogIntent::None
-    );
 }
 
 #[test]

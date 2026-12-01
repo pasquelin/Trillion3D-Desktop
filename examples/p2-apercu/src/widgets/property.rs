@@ -8,7 +8,7 @@
 //! readout of 56 points with digits of one width. A block of fields groups lines on the surface.
 
 use super::empty::{Align, draw_lines, lines_height};
-use super::{ButtonState, Cursor, Event, Intent, Look, Rect, ToolButton, paint};
+use super::{ButtonState, Event, Intent, Look, Rect, ToolButton, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
@@ -50,13 +50,6 @@ impl PropertyLine {
     /// How far the column of the actions reaches past the end of a row, in pixels.
     pub(crate) fn bleed(look: &Look) -> i64 {
         (look.control - look.glyph_row) / 2
-    }
-
-    /// Whether `name` (with a glyph before it if `icon`) is cut in the column of the name: its
-    /// whole name is then for a tooltip.
-    pub(crate) fn label_cut(&self, text: &Text, look: &Look, name: &str, icon: bool) -> bool {
-        let glyph = icon.then_some(look.glyph_row);
-        text.width(look.menu_style, name) > self.label_room(look, glyph)
     }
 
     /// The room of the name in the column of the name, after a glyph of `glyph` pixels if any:
@@ -173,11 +166,6 @@ impl ResetButton {
     pub(crate) fn event(&mut self, event: Event<'_>, rect: Rect, differs: bool) -> Intent {
         self.state.disabled = !differs;
         self.state.event(event, rect)
-    }
-
-    /// What the pointer looks like over it.
-    pub(crate) fn cursor(&self) -> Cursor {
-        self.state.cursor()
     }
 
     /// Whether it shows as under the pointer.
@@ -312,11 +300,6 @@ impl AlertLine {
     ) -> Intent {
         let (_, button) = Self::parts(text, look, row, action);
         self.button.event(event, button)
-    }
-
-    /// What the pointer looks like over its button.
-    pub(crate) fn cursor(&self) -> Cursor {
-        self.button.cursor()
     }
 
     /// Draws the line at `row`: `words` in the color of danger, the button of `action`.

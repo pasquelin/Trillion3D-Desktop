@@ -47,7 +47,8 @@ impl Pointer {
         self.hover
     }
 
-    /// Whether the main button is down on it.
+    /// Whether the main button is down on it: the tests read it.
+    #[cfg(test)]
     pub(crate) fn is_down(&self) -> bool {
         self.down
     }

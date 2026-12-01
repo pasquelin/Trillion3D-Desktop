@@ -34,11 +34,6 @@ pub(super) fn opens_at(event: Event<'_>, rect: Rect) -> bool {
 }
 
 impl MenuButton {
-    /// What the pointer looks like over it: the hand, or not allowed when it cannot be played.
-    pub(crate) fn cursor(&self) -> super::Cursor {
-        self.button.cursor()
-    }
-
     /// Whether its menu is open.
     pub(crate) fn is_open(&self) -> bool {
         self.menu.is_open()
@@ -164,21 +159,9 @@ impl MenuButton {
         self.draw_words(canvas, (text, look), rect, (None, label, look.text));
     }
 
-    /// Draws the button at `rect` with `label` flat, as a button of the title bar (the choice of
-    /// the project in the header): clear at rest, its word muted; under the pointer, held or open,
-    /// on the raised surface let through, its word in the color of text.
-    pub(crate) fn draw_flat(
-        &self,
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        rect: Rect,
-        label: &str,
-    ) {
-        self.draw_flat_with(canvas, (text, look), rect, (None, label));
-    }
-
-    /// Draws the button at `rect` flat as [`Self::draw_flat`] does, `icon` before `label` if
-    /// given, in the ink of the word.
+    /// Draws the button at `rect` flat, as a button of the title bar (the choice of the project in
+    /// the header), `icon` before `label` if given: clear at rest, its word muted; under the
+    /// pointer, held or open, on the raised surface let through, its word in the color of text.
     pub(crate) fn draw_flat_with(
         &self,
         canvas: &mut Canvas,

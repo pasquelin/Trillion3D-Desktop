@@ -111,7 +111,7 @@ impl ColumnHead {
 
     /// The left and the width of each column shown across `rect`: the head and the rows it
     /// stands over share them.
-    pub(crate) fn spans(columns: &[Column<'_>], rect: Rect) -> [Option<(i64, i64)>; MAX_COLUMNS] {
+    pub(crate) fn spans(columns: &[Column<'_>], rect: Rect) -> Spans {
         let (shown, others) = Self::shown(columns, rect.w);
         let mut spans = [None; MAX_COLUMNS];
         let mut x = rect.x;
@@ -131,7 +131,7 @@ impl ColumnHead {
     }
 
     /// The title under `x`, of the columns at `spans`.
-    fn column_at(spans: &[Option<(i64, i64)>; MAX_COLUMNS], x: f32) -> Option<usize> {
+    fn column_at(spans: &Spans, x: f32) -> Option<usize> {
         spans.iter().position(|span| {
             span.is_some_and(|(left, width)| x >= left as f32 && x < (left + width) as f32)
         })
@@ -197,7 +197,7 @@ impl ColumnHead {
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
-        (columns, spans): (&[Column<'_>], &[Option<(i64, i64)>; MAX_COLUMNS]),
+        (columns, spans): (&[Column<'_>], &Spans),
     ) {
         let style = look.menu_style;
         let top = text.centred(style, rect.y, rect.h);
@@ -375,3 +375,6 @@ impl Table {
 
 /// Fixed (format): the columns a table holds at most.
 const MAX_COLUMNS: usize = 16;
+
+/// The left and the width of each column shown, none for a column hidden.
+pub(crate) type Spans = [Option<(i64, i64)>; MAX_COLUMNS];

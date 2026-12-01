@@ -331,7 +331,6 @@ fn each_weight_has_its_design_and_sections_are_in_capitals() {
     let Some(text) = system_text(2.0) else {
         return;
     };
-    assert!(text.exact_weights());
     for (lighter, heavier) in [(Style::Row, Style::Button), (Style::Body, Style::Title)] {
         let mut light = canvas(400, 60, BLACK);
         let mut heavy = canvas(400, 60, BLACK);

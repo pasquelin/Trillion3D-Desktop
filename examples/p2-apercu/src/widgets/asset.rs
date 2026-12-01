@@ -10,7 +10,7 @@
 //! the host gives its words, a line that asks the box of files of the system: the search never
 //! hides it.
 
-use super::combo::{Finds, Found};
+use super::found::{Finds, Found};
 use super::menu::{Lines, Menu, MenuEntry, MenuItem};
 use super::pointer::Pointer;
 use super::surface::Surface;
@@ -150,7 +150,8 @@ impl AssetField {
         self.browse = words;
     }
 
-    /// Whether its list is open.
+    /// Whether its list is open: the tests read it.
+    #[cfg(test)]
     pub(crate) fn is_open(&self) -> bool {
         self.list.is_open()
     }

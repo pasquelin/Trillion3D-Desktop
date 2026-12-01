@@ -202,8 +202,6 @@ pub(crate) struct Tiles {
 /// How tiles lie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TileLay {
-    /// Lines with a tile, a title and a sentence.
-    Lines,
     /// A grid of tiles of the side given, their name under them.
     Grid(i64),
     /// A row of square cards of the side given (the templates of a new document): each a field
@@ -213,11 +211,10 @@ pub(crate) enum TileLay {
 
 impl TileLay {
     /// The side of a tile across, and the space between two, of a lay in rows and columns.
-    fn cell(self, look: &Look) -> Option<(i64, i64)> {
+    fn cell(self, look: &Look) -> (i64, i64) {
         match self {
-            Self::Lines => None,
-            Self::Grid(side) => Some((side, look.gap)),
-            Self::Cards(side) => Some((side, look.card.1)),
+            Self::Grid(side) => (side, look.gap),
+            Self::Cards(side) => (side, look.card.1),
         }
     }
 }
@@ -246,18 +243,15 @@ impl Tiles {
 
     /// The columns of a lay in `rect`.
     fn columns(look: &Look, lay: TileLay, rect: Rect) -> usize {
-        match lay.cell(look) {
-            None => 1,
-            Some((side, space)) => usize::try_from((rect.w + space) / (side + space).max(1))
-                .unwrap_or(1)
-                .max(1),
-        }
+        let (side, space) = lay.cell(look);
+        usize::try_from((rect.w + space) / (side + space).max(1))
+            .unwrap_or(1)
+            .max(1)
     }
 
     /// The height of a line of tiles of a lay, and the pixels from its top to the top of the next.
     fn heights(text: &Text, look: &Look, lay: TileLay) -> (i64, i64) {
         match lay {
-            TileLay::Lines => (look.tile_row, look.tile_row),
             TileLay::Grid(side) => {
                 let height = side + look.gap / 2 + text.line_height(Style::Row);
                 (height, height + look.gap)
@@ -282,10 +276,8 @@ impl Tiles {
         );
         let (height, pitch) = Self::heights(text, look, lay);
         let y = rect.y + row * pitch - offset;
-        match lay.cell(look) {
-            None => Rect::new(rect.x, y, rect.w, height),
-            Some((side, space)) => Rect::new(rect.x + column * (side + space), y, side, height),
-        }
+        let (side, space) = lay.cell(look);
+        Rect::new(rect.x + column * (side + space), y, side, height)
     }
 
     /// The lines of `count` tiles in `rect` scrolled by `offset`, as many tiles to a line as fit.
@@ -313,32 +305,13 @@ impl Tiles {
         point: (f32, f32),
     ) -> Option<usize> {
         let line = Self::lines(text, look, (rect, offset), (lay, count)).at(point)?;
-        let column = match lay.cell(look) {
-            None => 0.0,
-            Some((side, space)) => {
-                ((point.0 - rect.x as f32) / (side + space).max(1) as f32).floor()
-            }
-        };
+        let (side, space) = lay.cell(look);
+        let column = ((point.0 - rect.x as f32) / (side + space).max(1) as f32).floor();
         let columns = Self::columns(look, lay, rect);
         let column = (column >= 0.0 && column < columns as f32).then_some(column as usize)?;
         let index = line.saturating_mul(columns).saturating_add(column);
         (index < count && Self::place(text, look, (rect, offset), lay, index).contains(point))
             .then_some(index)
-    }
-
-    /// The offset that brings the tile chosen wholly into view, of `count` in `rect` scrolled by
-    /// `offset`, moving as little as it can: the caller's offset after a key chose a tile.
-    pub(crate) fn revealed(
-        &self,
-        (text, look): (&Text, &Look),
-        (rect, offset): (Rect, i64),
-        (lay, count): (TileLay, usize),
-    ) -> i64 {
-        let lines = Self::lines(text, look, (rect, offset), (lay, count));
-        match self.chosen.filter(|index| *index < count) {
-            Some(index) => lines.reveal(index / Self::columns(look, lay, rect)),
-            None => lines.within(),
-        }
     }
 
     /// Takes `event` for `count` tiles in `rect` scrolled by `offset`.
@@ -436,7 +409,6 @@ impl Tiles {
                 _ => None,
             };
             match lay {
-                TileLay::Lines => draw_tile_line(canvas, (text, look), place, spec, chosen),
                 TileLay::Grid(side) => {
                     draw_ground(canvas, look, place, (chosen, self.hover == Some(index)));
                     Self::draw_cell(canvas, (text, look), (place, side), spec, field)

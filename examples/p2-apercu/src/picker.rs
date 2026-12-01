@@ -112,14 +112,23 @@ impl PickerWindow {
     }
 
     /// Takes `event` of its window, in its pixels: whether it asks to close (a button of its head,
-    /// where the system draws none); else the event in the pixels of its content, for the field.
+    /// where the system draws none); else the event in the pixels of its content, for the field,
+    /// which says whether its content changed ([`Self::content_changed`]). Drawn again only when
+    /// its head or its content changed.
     pub(crate) fn event<'a>(&mut self, event: Event<'a>, look: &Look) -> Option<Event<'a>> {
-        self.pane.stale = true;
         let width = self.pane.bounds().w;
-        if self.head.event(event, look, width) == Some(WindowButton::Close) {
+        let before = self.head;
+        let asked = self.head.event(event, look, width);
+        self.pane.stale |= self.head != before;
+        if asked == Some(WindowButton::Close) {
             return None;
         }
         Some(under_head(event, WindowHead::height(look) as f32))
+    }
+
+    /// What its content shows changed: it is drawn again.
+    pub(crate) fn content_changed(&mut self, changed: bool) {
+        self.pane.stale |= changed;
     }
 
     /// What the pointer looks like over `point` of its head, in its pixels: the hand over a

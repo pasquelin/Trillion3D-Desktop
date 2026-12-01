@@ -16,8 +16,6 @@ pub(crate) enum ButtonKind {
     Neutral,
     /// In the accent: the main action of a form.
     Primary,
-    /// In the color of danger: an action that destroys or cannot be undone.
-    Danger,
 }
 
 /// Where a button of a glyph sits: it sets its size and the size of its glyph.
@@ -29,9 +27,6 @@ pub(crate) enum ToolHost {
     Header,
     /// A row of a list: smaller, a glyph of 14.
     Row,
-    /// A rail of panels, and what lines up with it (the full screen at the end of the head of the
-    /// window): 36 points, a glyph of 22.
-    Rail,
 }
 
 /// The state of a button, kept by the caller.
@@ -105,8 +100,6 @@ impl Button {
             (ButtonKind::Neutral, true) => (look.elevated, look.text),
             (ButtonKind::Primary, false) => (look.accent, look.accent_content),
             (ButtonKind::Primary, true) => (look.accent_hover, look.accent_content),
-            (ButtonKind::Danger, false) => (look.danger, look.accent_content),
-            (ButtonKind::Danger, true) => (look.danger_hover, look.accent_content),
         };
         paint::rounded(
             canvas,
@@ -139,7 +132,6 @@ impl ToolButton {
             ToolHost::Bar => (look.control, look.glyph_bar),
             ToolHost::Header => (look.control, look.glyph_row),
             ToolHost::Row => (look.control_inline, look.glyph_row),
-            ToolHost::Rail => look.rail_button,
         }
     }
 
@@ -147,21 +139,6 @@ impl ToolButton {
     pub(crate) fn rect(look: &Look, host: ToolHost, (x, y): (i64, i64)) -> Rect {
         let (side, _) = Self::sizes(look, host);
         Rect::new(x, y, side, side)
-    }
-
-    /// What the pointer looks like over `point` for the buttons at `host` whose tops left are
-    /// `buttons` (with whether each cannot be played): the hand over one, not allowed over one
-    /// greyed, the arrow between them (a rail, a row of buttons laid by its host).
-    pub(crate) fn cursor_at(
-        look: &Look,
-        host: ToolHost,
-        buttons: &[((i64, i64), bool)],
-        point: (f32, f32),
-    ) -> Cursor {
-        buttons
-            .iter()
-            .find(|(at, _)| Self::rect(look, host, *at).contains(point))
-            .map_or(Cursor::Default, |(_, disabled)| Cursor::hand(*disabled))
     }
 
     /// Draws the button of `icon` at `host` with its top left at `x`, `y`: at rest clear and
