@@ -561,10 +561,19 @@ fn the_reserve_keeps_its_count_after_panics() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// Runs one task that returns on `me`, and waits for it: it reads done.
+fn one_returning_task(scheduler: &Scheduler, me: &mut AttachedThread) -> Result<(), TaskError> {
+    let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_| {}))?;
+    assert!(!pump_caught(me));
+    assert_eq!(me.wait_task(handle), Ok(WaitReport::Done));
+    Ok(())
+}
+
 /// CR2: the smallest reserve of boxed slots — A panics; the slots that follow it in the free
 /// list, first come first served, each take a task that returns; then B takes A's slot and
-/// panics: the wait for A reads `task.outcome_lost`, the wait for B `task.task_panicked`; C,
-/// which returns after B's panic, reads done.
+/// panics: the wait for A reads `task.outcome_lost`, the wait for B `task.task_panicked`. Then
+/// as many tasks that return, each waited for, bring B's slot back to the head of the free list:
+/// C takes it and reads done, the mark B left there notwithstanding.
 #[test]
 fn outcome_of_a_panic_overwritten_reads_outcome_lost() {
     within(|| {
@@ -572,15 +581,15 @@ fn outcome_of_a_panic_overwritten_reads_outcome_lost() {
         let first = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), panicking())?;
         assert!(pump_caught(&mut me), "A did not panic");
         for _ in 1..SLOTS {
-            let between =
-                scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_| {}))?;
-            assert!(!pump_caught(&mut me));
-            assert_eq!(me.wait_task(between), Ok(WaitReport::Done));
+            one_returning_task(&scheduler, &mut me)?;
         }
         let second = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), panicking())?;
         assert!(pump_caught(&mut me), "B did not panic");
         assert_eq!(me.wait_task(first), Err(TaskError::OutcomeLost));
         assert_eq!(me.wait_task(second), Err(TaskError::TaskPanicked));
+        for _ in 1..SLOTS {
+            one_returning_task(&scheduler, &mut me)?;
+        }
         let third = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_| {}))?;
         assert!(!pump_caught(&mut me));
         assert_eq!(me.wait_task(third), Ok(WaitReport::Done));
