@@ -42,9 +42,10 @@ Without the option nothing is written and nothing allocated.
 ## What it shows
 
 - **The header** (`src/shell.rs`): the mark, and at its end the readout of the engine, as the web
-  editor's (« 96 FPS · RAM 180 Mio »: the rate of the last image, one second over the time
-  between it and the image before it, never an average, read again every period, 200 ms by
-  default, `--readout-period`; then the memory the program holds. After a period without an
+  editor's (« 96 FPS · RAM 180 Mio »: the rate of each image, written on that image, one second
+  over the time between it and the image before it, never an average; then the memory the program
+  holds, read again once a period while images are drawn, 200 ms by default,
+  `--readout-period`. After a period without an
   image, the editor drawing nothing at rest, and for an image whose image before it is older than
   a period (a pause, not the time of an image), the rate is not shown at all, the memory alone
   (« RAM 180 Mio »; the web editor shows « – FPS »); the readout ends where it always ends, so

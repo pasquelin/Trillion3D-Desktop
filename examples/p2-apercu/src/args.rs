@@ -29,9 +29,10 @@ const DEFAULT_ZOOM: f64 = 1.0;
 /// Default: the folder of the project the files show, the sample beside the preview.
 const DEFAULT_PROJECT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sample-project");
 
-/// Default: how often the readout of the header is worked out again while images are drawn, in
-/// milliseconds: the figure moves as a person sees a rate move; past one period without an
-/// image, the rate leaves the readout.
+/// Default: the period of the readout of the header, in milliseconds: how often the memory it
+/// shows is read again while images are drawn (the rate is written at each image); and the
+/// longest time between two images that is still the time of an image: past one period without
+/// an image, the rate leaves the readout.
 const DEFAULT_READOUT_PERIOD_MS: f64 = 200.0;
 
 /// The help the preview prints for `--help`.
@@ -88,11 +89,11 @@ Options:
                      code 0 if every check passed); the mouse and keys of a person are ignored
                      meanwhile
   --readout-period <ms>
-                     how often the readout of the header (memory, and the images a second of
-                     the last image: one second over the time since the image before it, no
-                     average) is read again while images are drawn (default 200); after a
-                     period without an image, or an image after a pause longer than it, the
-                     memory alone
+                     the period of the readout of the header (default 200): its memory is
+                     read again once a period while images are drawn, its images a second
+                     written at each image (one second over the time since the image before
+                     it, no average); after a period without an image, or for an image after
+                     a pause longer than it, the memory alone
   --events-log <path>
                      write to <path> one line a fact, the milliseconds since the opening first:
                      each event a window gets from the system, each row of the bar of menus the
@@ -158,7 +159,8 @@ pub(crate) struct Options {
     pub(crate) panels: Vec<crate::session::PanelId>,
     /// Where the journal of the events is written, if it is.
     pub(crate) events_log: Option<PathBuf>,
-    /// How often the readout of the header is worked out again, in milliseconds.
+    /// The period of the readout of the header, in milliseconds: how often its memory is read,
+    /// and the longest time between two images that is not a pause.
     pub(crate) readout_period_ms: f64,
     /// Whether what floats is drawn in a window that lets what is under it show.
     pub(crate) floating_transparent: bool,
