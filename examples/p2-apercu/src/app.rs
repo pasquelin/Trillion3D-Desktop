@@ -533,6 +533,9 @@ struct Running {
     /// Whether a window of the editor lost the focus since the last turn of the loop: whether
     /// the application is still the active one is read again.
     focus_lost: bool,
+    /// The level of what a control opened that lost the focus since the last turn of the loop:
+    /// it closes unless the focus went to the other level (a list to its submenu, or back).
+    surface_focus_lost: Option<widgets::Level>,
     /// The window of the editor that last said it took the focus, while it holds it.
     focused: Option<WindowId>,
     /// The bars of tools over the view, and the bar the pointer was over, if one.
@@ -2555,10 +2558,12 @@ impl Running {
         Some(((rect.x + rect.w / 2) as f64, (rect.y + rect.h / 2) as f64))
     }
 
-    /// Whether a window of the editor has the focus: the application is the active one.
+    /// Whether a window of the editor has the focus: the application is the active one. A list
+    /// and its submenu count, each a window of its own: a click on a line of a submenu gives its
+    /// window the focus, the main window losing it.
     fn active(&self) -> bool {
         self.window.has_focus()
-            || self.surface.has_focus()
+            || surfaces_hold_focus(self.surface.has_focus(), self.sub_surface.has_focus())
             || self
                 .picker
                 .as_ref()
@@ -4447,6 +4452,7 @@ impl App {
             tip_surface: SurfaceHost::quiet(self.options.unattended()),
             quiet: self.options.unattended(),
             focus_lost: false,
+            surface_focus_lost: None,
             focused: None,
             tools: ViewTools::new(),
             over_tools: None,
@@ -5437,13 +5443,15 @@ impl App {
                     }
                 }
             },
-            // A surface that took the focus (a picker) closes when it loses it: to another
-            // application, or to the window that opened it, where a press closes it anyway. A
-            // list never takes the focus: its window keeps it.
+            // A surface that took the focus (a picker, a list or a submenu clicked) closes when it
+            // loses it: to another application, or to the window that opened it, where a press
+            // closes it anyway. Not when it goes from a list to its submenu, or back: each is a
+            // window of its own, and a click on the other takes the focus from it. Read once the
+            // events of the turn are given, the other having taken it by then.
             WindowEvent::Focused(true) => running.host(level).focused = true,
             WindowEvent::Focused(false) if running.host(level).focused => {
                 running.host(level).focused = false;
-                running.give_surface(level, widgets::Event::FocusLost);
+                running.surface_focus_lost = Some(level);
             }
             _ => {}
         }
@@ -7243,6 +7251,14 @@ impl ApplicationHandler<Wake> for App {
         {
             running.leave();
         }
+        // What a control opened lost the focus: it closes, unless its list or its submenu has
+        // it now.
+        if let Some(running) = self.running.as_mut()
+            && let Some(level) = running.surface_focus_lost.take()
+            && !surfaces_hold_focus(running.surface.has_focus(), running.sub_surface.has_focus())
+        {
+            running.give_surface(level, widgets::Event::FocusLost);
+        }
         // The question asked is shown by the system; its answer is read when it comes.
         if let Some(running) = self.running.as_mut() {
             running.follow_question(testing);
@@ -7482,6 +7498,12 @@ fn control_key(logical: &Key, mods: widgets::Mods) -> Option<widgets::Key> {
 /// for images one after another; never for a window that shows nothing.
 fn wants_image(woken: bool, live: bool, showing: bool) -> bool {
     showing && (woken || live)
+}
+
+/// Whether what a control opened over the content holds the focus of the application: its list
+/// (`list`), or the submenu of a line of it (`sub`), each in a window of its own.
+fn surfaces_hold_focus(list: bool, sub: bool) -> bool {
+    list || sub
 }
 
 /// Whether an image is asked only to write the readout again: its period ended at `now`
@@ -7882,6 +7904,20 @@ mod tests {
             "a world that moves asks them all"
         );
         assert!(!wants_image(true, true, false), "never for a window hidden");
+    }
+
+    #[test]
+    fn a_click_in_a_submenu_keeps_the_menu_open_though_its_window_takes_the_focus() {
+        // The path of a click on a line of a submenu, each level a window of its own: the main
+        // window (or the list, if it was clicked) loses the focus, the submenu's takes it. The
+        // editor is still the active application, and the menu stays open for the release that
+        // plays the line.
+        let (list_focused, sub_focused) = (false, true);
+        assert!(surfaces_hold_focus(list_focused, sub_focused));
+        // Back from the submenu to its list: the same.
+        assert!(surfaces_hold_focus(true, false));
+        // To another application, or to the main window: what was opened closes.
+        assert!(!surfaces_hold_focus(false, false));
     }
 
     #[test]
