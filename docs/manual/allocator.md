@@ -74,13 +74,16 @@ With `memory.allocator = auto`, iOS and iPadOS run on the system's allocator, wh
 neither reading: `readings_unavailable` stays empty there.
 
 The targets marked "unavailable" did not build the engine at all in version 3 before this
-rule; they build it now, without these two readings.
+rule. iOS, iPadOS, tvOS and visionOS, on their devices, build it now, without these two
+readings; the others are meant to, see below.
 
 **Version 2** (`memory.allocator = mimalloc_v2`, option `mimalloc-v2`) keeps its own rule:
 the version is read on every target but WebAssembly, and it has no statistics as JSON. With
 it, the few processors where one of the libraries under mimalloc builds nothing (`arm64ec`,
-`loongarch64`, ...) do not build the engine; version 3 builds them.
+`loongarch64`, ...) do not build the engine; version 3 is meant to build them.
 
-Windows on ARM, watchOS, the simulators and Mac Catalyst follow this rule but have not been
-compiled yet, in either version. When a version of the libraries builds the two readings on
-more targets, the engine is updated to read them there too.
+Windows on ARM, the PlayStation Vita, watchOS, the simulators, Mac Catalyst and the other
+processors follow this rule but have not been compiled yet, in either version. Two targets
+are not meant to build the engine at all: `nvptx64`, where mimalloc does not link, and
+`msp430`, where a library under mimalloc does not build. When a version of the libraries
+builds the two readings on more targets, the engine is updated to read them there too.
