@@ -757,6 +757,22 @@ impl Drop for ReturningKeeper<'_> {
     }
 }
 
+/// Runs the task `found` of the worker of `place`, then takes the look of the next turn, its band
+/// in hand: whether it leaves.
+#[inline(always)]
+fn runs_then_looks(
+    shared: &Shared,
+    slot: &super::ParticipantSlot,
+    place: usize,
+    turns: &mut Turns,
+    found: Found,
+) -> bool {
+    // Its band, which `run_found` keeps across the task for its count already.
+    let band = found.band;
+    run_found(shared, place, &mut turns.arena, &mut turns.stage, found);
+    ends_turn(shared, slot, place, Some(band))
+}
+
 /// The loop of turns of a worker, until it must leave; `turns`, what it keeps from one turn to
 /// the next.
 fn run_turns(
@@ -777,11 +793,12 @@ fn run_turns(
         if ends_turn(shared, slot, place, None) {
             break;
         }
-        while let Some(found) = turns.seeker.find(shared) {
+        if let Some(first) = turns.seeker.find(shared) {
             // The keeper of time that takes work hands the role over now, when a deadline is
             // left that nobody keeps — one it posed itself without a wake, after what was due,
             // as well — and only if it is not counted as searching at this moment: counted,
             // the chain of wakes sees to it (amendment 10 point 3, amendment 22 point 1).
+            // Settled at the first task of the turn: the next ones read none of it.
             let hands_over = core::mem::take(&mut turns.left_keeper)
                 && !turns.searching
                 && family == Family::Service;
@@ -794,12 +811,13 @@ fn run_turns(
             if hands_over {
                 hand_over_time(shared, place, false);
             }
-            // Its band, which `run_found` keeps across the task for its count already.
-            let band = found.band;
-            run_found(shared, place, &mut turns.arena, &mut turns.stage, found);
-            // The look of the next turn, right after the task, its band in hand.
-            if ends_turn(shared, slot, place, Some(band)) {
+            if runs_then_looks(shared, slot, place, turns, first) {
                 break 'turns;
+            }
+            while let Some(found) = turns.seeker.find(shared) {
+                if runs_then_looks(shared, slot, place, turns, found) {
+                    break 'turns;
+                }
             }
         }
         // Nothing found: it goes to rest. Once per rest, never per task.

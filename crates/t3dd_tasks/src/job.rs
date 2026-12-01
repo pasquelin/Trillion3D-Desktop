@@ -1030,6 +1030,27 @@ pub(crate) fn drop_left(shared: &Shared) {
     }
 }
 
+/// The job of `place`, put back after a step that answered `Continue`, is posted again — unless
+/// a stop that does not wait was written, whose walk of the places may have passed already
+/// (§3.13): the job put back, a barrier, then the stop read. Of the two barriers one comes
+/// first: the walk finds the job, or the step reads the stop and lets the job go itself. Out of
+/// line, so that a task that is no step pays nothing for it in the participant's loop.
+#[inline(never)]
+fn goes_on_unless_stopped(
+    shared: &Shared,
+    held: &JobPlace,
+    place: u32,
+    generation: u64,
+    tell: bool,
+) {
+    core::sync::atomic::fence(Ordering::SeqCst);
+    if shared.stopping.load(Ordering::Relaxed) {
+        let_go_at_the_stop(held);
+    } else {
+        requeue(shared, held, place, generation, tell);
+    }
+}
+
 /// A step that answered `Continue` reads the stop written: it does not post its job again, and
 /// takes it back from its place to let it go — what it guards gives its outcome as it drops —,
 /// unless the walk of the stop took it first; the place is left as that walk leaves it. Once per
@@ -1227,16 +1248,7 @@ pub(crate) fn run_step(
             match step {
                 JobStep::Continue => {
                     put_work(held, Work::Stepped(job));
-                    // Facing a stop that does not wait, whose walk of the places may have passed
-                    // already (§3.13): the job put back, a barrier, then the stop read. Of the
-                    // two barriers one comes first: the walk finds the job, or the step reads the
-                    // stop and lets the job go itself.
-                    core::sync::atomic::fence(Ordering::SeqCst);
-                    if shared.stopping.load(Ordering::Relaxed) {
-                        let_go_at_the_stop(held);
-                    } else {
-                        requeue(shared, held, place, generation, tell);
-                    }
+                    goes_on_unless_stopped(shared, held, place, generation, tell);
                 }
                 JobStep::Done => {
                     drop(job);
