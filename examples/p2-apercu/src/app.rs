@@ -4256,6 +4256,7 @@ impl Running {
             Hit::Name(_) | Hit::Scene => Cursor::Default,
             Hit::Act(_)
             | Hit::Fold(_)
+            | Hit::FoldAll(..)
             | Hit::LibraryKinds
             | Hit::Project
             | Hit::Tools(_)
@@ -5317,8 +5318,7 @@ impl App {
                     running.drag = Some(Drag::Edge(edge));
                     return;
                 }
-                if under.is_some() {
-                    running.ui.pressed = under;
+                if running.ui.press(at).is_some() {
                     running.layer_stale = true;
                     return;
                 }
@@ -5373,12 +5373,8 @@ impl App {
                     let action = picked.map_or(Action::ChooseNone, Action::Choose);
                     running.call(action, Source::Mouse);
                 }
-                let pressed = running.ui.pressed.take();
                 running.layer_stale = true;
-                if pressed.is_none() || pressed != running.ui.hovered {
-                    return;
-                }
-                if let Some(hit) = pressed {
+                if let Some(hit) = running.ui.release() {
                     play(running, hit);
                 }
             }
@@ -7082,6 +7078,9 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
         Hit::Project => (Label::ProjectSwitchHint, None, None),
         Hit::Act(action) => (action.label(), command::shortcut(action), None),
         Hit::Inert(_) => (Label::NotYet, None, None),
+        // Its word follows what a click does.
+        Hit::FoldAll(_, true) => (Label::FoldAll, None, None),
+        Hit::FoldAll(_, false) => (Label::UnfoldAll, None, None),
         // A control greyed for now: why.
         Hit::Refused(why) => (why, None, None),
         // A name cut in its column: its whole name.
@@ -7137,6 +7136,18 @@ fn play(running: &mut Running, hit: Hit) {
         Hit::LogShowAll => running.show_all_log(),
         Hit::Fold(fold) => {
             running.folds.toggle(fold);
+            running.layer_stale = true;
+        }
+        Hit::FoldAll(panel, _) => {
+            let mut places = panels::FoldPlaces {
+                folds: &mut running.folds,
+                shelves: &mut running.inputs.shelves,
+                editor: &running.session.editor,
+                entities: running.session.swarm.entities() > 0,
+            };
+            if let Some(action) = places.fold_all(panel) {
+                running.call(action, Source::Button);
+            }
             running.layer_stale = true;
         }
     }

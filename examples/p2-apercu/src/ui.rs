@@ -112,6 +112,9 @@ pub(crate) enum Hit {
     Act(Action),
     /// Folds or unfolds a section.
     Fold(Fold),
+    /// The button of the head of a panel that folds all it folds (its sections, its categories,
+    /// its branches) while one is open (`true`), else opens them all (`false`).
+    FoldAll(PanelId, bool),
     /// The tree of the scene: its rows, their eyes, its bar.
     Tree,
     /// The trail of folders at the foot of the content browser.
@@ -278,6 +281,19 @@ impl Ui {
             hovered: None,
             pressed: None,
         }
+    }
+
+    /// The button of the mouse goes down at `at`: the piece under it is held, if one.
+    pub(crate) fn press(&mut self, at: (f64, f64)) -> Option<Hit> {
+        self.pressed = self.at(at);
+        self.pressed
+    }
+
+    /// The button of the mouse comes up: the piece held, if it is still the one under the
+    /// pointer, is played.
+    pub(crate) fn release(&mut self) -> Option<Hit> {
+        let pressed = self.pressed.take();
+        pressed.filter(|_| pressed == self.hovered)
     }
 
     /// The layer is painted again: its pieces are noted again.
@@ -648,14 +664,16 @@ impl Paint<'_> {
     }
 
     /// The card of a panel at `rect` and its head (§3.1), the component of a head: its title, its
-    /// tools (a button the engine has not yet, `extra`, dim; the one that folds every section
-    /// when `fold`), the rule and the button that closes it, each button noted as the piece it
-    /// plays. The body under the head.
+    /// tools (a button the engine has not yet, `extra`, dim; the one that folds everything, when
+    /// the panel folds something, as `fold` says: two chevrons toward the middle while something
+    /// is open, apart when all is folded, greyed with its reason when nothing folds), the rule
+    /// and the button that closes it, each button noted as the piece it plays. The body under the
+    /// head.
     pub(crate) fn panel(
         &mut self,
         rect: Rect,
         (panel, title): (PanelId, Label),
-        fold: bool,
+        fold: Option<widgets::FoldShown>,
         extra: Option<Icon>,
     ) -> Rect {
         self.card(rect);
@@ -669,12 +687,21 @@ impl Paint<'_> {
             };
             (tool, Hit::Inert(0))
         });
-        let folding = fold.then(|| {
-            let all = Fold {
-                panel,
-                section: u8::MAX,
-            };
-            (widgets::Tool::new(Icon::Collapse), Hit::Fold(all))
+        let folding = fold.map(|shown| match shown {
+            widgets::FoldShown::Open => (
+                widgets::Tool::new(Icon::Collapse),
+                Hit::FoldAll(panel, true),
+            ),
+            widgets::FoldShown::Folded => {
+                (widgets::Tool::new(Icon::Expand), Hit::FoldAll(panel, false))
+            }
+            widgets::FoldShown::Bare => (
+                widgets::Tool {
+                    disabled: true,
+                    ..widgets::Tool::new(Icon::Collapse)
+                },
+                Hit::Refused(Label::NothingFolds),
+            ),
         });
         let mut tools = [widgets::Tool::new(Icon::Collapse); 2];
         let mut hits = [Hit::Inert(0); 2];

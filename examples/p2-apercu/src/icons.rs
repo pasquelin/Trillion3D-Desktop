@@ -32,6 +32,8 @@ pub(crate) enum Icon {
     Close,
     /// Fold all: two chevrons toward the middle.
     Collapse,
+    /// Open all: two chevrons away from the middle.
+    Expand,
     /// Search: a lens.
     Search,
     /// A closed branch.
@@ -225,10 +227,11 @@ pub(crate) enum Icon {
 impl Icon {
     /// Every icon, in order: the tests draw each.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 97] = [
+    pub(crate) const ALL: [Self; 98] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
+        Self::Expand,
         Self::Search,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -388,6 +391,10 @@ fn shapes(icon: Icon) -> &'static [Shape] {
         Icon::Collapse => &[
             Path(&[[7.0, 4.0], [12.0, 9.0], [17.0, 4.0]]),
             Path(&[[7.0, 20.0], [12.0, 15.0], [17.0, 20.0]]),
+        ],
+        Icon::Expand => &[
+            Path(&[[7.0, 9.0], [12.0, 4.0], [17.0, 9.0]]),
+            Path(&[[7.0, 15.0], [12.0, 20.0], [17.0, 15.0]]),
         ],
         Icon::Search => &[Ring([10.5, 10.5], 6.0), Path(&[[15.0, 15.0], [20.0, 20.0]])],
         // The upper layer a lozenge, the lower one its edge under it, stopped short of the lens.

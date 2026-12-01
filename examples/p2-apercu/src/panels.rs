@@ -25,8 +25,8 @@ use crate::theme;
 use crate::ui::{Fold, Hit, Paint, Rect, Tool};
 use crate::widgets::{
     Answer, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar, Button, ButtonKind,
-    ButtonState, Catalog, Column, ColumnHead, FACETS, Facet, FormField, FormKind, FormValue,
-    LogWords, Look, Models, Order, ScrolledTree, TileLay, TileSpec, ToolHost, TreeSpec,
+    ButtonState, Catalog, Column, ColumnHead, FACETS, Facet, FoldShown, FormField, FormKind,
+    FormValue, LogWords, Look, Models, Order, ScrolledTree, TileLay, TileSpec, ToolHost, TreeSpec,
 };
 
 /// The sections folded, per panel: a bit per section, set when folded.
@@ -73,15 +73,104 @@ impl Folds {
         self.folded[panel.index()] & (1 << section) == 0
     }
 
-    /// Folds or unfolds `fold`; the button of the line of title folds every section, or
-    /// unfolds them all when all are folded.
+    /// Folds or unfolds `fold`.
     pub(crate) fn toggle(&mut self, fold: Fold) {
-        let bits = &mut self.folded[fold.panel.index()];
-        if fold.section == u8::MAX {
-            *bits = if *bits == u16::MAX { 0 } else { u16::MAX };
+        self.folded[fold.panel.index()] ^= 1 << fold.section;
+    }
+
+    /// What the sections `shown` (a bit each) of `panel` show as a whole.
+    fn shown(&self, panel: PanelId, shown: u16) -> FoldShown {
+        if shown == 0 {
+            FoldShown::Bare
+        } else if self.folded[panel.index()] & shown == shown {
+            FoldShown::Folded
         } else {
-            *bits ^= 1 << fold.section;
+            FoldShown::Open
         }
+    }
+
+    /// Folds the sections `shown` of `panel` while one is open, else opens them all.
+    fn fold_all(&mut self, panel: PanelId, shown: u16) {
+        let bits = &mut self.folded[panel.index()];
+        if *bits & shown == shown {
+            *bits &= !shown;
+        } else {
+            *bits |= shown;
+        }
+    }
+}
+
+/// The first `count` sections from `first`, a bit each.
+const fn sections(first: u8, count: usize) -> u16 {
+    (((1_u32 << count) - 1) << first) as u16
+}
+
+/// The sections `panel` shows, a bit each, `chosen` when an entity is chosen: those the button of
+/// its head folds and opens; none for a panel with no sections.
+fn sections_of(panel: PanelId, chosen: bool) -> u16 {
+    match panel {
+        PanelId::Quality => sections(0, QUALITY_SECTIONS.len()),
+        PanelId::Generation => sections(0, GENERATION_SECTIONS.len()),
+        PanelId::GameMode => sections(0, GAME_GROUPS_FIRST as usize + CHARACTER_GROUPS.len()),
+        PanelId::Properties if chosen => sections(ENTITY_FIRST, ENTITY_SECTIONS.len()),
+        PanelId::Properties => sections(0, SCENE_SECTIONS.len()),
+        _ => 0,
+    }
+}
+
+/// Where what `panel` folds is kept, one place a panel: the sections of the panels that have
+/// some, the categories of the palette, the root of the tree of the scene.
+pub(crate) struct FoldPlaces<'a> {
+    pub(crate) folds: &'a mut Folds,
+    pub(crate) shelves: &'a mut crate::widgets::Shelves,
+    pub(crate) editor: &'a crate::session::Editor,
+    /// Whether the scene holds an entity: a branch under its root.
+    pub(crate) entities: bool,
+}
+
+impl FoldPlaces<'_> {
+    /// What the button of the head of `panel` that folds everything says.
+    pub(crate) fn shown(&self, panel: PanelId) -> FoldShown {
+        match panel {
+            PanelId::Palette => self.shelves.fold_shown(),
+            PanelId::SceneTree => scene_folds(self.editor, self.entities),
+            _ => section_folds(self.folds, panel, self.editor),
+        }
+    }
+
+    /// The button of the head of `panel` that folds everything, clicked: what folds is folded
+    /// while one is open, else all is opened; the root of the tree of the scene by its command,
+    /// given back to be called.
+    pub(crate) fn fold_all(&mut self, panel: PanelId) -> Option<Action> {
+        let shown = self.shown(panel);
+        match panel {
+            PanelId::Palette => self.shelves.fold_all(),
+            PanelId::SceneTree => {
+                return (shown != FoldShown::Bare)
+                    .then_some(Action::SceneOpen(shown == FoldShown::Folded));
+            }
+            _ => self
+                .folds
+                .fold_all(panel, sections_of(panel, self.editor.chosen.is_some())),
+        }
+        None
+    }
+}
+
+/// What the sections `panel` shows show as a whole, by `folds`.
+fn section_folds(folds: &Folds, panel: PanelId, editor: &crate::session::Editor) -> FoldShown {
+    folds.shown(panel, sections_of(panel, editor.chosen.is_some()))
+}
+
+/// What the tree of the scene shows: its root open or folded, nothing to fold without an entity
+/// (`entities`) under it.
+fn scene_folds(editor: &crate::session::Editor, entities: bool) -> FoldShown {
+    if !entities {
+        FoldShown::Bare
+    } else if scene_open(editor) {
+        FoldShown::Open
+    } else {
+        FoldShown::Folded
     }
 }
 
@@ -344,7 +433,7 @@ pub(crate) fn empty_panel(
     (panel, title): (PanelId, Label),
     (icon, sentence): (Icon, Label),
 ) {
-    let body = paint.panel(rect, (panel, title), false, None);
+    let body = paint.panel(rect, (panel, title), None, None);
     let look = paint.inputs.look;
     let words = paint.word(sentence);
     crate::widgets::EmptyState::draw(
@@ -394,7 +483,8 @@ pub(crate) fn quality(
     drawn: Option<(i64, i64)>,
 ) {
     let panel = PanelId::Quality;
-    let body = paint.panel(rect, (panel, Label::PanelQuality), true, None);
+    let shown = folds.shown(panel, sections_of(panel, false));
+    let body = paint.panel(rect, (panel, Label::PanelQuality), Some(shown), None);
     let area = Rect::new(
         body.x,
         body.y,
@@ -906,6 +996,9 @@ fn form(paint: &mut Paint<'_>, block: Rect, place: u8, offset: i64) {
 /// schema declares, here of example), the generation launched from the panel and how far it has
 /// got; at the foot, the button that generates. The engine generates nothing yet: the lists, the
 /// model and the button do nothing, and their tooltips say so.
+/// The sections of the panel of generation.
+const GENERATION_SECTIONS: [Label; 2] = [Label::GenModel, Label::GenParameters];
+
 pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
     let panel = PanelId::Generation;
     // Without a key in use, what stands in the way is said first, and nothing else is drawn.
@@ -921,7 +1014,8 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
         );
         return;
     }
-    let body = paint.panel(rect, (panel, Label::PanelGeneration), true, None);
+    let shown = folds.shown(panel, sections_of(panel, false));
+    let body = paint.panel(rect, (panel, Label::PanelGeneration), Some(shown), None);
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let gap = paint.p(theme::GAP);
@@ -941,7 +1035,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
         title_holds: true,
         headed: false,
     };
-    for (section, title) in (0..).zip([Label::GenModel, Label::GenParameters]) {
+    for (section, title) in (0..).zip(GENERATION_SECTIONS) {
         let open = folds.open(panel, section);
         if !lines.head(paint, (section, title, ""), open, None) {
             break;
@@ -1026,7 +1120,8 @@ impl Scroll {
 /// and their tooltips say so; the forms keep what is typed. It scrolls by `scroll`.
 pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll: &mut Scroll) {
     let panel = PanelId::GameMode;
-    let body = paint.panel(rect, (panel, Label::PanelGameMode), true, None);
+    let shown = folds.shown(panel, sections_of(panel, false));
+    let body = paint.panel(rect, (panel, Label::PanelGameMode), Some(shown), None);
     let area = Rect::new(
         body.x,
         body.y,
@@ -1351,7 +1446,13 @@ pub(crate) const PALETTE_CATEGORIES: usize = PALETTE.len();
 /// Paints the palette of what to place (§3.1 rule 5, `CategoryPanel`) at `rect`: its head, then
 /// the panel of categories (its search, a section per category, a line per thing).
 pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect) {
-    let body = paint.panel(rect, (PanelId::Palette, Label::PanelPlace), true, None);
+    let shown = paint.inputs.shelves.fold_shown();
+    let body = paint.panel(
+        rect,
+        (PanelId::Palette, Label::PanelPlace),
+        Some(shown),
+        None,
+    );
     paint.note(body, Hit::Shelves);
     let look = paint.inputs.look;
     let placeholder = paint.word(Label::Search);
@@ -1587,10 +1688,11 @@ pub(crate) fn tree(
     session: &mut Session,
     rows: &mut TreeRows,
 ) -> Result<(), String> {
+    let shown = scene_folds(&session.editor, session.swarm.entities() > 0);
     let body = paint.panel(
         rect,
         (PanelId::SceneTree, Label::PanelOutline),
-        true,
+        Some(shown),
         Some(Icon::FolderPlus),
     );
     let body = inline_bar(paint, body, BAR_SCENE, Icon::Filter);
@@ -1694,6 +1796,9 @@ const SCENE_SECTIONS: [(Label, Option<bool>); 7] = [
 /// The sections of the properties of an entity, in order, as the web editor's: the transform
 /// first, its name heading it; no line of its kind nor of its visibility (the eye of the outliner
 /// says it).
+/// The place of the first of them among the sections of the properties, after those of the scene.
+const ENTITY_FIRST: u8 = 8;
+
 const ENTITY_SECTIONS: [Label; 3] = [
     Label::SectionTransform,
     Label::SectionLook,
@@ -1714,7 +1819,13 @@ pub(crate) fn details(
     folds: &Folds,
     texts: &mut DetailTexts,
 ) {
-    let body = paint.panel(rect, (PanelId::Properties, Label::PanelDetails), true, None);
+    let shown = section_folds(folds, PanelId::Properties, &session.editor);
+    let body = paint.panel(
+        rect,
+        (PanelId::Properties, Label::PanelDetails),
+        Some(shown),
+        None,
+    );
     let body = details_search(paint, body);
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
@@ -1798,8 +1909,8 @@ pub(crate) fn details(
     let kind = EntityKind::of(values.kind);
     let entity = session.editor.chosen;
     for (section, title) in (0..).zip(ENTITY_SECTIONS) {
-        let open = folds.open(PanelId::Properties, section + 8);
-        if !lines.head(paint, (section + 8, title, ""), open, None) {
+        let open = folds.open(PanelId::Properties, section + ENTITY_FIRST);
+        if !lines.head(paint, (section + ENTITY_FIRST, title, ""), open, None) {
             return;
         }
         if !open {
@@ -3202,13 +3313,10 @@ mod tests {
         assert!(!folds.open(PanelId::Quality, QUALITY_DIAGNOSTIC));
         // The button of the head folds them all, then unfolds them.
         assert!(folds.open(PanelId::Quality, 0) && folds.open(PanelId::Quality, 1));
-        let all = Fold {
-            panel: PanelId::Quality,
-            section: u8::MAX,
-        };
-        folds.toggle(all);
+        let all = sections_of(PanelId::Quality, false);
+        folds.fold_all(PanelId::Quality, all);
         assert!(!folds.open(PanelId::Quality, 0) && !folds.open(PanelId::Quality, 1));
-        folds.toggle(all);
+        folds.fold_all(PanelId::Quality, all);
         assert!(folds.open(PanelId::Quality, 1));
     }
 
@@ -3561,6 +3669,179 @@ mod tests {
             times.push(image(&mut inputs, &mut ui));
         }
         times
+    }
+
+    /// A panel that carries the button that folds everything, and all it is painted with, at 2
+    /// pixels a point.
+    struct FoldBench {
+        text: crate::text::Text,
+        canvas: crate::canvas::Canvas,
+        ui: crate::ui::Ui,
+        inputs: crate::ui::Inputs,
+        host: crate::session::Host,
+        session: Session,
+        folds: Folds,
+        texts: DetailTexts,
+        scroll: Scroll,
+        rows: TreeRows,
+    }
+
+    /// The room of the panel, in pixels.
+    const BENCH: (u32, u32) = (900, 1500);
+
+    impl FoldBench {
+        fn new() -> Self {
+            let scale = 2.0;
+            let mut canvas =
+                crate::canvas::Canvas::with_capacity(crate::canvas::pixel_count(BENCH.0, BENCH.1));
+            canvas.resize(BENCH.0, BENCH.1);
+            let mut inputs = crate::ui::Inputs::new();
+            inputs.look = crate::widgets::Look::chart(scale);
+            let swarm = match crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(120)) {
+                Ok(swarm) => swarm,
+                Err(error) => panic!("a world: {error}"),
+            };
+            let (host, session) = match crate::session::Host::open(swarm, 120, 64) {
+                Ok(opened) => opened,
+                Err(error) => panic!("the registry: {error}"),
+            };
+            Self {
+                text: crate::widgets::test_kit::text(scale),
+                canvas,
+                ui: crate::ui::Ui::new(),
+                inputs,
+                host,
+                session,
+                folds: Folds::OPENING,
+                texts: DetailTexts::new(),
+                scroll: Scroll::default(),
+                rows: TreeRows::new(),
+            }
+        }
+
+        /// Paints `panel` again, whole, as the window paints its layer: its pieces noted again.
+        fn paint(&mut self, panel: PanelId) {
+            self.ui.begin_under();
+            let rect = Rect::new(0, 0, i64::from(BENCH.0), i64::from(BENCH.1));
+            let mut paint = Paint {
+                canvas: &mut self.canvas,
+                text: &self.text,
+                scale: 2.0,
+                language: Language::French,
+                ui: &mut self.ui,
+                inputs: &mut self.inputs,
+            };
+            match panel {
+                PanelId::Palette => palette(&mut paint, rect),
+                PanelId::SceneTree => {
+                    if let Err(error) = tree(&mut paint, rect, &mut self.session, &mut self.rows) {
+                        panic!("the tree: {error}");
+                    }
+                }
+                PanelId::Quality => {
+                    let state = (&self.session.samples, &self.folds, &mut self.scroll);
+                    quality(&mut paint, rect, state, None);
+                }
+                PanelId::Generation => generation(&mut paint, rect, &self.folds),
+                PanelId::GameMode => game_mode(&mut paint, rect, &self.folds, &mut self.scroll),
+                _ => details(
+                    &mut paint,
+                    rect,
+                    &mut self.session,
+                    &self.folds,
+                    &mut self.texts,
+                ),
+            }
+        }
+
+        /// Where the folds of the panels are kept.
+        fn places(&mut self) -> FoldPlaces<'_> {
+            FoldPlaces {
+                folds: &mut self.folds,
+                shelves: &mut self.inputs.shelves,
+                editor: &self.session.editor,
+                entities: self.session.swarm.entities() > 0,
+            }
+        }
+
+        /// The pointer brought to the middle of the button of the head of `panel` that folds
+        /// everything (`hit`), pressed, the layer painted again while it is held, then released
+        /// there, by the path of the window; what it plays applied as the window applies it (the
+        /// command of the root of the tree called and applied at the boundary), and the panel
+        /// painted again.
+        fn click(&mut self, panel: PanelId, hit: Hit) {
+            let Some(button) = self.ui.rect_of(hit) else {
+                panic!("{panel:?} shows {hit:?}");
+            };
+            let middle = (
+                (button.x + button.width / 2) as f64,
+                (button.y + button.height / 2) as f64,
+            );
+            self.ui.hovered = self.ui.at(middle);
+            assert_eq!(self.ui.press(middle), Some(hit), "{panel:?}");
+            self.paint(panel);
+            assert_eq!(self.ui.release(), Some(hit), "{panel:?}");
+            if let Some(action) = self.places().fold_all(panel) {
+                let (command, args) = action.request(false);
+                self.host.call(command, args);
+                self.host.boundary(&mut self.session);
+            }
+            self.paint(panel);
+        }
+    }
+
+    /// In each panel that carries it, the button of the head that folds everything: a press and
+    /// a release in its middle leave nothing open (the sections, the categories of the palette,
+    /// the root of the tree of the scene) and change the image of the panel; its glyph and its
+    /// word turn to opening; a second click opens everything again.
+    #[test]
+    fn the_button_that_folds_everything_folds_then_opens_each_panel() {
+        for panel in [
+            PanelId::Palette,
+            PanelId::SceneTree,
+            PanelId::Quality,
+            PanelId::Generation,
+            PanelId::GameMode,
+            PanelId::Properties,
+        ] {
+            let mut bench = FoldBench::new();
+            bench.paint(panel);
+            assert_eq!(bench.places().shown(panel), FoldShown::Open, "{panel:?}");
+            let before = bench.canvas.bytes().to_vec();
+            bench.click(panel, Hit::FoldAll(panel, true));
+            assert_eq!(bench.places().shown(panel), FoldShown::Folded, "{panel:?}");
+            let sections = sections_of(panel, false);
+            assert!(
+                (0..16)
+                    .all(|section| sections & (1 << section) == 0
+                        || !bench.folds.open(panel, section)),
+                "{panel:?}: a section open"
+            );
+            assert!(bench.canvas.bytes() != before, "{panel:?}: the same image");
+            assert!(bench.ui.rect_of(Hit::FoldAll(panel, true)).is_none());
+            bench.click(panel, Hit::FoldAll(panel, false));
+            assert_eq!(bench.places().shown(panel), FoldShown::Open, "{panel:?}");
+            assert!(
+                (0..16)
+                    .all(|section| sections & (1 << section) == 0
+                        || bench.folds.open(panel, section)),
+                "{panel:?}: a section still folded"
+            );
+        }
+    }
+
+    /// Sections folded one by one until none is open: the button opens them all at one click.
+    #[test]
+    fn sections_folded_one_by_one_open_again_at_one_click() {
+        let mut folds = Folds::OPENING;
+        let panel = PanelId::Properties;
+        let shown = sections_of(panel, false);
+        for section in 0..2 {
+            folds.toggle(Fold { panel, section });
+        }
+        assert_eq!(folds.shown(panel, shown), FoldShown::Folded);
+        folds.fold_all(panel, shown);
+        assert!((0..SCENE_SECTIONS.len() as u8).all(|section| folds.open(panel, section)));
     }
 
     #[test]

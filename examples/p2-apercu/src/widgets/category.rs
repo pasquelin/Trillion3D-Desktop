@@ -18,6 +18,7 @@ use super::found::{Searched, digest, holds, searches};
 use super::menu::{Lines, MenuEntry, MenuItem};
 use super::paint;
 use super::scroll::{Scroller, bounded, revealed};
+use super::section::FoldShown;
 use super::surface::Surface;
 use super::tile::{draw_greyed_line, draw_tile_line};
 use super::{
@@ -329,6 +330,22 @@ impl Shelves {
     /// Whether a search is on.
     fn searching(&self) -> bool {
         searches(self.search.text())
+    }
+
+    /// What its categories show as a whole: what the button of the head of its panel that folds
+    /// everything says.
+    pub(crate) fn fold_shown(&self) -> FoldShown {
+        FoldShown::of(&self.heads)
+    }
+
+    /// Folds every category while one is open, else opens them all: the button of the head of its
+    /// panel.
+    pub(crate) fn fold_all(&mut self) {
+        let open = self.fold_shown() != FoldShown::Open;
+        for head in &mut self.heads {
+            head.open = open;
+        }
+        self.folds = self.folds.wrapping_add(1);
     }
 
     /// Whether the category `category` shows its things.

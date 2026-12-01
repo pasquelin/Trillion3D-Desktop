@@ -177,7 +177,7 @@ pub(crate) use property::{
 pub(crate) use rename::{NameEdit, NameIntent};
 pub(crate) use sash::{Sash, SashAxis, SashSpec};
 pub(crate) use scroll::{ScrollBar, ScrollShown};
-pub(crate) use section::{SectionHead, SectionSpec};
+pub(crate) use section::{FoldShown, SectionHead, SectionSpec};
 pub(crate) use select::Select;
 pub(crate) use setting::SettingLine;
 pub(crate) use slider::{Slider, SliderSpec};

@@ -22,6 +22,31 @@ pub(crate) struct SectionSpec<'a> {
     pub(crate) enable: Option<bool>,
 }
 
+/// What the sections, the categories or the branches of a panel show as a whole: what the button
+/// of its head that folds everything says, and does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FoldShown {
+    /// One at least is open: a click folds them all.
+    Open,
+    /// All are folded: a click opens them all.
+    Folded,
+    /// Nothing folds: the button is greyed, saying why.
+    Bare,
+}
+
+impl FoldShown {
+    /// What `heads` show as a whole.
+    pub(crate) fn of(heads: &[SectionHead]) -> Self {
+        if heads.is_empty() {
+            Self::Bare
+        } else if heads.iter().any(|head| head.open) {
+            Self::Open
+        } else {
+            Self::Folded
+        }
+    }
+}
+
 /// The state of the head of a section, kept by the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SectionHead {
