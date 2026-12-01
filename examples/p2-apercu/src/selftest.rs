@@ -172,7 +172,8 @@ pub(crate) enum Gesture {
     OpenList(&'static str),
     /// Presses the window of settings away from its controls, on the title of its page.
     PressAway,
-    /// Clicks the line of this rank of the list open in its surface.
+    /// Clicks the line of this rank of the list open in its surface (in the menu of the project,
+    /// its rules counted).
     ChooseInSurface(usize),
     /// Clicks the swatch of the field of the colour of the actor chosen: its picker opens.
     Swatch,
@@ -1151,8 +1152,10 @@ impl SelfTest {
                 Gesture::ClickPiece(Hit::Project),
                 Expect::Surface(Some(Owner::Project)),
             ),
+            // A line of the menu of the project by its place among its lines and rules: the
+            // project open, a rule, closing, a rule, then making one.
             step(
-                Gesture::ChooseInSurface(3),
+                Gesture::ChooseInSurface(4),
                 Expect::Window(WindowKind::NewDocument, true),
             ),
             step(
@@ -1165,7 +1168,7 @@ impl SelfTest {
                 Gesture::ClickPiece(Hit::Project),
                 Expect::Surface(Some(Owner::Project)),
             ),
-            step(Gesture::ChooseInSurface(4), Expect::Picking(true)),
+            step(Gesture::ChooseInSurface(5), Expect::Picking(true)),
             step(
                 Gesture::FileBox(Some("Projects/Rivage")),
                 Expect::Recent("Rivage"),

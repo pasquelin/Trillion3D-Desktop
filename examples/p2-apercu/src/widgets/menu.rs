@@ -481,6 +481,20 @@ impl Menu {
             .map(|(index, _, row)| (index, row))
     }
 
+    /// Where the line `index` of the list of `lines` lies in its surface, `size` large, if it is
+    /// seen there (the self-test points at it).
+    pub(crate) fn line_rect<L: Lines + ?Sized>(
+        &self,
+        look: &Look,
+        lines: &L,
+        (size, index): ((i64, i64), usize),
+    ) -> Option<Rect> {
+        let view = self.view(look, lines, Rect::new(0, 0, size.0, size.1));
+        seen(look, lines, view)
+            .find(|(at, ..)| *at == index)
+            .map(|(.., row)| row)
+    }
+
     /// Whether it is open.
     pub(crate) fn is_open(&self) -> bool {
         self.anchor.is_some()

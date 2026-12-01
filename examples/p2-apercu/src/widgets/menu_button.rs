@@ -127,6 +127,16 @@ impl MenuButton {
         self.menu.cursor_at((level, look), lines, at)
     }
 
+    /// Where the line `index` of its open menu of `lines` lies in its surface, `size` large.
+    pub(crate) fn line_rect<L: Lines + ?Sized>(
+        &self,
+        look: &Look,
+        lines: &L,
+        at: ((i64, i64), usize),
+    ) -> Option<Rect> {
+        self.menu.line_rect(look, lines, at)
+    }
+
     /// Takes `event`, in the pixels of the surface of `level` (`size` large).
     pub(crate) fn event_surface<L: Lines + ?Sized>(
         &mut self,

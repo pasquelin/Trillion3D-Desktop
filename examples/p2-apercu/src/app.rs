@@ -6111,12 +6111,29 @@ impl App {
                     return Err("no surface open".to_owned());
                 }
                 let look = running.inputs.look;
-                let (width, _) = running.surface.size();
-                let rank = i64::try_from(rank).unwrap_or_default();
-                let point = (
-                    (width / 2) as f32,
-                    (look.menu_padding + rank * look.control + look.control / 2) as f32,
-                );
+                let size = running.surface.size();
+                // The menu of the project holds rules, thinner than a line: its line is found
+                // where the menu lays it. A plain list lays a line a pitch apart.
+                let point = if running.surface.owner() == Some(Owner::Project) {
+                    let (lines, count) = shell::project_lines(
+                        running.language,
+                        (&running.project.name, &running.inputs.recent_projects),
+                    );
+                    let row = running
+                        .inputs
+                        .project_menu
+                        .line_rect(&look, &lines[..count], (size, rank))
+                        .ok_or_else(|| format!("no line {rank} in the menu of the project"))?;
+                    ((row.x + row.w / 2) as f32, (row.y + row.h / 2) as f32)
+                } else {
+                    let rank = i64::try_from(rank).unwrap_or_default();
+                    (
+                        (size.0 / 2) as f32,
+                        (look.menu_padding
+                            + rank * (look.control + look.menu_gap)
+                            + look.control / 2) as f32,
+                    )
+                };
                 let mods = widgets::Mods::default();
                 for event in [
                     widgets::Event::Move(point, mods),

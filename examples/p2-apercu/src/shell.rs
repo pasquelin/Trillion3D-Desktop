@@ -1031,6 +1031,31 @@ mod tests {
     }
 
     #[test]
+    fn each_line_of_the_menu_of_the_project_lies_where_the_menu_finds_it() {
+        // Its rules are thinner than a line: a line after them is not a pitch of lines lower.
+        let look = crate::widgets::Look::chart(2.0);
+        let recent = ["Other".to_owned()];
+        let (lines, count) = project_lines(Language::French, ("sample-project", &recent));
+        let lines = &lines[..count];
+        let mut menu = crate::widgets::Menu::default();
+        menu.open_under(crate::widgets::Rect::new(0, 0, 200, 40), None);
+        let size = (400, 600);
+        for (index, line) in lines.iter().enumerate() {
+            let row = menu.line_rect(&look, lines, (size, index));
+            let middle = row.map(|row| ((row.x + row.w / 2) as f32, (row.y + row.h / 2) as f32));
+            let found = middle.and_then(|point| menu.line_at(&look, lines, (size, point)));
+            match line {
+                MenuEntry::Separator => assert_eq!(found, None, "the rule {index}"),
+                _ => assert_eq!(found.map(|(at, _)| at), Some(index), "the line {index}"),
+            }
+        }
+        // A pitch of lines from the top does not find « Ouvrir un projet » past two rules.
+        let pitched = (look.menu_padding + 6 * look.control + look.control / 2) as f32;
+        let found = menu.line_at(&look, lines, (size, (100.0, pitched)));
+        assert_ne!(found.map(|(at, _)| at), Some(6));
+    }
+
+    #[test]
     fn the_readout_of_the_header_is_written_in_13_points_as_the_web_editor_s() {
         assert_eq!(READOUT_STYLE, Style::Gauge);
     }
