@@ -14,9 +14,10 @@ use l2_common::{one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, Band, CompletionPort, CoreOccupancy, Count, GraphError, NativeThreads,
-    OsThreadId, PerfHintSink, PerfHintState, PortId, RunInput, RunOutcome, RunReport, Scheduler,
-    SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, ThreadProvider,
+    AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, GraphError,
+    NativeThreads, NoThreads, OsThreadId, PerfHintSink, PerfHintState, PortId, RunInput,
+    RunOutcome, RunReport, Scheduler, SchedulerConfig, TaskContext, TaskError, TaskKind,
+    TaskPayload, TaskSettings, TaskTraits, ThreadProvider, WaitReport,
 };
 
 /// The tests that stop a scheduler without a wait, one at a time: each reads the lines of the
@@ -488,6 +489,145 @@ fn a_start_without_wait_says_it_once() {
         assert_eq!(start_lines(), before + 1);
         drop(first);
         assert!(bodies.all_ended(), "a thread of the scheduler never ended");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A scheduler without a worker, and the test thread attached to run its tasks.
+fn threadless(config: &SchedulerConfig) -> Result<(Scheduler, AttachedThread), TaskError> {
+    let scheduler = Scheduler::start_with(config, &one_level(4), Box::new(NoThreads))?;
+    let me = scheduler
+        .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+    Ok((scheduler, me))
+}
+
+/// A boxed task that panics.
+fn panicking() -> Body {
+    Box::new(|_| panic!("a task of the test panics"))
+}
+
+/// Runs the tasks queued on `me`; whether a panic came out of them.
+fn pump_caught(me: &mut AttachedThread) -> bool {
+    std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+        me.pump(NanoDuration(u64::MAX))
+    }))
+    .is_err()
+}
+
+/// CR2, on an attached thread: a task of the reserve that panics out of `pump` ends — its waiter
+/// reads `task.task_panicked`, and its slot is free again.
+#[test]
+fn a_task_that_panics_out_of_pump_gives_its_slot_back() {
+    within(|| {
+        let (scheduler, mut me) = threadless(&workers(0, 0))?;
+        let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), panicking())?;
+        assert!(pump_caught(&mut me), "the task did not panic");
+        assert_eq!(me.wait_task(handle), Err(TaskError::TaskPanicked));
+        assert_eq!(scheduler.status().pool_in_use, 0);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The fewest boxed slots `task.boxed_task_slots` admits.
+const SLOTS: u32 = *TaskSettings::BOXED_TASK_SLOTS_RANGE.start();
+
+/// Settings without a worker, with the fewest boxed slots.
+fn smallest_reserve() -> SchedulerConfig {
+    let mut config = workers(0, 0);
+    config.boxed_task_slots = Count::Set(SLOTS);
+    config
+}
+
+/// CR2: a reserve of `k` boxed slots keeps its count after three times `k` panics, each
+/// waited for: `k` tasks posted at once are all taken.
+#[test]
+fn the_reserve_keeps_its_count_after_panics() {
+    within(|| {
+        let (scheduler, mut me) = threadless(&smallest_reserve())?;
+        for _ in 0..3 * SLOTS {
+            let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), panicking())?;
+            assert!(pump_caught(&mut me), "the task did not panic");
+            assert_eq!(me.wait_task(handle), Err(TaskError::TaskPanicked));
+        }
+        for _ in 0..SLOTS {
+            scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_| {}))?;
+        }
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// CR2: the smallest reserve of boxed slots — A panics; the slots that follow it in the free
+/// list, first come first served, each take a task that returns; then B takes A's slot and
+/// panics: the wait for A reads `task.outcome_lost`, the wait for B `task.task_panicked`; C,
+/// which returns after B's panic, reads done.
+#[test]
+fn outcome_of_a_panic_overwritten_reads_outcome_lost() {
+    within(|| {
+        let (scheduler, mut me) = threadless(&smallest_reserve())?;
+        let first = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), panicking())?;
+        assert!(pump_caught(&mut me), "A did not panic");
+        for _ in 1..SLOTS {
+            let between =
+                scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_| {}))?;
+            assert!(!pump_caught(&mut me));
+            assert_eq!(me.wait_task(between), Ok(WaitReport::Done));
+        }
+        let second = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), panicking())?;
+        assert!(pump_caught(&mut me), "B did not panic");
+        assert_eq!(me.wait_task(first), Err(TaskError::OutcomeLost));
+        assert_eq!(me.wait_task(second), Err(TaskError::TaskPanicked));
+        let third = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_| {}))?;
+        assert!(!pump_caught(&mut me));
+        assert_eq!(me.wait_task(third), Ok(WaitReport::Done));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Whether a task posted past the full queues ran inside its parent.
+static RAN_INSIDE: AtomicBool = AtomicBool::new(false);
+
+fn note_inside(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    RAN_INSIDE.store(true, Ordering::Release);
+}
+
+static NOTE_INSIDE: TaskKind = TaskKind {
+    name: "test.note_inside",
+    run: note_inside,
+};
+
+fn panic_inside(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    panic!("a task run inside its parent panics");
+}
+
+static PANIC_INSIDE: TaskKind = TaskKind {
+    name: "test.panic_inside",
+    run: panic_inside,
+};
+
+/// CR2, a task run on the spot: its parent fills the queues — a task posted past them runs
+/// inside it — then posts one that panics there. Once every task queued ran, every slot of the
+/// reserve is free again, the parent's and the one that panicked included.
+#[test]
+fn a_task_run_inline_that_panics_gives_its_slot_back() {
+    within(|| {
+        let (scheduler, mut me) = threadless(&workers(0, 0))?;
+        scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(|ctx| {
+                while !RAN_INSIDE.load(Ordering::Acquire) {
+                    let _ = ctx.spawn_fixed(&NOTE_INSIDE, TaskPayload::default(), Band::Frame);
+                }
+                let _ = ctx.spawn_fixed(&PANIC_INSIDE, TaskPayload::default(), Band::Frame);
+            }),
+        )?;
+        assert!(pump_caught(&mut me), "the task inside did not panic");
+        assert!(!pump_caught(&mut me));
+        assert_eq!(scheduler.status().pool_in_use, 0);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

@@ -50,6 +50,11 @@ pub(crate) fn run_pooled(
     node: Option<crate::graph::NodeOfTask<'_>>,
 ) -> Option<Box<dyn core::any::Any + Send>> {
     let task = shared.pool.take(slot)?;
+    let mut end = TaskEnd {
+        shared,
+        slot,
+        returned: false,
+    };
     let ctx = TaskContext {
         shared,
         participant: place,
@@ -80,9 +85,9 @@ pub(crate) fn run_pooled(
             None
         }
     });
-    if let Some(waiter) = shared.pool.finish(slot) {
-        unpark_participant(shared, waiter);
-    }
+    // The slot ends as `end` falls: a child of a node whose panic was caught returned, its
+    // panic being its node's.
+    end.returned = true;
     panicked
 }
 
@@ -157,6 +162,46 @@ impl Drop for RunningMark<'_> {
     }
 }
 
+/// The place of a blocking task (`task.service.max_blocking`), given back as the task ends,
+/// whatever way it leaves: returned, or unwound by a panic. Atomic operations only.
+struct BlockingPlace<'a> {
+    shared: &'a Shared,
+    /// Whether the task holds a blocking place.
+    held: bool,
+}
+
+impl Drop for BlockingPlace<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if self.held {
+            self.shared.running_blocking.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// The end of a task of the reserve, whatever way it leaves (§3.24 « 1 bis »): its slot is
+/// given back to its free list, its generation moves, its waiter is woken. Unwound by a panic
+/// (`returned` still false), it first writes in its slot the generation that panicked. Atomic
+/// operations and a wake only: nothing in it can panic during an unwinding.
+struct TaskEnd<'a> {
+    shared: &'a Shared,
+    slot: u32,
+    /// Whether the task returned.
+    returned: bool,
+}
+
+impl Drop for TaskEnd<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if !self.returned {
+            self.shared.pool.mark_panicked(self.slot);
+        }
+        if let Some(waiter) = self.shared.pool.finish(self.slot) {
+            unpark_participant(self.shared, waiter);
+        }
+    }
+}
+
 /// The participant of place `place` leaves: what its queues hold goes to the global queues
 /// of their bands (what does not fit stays there, stolen as before), and the bit of each
 /// queue emptied leaves its mask. Its place is free again once its queues are empty.
@@ -219,6 +264,11 @@ pub(crate) fn run_found(
         arena.end_stage(scope);
     }
     let slot = &shared.slots[place];
+    // Declared before the mark, so that it falls after it, whatever way the task leaves.
+    let blocking = BlockingPlace {
+        shared,
+        held: found.blocking,
+    };
     slot.state.running.store(
         u8::try_from(found.band.index() + 1).unwrap_or(0),
         Ordering::Release,
@@ -252,9 +302,7 @@ pub(crate) fn run_found(
         }
     }
     drop(running);
-    if found.blocking {
-        shared.running_blocking.fetch_sub(1, Ordering::AcqRel);
-    }
+    drop(blocking);
     if shared.counting() {
         slot.counters.add(Counter::tasks_of(found.band), 1);
     }

@@ -95,6 +95,15 @@ pub mod codes {
         pub JOB_PANICKED = "task.job_panicked"
     );
     t3dd_base::error_code!(
+        /// The task of the reserve waited for panicked: it ended, its place given back.
+        pub TASK_PANICKED = "task.task_panicked"
+    );
+    t3dd_base::error_code!(
+        /// The task of the reserve waited for ended, but whether it panicked is no longer kept:
+        /// a later task of its place panicked before the wait read it.
+        pub OUTCOME_LOST = "task.outcome_lost"
+    );
+    t3dd_base::error_code!(
         /// Every case of the table of the priming tasks is taken (`task.priming.max_entries`),
         /// or that setting is 0.
         pub PRIMING_TABLE_FULL = "task.priming_table_full"
@@ -136,6 +145,8 @@ pub mod codes {
         &TIMER_PERIOD_INVALID,
         &JOB_TABLE_FULL,
         &JOB_PANICKED,
+        &TASK_PANICKED,
+        &OUTCOME_LOST,
         &PRIMING_TABLE_FULL,
         &PRIMING_FAILED,
         &PRIMING_PANICKED,
@@ -185,6 +196,10 @@ pub enum TaskError {
     WaitOnWorker,
     /// `task.wait_taken`.
     WaitTaken,
+    /// `task.task_panicked`: the task waited for panicked.
+    TaskPanicked,
+    /// `task.outcome_lost`: the task waited for ended; whether it panicked is no longer kept.
+    OutcomeLost,
     /// `task.lane_full`.
     LaneFull,
     /// `task.lane_table_full`.
@@ -280,6 +295,8 @@ impl HasErrorCode for TaskError {
             Self::WaitInsideTask => codes::WAIT_INSIDE_TASK,
             Self::WaitOnWorker => codes::WAIT_ON_WORKER,
             Self::WaitTaken => codes::WAIT_TAKEN,
+            Self::TaskPanicked => codes::TASK_PANICKED,
+            Self::OutcomeLost => codes::OUTCOME_LOST,
             Self::LaneFull => codes::LANE_FULL,
             Self::LaneTableFull => codes::LANE_TABLE_FULL,
             Self::TimerTableFull => codes::TIMER_TABLE_FULL,
@@ -339,6 +356,10 @@ impl fmt::Display for TaskError {
             ),
             Self::AccountsFull => f.write_str(
                 "every tag of memory is taken: the arenas of the participants have none",
+            ),
+            Self::TaskPanicked => f.write_str("the task waited for panicked"),
+            Self::OutcomeLost => f.write_str(
+                "the task waited for ended, but whether it panicked is no longer kept: a later task of its place panicked first; keep the outcome in the task itself",
             ),
             Self::WaitTaken => f.write_str(
                 "another thread already waits for this task: one waiter per task; ask `is_finished` instead",

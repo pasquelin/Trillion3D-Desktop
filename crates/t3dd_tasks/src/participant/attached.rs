@@ -25,8 +25,8 @@ use super::take::{Found, Seeker, has_work};
 use super::worker::{Stage, hand_over_queues, run_due, run_found};
 use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, lock, put_cell, take_class};
 use crate::counters::Counter;
-use crate::fixed::WaitFor;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
+use crate::fixed::{TaskOutcome, WaitFor};
 use crate::graph::{
     GraphError, GraphSlot, NoInput, PortId, RunInput, RunOutcome, RunRefused, RunTicket,
     VersionBase,
@@ -434,9 +434,19 @@ impl AttachedThread {
     ///
     /// `task.wait_taken` when another thread already waits for this task: one waiter per
     /// task. `task.wait_inside_task` from inside a task this thread runs for another of its
-    /// attachments: at once, never a wait.
+    /// attachments: at once, never a wait. Once the task finished: `task.task_panicked` when
+    /// it panicked; `task.outcome_lost` when a later task of its place panicked before this
+    /// reading, so that whether it did is no longer kept.
     pub fn wait_task(&mut self, handle: TaskHandle) -> Result<WaitReport, TaskError> {
-        self.wait_for(Awaited::Task(handle.posted))
+        let report = self.wait_for(Awaited::Task(handle.posted))?;
+        if report == WaitReport::Done {
+            match self.shared.pool.outcome(handle.posted) {
+                TaskOutcome::Returned => {}
+                TaskOutcome::Panicked => return Err(TaskError::TaskPanicked),
+                TaskOutcome::Lost => return Err(TaskError::OutcomeLost),
+            }
+        }
+        Ok(report)
     }
 
     /// Waits for the run of `ticket` (§3.10), as `wait_task` waits for a task: a `Participant`
