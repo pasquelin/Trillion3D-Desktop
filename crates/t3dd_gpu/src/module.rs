@@ -26,6 +26,7 @@ use crate::commands;
 use crate::commands::status::{GPU_RESOURCES, GpuState, OpenedBy, STATE_RESOURCE};
 use crate::device::GpuDevice;
 use crate::facts;
+use crate::memory::serve::ObjectService;
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::AdapterId;
 use crate::model::identity::{AdapterKind, FloorVerdict, OsVersion};
@@ -544,7 +545,8 @@ impl ModuleDefinition for GpuModule {
             .map(|kept| *kept)
             .unwrap_or_default();
         match self.open(&values, os_version, kept) {
-            Ok(opened) => {
+            Ok(mut opened) => {
+                let objects = ObjectService::new(context, &mut opened.device);
                 let allow_software = values.adapter.allow_software;
                 let adapter_count = facts::publish_device(
                     context.facts_out(),
@@ -564,6 +566,7 @@ impl ModuleDefinition for GpuModule {
                         facts: context.facts_out().clone(),
                         allow_software,
                         adapter_count,
+                        objects,
                     }),
                     state,
                 }))
@@ -588,6 +591,8 @@ struct Live {
     facts: FactOutbox,
     allow_software: bool,
     adapter_count: u64,
+    /// The service of the objects of the device.
+    objects: ObjectService,
 }
 
 impl Live {
@@ -679,6 +684,7 @@ impl RunningModule for Running {
         let Some(live) = &mut self.live else {
             return;
         };
+        live.objects.serve(&live.opened.device);
         let Ok(mut state) = ctx.world.resource_mut::<GpuState>() else {
             return;
         };

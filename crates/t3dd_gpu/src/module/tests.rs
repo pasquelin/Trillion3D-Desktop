@@ -1752,3 +1752,424 @@ fn a_memory_setting_changed_while_running_reaches_the_device() -> Outcome {
     assert_eq!(device.objects.dedicated_min_bytes(), set);
     Ok(())
 }
+
+/// The service of the objects by a running module (`gpu.md` amendment 10, line 191): the lots
+/// of service a destruction asks, and those a service point asks for what it left, through the
+/// service of the module, `ObjectService`, on a device of the reference backend.
+mod objects_served {
+    use core::sync::atomic::AtomicU64;
+    use std::sync::{Mutex, PoisonError};
+
+    use t3dd_module::{
+        ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, RunningModule,
+        ServiceRequester, StartOutput, StopContext,
+    };
+    use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
+
+    use super::*;
+    use crate::binding::{SamplerDesc, ViewResource};
+    use crate::memory::kinds::DeviceObject;
+    use crate::model::handles::BufferId;
+    use crate::queue::QueueRole;
+    use crate::reference::CaseContent;
+    use crate::retire::tests::{budget_read_from, buffer_desc, reference, view_of};
+
+    /// What a module of these tests lends its test: the device it serves, and what asks its
+    /// service.
+    type Lent = (Arc<GpuDevice>, ServiceRequester);
+
+    /// A module of the tests that serves the objects of the device it opens through
+    /// `ObjectService`, made at its preparation as the module `gpu` makes it, and lends that
+    /// device to its test, which reaches no device of the module `gpu`.
+    struct ServesObjects {
+        lent: &'static Mutex<Option<Lent>>,
+    }
+
+    impl ModuleDefinition for ServesObjects {
+        fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+            let mut declared = ModuleDeclarations::new();
+            declared.fact(facts::GPU_FACTS);
+            Ok(declared)
+        }
+
+        fn prepare(
+            &self,
+            context: &mut PrepareContext<'_>,
+        ) -> Result<Box<dyn PreparedModule>, EngineError> {
+            let refused = |error: GpuError| refusal(&error);
+            let backend = card_and_old_card(&BackendOptions::default()).map_err(refused)?;
+            let mut system = GpuSystem::new(backend, None).map_err(refused)?;
+            let mut device = system
+                .open(AdapterId(0x1f), &DeviceOptions::default())
+                .map_err(refused)?;
+            let objects = ObjectService::new(context, &mut device);
+            let device = Arc::new(device);
+            *self.lent.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((Arc::clone(&device), context.opener().service_requester()));
+            Ok(Box::new(Served {
+                objects,
+                device,
+                _system: system,
+            }))
+        }
+    }
+
+    /// A module of `ServesObjects`, prepared then running. The device drops before its system.
+    struct Served {
+        objects: ObjectService,
+        device: Arc<GpuDevice>,
+        _system: GpuSystem,
+    }
+
+    impl PreparedModule for Served {
+        fn install(
+            self: Box<Self>,
+            _ctx: &mut ServiceContext<'_>,
+            _output: &mut StartOutput,
+        ) -> Result<Box<dyn RunningModule>, EngineError> {
+            Ok(self)
+        }
+    }
+
+    impl RunningModule for Served {
+        fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+        fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
+            self.objects.serve(&self.device);
+        }
+
+        fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
+            drop(self);
+        }
+    }
+
+    /// The entry of the generated list for the module of the tests `module`, under the name
+    /// `gpu`.
+    const fn present_serving(module: &'static ServesObjects) -> PresentModule {
+        PresentModule {
+            module,
+            ..present(&OPENS)
+        }
+    }
+
+    /// A module of the tests running, installed in its world, and what it lent.
+    struct ServingHost {
+        scheduler: Scheduler,
+        host: ModuleHost,
+        world: World,
+        device: Arc<GpuDevice>,
+        requester: ServiceRequester,
+    }
+
+    impl ServingHost {
+        /// The module `present` running, which lends through `lent`.
+        fn start(present: &'static PresentModule, lent: &Mutex<Option<Lent>>) -> Outcome<Self> {
+            let scheduler = scheduler()?;
+            let mut host = host_of(present, &Start::on(Vec::new()), &scheduler, &commands()?)?;
+            let mut world = new_world(&host)?;
+            installed(&mut host, &mut world)?;
+            let (device, requester) = lent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .ok_or("the module lent its device")?;
+            Ok(Self {
+                scheduler,
+                host,
+                world,
+                device,
+                requester,
+            })
+        }
+
+        /// A lot of service of the main track: the modules served in it.
+        fn lot(&mut self) -> u32 {
+            let mut ctx = ServiceContext {
+                track: TRACK,
+                world: &mut self.world,
+            };
+            serve_point(&mut self.host, &mut ctx).served
+        }
+
+        /// Whether a lot of service is asked.
+        fn asked(&self) -> bool {
+            self.host.board().pending()
+        }
+
+        /// Stops the module, then the scheduler; its device let go first.
+        fn stop(self) {
+            let Self {
+                scheduler,
+                mut host,
+                mut world,
+                device,
+                ..
+            } = self;
+            drop(device);
+            let mut ctx = ServiceContext {
+                track: TRACK,
+                world: &mut world,
+            };
+            host.stop_all(&mut ctx, ChangeCause::HostStop);
+            scheduler.stop();
+        }
+    }
+
+    /// The buffers, the views and the samplers `device` holds.
+    fn held(device: &GpuDevice) -> (u32, u32, u32) {
+        let objects = &device.objects;
+        (
+            objects.buffers.held_count(),
+            objects.views.held_count(),
+            objects.samplers.held_count(),
+        )
+    }
+
+    static GIVEN_BACK_LENT: Mutex<Option<Lent>> = Mutex::new(None);
+    static GIVEN_BACK: ServesObjects = ServesObjects {
+        lent: &GIVEN_BACK_LENT,
+    };
+    static P_GIVEN_BACK: PresentModule = present_serving(&GIVEN_BACK);
+
+    #[test]
+    fn a_destroyed_object_is_given_back_by_the_running_module() -> Outcome {
+        let mut running = ServingHost::start(&P_GIVEN_BACK, &GIVEN_BACK_LENT)?;
+        let device = Arc::clone(&running.device);
+        let before = held(&device);
+        let buffer = device.create_buffer(&buffer_desc(256), None)?;
+        assert!(!running.asked());
+        device.destroy(DeviceObject::Buffer(buffer))?;
+        // The destruction asks a lot of service; the module gives the buffer back in it.
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+        assert_eq!(held(&device), before);
+        // Nothing left: nothing asked.
+        assert!(!running.asked());
+        assert_eq!(running.lot(), 0);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    static FREED_LENT: Mutex<Option<Lent>> = Mutex::new(None);
+    static FREED: ServesObjects = ServesObjects { lent: &FREED_LENT };
+    static P_FREED: PresentModule = present_serving(&FREED);
+
+    #[test]
+    fn a_resource_freed_of_its_views_leaves_without_a_new_destroy() -> Outcome {
+        let mut running = ServingHost::start(&P_FREED, &FREED_LENT)?;
+        let device = Arc::clone(&running.device);
+        let before = held(&device);
+        let buffer = device.create_buffer(&buffer_desc(256), None)?;
+        let view = view_of(&device, ViewResource::Buffer(buffer));
+        device.destroy(DeviceObject::Buffer(buffer))?;
+        device.destroy(DeviceObject::View(view))?;
+        // The lot the destructions asked: the buffer waits on its view, whose case is nulled;
+        // that asks the next lot.
+        assert_eq!(running.lot(), 1);
+        assert_eq!(
+            reference(&device).resource_case(view.index()),
+            Some(CaseContent::NeutralBuffer)
+        );
+        assert!(running.asked());
+        // The view released puts the buffer back, which asks the next lot.
+        assert_eq!(running.lot(), 1);
+        assert_eq!(held(&device).1, before.1);
+        assert!(device.resource(DeviceObject::Buffer(buffer)).is_some());
+        assert!(running.asked());
+        // The buffer released: nothing left, nothing asked.
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+        assert_eq!(held(&device), before);
+        assert!(!running.asked());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    static ALONE_LENT: Mutex<Option<Lent>> = Mutex::new(None);
+    static ALONE: ServesObjects = ServesObjects { lent: &ALONE_LENT };
+    static P_ALONE: PresentModule = present_serving(&ALONE);
+
+    #[test]
+    fn a_view_or_a_sampler_destroyed_alone_is_given_back_by_the_running_module() -> Outcome {
+        let mut running = ServingHost::start(&P_ALONE, &ALONE_LENT)?;
+        let device = Arc::clone(&running.device);
+        let buffer = device.create_buffer(&buffer_desc(256), None)?;
+        let before = held(&device);
+        let view = view_of(&device, ViewResource::Buffer(buffer));
+        let sampler = device.create_sampler(&SamplerDesc::default())?;
+        let realization = reference(&device);
+        device.destroy(DeviceObject::View(view))?;
+        // The lot the destruction asked nulls the case of the view, and asks the next one,
+        // which gives the view back: its case free in its table, nothing more asked.
+        assert_eq!(running.lot(), 1);
+        assert_eq!(
+            realization.resource_case(view.index()),
+            Some(CaseContent::NeutralBuffer)
+        );
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!(held(&device).1, before.1);
+        assert!(!running.asked());
+        // A sampler alone, the same.
+        device.destroy(DeviceObject::Sampler(sampler))?;
+        assert_eq!(running.lot(), 1);
+        assert_eq!(
+            realization.sampler_case(sampler.index()),
+            Some(CaseContent::NeutralTexture)
+        );
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!(held(&device), before);
+        assert!(!running.asked());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    static CARD_LENT: Mutex<Option<Lent>> = Mutex::new(None);
+    static CARD: ServesObjects = ServesObjects { lent: &CARD_LENT };
+    static P_CARD: PresentModule = present_serving(&CARD);
+
+    #[test]
+    fn a_wait_on_the_card_asks_no_service() -> Outcome {
+        let mut running = ServingHost::start(&P_CARD, &CARD_LENT)?;
+        let device = Arc::clone(&running.device);
+        let before = held(&device);
+        let buffer = device.create_buffer(&buffer_desc(256), None)?;
+        let named = device.create_buffer(&buffer_desc(256), None)?;
+        let view = view_of(&device, ViewResource::Buffer(named));
+        let realization = reference(&device);
+        let main = device.queues().native(QueueRole::Main);
+        let submitted = realization.simulate_submission(main);
+        device.destroy(DeviceObject::Buffer(buffer))?;
+        device.destroy(DeviceObject::View(view))?;
+        // The card has not reached what both wait for: the lot their destructions asked
+        // releases nothing, nulls nothing, and asks nothing more.
+        assert_eq!(running.lot(), 1);
+        assert!(!running.asked());
+        assert_eq!(running.lot(), 0);
+        assert!(device.resource(DeviceObject::Buffer(buffer)).is_some());
+        assert!(matches!(
+            realization.resource_case(view.index()),
+            Some(CaseContent::Object { .. })
+        ));
+        // The card reaches it, and what sees it asks the service: the buffer leaves and the
+        // case is nulled, which asks the lot that gives the view back.
+        realization.simulate_progress(main, submitted);
+        running.requester.request();
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!(held(&device).1, before.1);
+        assert!(!running.asked());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    static BUDGET_LENT: Mutex<Option<Lent>> = Mutex::new(None);
+    static BUDGET: ServesObjects = ServesObjects { lent: &BUDGET_LENT };
+    static P_BUDGET: PresentModule = present_serving(&BUDGET);
+
+    #[test]
+    fn a_budget_read_changed_is_published_as_a_fact() -> Outcome {
+        let mut running = ServingHost::start(&P_BUDGET, &BUDGET_LENT)?;
+        let budget = SIMULATED_BUDGET_BYTES / 2;
+        reference(&running.device).set_budget(budget);
+        running.requester.request();
+        assert_eq!(running.lot(), 1);
+        let published = facts_of(&running.host);
+        assert_eq!(
+            published.get(GPU_MEMORY_BUDGET_BYTES),
+            &FactValue::Unsigned(budget)
+        );
+        // The budget unchanged: a lot of service publishes nothing.
+        running.requester.request();
+        assert_eq!(running.lot(), 1);
+        assert_eq!(facts_of(&running.host).len(), 0);
+        running.stop();
+        Ok(())
+    }
+
+    /// The budget the devices of `budget_moves` read: the simulated one until a test moves it.
+    static MOVED_BUDGET: AtomicU64 = AtomicU64::new(SIMULATED_BUDGET_BYTES);
+
+    /// A card whose budget a test moves from outside the module `gpu`, which lends no device.
+    fn budget_moves(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(budget_read_from(&MOVED_BUDGET)))
+    }
+
+    static MOVES: GpuModule = GpuModule::new(&[realization(budget_moves)], None);
+    static P_MOVES: PresentModule = present(&MOVES);
+
+    #[test]
+    fn the_module_gpu_serves_its_objects_at_its_service_point() -> Outcome {
+        let scheduler = scheduler()?;
+        let mut host = host_of(&P_MOVES, &Start::on(Vec::new()), &scheduler, &commands()?)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        // The facts of the opening, taken.
+        facts_of(&host);
+        let requester = ctx
+            .world
+            .resource::<GpuState>()?
+            .asked
+            .requester
+            .clone()
+            .ok_or("the state holds what asks the service of the module")?;
+        // The budget the system gives moves: the next lot of service of the module reads it
+        // and publishes it.
+        let budget = SIMULATED_BUDGET_BYTES / 2;
+        MOVED_BUDGET.store(budget, Ordering::Relaxed);
+        requester.request();
+        assert_eq!(serve_point(&mut host, &mut ctx).served, 1);
+        assert_eq!(
+            facts_of(&host).get(GPU_MEMORY_BUDGET_BYTES),
+            &FactValue::Unsigned(budget)
+        );
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        scheduler.stop();
+        Ok(())
+    }
+
+    static QUIET_LENT: Mutex<Option<Lent>> = Mutex::new(None);
+    static QUIET: ServesObjects = ServesObjects { lent: &QUIET_LENT };
+    static P_QUIET: PresentModule = present_serving(&QUIET);
+
+    #[test]
+    fn a_destruction_and_the_service_it_asks_allocate_nothing() -> Outcome {
+        let mut running = ServingHost::start(&P_QUIET, &QUIET_LENT)?;
+        let device = Arc::clone(&running.device);
+        let round = |running: &mut ServingHost| -> Outcome<(BufferId, u64)> {
+            let buffer = device.create_buffer(&buffer_desc(256), None)?;
+            let view = view_of(&device, ViewResource::Buffer(buffer));
+            let mut refused = 0;
+            let counted = allocation_counter::measure(|| {
+                for object in [DeviceObject::Buffer(buffer), DeviceObject::View(view)] {
+                    refused += usize::from(device.destroy(object).is_err());
+                }
+                // The neutral value, the view, the buffer: each service point asks the next.
+                for _ in 0..3 {
+                    device.serve_objects();
+                }
+            });
+            assert_eq!(refused, 0);
+            assert!(running.asked());
+            running.lot();
+            Ok((buffer, counted.count_total))
+        };
+        // Warm, then once more: the destructions and the service points they ask allocate
+        // nothing on their thread.
+        round(&mut running)?;
+        let (buffer, allocated) = round(&mut running)?;
+        assert_eq!(allocated, 0);
+        assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+}

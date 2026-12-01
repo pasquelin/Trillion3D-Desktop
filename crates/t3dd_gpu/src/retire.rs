@@ -23,6 +23,11 @@
 //! that it costs nothing per service point however long it is kept: the release of its last
 //! dependant puts it back aside, one push.
 //!
+//! **Who asks the service point.** On the device of a module, a destruction accepted asks the
+//! service of the module, and so does a service point that moved a request forward (an object
+//! released, a case nulled) while some wait: at most two asks per request. One that moved
+//! nothing asks nothing, so that no service point turns in a loop on what waits for the card.
+//!
 //! **The places.** Each request takes one place of `gpu.retire.capacity` at its destruction
 //! and keeps it until it leaves, wherever it waits; a destruction that finds no place is
 //! refused at once (`gpu.retire_full`). Both queues hold as many requests as there are
@@ -38,8 +43,9 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_base::RawHandle;
 use t3dd_collections::{BoundedQueue, NameId};
 use t3dd_journal::journal;
+use t3dd_module::ServiceRequester;
 
-use crate::backend::objects::NativeSlot;
+use crate::backend::objects::{NativeSlot, NotYet, Released};
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::binding::{SamplerDesc, ViewResource};
 use crate::device::GpuDevice;
@@ -548,6 +554,9 @@ struct Retired {
 enum Attempt {
     /// Released, or gone already.
     Released,
+    /// The neutral value written into the case of a view or a sampler: tried again aside,
+    /// once the counters read at this writing are reached.
+    Nulled,
     /// Not yet, and it holds nothing behind it: tried again aside.
     Aside,
     /// Named by a dependant: parked out of every queue until the last one leaves.
@@ -561,13 +570,18 @@ enum Attempt {
 pub struct ServiceReport {
     /// The objects released.
     pub released: u32,
-    /// The requests still waiting: while there are some, ask the next service point.
+    /// The cases of views and samplers whose neutral value this service point wrote: each
+    /// object waits for one more release.
+    pub nulled: u32,
+    /// The requests still waiting. A service point that moved one forward (`released` or
+    /// `nulled`) while some wait asks the next one itself, on the device of a module; one that
+    /// moved nothing asks nothing: what waits only for the card is asked again by what sees the
+    /// card reach it.
     pub waiting: u32,
     /// What the reading of the budget changed.
     pub budget: BudgetChange,
     /// The empty blocks given back under a critical pressure, and those whose destruction was
-    /// refused. No event says it yet (`gpu.memory.trimmed` waits until a running module may
-    /// emit one): it is read here.
+    /// refused. No event says it yet: it is read here.
     pub trim: TrimReport,
 }
 
@@ -610,6 +624,9 @@ pub(crate) struct DeviceObjects {
     /// The request at the head that waits; its lock is held for a whole service point, one at
     /// a time.
     held: Mutex<Option<Retired>>,
+    /// What asks the service of the module whose device this is: none for a device opened
+    /// outside a module, whose owner serves it itself.
+    requester: Option<ServiceRequester>,
 }
 
 impl DeviceObjects {
@@ -654,8 +671,23 @@ impl DeviceObjects {
             waiting_on_views: AtomicU32::new(0),
             last_waiting: AtomicU32::new(0),
             held: Mutex::new(None),
+            requester: None,
             sizes,
         })
+    }
+
+    /// Puts `request` aside, into the place it kept: the queue holds every place, it never
+    /// refuses.
+    fn put_aside(&self, request: Retired) {
+        let _ = self.aside.push(request);
+    }
+
+    /// Asks the service of the module of the device, when it is one's: three atomic operations,
+    /// and a wake only when nothing was asked yet. No allocation, no lock.
+    fn ask_service(&self) {
+        if let Some(requester) = &self.requester {
+            requester.request();
+        }
     }
 
     /// From this size on, a resource has an allocation of its own.
@@ -680,8 +712,7 @@ impl DeviceObjects {
                 // departure followed, so it never goes under zero.
                 self.waiting_on_views.fetch_sub(1, Ordering::Relaxed);
             }
-            // It kept its place: the queue holds every place, it never refuses.
-            let _ = self.aside.push(Retired { kind, handle });
+            self.put_aside(Retired { kind, handle });
         }
     }
 }
@@ -724,6 +755,14 @@ pub(crate) fn retired_of(resource: ViewResource) -> (RetiredKind, RawHandle) {
 }
 
 impl GpuDevice {
+    /// Gives the device what asks the service of its module, once, just after its opening and
+    /// before it is shared: from then on a destruction asks it, and so does a service point
+    /// that moved a request forward while some wait. A device opened outside a module has none;
+    /// its owner serves it itself.
+    pub(crate) fn set_service_requester(&mut self, requester: ServiceRequester) {
+        self.objects.requester = Some(requester);
+    }
+
     /// The buffers and textures retiring that wait on their views, at no cost per service
     /// point: `retire.waiting_on_views` of `gpu.status`. One atomic load.
     pub fn waiting_on_views(&self) -> u32 {
@@ -761,8 +800,10 @@ impl GpuDevice {
     /// a resource still named waits on them, at no cost per service point. In this order: its
     /// place is taken, its word marked, the realization told (`retire`), and only then its
     /// request enters the queue of retirements, so that no service point asks the release of
-    /// an object the realization has not marked. No lock, no allocation: one compare-exchange
-    /// for its place, one on the word of its handle, one indirect call, one push.
+    /// an object the realization has not marked. Accepted, it asks the service of the module of
+    /// the device, when it is one's. No lock, no allocation: one compare-exchange for its place,
+    /// one on the word of its handle, one indirect call, one push, and the three atomic
+    /// operations of the ask, with a wake only when nothing was asked yet.
     ///
     /// # Errors
     ///
@@ -797,7 +838,10 @@ impl GpuDevice {
                 }
             }
         }
-        self.retire_object(object)
+        self.retire_object(object)?;
+        // Accepted: the service of the module gives it back once every queue passed it.
+        self.objects.ask_service();
+        Ok(())
     }
 
     /// Destroys `object` as `destroy` does, a block of the device's own heaps included: what
@@ -856,7 +900,8 @@ impl GpuDevice {
     /// and the pressure classed (the empty blocks given back under a critical one), then the
     /// releases, the requests aside first, then the head of the queue until its first refusal.
     /// An object parked on its dependants is not read. One service point at a time: a second
-    /// call meanwhile returns at once. No allocation.
+    /// call meanwhile returns at once. On the device of a module, it asks the next one when it
+    /// moved a request forward while some wait. No allocation.
     pub fn serve_objects(&self) -> ServiceReport {
         let objects = &self.objects;
         let mut held = match objects.held.try_lock() {
@@ -888,20 +933,22 @@ impl GpuDevice {
             match self.attempt(request) {
                 Attempt::Released => report.released += 1,
                 Attempt::Parked => {}
-                Attempt::Aside | Attempt::Waiting => {
-                    // It holds a place: the queue holds every place, it never refuses.
-                    let _ = objects.aside.push(request);
+                Attempt::Nulled => {
+                    report.nulled += 1;
+                    objects.put_aside(request);
                 }
+                Attempt::Aside | Attempt::Waiting => objects.put_aside(request),
             }
         }
         while let Some(request) = held.take().or_else(|| objects.retiring.pop()) {
             match self.attempt(request) {
                 Attempt::Released => report.released += 1,
                 Attempt::Parked => {}
-                Attempt::Aside => {
-                    // It holds a place: the queue holds every place, it never refuses.
-                    let _ = objects.aside.push(request);
+                Attempt::Nulled => {
+                    report.nulled += 1;
+                    objects.put_aside(request);
                 }
+                Attempt::Aside => objects.put_aside(request),
                 Attempt::Waiting => {
                     *held = Some(request);
                     break;
@@ -919,6 +966,12 @@ impl GpuDevice {
         objects
             .last_waiting
             .store(report.waiting, Ordering::Relaxed);
+        // What moved forward asks the next service point for what is left: each request is
+        // nulled at most once and released once, so at most two asks per request. What only
+        // waits for the card asks nothing here, so that no service point turns in a loop.
+        if report.released.saturating_add(report.nulled) != 0 && report.waiting != 0 {
+            objects.ask_service();
+        }
         report
     }
 
@@ -958,11 +1011,14 @@ impl GpuDevice {
                 objects.waiting_on_views.fetch_sub(1, Ordering::Relaxed);
             }
         }
-        if self.backend_ref().release(native).is_err() {
-            return match request.kind {
-                RetiredKind::View | RetiredKind::Sampler => Attempt::Aside,
-                RetiredKind::Buffer | RetiredKind::Texture | RetiredKind::Heap => Attempt::Waiting,
-            };
+        let case = matches!(request.kind, RetiredKind::View | RetiredKind::Sampler);
+        match self.backend_ref().release(native) {
+            Ok(Released::Gone) => {}
+            Ok(Released::Nulled) if case => return Attempt::Nulled,
+            Err(NotYet) if case => return Attempt::Aside,
+            // An object without a case said nulled breaks the contract of the realization: it
+            // waits at the head, never released on that word.
+            Ok(Released::Nulled) | Err(NotYet) => return Attempt::Waiting,
         }
         match request.kind {
             RetiredKind::Buffer => {
@@ -995,4 +1051,4 @@ impl GpuDevice {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

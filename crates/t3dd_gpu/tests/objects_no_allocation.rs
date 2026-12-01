@@ -30,8 +30,8 @@ use t3dd_gpu::{
     DeviceObject, DeviceOptions, FloorVerdict, Footprint, GpuAdapterInfo, GpuBackend,
     GpuCapabilities, GpuDevice, GpuError, GpuSystem, HeapDesc, MemoryKind, MemoryPressure,
     MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, Placement,
-    QueueRole, RangeBuffer, RegionOutcome, ResourceDesc, ResourceState, SamplerDesc, TextureDesc,
-    TextureFormat, TextureUsage, TimelinePoint, TrimReport, ViewDesc, ViewResource,
+    QueueRole, RangeBuffer, RegionOutcome, Released, ResourceDesc, ResourceState, SamplerDesc,
+    TextureDesc, TextureFormat, TextureUsage, TimelinePoint, TrimReport, ViewDesc, ViewResource,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -95,7 +95,7 @@ impl ObjectBackend for WrappedDevice {
         self.0.retire(slot)
     }
 
-    fn release(&self, slot: NativeSlot) -> Result<(), NotYet> {
+    fn release(&self, slot: NativeSlot) -> Result<Released, NotYet> {
         self.0.release(slot)
     }
 

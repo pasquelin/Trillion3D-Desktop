@@ -35,6 +35,7 @@ mod memory {
     pub(crate) mod heap;
     pub(crate) mod kinds;
     pub(crate) mod range_buffer;
+    pub(crate) mod serve;
     pub(crate) mod suballoc;
     pub(crate) mod upload_ring;
 }
@@ -61,7 +62,7 @@ mod test_support;
 pub use backend::{
     BackendOptions, CreateRequest, DeviceBackend, DeviceOptions, Footprint, GpuBackend,
     MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend,
-    Realization, RegionOutcome, ResourceDesc, RuntimeConstraints,
+    Realization, RegionOutcome, Released, ResourceDesc, RuntimeConstraints,
 };
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,

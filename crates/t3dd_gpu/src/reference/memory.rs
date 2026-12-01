@@ -19,7 +19,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
-    ObjectBackend, RegionOutcome, ResourceDesc,
+    ObjectBackend, RegionOutcome, Released, ResourceDesc,
 };
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
@@ -272,7 +272,7 @@ impl ObjectBackend for ReferenceDevice {
         self.objects.retire(slot)
     }
 
-    fn release(&self, slot: NativeSlot) -> Result<(), NotYet> {
+    fn release(&self, slot: NativeSlot) -> Result<Released, NotYet> {
         self.objects.release(slot)
     }
 

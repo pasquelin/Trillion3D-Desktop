@@ -4,7 +4,7 @@
 
 use core::any::Any;
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
@@ -13,7 +13,7 @@ use t3dd_collections::{NameError, NameId, intern};
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
-    ObjectBackend, RegionOutcome, ResourceDesc,
+    ObjectBackend, RegionOutcome, Released, ResourceDesc,
 };
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
 use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
@@ -73,12 +73,14 @@ fn device(options: &DeviceOptions) -> GpuDevice {
 }
 
 /// A realization for the tests: the reference backend, whose footprints are padded and
-/// aligned to `align`, as an API may give them, and whose memory in use is left unread when
-/// `unread` says so, as an API may leave it.
-struct Probe {
+/// aligned to `align`, as an API may give them, whose memory in use is left unread when
+/// `unread` says so, as an API may leave it, and whose budget is read from `budget` when a
+/// test moves it from outside the device.
+pub(crate) struct Probe {
     inner: ReferenceBackend,
     align: u64,
     unread: bool,
+    budget: Option<&'static AtomicU64>,
     /// The calls of `open_upload_region` its devices received.
     openings: Arc<AtomicU32>,
     /// What its devices tell of their retirements, when a test watches them.
@@ -162,6 +164,7 @@ impl GpuBackend for Probe {
             inner: self.inner.open(adapter, capabilities, options)?,
             align: self.align,
             unread: self.unread,
+            budget: self.budget,
             openings: Arc::clone(&self.openings),
             watch: self.watch.clone(),
         }))
@@ -172,12 +175,13 @@ impl GpuBackend for Probe {
     }
 }
 
-/// A device of `Probe`: every call goes to the reference device it opened, but the two
+/// A device of `Probe`: every call goes to the reference device it opened, but the three
 /// readings `Probe` changes.
 struct ProbeDevice {
     inner: Box<dyn DeviceBackend>,
     align: u64,
     unread: bool,
+    budget: Option<&'static AtomicU64>,
     openings: Arc<AtomicU32>,
     watch: Option<Arc<Watch>>,
 }
@@ -254,7 +258,7 @@ impl ObjectBackend for ProbeDevice {
         self.inner.retire(slot)
     }
 
-    fn release(&self, slot: NativeSlot) -> Result<(), NotYet> {
+    fn release(&self, slot: NativeSlot) -> Result<Released, NotYet> {
         if let Some(watch) = &self.watch {
             let announced = watch
                 .announced
@@ -295,8 +299,10 @@ impl ObjectBackend for ProbeDevice {
     fn memory(&self) -> MemoryReading {
         let reading = self.inner.memory();
         MemoryReading {
+            budget_bytes: self.budget.map_or(reading.budget_bytes, |budget| {
+                budget.load(Ordering::Relaxed)
+            }),
             used_bytes: reading.used_bytes.filter(|_| !self.unread),
-            ..reading
         }
     }
 
@@ -332,11 +338,26 @@ fn probe_device(
             inner: reference_backend(),
             align,
             unread,
+            budget: None,
             openings: Arc::clone(openings),
             watch: None,
         }),
         options,
     )
+}
+
+/// The reference backend over one simulated adapter of Vulkan's column, whose devices read
+/// their budget from `budget`: what a module of the tests opens, for a test that moves the
+/// budget of a device it cannot reach.
+pub(crate) fn budget_read_from(budget: &'static AtomicU64) -> Probe {
+    Probe {
+        inner: reference_backend(),
+        align: 1,
+        unread: false,
+        budget: Some(budget),
+        openings: Arc::default(),
+        watch: None,
+    }
 }
 
 /// A device of `Probe` whose retirements `watch` sees: its `retire` runs a service point of
@@ -347,6 +368,7 @@ fn watched_device(watch: &Arc<Watch>) -> Arc<GpuDevice> {
             inner: reference_backend(),
             align: 1,
             unread: false,
+            budget: None,
             openings: Arc::default(),
             watch: Some(Arc::clone(watch)),
         }),
@@ -380,7 +402,7 @@ fn every_queue_native() -> DeviceOptions {
 }
 
 /// The realization of `device`.
-fn reference(device: &GpuDevice) -> &ReferenceDevice {
+pub(crate) fn reference(device: &GpuDevice) -> &ReferenceDevice {
     device
         .realization()
         .downcast_ref()
@@ -430,7 +452,7 @@ fn length_of(bytes: &[u8]) -> u64 {
 }
 
 /// A buffer of `bytes` of device memory, read and written by shaders.
-fn buffer_desc(bytes: u64) -> BufferDesc {
+pub(crate) fn buffer_desc(bytes: u64) -> BufferDesc {
     BufferDesc {
         bytes,
         kind: MemoryKind::Device,
@@ -937,7 +959,7 @@ fn budget_unread_is_said_unread() {
 }
 
 /// A view of `resource` on `device`, read by shaders.
-fn view_of(device: &GpuDevice, resource: ViewResource) -> ViewId {
+pub(crate) fn view_of(device: &GpuDevice, resource: ViewResource) -> ViewId {
     device
         .create_view(&ViewDesc {
             resource,
@@ -961,12 +983,18 @@ fn views_destroyed_together_leave_in_two_service_points() {
             .destroy(DeviceObject::View(view))
             .unwrap_or_else(|error| panic!("destroyed: {error}"));
     }
-    // No queue holds them: the first service point writes every neutral value, the second
-    // releases them all.
+    // No queue holds them: the first service point writes every neutral value, and says so,
+    // the second releases them all.
     let first = device.serve_objects();
-    assert_eq!((first.released, first.waiting), (0, VIEWS_TOGETHER));
+    assert_eq!(
+        (first.released, first.nulled, first.waiting),
+        (0, VIEWS_TOGETHER, VIEWS_TOGETHER)
+    );
     let second = device.serve_objects();
-    assert_eq!((second.released, second.waiting), (VIEWS_TOGETHER, 0));
+    assert_eq!(
+        (second.released, second.nulled, second.waiting),
+        (VIEWS_TOGETHER, 0, 0)
+    );
 }
 
 #[test]
@@ -2524,6 +2552,47 @@ fn a_slot_not_announced_is_never_released() {
         Err(NotYet)
     );
     assert_eq!(device.buffer_state(small), ResourceState::Ready);
+}
+
+#[test]
+fn a_neutral_case_is_said_by_release() {
+    let device = device(&DeviceOptions::default());
+    let named = device
+        .create_buffer(&buffer_desc(256), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let alone = device
+        .create_buffer(&buffer_desc(256), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let view = view_of(&device, ViewResource::Buffer(named));
+    let sampler = device
+        .create_sampler(&SamplerDesc::default())
+        .unwrap_or_else(|error| panic!("a sampler: {error}"));
+    let objects = &device.objects;
+    let native = |live: Result<(u32, NativeSlot), GpuError>| {
+        live.unwrap_or_else(|error| panic!("live: {error}")).1
+    };
+    let natives = [
+        native(objects.views.live(view.raw(), "view")),
+        native(objects.samplers.live(sampler.raw(), "sampler")),
+        native(objects.buffers.live(alone.raw(), "buffer")),
+    ];
+    for object in [
+        DeviceObject::View(view),
+        DeviceObject::Sampler(sampler),
+        DeviceObject::Buffer(alone),
+    ] {
+        device
+            .destroy(object)
+            .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    }
+    let release = |slot| ObjectBackend::release(reference(&device), slot);
+    // A view and a sampler: the neutral value in the case first, then the object.
+    for slot in &natives[..2] {
+        assert_eq!(release(*slot), Ok(Released::Nulled));
+        assert_eq!(release(*slot), Ok(Released::Gone));
+    }
+    // A buffer has no case: destroyed in one call.
+    assert_eq!(release(natives[2]), Ok(Released::Gone));
 }
 
 #[test]

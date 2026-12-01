@@ -15,7 +15,7 @@ use t3dd_collections::BoundedQueue;
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait,
-    NotYet, ResourceDesc,
+    NotYet, Released, ResourceDesc,
 };
 use crate::binding::ViewResource;
 use crate::memory::kinds::{BufferUsage, MemoryKind, TextureUsage};
@@ -499,11 +499,11 @@ impl ReferenceObjects {
         })
     }
 
-    /// Releases `slot` when the counters and its dependants let it.
-    pub(super) fn release(&self, slot: NativeSlot) -> Result<(), NotYet> {
+    /// Releases `slot` when the counters and its dependants let it: what it did.
+    pub(super) fn release(&self, slot: NativeSlot) -> Result<Released, NotYet> {
         let Some((rank, word)) = self.find(slot) else {
             // Of another generation: released already, the rank taken again; nothing to do.
-            return Ok(());
+            return Ok(Released::Gone);
         };
         match word.state {
             SlotState::Retiring => {
@@ -519,14 +519,14 @@ impl ReferenceObjects {
                         ..word
                     };
                     self.words[rank].store(nulled.pack(), Ordering::SeqCst);
-                    return Err(NotYet);
+                    return Ok(Released::Nulled);
                 }
                 self.free(rank, word);
-                Ok(())
+                Ok(Released::Gone)
             }
             SlotState::Nulled if self.counters_reached(rank) => {
                 self.free(rank, word);
-                Ok(())
+                Ok(Released::Gone)
             }
             SlotState::Nulled | SlotState::Live | SlotState::Marking | SlotState::Free => {
                 Err(NotYet)
