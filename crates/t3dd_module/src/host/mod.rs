@@ -143,6 +143,9 @@ struct Hosted {
     /// node S3 reads them without a search. `usize::MAX` for none, which the check of the
     /// offers refuses.
     suppliers: Vec<SupplierOffer>,
+    /// Those of the offers it declares that a module present takes, switched on or not, made at
+    /// the merge of the declarations: what its preparation reads (`PrepareContext::offer_taken`).
+    taken_offers: Vec<&'static str>,
     /// The instant its living life wants to be served again without a request, as its last
     /// `serve` gave it (`RunningModule::service_due`): cleared at node S3 once passed, before
     /// the `serve` it causes, and when the value of its life running falls.
@@ -323,6 +326,7 @@ impl ModuleHost {
                 offered,
                 was_blocked: false,
                 suppliers: Vec::new(),
+                taken_offers: Vec::new(),
                 due: None,
             });
         }
@@ -353,6 +357,10 @@ impl ModuleHost {
             .collect();
         for (module, suppliers) in modules.iter_mut().zip(suppliers) {
             module.suppliers = suppliers;
+        }
+        let taken_offers = taken_offers_of(&modules);
+        for (module, taken) in modules.iter_mut().zip(taken_offers) {
+            module.taken_offers = taken;
         }
         let parts: Arc<[RecipePart]> = modules
             .iter()
@@ -893,6 +901,29 @@ fn check_offers(modules: &[Hosted]) -> Result<(), EngineError> {
         }
     }
     Ok(())
+}
+
+/// For each module, in the order of `modules`, those of the offers it declares that a module
+/// present takes: every module present counts, switched on or not. At the start of the program
+/// only, after `check_offers`.
+fn taken_offers_of(modules: &[Hosted]) -> Vec<Vec<&'static str>> {
+    modules
+        .iter()
+        .map(|offerer| {
+            let from = offerer.present.name.0;
+            offerer
+                .declarations
+                .offered()
+                .iter()
+                .copied()
+                .filter(|&name| {
+                    modules
+                        .iter()
+                        .any(|taker| taker.declarations.taken().contains(&(from, name)))
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Refuses a capability `module` declares it gives that is none of the capabilities of a host

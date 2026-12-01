@@ -1225,11 +1225,12 @@ impl ModuleHost {
         }
         self.reads.note(place, inputs.facts());
         let offers = self.modules[place].declarations.offered().to_vec();
+        let taken = self.modules[place].taken_offers.clone();
         let to_take = self.offers_to_take(place);
         let job = PrepareJob::new(
             (place, instance),
             self.modules[place].present,
-            inputs.with_offers(offers, to_take),
+            inputs.with_offers((offers, taken), to_take),
             (
                 ModuleOpener::new(
                     opener.clone(),

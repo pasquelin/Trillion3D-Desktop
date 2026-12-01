@@ -760,3 +760,104 @@ fn a_lease_held_past_its_time_fails_the_start() -> Outcome {
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
+
+/// Fixed (structure): a name of an offer no module of the tests declares.
+const UNDECLARED: &str = "not_offered";
+
+/// What the preparation of an asker read: whether its offer has a taker, and the answer for a
+/// name it does not declare, by its code.
+type AskerAnswers = (
+    Result<bool, t3dd_base::ErrorCode>,
+    Option<t3dd_base::ErrorCode>,
+);
+
+/// A module that offers `RING` and asks, in its preparation, whether its offer has a taker, and
+/// whether `UNDECLARED` has one.
+struct Asker {
+    answers: &'static Mutex<Option<AskerAnswers>>,
+}
+
+impl ModuleDefinition for Asker {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.offers(RING);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let taken = context.offer_taken(RING).map_err(|error| error.code);
+        let undeclared = context
+            .offer_taken(UNDECLARED)
+            .err()
+            .map(|error| error.code);
+        *self.answers.lock().unwrap_or_else(PoisonError::into_inner) = Some((taken, undeclared));
+        Ok(Box::new(Inert))
+    }
+}
+
+static ASKED_ANSWERS: Mutex<Option<AskerAnswers>> = Mutex::new(None);
+static ASKED: Asker = Asker {
+    answers: &ASKED_ANSWERS,
+};
+static P_ASKED: PresentModule = present("asked_ring", &[], &ASKED);
+static ASKED_SEEN: Seen = Seen::new();
+static ASKED_TAKER: Taker = Taker {
+    from: "asked_ring",
+    seen: &ASKED_SEEN,
+    keeps: Keeps::Running,
+};
+static P_ASKED_TAKER: PresentModule = present("asked_window", &["asked_ring"], &ASKED_TAKER);
+static ALONE_ANSWERS: Mutex<Option<AskerAnswers>> = Mutex::new(None);
+static ALONE: Asker = Asker {
+    answers: &ALONE_ANSWERS,
+};
+static P_ALONE: PresentModule = present("alone_ring", &[], &ALONE);
+
+/// A preparation knows whether the offer it would make has a taker: yes when a module present
+/// takes it, switched off as it is; no when no module takes it; a name it does not declare is
+/// refused `module.offer_undeclared`.
+#[test]
+fn an_offer_knows_whether_it_is_taken() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    for (present, name, answers, expected) in [
+        (
+            [&P_ASKED, &P_ASKED_TAKER].as_slice(),
+            "asked_ring",
+            &ASKED_ANSWERS,
+            true,
+        ),
+        ([&P_ALONE].as_slice(), "alone_ring", &ALONE_ANSWERS, false),
+    ] {
+        let mut host = prepared_host(present, false, &scheduler, &commands)?;
+        switch_and_serve(&mut host, &mut ctx, name, true)?;
+        let read = answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or("the asker was prepared")?;
+        assert_eq!(
+            read,
+            (Ok(expected), Some(codes::OFFER_UNDECLARED)),
+            "{name}"
+        );
+        if let Some(taker) = present.get(1) {
+            assert_eq!(
+                host.board().state_of(taker.name.0),
+                Some(ModuleState::Off),
+                "the taker stays off"
+            );
+        }
+        assert!(closed(host), "the host kept its board");
+    }
+    scheduler.stop();
+    Ok(())
+}

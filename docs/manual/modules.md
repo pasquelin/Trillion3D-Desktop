@@ -48,7 +48,10 @@ The preparation also gives, on demand:
 - `emitter(topic)`, a `TopicEmitter` for one of the topics your sets of commands declare (see
   below);
 - `keep_for_host` and `kept_for_host`, a value the host holds for you from one life to the next
-  (see below).
+  (see below);
+- `offer_taken(name)`, whether a module present — switched on or not — takes the offer `name`
+  you declared: skip building an offer nobody takes; a name you did not declare is refused with
+  `module.offer_undeclared`.
 
 ## Emitting your own topics
 

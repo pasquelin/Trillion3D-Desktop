@@ -96,6 +96,9 @@ pub struct PrepareInputs {
     clock: MonotonicClock,
     /// The offers the module makes, as it declared them: posed by the host.
     offers: Vec<&'static str>,
+    /// Those of its offers a module present declares it takes, switched on or not: posed by the
+    /// host, from the merge of the declarations.
+    taken: Vec<&'static str>,
     /// The offers the module takes, each with the place of its value when the life of the
     /// module that makes it offered it: posed by the host.
     to_take: Vec<OfferToTake>,
@@ -150,6 +153,7 @@ impl PrepareInputs {
             settings: Vec::new(),
             clock,
             offers: Vec::new(),
+            taken: Vec::new(),
             to_take: Vec::new(),
             kept: None,
         }
@@ -166,13 +170,14 @@ impl PrepareInputs {
         &self.facts
     }
 
-    /// Poses what the module offers and the offers it may take, with their places.
+    /// Poses what the module offers, those of its offers a module present takes, and the offers
+    /// it may take, with their places.
     pub(crate) fn with_offers(
         mut self,
-        offers: Vec<&'static str>,
+        offers: (Vec<&'static str>, Vec<&'static str>),
         to_take: Vec<OfferToTake>,
     ) -> Self {
-        self.offers = offers;
+        (self.offers, self.taken) = offers;
         self.to_take = to_take;
         self
     }
@@ -378,6 +383,27 @@ impl<'a> PrepareContext<'a> {
         let place = OfferPlace::holding(value, self.opener.board());
         self.made.push((name, place));
         Ok(())
+    }
+
+    /// Whether the offer `name`, which this module declares it makes, has a taker: a module
+    /// present, switched on or not, that declares it takes it — one switched off may be switched
+    /// on later and take the offer of this life. The modules present do not change in the life
+    /// of the host: the answer is the same for every life. A search in a short list.
+    ///
+    /// # Errors
+    ///
+    /// `module.offer_undeclared` (not declared by `offers`): a name mistyped never reads « no
+    /// taker ».
+    pub fn offer_taken(&self, name: &'static str) -> Result<bool, EngineError> {
+        if !self.inputs.offers.contains(&name) {
+            return Err(offer_error(
+                codes::OFFER_UNDECLARED,
+                self.module,
+                "asks whether a module takes",
+                name,
+            ));
+        }
+        Ok(self.inputs.taken.contains(&name))
     }
 
     /// Takes the offer `name` of the module `from`, which this one requires: a lease on its
