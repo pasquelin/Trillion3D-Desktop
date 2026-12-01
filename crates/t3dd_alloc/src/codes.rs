@@ -26,6 +26,11 @@ t3dd_base::error_code!(
     pub HUGE_PAGES_UNAVAILABLE = "memory.huge_pages_unavailable"
 );
 t3dd_base::error_code!(
+    /// mimalloc runs, and its version and statistics are not read: the interface of the
+    /// library that reads them does not build on this target.
+    pub ALLOCATOR_READINGS_UNAVAILABLE = "memory.allocator_readings_unavailable"
+);
+t3dd_base::error_code!(
     /// The cache line read on the machine is larger than the alignment compiled for the
     /// target: the engine stays correct, false sharing may come back.
     pub CACHE_LINE_LARGER = "memory.cache_line_larger"
@@ -51,6 +56,7 @@ pub static ALL: &[&ErrorCode] = &[
     &POOL_LIMITS_INVALID,
     &RELEASE_UNAVAILABLE,
     &HUGE_PAGES_UNAVAILABLE,
+    &ALLOCATOR_READINGS_UNAVAILABLE,
     &CACHE_LINE_LARGER,
     &ACCOUNTS_FULL,
     &DIRECT_BUFFER_FAILED,

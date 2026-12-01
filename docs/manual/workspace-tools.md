@@ -890,10 +890,11 @@ is. The result names neither the crates left out so, nor the step and the pass t
 each crate after the first failure: the text of the compiler on standard error shows where each
 refusal comes from.
 
-State on 2026-11-30, until the lot `alloc-option-par-cible` lifts it: `mimalloc` does not
-compile for iOS with its option `extended`. `t3dd_alloc`, and `t3dd_engine`, `t3dd_gpu`,
-`t3dd_tasks` and `t3dd_link`, which depend on it, are left out, and `mimalloc` alone is named;
-`t3dd_metal_bridge`, `t3dd_topology` and `t3dd_profiling` are compiled and analysed.
+`mimalloc` compiles for iOS: `t3dd_alloc` takes its option `extended`, which does not build
+there, only on the targets where it builds ([The engine's allocator](allocator.md)). Every
+crate of the list compiles for iOS, with its tests. On a machine without the Android kit, the
+step `mobile-targets` still fails, for that reason only: the part of the foundation names the
+two variables of the kit, and the part of iOS runs all the same.
 
 A test of the tool reads the manifest and every Rust file of each crate of the engine,
 whitespace left out, for `target_os = "ios"` or `target_vendor = "apple"`, and, in the
