@@ -339,6 +339,9 @@ impl<A: Atomics> TimerWords<A> {
     /// the period is read again (amendment 24 point 11). A change of period that comes after
     /// the exchange may leave the tolerance of the old period until the next departure, which
     /// derives it again (amendment 24 point 12).
+    /// In line where it is called, so that the return of a fire runs what it ran before its
+    /// guard (§3.12).
+    #[inline(always)]
     pub(crate) fn end_fire(
         &self,
         generation: u64,
