@@ -12,7 +12,7 @@ use crate::command::Action;
 use crate::icons::Icon;
 use crate::labels::{Label, Language};
 use crate::session::PanelId;
-use crate::text::{Cut, Style, Text};
+use crate::text::{Style, Text};
 use crate::theme;
 use crate::widgets::{self, ToolHost};
 
@@ -517,79 +517,85 @@ impl Paint<'_> {
         self.note(rect, Hit::Inert(number));
     }
 
-    pub(crate) fn fill(&mut self, rect: Rect, color: Pixel) {
-        self.canvas
-            .fill(rect.x, rect.y, rect.width, rect.height, color);
+    /// The ground of the frame at `rect` (a bar, a rail): the component of a ground.
+    pub(crate) fn ground(&mut self, rect: Rect) {
+        let look = self.inputs.look;
+        widgets::Ground::window(self.canvas, &look, rect.control());
     }
 
-    /// Fills `rect` rounded by `radius` points.
-    pub(crate) fn round(&mut self, rect: Rect, radius: f64, color: Pixel) {
-        let radius = self.p(radius);
-        self.canvas
-            .fill_rounded((rect.x, rect.y, rect.width, rect.height), radius, color);
+    /// The card of a panel or of the documents at `rect`: the component of a card.
+    pub(crate) fn card(&mut self, rect: Rect) {
+        let look = self.inputs.look;
+        widgets::Ground::card(self.canvas, &look, rect.control());
     }
 
     /// The width of an edge or a rule, in pixels.
     pub(crate) fn edge(&self) -> i64 {
-        self.p(theme::EDGE)
+        self.inputs.look.edge
     }
 
-    /// A rule across, an edge high.
+    /// A rule across from `x`, `y`, `width` long: the component of a rule.
     pub(crate) fn rule(&mut self, x: i64, y: i64, width: i64) {
-        let edge = self.edge();
-        self.canvas.fill(x, y, width, edge, theme::BORDER);
+        let look = self.inputs.look;
+        widgets::Rule::across(self.canvas, &look, (x, y), width);
     }
 
-    /// `icon` of `size` points, its top left at `x`, `y`.
-    pub(crate) fn icon(&mut self, icon: Icon, (x, y): (i64, i64), size: f64, color: Pixel) {
-        let size = self.p(size);
-        self.text.icon(self.canvas, icon, x, y, size, color);
+    /// `icon` of `size` points, its top left at `at`: the component of a glyph.
+    pub(crate) fn icon(&mut self, icon: Icon, at: (i64, i64), size: f64, color: Pixel) {
+        let side = self.p(size);
+        widgets::Glyph::put(self.canvas, self.text, icon, (at, side), color);
     }
 
-    /// `icon` of `size` points in the middle of `rect`.
+    /// `icon` of `size` points in the middle of `rect`: the component of a glyph.
     pub(crate) fn icon_in(&mut self, icon: Icon, rect: Rect, size: f64, color: Pixel) {
         let side = self.p(size);
-        let at = (
-            rect.x + (rect.width - side) / 2,
-            rect.y + (rect.height - side) / 2,
-        );
-        self.text.icon(self.canvas, icon, at.0, at.1, side, color);
+        widgets::Glyph::put_in(self.canvas, self.text, icon, (rect.control(), side), color);
     }
 
     /// Writes `words` in `style` from `x`, in the middle of the band `y`, `height` high, within
-    /// `room` pixels (an ellipsis past it); where it ends.
+    /// `room` pixels (an ellipsis past it); where it ends: the component of a line of words.
     pub(crate) fn write(
         &mut self,
-        (x, y, height): (i64, i64, i64),
+        band: (i64, i64, i64),
         style: Style,
         color: Pixel,
         words: &str,
         room: i64,
     ) -> i64 {
-        let top = self.text.centred(style, y, height);
-        self.text.draw_within(
-            self.canvas,
-            (x, top),
-            style,
-            color,
-            words,
-            room.max(0),
-            Cut::End,
-        )
+        widgets::Words::write(self.canvas, self.text, band, (style, color), words, room)
     }
 
-    /// Writes `words` ending at `right`, in the middle of the band `y`, `height` high.
+    /// Writes `words` ending at `right`, in the middle of the band `y`, `height` high; where it
+    /// starts: the component of a line of words.
     pub(crate) fn write_right(
         &mut self,
-        (right, y, height): (i64, i64, i64),
+        band: (i64, i64, i64),
         style: Style,
         color: Pixel,
         words: &str,
     ) -> i64 {
-        let top = self.text.centred(style, y, height);
-        let x = right - self.text.width(style, words);
-        self.text.draw(self.canvas, (x, top), style, color, words);
-        x
+        widgets::Words::write_right(self.canvas, self.text, band, (style, color), words)
+    }
+
+    /// `tagged`, a glyph with its words, ending at `right` in the band `y`, `height` high; where
+    /// its glyph starts: the component of a glyph with its words.
+    pub(crate) fn tagged_right(
+        &mut self,
+        tagged: &widgets::Tagged<'_>,
+        band: (i64, i64, i64),
+    ) -> i64 {
+        tagged.write_right(self.canvas, self.text, band)
+    }
+
+    /// `tagged`, a glyph with its words, from `x` in the band `y`, `height` high, within `room`
+    /// pixels; where its words end: the component of a glyph with its words.
+    pub(crate) fn tagged(
+        &mut self,
+        tagged: &widgets::Tagged<'_>,
+        band: (i64, i64, i64),
+        room: i64,
+    ) -> i64 {
+        tagged.write(self.canvas, self.text, band, room)
     }
 
     /// The width of `words` in `style`, in pixels.
@@ -652,7 +658,7 @@ impl Paint<'_> {
         fold: bool,
         extra: Option<Icon>,
     ) -> Rect {
-        self.round(rect, theme::RADIUS_LARGE, theme::PANEL);
+        self.card(rect);
         let look = self.inputs.look;
         let (head, body) = rect.split_top(widgets::PanelHead::height(&look));
         // In the order of the editor of the style: a new folder, then fold all.

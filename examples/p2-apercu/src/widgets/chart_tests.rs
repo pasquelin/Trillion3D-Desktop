@@ -2,6 +2,7 @@
 //! intent expected.
 
 use super::menu::Menu;
+use super::property::draw_help;
 use super::surface::Side;
 use super::test_kit::*;
 use super::*;

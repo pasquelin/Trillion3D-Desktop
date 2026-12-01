@@ -167,6 +167,23 @@ impl Button {
 pub(crate) struct ToolButton;
 
 impl ToolButton {
+    /// Draws the button that creates at `rect` (the « + » at the head of a rail): its ground in
+    /// the color of creation, darker under the pointer (`hovered`), its glyph of a rail in the
+    /// middle.
+    pub(crate) fn draw_create(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        hovered: bool,
+    ) {
+        let (ground, hover, glyph) = look.create;
+        let ground = if hovered { hover } else { ground };
+        canvas.fill_rounded((rect.x, rect.y, rect.w, rect.h), look.radius_middle, ground);
+        let side = look.rail_button.1;
+        let at = (rect.x + (rect.w - side) / 2, rect.y + (rect.h - side) / 2);
+        text.icon(canvas, Icon::Plus, at.0, at.1, side, glyph);
+    }
+
     /// The side of a button at `host`, and of its glyph.
     pub(crate) fn sizes(look: &Look, host: ToolHost) -> (i64, i64) {
         match host {

@@ -273,7 +273,7 @@ impl Documents {
 /// the band of the tabs, the editor of the document chosen when it is not the scene (the view is
 /// the caller's); the welcome at `document` whole when none is open.
 pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), project: &str) {
-    paint.round(document, theme::RADIUS_LARGE, theme::PANEL);
+    paint.card(document);
     if paint.inputs.documents.open.is_empty() {
         paint.note(document, Hit::Home);
         home(paint, document, project);
@@ -292,7 +292,7 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), proje
         (&tabs[..count], documents.chosen),
     );
     if documents.scene_shown() {
-        paint.fill(view, theme::VIEWPORT);
+        widgets::Ground::flat(paint.canvas, view.control(), theme::VIEWPORT);
         return;
     }
     let Some(shown) = documents.shown() else {

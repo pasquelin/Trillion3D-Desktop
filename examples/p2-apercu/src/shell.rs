@@ -499,7 +499,7 @@ pub(crate) fn header(
     rail: i64,
     state: &FrameState<'_>,
 ) -> ReadoutPlace {
-    paint.fill(rect, theme::CHASSIS);
+    paint.ground(rect);
     let look = paint.inputs.look;
     let row = Rect::new(rect.x, rect.y, rect.width, WindowHead::height(&look));
     // The head of the window, the same as every window of the editor, without a title: in the
@@ -607,9 +607,13 @@ pub(crate) fn draw_readout(
     at: ReadoutPlace,
     words: &str,
 ) {
-    let top = text.centred(READOUT_STYLE, at.y, at.height);
-    let x = at.right - text.width(READOUT_STYLE, words);
-    text.draw(canvas, (x, top), READOUT_STYLE, theme::TEXT, words);
+    crate::widgets::Words::write_right(
+        canvas,
+        text,
+        (at.right, at.y, at.height),
+        (READOUT_STYLE, theme::TEXT),
+        words,
+    );
 }
 
 /// The readout of the engine in the header: 13 points, its digits at one width, as the web
@@ -624,22 +628,12 @@ fn labelled(
     words: &str,
     (icon, tint): (Icon, Pixel),
 ) -> i64 {
-    let small = paint.p(theme::ICON_TINY);
-    let gap = paint.p(theme::HEADER_SPACES.1);
-    let start = paint.write_right(
-        (right, row.y, row.height),
-        Style::Label,
-        theme::MUTED,
-        words,
-    );
-    let icon_x = start - gap - small;
-    paint.icon(
-        icon,
-        (icon_x, row.y + (row.height - small) / 2),
-        theme::ICON_TINY,
-        tint,
-    );
-    icon_x
+    let tagged = crate::widgets::Tagged {
+        glyph: (icon, tint),
+        words: (words, Style::Label, theme::MUTED),
+        sizes: (paint.p(theme::ICON_TINY), paint.p(theme::HEADER_SPACES.1)),
+    };
+    paint.tagged_right(&tagged, (right, row.y, row.height))
 }
 
 /// A button of a rail: its icon, what it plays, and its state.
@@ -653,8 +647,8 @@ struct RailButton {
 /// low zone at the bottom; a button is raised while its panel is open. The « + » that opens the
 /// window of a new document first, in the colour of creation.
 pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: &Editor) {
-    paint.fill(left, theme::CHASSIS);
-    paint.fill(right, theme::CHASSIS);
+    paint.ground(left);
+    paint.ground(right);
     let panel = |panel: PanelId, icon: Icon| RailButton {
         icon,
         hit: Hit::Act(Action::Panel(panel, !editor.open(panel))),
@@ -671,13 +665,14 @@ pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: 
     let create = lay.top(left, 0);
     let new = Hit::Act(Action::Window(WindowKind::NewDocument, true));
     paint.note(create, new);
-    let ground = if paint.ui.look(new) == crate::ui::Look::Resting {
-        theme::CREATE
-    } else {
-        theme::CREATE_HOVER
-    };
-    paint.round(create, theme::RADIUS_MIDDLE, ground);
-    paint.icon_in(Icon::Plus, create, theme::RAIL_ICON, theme::CREATE_CONTENT);
+    let hovered = paint.ui.look(new) != crate::ui::Look::Resting;
+    let look = paint.inputs.look;
+    crate::widgets::ToolButton::draw_create(
+        paint.canvas,
+        (paint.text, &look),
+        create.control(),
+        hovered,
+    );
     let left_top = [
         panel(PanelId::Palette, Icon::Create),
         panel(PanelId::Generation, Icon::Sparkle),
@@ -800,7 +795,7 @@ const BRIDGE_GLYPH: Icon = Icon::Bot;
 /// Paints the status bar at `rect` (§1.3): on its left, the buttons of the low zone and where
 /// the browser is; on its right, the counts, the bridge of the agents, the history.
 pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) {
-    paint.fill(rect, theme::CHASSIS);
+    paint.ground(rect);
     let (sides, under, between, glyph_gap) = theme::STATUS_SPACES;
     let (sides, between, glyph_gap) = (paint.p(sides), paint.p(between), paint.p(glyph_gap));
     let line = status_line(rect, paint.p(under));
@@ -825,14 +820,12 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         } else {
             Icon::Log
         };
-        paint.icon(icon, (x, icon_y), theme::ICON_TINY, ink);
-        paint.write(
-            (x + small + glyph_gap, line.y, line.height),
-            Style::Label,
-            ink,
-            words,
-            width,
-        );
+        let tagged = crate::widgets::Tagged {
+            glyph: (icon, ink),
+            words: (words, Style::Label, ink),
+            sizes: (small, glyph_gap),
+        };
+        paint.tagged(&tagged, (x, line.y, line.height), width);
         x += width + between;
     }
     for words in status_place(paint.language) {
@@ -861,16 +854,13 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     right = history.x - between;
     // The tasks under way, shown only while one runs (a world being made).
     if state.editor.making.is_some() {
-        let words = paint.word(Label::TaskOne);
-        let after = paint.write_right(
-            (right, line.y, line.height),
-            Style::Label,
-            theme::TEXT,
-            words,
-        );
-        let icon_x = after - glyph_gap - small;
+        let tagged = crate::widgets::Tagged {
+            glyph: (Icon::Gauge, theme::TEXT),
+            words: (paint.word(Label::TaskOne), Style::Label, theme::TEXT),
+            sizes: (small, glyph_gap),
+        };
+        let icon_x = paint.tagged_right(&tagged, (right, line.y, line.height));
         paint.note_inert(status_button(line, (icon_x, right - icon_x), control));
-        paint.icon(Icon::Gauge, (icon_x, icon_y), theme::ICON_TINY, theme::TEXT);
         right = icon_x - between;
     }
     // The generations under way, shown only while one runs: the one of example of the panel of
@@ -905,20 +895,12 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         );
         right = face.x - between;
     }
-    let bridge = paint.word(Label::BridgeOff);
-    let start = paint.write_right(
-        (right, line.y, line.height),
-        Style::Label,
-        theme::MUTED,
-        bridge,
-    );
-    let icon_x = start - glyph_gap - small;
-    paint.icon(
-        BRIDGE_GLYPH,
-        (icon_x, icon_y),
-        theme::ICON_TINY,
-        theme::MUTED,
-    );
+    let bridge = crate::widgets::Tagged {
+        glyph: (BRIDGE_GLYPH, theme::MUTED),
+        words: (paint.word(Label::BridgeOff), Style::Label, theme::MUTED),
+        sizes: (small, glyph_gap),
+    };
+    let icon_x = paint.tagged_right(&bridge, (right, line.y, line.height));
     right = icon_x - between;
     paint.write_right(
         (right, line.y, line.height),

@@ -1,0 +1,259 @@
+//! The plain marks of the window, each written once and placed by every panel and window: a line
+//! of words ([`Words`]), a glyph ([`Glyph`]), a glyph with its words ([`Tagged`]), a rule
+//! ([`Rule`]), a ground ([`Ground`]: of a window, of a bar, of a card), the title of a page and a
+//! value read only. Nothing outside the components draws words, a glyph, a rule or a ground
+//! itself: it places one of these.
+
+use super::{Look, Rect};
+use crate::canvas::{Canvas, Pixel};
+use crate::icons::Icon;
+use crate::text::{Cut, Style, Text};
+
+/// A line of words.
+pub(crate) struct Words;
+
+impl Words {
+    /// Writes `words` in `style` and `color` from `x`, in the middle of the band `y`, `height`
+    /// high, within `room` pixels (an ellipsis past it); where it ends.
+    pub(crate) fn write(
+        canvas: &mut Canvas,
+        text: &Text,
+        (x, y, height): (i64, i64, i64),
+        (style, color): (Style, Pixel),
+        words: &str,
+        room: i64,
+    ) -> i64 {
+        let top = text.centred(style, y, height);
+        Self::write_at(
+            canvas,
+            text,
+            (x, top),
+            (style, color),
+            words,
+            (room, Cut::End),
+        )
+    }
+
+    /// Writes `words` in `style` and `color` ending at `right`, in the middle of the band `y`,
+    /// `height` high; where it starts.
+    pub(crate) fn write_right(
+        canvas: &mut Canvas,
+        text: &Text,
+        (right, y, height): (i64, i64, i64),
+        (style, color): (Style, Pixel),
+        words: &str,
+    ) -> i64 {
+        let top = text.centred(style, y, height);
+        let x = right - text.width(style, words);
+        text.draw(canvas, (x, top), style, color, words);
+        x
+    }
+
+    /// Writes `words` in `style` and `color`, the top of its line at `at`, within `room` pixels,
+    /// cut at `cut` with an ellipsis past it; where it ends.
+    pub(crate) fn write_at(
+        canvas: &mut Canvas,
+        text: &Text,
+        at: (i64, i64),
+        (style, color): (Style, Pixel),
+        words: &str,
+        (room, cut): (i64, Cut),
+    ) -> i64 {
+        text.draw_within(canvas, at, style, color, words, room.max(0), cut)
+    }
+}
+
+/// The title of a page of a window (a page of the settings, a kind of a new document), from `at`
+/// within `width`: in the text's color, one line cut with an ellipsis.
+pub(crate) fn draw_page_title(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    (at, width): ((i64, i64), i64),
+    words: &str,
+) {
+    Words::write_at(
+        canvas,
+        text,
+        at,
+        (PAGE_TITLE, look.text),
+        words,
+        (width, Cut::End),
+    );
+}
+
+/// The height of the title of a page, as [`draw_page_title`] writes it.
+pub(crate) fn page_title_height(text: &Text) -> i64 {
+    text.line_height(PAGE_TITLE)
+}
+
+/// The words of the title of a page: 16 points, semibold, as the web editor's.
+const PAGE_TITLE: Style = Style::PageTitle;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_title_of_a_page_is_written_in_16_semibold() {
+        // « Nouvelle matière » in the web editor: 16 on 24, 600.
+        assert_eq!(super::PAGE_TITLE, crate::text::Style::PageTitle);
+    }
+}
+
+/// Writes a value that is read and not changed in the middle of `rect`, in `style` and the text's
+/// color: a path is cut at its start, so that the name of its file stays; any other value at its
+/// end.
+pub(crate) fn draw_value(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    rect: Rect,
+    (style, words): (Style, &str),
+) {
+    let cut = if words.contains('/') {
+        Cut::Start
+    } else {
+        Cut::End
+    };
+    let top = text.centred(style, rect.y, rect.h);
+    Words::write_at(
+        canvas,
+        text,
+        (rect.x, top),
+        (style, look.text),
+        words,
+        (rect.w, cut),
+    );
+}
+
+/// A glyph.
+pub(crate) struct Glyph;
+
+impl Glyph {
+    /// Draws `icon`, `side` pixels square, its top left at `at`, in `color`.
+    pub(crate) fn put(
+        canvas: &mut Canvas,
+        text: &Text,
+        icon: Icon,
+        (at, side): ((i64, i64), i64),
+        color: Pixel,
+    ) {
+        text.icon(canvas, icon, at.0, at.1, side, color);
+    }
+
+    /// Draws `icon`, `side` pixels square, in the middle of `rect`, in `color`.
+    pub(crate) fn put_in(
+        canvas: &mut Canvas,
+        text: &Text,
+        icon: Icon,
+        (rect, side): (Rect, i64),
+        color: Pixel,
+    ) {
+        let at = (rect.x + (rect.w - side) / 2, rect.y + (rect.h - side) / 2);
+        Self::put(canvas, text, icon, (at, side), color);
+    }
+}
+
+/// A glyph with its words after it, both in the middle of their band: a face of the status bar,
+/// the scene of the header, a line of the log.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tagged<'a> {
+    /// The glyph, and its color.
+    pub(crate) glyph: (Icon, Pixel),
+    /// The words, their style and their color.
+    pub(crate) words: (&'a str, Style, Pixel),
+    /// The side of the glyph and the space between it and the words, in pixels.
+    pub(crate) sizes: (i64, i64),
+}
+
+impl Tagged<'_> {
+    /// Draws it from `x` in the band `y`, `height` high, within `room` pixels (its words cut with
+    /// an ellipsis past it); where its words end.
+    pub(crate) fn write(
+        &self,
+        canvas: &mut Canvas,
+        text: &Text,
+        band: (i64, i64, i64),
+        room: i64,
+    ) -> i64 {
+        let (x, y, height) = band;
+        let (side, gap) = self.sizes;
+        let (icon, tint) = self.glyph;
+        Glyph::put(
+            canvas,
+            text,
+            icon,
+            ((x, y + (height - side) / 2), side),
+            tint,
+        );
+        let (words, style, color) = self.words;
+        let start = x + side + gap;
+        Words::write(
+            canvas,
+            text,
+            (start, y, height),
+            (style, color),
+            words,
+            room - side - gap,
+        )
+    }
+
+    /// Draws it ending at `right` in the band `y`, `height` high; where its glyph starts.
+    pub(crate) fn write_right(
+        &self,
+        canvas: &mut Canvas,
+        text: &Text,
+        band: (i64, i64, i64),
+    ) -> i64 {
+        let (right, y, height) = band;
+        let (words, style, color) = self.words;
+        let start = Words::write_right(canvas, text, (right, y, height), (style, color), words);
+        let (side, gap) = self.sizes;
+        let x = start - gap - side;
+        let (icon, tint) = self.glyph;
+        Glyph::put(
+            canvas,
+            text,
+            icon,
+            ((x, y + (height - side) / 2), side),
+            tint,
+        );
+        x
+    }
+}
+
+/// A rule: an edge thick, in the color of edges.
+pub(crate) struct Rule;
+
+impl Rule {
+    /// The rule across from `at`, `width` long.
+    pub(crate) fn across(canvas: &mut Canvas, look: &Look, (x, y): (i64, i64), width: i64) {
+        canvas.fill(x, y, width, look.edge, look.border);
+    }
+
+    /// The rule down from `at`, `height` long.
+    pub(crate) fn down(canvas: &mut Canvas, look: &Look, (x, y): (i64, i64), height: i64) {
+        canvas.fill(x, y, look.edge, height, look.border);
+    }
+}
+
+/// A ground under what is drawn over it.
+pub(crate) struct Ground;
+
+impl Ground {
+    /// The ground of a window, of the frame of the editor, of a bar: the chassis.
+    pub(crate) fn window(canvas: &mut Canvas, look: &Look, rect: Rect) {
+        Self::flat(canvas, rect, look.chassis);
+    }
+
+    /// A plain ground of `color` at `rect`, square: the room of the view before it is drawn.
+    pub(crate) fn flat(canvas: &mut Canvas, rect: Rect, color: Pixel) {
+        canvas.fill(rect.x, rect.y, rect.w, rect.h, color);
+    }
+
+    /// The card of a panel or of the documents at `rect`: the panel's ground, its corners large.
+    pub(crate) fn card(canvas: &mut Canvas, look: &Look, rect: Rect) {
+        canvas.fill_rounded(
+            (rect.x, rect.y, rect.w, rect.h),
+            look.radius_large,
+            look.panel,
+        );
+    }
+}

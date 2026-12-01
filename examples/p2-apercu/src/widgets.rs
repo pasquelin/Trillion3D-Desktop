@@ -74,6 +74,10 @@
 //! | `draw_readout`, `draw_help`, `draw_block` | words of a line | drawn only |
 //! | `draw_field_name` | the name over a field of a form | drawn only |
 //! | `draw_legend`, `legend_height` | the legend of a page, wrapped on its lines | drawn only |
+//! | `draw_page_title`, `page_title_height`, `draw_value` | the title of a page; a value read only | drawn only |
+//! | `Words`, `Glyph`, `Tagged` | a line of words; a glyph; a glyph with its words | drawn only |
+//! | `Rule`, `Ground` | a rule; the ground of a window, a bar, a card | drawn only |
+//! | `ModuleLine` | a line of the list of modules: its name, its sentence, what it needs, its switch, its rule | `height`; `draw` |
 //!
 //! Written once and shared by them: the editing of a line of text (`edit`, inside the one field
 //! of text, which the number, the value of a color and a renamed name use bare); the pointer over
@@ -104,9 +108,11 @@ mod folders;
 mod form;
 mod found;
 mod log_bar;
+mod marks;
 mod menu;
 mod menu_button;
 mod model;
+mod module_line;
 mod name;
 mod number;
 mod paint;
@@ -149,16 +155,20 @@ pub(crate) use file_name::FileNameField;
 pub(crate) use folders::{FolderColumns, FolderTree};
 pub(crate) use form::{Form, FormField, FormKind, FormValue};
 pub(crate) use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
+pub(crate) use marks::{
+    Glyph, Ground, Rule, Tagged, Words, draw_page_title, draw_value, page_title_height,
+};
 pub(crate) use menu::{Level, Menu, MenuEntry, MenuItem};
 pub(crate) use menu_button::MenuButton;
 pub(crate) use model::{ModelChoice, ModelIntent, Models};
+pub(crate) use module_line::{ModuleLine, ModuleWords};
 pub(crate) use name::draw_unsaved_mark;
 pub(crate) use number::{NumberField, NumberSpec};
 pub(crate) use panel_head::PanelHead;
 pub(crate) use progress::{draw_status_task, draw_task, status_task_width};
 pub(crate) use property::{
-    AlertLine, PropertyLine, ResetButton, draw_block, draw_field_name, draw_help, draw_legend,
-    draw_readout, legend_height,
+    AlertLine, PropertyLine, ResetButton, draw_block, draw_field_name, draw_legend, draw_readout,
+    legend_height,
 };
 pub(crate) use rename::{NameEdit, NameIntent};
 pub(crate) use sash::{Sash, SashAxis, SashSpec};
@@ -472,6 +482,8 @@ pub(crate) struct Look {
     /// The button that makes a project under the pointer, and the style of its words.
     pub(crate) project_hover: Pixel,
     pub(crate) project_button_style: Style,
+    /// The button that creates (the « + » of the rail): its ground, under the pointer, its glyph.
+    pub(crate) create: (Pixel, Pixel, Pixel),
     /// A selection of text, a chosen row.
     pub(crate) accent_soft: Pixel,
     /// The opacity of a control that cannot be played, out of 255.
@@ -783,6 +795,7 @@ impl Look {
             accent_hover: ACCENT_HOVER,
             project_hover: theme::PROJECT_HOVER,
             project_button_style: Style::Strong,
+            create: (theme::CREATE, theme::CREATE_HOVER, theme::CREATE_CONTENT),
             accent_soft: theme::ACCENT_SOFT,
             disabled_opacity: DISABLED_OPACITY,
             control: px(theme::CONTROL),

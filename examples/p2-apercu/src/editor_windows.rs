@@ -26,7 +26,7 @@ use crate::sample_data::{
     NEW_TILES_MOST, NewKind,
 };
 use crate::session::WindowKind;
-use crate::text::{Cut, Style, Text};
+use crate::text::Text;
 use crate::theme;
 use crate::widgets::WindowHead;
 use crate::widgets::{
@@ -37,9 +37,6 @@ use crate::widgets::{
 
 /// The room of the words of a search and of a name, in bytes.
 const FIELD_BYTES: usize = 64;
-
-/// The title of a page of a window of a new document: 16 points, semibold, as the web editor's.
-const PAGE_TITLE: Style = Style::PageTitle;
 
 /// The button that makes a project, at the head of the column of the kinds: its own kind, as the
 /// web editor's.
@@ -706,7 +703,7 @@ impl EditorWindow {
                 );
                 layout.body = page;
                 let caption = text.line_height(look.form_style);
-                let name_top = page.y + text.line_height(PAGE_TITLE) + under_title;
+                let name_top = page.y + widgets::page_title_height(text) + under_title;
                 layout.field =
                     Rect::new(page.x, name_top, page.w, FileNameField::height(text, look));
                 let templates_top = layout.field.bottom() + between;
@@ -770,19 +767,9 @@ impl EditorWindow {
         let Content::Modules { captions, .. } = &self.content else {
             return 0;
         };
-        let words = width - look.toggle.0 - 2 * look.gap - look.scroll_room;
-        let about = MODULES
-            .get(place)
-            .map_or("", |module| module.about.text(self.language));
-        let (requires, by) = captions
-            .get(place)
-            .map_or(("", ""), |(a, b)| (a.as_str(), b.as_str()));
-        let help = text.line_height(look.menu_style);
-        let lines = usize::from(!requires.is_empty()) + usize::from(!by.is_empty());
-        2 * look.setting_padding
-            + text.line_height(Style::Body)
-            + widgets::legend_height(text, look, words, about)
-            + help * lines as i64
+        module_words(place, self.language, captions).map_or(0, |words| {
+            widgets::ModuleLine::height(text, look, width, &words)
+        })
     }
 
     /// The columns of the table of the licences.
@@ -1229,7 +1216,7 @@ impl EditorWindow {
         };
         let page = page_of_window(&self.content);
         let canvas = &mut self.pane.canvas;
-        canvas.fill(bounds.x, bounds.y, bounds.w, bounds.h, look.chassis);
+        widgets::Ground::window(canvas, look, bounds);
         WindowHead::WINDOW.draw(
             canvas,
             (text, look),
@@ -1282,15 +1269,10 @@ impl EditorWindow {
                     if row.bottom() < view.y || row.y > view.bottom() {
                         continue;
                     }
-                    draw_module(canvas, (text, look), row, (place, language), captions);
-                    if let Some(switch) = switches.get(place) {
+                    let words = module_words(place, language, captions);
+                    if let (Some(words), Some(switch)) = (words, switches.get(place)) {
                         let on = modules.get(place).copied().unwrap_or_default();
-                        switch.draw(
-                            canvas,
-                            look,
-                            Toggle::at_end(look, row, look.scroll_room),
-                            on,
-                        );
+                        widgets::ModuleLine::draw(canvas, (text, look), row, &words, (switch, on));
                     }
                 }
                 canvas.restore(before);
@@ -1323,14 +1305,11 @@ impl EditorWindow {
                 let tints: [Pixel; NEW_KIND_COUNT] = std::array::from_fn(|one| page_of(one).tint);
                 nav.draw_tinted(canvas, (text, look), layout.nav, (&kinds, *kind), &tints);
                 let page_rect = layout.body;
-                text.draw_within(
+                widgets::draw_page_title(
                     canvas,
-                    (page_rect.x, page_rect.y),
-                    PAGE_TITLE,
-                    look.text,
+                    (text, look),
+                    ((page_rect.x, page_rect.y), page_rect.w),
                     page.title.text(language),
-                    page_rect.w,
-                    Cut::End,
                 );
                 let [templates_top, scene_top, place_top] = layout.captions;
                 let caption = |canvas: &mut Canvas, top: i64, words: Label| {
@@ -1444,61 +1423,28 @@ fn within(offset: i64, content: i64, height: i64) -> i64 {
     offset.min((content - height).max(0)).max(0)
 }
 
-/// Draws the line of the module at `place` at `row`: its name, its sentence wrapped, what it
-/// requires and what requires it, the rule under it; its switch is drawn by the caller.
-fn draw_module(
-    canvas: &mut Canvas,
-    (text, look): (&Text, &Look),
-    row: Rect,
-    (place, language): (usize, Language),
+/// The words of the line of the module at `place` in `language`: its name, its sentence, what it
+/// requires and what requires it (`captions`); `None` past the modules.
+fn module_words(
+    place: usize,
+    language: Language,
     captions: &[(String, String)],
-) {
-    let Some(module) = MODULES.get(place) else {
-        return;
-    };
-    let words = row.w - look.toggle.0 - 2 * look.gap - look.scroll_room;
-    let mut y = row.y + look.setting_padding;
-    text.draw_within(
-        canvas,
-        (row.x, y),
-        Style::Body,
-        look.text,
-        module.name.text(language),
-        words,
-        Cut::End,
-    );
-    y += text.line_height(Style::Body);
-    let about = module.about.text(language);
-    widgets::draw_legend(canvas, text, look, ((row.x, y), words), about);
-    y += widgets::legend_height(text, look, words, about);
-    if let Some((requires, by)) = captions.get(place) {
-        for caption in [requires, by] {
-            if caption.is_empty() {
-                continue;
-            }
-            widgets::draw_help(canvas, text, look, (row.x, y), words, caption);
-            y += text.line_height(look.menu_style);
-        }
-    }
-    canvas.fill(
-        row.x,
-        row.bottom() - look.edge,
-        row.w,
-        look.edge,
-        look.border,
-    );
+) -> Option<widgets::ModuleWords<'_>> {
+    let module = MODULES.get(place)?;
+    let needs = captions
+        .get(place)
+        .map_or(("", ""), |(a, b)| (a.as_str(), b.as_str()));
+    Some(widgets::ModuleWords {
+        name: module.name.text(language),
+        about: module.about.text(language),
+        needs,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{FolderTree, Language, Places, WindowKind, captions, named, snapshot_name};
     use super::{Label, NEW_KINDS, NEW_SEQUENCE, linked_words, scene_rounds};
-
-    #[test]
-    fn the_title_of_a_page_of_a_new_document_is_written_in_16_semibold() {
-        // « Nouvelle matière » in the web editor: 16 on 24, 600.
-        assert_eq!(super::PAGE_TITLE, crate::text::Style::PageTitle);
-    }
 
     #[test]
     fn the_greyed_new_folder_and_create_of_a_new_document_say_why_in_their_bubble() {

@@ -1,6 +1,7 @@
 //! The tests of the controls brought to what the web editor shows: each measure, each state and
 //! each gesture read in it gives the same here.
 
+use super::property::draw_help;
 use super::test_kit::*;
 use super::*;
 use crate::canvas::Canvas;

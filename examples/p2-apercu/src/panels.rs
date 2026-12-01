@@ -20,7 +20,7 @@ use crate::sample_data::{
 };
 use crate::session::{PanelId, Session};
 use crate::swarm::{self, EntityKind, Seen};
-use crate::text::{Cut, Style};
+use crate::text::Style;
 use crate::theme;
 use crate::ui::{Fold, Hit, Paint, Rect, Tool};
 use crate::widgets::{
@@ -1088,7 +1088,7 @@ fn band_card(
     (panel, title): (PanelId, Label),
     tool: Option<(Icon, Hit)>,
 ) -> (Rect, Rect, (i64, i64)) {
-    paint.round(rect, theme::RADIUS_LARGE, theme::PANEL);
+    paint.card(rect);
     let look = paint.inputs.look;
     let (head, body) = rect.split_top(crate::widgets::PanelHead::height(&look));
     let (tool, hit) = match tool {
@@ -1202,10 +1202,8 @@ pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
         area.height,
     );
     if shows_preview {
-        let edge = paint.edge();
-        paint
-            .canvas
-            .fill(preview.x, preview.y, edge, preview.height, theme::BORDER);
+        let look = paint.inputs.look;
+        crate::widgets::Rule::down(paint.canvas, &look, (preview.x, preview.y), preview.height);
     }
     let searched = place
         .and_then(|place| session.editor.filters.get(usize::from(place)))
@@ -2118,22 +2116,13 @@ impl Lines<'_> {
         if inert {
             paint.note_inert(row);
         }
-        let ink = theme::TEXT;
         // A path is cut at its start: the name of the file stays (§2.6).
-        let top = paint.text.centred(Style::Label, row.y, row.height);
-        let cut = if value.contains('/') {
-            Cut::Start
-        } else {
-            Cut::End
-        };
-        paint.text.draw_within(
+        let look = paint.inputs.look;
+        crate::widgets::draw_value(
             paint.canvas,
-            (row.x, top),
-            Style::Label,
-            ink,
-            value,
-            row.width,
-            cut,
+            (paint.text, &look),
+            row.control(),
+            (Style::Label, value),
         );
     }
 
@@ -2471,7 +2460,7 @@ pub(crate) struct FileRows {
 
 impl FileRows {
     /// The folders of `project` found by `filter`, from Z to A if `descending`.
-    pub(crate) fn fill(&mut self, project: &Project, filter: &str, descending: bool) {
+    pub(crate) fn gather(&mut self, project: &Project, filter: &str, descending: bool) {
         self.places.clear();
         let total = project.folders.len();
         for rank in 0..total {
@@ -2865,9 +2854,8 @@ pub(crate) fn files(
         paint.p(theme::FOLDER_COLUMN),
         area.height,
     );
-    paint
-        .canvas
-        .fill(folders.right(), area.y, edge, area.height, theme::BORDER);
+    let look = paint.inputs.look;
+    crate::widgets::Rule::down(paint.canvas, &look, (folders.right(), area.y), area.height);
     let tree = Rect::new(folders.x, folders.y, folders.width - inset, folders.height);
     paint.note(tree, Hit::Folders);
     let branches = FolderBranches {
@@ -2894,7 +2882,7 @@ pub(crate) fn files(
     let folder_word = paint.word(Label::Folder);
     let filter = &session.editor.filters[3];
     let total = project.folders.len();
-    rows.fill(project, filter, descending);
+    rows.gather(project, filter, descending);
     if paint.inputs.files_grid {
         files_as_tiles(paint, list, (project, rows), folder_word);
     } else {
@@ -2943,9 +2931,7 @@ pub(crate) fn files(
     // The foot: where the browser is (the trail of its folders: the project's alone, the folder
     // shown), and how many items.
     // Its rule above it, across the panel.
-    paint
-        .canvas
-        .fill(rule.x, rule.y, rule.width, rule.height, theme::BORDER);
+    paint.rule(rule.x, rule.y, rule.width);
     let trail = crumbs_rect(paint, foot_rect);
     paint.note(trail, Hit::Crumbs);
     let look = paint.inputs.look;
@@ -3136,22 +3122,12 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     for (rank, line) in (0..).zip(newest.take(shown)) {
         let y = area.y + rank * row;
         let x = area.x + inset;
-        paint.text.icon(
-            paint.canvas,
-            level_glyph(line.level),
-            x,
-            y + (row - glyph) / 2,
-            glyph,
-            level_ink(&look, line.level),
-        );
-        let start = x + glyph + gap;
-        paint.write(
-            (start, y, row),
-            Style::Label,
-            theme::TEXT,
-            &line.text,
-            area.right() - inset - start,
-        );
+        let tagged = crate::widgets::Tagged {
+            glyph: (level_glyph(line.level), level_ink(&look, line.level)),
+            words: (&line.text, Style::Label, theme::TEXT),
+            sizes: (glyph, gap),
+        };
+        paint.tagged(&tagged, (x, y, row), area.right() - inset - x);
     }
 }
 
@@ -3461,7 +3437,7 @@ mod tests {
         use crate::widgets::Branches;
         let project = sample_project();
         let mut rows = FileRows::default();
-        rows.fill(&project, "", true);
+        rows.gather(&project, "", true);
         let list = FileBranches {
             project: &project,
             rows: &rows,
@@ -3474,7 +3450,7 @@ mod tests {
         assert!(list.row(1).chosen, "Audio, chosen");
         assert!(!list.row(0).chosen);
         assert_eq!((list.cell(0, 1), list.cell(0, 2)), ("Dossier", NO_VALUE));
-        rows.fill(&project, "au", false);
+        rows.gather(&project, "au", false);
         let found = FileBranches {
             project: &project,
             rows: &rows,
@@ -3485,7 +3461,7 @@ mod tests {
         assert_eq!(found.row(0).name, "Audio");
         assert_eq!(rows.place(0), Some(1));
         // Filled again, it allocates nothing.
-        let counted = allocation_counter::measure(|| rows.fill(&project, "", false));
+        let counted = allocation_counter::measure(|| rows.gather(&project, "", false));
         assert_eq!(counted.count_total, 0, "{counted:?}");
     }
 

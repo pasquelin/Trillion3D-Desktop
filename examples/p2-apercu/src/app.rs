@@ -4216,12 +4216,10 @@ impl Running {
                 scene_tip: String::new(),
             },
         );
-        self.layer.fill(
-            0,
-            0,
-            i64::from(width),
-            i64::from(height),
-            crate::theme::CHASSIS,
+        widgets::Ground::window(
+            &mut self.layer,
+            &self.inputs.look,
+            widgets::Rect::new(0, 0, i64::from(width), i64::from(height)),
         );
         let state = FrameState {
             editor: &self.session.editor,

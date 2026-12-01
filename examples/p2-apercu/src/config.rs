@@ -26,7 +26,7 @@ use crate::icons::Icon;
 use crate::labels::{Label, Language};
 use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
-use crate::text::{Cut, Style, Text};
+use crate::text::{Style, Text};
 use crate::widgets::WindowHead;
 use crate::widgets::{
     self, AlertLine, Button, ButtonKind, ButtonState, CaptureIntent, Chip, ColorField, ColorIntent,
@@ -1018,7 +1018,7 @@ impl Config {
         let left = nav.right() + across;
         let width = (inside.right() - across - left).max(0);
         // The title of the page: 16 points semibold, as the web editor's.
-        let title_height = text.line_height(Style::PageTitle);
+        let title_height = widgets::page_title_height(text);
         let scopes = self
             .scoped()
             .then(|| self.scope_rects(text, look, (head.right() - across, head.y, head.h)));
@@ -1963,13 +1963,7 @@ impl Config {
         self.place(&layout, text, look);
         // The ground of the window (§4.12) and its head, the editor's: the system draws its frame
         // and its buttons of the window, in the head.
-        canvas.fill(
-            self.room.x,
-            self.room.y,
-            self.room.w,
-            self.room.h,
-            look.chassis,
-        );
+        widgets::Ground::window(canvas, look, self.room);
         // The head keeps the room of the choices of where the values go at its end.
         let mut head = WindowHead::WINDOW;
         head.tools = layout
@@ -2009,14 +2003,11 @@ impl Config {
                 .get(self.page)
                 .map_or(("", ""), |page| (page.title, page.about))
         };
-        text.draw_within(
+        widgets::draw_page_title(
             canvas,
-            (layout.title.x, layout.title.y),
-            Style::PageTitle,
-            look.text,
+            (text, look),
+            ((layout.title.x, layout.title.y), layout.title.w),
             title,
-            layout.title.w,
-            Cut::End,
         );
         widgets::draw_legend(
             canvas,
@@ -2067,12 +2058,11 @@ impl Config {
         let content = self.content(text, look);
         self.scroll
             .draw(canvas, look, layout.view, (content, self.offset));
-        canvas.fill(
-            layout.footer.x,
-            layout.footer.y,
+        widgets::Rule::across(
+            canvas,
+            look,
+            (layout.footer.x, layout.footer.y),
             layout.footer.w,
-            look.edge,
-            look.border,
         );
         self.footer[1].disabled = !self.pending();
         let kinds = [
@@ -2435,15 +2425,7 @@ impl Config {
                 Button::draw(canvas, text, look, at, (words, ButtonKind::Neutral), state);
             }
             Control::Readout(words) => {
-                text.draw_within(
-                    canvas,
-                    (control.x, text.centred(Style::Value, control.y, control.h)),
-                    Style::Value,
-                    look.text,
-                    words,
-                    control.w,
-                    Cut::End,
-                );
+                widgets::draw_value(canvas, (text, look), control, (Style::Value, words));
             }
             Control::Capture(shortcut) => {
                 let prompt = Label::CapturePrompt.text(self.language);
@@ -2469,7 +2451,13 @@ impl Config {
                 // buttons, in the danger's color.
                 if clashing.contains(&true) {
                     let mark = clash_mark(look, control);
-                    text.icon(canvas, Icon::Alert, mark.x, mark.y, mark.w, look.danger);
+                    widgets::Glyph::put(
+                        canvas,
+                        text,
+                        Icon::Alert,
+                        ((mark.x, mark.y), mark.w),
+                        look.danger,
+                    );
                 }
                 // Its button puts both places back to their defaults, once one differs.
                 row.reset.draw_in_window(
