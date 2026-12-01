@@ -239,7 +239,9 @@ pub struct MainServiceLoad {
     /// step not planned when the lot left: its next step at home, the step after its lot in
     /// flight, step 0 for a track born in the lot.
     pub first_unplanned: Vec<TickIndex>,
-    /// The deadline of the settings service, written at node S6.
+    /// The deadline of the service of the main track, written at node S6: the nearer of the
+    /// deadline of the settings service and of the due of service of the modules
+    /// (`modules_due`).
     pub due: ServiceDue,
     /// The nearest due of service of the modules (`ModuleHost::service_due`): written by node S3
     /// at each lot of the main track, `None` in a lot that came without the host of the
