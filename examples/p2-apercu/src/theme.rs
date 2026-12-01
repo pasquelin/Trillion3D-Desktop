@@ -172,6 +172,12 @@ pub(crate) const ICON_BAR: f64 = 16.0;
 pub(crate) const ICON_TINY: f64 = 12.0;
 /// An empty panel: its icon.
 pub(crate) const ICON_EMPTY: f64 = 32.0;
+/// A bubble of help: the space between it and its control, the space inside it across and down,
+/// the widest it grows (its padding and its edges in).
+pub(crate) const TOOLTIP: (f64, f64, f64, f64) = (8.0, 8.0, 4.0, 291.0);
+/// The milliseconds the pointer rests on a control before its bubble of help shows (about half a
+/// second, as measured on the web editor).
+pub(crate) const TOOLTIP_DELAY: u64 = 500;
 /// A menu: its least width, and its most height (beyond, it scrolls).
 pub(crate) const MENU_LEAST: f64 = 176.0;
 pub(crate) const MENU_MOST: f64 = 512.0;

@@ -45,6 +45,8 @@ pub(crate) enum Owner {
     Tabs,
     /// The flyout of a face of the status bar, by its place.
     Status(u8),
+    /// The bubble of help of the control under the pointer, in a host of its own.
+    Tip,
 }
 
 /// A surface shown: whose it is, the window it opened from, and where it lies, in the pixels of

@@ -42,6 +42,10 @@ cargo run --release -p p2-apercu -- --self-test
 - **The document** (`src/viewbar.rs`): its tab, and over the 3D view the column of tools and the bar
   beside it; the tripod of the axes and the readout of the camera at the bottom right.
 - **The status bar**: the buttons of the low zone, the counts of actors.
+- **The bubbles of help** (`src/widgets/tooltip.rs`): once the pointer has rested half a second on
+  a control, a small window of the system without a frame, drawn by the preview and that the
+  pointer goes through, says what the control does (else its name) and its shortcut in brackets;
+  it goes when the pointer leaves, at a press, at a key.
 
 The scene at the opening is five entities of the ECS: Floor, Box, DirectionalLight, AmbientLight
 and Camera, each with a kind (`apercu.kind`) that gives its icon. The view draws a sky in a

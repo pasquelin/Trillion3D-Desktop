@@ -112,6 +112,14 @@ pub(crate) fn lines_height(text: &Text, style: Style, words: &str, width: i64) -
     lines * text.line_height(style)
 }
 
+/// The width of the widest line of `words` wrapped within `width` in `style`.
+pub(crate) fn lines_width(text: &Text, style: Style, words: &str, width: i64) -> i64 {
+    lines_of(text, style, words, width)
+        .map(|(start, end)| text.width(style, &words[start..end]))
+        .max()
+        .unwrap_or(0)
+}
+
 /// The characters a line never starts with, in a text of ideographs or kana: closing marks, stops,
 /// small kana, the mark of a long sound, the marks of repetition.
 const NEVER_FIRST: &str = "、。，．・：；？！ー）」』】〕〉》〙〗〛｝］…‥々ゝゞヽヾぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ)]},.!?:;%";

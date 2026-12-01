@@ -65,7 +65,7 @@
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` (the last too: shown whole again) |
 //! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
-//! | `Tip`, `Placement` | what the bubble of help of the system says, and at which side | given to the system with the control's rectangle |
+//! | `Tooltip` (with `Tip`, `Placement`) | the bubble of help: one sentence and its shortcut, after a delay, in a window of its own | `follow` the control under the pointer and the clock; `event` puts it away; `say`; `surface`, `draw_surface`; `due` |
 //! | `WindowHead` | the head of every window of the editor | `draw`; `part_at` (content, pulled, button, edge); `tools_rect`; `event` → a button |
 //! | `draw_unsaved_mark` | the mark of a file not saved | drawn only |
 //! | `EmptyState`, `draw_task` | waiting and empty | drawn only |
@@ -174,7 +174,7 @@ pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabS
 pub(crate) use tick::Toggle;
 pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
 pub(crate) use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar};
-pub(crate) use tooltip::{Placement, Tip};
+pub(crate) use tooltip::{Placement, Tip, Tooltip};
 pub(crate) use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
 pub(crate) use vector::{VectorField, VectorIntent};
 pub(crate) use window::{SYSTEM_BUTTONS, WindowButton, WindowHead, WindowPart};
@@ -565,8 +565,8 @@ pub(crate) struct Look {
     pub(crate) tooltip_offset: i64,
     /// The space inside a tooltip, across and down.
     pub(crate) tooltip_padding: (i64, i64),
-    /// The widest a tooltip grows, in widths of a digit of its text (42 characters).
-    pub(crate) tooltip_chars: i64,
+    /// The widest a tooltip grows, its padding and its edges in.
+    pub(crate) tooltip_most: i64,
     /// The style of the text of a field (11 points: `--text-tiny`, every field of the web
     /// editor's).
     pub(crate) field_style: Style,
@@ -823,10 +823,10 @@ impl Look {
             drag_threshold: (4.0 * scale) as f32,
             shift_factor: 10.0,
             decimal: ',',
-            tooltip_delay: 1000,
-            tooltip_offset: px(8.0),
-            tooltip_padding: (px(8.0), px(4.0)),
-            tooltip_chars: 42,
+            tooltip_delay: theme::TOOLTIP_DELAY,
+            tooltip_offset: px(theme::TOOLTIP.0),
+            tooltip_padding: (px(theme::TOOLTIP.1), px(theme::TOOLTIP.2)),
+            tooltip_most: px(theme::TOOLTIP.3),
             field_style: Style::Label,
             form_style: Style::Row,
             value_style: Style::Figures,

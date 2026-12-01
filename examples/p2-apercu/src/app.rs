@@ -375,11 +375,15 @@ struct Running {
     /// The line of the window of settings whose control is pressed at its opening (`--open`).
     config_press: Option<String>,
     /// What a control opens over the content (a list, a picker), in a window of the system of
-    /// its own (DEC-275). The tooltips are the system's on this system: none is drawn here.
+    /// its own.
     surface: SurfaceHost,
     /// The submenu open from a line of the list `surface` shows, in a window of the system of
     /// its own, at the right of the list.
     sub_surface: SurfaceHost,
+    /// The bubble of help of the control under the pointer, and the window of the system it
+    /// shows in, the pointer going through it.
+    tooltip: widgets::Tooltip,
+    tip_surface: SurfaceHost,
     /// Whether a window of the editor lost the focus since the last turn of the loop: whether
     /// the application is still the active one is read again.
     focus_lost: bool,
@@ -1336,7 +1340,55 @@ impl Running {
         self.sub_surface
             .follow((event_loop, &mut self.gpu, main), opener, sub)?;
         self.sub_surface.request();
+        // The bubble of help of the control under the pointer, once it has rested there; never
+        // while a list or a menu is open over the content.
+        let now = self.now_ms();
+        let mut tooltip = std::mem::replace(&mut self.tooltip, widgets::Tooltip::ASIDE);
+        let asked = if self.surface.owner().is_some() {
+            None
+        } else {
+            tip_asked(self.tip_sources())
+        };
+        tooltip.follow(asked.map(|(anchor, ..)| anchor), now);
+        let shown = asked.and_then(|(_, placement, tip, in_settings)| {
+            if !tooltip.shown(now, &self.inputs.look) {
+                return None;
+            }
+            tooltip.say(&tip);
+            let surface = tooltip.surface(now, (&self.text, &self.inputs.look), placement)?;
+            Some(((Owner::Tip, surface), in_settings))
+        });
+        self.tooltip = tooltip;
+        let in_settings = shown.is_some_and(|(_, in_settings)| in_settings);
+        let opener = opener_of(&self.window, self.settings_pane.as_ref(), in_settings);
+        self.tip_surface.follow(
+            (event_loop, &mut self.gpu, main),
+            opener,
+            shown.map(|(asked, _)| asked),
+        )?;
+        self.tip_surface.request();
         Ok(())
+    }
+
+    /// The clock the controls read: the milliseconds since the opening.
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// When the bubble of help waiting is due to show, if one waits: the loop wakes then.
+    fn tip_due(&self) -> Option<Instant> {
+        let due = self.tooltip.due(&self.inputs.look)?;
+        (due > self.now_ms()).then(|| self.started + Duration::from_millis(due))
+    }
+
+    /// Draws the bubble of help shown into its window.
+    fn draw_tip(&mut self) -> Result<(), String> {
+        let main = main_marker()?;
+        let (text, look, tooltip) = (&self.text, &self.inputs.look, &self.tooltip);
+        self.tip_surface
+            .draw((&mut self.gpu, main), |canvas, size| {
+                tooltip.draw_surface(canvas, (text, look), size);
+            })
     }
 
     /// What the list of `owner` lying at `list` (in the pixels of the window that opened it)
@@ -1521,7 +1573,8 @@ impl Running {
                     self.focus = None;
                 }
             }
-            None => {}
+            // The bubble of help takes no input: the pointer goes through it.
+            Some(Owner::Tip) | None => {}
         }
         // A list and its submenu follow each other: the line lit in the list opens the submenu.
         self.surface.touch();
@@ -1623,7 +1676,7 @@ impl Running {
             }
             Some(Owner::Tabs) => self.inputs.documents.surface_cursor(&look, at),
             Some(Owner::Status(_)) => widgets::StatusFlyout::cursor(),
-            None => widgets::Cursor::Default,
+            Some(Owner::Tip) | None => widgets::Cursor::Default,
         }
     }
 
@@ -1783,7 +1836,8 @@ impl Running {
                     },
                 )
             }
-            None => Ok(()),
+            // The bubble of help is drawn by its own host ([`Running::draw_tip`]).
+            Some(Owner::Tip) | None => Ok(()),
         }
     }
 
@@ -2173,8 +2227,7 @@ impl Running {
         self.woken = true;
     }
 
-    /// What the tooltip of the pointer is read from: the text the system will show (the
-    /// tooltips are the system's here; none is drawn by the preview).
+    /// What the bubble of help of the pointer is read from.
     fn tip_sources(&self) -> TipSources<'_> {
         TipSources {
             config: self.config.as_ref(),
@@ -3357,7 +3410,7 @@ impl Running {
 
     /// The time that passed, as the controls read it: the milliseconds since the opening.
     fn tick(&self) -> widgets::Event<'static> {
-        widgets::Event::Tick(u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX))
+        widgets::Event::Tick(self.now_ms())
     }
 
     /// A view scrolled: where the bars show only while scrolling, they are due to hide a moment
@@ -3993,6 +4046,8 @@ impl App {
             readout_changed: true,
             surface: SurfaceHost::quiet(self.options.unattended()),
             sub_surface: SurfaceHost::quiet(self.options.unattended()),
+            tooltip: widgets::Tooltip::new(),
+            tip_surface: SurfaceHost::quiet(self.options.unattended()),
             quiet: self.options.unattended(),
             focus_lost: false,
             focused: None,
@@ -6156,6 +6211,9 @@ impl App {
              {copy:.2} ms, 3D view {view:.2} ms, bars and presentation {rest:.2} ms"
         );
         let mut running = running;
+        if let Err(message) = running.tip_surface.close(&mut running.gpu) {
+            eprintln!("p2-apercu: {message}");
+        }
         if let Err(message) = running.sub_surface.close(&mut running.gpu) {
             eprintln!("p2-apercu: {message}");
         }
@@ -6237,14 +6295,24 @@ fn tip_asked(
         shortcut: shortcut.unwrap_or_default(),
         explains: explains.map_or("", |label| label.text(language)),
     };
-    // A button of a rail says it at its side; any other under it.
-    let zones = sources.zones;
-    let placement = if anchor.x < zones.left_rail.right() || anchor.x >= zones.right_rail.x {
+    Some((
+        anchor.control(),
+        placement_of(sources.zones, hit, anchor),
+        tip,
+        false,
+    ))
+}
+
+/// The side of the piece `hit` at `anchor` its bubble of help sits at: a button of a rail at its
+/// side, the settings of the header at its left (at the end of the window), any other under it.
+fn placement_of(zones: &Zones, hit: Hit, anchor: crate::ui::Rect) -> widgets::Placement {
+    if hit == Hit::Act(Action::Settings(true)) {
+        widgets::Placement::Left
+    } else if anchor.x < zones.left_rail.right() || anchor.x >= zones.right_rail.x {
         widgets::Placement::Right
     } else {
         widgets::Placement::Bottom
-    };
-    Some((anchor.control(), placement, tip, false))
+    }
 }
 
 /// The part of the frame a press at `at` gives the focus to: that of the panel pressed in, none in
@@ -6428,6 +6496,27 @@ impl ApplicationHandler<Wake> for App {
             } else if running.focused == Some(id) {
                 running.focused = None;
                 running.focus_lost = true;
+            }
+        }
+        // A press, the wheel or a key, in any window: the bubble of help goes until the pointer
+        // leaves its control. Its own window takes no input: it is only drawn.
+        if let Some(running) = self.running.as_mut() {
+            let pressed = match &event {
+                WindowEvent::MouseInput { state, .. } => state.is_pressed(),
+                WindowEvent::KeyboardInput { event, .. } => event.state.is_pressed(),
+                WindowEvent::MouseWheel { .. } => true,
+                _ => false,
+            };
+            if pressed {
+                running.tooltip.put_away();
+            }
+            if running.tip_surface.id() == Some(id) {
+                if matches!(event, WindowEvent::RedrawRequested)
+                    && let Err(message) = running.draw_tip()
+                {
+                    self.fail(event_loop, message);
+                }
+                return;
             }
         }
         let level = self.running.as_ref().and_then(|running| {
@@ -6619,6 +6708,9 @@ impl ApplicationHandler<Wake> for App {
         let Some(running) = &self.running else {
             return;
         };
+        // A bubble of help shows once the pointer has rested on its control; the loop wakes for
+        // it.
+        let wake = [wake, running.tip_due()].into_iter().flatten().min();
         // The window of settings and the other windows draw only when what they show changed.
         if let Some(pane) = running.settings_pane.as_ref().filter(|pane| pane.stale) {
             pane.window.request_redraw();
@@ -6880,6 +6972,30 @@ mod tests {
         );
         assert_eq!(pressed_part(&zones, middle(zones.view)), Some(None));
         assert_eq!(pressed_part(&zones, middle(zones.right_rail)), None);
+    }
+
+    #[test]
+    fn the_bubble_of_the_settings_sits_at_their_left_a_rail_s_at_its_side_another_under_it() {
+        // `01-en-tete.md`: the bubble of the wheel at the left of the button.
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        let zones =
+            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::OPENING);
+        let header = crate::ui::Rect::new(1358, 12, 28, 28);
+        let settings = Hit::Act(Action::Settings(true));
+        assert_eq!(
+            placement_of(&zones, settings, header),
+            widgets::Placement::Left
+        );
+        let rail = crate::ui::Rect::new(1398, 113, 36, 36);
+        let details = Hit::Act(Action::Panel(PanelId::Properties, false));
+        assert_eq!(
+            placement_of(&zones, details, rail),
+            widgets::Placement::Right
+        );
+        assert_eq!(
+            placement_of(&zones, Hit::Crumbs, crate::ui::Rect::new(600, 700, 80, 20)),
+            widgets::Placement::Bottom
+        );
     }
 
     #[test]
