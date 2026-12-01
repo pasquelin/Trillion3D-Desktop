@@ -904,6 +904,70 @@ fn a_panicking_sink_restores_its_mark() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// What an attach asked from the sink of the hint answered.
+type AttachAnswer = Arc<Mutex<Option<Result<(), TaskError>>>>;
+
+/// A sink whose targets ask an attach of the calling thread, and note its answer.
+struct AttachingSink {
+    scheduler: Weak<Scheduler>,
+    answer: AttachAnswer,
+}
+
+impl PerfHintSink for AttachingSink {
+    fn open(&mut self, _threads: &[OsThreadId], _target_ns: u64) -> PerfHintState {
+        PerfHintState::Active
+    }
+
+    fn report_actual(&mut self, _work_ns: u64) {}
+
+    fn set_target(&mut self, _target_ns: u64) {
+        if let Some(scheduler) = self.scheduler.upgrade() {
+            let attached = scheduler
+                .attach_current_thread(AttachedRole::Participant("asked"), CoreOccupancy::Sleeping)
+                .map(drop);
+            if let Ok(mut answer) = self.answer.lock() {
+                *answer = Some(attached);
+            }
+        }
+    }
+
+    fn close(&mut self) {}
+}
+
+/// CR4: no worker of service; the test thread, an attached participant, keeps time and serves
+/// the sink of the hint as a task no place marks: an attach the sink asks there is refused,
+/// `task.wait_inside_task`, as on a worker.
+#[test]
+fn the_sink_of_the_hint_on_an_attached_keeper_may_not_wait() {
+    within(|| {
+        let mut config = workers(0, 0);
+        config.perf_hint = true;
+        config.initial_frame_period = Some(NanoDuration(16_666_667));
+        let (scheduler, mut me) = threadless(&config)?;
+        let scheduler = Arc::new(scheduler);
+        let answer: AttachAnswer = Arc::new(Mutex::new(None));
+        scheduler.set_perf_hint(Box::new(AttachingSink {
+            scheduler: Arc::downgrade(&scheduler),
+            answer: Arc::clone(&answer),
+        }));
+        let read = || answer.lock().ok().and_then(|answer| *answer);
+        let mut period = 16_666_667;
+        assert!(
+            until(|| {
+                period += 1;
+                scheduler.set_target_frame_period(NanoDuration(period));
+                let _ = me.pump(NanoDuration(u64::MAX));
+                read().is_some()
+            }),
+            "the sink was never served"
+        );
+        assert_eq!(read(), Some(Err(TaskError::WaitInsideTask)));
+        drop(me);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
 /// A timer kind that panics.
 fn panic_due(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
     panic!("a timer of the test panics");
