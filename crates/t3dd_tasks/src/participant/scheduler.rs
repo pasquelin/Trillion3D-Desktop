@@ -1661,7 +1661,7 @@ pub(crate) fn set_current_timer_slack(_ns: Option<NonZeroU64>) -> Result<(), Tas
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroUsize;
-    use core::sync::atomic::{AtomicU64, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
 
     use t3dd_alloc::settings::ArenaRetention;
@@ -2467,6 +2467,75 @@ mod tests {
             FIRED_AFTER_THE_STOP.load(Ordering::Acquire),
             0,
             "a timer due at the stop fired after it"
+        );
+    }
+
+    /// `stop_here` from a thread outside every task waits for a task under way: one worker of
+    /// frame, none of service; a boxed task notes it began, then waits for a signal of the test.
+    /// The stop, asked from a thread of the test, poses its wait; the test reads it has not
+    /// returned, then lets the task go: the stop returns once the task ended and the worker
+    /// left.
+    #[test]
+    fn stop_here_waits_for_a_task_under_way() {
+        let mut config = alone();
+        config.frame_workers = Count::Set(1);
+        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+            panic!("no topology");
+        };
+        let scheduler = match Scheduler::start(&config, &topology) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        };
+        let began = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let returned = AtomicBool::new(false);
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let task = {
+            let began = Arc::clone(&began);
+            let finished = Arc::clone(&finished);
+            Box::new(move |_: &TaskContext<'_>| {
+                began.store(true, Ordering::Release);
+                let _ = released.recv();
+                finished.store(true, Ordering::Release);
+            })
+        };
+        assert!(
+            scheduler
+                .spawn_boxed(Band::Frame, TaskTraits::default(), task)
+                .is_ok()
+        );
+        assert!(
+            until(|| began.load(Ordering::Acquire)),
+            "the worker never took the task"
+        );
+        let (report, finished_at_return) = std::thread::scope(|scope| {
+            let stop = scope.spawn(|| {
+                let report = scheduler.stop_here();
+                returned.store(true, Ordering::Release);
+                (report, finished.load(Ordering::Acquire))
+            });
+            assert!(
+                until(|| scheduler.shared.waiter_waits.load(Ordering::SeqCst)
+                    || returned.load(Ordering::Acquire)),
+                "the stop neither waited nor returned"
+            );
+            assert!(
+                !returned.load(Ordering::Acquire),
+                "the stop returned with a task under way"
+            );
+            assert!(release.send(()).is_ok());
+            match stop.join() {
+                Ok(outcome) => outcome,
+                Err(_) => panic!("the stop panicked"),
+            }
+        });
+        assert!(
+            finished_at_return,
+            "the stop returned before the task ended"
+        );
+        assert_eq!(
+            report.workers_left, 0,
+            "a worker of frame is still in place"
         );
     }
 
