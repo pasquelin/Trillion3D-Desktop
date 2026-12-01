@@ -68,7 +68,6 @@ enum Slot {
     Rule,
     AddShape,
     AddLight,
-    AddFigure,
     AddObject,
     Choose,
     Navigate,
@@ -89,12 +88,12 @@ enum Slot {
 }
 
 /// The column with nothing chosen, in the web editor's order: what is added (shapes, lights,
-/// figures, objects); choose, navigate, move, turn, size; snap and the space of the handles; the
-/// way the view draws and the four views; the menu of the views of the engine at its foot.
-const COLUMN_BARE: [Slot; 18] = [
+/// objects; the figures, which nothing adds yet, are not shown, as a tool that does nothing is
+/// not); choose, navigate, move, turn, size; snap and the space of the handles; the way the view
+/// draws and the four views; the menu of the views of the engine at its foot.
+const COLUMN_BARE: [Slot; 17] = [
     Slot::AddShape,
     Slot::AddLight,
-    Slot::AddFigure,
     Slot::AddObject,
     Slot::Rule,
     Slot::Choose,
@@ -114,10 +113,9 @@ const COLUMN_BARE: [Slot; 18] = [
 /// The column with an entity chosen: the same, and the tools that act on what is chosen, which
 /// leave it while nothing is: duplicate, group and delete after the space of the handles; frame,
 /// isolate and hide after the four views.
-const COLUMN_CHOSEN: [Slot; 26] = [
+const COLUMN_CHOSEN: [Slot; 25] = [
     Slot::AddShape,
     Slot::AddLight,
-    Slot::AddFigure,
     Slot::AddObject,
     Slot::Rule,
     Slot::Choose,
@@ -159,8 +157,8 @@ const ITEMS_MOST: usize = if COLUMN_ITEMS > ROW_ITEMS {
 /// In the column, an entity chosen or not: the tool that adds a shape, the tool that chooses, the
 /// tool that moves.
 pub(crate) const ADD_SHAPE: usize = 0;
-pub(crate) const CHOOSE: usize = 5;
-pub(crate) const MOVE: usize = 7;
+pub(crate) const CHOOSE: usize = 4;
+pub(crate) const MOVE: usize = 6;
 
 /// In the column, an entity `chosen` or not: the menu of the views of the engine, at its foot.
 pub(crate) fn views(chosen: bool) -> usize {
@@ -416,7 +414,6 @@ impl<'a> Lines<'a> {
             Slot::Rule => ToolItem::Separator,
             Slot::AddShape => with_modes(Icon::Shapes, &self.shapes),
             Slot::AddLight => with_modes(Icon::Bulb, &self.lights),
-            Slot::AddFigure => off(Icon::Person),
             Slot::AddObject => off(Icon::PlaceShapes),
             Slot::Choose => ToolItem::button(Icon::Select, !moving, false),
             Slot::Navigate => off(Icon::ThreeD),
@@ -927,7 +924,6 @@ mod tests {
         let bare = [
             on(Icon::Shapes),
             on(Icon::Bulb),
-            off(Icon::Person),
             off(Icon::PlaceShapes),
             None,
             on(Icon::Select),
@@ -947,7 +943,11 @@ mod tests {
         assert_eq!(column_glyphs(BARE), bare);
         // An entity chosen: duplicate, group (greyed, the engine has them not) and delete after
         // the space of the handles; frame, then isolate and hide (greyed) after the four views.
-        let mut chosen = bare[..13].to_vec();
+        assert!(
+            !bare.contains(&off(Icon::Person)),
+            "the figures, which nothing adds yet, are not shown"
+        );
+        let mut chosen = bare[..12].to_vec();
         chosen.extend([
             None,
             off(Icon::Copy),
