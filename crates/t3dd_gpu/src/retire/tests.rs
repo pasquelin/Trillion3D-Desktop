@@ -3431,3 +3431,30 @@ fn a_destruction_the_layer_refuses_gives_its_place_back() {
     assert_eq!(device.serve_objects().released, 2, "the two buffers");
     assert_eq!(device.destroy(DeviceObject::Buffer(live[1])), Ok(()));
 }
+
+/// Fixed (test): the most a slot of the table of buffers keeps beyond the common part, for its
+/// uses (`gpu.md` §9, the kept shape).
+const BUFFER_SHAPE_BYTES_AT_MOST: usize = 8;
+/// Fixed (test): the most a slot of the table of textures keeps beyond the common part, for its
+/// shape laid flat beside it.
+const TEXTURE_SHAPE_BYTES_AT_MOST: usize = 24;
+
+#[test]
+fn the_kept_shape_costs_what_its_line_says() {
+    use core::mem::size_of;
+
+    use crate::retire::{BufferInfo, ResourceInfo, TextureInfo};
+
+    // What the vector of the information of each table holds per slot.
+    let common = size_of::<Option<ResourceInfo>>();
+    let buffer = size_of::<Option<BufferInfo>>();
+    let texture = size_of::<Option<TextureInfo>>();
+    assert!(
+        buffer.saturating_sub(common) <= BUFFER_SHAPE_BYTES_AT_MOST,
+        "a slot of a buffer weighs {buffer} bytes, the common part {common}"
+    );
+    assert!(
+        texture.saturating_sub(common) <= TEXTURE_SHAPE_BYTES_AT_MOST,
+        "a slot of a texture weighs {texture} bytes, the common part {common}"
+    );
+}

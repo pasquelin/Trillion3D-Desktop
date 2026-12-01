@@ -35,7 +35,10 @@ use crate::memory::suballoc::{Lists, Range, SubAllocator};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, HeapId, TextureId};
 use crate::module::GPU_CHANNEL;
-use crate::retire::{Backing, HeapInfo, ObjectSlots, ResourceInfo, RetiredKind, widen};
+use crate::retire::{
+    Backing, BufferInfo, HeapInfo, KeptResource, ObjectSlots, ResourceInfo, RetiredKind,
+    TextureInfo, TextureShape, widen,
+};
 use crate::settings::memory::ObjectSizes;
 #[cfg(test)]
 use crate::test_support::OnceStep;
@@ -358,13 +361,16 @@ impl GpuDevice {
                 upload_ring: false,
             }
         });
-        self.publish_resource(buffers, index, made, |backing, taken| ResourceInfo {
-            bytes: desc.bytes,
-            kind: desc.kind,
-            account: desc.account,
-            name: desc.name,
-            backing,
-            taken,
+        self.publish_resource(buffers, index, made, |backing, taken| BufferInfo {
+            resource: ResourceInfo {
+                bytes: desc.bytes,
+                kind: desc.kind,
+                account: desc.account,
+                name: desc.name,
+                backing,
+                taken,
+            },
+            usage: desc.usage,
         })
         .map(BufferId::from_raw)
     }
@@ -385,33 +391,51 @@ impl GpuDevice {
         let made = self.place(ResourceDesc::Texture(desc), desc.kind, at, |at| {
             CreateRequest::Texture { desc, at }
         });
-        self.publish_resource(textures, index, made, |backing, taken| ResourceInfo {
-            bytes: desc.packed_bytes(),
-            kind: desc.kind,
-            account: desc.account,
-            name: desc.name,
-            backing,
-            taken,
+        let shape = TextureShape {
+            width: desc.width,
+            height: desc.height,
+            mips: desc.mips,
+            layers: desc.layers,
+            samples: desc.samples,
+            usage: desc.usage,
+            format: desc.format,
+        };
+        self.publish_resource(textures, index, made, |backing, taken| {
+            TextureInfo::new(
+                ResourceInfo {
+                    bytes: desc.packed_bytes(),
+                    kind: desc.kind,
+                    account: desc.account,
+                    name: desc.name,
+                    backing,
+                    taken,
+                },
+                shape,
+            )
         })
         .map(TextureId::from_raw)
     }
 
-    /// Publishes in the slot `index` of `slots` the resource `made` gave, described by `info`
-    /// from its backing and what the engine took for it, which is counted (one atomic add,
-    /// only for an allocation of its own); a refusal gives the slot back.
-    fn publish_resource(
+    /// Publishes in the slot `index` of `slots` the resource `made` gave, kept as `info` makes
+    /// it from its backing and what the engine took for it, which is counted (one atomic add,
+    /// only for an allocation of its own); a refusal gives the slot back. What the slot keeps,
+    /// its shape included, is written under the lock of the information of the table, already
+    /// taken by the publication, without allocating.
+    fn publish_resource<I: KeptResource>(
         &self,
-        slots: &ObjectSlots<ResourceInfo>,
+        slots: &ObjectSlots<I>,
         index: u32,
         made: Result<(NativeSlot, Backing, u64), GpuError>,
-        info: impl FnOnce(Backing, u64) -> ResourceInfo,
+        info: impl FnOnce(Backing, u64) -> I,
     ) -> Result<RawHandle, GpuError> {
         match made {
             Ok((native, backing, taken)) => {
+                let kept = info(backing, taken);
+                let taken = kept.resource().taken;
                 if taken != 0 {
                     self.objects.budget.take(taken);
                 }
-                Ok(slots.publish(index, native, info(backing, taken)))
+                Ok(slots.publish(index, native, kept))
             }
             Err(error) => {
                 slots.put_back(index);

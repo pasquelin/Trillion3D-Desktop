@@ -15,7 +15,7 @@ use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
 use crate::memory::kinds::{DeviceObject, MemoryKind, Placement};
 use crate::model::handles::{BufferId, HeapId, TextureId};
-use crate::retire::{Backing, HeapInfo, Held, ResourceInfo};
+use crate::retire::{Backing, HeapInfo, Held, KeptResource, ObjectSlots, ResourceInfo};
 use crate::settings::memory::CardLimited;
 
 /// A resource held that passes the filter of its account: what an entry is built from.
@@ -165,24 +165,33 @@ impl GpuDevice {
     pub fn memory_by(&self, by: MemoryGrouping, out: &mut Vec<MemoryGroup>) {
         out.clear();
         let objects = &self.objects;
-        for table in [&objects.buffers, &objects.textures] {
-            for index in 0..table.capacity() {
-                let Some(held) = table.held_at(index) else {
-                    continue;
-                };
-                let info = held.info;
-                // Only a grouping by heap reads where a resource is, which takes the lock of
-                // the blocks.
-                let group = match by {
-                    MemoryGrouping::Kind => MemoryGroup::Kind(info.kind, info.bytes),
-                    MemoryGrouping::Account => MemoryGroup::Account(info.account, info.bytes),
-                    MemoryGrouping::Heap => match self.placement_of(info.backing) {
-                        Some(placement) => MemoryGroup::Heap(placement.heap, info.bytes),
-                        None => continue,
-                    },
-                };
-                add_to(out, group);
-            }
+        self.group_into(&objects.buffers, by, out);
+        self.group_into(&objects.textures, by, out);
+    }
+
+    /// Adds the resources `table` holds to the groups `out`, by `by`.
+    fn group_into<I: KeptResource>(
+        &self,
+        table: &ObjectSlots<I>,
+        by: MemoryGrouping,
+        out: &mut Vec<MemoryGroup>,
+    ) {
+        for index in 0..table.capacity() {
+            let Some(held) = table.held_at(index) else {
+                continue;
+            };
+            let info = held.info.resource();
+            // Only a grouping by heap reads where a resource is, which takes the lock of the
+            // blocks.
+            let group = match by {
+                MemoryGrouping::Kind => MemoryGroup::Kind(info.kind, info.bytes),
+                MemoryGrouping::Account => MemoryGroup::Account(info.account, info.bytes),
+                MemoryGrouping::Heap => match self.placement_of(info.backing) {
+                    Some(placement) => MemoryGroup::Heap(placement.heap, info.bytes),
+                    None => continue,
+                },
+            };
+            add_to(out, group);
         }
     }
 
@@ -289,6 +298,7 @@ impl GpuDevice {
             ResourceSort::Buffer => objects
                 .buffers
                 .held_at(index)
+                .map(Held::common)
                 .filter(|held| passes(held.info.account))
                 .map(|held| {
                     let object = DeviceObject::Buffer(BufferId::from_raw(held.handle));
@@ -297,6 +307,7 @@ impl GpuDevice {
             ResourceSort::Texture => objects
                 .textures
                 .held_at(index)
+                .map(Held::common)
                 .filter(|held| passes(held.info.account))
                 .map(|held| {
                     let object = DeviceObject::Texture(TextureId::from_raw(held.handle));

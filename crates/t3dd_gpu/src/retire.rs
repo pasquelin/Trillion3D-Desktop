@@ -51,7 +51,9 @@ use crate::binding::{SamplerDesc, ViewResource};
 use crate::device::GpuDevice;
 use crate::memory::budget::{BudgetChange, MemoryBudget, MemoryPressure};
 use crate::memory::heap::{HeapBlocks, TrimReport, account_and_name};
-use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind};
+use crate::memory::kinds::{
+    BufferDesc, BufferUsage, DeviceObject, MemoryKind, TextureFormat, TextureUsage,
+};
 use crate::memory::suballoc::Range;
 use crate::memory::upload_ring::UploadRing;
 use crate::model::capability::GpuCapabilities;
@@ -107,7 +109,7 @@ pub(crate) enum Backing {
     Block(Range),
 }
 
-/// What a table keeps of a buffer or a texture, for the commands and the release.
+/// What the tables of buffers and of textures keep alike, for the commands and the release.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ResourceInfo {
     /// Its bytes.
@@ -123,6 +125,105 @@ pub(crate) struct ResourceInfo {
     /// What the engine took for it: the footprint the API gives for an allocation of its own,
     /// nothing for a resource in a heap (the heap counts). Its release gives back the same.
     pub(crate) taken: u64,
+}
+
+/// What a slot of a table of resources keeps, the part every resource has read alike: by the
+/// release, which gives its memory back, and by the commands.
+pub(crate) trait KeptResource: Copy {
+    /// The part every resource keeps: a copy, made at a release or at a command, never in a
+    /// frame.
+    fn resource(&self) -> ResourceInfo;
+}
+
+/// What the table of buffers keeps of a buffer: the common part whole, and its uses. The
+/// common part is kept whole: laid flat, its free byte would not hold the uses, and the slot
+/// would weigh the same.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct BufferInfo {
+    /// The common part.
+    pub(crate) resource: ResourceInfo,
+    /// Its uses, as given at its creation.
+    pub(crate) usage: BufferUsage,
+}
+
+impl KeptResource for BufferInfo {
+    fn resource(&self) -> ResourceInfo {
+        self.resource
+    }
+}
+
+/// The shape of a texture given at its creation, each field at the width of its description:
+/// what the creation passes and what `TextureInfo::shape` gives back, never a field of a slot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct TextureShape {
+    /// Its width in texels.
+    pub(crate) width: u32,
+    /// Its height in texels.
+    pub(crate) height: u32,
+    /// Its levels of detail.
+    pub(crate) mips: u32,
+    /// Its layers.
+    pub(crate) layers: u32,
+    /// Its samples per texel.
+    pub(crate) samples: u32,
+    /// Its uses.
+    pub(crate) usage: TextureUsage,
+    /// Its format.
+    pub(crate) format: TextureFormat,
+}
+
+/// What the table of textures keeps of a texture: the fields of the common part and those of
+/// its shape side by side, flat, so that the shape takes the free byte of the common part and
+/// no rounding of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct TextureInfo {
+    bytes: u64,
+    taken: u64,
+    backing: Backing,
+    name: NameId,
+    account: MemoryAccount,
+    kind: MemoryKind,
+    width: u32,
+    height: u32,
+    mips: u32,
+    layers: u32,
+    samples: u32,
+    usage: TextureUsage,
+    format: TextureFormat,
+}
+
+impl TextureInfo {
+    /// The slot of a texture of `resource` and of `shape`.
+    pub(crate) fn new(resource: ResourceInfo, shape: TextureShape) -> Self {
+        Self {
+            bytes: resource.bytes,
+            taken: resource.taken,
+            backing: resource.backing,
+            name: resource.name,
+            account: resource.account,
+            kind: resource.kind,
+            width: shape.width,
+            height: shape.height,
+            mips: shape.mips,
+            layers: shape.layers,
+            samples: shape.samples,
+            usage: shape.usage,
+            format: shape.format,
+        }
+    }
+}
+
+impl KeptResource for TextureInfo {
+    fn resource(&self) -> ResourceInfo {
+        ResourceInfo {
+            bytes: self.bytes,
+            kind: self.kind,
+            account: self.account,
+            name: self.name,
+            backing: self.backing,
+            taken: self.taken,
+        }
+    }
 }
 
 /// What a table keeps of a heap.
@@ -533,6 +634,18 @@ pub(crate) struct Held<I> {
     pub(crate) info: I,
 }
 
+impl<I: KeptResource> Held<I> {
+    /// The same, with the part every resource keeps alone.
+    pub(crate) fn common(self) -> Held<ResourceInfo> {
+        Held {
+            handle: self.handle,
+            retiring: self.retiring,
+            dependants: self.dependants,
+            info: self.info.resource(),
+        }
+    }
+}
+
 /// The kind of a request of retirement.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum RetiredKind {
@@ -592,9 +705,9 @@ pub(crate) struct DeviceObjects {
     /// The sizes it opened with.
     pub(crate) sizes: ObjectSizes,
     /// Its buffers.
-    pub(crate) buffers: ObjectSlots<ResourceInfo>,
+    pub(crate) buffers: ObjectSlots<BufferInfo>,
     /// Its textures.
-    pub(crate) textures: ObjectSlots<ResourceInfo>,
+    pub(crate) textures: ObjectSlots<TextureInfo>,
     /// Its heaps, the blocks of its own included.
     pub(crate) heaps: ObjectSlots<HeapInfo>,
     /// Its views, by their case in the resource table.
@@ -1032,12 +1145,12 @@ impl GpuDevice {
         match request.kind {
             RetiredKind::Buffer => {
                 if let Some(info) = objects.buffers.release(handle) {
-                    self.give_backing(info);
+                    self.give_backing(info.resource());
                 }
             }
             RetiredKind::Texture => {
                 if let Some(info) = objects.textures.release(handle) {
-                    self.give_backing(info);
+                    self.give_backing(info.resource());
                 }
             }
             RetiredKind::Heap => {
