@@ -108,10 +108,10 @@ image and no graph is running, never during the frame; a graph replaced in the m
 keeps it. To fail at the first panic — for a continuous integration — set
 `task.panic.on_system = "stop"`.
 
-A step of a background job that panics does not stop its worker either: the job ends at once
-in failure — its handle reads `Failed` with the code `task.job_panicked`, even if it was
-cancelled, and a job of a command answers its caller `command.internal` — and the worker goes
-on with the next job.
+A step of a background job that panics does not stop its worker either: the job ends in
+failure and its step is never run again — its handle reads `Failed` with the code
+`task.job_panicked`, even if it was cancelled, and a job of a command answers its caller
+`command.internal` — and the worker goes on with the next job.
 
 ## Is the machine slowing the game down?
 

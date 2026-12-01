@@ -103,7 +103,7 @@ pub enum SteppedJobState {
         /// The stage it published last, if any.
         stage: Option<&'static str>,
     },
-    /// It ended. A handle whose place served another job twice since reads `Finished`.
+    /// It ended. A handle whose place has ended another job since reads `Finished`.
     Finished,
     /// It was cancelled before it ended.
     Cancelled,
