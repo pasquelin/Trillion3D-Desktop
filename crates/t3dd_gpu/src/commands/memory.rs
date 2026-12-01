@@ -1,20 +1,20 @@
 //! What the commands `gpu.memory.status`, `gpu.memory.trim`, `gpu.resource.list` and
 //! `gpu.resource.get` read of a device: plain values, off the frame, written into what the
 //! caller gives so that a reading allocates only what the caller grows. And the set of those
-//! commands: each reaches the device through the weak reference the state of the module holds,
-//! and lets it go before it answers.
+//! commands and of `gpu.queue.list`: each reaches the device through the weak reference the
+//! state of the module holds, and lets it go before it answers.
 
 use core::num::NonZeroU32;
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_base::{ErrorMessage, MessageTemplate, RawHandle};
 use t3dd_collections::NameId;
-use t3dd_command::CommandError;
+use t3dd_command::{CommandError, ObserveCtx};
 
 use crate::binding::ViewResource;
 use crate::commands::queue::service_text;
 use crate::commands::status::{GpuState, NoDevice};
-use crate::commands::{MODULE_NAME, refusal_with};
+use crate::commands::{MODULE_NAME, refusal_with, refusal_without_state};
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
 use crate::memory::kinds::{BufferUsage, DeviceObject, MemoryKind, Placement};
@@ -282,12 +282,7 @@ impl GpuDevice {
         &self,
         object: DeviceObject,
     ) -> Option<(ResourceEntry, Option<Described>)> {
-        let (sort, handle) = match object {
-            DeviceObject::Buffer(id) => (ResourceSort::Buffer, id.raw()),
-            DeviceObject::Texture(id) => (ResourceSort::Texture, id.raw()),
-            DeviceObject::Heap(id) => (ResourceSort::Heap, id.raw()),
-            DeviceObject::View(_) | DeviceObject::Sampler(_) => return None,
-        };
+        let (sort, handle) = resource_handle(object)?;
         // Its own slot alone is read, never the slots after it; a slot taken again holds
         // another generation, never answered for this one.
         let built = self.built_at(sort, handle.index(), None)?;
@@ -372,7 +367,7 @@ impl GpuDevice {
     }
 
     /// What the slot `index` of `sort` holds, of `account` when given: one of another account
-    /// is left before anything of it is read past its account.
+    /// is left before its entry is built or its placement read.
     fn passing(
         &self,
         sort: ResourceSort,
@@ -563,6 +558,16 @@ fn on_device<R>(state: &GpuState, read: impl FnOnce(&GpuDevice) -> R) -> Result<
     Ok(read(&device))
 }
 
+/// Runs `read` on the device of the module from a command that observes it: without a state of
+/// the module, or without a device, the refusal of the call.
+fn observe_device<R>(
+    ctx: &ObserveCtx<'_>,
+    read: impl FnOnce(&GpuDevice) -> Result<R, CommandError>,
+) -> Result<R, CommandError> {
+    ctx.with_module_state::<GpuState, _>(|state| on_device(state, read)?)
+        .map_err(|missing| refusal_without_state(ctx.registry(), missing))?
+}
+
 /// The arguments of `gpu.memory.status`.
 #[t3dd_command::command_args]
 #[reflect(name = "gpu.memory_status_args", default)]
@@ -646,8 +651,9 @@ pub(crate) struct MemoryStatusResult {
     pub(crate) upload: UploadResult,
     /// The buffers and textures held that are not ready to be named yet, counted at the call.
     pub(crate) awaiting_residency: u32,
-    /// With `by`, the bytes of the buffers and textures held, by group, in the order of their
-    /// keys; absent without it.
+    /// With `by`, the bytes of the buffers and textures held, by group: the kinds in their
+    /// order, the accounts in the order of their declaration, the heaps by slot; absent without
+    /// it.
     pub(crate) groups: Option<Vec<MemoryGroupResult>>,
 }
 
@@ -1022,7 +1028,8 @@ mod set {
     use super::{
         MemoryStatusArgs, MemoryStatusResult, QueueListResult, ResourceEntryResult,
         ResourceGetArgs, ResourceListArgs, ResourceListResult, account_named, handle_named,
-        memory_status_of, on_device, queue_list_of, resource_entry_of, resource_page,
+        memory_status_of, observe_device, on_device, queue_list_of, resource_entry_of,
+        resource_page,
     };
     use crate::commands::refusal_without_state;
     use crate::commands::status::GpuState;
@@ -1049,10 +1056,7 @@ mod set {
         args: &MemoryStatusArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<MemoryStatusResult, CommandError> {
-        ctx.with_module_state::<GpuState, _>(|state| {
-            on_device(state, |device| memory_status_of(device, args.by))
-        })
-        .map_err(|missing| refusal_without_state(ctx.registry(), missing))?
+        observe_device(ctx, |device| Ok(memory_status_of(device, args.by)))
     }
 
     /// The logical queues: native or folded, priority, value reached.
@@ -1072,8 +1076,7 @@ mod set {
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<QueueListResult, CommandError> {
-        ctx.with_module_state::<GpuState, _>(|state| on_device(state, queue_list_of))
-            .map_err(|missing| refusal_without_state(ctx.registry(), missing))?
+        observe_device(ctx, |device| Ok(queue_list_of(device)))
     }
 
     /// The resources and heaps of the device, by pages: handle, kind, name, size, account, state.
@@ -1097,13 +1100,10 @@ mod set {
         args: &ResourceListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ResourceListResult, CommandError> {
-        ctx.with_module_state::<GpuState, _>(|state| {
-            on_device(state, |device| {
-                let account = args.account.as_deref().map(account_named).transpose()?;
-                Ok(resource_page(device, args, account))
-            })?
+        observe_device(ctx, |device| {
+            let account = args.account.as_deref().map(account_named).transpose()?;
+            Ok(resource_page(device, args, account))
         })
-        .map_err(|missing| refusal_without_state(ctx.registry(), missing))?
     }
 
     /// One resource or heap: its entry, placement, views and the shape it was made with.
@@ -1134,21 +1134,18 @@ mod set {
                 ),
             )
         })?;
-        ctx.with_module_state::<GpuState, _>(|state| {
-            on_device(state, |device| {
-                resource_entry_of(device, object).ok_or_else(|| {
-                    CommandError::new(
-                        t3dd_command::codes::NOT_FOUND,
-                        t3dd_base::message!(
-                            "the device holds no {handle}: never made, or given back",
-                            handle = handle;
-                            hint_command = "gpu.resource.list"
-                        ),
-                    )
-                })
-            })?
+        observe_device(ctx, |device| {
+            resource_entry_of(device, object).ok_or_else(|| {
+                CommandError::new(
+                    t3dd_command::codes::NOT_FOUND,
+                    t3dd_base::message!(
+                        "the device holds no {handle}: never made, or given back",
+                        handle = handle;
+                        hint_command = "gpu.resource.list"
+                    ),
+                )
+            })
         })
-        .map_err(|missing| refusal_without_state(ctx.registry(), missing))?
     }
 
     /// The words of an event of the domain `gpu`, six, those not said 0: for
@@ -1176,10 +1173,11 @@ mod set {
 
     /// Empty blocks of the device's own heaps were given back.
     ///
-    /// Once per service point for the trim of a critical pressure, and once for every trim of
-    /// `gpu.memory.trim` since the last one: the bytes given back (once every queue passed
-    /// them), the blocks whose destruction was refused (those of the last trim of the command,
-    /// which takes again every block refused before it), and whether the command asked it.
+    /// Once per service point for the trim of a critical pressure, and once for all the trims
+    /// of `gpu.memory.trim` since the service point before: the bytes given back (once every
+    /// queue passed them), the blocks whose destruction was refused (those of the last trim of
+    /// the command, which takes again every block refused before it), and whether the command
+    /// asked it.
     #[event_topic(name = "gpu.memory.trimmed")]
     pub(crate) type Trimmed = GpuEventWords;
 
@@ -1229,15 +1227,11 @@ mod set {
     /// call, never a promise.
     #[plan]
     fn gpu_memory_trim_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let (bytes, blocks) = ctx
-            .with_module_state::<GpuState, _>(|state| {
-                on_device(state, |device| {
-                    let bytes = device.trim(true).given_back_bytes;
-                    let block = device.objects.blocks.block_bytes();
-                    (bytes, bytes.checked_div(block).unwrap_or(0))
-                })
-            })
-            .map_err(|missing| refusal_without_state(ctx.registry(), missing))??;
+        let (bytes, blocks) = observe_device(ctx, |device| {
+            let bytes = device.trim(true).given_back_bytes;
+            let block = device.objects.blocks.block_bytes();
+            Ok((bytes, bytes.checked_div(block).unwrap_or(0)))
+        })?;
         Ok(Plan {
             summary: format!(
                 "{bytes} bytes in {blocks} empty blocks would be given back; a refusal is known only at the call"

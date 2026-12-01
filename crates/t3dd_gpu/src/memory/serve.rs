@@ -2,9 +2,11 @@
 //! the main track): the objects destroyed given back once every queue passed them, the budget
 //! read and the pressure classed, the fact `gpu.memory.budget_bytes` published again when the
 //! budget the system gives changes, and the events `gpu.memory.pressure_changed` and
-//! `gpu.memory.trimmed`, at most once each per service point. It runs only when the service of
-//! the module is asked — by a destruction, by a service point that moved a request forward
-//! while some wait, by a trim of the command —, never per image and never at rest.
+//! `gpu.memory.trimmed`, at most three per service point: the pressure classed anew, the trim of
+//! a critical pressure, the trims of the command. It runs only when the service of the module
+//! is asked — by a destruction, by a service point that moved a request forward while some
+//! wait, by a trim of the command, by any other path that queues a request or puts one back
+//! aside outside a service point —, never per image and never at rest.
 
 use t3dd_base::EngineError;
 use t3dd_command::EVENT_PAYLOAD_WORDS;

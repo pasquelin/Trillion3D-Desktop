@@ -334,12 +334,22 @@ fn prepare(
 /// A service point of the tests, as the facade makes it once the graphs of steps of the
 /// generation the modules want are installed: no settings service, no budget.
 fn serve_point(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
+    serve_point_lending(host, ctx, None)
+}
+
+/// A service point of the tests that lends `settings`, the settings service whose pass it
+/// gives to the modules; no budget.
+fn serve_point_lending(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    settings: Option<&mut t3dd_settings::commands::SettingsService>,
+) -> ServeReport {
     let wanted = host.board().wanted_generation();
     host.graphs_in_force(wanted);
     host.serve(
         ctx,
         ServeLent {
-            settings: None,
+            settings,
             budget: None,
         },
     )
@@ -1833,18 +1843,8 @@ mod objects_served {
             let mut world = new_world(&host)?;
             installed(&mut host, &mut world)?;
             facts_of(&host);
-            let (device, requester) = {
-                let state = world.resource::<GpuState>()?;
-                let device = state
-                    .device()
-                    .map_err(|_| "the state reaches the device of the module")?;
-                let requester = state
-                    .asked
-                    .requester
-                    .clone()
-                    .ok_or("the state holds what asks the service of the module")?;
-                (device, requester)
-            };
+            let device = device_of(&world)?;
+            let requester = requester_of(&world)?;
             Ok(Self {
                 device,
                 requester,
@@ -1878,19 +1878,11 @@ mod objects_served {
                 return Err(format!("{name}: {written:?}").into());
             }
             self.settings.close_pass(&self.registry);
-            let wanted = self.host.board().wanted_generation();
-            self.host.graphs_in_force(wanted);
             let mut ctx = ServiceContext {
                 track: TRACK,
                 world: &mut self.world,
             };
-            let report = self.host.serve(
-                &mut ctx,
-                ServeLent {
-                    settings: Some(&mut self.settings),
-                    budget: None,
-                },
-            );
+            let report = serve_point_lending(&mut self.host, &mut ctx, Some(&mut self.settings));
             Ok(report.settings_told)
         }
 
@@ -2317,14 +2309,28 @@ mod objects_served {
     static ENDING: GpuModule = GpuModule::new(&[realization(ends_noted)], None);
     static P_ENDING: PresentModule = present(&ENDING);
 
+    /// The device of the module, as the state in `world` reaches it.
+    fn device_of(world: &World) -> Outcome<Arc<GpuDevice>> {
+        Ok(world
+            .resource::<GpuState>()?
+            .device()
+            .map_err(|_| "the state reaches the device of the module")?)
+    }
+
+    /// What asks the service of the module, as the state in `world` holds it.
+    fn requester_of(world: &World) -> Outcome<ServiceRequester> {
+        Ok(world
+            .resource::<GpuState>()?
+            .asked
+            .requester
+            .clone()
+            .ok_or("the state holds what asks the service of the module")?)
+    }
+
     /// The reference the state in `world` holds to the device of the module: a weak one, the
     /// strong one taken to make it dropped at once.
     fn weak_device(world: &World) -> Outcome<Weak<GpuDevice>> {
-        let device = world
-            .resource::<GpuState>()?
-            .device()
-            .map_err(|_| "the state reaches the device of the module")?;
-        Ok(Arc::downgrade(&device))
+        Ok(Arc::downgrade(&device_of(world)?))
     }
 
     #[test]
@@ -2345,13 +2351,7 @@ mod objects_served {
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
         let weak = weak_device(ctx.world)?;
-        let requester = ctx
-            .world
-            .resource::<GpuState>()?
-            .asked
-            .requester
-            .clone()
-            .ok_or("the state holds what asks the service of the module")?;
+        let requester = requester_of(ctx.world)?;
         ENDS.panic_at_next_service();
         requester.request();
         serve_point(&mut host, &mut ctx);
@@ -2390,11 +2390,7 @@ mod objects_served {
             let said: GpuStatus = gate.result(world, "gpu.status", "{}")?;
             Ok(said.retire.waiting_on_views)
         };
-        let device = ctx
-            .world
-            .resource::<GpuState>()?
-            .device()
-            .map_err(|_| "the state reaches the device of the module")?;
+        let device = device_of(ctx.world)?;
         let buffer = device.create_buffer(&buffer_desc(256), None)?;
         let view = view_of(&device, ViewResource::Buffer(buffer));
         // The buffer destroyed: the lot of service parks it on its view.
