@@ -78,6 +78,11 @@ pub(crate) struct SurfaceHost {
     /// Whether the run closes by itself: a surface that takes the keys then opens without taking
     /// the hand from the application the person works in.
     quiet: bool,
+    /// The margins its window holds around the surface for its shadow, in pixels (left, top, right,
+    /// bottom): none unless its window lets what is under it show (`widgets::Floating`).
+    margins: (i64, i64, i64, i64),
+    /// The surface drawn alone, before it is laid in its window with its shadow.
+    content: Canvas,
 }
 
 /// What places a window kept for a surface: its size, then the place of its top left corner on
@@ -128,7 +133,7 @@ impl SurfaceHost {
     pub(crate) fn follow(
         &mut self,
         (event_loop, gpu, main): (&ActiveEventLoop, &mut Gpu, MainThreadMarker),
-        opener: &Window,
+        (opener, floating): (&Window, &widgets::Floating),
         asked: Option<(Owner, widgets::Surface)>,
     ) -> Result<(), String> {
         let Some((owner, surface)) = asked else {
@@ -139,6 +144,15 @@ impl SurfaceHost {
             .inner_position()
             .unwrap_or_else(|_| PhysicalPosition::new(0, 0));
         let placed = surface.place(work_area(opener, origin));
+        // Its window holds the surface and the margins of its shadow around it.
+        self.margins = floating.margins();
+        let (left, top, right, bottom) = self.margins;
+        let window = widgets::Rect::new(
+            placed.x - left,
+            placed.y - top,
+            placed.w + left + right,
+            placed.h + top + bottom,
+        );
         let size = opener.inner_size();
         let shown = Shown {
             owner,
@@ -153,6 +167,7 @@ impl SurfaceHost {
         let kind = PaneKind::Surface {
             takes_keys: surface.keys == SurfaceKeys::Takes,
             takes_pointer: !surface.pointer_through,
+            transparent: floating.transparent,
         };
         // Another sort of window (one that takes the keys, one the pointer goes through) is
         // made again; the same is moved and sized.
@@ -163,7 +178,7 @@ impl SurfaceHost {
         }
         match self.pane.as_mut() {
             Some((pane, _)) => {
-                move_to(&pane.window, (origin.x, origin.y), placed);
+                move_to(&pane.window, (origin.x, origin.y), window);
                 pane.window.set_visible(true);
                 if surface.keys == SurfaceKeys::Takes && !self.quiet {
                     pane.window.focus_window();
@@ -175,8 +190,8 @@ impl SurfaceHost {
                 let pane = Pane::open(
                     (event_loop, gpu),
                     kind,
-                    Place::At(opener, (placed.x, placed.y)),
-                    (placed.w as f64 / scale, placed.h as f64 / scale),
+                    Place::At(opener, (window.x, window.y)),
+                    (window.w as f64 / scale, window.h as f64 / scale),
                     main,
                 )?;
                 self.pane = Some((pane, kind));
@@ -282,10 +297,11 @@ impl SurfaceHost {
         }
     }
 
-    /// Draws the surface shown with `draw` (into its canvas, at its size) and presents it.
+    /// Draws the surface shown with `draw` (into a canvas, at (0, 0), at its size) and presents
+    /// it, laid in its window as `look` says (`widgets::floating`).
     pub(crate) fn draw(
         &mut self,
-        (gpu, main): (&mut Gpu, MainThreadMarker),
+        (gpu, main, look): (&mut Gpu, MainThreadMarker, &widgets::Look),
         draw: impl FnOnce(&mut Canvas, (i64, i64)),
     ) -> Result<(), String> {
         let Some((pane, _)) = self.pane.as_mut().filter(|_| self.shown.is_some()) else {
@@ -294,15 +310,28 @@ impl SurfaceHost {
         if !pane.begin(gpu, main)? {
             return Ok(());
         }
-        // At the size of the canvas, the window's: the content fills it whole, never a band of
-        // it left undrawn when the system rounded the window to its points.
-        let size = (
-            i64::from(pane.canvas.width()),
-            i64::from(pane.canvas.height()),
-        );
-        self.drawn = Some(size);
-        draw(&mut pane.canvas, size);
+        // At the size of the canvas, the window's, less the margins of its shadow: the content
+        // fills it whole, never a band of it left undrawn when the system rounded the window to
+        // its points.
+        self.drawn = Some(widgets::floating(
+            &mut pane.canvas,
+            &mut self.content,
+            look,
+            draw,
+        ));
         pane.present(gpu)
+    }
+
+    /// The pointer moved over the window of the surface shown, to `at` in the pixels of that
+    /// window (none: it left it): kept, and given in the pixels of the surface, past the margins
+    /// of its shadow.
+    pub(crate) fn pointer_at(&mut self, at: Option<(f64, f64)>) -> Option<(f64, f64)> {
+        let (left, top, ..) = self.margins;
+        let within = at.map(|(x, y)| (x - left as f64, y - top as f64));
+        if let Some(pane) = self.pane_mut() {
+            pane.cursor = within;
+        }
+        within
     }
 
     /// What the surface shows, for a snapshot, if one is shown.

@@ -189,14 +189,7 @@ impl Tooltip {
         (text, look): (&Text, &Look),
         size: (i64, i64),
     ) {
-        let frame = Rect::new(0, 0, size.0, size.1);
-        paint::rounded(
-            canvas,
-            frame,
-            look.radius_middle,
-            Some(look.surface),
-            Some((look.border, look.edge)),
-        );
+        paint::bubble_frame(canvas, look, Rect::new(0, 0, size.0, size.1));
         let (across, down) = look.tooltip_padding;
         draw_lines(
             canvas,

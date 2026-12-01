@@ -129,6 +129,31 @@ impl Canvas {
         }
     }
 
+    /// Lays the pixels of `other`, premultiplied by their alpha, over those of this canvas with its
+    /// top left at `x`, `y`, their part inside the clip: an opaque pixel replaces the one under
+    /// it, a clear one leaves it, one between is laid over it. No allocation.
+    pub(crate) fn lay_over(&mut self, other: &Self, (x, y): (i64, i64)) {
+        let width = other.width as usize;
+        if width == 0 {
+            return;
+        }
+        for (row, pixels) in (0..).zip(other.pixels.chunks_exact(width)) {
+            if let Some((left, line)) = self.span_mut(y + row, x, i64::from(other.width)) {
+                let first = usize::try_from(left - x).unwrap_or(0);
+                let Some(source) = pixels.get(first..first + line.len()) else {
+                    continue;
+                };
+                for (under, over) in line.iter_mut().zip(source) {
+                    *under = match over[3] {
+                        OPAQUE => *over,
+                        0 => *under,
+                        alpha => over_premultiplied(*under, *over, alpha),
+                    };
+                }
+            }
+        }
+    }
+
     /// The place in the storage of the pixel at `x`, `y`, if inside the clip.
     #[inline]
     fn index(&self, x: i64, y: i64) -> Option<usize> {
@@ -239,16 +264,32 @@ impl Canvas {
 /// Fixed (geometry): half a pixel.
 const HALF: f32 = 0.5;
 
-/// `over` laid on `under` as much as `coverage` says (255: all of it), opaque.
+/// `over` laid on `under` as much as `coverage` says (255: all of it). The alpha follows as the
+/// colours do, `over` taken as opaque: over an opaque pixel the result is opaque; over a clear one
+/// (a window that lets what is under it show) it is the colour premultiplied by its coverage, as
+/// the window presents it.
 pub(crate) fn mix(under: Pixel, over: Pixel, coverage: u8) -> Pixel {
     let (coverage, rest) = (u16::from(coverage), u16::from(u8::MAX - coverage));
-    let channel = |index: usize| {
-        ((u16::from(over[index]) * coverage
-            + u16::from(under[index]) * rest
-            + u16::from(u8::MAX) / 2)
+    let channel = |over: u8, under: u8| {
+        ((u16::from(over) * coverage + u16::from(under) * rest + u16::from(u8::MAX) / 2)
             / u16::from(u8::MAX)) as u8
     };
-    [channel(0), channel(1), channel(2), OPAQUE]
+    [
+        channel(over[0], under[0]),
+        channel(over[1], under[1]),
+        channel(over[2], under[2]),
+        channel(OPAQUE, under[3]),
+    ]
+}
+
+/// `over`, premultiplied by its alpha `alpha`, laid on `under`, premultiplied too.
+fn over_premultiplied(under: Pixel, over: Pixel, alpha: u8) -> Pixel {
+    let rest = u16::from(u8::MAX - alpha);
+    let channel = |index: usize| {
+        let kept = (u16::from(under[index]) * rest + u16::from(u8::MAX) / 2) / u16::from(u8::MAX);
+        (u16::from(over[index]) + kept).min(u16::from(u8::MAX)) as u8
+    };
+    [channel(0), channel(1), channel(2), channel(3)]
 }
 
 /// The pixels of an image of `width` by `height`.

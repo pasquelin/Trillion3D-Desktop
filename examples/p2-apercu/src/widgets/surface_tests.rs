@@ -227,6 +227,54 @@ const ENTRIES: [MenuEntry<'static>; 3] = [
 ];
 
 #[test]
+fn the_mark_of_a_submenu_at_rest_is_small_and_grey_as_a_shortcut() {
+    let (text, look) = (text(2.0), Look::chart(2.0));
+    let button = Rect::new(20, 20, 80, look.control);
+    let mut menu = MenuButton::default();
+    for event in click(center(button)) {
+        menu.event_button(event, button, &ENTRIES);
+    }
+    let Some(surface) = menu.surface((Level::List, Rect::default()), (&text, &look), &ENTRIES)
+    else {
+        panic!("the menu opens");
+    };
+    let size = (surface.place(WORK).w, surface.place(WORK).h);
+    let mut drawn = canvas(
+        u32::try_from(size.0).unwrap_or(1),
+        u32::try_from(size.1).unwrap_or(1),
+    );
+    menu.draw_surface((Level::List, &mut drawn), (&text, &look), &ENTRIES, size);
+    // The line of the submenu, second; its mark in the column at its end.
+    let top = look.menu_padding + look.control + look.menu_gap;
+    let column = look.glyph_row + look.gap;
+    let end = size.0 - look.scroll_room - look.field_padding;
+    let mut inked = Vec::new();
+    let mut brightest = 0;
+    for y in top..top + look.control {
+        for x in end - column..end {
+            let pixel = drawn.pixel(x, y).unwrap_or_default();
+            if pixel != look.surface {
+                inked.push(y);
+                brightest = brightest.max(pixel[0]).max(pixel[1]).max(pixel[2]);
+            }
+        }
+    }
+    let rows = inked.iter().max().zip(inked.iter().min());
+    let Some((low, high)) = rows else {
+        panic!("the mark is drawn");
+    };
+    assert!(
+        brightest <= look.muted[0].max(look.muted[1]).max(look.muted[2]),
+        "grey as a shortcut, never the white of the words: {brightest}"
+    );
+    assert!(
+        low - high < look.glyph_row / 2,
+        "the small type of a shortcut, not a glyph of a line: {} rows",
+        low - high + 1
+    );
+}
+
+#[test]
 fn a_menu_opens_its_submenu_in_a_surface_at_the_right_of_its_line() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     let button = Rect::new(20, 20, 80, look.control);
@@ -260,8 +308,18 @@ fn a_menu_opens_its_submenu_in_a_surface_at_the_right_of_its_line() {
         panic!("the submenu opens");
     };
     let sub = sub.place(WORK);
-    assert_eq!(sub.x, list.right(), "at the right of its list");
-    assert_eq!(sub.y, list.y + look.control + look.menu_gap, "at its line");
+    // As the web editor hangs it: two points past the right end of its line, over the margin of
+    // the list, its top at the top of its line.
+    assert_eq!(
+        sub.x,
+        list.right() - look.scroll_room + look.menu_gap,
+        "past the end of its line"
+    );
+    assert_eq!(
+        sub.y,
+        list.y + look.menu_padding + look.control + look.menu_gap,
+        "at the top of its line"
+    );
     let sub_size = (sub.w, sub.h);
     let [down, up] = click(line_middle(&look, 1));
     menu.event_surface((Level::Sub, down), &look, &ENTRIES, sub_size);

@@ -122,18 +122,86 @@ pub(crate) fn field_frame(
     );
 }
 
-/// The frame of a surface of its own (a list, a picker, a tooltip in a window of the system
-/// without a frame) at `rect`, its whole canvas: the surface and its edge; its shadow is the
-/// system's. One drawing for every surface.
+/// The frame of a surface of its own (a list, a menu, a submenu, a picker in a window of the
+/// system without a frame) at `rect`, its whole canvas: the surface and its one edge. In a window
+/// that lets what is under it show ([`super::Floating`]), its corners are those of a menu and
+/// what lies outside them stays clear; else its corners are square. One drawing for every surface.
 pub(crate) fn surface_frame(canvas: &mut Canvas, look: &Look, rect: Rect) {
+    floating_frame(canvas, look, rect, look.radius_large);
+}
+
+/// The frame of a bubble of help in its window of the system at `rect`: as [`surface_frame`], its
+/// corners those of a bubble.
+pub(crate) fn bubble_frame(canvas: &mut Canvas, look: &Look, rect: Rect) {
+    floating_frame(canvas, look, rect, look.radius_middle);
+}
+
+/// The frame of what floats, its corners of `radius` when its window lets what is under it show,
+/// square otherwise: a window that does not would show its corners black.
+fn floating_frame(canvas: &mut Canvas, look: &Look, rect: Rect, radius: i64) {
+    let radius = if look.floating.transparent { radius } else { 0 };
     rounded(
         canvas,
         rect,
-        0,
+        radius,
         Some(look.surface),
         Some((look.border, look.edge)),
     );
 }
+
+/// Fixed (geometry): the shadow of a page fades over twice the radius of its blur, half inside
+/// the edge of its box and half outside, the reach [`shadow`] takes as its blur.
+const BLUR_REACH: i64 = 2;
+
+/// Draws a surface that floats into the whole of its window, `canvas`, by `draw` (which draws it at
+/// (0, 0) of the canvas it is given, `size` large) and gives its size. In a window that lets what
+/// is under it show, the surface is drawn into `content`, cleared first, its corners left clear;
+/// then the window is cleared, the shadow of the surface laid in the margins of
+/// [`super::Floating::margins`], and the surface laid over it, its clear pixels showing what lies
+/// under; every pixel premultiplied by its alpha, as the window presents it. Else the surface is
+/// drawn straight into its window, which it fills.
+///
+/// Cost, transparent: two clearings and one laying, the shadow over the window. No allocation once
+/// `content` holds the largest surface.
+pub(crate) fn floating(
+    canvas: &mut Canvas,
+    content: &mut Canvas,
+    look: &Look,
+    draw: impl FnOnce(&mut Canvas, (i64, i64)),
+) -> (i64, i64) {
+    let whole = (i64::from(canvas.width()), i64::from(canvas.height()));
+    if !look.floating.transparent {
+        draw(canvas, whole);
+        return whole;
+    }
+    let (left, top, right, bottom) = look.floating.margins();
+    let size = (
+        (whole.0 - left - right).max(1),
+        (whole.1 - top - bottom).max(1),
+    );
+    content.resize(
+        u32::try_from(size.0).unwrap_or(1),
+        u32::try_from(size.1).unwrap_or(1),
+    );
+    content.fill(0, 0, size.0, size.1, CLEAR);
+    draw(content, size);
+    canvas.fill(0, 0, whole.0, whole.1, CLEAR);
+    let surface = Rect::new(left, top, size.0, size.1);
+    let (color, blur, drop) = look.floating.shadow;
+    shadow(
+        canvas,
+        surface,
+        look.radius_large,
+        blur * BLUR_REACH,
+        drop,
+        color,
+    );
+    canvas.lay_over(content, (left, top));
+    size
+}
+
+/// Fixed (format): a pixel that shows what lies under it.
+const CLEAR: Pixel = [0, 0, 0, 0];
 
 /// The ground of a line or a tile chosen at `rect`: the soft accent, its corners of `radius`. One
 /// drawing for every row of a tree, line of a table and tile.
@@ -224,9 +292,12 @@ pub(crate) fn shadow(
         ..(rect.bottom() + drop + blur).min(i64::from(canvas.height()));
     let columns = (rect.x - blur).max(0)..(rect.right() + blur).min(i64::from(canvas.width()));
     let spread = blur as f32;
+    let resting = (center.0, center.1 - drop as f32);
     for y in rows {
         for x in columns.clone() {
-            if rect.contains((x as f32 + HALF, y as f32 + HALF)) {
+            // Under the box itself, hidden by it; under its rounded corners, shown.
+            let point = (x as f32 + HALF, y as f32 + HALF);
+            if box_distance(point, resting, half, radius as f32) < -HALF {
                 continue;
             }
             let distance = box_distance(
@@ -329,5 +400,86 @@ mod tests {
         let near = lit.pixel(30, 44).unwrap_or_default();
         let far = lit.pixel(30, 58).unwrap_or_default();
         assert!(near[0] < far[0], "darker near the box: {near:?} {far:?}");
+    }
+
+    /// The runs of pixels of `color` along the row `y` of `canvas`, from its left to `end`.
+    fn runs_of(canvas: &Canvas, y: i64, end: i64, color: Pixel) -> Vec<i64> {
+        let mut runs = Vec::new();
+        let mut run = 0;
+        for x in 0..end {
+            if canvas.pixel(x, y) == Some(color) {
+                run += 1;
+            } else if run > 0 {
+                runs.push(run);
+                run = 0;
+            }
+        }
+        if run > 0 {
+            runs.push(run);
+        }
+        runs
+    }
+
+    #[test]
+    fn a_floating_surface_has_its_four_corners_clear_and_one_edge_and_its_shadow_around() {
+        let mut look = Look::chart(2.0);
+        look.floating.transparent = true;
+        let (left, top, right, bottom) = look.floating.margins();
+        let size = (240, 160);
+        let mut window = canvas(
+            u32::try_from(size.0 + left + right).unwrap_or(1),
+            u32::try_from(size.1 + top + bottom).unwrap_or(1),
+        );
+        let mut content = canvas(1, 1);
+        let drawn = floating(&mut window, &mut content, &look, |canvas, size| {
+            surface_frame(canvas, &look, Rect::new(0, 0, size.0, size.1));
+        });
+        assert_eq!(drawn, size, "the surface inside the margins of its shadow");
+        // The surface alone: its four corners clear, its middle the surface.
+        for (x, y) in [
+            (0, 0),
+            (size.0 - 1, 0),
+            (0, size.1 - 1),
+            (size.0 - 1, size.1 - 1),
+        ] {
+            assert_eq!(
+                content.pixel(x, y).map(|pixel| pixel[3]),
+                Some(0),
+                "{x}, {y}"
+            );
+        }
+        assert_eq!(content.pixel(size.0 / 2, size.1 / 2), Some(look.surface));
+        // In its window: the corners of the window clear, the corners of the surface showing
+        // the shadow alone (black, premultiplied), never opaque.
+        assert_eq!(window.pixel(0, 0), Some([0, 0, 0, 0]));
+        let corner = window.pixel(left, top + size.1 - 1).unwrap_or_default();
+        assert!(
+            corner[3] < u8::MAX && corner[..3] == [0, 0, 0],
+            "{corner:?}"
+        );
+        let under = window
+            .pixel(left + size.0 / 2, top + size.1 + look.floating.shadow.2)
+            .unwrap_or_default();
+        assert!(under[3] > 0, "a shadow under the surface: {under:?}");
+        // One edge, of one width, across the middle row: never a second ring.
+        let middle = top + size.1 / 2;
+        assert_eq!(
+            runs_of(&window, middle, left + size.0 / 2, look.border),
+            vec![look.edge]
+        );
+    }
+
+    #[test]
+    fn a_floating_surface_in_a_window_that_hides_what_is_under_fills_it_square() {
+        let look = Look::chart(2.0);
+        assert_eq!(look.floating.margins(), (0, 0, 0, 0));
+        let mut window = canvas(120, 80);
+        let mut content = canvas(1, 1);
+        let drawn = floating(&mut window, &mut content, &look, |canvas, size| {
+            surface_frame(canvas, &look, Rect::new(0, 0, size.0, size.1));
+        });
+        assert_eq!(drawn, (120, 80));
+        assert_eq!(window.pixel(0, 0), Some(look.border), "a square corner");
+        assert_eq!(runs_of(&window, 40, 60, look.border), vec![look.edge]);
     }
 }

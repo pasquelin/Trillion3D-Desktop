@@ -599,6 +599,9 @@ struct Running {
     /// Whether the run closes by itself: a window asked to the front then never takes the hand
     /// from the application the person works in.
     quiet: bool,
+    /// Whether what floats is drawn in a window that lets what is under it show
+    /// (`--floating-transparent`).
+    floating_transparent: bool,
     /// The shape of the pointer the window was last given: given again only when it changes.
     pointer_shape: widgets::Cursor,
     modifiers: ModifiersState,
@@ -750,6 +753,7 @@ impl Running {
         look.scroll_shown = input::scroll_bars_shown();
         look.window_grip = theme::px(theme::WINDOW_GRIP, scale);
         look.ghost_hover = theme::GHOST_HOVER;
+        look.floating.transparent = self.floating_transparent;
         look
     }
 
@@ -1598,9 +1602,13 @@ impl Running {
         let asked = self.surface_asked();
         let from_settings = matches!(asked, Some((_, _, true)));
         let asked = asked.map(|(owner, surface, _)| (owner, surface));
+        let floating = self.inputs.look.floating;
         let opener = opener_of(&self.window, self.settings_pane.as_ref(), from_settings);
-        self.surface
-            .follow((event_loop, &mut self.gpu, main), opener, asked)?;
+        self.surface.follow(
+            (event_loop, &mut self.gpu, main),
+            (opener, &floating),
+            asked,
+        )?;
         self.surface.request(main)?;
         // The submenu open from a line of the list, from the same window, at the right of the
         // list where it was placed.
@@ -1612,7 +1620,7 @@ impl Running {
         };
         let opener = opener_of(&self.window, self.settings_pane.as_ref(), from_settings);
         self.sub_surface
-            .follow((event_loop, &mut self.gpu, main), opener, sub)?;
+            .follow((event_loop, &mut self.gpu, main), (opener, &floating), sub)?;
         self.sub_surface.request(main)?;
         // The bubble of help of the control under the pointer, once it has rested there; while a
         // list or a menu is open over the content, only that of the line of a menu under the
@@ -1640,7 +1648,7 @@ impl Running {
             let opener = &self.windows[index].pane.window;
             self.tip_surface.follow(
                 (event_loop, &mut self.gpu, main),
-                opener,
+                (opener, &floating),
                 shown.map(|surface| (Owner::Tip, surface)),
             )?;
             return self.tip_surface.request(main);
@@ -1664,7 +1672,7 @@ impl Running {
         let opener = opener_of(&self.window, self.settings_pane.as_ref(), in_settings);
         self.tip_surface.follow(
             (event_loop, &mut self.gpu, main),
-            opener,
+            (opener, &floating),
             shown.map(|(asked, _)| asked),
         )?;
         self.tip_surface.request(main)
@@ -1686,7 +1694,7 @@ impl Running {
         let main = main_marker()?;
         let (text, look, tooltip) = (&self.text, &self.inputs.look, &self.tooltip);
         self.tip_surface
-            .draw((&mut self.gpu, main), |canvas, size| {
+            .draw((&mut self.gpu, main, look), |canvas, size| {
                 tooltip.draw_surface(canvas, (text, look), size);
             })
     }
@@ -1997,6 +2005,7 @@ impl Running {
     /// presents it.
     fn draw_surface(&mut self, level: widgets::Level) -> Result<(), String> {
         let main = main_marker()?;
+        let look = self.inputs.look;
         let setup = (&self.text, &self.inputs.look);
         match host_of(level, &mut self.surface, &mut self.sub_surface).owner() {
             Some(Owner::Settings) => {
@@ -2004,7 +2013,7 @@ impl Running {
                     return Ok(());
                 };
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
-                    (&mut self.gpu, main),
+                    (&mut self.gpu, main, &look),
                     |canvas, size| {
                         config.draw_surface(canvas, setup, size);
                     },
@@ -2016,7 +2025,7 @@ impl Running {
                     return Ok(());
                 };
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
-                    (&mut self.gpu, main),
+                    (&mut self.gpu, main, &look),
                     |canvas, size| {
                         select.draw_surface(canvas, setup, (&words[..count], chosen), size);
                     },
@@ -2026,7 +2035,7 @@ impl Running {
                 let placeholder = Label::Search.text(self.language);
                 let model = &mut self.inputs.model;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
-                    (&mut self.gpu, main),
+                    (&mut self.gpu, main, &look),
                     |canvas, size| {
                         model.draw_surface(canvas, setup, &panels::SampleModels, placeholder, size);
                     },
@@ -2041,7 +2050,7 @@ impl Running {
                     return Ok(());
                 };
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
-                    (&mut self.gpu, main),
+                    (&mut self.gpu, main, &look),
                     |canvas, size| {
                         field.draw_surface(canvas, setup, files, size);
                     },
@@ -2051,7 +2060,7 @@ impl Running {
                 let state = (view_tools::Held::of(&self.session.editor), self.language);
                 let tools = &mut self.tools;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
-                    (&mut self.gpu, main),
+                    (&mut self.gpu, main, &look),
                     |canvas, size| {
                         tools.draw_surface(bar, (level, canvas), setup, (state, size));
                     },
@@ -2064,7 +2073,7 @@ impl Running {
                 );
                 let menu = &self.inputs.project_menu;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
-                    (&mut self.gpu, main),
+                    (&mut self.gpu, main, &look),
                     |canvas, size| {
                         let lines = &lines[..count];
                         menu.draw_surface((level, canvas), setup, lines, size);
@@ -2075,7 +2084,7 @@ impl Running {
                 let lines = self.scene_lines();
                 let menu = &self.inputs.scene_menu;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
-                    (&mut self.gpu, main),
+                    (&mut self.gpu, main, &look),
                     |canvas, size| {
                         menu.draw_surface((level, canvas), setup, &lines, size);
                     },
@@ -2092,7 +2101,7 @@ impl Running {
                     return Ok(());
                 };
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
-                    (&mut self.gpu, main),
+                    (&mut self.gpu, main, &look),
                     |canvas, size| {
                         bar.draw_surface(
                             canvas,
@@ -2110,7 +2119,7 @@ impl Running {
                 let words = panels::log_words(self.language);
                 let bar = &self.inputs.log_bar;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
-                    (&mut self.gpu, main),
+                    (&mut self.gpu, main, &look),
                     |canvas, size| {
                         bar.draw_surface(canvas, setup, (&facets, &words), size);
                     },
@@ -2121,7 +2130,7 @@ impl Running {
                 let all = Label::CategoryAll.text(self.language);
                 let shelves = &self.inputs.shelves;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
-                    (&mut self.gpu, main),
+                    (&mut self.gpu, main, &look),
                     |canvas, size| {
                         shelves.draw_surface(canvas, setup, (&catalog, all), size);
                     },
@@ -2130,7 +2139,7 @@ impl Running {
             Some(Owner::Tabs) => {
                 let documents = &self.inputs.documents;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
-                    (&mut self.gpu, main),
+                    (&mut self.gpu, main, &look),
                     |canvas, size| {
                         documents.draw_surface(canvas, setup, size);
                     },
@@ -2153,7 +2162,7 @@ impl Running {
                     return Ok(());
                 };
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
-                    (&mut self.gpu, main),
+                    (&mut self.gpu, main, &look),
                     |canvas, size| {
                         flyout.draw_surface(canvas, setup, &lines[..count], size);
                     },
@@ -4467,6 +4476,7 @@ impl App {
             tooltip: widgets::Tooltip::new(),
             tip_surface: SurfaceHost::quiet(self.options.unattended()),
             quiet: self.options.unattended(),
+            floating_transparent: self.options.floating_transparent,
             focus_lost: false,
             surface_focus_lost: None,
             focused: None,
@@ -5405,17 +5415,14 @@ impl App {
         match event {
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => {
-                let point = input::cursor_in_image(position);
-                if let Some(pane) = running.host(level).pane_mut() {
-                    pane.cursor = Some(point);
+                let at = Some(input::cursor_in_image(position));
+                if let Some(point) = running.host(level).pointer_at(at) {
+                    let point = (point.0 as f32, point.1 as f32);
+                    running.give_surface(level, widgets::Event::Move(point, mods));
                 }
-                let point = (point.0 as f32, point.1 as f32);
-                running.give_surface(level, widgets::Event::Move(point, mods));
             }
             WindowEvent::CursorLeft { .. } => {
-                if let Some(pane) = running.host(level).pane_mut() {
-                    pane.cursor = None;
-                }
+                running.host(level).pointer_at(None);
             }
             // The system gave the window another size: its content is drawn again at it, once its
             // display link holds an image (`follow_surfaces`, each turn).

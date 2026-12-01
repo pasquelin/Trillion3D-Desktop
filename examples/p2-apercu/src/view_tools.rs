@@ -1253,7 +1253,11 @@ mod tests {
             panic!("the submenu of geometry opens");
         };
         let sub = sub.place(work);
-        assert_eq!(sub.x, placed.right(), "at the right of the list");
+        assert_eq!(
+            sub.x,
+            placed.right() - look.scroll_room + look.menu_gap,
+            "past the end of its line"
+        );
         let sub_size = (sub.w, sub.h);
         let [down, up] = click(line_middle(0));
         tools.event_surface(Bar::Column, (Level::Sub, down), &look, (state, sub_size));

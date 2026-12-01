@@ -32,10 +32,13 @@ pub(crate) enum PaneKind {
     /// A surface without a frame put at its place on the screen (a list, a menu, a tooltip), over
     /// the windows; it takes the keys when `takes_keys`, else the window that opened
     /// it keeps them and gives them on; it takes the pointer when `takes_pointer`, else the pointer
-    /// goes through it (a tooltip).
+    /// goes through it (a tooltip). It has no shadow of the system, whose dark ring would make a
+    /// second edge around its own; when `transparent`, its window lets what is under it show, and
+    /// the surface draws its own rounded corners and shadow (`widgets::Floating`).
     Surface {
         takes_keys: bool,
         takes_pointer: bool,
+        transparent: bool,
     },
 }
 
@@ -137,8 +140,14 @@ impl Pane {
                 .with_title(title)
                 .with_resizable(false)
                 .with_enabled_buttons(WindowButtons::CLOSE),
-            PaneKind::Surface { takes_keys, .. } => attributes
+            PaneKind::Surface {
+                takes_keys,
+                transparent,
+                ..
+            } => attributes
                 .with_decorations(false)
+                .with_has_shadow(false)
+                .with_transparent(transparent)
                 .with_resizable(false)
                 .with_window_level(WindowLevel::AlwaysOnTop)
                 .with_active(takes_keys),

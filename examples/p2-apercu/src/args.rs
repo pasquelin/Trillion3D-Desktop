@@ -99,6 +99,11 @@ Options:
                      system gives back, each turn of the loop and what woke it, each command
                      called and its answer, each image drawn (why, how long), each window over
                      the content opened or closed
+  --floating-transparent
+                     draw what floats (a menu, a submenu, a list, a bubble) in a window that
+                     lets what is under it show: its corners rounded, its own shadow around it;
+                     off by default, its corners square and without a shadow, until the layer of
+                     the window is known to keep what is clear
   --help             print this help
 
 The window is laid out as the editor of the style: the header, the rails of icons that open and
@@ -155,6 +160,8 @@ pub(crate) struct Options {
     pub(crate) events_log: Option<PathBuf>,
     /// How often the readout of the header is worked out again, in milliseconds.
     pub(crate) readout_period_ms: f64,
+    /// Whether what floats is drawn in a window that lets what is under it show.
+    pub(crate) floating_transparent: bool,
 }
 
 /// What the command line asks.
@@ -201,6 +208,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         panels: Vec::new(),
         events_log: None,
         readout_period_ms: DEFAULT_READOUT_PERIOD_MS,
+        floating_transparent: false,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -208,6 +216,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         match name.as_str() {
             "--help" | "-h" => return Ok(Parsed::Help),
             "--self-test" => options.self_test = true,
+            "--floating-transparent" => options.floating_transparent = true,
             "--swarm" => {
                 let value = positive(&name, arguments.next())?;
                 if value.fract() != 0.0 || value > MAX_SWARM_ARGUMENT {

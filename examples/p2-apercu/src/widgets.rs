@@ -167,6 +167,7 @@ pub(crate) use model::{ModelChoice, ModelIntent, Models};
 pub(crate) use module_line::{ModuleLine, ModuleWords};
 pub(crate) use name::draw_unsaved_mark;
 pub(crate) use number::{NumberField, NumberSpec};
+pub(crate) use paint::floating;
 pub(crate) use panel_head::PanelHead;
 pub(crate) use progress::{draw_status_task, draw_task, status_task_width};
 pub(crate) use property::{
@@ -456,6 +457,30 @@ pub(crate) struct SettingControls {
     pub(crate) swatch: i64,
 }
 
+/// The look of what floats in a window of the system of its own (a menu, a list, a bubble): its
+/// shadow, and whether its window lets what is under it show (`transparent`). Transparent, the
+/// surface has the rounded corners of a menu and its own shadow, drawn in a margin around it whose
+/// pixels show what lies under; else it fills its window, its corners square, without a shadow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Floating {
+    pub(crate) transparent: bool,
+    /// The shadow: its colour (its alpha the darkest it gets), its blur and how far it drops, in
+    /// pixels.
+    pub(crate) shadow: (Pixel, i64, i64),
+}
+
+impl Floating {
+    /// The margin around the surface its window holds for the shadow, in pixels: left, top, right,
+    /// bottom; none when the window is not transparent.
+    pub(crate) fn margins(&self) -> (i64, i64, i64, i64) {
+        if !self.transparent {
+            return (0, 0, 0, 0);
+        }
+        let (_, blur, drop) = self.shadow;
+        (blur, (blur - drop).max(0), blur, blur + drop)
+    }
+}
+
 /// The look of the controls: colors and measures, in pixels at one density. The caller fills it
 /// from its settings; [`Look::chart`] gives the values of the chart of the interface.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -516,6 +541,8 @@ pub(crate) struct Look {
     pub(crate) radius_middle: i64,
     /// The large radius: a menu.
     pub(crate) radius_large: i64,
+    /// What floats in a window of its own: a menu, a list, a bubble.
+    pub(crate) floating: Floating,
     /// An edge.
     pub(crate) edge: i64,
     /// The space between the edge of a field and its text.
@@ -815,6 +842,14 @@ impl Look {
             radius_small: px(theme::RADIUS_SMALL),
             radius_middle: px(theme::RADIUS_MIDDLE),
             radius_large: px(theme::RADIUS_LARGE),
+            floating: Floating {
+                transparent: false,
+                shadow: (
+                    theme::FLOATING_SHADOW,
+                    px(theme::FLOATING_SHADOW_BLUR),
+                    px(theme::FLOATING_SHADOW_DROP),
+                ),
+            },
             edge: px(theme::EDGE),
             field_padding: px(8.0),
             input_padding: px(theme::INPUT_PADDING),

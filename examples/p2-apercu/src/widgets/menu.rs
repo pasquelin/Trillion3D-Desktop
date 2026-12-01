@@ -200,6 +200,10 @@ struct View {
     most: i64,
 }
 
+/// Fixed (sign): the mark at the end of a line that opens a submenu, a sign of the type, not a
+/// glyph.
+const SUBMENU_MARK: &str = "\u{203a}";
+
 /// The height of an entry: a control, or a rule and its margins.
 fn entry_height(look: &Look, entry: &MenuEntry<'_>) -> i64 {
     match entry {
@@ -543,11 +547,11 @@ impl Menu {
         else {
             return None;
         };
-        let pad = look.menu_padding;
-        let anchor = Rect::new(list.x, row.y - pad, list.w, row.h + 2 * pad);
+        // As the web editor hangs it: its top at the top of its line, two points past the line's
+        // right end, over the margin of the list.
         Some(list_surface(
             look,
-            (anchor, Side::Right, 0),
+            (row, Side::Right, look.menu_gap),
             natural(text, look, items),
         ))
     }
@@ -1034,15 +1038,17 @@ fn draw_line(
     } else {
         look.faded(look.muted, item.disabled)
     };
+    // The mark of a submenu is written as a shortcut is, in its small type, at the end of the line.
     if columns.arrows {
         if opens {
-            text.icon(
+            let small = look.menu_shortcut_style;
+            let width = text.width(small, SUBMENU_MARK);
+            text.draw(
                 canvas,
-                Icon::ChevronRight,
-                end - look.glyph_row,
-                glyph_top,
-                look.glyph_row,
+                (end - width, text.centred(small, row.y, row.h)),
+                small,
                 muted_ink,
+                SUBMENU_MARK,
             );
         }
         end -= column;

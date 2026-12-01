@@ -77,10 +77,17 @@ pub(crate) const GHOST_HOVER: u8 = 153;
 /// The space between the edge of a button and its text.
 pub(crate) const BUTTON_PADDING: f64 = 12.0;
 
-/// Rounded corners: a field or a row (small), a button or a block (middle), a panel (large).
+/// Rounded corners: a field or a row (small), a button or a block (middle), a panel and the
+/// surface of a menu (large).
+pub(crate) const RADIUS_LARGE: f64 = 10.0;
 pub(crate) const RADIUS_SMALL: f64 = 4.0;
 pub(crate) const RADIUS_MIDDLE: f64 = 6.0;
-pub(crate) const RADIUS_LARGE: f64 = 10.0;
+
+/// The shadow of what floats (a menu, a list, a bubble), as the web editor draws it: dropped by 8
+/// points, blurred over 24, black at 55 % (0.55 of 255 is 140).
+pub(crate) const FLOATING_SHADOW_DROP: f64 = 8.0;
+pub(crate) const FLOATING_SHADOW_BLUR: f64 = 24.0;
+pub(crate) const FLOATING_SHADOW: Pixel = [0, 0, 0, 140];
 
 /// The button that makes a project (in the accent) under the pointer.
 pub(crate) const PROJECT_HOVER: Pixel = rgb(0x2e, 0x63, 0xdc);
