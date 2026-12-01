@@ -480,7 +480,7 @@ impl WorldAccess for Lent {
 }
 
 /// The facts of the host of the tests.
-fn host_facts() -> HostFacts {
+pub fn host_facts() -> HostFacts {
     HostFacts {
         kind: HostKind::Game,
         profile: HostProfile::Development,
@@ -541,6 +541,9 @@ pub struct Start {
     /// Whether the host declares the lanes, a setting per key whose keys have defaults of
     /// their own or not.
     pub keyed: bool,
+    /// Whether the host declares the settings marked `admin` of the tests of the writes that
+    /// wait for a person.
+    pub marked: bool,
 }
 
 /// Where the profiles of the engine of the tests are read from.
@@ -568,6 +571,12 @@ impl Host {
         if start.keyed {
             builder.declare_keys(LANE_KINDS, &lane_keys());
             builder.add_set(LANE_MODULE, &LANE_SET)?;
+        }
+        if start.marked {
+            builder.add_set(
+                super::admin_writes::GATE_MODULE,
+                super::admin_writes::GateSettings::DECL,
+            )?;
         }
         // The files of the author, read as the facade reads them at the start; a build
         // without them has none.
