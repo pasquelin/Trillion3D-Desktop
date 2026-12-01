@@ -23,12 +23,11 @@ its corners square, one edge, no shadow (the shadow of the system is never asked
 a second edge). On, it shows whether the layer of the window keeps what is clear: if its corners
 come out black, it stays off until the layer can be asked not to be opaque.
 
-Every window takes its images from the display link of its surface: the thread of the window never
-waits for an image; the link runs while a window wants images and is paused at rest.
-
 `--events-log <path>` writes a journal of the events (`src/events_log.rs`), one line a fact, the
 milliseconds since the opening first: each event a window gets from the system (named: `main`,
-`menu`, `submenu`, `bubble`, `settings`, `picker`, or a window of the editor) — the pointer
+`menu`, `submenu`, `bubble`, `settings`, `picker`, a window of the editor, or `hidden window` for
+one over the content hidden since, whose last events are told and then ignored, never taken for
+another window's) — the pointer
 entering and leaving, a button pressed or released, the wheel, a key with its modifiers, the focus
 gained or lost, the window hidden or shown, a close asked, a size or a scale changed — the moves of
 the pointer told in runs (the first, the last, their count); each row of the bar of menus of the
