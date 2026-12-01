@@ -89,6 +89,27 @@ fn a_busy_refusal_before_the_greeting_is_written_is_read() -> Outcome {
     Ok(())
 }
 
+/// A host that refused and closed before the client bounds its attach — which some systems
+/// then refuse — is read all the same: the client hears the refusal, never waiting.
+#[test]
+fn a_busy_refusal_of_a_host_gone_before_the_bound_is_read() -> Outcome {
+    let (client_side, mut host_side) = UnixStream::pair()?;
+    let mut refusal = Vec::new();
+    wire::write_refused(&mut refusal, None, "command.busy", "every place is taken");
+    send_raw(&mut host_side, &refusal)?;
+    drop(host_side);
+    let identity = ClientIdentity {
+        wait: Some(READ_GUARD),
+        ..ClientIdentity::default()
+    };
+    let attached = LinkClient::greet_on(client_side, &[], &identity);
+    assert!(
+        matches!(&attached, Err(LinkError::Refused { code, .. }) if code == "command.busy"),
+        "{attached:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn an_attach_to_a_host_that_never_welcomes_gives_up() -> Outcome {
     let played = PlayedHost::new("silent", LinkSettings::default().max_message_bytes)?;

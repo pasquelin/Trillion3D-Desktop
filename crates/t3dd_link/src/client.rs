@@ -167,6 +167,15 @@ impl ClientStream {
             Self::Tcp(stream) => stream.set_write_timeout(timeout),
         }
     }
+
+    /// Has every read and write give what the socket holds, never waiting.
+    fn never_wait(&self) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.set_nonblocking(true),
+            Self::Tcp(stream) => stream.set_nonblocking(true),
+        }
+    }
 }
 
 /// A connection to a host.
@@ -255,30 +264,58 @@ impl LinkClient {
                 ClientStream::Tcp(stream)
             }
         };
+        Self::greet(stream, announcement.max_message_bytes, &hello, identity)
+    }
+
+    /// [`LinkClient::greet`] on a socket of the Unix domain a test made, its greeting `hello`.
+    #[cfg(all(test, unix))]
+    pub(crate) fn greet_on(
+        stream: std::os::unix::net::UnixStream,
+        hello: &[u8],
+        identity: &ClientIdentity,
+    ) -> Result<Self, LinkError> {
+        Self::greet(ClientStream::Unix(stream), u64::MAX, hello, identity)
+    }
+
+    /// Greets the host on `stream` with `hello`, as `identity`, its messages bounded by `most`,
+    /// and reads its welcome.
+    fn greet(
+        stream: ClientStream,
+        most: u64,
+        hello: &[u8],
+        identity: &ClientIdentity,
+    ) -> Result<Self, LinkError> {
         let mut client = Self {
             stream,
-            most: announcement.max_message_bytes,
+            most,
             next_id: 0,
             source: 0,
             resumed: false,
             generation: 0,
         };
-        if let Some(wait) = identity.wait {
-            client.bound_attach(Some(wait)).map_err(|error| {
-                // A wait of zero is refused by the system; any other refusal is the one of a
-                // socket its host closed already.
-                if wait.is_zero() {
-                    LinkError::io("bounding the attach")(error)
-                } else {
-                    LinkError::NotWelcomed
-                }
-            })?;
+        // A wait of zero is refused by the system; any other refusal is the one of a socket its
+        // host closed already: what the host said before closing is all in the socket, read
+        // without waiting.
+        let mut host_gone = false;
+        if let Some(wait) = identity.wait
+            && let Err(error) = client.bound_attach(Some(wait))
+        {
+            if wait.is_zero() {
+                return Err(LinkError::io("bounding the attach")(error));
+            }
+            client
+                .stream
+                .never_wait()
+                .map_err(|_| LinkError::NotWelcomed)?;
+            host_gone = true;
         }
         // A host that refused the connection (every place taken) may have closed it before the
         // greeting came: what it said before closing is read all the same, the connection left
         // open to be read when the greeting cannot be written. Whatever breaks before the
         // welcome, no call was made.
-        let _sent = client.stream.writer().write_all(&hello);
+        if !host_gone {
+            let _sent = client.stream.writer().write_all(hello);
+        }
         let welcome = client.read_message().map_err(|_| LinkError::NotWelcomed)?;
         match wire::read_to_client(&welcome) {
             Ok(ToClient::Welcome {
