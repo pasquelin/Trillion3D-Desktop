@@ -683,8 +683,10 @@ impl DeviceObjects {
     }
 
     /// Asks the service of the module of the device, when it is one's: three atomic operations,
-    /// and a wake only when nothing was asked yet. No allocation, no lock.
-    fn ask_service(&self) {
+    /// and a wake only when nothing was asked yet. No allocation, no lock. Every path that
+    /// queues a request of retirement, or puts one back aside, outside a service point calls it
+    /// after the request is in, never before, so that the service it runs sees the request.
+    pub(crate) fn ask_service(&self) {
         if let Some(requester) = &self.requester {
             requester.request();
         }
@@ -697,8 +699,12 @@ impl DeviceObjects {
     }
 
     /// One object that named the object of `kind` and `handle` is released: an object parked
-    /// on its dependants whose last one this was goes back aside, into the place it kept. From
-    /// any thread; one atomic subtraction, and one push for the last one of a parked object.
+    /// on its dependants whose last one this was goes back aside, into the place it kept, and
+    /// asks the service of the module, which gives it back. Outside a service point (a creation
+    /// refused, which gives its dependant back), that ask is the only one; inside one, it falls
+    /// with the ask of the service point for what is left, on the same word, and runs no lot
+    /// more. From any thread; one atomic subtraction, and for the last one of a parked object
+    /// one push and the three atomic operations of the ask.
     pub(crate) fn dependant_left(&self, kind: RetiredKind, handle: RawHandle) {
         let returned = match kind {
             RetiredKind::Buffer => self.buffers.drop_dependant(handle),
@@ -713,6 +719,7 @@ impl DeviceObjects {
                 self.waiting_on_views.fetch_sub(1, Ordering::Relaxed);
             }
             self.put_aside(Retired { kind, handle });
+            self.ask_service();
         }
     }
 }
@@ -756,9 +763,11 @@ pub(crate) fn retired_of(resource: ViewResource) -> (RetiredKind, RawHandle) {
 
 impl GpuDevice {
     /// Gives the device what asks the service of its module, once, just after its opening and
-    /// before it is shared: from then on a destruction asks it, and so does a service point
-    /// that moved a request forward while some wait. A device opened outside a module has none;
-    /// its owner serves it itself.
+    /// before it is shared: from then on a destruction asks it, so does a service point that
+    /// moved a request forward while some wait, and so does every other path that queues a
+    /// request or puts one back aside outside a service point (an object parked on its
+    /// dependants given back by a creation refused, a block its first range refused). A device
+    /// opened outside a module has none; its owner serves it itself.
     pub(crate) fn set_service_requester(&mut self, requester: ServiceRequester) {
         self.objects.requester = Some(requester);
     }

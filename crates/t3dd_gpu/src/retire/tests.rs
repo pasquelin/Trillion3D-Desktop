@@ -5,7 +5,7 @@
 use core::any::Any;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Barrier, Mutex, OnceLock, PoisonError, Weak};
 
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
 use t3dd_base::HasErrorCode;
@@ -85,6 +85,53 @@ pub(crate) struct Probe {
     openings: Arc<AtomicU32>,
     /// What its devices tell of their retirements, when a test watches them.
     watch: Option<Arc<Watch>>,
+    /// Where its devices stop a creation, when a test arms it.
+    stop: Option<&'static CreationStop>,
+}
+
+/// Where the next creation of a view or of a placed resource of a device of `Probe` stops, once
+/// a test arms it: at a rendezvous with the test's thread once the layer took its dependant,
+/// then at a second one, after which the realization refuses it. No timed wait.
+pub(crate) struct CreationStop {
+    armed: AtomicBool,
+    meeting: Barrier,
+}
+
+impl CreationStop {
+    /// A stop not armed.
+    pub(crate) const fn new() -> Self {
+        Self {
+            armed: AtomicBool::new(false),
+            meeting: Barrier::new(2),
+        }
+    }
+
+    /// Stops the next creation of a view or of a placed resource.
+    pub(crate) fn arm(&self) {
+        self.armed.store(true, Ordering::SeqCst);
+    }
+
+    /// Meets the creation stopped: the first time, its dependant is taken; the second, it is
+    /// let go, to be refused.
+    pub(crate) fn meet(&self) {
+        self.meeting.wait();
+    }
+
+    /// Whether `request` is the creation this stop waits for: then it meets the test twice.
+    fn stops(&self, request: &CreateRequest<'_>) -> bool {
+        let named = matches!(
+            request,
+            CreateRequest::View { .. }
+                | CreateRequest::Buffer { at: Some(_), .. }
+                | CreateRequest::Texture { at: Some(_), .. }
+        );
+        if !named || !self.armed.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        self.meet();
+        self.meet();
+        true
+    }
 }
 
 /// What a test watches of the retirements of a device of `Probe`.
@@ -167,6 +214,7 @@ impl GpuBackend for Probe {
             budget: self.budget,
             openings: Arc::clone(&self.openings),
             watch: self.watch.clone(),
+            stop: self.stop,
         }))
     }
 
@@ -184,6 +232,7 @@ struct ProbeDevice {
     budget: Option<&'static AtomicU64>,
     openings: Arc<AtomicU32>,
     watch: Option<Arc<Watch>>,
+    stop: Option<&'static CreationStop>,
 }
 
 impl DeviceBackend for ProbeDevice {
@@ -194,6 +243,11 @@ impl DeviceBackend for ProbeDevice {
 
 impl ObjectBackend for ProbeDevice {
     fn create(&self, request: &CreateRequest<'_>) -> Result<NativeSlot, GpuError> {
+        if self.stop.is_some_and(|stop| stop.stops(request)) {
+            return Err(GpuError::NativeRefused {
+                object: "a creation the test stopped",
+            });
+        }
         let hooked = match (&self.watch, request) {
             (Some(watch), CreateRequest::View { desc, .. }) => watch
                 .view_hook
@@ -335,15 +389,29 @@ fn probe_device(
 ) -> GpuDevice {
     device_on(
         Box::new(Probe {
-            inner: reference_backend(),
             align,
             unread,
-            budget: None,
             openings: Arc::clone(openings),
-            watch: None,
+            ..Probe::forwarding()
         }),
         options,
     )
+}
+
+impl Probe {
+    /// The reference backend over one simulated adapter of Vulkan's column, every call
+    /// forwarded as it is.
+    fn forwarding() -> Self {
+        Self {
+            inner: reference_backend(),
+            align: 1,
+            unread: false,
+            budget: None,
+            openings: Arc::default(),
+            watch: None,
+            stop: None,
+        }
+    }
 }
 
 /// The reference backend over one simulated adapter of Vulkan's column, whose devices read
@@ -351,12 +419,18 @@ fn probe_device(
 /// budget of a device it cannot reach.
 pub(crate) fn budget_read_from(budget: &'static AtomicU64) -> Probe {
     Probe {
-        inner: reference_backend(),
-        align: 1,
-        unread: false,
         budget: Some(budget),
-        openings: Arc::default(),
-        watch: None,
+        ..Probe::forwarding()
+    }
+}
+
+/// The reference backend over one simulated adapter of Vulkan's column, whose devices stop a
+/// creation at `stop` once a test arms it: what a module of the tests opens, for a test that
+/// refuses a creation while another thread destroys what it names.
+pub(crate) fn stopped_at(stop: &'static CreationStop) -> Probe {
+    Probe {
+        stop: Some(stop),
+        ..Probe::forwarding()
     }
 }
 
@@ -365,12 +439,8 @@ pub(crate) fn budget_read_from(budget: &'static AtomicU64) -> Probe {
 fn watched_device(watch: &Arc<Watch>) -> Arc<GpuDevice> {
     let device = Arc::new(device_on(
         Box::new(Probe {
-            inner: reference_backend(),
-            align: 1,
-            unread: false,
-            budget: None,
-            openings: Arc::default(),
             watch: Some(Arc::clone(watch)),
+            ..Probe::forwarding()
         }),
         &DeviceOptions::default(),
     ));
@@ -421,7 +491,7 @@ fn test_name() -> NameId {
 
 /// The bytes of a buffer that takes an allocation of its own on `device`: twice its
 /// threshold, read from the device rather than from its rule.
-fn own_bytes(device: &GpuDevice) -> u64 {
+pub(crate) fn own_bytes(device: &GpuDevice) -> u64 {
     device.objects.dedicated_min_bytes() * 2
 }
 
@@ -449,6 +519,16 @@ fn send_all(ranges: &mut RangeBuffer, seen: &mut dyn FnMut(u64, &[u8])) {
 /// The length of `bytes`, as a send counts it.
 fn length_of(bytes: &[u8]) -> u64 {
     u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+}
+
+/// A heap of `bytes` in the memory of the device.
+pub(crate) fn heap_desc(bytes: u64) -> HeapDesc {
+    HeapDesc {
+        bytes,
+        kind: MemoryKind::Device,
+        account: test_account(),
+        name: test_name(),
+    }
 }
 
 /// A buffer of `bytes` of device memory, read and written by shaders.
@@ -651,12 +731,7 @@ fn table_update_needs_no_heap_copy() {
 fn view_keeps_its_resource_and_heap_its_placed_resources() {
     let device = device(&DeviceOptions::default());
     let heap = device
-        .create_heap(&HeapDesc {
-            bytes: 1 << 20,
-            kind: MemoryKind::Device,
-            account: test_account(),
-            name: test_name(),
-        })
+        .create_heap(&heap_desc(1 << 20))
         .unwrap_or_else(|error| panic!("a heap: {error}"));
     let placed = device
         .create_buffer(&buffer_desc(4_096), Some(Placement { heap, offset: 0 }))
@@ -1239,12 +1314,7 @@ fn the_list_of_resources_pages_and_filters() {
         .create_texture(&texture_desc(16), None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     let heap = device
-        .create_heap(&HeapDesc {
-            bytes: 64 << 10,
-            kind: MemoryKind::Device,
-            account: test_account(),
-            name: test_name(),
-        })
+        .create_heap(&heap_desc(64 << 10))
         .unwrap_or_else(|error| panic!("a heap: {error}"));
     let mut out = Vec::new();
     // Every page of the walk, bounded by the resources there are: a cursor that does not move
@@ -2599,12 +2669,7 @@ fn a_neutral_case_is_said_by_release() {
 fn a_placed_resource_keeps_its_heap() {
     let device = device(&DeviceOptions::default());
     let heap = device
-        .create_heap(&HeapDesc {
-            bytes: 1 << 20,
-            kind: MemoryKind::Device,
-            account: test_account(),
-            name: test_name(),
-        })
+        .create_heap(&heap_desc(1 << 20))
         .unwrap_or_else(|error| panic!("a heap: {error}"));
     let placed = device
         .create_buffer(&buffer_desc(4_096), Some(Placement { heap, offset: 0 }))
@@ -2696,12 +2761,7 @@ fn a_heap_destroyed_twice_is_refused_by_its_name() {
     let mut options = DeviceOptions::default();
     options.objects.objects.max_heaps = Some(*GpuHandleSettings::MAX_HEAPS_RANGE.start());
     let device = device(&options);
-    let desc = HeapDesc {
-        bytes: 64 << 10,
-        kind: MemoryKind::Device,
-        account: test_account(),
-        name: test_name(),
-    };
+    let desc = heap_desc(64 << 10);
     let heap = device
         .create_heap(&desc)
         .unwrap_or_else(|error| panic!("a heap: {error}"));
@@ -2999,12 +3059,7 @@ fn every_table_fills_to_its_own_bound() {
     assert_eq!(made, textures_bound);
     full(refused, "gpu.objects.max_textures");
     let blocks = device.memory_report().blocks;
-    let heap = HeapDesc {
-        bytes: 64 << 10,
-        kind: MemoryKind::Device,
-        account: test_account(),
-        name: test_name(),
-    };
+    let heap = heap_desc(64 << 10);
     let (made, refused) = fill(heaps_bound, || device.create_heap(&heap).map(|_| ()));
     assert_eq!(made + blocks, heaps_bound);
     full(refused, "gpu.objects.max_heaps");

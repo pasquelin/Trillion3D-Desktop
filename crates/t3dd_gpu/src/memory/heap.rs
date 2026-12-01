@@ -591,14 +591,24 @@ impl GpuDevice {
             // it from happening), or a resource the block does not hold after all. As a trim
             // does: the block, open and empty, is destroyed under the lock, so that no
             // creation takes a range of it in between, and closed only once that is taken;
-            // refused, it stays open and empty for a later trim.
+            // refused, it stays open and empty for a later trim. Taken, it asks the service of
+            // the module once the lock is given back, which gives it back.
             set.empty.insert(number);
-            match self.retire_object(DeviceObject::Heap(heap)) {
-                Ok(()) => set.close(number, block_number, kind),
-                Err(error) => blocks.refused(&error, block_number),
-            }
+            let queued = match self.retire_object(DeviceObject::Heap(heap)) {
+                Ok(()) => {
+                    set.close(number, block_number, kind);
+                    true
+                }
+                Err(error) => {
+                    blocks.refused(&error, block_number);
+                    false
+                }
+            };
             let capacity = set.ranges.node_capacity();
             drop(set);
+            if queued {
+                self.objects.ask_service();
+            }
             return Err(if opened {
                 GpuError::OutOfBounds {
                     what: "a resource in a block",

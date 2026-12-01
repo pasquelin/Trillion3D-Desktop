@@ -1767,12 +1767,15 @@ mod objects_served {
     use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
 
     use super::*;
-    use crate::binding::{SamplerDesc, ViewResource};
-    use crate::memory::kinds::DeviceObject;
+    use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
+    use crate::memory::kinds::{DeviceObject, Placement};
     use crate::model::handles::BufferId;
     use crate::queue::QueueRole;
     use crate::reference::CaseContent;
-    use crate::retire::tests::{budget_read_from, buffer_desc, reference, view_of};
+    use crate::retire::tests::{
+        CreationStop, budget_read_from, buffer_desc, heap_desc, own_bytes, reference, stopped_at,
+        view_of,
+    };
 
     /// What a module of these tests lends its test: the device it serves, and what asks its
     /// service.
@@ -1783,6 +1786,8 @@ mod objects_served {
     /// device to its test, which reaches no device of the module `gpu`.
     struct ServesObjects {
         lent: &'static Mutex<Option<Lent>>,
+        /// The realization it opens its device on, the first adapter `auto` takes.
+        backend: fn(&BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError>,
     }
 
     impl ModuleDefinition for ServesObjects {
@@ -1797,10 +1802,13 @@ mod objects_served {
             context: &mut PrepareContext<'_>,
         ) -> Result<Box<dyn PreparedModule>, EngineError> {
             let refused = |error: GpuError| refusal(&error);
-            let backend = card_and_old_card(&BackendOptions::default()).map_err(refused)?;
+            let backend = (self.backend)(&BackendOptions::default()).map_err(refused)?;
             let mut system = GpuSystem::new(backend, None).map_err(refused)?;
+            let adapter = system
+                .choose(AdapterChoice::Auto, true, None)
+                .map_err(refused)?;
             let mut device = system
-                .open(AdapterId(0x1f), &DeviceOptions::default())
+                .open(adapter, &DeviceOptions::default())
                 .map_err(refused)?;
             let objects = ObjectService::new(context, &mut device);
             let device = Arc::new(device);
@@ -1930,6 +1938,7 @@ mod objects_served {
     static GIVEN_BACK_LENT: Mutex<Option<Lent>> = Mutex::new(None);
     static GIVEN_BACK: ServesObjects = ServesObjects {
         lent: &GIVEN_BACK_LENT,
+        backend: card_and_old_card,
     };
     static P_GIVEN_BACK: PresentModule = present_serving(&GIVEN_BACK);
 
@@ -1955,7 +1964,10 @@ mod objects_served {
     }
 
     static FREED_LENT: Mutex<Option<Lent>> = Mutex::new(None);
-    static FREED: ServesObjects = ServesObjects { lent: &FREED_LENT };
+    static FREED: ServesObjects = ServesObjects {
+        lent: &FREED_LENT,
+        backend: card_and_old_card,
+    };
     static P_FREED: PresentModule = present_serving(&FREED);
 
     #[test]
@@ -1991,7 +2003,10 @@ mod objects_served {
     }
 
     static ALONE_LENT: Mutex<Option<Lent>> = Mutex::new(None);
-    static ALONE: ServesObjects = ServesObjects { lent: &ALONE_LENT };
+    static ALONE: ServesObjects = ServesObjects {
+        lent: &ALONE_LENT,
+        backend: card_and_old_card,
+    };
     static P_ALONE: PresentModule = present_serving(&ALONE);
 
     #[test]
@@ -2032,7 +2047,10 @@ mod objects_served {
     }
 
     static CARD_LENT: Mutex<Option<Lent>> = Mutex::new(None);
-    static CARD: ServesObjects = ServesObjects { lent: &CARD_LENT };
+    static CARD: ServesObjects = ServesObjects {
+        lent: &CARD_LENT,
+        backend: card_and_old_card,
+    };
     static P_CARD: PresentModule = present_serving(&CARD);
 
     #[test]
@@ -2075,8 +2093,170 @@ mod objects_served {
         Ok(())
     }
 
+    /// Where the next creation of a view of the devices of `view_stops` stops.
+    static VIEW_STOP: CreationStop = CreationStop::new();
+
+    /// A card whose creations stop at `VIEW_STOP` once a test arms it.
+    fn view_stops(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(stopped_at(&VIEW_STOP)))
+    }
+
+    static REFUSED_VIEW_LENT: Mutex<Option<Lent>> = Mutex::new(None);
+    static REFUSED_VIEW: ServesObjects = ServesObjects {
+        lent: &REFUSED_VIEW_LENT,
+        backend: view_stops,
+    };
+    static P_REFUSED_VIEW: PresentModule = present_serving(&REFUSED_VIEW);
+
+    /// What a creation stopped at `stop`, made by `create` on another thread, saw on the
+    /// thread of the test: `between` runs once the dependant is taken, before the creation is
+    /// let go to be refused; then the creation's result. Nothing is asserted before the second
+    /// meeting, so that a failure never leaves the other thread waiting.
+    fn refused_meanwhile<T: Send, S>(
+        stop: &CreationStop,
+        create: impl FnOnce() -> Result<T, GpuError> + Send,
+        between: impl FnOnce() -> S,
+    ) -> Outcome<(S, Result<T, GpuError>)> {
+        std::thread::scope(|scope| {
+            let making = scope.spawn(create);
+            stop.meet();
+            let seen = between();
+            stop.meet();
+            let made = making.join().map_err(|_| "the creation stopped panicked")?;
+            Ok((seen, made))
+        })
+    }
+
+    #[test]
+    fn a_view_refused_while_its_resource_retires_gives_the_resource_back() -> Outcome {
+        let mut running = ServingHost::start(&P_REFUSED_VIEW, &REFUSED_VIEW_LENT)?;
+        let device = Arc::clone(&running.device);
+        let before = (held(&device), device.memory_status().taken_bytes);
+        let buffer = device.create_buffer(&buffer_desc(own_bytes(&device)), None)?;
+        VIEW_STOP.arm();
+        let view = ViewDesc {
+            resource: ViewResource::Buffer(buffer),
+            writable: false,
+        };
+        // The view has taken its dependant on the buffer: the buffer destroyed, the lot its
+        // destruction asked parks it, and asks nothing more.
+        let ((destroyed, served, parked, asked), made) = refused_meanwhile(
+            &VIEW_STOP,
+            || device.create_view(&view),
+            || {
+                let destroyed = device.destroy(DeviceObject::Buffer(buffer));
+                let served = running.lot();
+                (
+                    destroyed,
+                    served,
+                    device.waiting_on_views(),
+                    running.asked(),
+                )
+            },
+        )?;
+        assert_eq!(destroyed, Ok(()));
+        assert_eq!((served, parked, asked), (1, 1, false));
+        // The view refused gives the buffer back aside, which asks the lot that releases it.
+        assert!(matches!(made, Err(GpuError::NativeRefused { .. })));
+        assert_eq!(device.waiting_on_views(), 0);
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+        assert_eq!((held(&device), device.memory_status().taken_bytes), before);
+        assert!(!running.asked());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// Where the next creation of a placed resource of the devices of `placement_stops` stops.
+    static PLACEMENT_STOP: CreationStop = CreationStop::new();
+
+    /// A card whose creations stop at `PLACEMENT_STOP` once a test arms it.
+    fn placement_stops(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(stopped_at(&PLACEMENT_STOP)))
+    }
+
+    static REFUSED_PLACEMENT_LENT: Mutex<Option<Lent>> = Mutex::new(None);
+    static REFUSED_PLACEMENT: ServesObjects = ServesObjects {
+        lent: &REFUSED_PLACEMENT_LENT,
+        backend: placement_stops,
+    };
+    static P_REFUSED_PLACEMENT: PresentModule = present_serving(&REFUSED_PLACEMENT);
+
+    /// Fixed (test): the bytes of the heap of the test, which holds its placed buffer.
+    const HEAP_BYTES: u64 = 1 << 20;
+
+    #[test]
+    fn a_placement_refused_while_its_heap_retires_gives_the_heap_back() -> Outcome {
+        let mut running = ServingHost::start(&P_REFUSED_PLACEMENT, &REFUSED_PLACEMENT_LENT)?;
+        let device = Arc::clone(&running.device);
+        let before = (held(&device), device.memory_status().taken_bytes);
+        let heap = device.create_heap(&heap_desc(HEAP_BYTES))?;
+        PLACEMENT_STOP.arm();
+        let desc = buffer_desc(256);
+        // The placement has taken its dependant on the heap: the heap destroyed, the lot its
+        // destruction asked parks it, and asks nothing more.
+        let ((destroyed, served, kept, asked), made) = refused_meanwhile(
+            &PLACEMENT_STOP,
+            || device.create_buffer(&desc, Some(Placement { heap, offset: 0 })),
+            || {
+                let destroyed = device.destroy(DeviceObject::Heap(heap));
+                let served = running.lot();
+                let kept = device.resource(DeviceObject::Heap(heap)).is_some();
+                (destroyed, served, kept, running.asked())
+            },
+        )?;
+        assert_eq!(destroyed, Ok(()));
+        assert_eq!((served, kept, asked), (1, true, false));
+        // The placement refused gives the heap back aside, which asks the lot that releases it.
+        assert!(matches!(made, Err(GpuError::NativeRefused { .. })));
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.resource(DeviceObject::Heap(heap)), None);
+        assert_eq!((held(&device), device.memory_status().taken_bytes), before);
+        assert!(!running.asked());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    static BLOCK_LENT: Mutex<Option<Lent>> = Mutex::new(None);
+    static BLOCK: ServesObjects = ServesObjects {
+        lent: &BLOCK_LENT,
+        backend: card_and_old_card,
+    };
+    static P_BLOCK: PresentModule = present_serving(&BLOCK);
+
+    #[test]
+    fn a_block_refused_at_its_first_range_asks_the_service() -> Outcome {
+        let mut running = ServingHost::start(&P_BLOCK, &BLOCK_LENT)?;
+        let device = Arc::clone(&running.device);
+        let heaps = || device.objects.heaps.held_count();
+        let before = (heaps(), device.memory_status().taken_bytes);
+        // The block made for the buffer refuses its first range: the buffer is refused, and the
+        // block, empty, enters the queue of retirements.
+        let blocks = &device.objects.blocks;
+        blocks.refuse_new_take.store(true, Ordering::Relaxed);
+        let refused = device.create_buffer(&buffer_desc(256), None);
+        blocks.refuse_new_take.store(false, Ordering::Relaxed);
+        assert!(refused.is_err());
+        assert_eq!(heaps(), before.0 + 1);
+        // It asks the lot that gives the block back.
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!((heaps(), device.memory_status().taken_bytes), before);
+        assert!(!running.asked());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
     static BUDGET_LENT: Mutex<Option<Lent>> = Mutex::new(None);
-    static BUDGET: ServesObjects = ServesObjects { lent: &BUDGET_LENT };
+    static BUDGET: ServesObjects = ServesObjects {
+        lent: &BUDGET_LENT,
+        backend: card_and_old_card,
+    };
     static P_BUDGET: PresentModule = present_serving(&BUDGET);
 
     #[test]
@@ -2141,7 +2321,10 @@ mod objects_served {
     }
 
     static QUIET_LENT: Mutex<Option<Lent>> = Mutex::new(None);
-    static QUIET: ServesObjects = ServesObjects { lent: &QUIET_LENT };
+    static QUIET: ServesObjects = ServesObjects {
+        lent: &QUIET_LENT,
+        backend: card_and_old_card,
+    };
     static P_QUIET: PresentModule = present_serving(&QUIET);
 
     #[test]
@@ -2156,7 +2339,8 @@ mod objects_served {
                 for object in [DeviceObject::Buffer(buffer), DeviceObject::View(view)] {
                     refused += usize::from(device.destroy(object).is_err());
                 }
-                // The neutral value, the view, the buffer: each service point asks the next.
+                // The neutral value, the view (which gives back the buffer parked on it, and
+                // asks), the buffer: each service point asks the next.
                 for _ in 0..3 {
                     device.serve_objects();
                 }
