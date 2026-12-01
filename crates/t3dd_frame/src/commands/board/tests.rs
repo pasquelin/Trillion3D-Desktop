@@ -14,8 +14,9 @@ use t3dd_tasks::{
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 use super::{
-    ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord, RoleWord, StateWord,
-    StatusBoard, StatusReader, StepMode, TrackRecord, WaitMethod,
+    CLOCK_MODES, ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord, RoleWord,
+    SOURCE_KINDS, STEP_MODES, StateWord, StatusBoard, StatusReader, StepMode, TrackRecord,
+    WAIT_METHODS, WaitMethod,
 };
 use crate::clock::SimSpeed;
 use crate::conductor::{
@@ -298,104 +299,149 @@ fn status_board_sees_a_clock_read_again() -> Outcome {
     Ok(())
 }
 
-/// Each field of each record a value of its own, none the default of its type: a word
-/// written in one place and read in another is seen.
+/// Each of `records` written into its words and read back as it was.
+fn read_back<R: FixedRecord + PartialEq + core::fmt::Debug>(records: impl IntoIterator<Item = R>) {
+    for record in records {
+        assert_eq!(again(&record), record);
+    }
+}
+
+/// Every number of a record a value of its own, above every rank of a variant and every flag;
+/// two neighbouring words never alike; then each variant and each flag taken in turn, the rest
+/// kept, so that a word that takes the place of another, neighbour or not, reads back wrong.
+/// Absent values read back absent.
 #[test]
 fn records_read_back_as_written() {
     let track = TrackRecord {
         live: true,
-        track: 1,
-        name: 2,
+        track: 101,
+        name: 102,
         role: RoleWord::Predicting,
-        authority: Some(3),
-        group: Some(4),
+        authority: Some(103),
+        group: Some(104),
         state: StateWord::Asleep,
-        state_tick: Some(5),
-        wakes_at: Some(6),
-        next_tick: 7,
-        sim_ns: 8,
-        rate_num: 9,
-        rate_den: 10,
+        state_tick: Some(105),
+        wakes_at: Some(106),
+        next_tick: 107,
+        sim_ns: 108,
+        rate_num: 109,
+        rate_den: 110,
         step_mode: StepMode::Variable,
         clock_mode: ClockMode::External,
-        speed_bits: 11,
-        max_ticks_per_job: 12,
-        max_backlog_ticks: 13,
-        max_pending_ticks: 14,
-        lockstep_substeps: 15,
-        drops: 16,
-        dropped_ticks: 17,
-        dropped_ns: 18,
-        steps_played: 19,
-        steps_slept: 20,
-        sleeps_held: 21,
-        slots_asked: 22,
-        slots: 23,
+        speed_bits: 111,
+        max_ticks_per_job: 112,
+        max_backlog_ticks: 113,
+        max_pending_ticks: 114,
+        lockstep_substeps: 115,
+        drops: 116,
+        dropped_ticks: 117,
+        dropped_ns: 118,
+        steps_played: 119,
+        steps_slept: 120,
+        sleeps_held: 121,
+        slots_asked: 122,
+        slots: 123,
         in_flight: true,
-        step_lots: 24,
-        service_lots: 25,
-        step_lots_refused: 26,
-        service_lots_refused: 27,
-        dated: 28,
+        step_lots: 124,
+        service_lots: 125,
+        step_lots_refused: 126,
+        service_lots_refused: 127,
+        dated: 128,
         due: DueWord::NextBeat,
-        due_at: Some(29),
+        due_at: Some(129),
     };
-    assert_eq!(again(&track), track);
-    let output = OutputRecord {
-        output: 1,
-        master: true,
-        images: 2,
-        images_refused: 3,
-        steps_skipped: 4,
-        cpu_ns: 5,
-        gpu_ns: Some(6),
-        period_ns: 7,
-    };
-    assert_eq!(again(&output), output);
-    let conductor = ConductorRecord {
-        run_refused: [7, 8, 9],
-        stage_failed: [10, 11, 12],
-        settings_held_back: 13,
-        settings_only_lots: 14,
-        woken_by_settings: 15,
-        slot_blocked: 16,
-        pending_blocked: 17,
-        service_graphs_refused: 18,
-        main_track: Some(19),
-        phase_master: Some(20),
-        master_fell_back: true,
-        wait_method: WaitMethod::FutexDeadline,
-        frame_period_ns: Some(24),
-        source: Some(ClockSourceKind::Audio),
-        source_num: 25,
-        source_den: 26,
-        source_lost: true,
-        source_losses: 28,
-        source_restorations: 29,
-        drains_refused: 30,
-        swaps: 31,
-        swaps_failed: 32,
-        swaps_overran: 33,
-        overran: 34,
-        s2_ns: 35,
-        budget_reads: 36,
-        births: 37,
-        births_refused: 38,
-        step_graphs_refused: 39,
-        clock_reloads: 40,
-        clock_reloads_refused: 41,
-        system_image_requests: 42,
-        system_image_wakes: 43,
-    };
-    assert_eq!(again(&conductor), conductor);
-    // Absent values read back absent.
-    let bare = TrackRecord {
+    read_back([track]);
+    read_back(RoleWord::ALL.map(|role| TrackRecord { role, ..track }));
+    read_back(StateWord::ALL.map(|state| TrackRecord { state, ..track }));
+    read_back(STEP_MODES.map(|step_mode| TrackRecord { step_mode, ..track }));
+    read_back(CLOCK_MODES.map(|clock_mode| TrackRecord {
+        clock_mode,
+        ..track
+    }));
+    read_back(DueWord::ALL.map(|due| TrackRecord { due, ..track }));
+    read_back([false, true].map(|live| TrackRecord { live, ..track }));
+    read_back([false, true].map(|in_flight| TrackRecord { in_flight, ..track }));
+    read_back([TrackRecord {
         authority: None,
         group: None,
         state_tick: None,
         wakes_at: None,
         due_at: None,
         ..track
+    }]);
+    let output = OutputRecord {
+        output: 101,
+        master: true,
+        images: 102,
+        images_refused: 103,
+        steps_skipped: 104,
+        cpu_ns: 105,
+        gpu_ns: Some(106),
+        period_ns: 107,
     };
-    assert_eq!(again(&bare), bare);
+    read_back([output]);
+    read_back([false, true].map(|master| OutputRecord { master, ..output }));
+    read_back([OutputRecord {
+        gpu_ns: None,
+        ..output
+    }]);
+    let conductor = ConductorRecord {
+        run_refused: [101, 102, 103],
+        stage_failed: [104, 105, 106],
+        settings_held_back: 107,
+        settings_only_lots: 108,
+        woken_by_settings: 109,
+        slot_blocked: 110,
+        pending_blocked: 111,
+        service_graphs_refused: 112,
+        main_track: Some(113),
+        phase_master: Some(114),
+        master_fell_back: true,
+        wait_method: WaitMethod::FutexDeadline,
+        frame_period_ns: Some(115),
+        source: Some(ClockSourceKind::Audio),
+        source_num: 116,
+        source_den: 117,
+        source_lost: true,
+        source_losses: 118,
+        source_restorations: 119,
+        drains_refused: 120,
+        swaps: 121,
+        swaps_failed: 122,
+        swaps_overran: 123,
+        overran: 124,
+        s2_ns: 125,
+        budget_reads: 126,
+        births: 127,
+        births_refused: 128,
+        step_graphs_refused: 129,
+        clock_reloads: 130,
+        clock_reloads_refused: 131,
+        system_image_requests: 132,
+        system_image_wakes: 133,
+    };
+    read_back([conductor]);
+    read_back(WAIT_METHODS.map(|wait_method| ConductorRecord {
+        wait_method,
+        ..conductor
+    }));
+    read_back(SOURCE_KINDS.map(|kind| ConductorRecord {
+        source: Some(kind),
+        ..conductor
+    }));
+    read_back([false, true].map(|master_fell_back| ConductorRecord {
+        master_fell_back,
+        ..conductor
+    }));
+    read_back([false, true].map(|source_lost| ConductorRecord {
+        source_lost,
+        ..conductor
+    }));
+    read_back([ConductorRecord {
+        main_track: None,
+        phase_master: None,
+        frame_period_ns: None,
+        source: None,
+        ..conductor
+    }]);
 }
