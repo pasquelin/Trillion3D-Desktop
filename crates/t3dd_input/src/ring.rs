@@ -14,9 +14,11 @@ use std::sync::Arc;
 use t3dd_alloc::CacheAligned;
 use t3dd_base::{NS_PER_MS, Nanos};
 use t3dd_collections::{BitSet, BoundedQueue, NameId, SpscConsumer, SpscRing};
+use t3dd_module::{ServiceRequester, TopicEmitter};
 
 use crate::board::injected_axis_word;
 use crate::board::{BITS_PER_WORD, BoardShape, InputStateBoard};
+use crate::commands::device_words;
 use crate::devices::{
     AttachedDevice, DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable,
     InputPath,
@@ -427,6 +429,21 @@ impl InputShared {
         }
     }
 
+    /// The records that did not fit the ring of producer `kind`, while that ring is open: two
+    /// relaxed loads, read by the module at its service point only. `None` for a ring closed,
+    /// for the injection, whose full queue is said to the caller of the command, and for a
+    /// producer whose counts are not kept.
+    pub(crate) fn ring_overflowed(&self, kind: ProducerKind) -> Option<u64> {
+        if kind == ProducerKind::Injection {
+            return None;
+        }
+        let counters = self.producers.get(kind.index())?;
+        counters
+            .open
+            .load(Ordering::Relaxed)
+            .then(|| counters.overflowed.load(Ordering::Relaxed))
+    }
+
     /// The injection queue, as `input.status` says it, off the frame: whether its door is
     /// open, its free places now, the injections accepted, the events a full queue did not
     /// take, and the times the boundary raised. Relaxed loads of counts that publish nothing,
@@ -614,7 +631,8 @@ impl ProducerRing {
     }
 
     /// Takes a slot for a device seen arriving, readies its slot, and writes its attach
-    /// record. Off the frame: a scan of the table at most.
+    /// record; when the record does not fit, marks the attach lost, for the boundary to say it.
+    /// Off the frame: a scan of the table at most.
     ///
     /// # Errors
     ///
@@ -636,7 +654,13 @@ impl ProducerRing {
         // The set holds every slot of the table from the opening: this never allocates.
         self.attached.insert(id.slot());
         let record = InputRecord::new(InputKind::Attach, id.compact(), window, 0, Nanos(0));
-        self.push(record, time, RecordFlags::NONE);
+        let (at, stamped) = self.stamp(time);
+        if !self.try_push(record, at, stamped) {
+            // The mark is set before the overflow is counted, as for a detach lost, so the
+            // boundary that sees the count, or a later record of the device, sees the mark.
+            self.shared.devices.note_attach_lost(id);
+            self.overflow();
+        }
         Ok(id)
     }
 
@@ -1162,6 +1186,19 @@ struct Feed {
     consumed_said: u64,
 }
 
+/// What the boundary tells the module that runs it, made at its preparation: the events of a
+/// device attached and of a device gone, and the service of the module, asked when the
+/// boundary sees a ring that overflowed so that the module tells it (`input.ring_overflowed`).
+/// Each costs nothing until a device comes or goes or a ring overflows.
+pub(crate) struct BoundaryTeller {
+    /// `input.device.added`.
+    pub(crate) added: TopicEmitter,
+    /// `input.device.removed`.
+    pub(crate) removed: TopicEmitter,
+    /// The service of the module.
+    pub(crate) service: ServiceRequester,
+}
+
 /// What a boundary read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct DrainReport {
@@ -1178,7 +1215,8 @@ pub struct DrainReport {
 /// The reading side of every ring: kept by the boundary, its one reader. It hands the records
 /// over in one total order (time, then producer, then order in the ring), keeps the buttons
 /// each device holds as the records said, confirms the detaches, and resynchronises a
-/// producer whose ring overflowed.
+/// producer whose ring overflowed. Run by the module, it tells the attaches and the detaches it
+/// hands over, and asks the service of the module when it sees an overflow.
 pub struct InputRings {
     shared: Arc<InputShared>,
     sizes: RingSizes,
@@ -1186,6 +1224,7 @@ pub struct InputRings {
     injection_head: Option<InputRecord>,
     held: Box<[u64]>,
     injected: Option<InjectedSlots>,
+    teller: Option<BoundaryTeller>,
 }
 
 /// Fixed (format): the mark of a slot of the table that holds no injected device.
@@ -1252,12 +1291,19 @@ impl InputRings {
             injection_head: None,
             held: vec![0; held].into_boxed_slice(),
             injected: None,
+            teller: None,
         }
     }
 
     /// What the producers share.
     pub fn shared(&self) -> &Arc<InputShared> {
         &self.shared
+    }
+
+    /// Tells, from now on, the attaches and the detaches handed over, and the overflows seen,
+    /// through `teller`, which the preparation of the module made.
+    pub(crate) fn tell_through(&mut self, teller: BoundaryTeller) {
+        self.teller = Some(teller);
     }
 
     /// Opens the door of the injection, off the frame: attaches one injected device per name
@@ -1383,17 +1429,17 @@ impl InputRings {
             self.injection_head = self.take_injection(ready);
         }
         while let Some(from) = self.next_feed(now) {
-            let record = match from {
+            let (record, producer) = match from {
                 Some(at) => {
                     self.feeds[at].consumed += 1;
-                    self.feeds[at].records.pop()
+                    (self.feeds[at].records.pop(), self.feeds[at].kind)
                 }
-                None => self.injection_head.take(),
+                None => (self.injection_head.take(), ProducerKind::Injection),
             };
             let Some(record) = record else {
                 break;
             };
-            self.hand_over(&record, &mut report, visit);
+            self.hand_over(&record, producer, now, &mut report, visit);
             if from.is_none() {
                 if let Some(injected) = &mut self.injected {
                     injected.note(&record);
@@ -1521,20 +1567,24 @@ impl InputRings {
             .map(|(_, from)| from)
     }
 
-    /// Hands one record over: drops it when its device left its slot, when it is a front
-    /// that changes nothing the records said, or a repeat of a key they say released;
-    /// confirms a detach.
+    /// Hands one record of `producer` over: drops it when its device left its slot, when it
+    /// is a front that changes nothing the records said, or a repeat of a key they say
+    /// released; confirms a detach. Run by the module, it tells an attach and a detach it
+    /// hands over, and before a detach the attach of its device that a full ring lost, at
+    /// `now`: nothing more for any other record.
     fn hand_over(
         &mut self,
         record: &InputRecord,
+        producer: ProducerKind,
+        now: Nanos,
         report: &mut DrainReport,
         visit: &mut dyn FnMut(&InputRecord),
     ) {
-        if !self.shared.devices.holds_compact(record.device) {
+        let Some(device) = self.shared.devices.holder_of_compact(record.device) else {
             report.dropped += 1;
             return;
-        }
-        let slot = AttachedDevice::slot_of_compact(record.device);
+        };
+        let slot = device.slot();
         if let Some(down) = record.pressed() {
             let passes = if record.flags.contains(RecordFlags::REPEAT) {
                 self.held_by_records(slot, record.code)
@@ -1546,16 +1596,25 @@ impl InputRings {
                 return;
             }
         }
-        if record.kind == InputKind::Detach {
-            self.clear_held(slot);
-            if self
-                .shared
-                .devices
-                .confirm_detached(record.device)
-                .is_some()
-            {
-                report.detaches_confirmed += 1;
+        match record.kind {
+            InputKind::Detach => {
+                self.clear_held(slot);
+                self.tell_attach_lost(device, producer, now);
+                if let Some(gone) = self.shared.devices.confirm_detached(record.device) {
+                    report.detaches_confirmed += 1;
+                    if let Some(teller) = &self.teller {
+                        let at = Nanos(record.at_ns);
+                        teller.removed.emit(device_words(gone, producer, at, false));
+                    }
+                }
             }
+            InputKind::Attach => {
+                if let Some(teller) = &self.teller {
+                    let at = Nanos(record.at_ns);
+                    teller.added.emit(device_words(device, producer, at, false));
+                }
+            }
+            _ => {}
         }
         report.records += 1;
         visit(record);
@@ -1593,6 +1652,16 @@ impl InputRings {
         before != down
     }
 
+    /// Takes the mark of an attach of `device`, of `producer`, that a full ring lost, and, run
+    /// by the module, tells that attach at `now`, lost: one exchange.
+    fn tell_attach_lost(&self, device: AttachedDevice, producer: ProducerKind, now: Nanos) {
+        if self.shared.devices.take_attach_lost(device.slot())
+            && let Some(teller) = &self.teller
+        {
+            teller.added.emit(device_words(device, producer, now, true));
+        }
+    }
+
     fn clear_held(&mut self, slot: usize) {
         let words = self.shared.board.held_words_per_slot();
         if let Some(held) = self.held.get_mut(slot * words..(slot + 1) * words) {
@@ -1606,19 +1675,23 @@ impl InputRings {
     /// whose detach record was lost is confirmed, and a synthetic detach is handed over in
     /// place of its record. The board already holds the writes still in the ring: a front
     /// dated after `now` comes out up to a step early, at `now`, and its own record is then
-    /// dropped as changing nothing.
+    /// dropped as changing nothing. Run by the module, it tells, slot by slot, an attach a full
+    /// ring lost before such a detach, and asks the service of the module once per call that
+    /// saw an overflow.
     fn resynchronise(
         &mut self,
         now: Nanos,
         report: &mut DrainReport,
         visit: &mut dyn FnMut(&InputRecord),
     ) {
+        let mut overflow_seen = false;
         for at in 0..self.feeds.len() {
             let kind = self.feeds[at].kind;
             let overflowed = self.feeds[at].counters.overflowed.load(Ordering::Acquire);
             if overflowed == self.feeds[at].overflow_seen {
                 continue;
             }
+            overflow_seen = true;
             self.feeds[at].overflow_seen = overflowed;
             self.feeds[at]
                 .ends
@@ -1630,6 +1703,7 @@ impl InputRings {
                 if view.description.producer != kind {
                     continue;
                 }
+                self.tell_attach_lost(view.id, kind, now);
                 self.resynchronise_slot(slot, view.id, view.description.kind, now, report, visit);
                 if view.state == DeviceState::Detached
                     && self.shared.devices.detach_lost(slot)
@@ -1641,6 +1715,9 @@ impl InputRings {
                 {
                     self.clear_held(slot);
                     report.detaches_confirmed += 1;
+                    if let Some(teller) = &self.teller {
+                        teller.removed.emit(device_words(view.id, kind, now, true));
+                    }
                     let mut record =
                         InputRecord::new(InputKind::Detach, view.id.compact(), NO_WINDOW, 0, now);
                     record.flags = RecordFlags::SYNTHETIC.with(RecordFlags::OVERFLOW);
@@ -1648,6 +1725,9 @@ impl InputRings {
                     visit(&record);
                 }
             }
+        }
+        if overflow_seen && let Some(teller) = &self.teller {
+            teller.service.request();
         }
     }
 
