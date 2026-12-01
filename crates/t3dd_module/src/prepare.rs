@@ -70,7 +70,7 @@
 //! ```
 
 use core::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::TaskScratch;
 use t3dd_base::{EngineError, ErrorMessage, ModuleName, MonotonicClock};
@@ -80,6 +80,7 @@ use t3dd_settings::{FactSet, SettingSetDecl, SettingSetValue};
 use t3dd_tasks::TaskContext;
 
 use crate::codes;
+use crate::emitter::TopicEmitter;
 use crate::facts::FactOutbox;
 use crate::offer::{OfferLease, OfferPlace};
 use crate::opener::ModuleOpener;
@@ -122,6 +123,20 @@ pub(crate) struct OfferToTake {
     pub(crate) from: &'static str,
     pub(crate) name: &'static str,
     pub(crate) place: Option<Arc<OfferPlace>>,
+}
+
+/// The cell of the value a module keeps for the host: one per module present, made when the
+/// host is born and held by it until its end, whatever the outcome of each preparation. Its
+/// lock is taken by the preparation of the module, one at a time, by the host at its end, and
+/// by the queue of the outcomes as it drops; never on the path of an image nor of a service lot.
+pub(crate) type KeptCell = Arc<Mutex<Option<Arc<dyn Any + Send + Sync>>>>;
+
+/// What the host lends one preparation beyond its inputs: a clone of the cell of the value its
+/// module keeps for the host, and the topics the sets of commands of the module declare. Where
+/// the life prepared is read, the opener of the preparation holds.
+pub(crate) struct HostShare<'a> {
+    pub(crate) kept: KeptCell,
+    pub(crate) topics: &'a [&'static str],
 }
 
 impl PrepareInputs {
@@ -193,17 +208,21 @@ pub struct PrepareContext<'a> {
     kept: Option<Box<dyn Any + Send>>,
     /// Set by `blocked`: what the host keeps while the module waits.
     pub(crate) blocked: Option<Blocked>,
+    /// What the host lends beyond the inputs: the cell of the value kept for it, and the topics
+    /// an emitter may be asked for.
+    share: HostShare<'a>,
 }
 
 impl<'a> PrepareContext<'a> {
     /// The context of the preparation of `module`, from `inputs`, opening through `opener`,
-    /// publishing through `facts_out`, in the task `task`.
+    /// publishing through `facts_out`, in the task `task`, lent `share` by the host.
     pub(crate) fn new(
         module: ModuleName,
         inputs: &'a PrepareInputs,
         handles: (&'a ModuleOpener, &'a FactOutbox),
         task: &'a TaskContext<'a>,
         kept: Option<Box<dyn Any + Send>>,
+        share: HostShare<'a>,
     ) -> Self {
         let (opener, facts_out) = handles;
         Self {
@@ -215,6 +234,7 @@ impl<'a> PrepareContext<'a> {
             made: Vec::new(),
             kept,
             blocked: None,
+            share,
         }
     }
 
@@ -248,6 +268,82 @@ impl<'a> PrepareContext<'a> {
     /// What the blocked preparation of this life kept, once: `None` for a first preparation.
     pub fn take_kept(&mut self) -> Option<Box<dyn Any + Send>> {
         self.kept.take()
+    }
+
+    /// The frozen registry of the commands, shared: a copy of the pointer, taken here, which a
+    /// thread of the module keeps for its whole life — one that serves calls, for one. Never in
+    /// an image; `commands` reads it for the rest.
+    pub fn shared_commands(&self) -> Arc<Registry> {
+        Arc::clone(&self.inputs.commands)
+    }
+
+    /// Hands `value` to the host, which holds it until its own end, whatever the outcome of
+    /// this preparation and of every stop: written at once in the cell the host keeps for the
+    /// module, so that a failure, a panic or an abandon after the call leaves it there. One
+    /// value per module: a second call replaces the first, which drops out of the lock, caught
+    /// as every value of a module the host lets go — a drop that panics is counted and said
+    /// (`module.drop_panicked`), the preparation goes on. The next preparations read it by
+    /// `kept_for_host`; none takes it. A lock taken without contention, in a preparation only.
+    pub fn keep_for_host(&mut self, value: Arc<dyn Any + Send + Sync>) {
+        let former = self
+            .share
+            .kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(value);
+        let (board, _, _) = self.opener.life_on_board();
+        crate::host::drop_module_value(board, self.module, former);
+    }
+
+    /// The value the module handed the host: the one given in this preparation if it gave one,
+    /// otherwise the one of a life before; `None` if it never gave one. A clone of the pointer,
+    /// which a thread of the module may keep for its life (`Arc::downcast` to its type). A lock
+    /// taken without contention, in a preparation only.
+    pub fn kept_for_host(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.share
+            .kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// An emitter of `topic`, one of the topics the sets of commands of the module declare,
+    /// for this life of the module: the topic is found here, once, in the registry. Keep it in
+    /// the running state, on a thread of the module, or in its state in the world.
+    ///
+    /// # Errors
+    ///
+    /// `module.topic_not_its_own` (no set of the module declares `topic`);
+    /// `command.not_found` (the registry was frozen without the sets of the module).
+    pub fn emitter(&self, topic: &'static str) -> Result<TopicEmitter, EngineError> {
+        if !self.share.topics.contains(&topic) {
+            return Err(EngineError::new(
+                codes::TOPIC_NOT_ITS_OWN,
+                t3dd_base::message!(
+                    "the module {module} asks an emitter of the topic {topic}, which none of its sets of commands declares",
+                    module = self.module.0,
+                    topic = topic;
+                    hint = "a module emits only the topics its own sets of commands declare"
+                ),
+            ));
+        }
+        let Some(found) = self.inputs.commands.topic(topic) else {
+            return Err(EngineError::new(
+                t3dd_command::codes::NOT_FOUND,
+                t3dd_base::message!(
+                    "the registry of the commands holds no topic {topic}, which the module {module} declares: its sets were not merged into the registry",
+                    topic = topic,
+                    module = self.module.0
+                ),
+            ));
+        };
+        let (board, place, instance) = self.opener.life_on_board();
+        Ok(TopicEmitter::new(
+            Arc::clone(&self.inputs.commands),
+            found,
+            Arc::clone(board),
+            (place, instance),
+        ))
     }
 
     /// Offers `value` under `name` to the module that requires this one and takes it. The value
