@@ -2075,6 +2075,12 @@ fn device_events_follow_attach_and_detach() -> Outcome {
             EventTime::received(t3dd_base::Nanos(50)),
         )
         .map_err(|refusal| format!("{refusal:?}"))?;
+    // It takes the slot the confirmed detach of the keyboard freed, at its next generation.
+    assert_eq!(mouse.slot(), keyboard.slot());
+    assert_eq!(
+        Some(mouse.raw().generation()),
+        keyboard.raw().generation().checked_add(1)
+    );
     assert_eq!(boundary(&mut rings, 60), 0);
     assert_eq!(
         heard.said(&commands),
