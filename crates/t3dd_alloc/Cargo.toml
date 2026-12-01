@@ -30,20 +30,25 @@ bytemuck = { workspace = true }
 cap = { workspace = true, optional = true }
 
 # The global allocator of every target but WebAssembly, where the target's own allocator
-# serves. Version 2 through the `mimalloc-v2` option below. Its option `extended`, which
-# reads its version and its statistics, is taken only on the systems where it builds: with
-# `mimalloc` 0.1.52 (over `libmimalloc-sys` 0.1.49), it does not build for iOS and iPadOS,
-# tvOS and visionOS, where two crates under it disagree on the sign of a C `char` (the
-# signed one of the language, the unsigned one of `cty` 0.2.2 on 64-bit ARM outside macOS).
-# There, the allocator is the same and `allocator_info` says those two readings are
-# unavailable, by `MIMALLOC_READINGS_UNAVAILABLE`. The systems are those of
-# `MIMALLOC_READINGS_MISSING_SYSTEMS` in `src/allocator.rs`, a test holds the three lists
-# together. To check again with each new version of `mimalloc`: when `extended` builds for
-# those systems, the second table goes and the first one takes them back.
-[target.'cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "tvos", target_os = "visionos")))'.dependencies]
+# serves. Version 2 through the `mimalloc-v2` option below.
+#
+# Its option `extended`, which reads its version and its statistics, is taken in version 3
+# only where it builds: the condition of the readings, on the processor and the system, of
+# the first table. With `mimalloc` 0.1.52, its reading of the statistics (version 3 only)
+# puts in one field the C `char` of the language's library and the one of `cty` 0.2.2, which
+# `libmimalloc-sys` 0.1.49 uses; it builds where the two agree on its sign, as read in
+# `cty`'s `src/lib.rs` and in the `core::ffi` of Rust 1.100. The condition says what builds,
+# not what breaks: a new processor falls on the side where the readings are unavailable,
+# which builds. Elsewhere (the second table), the allocator is the same and `allocator_info`
+# says the two readings are unavailable, by the code `memory.allocator_readings_unavailable`.
+# The condition is written word for word here twice and three times in `src/allocator.rs`;
+# the test `the_readings_condition_is_written_once` holds the five together. To check again
+# with each new version of `mimalloc`, `libmimalloc-sys`, `cty` or Rust: when the field
+# agrees everywhere, the second table goes and the first one takes every target.
+[target.'cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "mips", target_arch = "mips64", target_arch = "sparc64", all(target_arch = "aarch64", target_os = "macos"), all(any(target_arch = "aarch64", target_arch = "arm", target_arch = "powerpc", target_arch = "powerpc64", target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x"), not(any(windows, target_vendor = "apple", target_os = "vita")))))'.dependencies]
 mimalloc = { workspace = true, features = ["extended"] }
 
-[target.'cfg(any(target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+[target.'cfg(all(not(target_family = "wasm"), not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "mips", target_arch = "mips64", target_arch = "sparc64", all(target_arch = "aarch64", target_os = "macos"), all(any(target_arch = "aarch64", target_arch = "arm", target_arch = "powerpc", target_arch = "powerpc64", target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x"), not(any(windows, target_vendor = "apple", target_os = "vita")))))))'.dependencies]
 mimalloc = { workspace = true }
 
 # The readings of the machine, per system: the Apple systems the crate supports (not
@@ -74,9 +79,12 @@ allocation-counter = { workspace = true }
 counting = ["dep:cap"]
 # Version 2 of mimalloc instead of version 3: the value `mimalloc_v2` of the setting
 # `memory.allocator`, turned on by the generated module list of a game. One allocator per
-# process: with this option, every mimalloc of the process is version 2. Builds on every
-# system.
-mimalloc-v2 = ["mimalloc/v2"]
+# process: with this option, every mimalloc of the process is version 2. It keeps the option
+# `extended` on every target but WebAssembly, as before the condition of the readings: in
+# version 2 the field that breaks does not exist, and it builds wherever `cty` builds. An
+# option of a crate cannot depend on the target, so the processors where `cty` builds
+# nothing (`arm64ec`, `loongarch64`, ...) still do not build the foundation in version 2.
+mimalloc-v2 = ["mimalloc/v2", "mimalloc/extended"]
 
 [[test]]
 name = "counting_allocator"

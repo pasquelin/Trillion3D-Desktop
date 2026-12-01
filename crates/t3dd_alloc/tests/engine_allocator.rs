@@ -9,7 +9,7 @@ use t3dd_alloc::{
     PoolLayout, PoolLimits, PoolOverflow, TrimReport, TrimScope, WorkerArena, allocator_info,
     declare_account, memory_status, read_machine_memory_facts,
 };
-use t3dd_base::{MIB, NanoDuration};
+use t3dd_base::{HasErrorCode, MIB, NanoDuration};
 
 t3dd_alloc::install_engine_allocator!(auto);
 
@@ -23,23 +23,24 @@ fn the_installed_allocator_is_the_one_chosen() {
     let major = info
         .version
         .map(|version| version / t3dd_alloc::allocator::MIMALLOC_VERSION_MAJOR_UNIT);
-    // Where the readings of mimalloc do not build, it runs all the same, its readings said
-    // unavailable.
-    let readings_here =
-        !t3dd_alloc::allocator::MIMALLOC_READINGS_MISSING_SYSTEMS.contains(&std::env::consts::OS);
-    let unavailable = Some(t3dd_alloc::allocator::MIMALLOC_READINGS_UNAVAILABLE);
-    match installed {
-        InstalledAllocator::Mimalloc3 if readings_here => assert_eq!(major, Some(3), "{info:?}"),
-        InstalledAllocator::Mimalloc2 if readings_here => assert_eq!(major, Some(2), "{info:?}"),
-        InstalledAllocator::Mimalloc3 | InstalledAllocator::Mimalloc2 => {
-            assert_eq!(major, None, "{info:?}");
-            assert_eq!(info.readings_unavailable, unavailable);
-        }
-        InstalledAllocator::System => assert_eq!(major, None),
-    }
-    if installed == InstalledAllocator::System || readings_here {
-        assert_eq!(info.readings_unavailable, None, "{info:?}");
-    }
+    // Where this build does not read mimalloc, it runs all the same, its readings said
+    // unavailable by their code.
+    let built = t3dd_alloc::allocator::MIMALLOC_READINGS_BUILT;
+    let absence = info.readings_unavailable.map(|said| said.code());
+    let (expected_major, expected_absence) = match installed {
+        InstalledAllocator::Mimalloc3 if built => (Some(3), None),
+        InstalledAllocator::Mimalloc2 if built => (Some(2), None),
+        InstalledAllocator::Mimalloc3 | InstalledAllocator::Mimalloc2 => (
+            None,
+            Some(t3dd_alloc::codes::ALLOCATOR_READINGS_UNAVAILABLE),
+        ),
+        InstalledAllocator::System => (None, None),
+    };
+    assert_eq!(
+        (major, absence),
+        (expected_major, expected_absence),
+        "{info:?}"
+    );
     let values: Vec<u64> = (0..100_000).collect();
     assert_eq!(values.iter().sum::<u64>(), 4_999_950_000);
 }

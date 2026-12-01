@@ -7,7 +7,11 @@
 //! `#[global_allocator] static …`, in the program, through `install_engine_allocator!`.
 
 use std::ffi::{OsString, c_long};
+use std::fmt;
 
+use t3dd_base::{ErrorCode, HasErrorCode};
+
+use crate::codes;
 use crate::direct::HugePageAdvice;
 
 /// The allocator a project chooses for a target (`memory.allocator`).
@@ -140,17 +144,27 @@ pub const PURGE_DELAY_VARIABLES: [&str; 2] = ["MIMALLOC_PURGE_DELAY", "MIMALLOC_
 pub const LARGE_PAGES_VARIABLES: [&str; 2] =
     ["MIMALLOC_ALLOW_LARGE_OS_PAGES", "MIMALLOC_LARGE_OS_PAGES"];
 
-/// Fixed (standard): the systems, as `cfg(target_os)` names them, for which the interface of
-/// mimalloc that reads its version and its statistics (the option `extended` of the crate
-/// `mimalloc`, at the version the manifest names) does not build. The manifest of this crate
-/// turns that option on everywhere else but WebAssembly; the allocator itself is the same
-/// on every system.
-pub const MIMALLOC_READINGS_MISSING_SYSTEMS: &[&str] = &["ios", "tvos", "visionos"];
+/// `memory.allocator_readings_unavailable`: mimalloc runs, and its version and its statistics
+/// are not read, because the engine does not take, on this target, the interface of mimalloc
+/// that reads them (the option `extended` of the crate `mimalloc`, under the condition of the
+/// readings of this crate's manifest). A capability the platform does not carry; the
+/// allocator itself is the same on every target.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MimallocReadingsUnavailable;
 
-/// Why `memory.info` gives neither the version nor the statistics of mimalloc on a system of
-/// [`MIMALLOC_READINGS_MISSING_SYSTEMS`] while mimalloc runs: a capability this platform does
-/// not carry, said with its reason.
-pub const MIMALLOC_READINGS_UNAVAILABLE: &str = "the version and the statistics of mimalloc are unavailable on this system: the interface of the library that reads them does not build for it";
+impl HasErrorCode for MimallocReadingsUnavailable {
+    fn code(&self) -> ErrorCode {
+        codes::ALLOCATOR_READINGS_UNAVAILABLE
+    }
+}
+
+impl fmt::Display for MimallocReadingsUnavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "the engine does not take, on this target, the interface of mimalloc that reads its version and its statistics: with version 3 of the library it does not build here",
+        )
+    }
+}
 
 /// What `memory.info` says of the global allocator.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,11 +181,10 @@ pub struct AllocatorInfo {
     /// Its statistics as JSON (mimalloc 3 only); none where `readings_unavailable` says why.
     /// Allocates: in a command, never in a frame.
     pub stats_json: Option<String>,
-    /// Why mimalloc runs and yet neither its version nor its statistics are read:
-    /// [`MIMALLOC_READINGS_UNAVAILABLE`] on the systems of
-    /// [`MIMALLOC_READINGS_MISSING_SYSTEMS`]; `None` where they are read, and when the
+    /// Said when mimalloc runs and yet neither its version nor its statistics are read, where
+    /// [`MIMALLOC_READINGS_BUILT`] is false; `None` where they are read, and when the
     /// system's allocator runs, which has neither.
-    pub readings_unavailable: Option<&'static str>,
+    pub readings_unavailable: Option<MimallocReadingsUnavailable>,
     /// Where huge pages come from the allocator (Windows): served to mimalloc's own memory
     /// when it runs and what launched the process asked its large pages, else refused with
     /// the reason; `None` elsewhere. A direct buffer, mapped outside the allocator, never
@@ -196,7 +209,7 @@ fn allocator_info_with(
             let (version, stats_json) = read();
             (Some(version), stats_json, None)
         }
-        None => (None, None, Some(MIMALLOC_READINGS_UNAVAILABLE)),
+        None => (None, None, Some(MimallocReadingsUnavailable)),
     };
     AllocatorInfo {
         installed,
@@ -211,24 +224,63 @@ fn allocator_info_with(
 /// What reads mimalloc: its version, and its statistics as JSON where its version gives them.
 type MimallocReadings = fn() -> (u32, Option<String>);
 
-/// The readings of mimalloc on this target.
-#[cfg(not(any(
-    target_family = "wasm",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-)))]
+/// The readings of mimalloc on this target: in version 3 under the condition of the readings
+/// of the manifest, in version 2 on every target but WebAssembly.
+#[cfg(any(
+    any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "sparc64",
+        all(target_arch = "aarch64", target_os = "macos"),
+        all(
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "s390x"
+            ),
+            not(any(windows, target_vendor = "apple", target_os = "vita"))
+        )
+    ),
+    all(feature = "mimalloc-v2", not(target_family = "wasm"))
+))]
 const MIMALLOC_READINGS: Option<MimallocReadings> = Some(mimalloc_readings::read);
 
-/// None in WebAssembly, where mimalloc is not linked, and on the systems of
-/// [`MIMALLOC_READINGS_MISSING_SYSTEMS`], where the interface that reads it does not build.
-#[cfg(any(
-    target_family = "wasm",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
+/// None elsewhere: in WebAssembly, where mimalloc is not linked, and, in version 3, where the
+/// interface that reads it does not build.
+#[cfg(not(any(
+    any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "sparc64",
+        all(target_arch = "aarch64", target_os = "macos"),
+        all(
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "s390x"
+            ),
+            not(any(windows, target_vendor = "apple", target_os = "vita"))
+        )
+    ),
+    all(feature = "mimalloc-v2", not(target_family = "wasm"))
+)))]
 const MIMALLOC_READINGS: Option<MimallocReadings> = None;
+
+/// Whether this build reads mimalloc's version and statistics: where it does not,
+/// `allocator_info` says [`MimallocReadingsUnavailable`] while mimalloc runs.
+pub const MIMALLOC_READINGS_BUILT: bool = MIMALLOC_READINGS.is_some();
 
 /// Windows: what mimalloc's large pages give. The variables are read once, as mimalloc
 /// reads them once, as it loads.
@@ -355,12 +407,29 @@ pub(crate) fn mimalloc_option_of(text: &str) -> Option<i64> {
 
 /// The readings of mimalloc through its interface `extended`, on the targets where the
 /// manifest takes it.
-#[cfg(not(any(
-    target_family = "wasm",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-)))]
+#[cfg(any(
+    any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "sparc64",
+        all(target_arch = "aarch64", target_os = "macos"),
+        all(
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "s390x"
+            ),
+            not(any(windows, target_vendor = "apple", target_os = "vita"))
+        )
+    ),
+    all(feature = "mimalloc-v2", not(target_family = "wasm"))
+))]
 mod mimalloc_readings {
     /// The version of the mimalloc linked in, and its statistics as JSON.
     pub(super) fn read() -> (u32, Option<String>) {
@@ -629,82 +698,87 @@ mod tests {
         let condition = after
             .split_once("))")
             .map_or("", |(condition, _)| condition);
-        (
-            systems_named(condition),
-            condition.contains("target_family = \"wasm\""),
-        )
-    }
-
-    /// The systems `condition` names by `target_os`, in its order.
-    fn systems_named(condition: &str) -> Vec<String> {
-        condition
+        let systems = condition
             .split("target_os = \"")
             .skip(1)
             .filter_map(|rest| rest.split_once('"').map(|(os, _)| os.to_owned()))
-            .collect()
+            .collect();
+        (systems, condition.contains("target_family = \"wasm\""))
     }
 
-    /// The text from the last `opening` before the first `item` of `text` to that item: the
-    /// condition written just above the item.
-    fn condition_above<'a>(text: &'a str, opening: &str, item: &str) -> &'a str {
+    /// `text` without its white space.
+    fn without_blanks(text: &str) -> String {
+        text.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    /// The condition written just above the first `item` of `text`: what sits between the
+    /// last `opening` before the item and the `closing` that ends right at the item. Empty
+    /// when the condition is not wrapped so.
+    fn condition_above<'a>(text: &'a str, item: &str, opening: &str, closing: &str) -> &'a str {
         let before = text.split_once(item).map_or("", |(before, _)| before);
-        before.rfind(opening).map_or("", |start| &before[start..])
+        before
+            .rfind(opening)
+            .and_then(|start| before[start + opening.len()..].strip_suffix(closing))
+            .unwrap_or("")
     }
 
     #[test]
-    fn the_systems_without_the_readings_are_written_once_in_meaning() {
-        // The rule is written in the manifest, as its two tables of mimalloc, and here, as the
-        // conditions of the readings: all name the same systems, the readings' side leaving
-        // WebAssembly out too.
-        let listed: Vec<String> = MIMALLOC_READINGS_MISSING_SYSTEMS
-            .iter()
-            .copied()
-            .map(String::from)
-            .collect();
-        let manifest = include_str!("../Cargo.toml");
-        let source = include_str!("allocator.rs");
-        let table = "[target.'cfg(";
-        let attribute = "#[cfg(";
-        for (text, opening, item, readings_side) in [
+    fn the_readings_condition_is_written_once() {
+        // The condition of the readings is written five times: the two tables of mimalloc in
+        // the manifest, the first with `extended`, the second its negation outside
+        // WebAssembly; here, above the readings and their module, where version 2 also takes
+        // them, and, negated, above their absence. Version 2 keeps `extended` everywhere.
+        let manifest = without_blanks(include_str!("../Cargo.toml"));
+        let source = without_blanks(include_str!("allocator.rs"));
+        let version_2 = r#",all(feature="mimalloc-v2",not(target_family="wasm"))"#;
+        let built_closing = format!("{version_2}))");
+        let missing_closing = format!("{version_2})))");
+        let places: [(&str, &str, &str, &str); 5] = [
             (
-                manifest,
-                table,
-                "\nmimalloc = { workspace = true, features = [\"extended\"] }",
-                true,
+                &manifest,
+                r#"]mimalloc={workspace=true,features=["extended"]}"#,
+                "[target.'cfg(",
+                ")'.dependencies",
             ),
-            (manifest, table, "\nmimalloc = { workspace = true }", false),
             (
-                source,
-                attribute,
-                "\nconst MIMALLOC_READINGS: Option<MimallocReadings> = Some(",
-                true,
+                &manifest,
+                "]mimalloc={workspace=true}",
+                r#"[target.'cfg(all(not(target_family="wasm"),not("#,
+                ")))'.dependencies",
             ),
-            (source, attribute, "\nmod mimalloc_readings {", true),
             (
-                source,
-                attribute,
-                "\nconst MIMALLOC_READINGS: Option<MimallocReadings> = None;",
-                false,
+                &source,
+                "]constMIMALLOC_READINGS:Option<MimallocReadings>=Some(",
+                "#[cfg(any(",
+                &built_closing,
             ),
-        ] {
-            let condition = condition_above(text, opening, item);
-            assert_eq!(systems_named(condition), listed, "{item}");
-            let negated = condition.starts_with(&format!("{opening}not(any("));
-            let any = condition.starts_with(&format!("{opening}any("));
-            assert!(if readings_side { negated } else { any }, "{condition}");
+            (
+                &source,
+                "]modmimalloc_readings{",
+                "#[cfg(any(",
+                &built_closing,
+            ),
+            (
+                &source,
+                "]constMIMALLOC_READINGS:Option<MimallocReadings>=None;",
+                "#[cfg(not(any(",
+                &missing_closing,
+            ),
+        ];
+        let written = condition_above(places[0].0, places[0].1, places[0].2, places[0].3);
+        assert!(written.starts_with("any(target_arch="), "{written}");
+        for (text, item, opening, closing) in places {
             assert_eq!(
-                condition.contains("target_family = \"wasm\""),
-                readings_side || opening == attribute,
-                "{condition}"
+                condition_above(text, item, opening, closing),
+                written,
+                "{item}"
             );
         }
-    }
-
-    #[test]
-    fn the_readings_of_this_target_follow_its_system() {
-        let missing = cfg!(target_family = "wasm")
-            || MIMALLOC_READINGS_MISSING_SYSTEMS.contains(&std::env::consts::OS);
-        assert_eq!(MIMALLOC_READINGS.is_none(), missing);
+        let option = include_str!("../Cargo.toml")
+            .lines()
+            .find(|line| line.starts_with(&format!("{MIMALLOC_V2_OPTION} = ")))
+            .unwrap_or("");
+        assert!(option.contains(r#""mimalloc/extended""#), "{option}");
     }
 
     #[test]
@@ -713,10 +787,9 @@ mod tests {
             let info = allocator_info_with(mimalloc, None);
             assert_eq!(info.version, None, "{info:?}");
             assert_eq!(info.stats_json, None, "{info:?}");
-            assert_eq!(
-                info.readings_unavailable,
-                Some(MIMALLOC_READINGS_UNAVAILABLE)
-            );
+            let unavailable = info.readings_unavailable.map(|said| said.code());
+            assert_eq!(unavailable, Some(codes::ALLOCATOR_READINGS_UNAVAILABLE));
+            assert!(codes::ALL.contains(&&codes::ALLOCATOR_READINGS_UNAVAILABLE));
             let read: MimallocReadings = || (30_302, Some(String::from("{}")));
             let info = allocator_info_with(mimalloc, Some(read));
             assert_eq!(info.version, Some(30_302), "{info:?}");
@@ -776,12 +849,9 @@ mod tests {
     fn the_info_of_mimalloc_names_its_version() {
         let info = allocator_info(InstalledAllocator::Mimalloc3);
         let major = info.version.unwrap_or(0) / MIMALLOC_VERSION_MAJOR_UNIT;
-        if MIMALLOC_READINGS.is_none() {
+        if !MIMALLOC_READINGS_BUILT {
             assert_eq!(major, 0, "{info:?}");
-            assert_eq!(
-                info.readings_unavailable,
-                Some(MIMALLOC_READINGS_UNAVAILABLE)
-            );
+            assert_eq!(info.readings_unavailable, Some(MimallocReadingsUnavailable));
         } else if MIMALLOC_V2_BUILT {
             assert_eq!(major, 2, "{info:?}");
             assert_eq!(info.stats_json, None);
