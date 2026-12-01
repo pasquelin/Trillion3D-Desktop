@@ -50,11 +50,6 @@ pub(crate) fn run_pooled(
     node: Option<crate::graph::NodeOfTask<'_>>,
 ) -> Option<Box<dyn core::any::Any + Send>> {
     let task = shared.pool.take(slot)?;
-    let mut end = TaskEnd {
-        shared,
-        slot,
-        returned: false,
-    };
     let ctx = TaskContext {
         shared,
         participant: place,
@@ -73,20 +68,31 @@ pub(crate) fn run_pooled(
         PooledTask::Fixed { kind, .. } => Some(kind.name),
         PooledTask::Boxed(_) => None,
     };
-    let panicked = in_task_zone(name, move || {
-        let run = move || match task {
-            PooledTask::Fixed { kind, payload } => (kind.run)(&ctx, payload),
-            PooledTask::Boxed(body) => body(&ctx),
+    // The guard covers the call alone: posed once the task is handed to it, it falls right
+    // after it, so that the code of the end, which follows, is out of its reach, and no flag
+    // outlives the call.
+    let panicked = {
+        let mut end = TaskEnd {
+            shared,
+            slot,
+            returned: false,
         };
-        if node.is_some() {
-            std::panic::catch_unwind(core::panic::AssertUnwindSafe(run)).err()
-        } else {
-            run();
-            None
-        }
-    });
-    // A child of a node whose panic was caught returned: its panic is its node's.
-    end.returned = true;
+        let panicked = in_task_zone(name, move || {
+            let run = move || match task {
+                PooledTask::Fixed { kind, payload } => (kind.run)(&ctx, payload),
+                PooledTask::Boxed(body) => body(&ctx),
+            };
+            if node.is_some() {
+                std::panic::catch_unwind(core::panic::AssertUnwindSafe(run)).err()
+            } else {
+                run();
+                None
+            }
+        });
+        // A child of a node whose panic was caught returned: its panic is its node's.
+        end.returned = true;
+        panicked
+    };
     end_task(shared, slot);
     panicked
 }
