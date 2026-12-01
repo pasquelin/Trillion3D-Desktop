@@ -51,6 +51,7 @@ use crate::space::{self, Shot, Space};
 use crate::surfaces::{Owner, SurfaceHost};
 use crate::swarm::{self, EntityKind, EntityValues, Swarm};
 use crate::sysmenu::{self, SystemMenu};
+use crate::system_buttons::{self, SystemButtons};
 use crate::text::Text;
 use crate::theme;
 use crate::ui::{Edge, Hit, Inputs, Look, Paint, Rect, Ui};
@@ -603,6 +604,8 @@ impl Readout {
 struct Running {
     presenter: Presenter,
     window: Window,
+    /// The three buttons of the system of the window, on the line of its header.
+    system_buttons: SystemButtons,
     adapter_name: String,
     /// The layer the images are copied from: the frame and the panels, painted again when what
     /// they show changed.
@@ -4581,9 +4584,13 @@ impl App {
         )?;
         let system_menu = SystemMenu::install(language, &session.editor)?;
         let text_bytes = || String::with_capacity(TEXT_BYTES);
+        // The buttons of the system on the line of the header from the start.
+        let mut system_buttons = SystemButtons::default();
+        system_buttons.place(&window, &mut self.events);
         Ok(Running {
             presenter,
             window,
+            system_buttons,
             adapter_name: adapter.name,
             layer: Canvas::with_capacity(largest_pixels),
             layer_stale: true,
@@ -7192,7 +7199,7 @@ impl ApplicationHandler<Wake> for App {
             return;
         }
         match self.start(event_loop) {
-            Ok(running) => {
+            Ok(mut running) => {
                 let now = Instant::now();
                 self.deadline = self
                     .options
@@ -7206,6 +7213,9 @@ impl ApplicationHandler<Wake> for App {
                 }
                 // Shown only now, everything made: from its first sight it answers its first click.
                 running.window.set_visible(true);
+                running
+                    .system_buttons
+                    .place(&running.window, &mut running.events);
                 self.running = Some(running);
                 // `--settings`: the window of settings open at the opening, on its page.
                 if self.options.settings.is_some()
@@ -7341,6 +7351,14 @@ impl ApplicationHandler<Wake> for App {
             )
         {
             running.woken = true;
+        }
+        // The system puts its buttons back at its own place at these: they go back on the line.
+        if system_buttons::asks_placement(&event)
+            && let Some(running) = self.running.as_mut()
+        {
+            running
+                .system_buttons
+                .place(&running.window, &mut running.events);
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),

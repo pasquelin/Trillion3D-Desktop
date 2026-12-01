@@ -946,37 +946,45 @@ mod tests {
     /// The header as drawn at 1 and 2 pixels a point: the line of its content (the chooser of the
     /// project, the settings) has as much air under it, down to the end of the band, as over it,
     /// from the top of the window; the rails start right at the end of the band.
+    /// The header painted at `scale` pixels a point over a window of 1440 by 900 points, the
+    /// editor at its opening: its zones, the place of its readout, and where its settings and its
+    /// chooser of the project are.
+    fn painted_header(scale: f64) -> (crate::editor::Zones, ReadoutPlace, Rect, Rect) {
+        let editor = Editor::new(crate::history::DEPTH);
+        let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
+        let zones = crate::editor::arrange(size, scale, &editor, crate::editor::Sizes::OPENING);
+        let text = crate::widgets::test_kit::text(scale);
+        let mut canvas = crate::canvas::Canvas::with_capacity((size.0 * size.1) as usize);
+        canvas.resize(size.0, size.1);
+        let mut ui = crate::ui::Ui::new();
+        let mut inputs = crate::ui::Inputs::new();
+        inputs.look = crate::widgets::Look::chart(scale);
+        let state = FrameState {
+            editor: &editor,
+            project: "sample-project",
+            scene: "Main",
+            counts: "",
+        };
+        let mut paint = Paint {
+            canvas: &mut canvas,
+            text: &text,
+            scale,
+            language: Language::French,
+            ui: &mut ui,
+            inputs: &mut inputs,
+        };
+        let readout = header(&mut paint, zones.header, &state);
+        let settings = ui.rect_of(Hit::Act(Action::Settings(true)));
+        let (Some(settings), Some(project)) = (settings, ui.rect_of(Hit::Project)) else {
+            panic!("the settings and the chooser of the project in the header");
+        };
+        (zones, readout, settings, project)
+    }
+
     #[test]
     fn the_header_keeps_as_much_air_under_its_line_as_over_it_and_the_rails_start_at_its_end() {
-        let editor = Editor::new(crate::history::DEPTH);
         for scale in [1.0, 2.0] {
-            let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
-            let zones = crate::editor::arrange(size, scale, &editor, crate::editor::Sizes::OPENING);
-            let text = crate::widgets::test_kit::text(scale);
-            let mut canvas = crate::canvas::Canvas::with_capacity((size.0 * size.1) as usize);
-            canvas.resize(size.0, size.1);
-            let mut ui = crate::ui::Ui::new();
-            let mut inputs = crate::ui::Inputs::new();
-            inputs.look = crate::widgets::Look::chart(scale);
-            let state = FrameState {
-                editor: &editor,
-                project: "sample-project",
-                scene: "Main",
-                counts: "",
-            };
-            let mut paint = Paint {
-                canvas: &mut canvas,
-                text: &text,
-                scale,
-                language: Language::French,
-                ui: &mut ui,
-                inputs: &mut inputs,
-            };
-            let readout = header(&mut paint, zones.header, &state);
-            let settings = ui.rect_of(Hit::Act(Action::Settings(true)));
-            let (Some(settings), Some(project)) = (settings, ui.rect_of(Hit::Project)) else {
-                panic!("the settings and the chooser of the project in the header");
-            };
+            let (zones, readout, settings, project) = painted_header(scale);
             assert_eq!(
                 (project.y, project.bottom()),
                 (settings.y, settings.bottom()),
@@ -995,6 +1003,34 @@ mod tests {
             for rail in [zones.left_rail, zones.right_rail] {
                 assert_eq!(rail.y, zones.header.bottom(), "the rail at {scale}");
             }
+        }
+    }
+
+    /// The row the three buttons of the system are centred in has the middle of the line the
+    /// header draws its content on, at 1 and 2 pixels a point; the first button starts where the
+    /// buttons of the rails start.
+    #[test]
+    fn the_buttons_of_the_system_are_centred_on_the_line_of_the_content_of_the_header() {
+        for scale in [1.0, 2.0] {
+            let (zones, readout, settings, _) = painted_header(scale);
+            let row = crate::system_buttons::row(scale);
+            let middle = (row.top_pt + row.height_pt / 2.0) * scale;
+            let content = (settings.y + settings.bottom()) as f64 / 2.0;
+            assert_eq!(middle, content, "the middle of the row at {scale}");
+            assert_eq!(
+                middle,
+                (2 * readout.y + readout.height) as f64 / 2.0,
+                "the middle of the readout at {scale}"
+            );
+            assert!(row.top_pt * scale >= zones.header.y as f64);
+            assert!((row.top_pt + row.height_pt) * scale <= zones.header.bottom() as f64);
+            let rail = zones.left_rail;
+            let rail_button = theme::px(theme::RAIL_BUTTON, scale);
+            assert_eq!(
+                row.left_pt * scale,
+                (rail.x + (rail.width - rail_button) / 2) as f64,
+                "the first button where the buttons of the rail start, at {scale}"
+            );
         }
     }
 

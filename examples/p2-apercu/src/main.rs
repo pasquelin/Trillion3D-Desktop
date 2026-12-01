@@ -79,6 +79,9 @@ mod surfaces;
 mod swarm;
 #[cfg(target_os = "macos")]
 mod sysmenu;
+// The three buttons of the system of the main window, on the line of the header.
+#[cfg(target_os = "macos")]
+mod system_buttons;
 #[cfg(target_os = "macos")]
 mod text;
 #[cfg(target_os = "macos")]

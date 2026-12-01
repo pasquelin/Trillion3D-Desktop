@@ -155,6 +155,12 @@ pub(crate) const WINDOW_BUTTONS: f64 = 78.0;
 /// A rail of icons, its button, and the size of its icons (the editor of the style, comfortable).
 pub(crate) const RAIL: f64 = 48.0;
 pub(crate) const RAIL_BUTTON: f64 = 36.0;
+/// The three buttons of the system of the main window, on the line of the content of the header:
+/// the margin of the first one from the window's starting side, the left edge of the buttons of
+/// the rails (`docs/design/presentation.md` 15.1); and how far a place read may be from its
+/// target and still be at it, half a point, under a pixel at one pixel a point (15.7).
+pub(crate) const SYSTEM_BUTTONS_LEFT: f64 = (RAIL - RAIL_BUTTON) / 2.0;
+pub(crate) const SYSTEM_BUTTONS_TOLERANCE: f64 = 0.5;
 pub(crate) const RAIL_ICON: f64 = 22.0;
 /// A rail: the room at its top and at its bottom, the space between two of its buttons, the room
 /// at each side of the rule after the first button of its top group besides that space, and the
