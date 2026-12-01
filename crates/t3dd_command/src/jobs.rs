@@ -172,7 +172,7 @@ pub(crate) type StepHook = Box<dyn Fn(&Registry, JobId) + Send + Sync>;
 
 /// For the tests: where a resume of a checkpoint panics.
 #[cfg(test)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug)]
 #[repr(u8)]
 pub(crate) enum ResumePanic {
     /// In the resume, right after the point is read.
@@ -1266,10 +1266,11 @@ impl Registry {
     }
 
     /// Readies the job of `envelope` in the place taken before, without starting it: the
-    /// task holds the job's own envelope and its arguments in JSON, written before the place
-    /// was taken out of where it was held (`checkpoint_args`), and `envelope` becomes its
-    /// `pending`. With nothing to run it, the place goes back free, the envelope says why,
-    /// and the state it resumed from is given back.
+    /// task holds the job's own envelope and its arguments in JSON (`checkpoint_args`),
+    /// written before the place was reserved, or, for a resume, before the place was taken
+    /// out of the envelope that held it; `envelope` becomes its `pending`. With nothing to
+    /// run it, the place goes back free, the envelope says why, and the state it resumed
+    /// from is given back.
     fn ready_job(
         &self,
         envelope: &mut Envelope,
