@@ -7230,6 +7230,21 @@ impl ApplicationHandler<Wake> for App {
                 self.stats.pause();
             }
         } else {
+            // The window shows nothing (covered, put away, hidden): no image is composed, but the
+            // commands called are applied all the same: a row of a menu of the system, a key held
+            // with Command (Quit among them) never waits for the window to be seen again.
+            if applies_without_image(running.woken, running.composes(testing))
+                && let Some(running) = self.running.as_mut()
+            {
+                running.woken = false;
+                running.boundary(event_loop);
+                running.events.fact(format_args!(
+                    "main: commands applied without an image: the window shows nothing"
+                ));
+                if let Err(message) = running.take_made_world() {
+                    self.fail(event_loop, message);
+                }
+            }
             self.stats.pause();
             let until = match (wake, self.deadline) {
                 (Some(wake), Some(deadline)) => Some(wake.min(deadline)),
@@ -7387,6 +7402,12 @@ fn control_key(logical: &Key, mods: widgets::Mods) -> Option<widgets::Key> {
 /// for images one after another; never for a window that shows nothing.
 fn wants_image(woken: bool, live: bool, showing: bool) -> bool {
     showing && (woken || live)
+}
+
+/// Whether the commands called are applied without an image: an event came while the window
+/// shows nothing, where no image would apply them.
+fn applies_without_image(woken: bool, showing: bool) -> bool {
+    woken && !showing
 }
 
 /// Gives `order` to `window`, through the window library, as a person would by hand.
@@ -7708,6 +7729,18 @@ mod tests {
             "a world that moves asks them all"
         );
         assert!(!wants_image(true, true, false), "never for a window hidden");
+    }
+
+    #[test]
+    fn a_command_called_while_the_window_shows_nothing_is_applied_without_an_image() {
+        // Each turn of the loop applies the commands called: by an image when the window shows
+        // one, else without (Quit chosen in the bar of menus while the window is covered).
+        for (woken, showing) in [(true, true), (true, false), (false, true), (false, false)] {
+            let applied =
+                wants_image(woken, false, showing) || applies_without_image(woken, showing);
+            assert_eq!(applied, woken, "woken {woken}, showing {showing}");
+        }
+        assert!(!applies_without_image(true, true), "the image applies them");
     }
 
     #[test]
