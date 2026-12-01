@@ -19,7 +19,7 @@
 use std::f32::consts::TAU;
 
 use t3dd_math::projection::perspective_infinite_reverse;
-use t3dd_math::transcendental::{pow_f32, tan_f32};
+use t3dd_math::transcendental::{pow_f32, sin_f32, tan_f32};
 use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4};
 
 use crate::canvas::{Canvas, Pixel};
@@ -186,7 +186,11 @@ const CUBE_FACES: [Face; FACES] = [
     },
 ];
 
-/// The camera: it turns around [`TARGET`] and looks at it.
+/// The half side of the box an entity that has no shape is framed in, in metres: framed on where it
+/// stands.
+const SHAPELESS_FRAME: f32 = 0.25;
+
+/// The camera: it turns around its target and looks at it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Camera {
     /// Its turn around the vertical axis, in radians.
@@ -195,6 +199,8 @@ pub(crate) struct Camera {
     pitch: f32,
     /// Its distance to the target, in metres.
     distance: f32,
+    /// The point it turns around and looks at, in metres: [`TARGET`] at the start.
+    target: Vec3,
 }
 
 impl Camera {
@@ -203,7 +209,28 @@ impl Camera {
         yaw: START_YAW,
         pitch: START_PITCH,
         distance: START_DISTANCE,
+        target: TARGET,
     };
+
+    /// Frames the box of middle `middle` and half sides `half` (an entity's; none for one with no
+    /// shape, framed on where it stands): looking at its middle from the side it looked from, as
+    /// near as the whole box stays in its field of view, within its bounds.
+    pub(crate) fn frame(&mut self, middle: Vec3, half: Vec3) {
+        let half = if half.length_squared() > 0.0 {
+            half
+        } else {
+            Vec3::splat(SHAPELESS_FRAME)
+        };
+        let radius = half.length();
+        self.target = middle;
+        self.distance = (radius / sin_f32(FIELD_OF_VIEW * HALF)).clamp(MIN_DISTANCE, MAX_DISTANCE);
+    }
+
+    /// The point it looks at (read by the tests).
+    #[cfg(test)]
+    pub(crate) fn target(&self) -> Vec3 {
+        self.target
+    }
 
     /// Turns it by `across` radians around the vertical axis and raises it by `up` radians, within
     /// its bounds.
@@ -232,7 +259,7 @@ impl Camera {
 
     /// Where it is, in the world.
     pub(crate) fn eye(&self) -> Vec3 {
-        TARGET + self.rotation().rotate(Vec3::Z * self.distance)
+        self.target + self.rotation().rotate(Vec3::Z * self.distance)
     }
 
     /// The transform from the world to its view: it looks along minus z, y up.
@@ -1226,6 +1253,40 @@ mod tests {
         // Dragged to the right, the camera turns the other way round its target.
         assert!(drag_turn((0.0, 0.0), (10.0, 0.0), 2.0).0 < 0.0);
         assert!(drag_turn((0.0, 0.0), (0.0, 10.0), 2.0).1 > 0.0);
+    }
+
+    #[test]
+    fn the_camera_frames_a_box_from_its_side_whole_in_view_and_a_point_on_where_it_stands() {
+        let mut camera = Camera::START;
+        camera.turn(0.4, 0.1);
+        let (yaw, pitch) = camera.yaw_pitch();
+        let middle = Vec3::new(5.0, 1.0, -3.0);
+        let half = Vec3::new(1.0, 2.0, 0.5);
+        camera.frame(middle, half);
+        assert_eq!(camera.target(), middle);
+        assert_eq!(
+            camera.yaw_pitch(),
+            (yaw, pitch),
+            "from the side it looked from"
+        );
+        // The ball around the box touches the edges of the field of view: the box is whole in
+        // it, and no farther than that.
+        let distance = (camera.eye() - middle).length();
+        let reach = half.length() / distance;
+        assert!(near(reach, sin_f32(FIELD_OF_VIEW * HALF)), "{reach}");
+        // In the middle of the view.
+        let scene = Scene::new(&camera, VIEW, None);
+        let Some(seen) = project(&scene.projection, VIEW, scene.in_view(middle)) else {
+            panic!("in front");
+        };
+        assert!(near(seen.x, 110.0) && near(seen.y, 70.0), "{seen:?}");
+        // A point, no shape: framed in its small box, within the bounds of the distance.
+        camera.frame(Vec3::ZERO, Vec3::ZERO);
+        let small = Vec3::splat(SHAPELESS_FRAME).length() / sin_f32(FIELD_OF_VIEW * HALF);
+        assert!(near((camera.eye()).length(), small.max(MIN_DISTANCE)));
+        // A box larger than the world: as far as the camera goes.
+        camera.frame(Vec3::ZERO, Vec3::splat(1000.0));
+        assert_eq!(camera.distance, MAX_DISTANCE);
     }
 
     #[test]

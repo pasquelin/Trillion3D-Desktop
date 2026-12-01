@@ -434,6 +434,38 @@ pub mod preview {
         nothing(args)
     }
 
+    /// Point the camera at an entity.
+    ///
+    /// It looks at its middle from the side it looked from, as near as its whole box stays in
+    /// view; one with no shape, on where it stands.
+    #[command(name = "preview.camera_target.set", effect = control, errors = codes::ALL,
+              example(args = r#"{"index": 1, "generation": 1}"#))]
+    fn camera_target_set(
+        args: &EntityArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let entity = handle(args)?;
+        let session = session(ctx)?;
+        let Some(values) = session.swarm.read(entity) else {
+            return Err(refuse(
+                &codes::GONE,
+                t3dd_base::message!("the entity is gone"),
+            ));
+        };
+        session
+            .editor
+            .camera
+            .frame(values.position.at, values.extent.half);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_target_set_plan(
+        args: &EntityArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
     /// Close the editor.
     #[command(name = "preview.app.close", effect = control, example(args = "{}"))]
     fn app_close(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -1054,6 +1086,8 @@ pub(crate) enum Action {
     /// The tool that chooses, or the tool that moves.
     ToolSelect,
     ToolMove,
+    /// Point the camera at an entity.
+    Frame(EntityHandle),
     /// Choose an entity, or none.
     Choose(EntityHandle),
     ChooseNone,
@@ -1133,6 +1167,7 @@ impl Action {
             }
             Self::ToolSelect => ("preview.tool.set", switch(false)),
             Self::ToolMove => ("preview.tool.set", switch(true)),
+            Self::Frame(entity) => ("preview.camera_target.set", Box::new(entity_args(entity))),
             Self::Choose(entity) => ("preview.selection.set", Box::new(entity_args(entity))),
             Self::ChooseNone => ("preview.selection.clear", none()),
             Self::Place(entity, at) => (
@@ -1214,6 +1249,7 @@ impl Action {
             Self::Colour(..) | Self::ColourShown(..) => Label::FieldColour,
             Self::ToolSelect => Label::ToolSelect,
             Self::ToolMove => Label::ToolMove,
+            Self::Frame(_) => Label::MenuFrame,
             Self::Choose(_) => Label::ChooseEntity,
             Self::ChooseNone => Label::ChooseNone,
             Self::Place(..) | Self::Move(..) => Label::MoveAlong,
@@ -1610,8 +1646,8 @@ impl LogTopic {
     pub(crate) fn of_command(name: &str) -> Self {
         let what = name.split('.').nth(1).unwrap_or_default();
         match what {
-            "world" | "swarm" | "camera" | "entity" | "colour" | "colour_shown" | "tool"
-            | "selection" | "position" | "visibility" => Self::Document,
+            "world" | "swarm" | "camera" | "camera_target" | "entity" | "colour"
+            | "colour_shown" | "tool" | "selection" | "position" | "visibility" => Self::Document,
             "folder" | "sort" => Self::Library,
             _ => Self::Shell,
         }
@@ -1826,6 +1862,7 @@ mod tests {
             Action::ColourShown(entity, [1, 2, 3]),
             Action::ToolSelect,
             Action::ToolMove,
+            Action::Frame(entity),
             Action::Choose(entity),
             Action::ChooseNone,
             Action::Place(entity, Vec3::ZERO),
@@ -1926,6 +1963,40 @@ mod tests {
             (0b100, 0b10)
         );
         assert!(session.editor.filters.iter().all(|words| words == "light"));
+    }
+
+    #[test]
+    fn the_camera_frames_an_entity_by_its_command_and_refuses_one_gone() {
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        // An entity away from where the camera looks at the start.
+        let mut first = None;
+        let walked = session.swarm.visit(|entity, seen| {
+            if seen.at != crate::space::Camera::START.target() && first.is_none() {
+                first = Some((entity, seen.at));
+            }
+        });
+        let (Ok(()), Some((entity, at))) = (walked, first) else {
+            panic!("an entity away from the target");
+        };
+        for (target, refused) in [(entity, false), (EntityHandle::DANGLING, true)] {
+            let (name, args) = Action::Frame(target).request(false);
+            host.call(name, args);
+            host.boundary(&mut session);
+            let status = host.answer().map(|envelope| envelope.status);
+            assert_eq!(status == Some(Status::Done), !refused, "{status:?}");
+        }
+        assert_eq!(session.editor.camera.target(), at);
+        assert_eq!(
+            LogTopic::of_command("preview.camera_target.set"),
+            LogTopic::Document
+        );
     }
 
     #[test]

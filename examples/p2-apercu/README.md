@@ -75,6 +75,7 @@ yet).
 | `preview.visibility.set` | the eye of a row of the tree, the switch of the properties |
 | `preview.edit.undo`, `.redo` | Cmd+Z, Cmd+Shift+Z |
 | `preview.camera.move`, `.restore` | a drag in the view, the wheel, A D W S Z X; C |
+| `preview.camera_target.set` | Enter on a row of the tree: the camera frames its actor |
 | `preview.tool.set` | the tools of the column, V and M |
 | `preview.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
 | `preview.scroll.move`, `preview.folder.set`, `preview.sort.set` | the wheel over the tree, a row of the files, their order |

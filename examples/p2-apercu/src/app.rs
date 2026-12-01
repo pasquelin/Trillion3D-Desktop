@@ -2695,6 +2695,12 @@ impl Running {
                     self.call(Action::Choose(entity), source);
                 }
             }
+            // Enter frames the entity, as the menu's « Cadrer la sélection » would.
+            widgets::TreeIntent::Row(index, widgets::RowIntent::Open) => {
+                if let Some(entity) = self.tree_rows.entity(index) {
+                    self.call(Action::Frame(entity), source);
+                }
+            }
             widgets::TreeIntent::Row(index, widgets::RowIntent::Show(shown)) => {
                 if let Some(entity) = self.tree_rows.entity(index) {
                     self.call(Action::Show(entity, shown), source);
