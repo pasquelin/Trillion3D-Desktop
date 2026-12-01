@@ -1,7 +1,8 @@
 //! The due of service of a module (`docs/design/core.md` §3.7): a module running says when it
 //! wants to be served again without a request (`RunningModule::service_due`); node S3 serves it
 //! once that instant has passed, once; the due dies with its life; `module.status` says it;
-//! node S3 puts the nearest due in the load of the main track, `None` in a lot without the host.
+//! node S3 puts the nearest due in the load of the main track, `None` in a lot without the host;
+//! a pass that holds a due, or serves one, allocates nothing.
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -291,6 +292,84 @@ fn a_due_is_served_once() -> Outcome {
     }
     assert_eq!(ONCE_SEEN.served(), 2);
     drop(opener);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// Fixed (structure): the passes measured while a due is held and not passed.
+const PASSES_HOLDING: usize = 1_000;
+
+/// Fixed (structure): the passes measured that each serve a due passed.
+const PASSES_SERVING: usize = 20;
+
+static HELD_SEEN: DueSeen = DueSeen::new();
+static HELD: Timed = Timed {
+    seen: &HELD_SEEN,
+    delay: FAR,
+};
+static P_HELD: PresentModule = present("due_held", &[], &HELD);
+static SERVED_SEEN: DueSeen = DueSeen::new();
+static SERVED: Timed = Timed {
+    seen: &SERVED_SEEN,
+    delay: SHORT,
+};
+static P_SERVED: PresentModule = present("due_served", &[], &SERVED);
+
+/// Node S3 allocates nothing in a pass that holds a due not passed — the clock read, the pass
+/// back to rest — nor in a pass that serves a due passed: the due cleared, the flag raised, the
+/// module served, the due it gives again kept and written on the board, the nearest made again.
+#[test]
+fn a_pass_that_holds_or_serves_a_due_allocates_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_HELD, &P_SERVED], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    install_launch(&mut host, &mut ctx)?;
+    HELD_SEEN.give(1);
+    let held = HELD_SEEN.opener()?;
+    held.request_service();
+    assert_eq!(serve(&mut host, &mut ctx).served, 1);
+    let far = HELD_SEEN.last_due().ok_or("the service gave a due")?;
+    assert_eq!(host.service_due(), Some(far));
+
+    // A due held, not passed: each pass reads the clock and goes back to rest.
+    let mut served = 0;
+    let counted = allocation_counter::measure(|| {
+        for _ in 0..PASSES_HOLDING {
+            served += serve(&mut host, &mut ctx).served;
+        }
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+    assert_eq!(served, 0, "a due not passed serves nothing");
+
+    // A due passed at each pass: every service gives a due again.
+    SERVED_SEEN.give(usize::MAX);
+    let again = SERVED_SEEN.opener()?;
+    again.request_service();
+    assert_eq!(serve(&mut host, &mut ctx).served, 1);
+    for _ in 0..PASSES_SERVING {
+        assert!(
+            until(|| SERVED_SEEN.due_passed()),
+            "the clock passes the due"
+        );
+        let mut served = 0;
+        let counted = allocation_counter::measure(|| {
+            served = serve(&mut host, &mut ctx).served;
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(served, 1, "served at its due");
+    }
+    assert_eq!(SERVED_SEEN.served(), PASSES_SERVING + 1);
+    assert_eq!(HELD_SEEN.served(), 1, "the due far off is never served");
+    let near = SERVED_SEEN.last_due().ok_or("the service gave a due")?;
+    assert_eq!(host.service_due(), Some(near.min(far)));
+    drop(held);
+    drop(again);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())
