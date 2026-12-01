@@ -2534,6 +2534,40 @@ fn draw_bar(paint: &mut Paint<'_>, rect: Rect, place: u8, descending: bool) {
     }
 }
 
+/// The tools of the browser in its line of title, before its bar: add, throw away, then the steps
+/// of the folders (back, forward, up), its filters and the folders hidden.
+const HEAD_TOOLS: [Icon; 7] = [
+    Icon::Plus,
+    Icon::Trash,
+    Icon::ArrowLeft,
+    Icon::ArrowRight,
+    Icon::ArrowUp,
+    Icon::Filter,
+    Icon::EyeOff,
+];
+/// The tools of [`HEAD_TOOLS`] that always stay; the others give way all together.
+const HEAD_TOOLS_KEPT: usize = 2;
+
+/// Where the tool `index` of the line of title of the browser lies, the first at (`x`, `y`): the
+/// gap of a row between every two (`gap-2`), as between every two parts of the line.
+fn head_tool(x: i64, y: i64, index: usize, (control, gap): (i64, i64)) -> Rect {
+    let step = control + gap;
+    Rect::new(x + step * index as i64, y, control, control)
+}
+
+/// How many of [`HEAD_TOOLS`] the line of title of the browser shows from `x` to `right`, the
+/// search keeping room for its least width `least` (the steps give way first, all together), and
+/// where its bar starts after them.
+fn head_tools(x: i64, right: i64, least: i64, sizes: (i64, i64)) -> (usize, i64) {
+    let after = |count: usize| head_tool(x, 0, count, sizes).x;
+    let count = if after(HEAD_TOOLS.len()) + least <= right {
+        HEAD_TOOLS.len()
+    } else {
+        HEAD_TOOLS_KEPT
+    };
+    (count, after(count))
+}
+
 /// Paints the files of the project (§7.4) at `rect`: the bar in its line of title, the tree of
 /// the folders on the left, the list of the folder in columns on the right, its count at the
 /// foot.
@@ -2544,7 +2578,7 @@ pub(crate) fn files(
     session: &Session,
     count: &mut String,
 ) {
-    let (head, body, (mut x, right)) =
+    let (head, body, (x, right)) =
         band_card(paint, rect, (PanelId::Files, Label::PanelFiles), None);
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
@@ -2553,44 +2587,22 @@ pub(crate) fn files(
         inert: true,
         ..Tool::default()
     };
-    for icon in [Icon::Plus, Icon::Trash] {
+    // Before the tools of the head (fold, close): the bar of the collection (its search, its
+    // order, the switch between icons and list, the sizes of the tiles; what does not fit folds
+    // into its menu « ⋯ »); before it the tools of the browser.
+    let least = paint.inputs.look.header_search.1;
+    let sizes = (control, paint.p(theme::GAP));
+    let (shown, start) = head_tools(x, right, least, sizes);
+    for (index, icon) in HEAD_TOOLS[..shown].iter().enumerate() {
         paint.tool(
-            Rect::new(x, y, control, control),
+            head_tool(x, y, index, sizes),
             Hit::Inert(0),
-            icon,
+            *icon,
             ToolHost::Header,
             inert,
         );
-        x += control;
     }
-    x += inset;
-    // Before the tools of the head (fold, close): the bar of the collection (its search, its
-    // order, the switch between icons and list, the sizes of the tiles; what does not fit folds
-    // into its menu « ⋯ »); before it the folders hidden, then the steps of the folders, which
-    // give way first when the panel is narrow.
-    let least = paint.inputs.look.header_search.1;
-    let steps = [
-        Icon::ArrowLeft,
-        Icon::ArrowRight,
-        Icon::ArrowUp,
-        Icon::Filter,
-        Icon::EyeOff,
-    ];
-    let steps_width = 5 * control + inset;
-    if x + steps_width + least <= right {
-        for icon in steps {
-            paint.tool(
-                Rect::new(x, y, control, control),
-                Hit::Inert(0),
-                icon,
-                ToolHost::Header,
-                inert,
-            );
-            x += control;
-        }
-        x += inset;
-    }
-    let bar = Rect::new(x, head.y, (right - x).max(0), head.height);
+    let bar = Rect::new(start, head.y, (right - start).max(0), head.height);
     let descending = session.editor.descending;
     draw_bar(paint, bar, BAR_FILES, descending);
     // The tree of the folders, over the foot and its rule.
@@ -3048,6 +3060,27 @@ mod tests {
         let view = files.view();
         assert_eq!((files.lay, view.display), (BarLay::Header, true));
         assert_eq!((view.orders.len(), view.order), (2, 1));
+    }
+
+    #[test]
+    fn the_tools_of_the_line_of_title_of_the_browser_keep_the_gap_of_a_row_and_the_steps_give_way()
+    {
+        let sizes = (28, 8);
+        for index in 1..HEAD_TOOLS.len() {
+            let (before, tool) = (
+                head_tool(100, 4, index - 1, sizes),
+                head_tool(100, 4, index, sizes),
+            );
+            assert_eq!(tool.x - before.right(), 8, "{index}");
+        }
+        // Seven tools, each with its gap after it, then the search at its least.
+        let all = 100 + 7 * 36;
+        assert_eq!(head_tools(100, all + 120, 120, sizes), (7, all));
+        assert_eq!(
+            head_tools(100, all + 119, 120, sizes),
+            (2, 100 + 2 * 36),
+            "the steps give way"
+        );
     }
 
     #[test]

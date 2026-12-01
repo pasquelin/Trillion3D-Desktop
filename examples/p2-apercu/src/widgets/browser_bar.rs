@@ -322,14 +322,12 @@ impl BrowserBar {
     fn parts(text: &Text, look: &Look, (rect, lay): (Rect, BarLay), view: &BarView<'_>) -> Parts {
         let (wide, least) = look.header_search;
         let side = look.control;
-        // A line of its own keeps the gap of a row between its parts (`gap-2`).
-        let gap = match lay {
-            BarLay::Inline => look.gap,
-            BarLay::Header => look.gap / 2,
-        };
+        // On a line of its own as in a line of title, the gap of a row between every two parts,
+        // the two sizes as two buttons (`gap-2`).
+        let gap = look.gap;
         let order = MenuButton::width(text, look, view.order_label());
         let switch = Segmented::total(text, look, &VIEWS);
-        let sizes = if view.sizes() { 2 * side } else { 0 };
+        let sizes = if view.sizes() { 2 * side + gap } else { 0 };
         let room = |folds: Folds| {
             let mut tools = 0;
             if !folds.first {
@@ -396,7 +394,7 @@ impl BrowserBar {
         };
         let order = (!folds.first).then(|| place(order, gap));
         let view_at = (!folds.view && view.switches()).then(|| place(switch, gap));
-        let sizes = (!folds.first && view.sizes()).then(|| [place(side, 0), place(side, gap)]);
+        let sizes = (!folds.first && view.sizes()).then(|| [place(side, gap), place(side, gap)]);
         let more = (folds.first || folds.view).then(|| place(side, gap));
         Parts {
             search,

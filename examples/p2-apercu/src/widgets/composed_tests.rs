@@ -930,16 +930,35 @@ fn a_bar_gives_where_its_parts_lie_and_says_when_what_it_shows_changed() {
 }
 
 #[test]
+fn a_bar_in_a_line_of_title_keeps_the_gap_of_a_row_between_every_two_parts() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Header);
+    let view = bar_view(true, 96);
+    let part = |part| BrowserBar::part_rect((&text, &look), lay, &view, part).unwrap_or_default();
+    let line = [
+        BarPart::Order,
+        BarPart::View,
+        BarPart::Smaller,
+        BarPart::Larger,
+    ]
+    .map(part);
+    for pair in line.windows(2) {
+        assert_eq!(pair[1].x - pair[0].right(), look.gap, "{pair:?}");
+    }
+    assert_eq!(line[3].right(), 600, "the last part at the end of the bar");
+}
+
+#[test]
 fn a_bar_searches_switches_orders_and_sizes_its_tiles_within_their_bounds() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let lay = (Rect::new(0, 0, 600, look.control), BarLay::Header);
     let side = look.control;
-    let gap = look.gap / 2;
+    let gap = look.gap;
     let mut bar = BrowserBar::new(64);
     let both = (&text, &look);
     // From the end: larger, smaller, the switch.
     let larger = (600.0 - side as f32 / 2.0, 10.0);
-    let smaller = (larger.0 - side as f32, 10.0);
+    let smaller = (larger.0 - (side + gap) as f32, 10.0);
     let list = (
         smaller.0 - side as f32 / 2.0 - gap as f32 - side as f32 / 2.0 - 4.0,
         10.0,
@@ -986,7 +1005,7 @@ fn a_bar_searches_switches_orders_and_sizes_its_tiles_within_their_bounds() {
         &[(Some(Icon::GridView), ""), (Some(Icon::ListView), "")],
     );
     let order_at = (
-        600.0 - (2 * side + gap + switch + gap + order / 2) as f32,
+        600.0 - (2 * side + 2 * gap + switch + gap + order / 2) as f32,
         10.0,
     );
     let keys = [
@@ -1014,7 +1033,7 @@ fn a_narrow_bar_folds_the_order_and_the_sizes_first_then_the_switch() {
         &[(Some(Icon::GridView), ""), (Some(Icon::ListView), "")],
     );
     // Room for the search, the switch and « ⋯ » only.
-    let width = least + switch + side + look.gap;
+    let width = least + switch + side + 2 * look.gap;
     let lay = (Rect::new(0, 0, width, look.control), BarLay::Header);
     let more = ((width - side / 2) as f32, 10.0);
     let mut bar = BrowserBar::new(64);
@@ -1033,7 +1052,7 @@ fn a_narrow_bar_folds_the_order_and_the_sizes_first_then_the_switch() {
         BarIntent::Order(1)
     );
     // The switch stays out, before « ⋯ ».
-    let list = ((width - side - look.gap / 2 - 6) as f32, 10.0);
+    let list = ((width - side - look.gap - 6) as f32, 10.0);
     assert_eq!(
         play_bar(&mut bar, both, lay, &bar_view(true, 96), &click(list)),
         BarIntent::View(false)
