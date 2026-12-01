@@ -32,6 +32,12 @@ fn the_chart_reads_the_measures_of_the_lines_and_the_share_of_a_tile_from_the_th
         (72, 44),
         "a button of the rail: 36, its glyph 22"
     );
+    // The component of a button lays it so (the rails, the full screen over the right rail).
+    assert_eq!(ToolButton::sizes(&look, ToolHost::Rail), (72, 44));
+    assert_eq!(
+        ToolButton::rect(&look, ToolHost::Rail, (6, 8)),
+        Rect::new(6, 8, 72, 72)
+    );
     assert_eq!((look.panel_head_inset, look.panel_head_gap), ((24, 12), 4));
     assert_eq!(look.panel_head_rule, (32, 8));
     assert_eq!(look.card, (64, 12, 16));

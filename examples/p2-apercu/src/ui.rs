@@ -622,25 +622,6 @@ impl Paint<'_> {
         );
     }
 
-    /// A button of a rail (§1.3) at `rect`, playing `hit` unless inert: larger than the buttons
-    /// of the components (no component has the size of a rail yet), so drawn here: transparent
-    /// and `muted` at rest; `elevated` and `text` under the mouse or active; the accent when
-    /// accented or held.
-    pub(crate) fn rail_tool(&mut self, rect: Rect, hit: Hit, icon: Icon, state: Tool) {
-        let look = self.button_look(rect, hit, state.inert);
-        let (ground, ink) = if state.accented || look == Look::Pressed {
-            (Some(theme::ACCENT), theme::ACCENT_CONTENT)
-        } else if state.active || look == Look::Hovered {
-            (Some(theme::ELEVATED), theme::TEXT)
-        } else {
-            (None, theme::MUTED)
-        };
-        if let Some(ground) = ground {
-            self.round(rect, theme::RADIUS_MIDDLE, ground);
-        }
-        self.icon_in(icon, rect, theme::RAIL_ICON, ink);
-    }
-
     /// The card of a panel at `rect` and its head (§3.1), the component of a head: its title, its
     /// tools (a button the engine has not yet, `extra`, dim; the one that folds every section
     /// when `fold`), the rule and the button that closes it, each button noted as the piece it

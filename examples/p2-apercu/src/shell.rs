@@ -514,14 +514,12 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         rail_button,
         rail_button,
     );
-    // The button of a bar, the size of a control, while the components have no button of the
-    // size of a rail: the place is the rail's.
     let fullscreen = state.editor.fullscreen;
     paint.tool(
         full,
         Hit::Act(Action::Fullscreen(!fullscreen)),
         Icon::Fullscreen,
-        ToolHost::Bar,
+        ToolHost::Rail,
         Tool::default(),
     );
     let settings = Rect::new(
@@ -699,7 +697,7 @@ fn column(paint: &mut Paint<'_>, rail: Rect, y: i64, buttons: &[RailButton], fro
             button,
             button,
         );
-        paint.rail_tool(rect, entry.hit, entry.icon, entry.tool);
+        paint.tool(rect, entry.hit, entry.icon, ToolHost::Rail, entry.tool);
     }
 }
 

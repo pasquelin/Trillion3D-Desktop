@@ -4,8 +4,9 @@
 //! How it tells: it reads every source file at the top of `src/` (the components, the text, the
 //! icons and the canvas itself left aside) and counts, line by line outside the comments, the
 //! calls that draw a control without a component: the shapes of a control (`round`, `edged`,
-//! `rounded`, `fill_rounded`) called on `paint` or `self`, or defined, and the button of a rail
-//! the frame still paints itself (`rail_tool`: no component has its size). The frame's buttons,
+//! `rounded`, `fill_rounded`) called on `paint` or `self`, or defined, and a button of a rail
+//! painted by the frame itself (`rail_tool`: the component of a button has its size now, never to
+//! come back). The frame's buttons,
 //! lists, heads of sections, lines of property and switches are drawn by their components
 //! (`Paint::tool`, `select`, `section`, `property`, `toggle` hand them over), so their calls are
 //! not counted.
@@ -38,8 +39,8 @@ const NEEDLES: [&str; 8] = [
 const ALLOWED: [(&str, usize); 4] = [
     ("documents.rs", 1),
     ("panels.rs", 1),
-    ("shell.rs", 2),
-    ("ui.rs", 5),
+    ("shell.rs", 1),
+    ("ui.rs", 3),
 ];
 
 /// The calls of `source` that draw a control by hand, outside its comments.
