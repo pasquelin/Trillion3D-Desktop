@@ -1002,15 +1002,7 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
         .value_mut()
         .downcast_mut::<ProducerRing>()
         .ok_or("the ring of the window")?;
-    let keyboard = window
-        .attach(
-            DeviceKind::Keyboard,
-            InputPath::WindowEvents,
-            t3dd_collections::intern("keyboard")?,
-            NO_WINDOW,
-            EventTime::received(t3dd_base::Nanos(1)),
-        )
-        .map_err(|refusal| format!("{refusal:?}"))?;
+    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 1)?;
     // By default, the time of the system is taken within the skew.
     window.front(
         keyboard,
@@ -1950,6 +1942,24 @@ impl Listener {
     }
 }
 
+/// Attaches a device of `kind` named `name` to the ring of the window, at `at`.
+fn attach_to_window(
+    window: &mut ProducerRing,
+    kind: DeviceKind,
+    name: &str,
+    at: u64,
+) -> Outcome<AttachedDevice> {
+    window
+        .attach(
+            kind,
+            InputPath::WindowEvents,
+            t3dd_collections::intern(name)?,
+            NO_WINDOW,
+            EventTime::received(t3dd_base::Nanos(at)),
+        )
+        .map_err(|refusal| format!("{refusal:?}").into())
+}
+
 /// The words a device event says of `device`, of the producer of the window, at `at`.
 fn window_device_words(device: AttachedDevice, at: u64, lost: bool) -> Words {
     let raw = device.raw();
@@ -2037,15 +2047,7 @@ fn device_events_follow_attach_and_detach() -> Outcome {
         .ok_or("the ring of the window")?;
     // A keyboard attached: said when the boundary hands its attach over, not before; the
     // boundary allocates nothing.
-    let keyboard = window
-        .attach(
-            DeviceKind::Keyboard,
-            InputPath::WindowEvents,
-            t3dd_collections::intern("keyboard")?,
-            NO_WINDOW,
-            EventTime::received(t3dd_base::Nanos(10)),
-        )
-        .map_err(|refusal| format!("{refusal:?}"))?;
+    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 10)?;
     assert!(heard.said(&commands).is_empty());
     assert_eq!(boundary(&mut rings, 20), 0);
     assert_eq!(
@@ -2066,15 +2068,7 @@ fn device_events_follow_attach_and_detach() -> Outcome {
     );
     // A mouse whose detach record does not fit the full ring: the boundary gives the detach
     // back itself, at its own instant, and says it was lost.
-    let mouse = window
-        .attach(
-            DeviceKind::Mouse,
-            InputPath::WindowEvents,
-            t3dd_collections::intern("mouse")?,
-            NO_WINDOW,
-            EventTime::received(t3dd_base::Nanos(50)),
-        )
-        .map_err(|refusal| format!("{refusal:?}"))?;
+    let mouse = attach_to_window(window, DeviceKind::Mouse, "mouse", 50)?;
     // It takes the slot the confirmed detach of the keyboard freed, at its next generation.
     assert_eq!(mouse.slot(), keyboard.slot());
     assert_eq!(
@@ -2122,29 +2116,19 @@ fn attach_lost_cases(
     commands: &Registry,
     heard: &mut Listener,
 ) -> Outcome {
-    let attach = |window: &mut ProducerRing, kind, name, at| -> Outcome<AttachedDevice> {
-        window
-            .attach(
-                kind,
-                InputPath::WindowEvents,
-                t3dd_collections::intern(name)?,
-                NO_WINDOW,
-                EventTime::received(t3dd_base::Nanos(at)),
-            )
-            .map_err(|refusal| format!("{refusal:?}").into())
-    };
-    let keyboard = attach(window, DeviceKind::Keyboard, "keyboard", 110)?;
+    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 110)?;
     assert_eq!(boundary(rings, 120), 0);
     assert_eq!(
         heard.said(commands),
         [(0, window_device_words(keyboard, 110, false))]
     );
-    // A mouse whose attach does not fit the full ring, detached by its producer, on its own
-    // thread, while the boundary reads the ring: the detach takes the place the boundary just
-    // freed and is handed over before the resynchronisation of the producer. The attach is
-    // said before it, lost, at the instant of the boundary.
+    // A mouse whose attach does not fit the full ring, detached by its producer while the
+    // boundary reads the ring (played here, on one thread, right after the boundary hands its
+    // first record over): the detach takes the place the boundary just freed and is handed over
+    // before the resynchronisation of the producer. The attach is said before it, lost, at the
+    // instant of the boundary.
     overflow(window, keyboard, 130, 0)?;
-    let mouse = attach(window, DeviceKind::Mouse, "mouse", 140)?;
+    let mouse = attach_to_window(window, DeviceKind::Mouse, "mouse", 140)?;
     let mut leaving = Some(mouse);
     rings.drain(t3dd_base::Nanos(160), &mut |_| {
         if let Some(mouse) = leaving.take() {
@@ -2167,7 +2151,7 @@ fn attach_lost_cases(
     // A mouse whose attach does not fit the full ring: said at the resynchronisation of its
     // producer, lost, at the instant of the boundary, and once; its detach after.
     overflow(window, keyboard, 170, 0)?;
-    let mouse = attach(window, DeviceKind::Mouse, "mouse", 180)?;
+    let mouse = attach_to_window(window, DeviceKind::Mouse, "mouse", 180)?;
     assert_eq!(boundary(rings, 190), 0);
     assert_eq!(
         heard.said(commands),
@@ -2229,15 +2213,7 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
         .value_mut()
         .downcast_mut::<ProducerRing>()
         .ok_or("the ring of the window")?;
-    let keyboard = window
-        .attach(
-            DeviceKind::Keyboard,
-            InputPath::WindowEvents,
-            t3dd_collections::intern("keyboard")?,
-            NO_WINDOW,
-            EventTime::received(t3dd_base::Nanos(1)),
-        )
-        .map_err(|refusal| format!("{refusal:?}"))?;
+    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 1)?;
     // An overflow the boundary has not seen yet asks nothing: nothing is said.
     let first = overflow(window, keyboard, 10, 2)?;
     host.serve(&mut ctx, unbounded());
