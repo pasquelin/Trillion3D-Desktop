@@ -3514,6 +3514,10 @@ impl Running {
         let Some(hit) = self.cursor.and_then(|at| self.ui.at(at)) else {
             return Cursor::Default;
         };
+        let piece = self.ui.rect_of(hit).unwrap_or_default();
+        if let Some(cursor) = status_cursor(&self.zones, piece) {
+            return cursor;
+        }
         if let Hit::Tools(bar) = hit {
             // The item of the bar under the pointer, as the bar says; between its items, the
             // arrow.
@@ -3602,7 +3606,8 @@ impl Running {
                 let lay = (widgets::TileLay::Grid(side), count);
                 inputs.library_tiles.cursor_at(setup, (rect, 0), lay, point)
             }
-            // The faces of the status bar keep the arrow, as a bar of the system's.
+            // The faces of the status bar keep the arrow, as a bar of the system's (those that
+            // overhang it too).
             Hit::Status(_) => widgets::StatusFlyout::cursor(),
             Hit::Asset(place) => inputs
                 .assets
@@ -6236,6 +6241,20 @@ fn tip_asked(
     Some((anchor.control(), placement, tip, false))
 }
 
+/// The shape of the pointer over the piece at `piece` when the status bar decides it: a piece of
+/// the status bar (its middle on it: its buttons overhang it) keeps the arrow, as a bar of the
+/// system's; any other piece, none.
+fn status_cursor(zones: &Zones, piece: crate::ui::Rect) -> Option<widgets::Cursor> {
+    let middle = (
+        (piece.x + piece.width / 2) as f64,
+        (piece.y + piece.height / 2) as f64,
+    );
+    zones
+        .status
+        .contains(middle.0, middle.1)
+        .then(widgets::StatusFlyout::cursor)
+}
+
 /// What the tooltip of the piece `hit` says: its name, its shortcut, and what it does or why it
 /// cannot.
 fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
@@ -6798,6 +6817,24 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_button_of_the_status_bar_keeps_the_arrow_as_the_web_editor_s_and_a_rail_s_does_not() {
+        // At 1440 by 900: the status bar from 877.5; its button « Navigateur de contenu » a
+        // control high, overhanging it; the button of the same panel on the rail.
+        let zones = Zones {
+            status: crate::ui::Rect::new(0, 877, 1440, 23),
+            ..Zones::default()
+        };
+        let line = zones.status;
+        let button = crate::ui::Rect::new(14, line.y - 2, 137, 28);
+        assert_eq!(
+            status_cursor(&zones, button),
+            Some(widgets::Cursor::Default)
+        );
+        let rail = crate::ui::Rect::new(6, 791, 36, 36);
+        assert_eq!(status_cursor(&zones, rail), None);
+    }
 
     #[test]
     fn at_rest_no_image_is_asked() {
