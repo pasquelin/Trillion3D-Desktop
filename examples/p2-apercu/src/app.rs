@@ -62,6 +62,60 @@ const TITLE: Label = Label::Brand;
 /// How often the readout of the header is written while images are drawn: twice a second.
 const READOUT_PERIOD: Duration = Duration::from_millis(500);
 
+/// The screen periods two images may lie apart and still follow one another (one that missed a
+/// period is still in the row); past that, the gap between them is the pace of the person who
+/// asked them one at a time, not a rate of the editor, and it is not counted.
+const IN_A_ROW_PERIODS: f64 = 2.0;
+
+/// Whether an image shown `interval` after the one before follows it in a row, on a screen of a
+/// period of `period_ms` milliseconds: only those intervals make the rate of the readout.
+fn in_a_row(interval: Duration, period_ms: f32) -> bool {
+    millis(interval) <= IN_A_ROW_PERIODS * f64::from(period_ms)
+}
+
+/// The rate, in images a second, and the time between two images, in milliseconds, of
+/// `intervals` images in a row that lasted `total`; none when none followed another.
+fn measure(intervals: u32, total: Duration) -> Option<(f64, f64)> {
+    let seconds = total.as_secs_f64();
+    (intervals > 0 && seconds > 0.0).then(|| {
+        let images = f64::from(intervals);
+        (images / seconds, seconds * f64::from(MILLI) / images)
+    })
+}
+
+/// What the readout shows after a period of `intervals` images in a row lasting `total`, `kept`
+/// the figures it showed: those of the period, or with none (at rest), those kept.
+fn measured_now(
+    kept: Option<(f64, f64)>,
+    (intervals, total): (u32, Duration),
+) -> Option<(f64, f64)> {
+    measure(intervals, total).or(kept)
+}
+
+/// Writes the readout of the header in `language` into `out`: the rate and the time of an image
+/// last measured (kept at rest: no image is drawn then to measure one); the dash and « at rest »
+/// only before any was.
+fn write_readout(out: &mut String, measured: Option<(f64, f64)>, language: Language) {
+    out.clear();
+    match measured {
+        Some((rate, time)) => {
+            let sign = labels::decimal_sign();
+            let _ = widgets::write_number(out, rate, 0, sign);
+            let _ = write!(out, " {} · ", Label::PerSecond.text(language));
+            let _ = widgets::write_number(out, time, 1, sign);
+            let _ = write!(out, " {}", Label::Milliseconds.text(language));
+        }
+        None => {
+            let _ = write!(
+                out,
+                "– {} · {}",
+                Label::PerSecond.text(language),
+                Label::AtRest.text(language)
+            );
+        }
+    }
+}
+
 /// The period of the screen assumed until the screen gives its own (60 images a second), in
 /// milliseconds: what the line written at the end says of it.
 const ASSUMED_PERIOD_MS: f32 = 1000.0 / 60.0;
@@ -428,6 +482,9 @@ struct Running {
     readout_since: Instant,
     readout_intervals: u32,
     readout_total: Duration,
+    /// The last rate and time of an image measured, in images a second and milliseconds: what
+    /// the readout keeps showing at rest.
+    readout_measure: Option<(f64, f64)>,
     cursor: Option<(f64, f64)>,
     /// Whether the run closes by itself: a window asked to the front then never takes the hand
     /// from the application the person works in.
@@ -3888,28 +3945,11 @@ impl Running {
             );
         }
         if now - self.readout_since >= READOUT_PERIOD || texts.readout.is_empty() {
-            texts.readout.clear();
-            let seconds = self.readout_total.as_secs_f64();
-            if self.readout_intervals > 0 && seconds > 0.0 {
-                let images = f64::from(self.readout_intervals);
-                let sign = labels::decimal_sign();
-                let _ = widgets::write_number(&mut texts.readout, images / seconds, 0, sign);
-                let _ = write!(texts.readout, " {} · ", Label::PerSecond.text(language));
-                let _ = widgets::write_number(
-                    &mut texts.readout,
-                    seconds * f64::from(MILLI) / images,
-                    1,
-                    sign,
-                );
-                let _ = write!(texts.readout, " {}", Label::Milliseconds.text(language));
-            } else {
-                let _ = write!(
-                    texts.readout,
-                    "– {} · {}",
-                    Label::PerSecond.text(language),
-                    Label::AtRest.text(language)
-                );
-            }
+            self.readout_measure = measured_now(
+                self.readout_measure,
+                (self.readout_intervals, self.readout_total),
+            );
+            write_readout(&mut texts.readout, self.readout_measure, language);
             self.readout_since = now;
             self.readout_changed = true;
             self.readout_intervals = 0;
@@ -4281,6 +4321,7 @@ impl App {
             readout_since: Instant::now(),
             readout_intervals: 0,
             readout_total: Duration::ZERO,
+            readout_measure: None,
             cursor: None,
             pointer_shape: widgets::Cursor::Default,
             modifiers: ModifiersState::empty(),
@@ -4517,6 +4558,7 @@ impl App {
         let now = Instant::now();
         if let Some(shown) = shown
             && let Some(interval) = self.stats.count(shown, now)
+            && in_a_row(interval, running.period_ms)
         {
             running.readout_intervals += 1;
             running.readout_total += interval;
@@ -7214,6 +7256,33 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_readout_keeps_its_last_figures_at_rest_and_counts_only_images_in_a_row() {
+        let period = 1000.0 / 60.0;
+        let ms = |count: u64| Duration::from_micros(count * 1000);
+        // Images of a drag, one a period apart (or one missed): in a row.
+        assert!(in_a_row(ms(17), period) && in_a_row(ms(33), period));
+        // An image asked by a key a second after the last: the person's pace, not counted.
+        assert!(!in_a_row(ms(1000), period));
+        // Thirty images in a row over half a second: 60 a second, 16,7 ms.
+        let measured = measure(30, ms(500));
+        let mut readout = String::new();
+        write_readout(&mut readout, measured, Language::French);
+        let moving = readout.clone();
+        assert!(
+            moving.starts_with("60 ") && moving.contains("16"),
+            "{moving}"
+        );
+        assert!(!moving.contains('–'), "{moving}");
+        // Then at rest: no image in the period, the last figures kept.
+        let kept = measured_now(measured, (0, Duration::ZERO));
+        write_readout(&mut readout, kept, Language::French);
+        assert_eq!(readout, moving, "never the dash once measured");
+        // Before any image in a row: the dash.
+        write_readout(&mut readout, None, Language::French);
+        assert!(readout.starts_with('–'), "{readout}");
+    }
 
     #[test]
     fn the_bubbles_of_the_header_are_the_web_editor_s_words() {
