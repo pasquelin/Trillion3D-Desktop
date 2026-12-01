@@ -27,6 +27,7 @@ mod label;
 mod message;
 mod module;
 pub mod noise;
+mod panic_text;
 mod rate;
 #[cfg(test)]
 mod test_support;
@@ -63,6 +64,7 @@ pub use label::{
 };
 pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
 pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName};
+pub use panic_text::panic_text;
 pub use rate::{AtomicRate, RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
 pub use text::{
     DECIMAL_64_BYTES, DECIMAL_BASE, read_signed_decimal, read_unsigned_decimal,

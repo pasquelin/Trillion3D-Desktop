@@ -80,7 +80,7 @@ impl CompiledGraph {
                     "task",
                     "the binding of the node `{}` panicked: {}",
                     node.name,
-                    super::run::panic_message(payload.as_ref())
+                    t3dd_base::panic_text(payload.as_ref())
                 );
                 Err(BindError {
                     code: codes::BIND_FAILED,

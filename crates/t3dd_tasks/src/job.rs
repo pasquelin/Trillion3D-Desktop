@@ -1292,7 +1292,7 @@ fn stepped_step_panicked(
 /// go: only a node keeps one.
 fn step_panic_message(payload: &(dyn Any + Send)) -> &str {
     drop(crate::diagnostics::take_panic_stack());
-    crate::graph::panic_message(payload)
+    t3dd_base::panic_text(payload)
 }
 
 /// Counts an overrun of a job in steps in a row; past `task.step_overruns_before_demotion`,

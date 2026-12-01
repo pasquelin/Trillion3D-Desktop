@@ -762,7 +762,7 @@ fn play_case(shared: &Shared, place: usize, at: usize, number: u64, content: Con
             (
                 codes::PRIMING_PANICKED,
                 true,
-                crate::graph::panic_message(payload.as_ref()),
+                t3dd_base::panic_text(payload.as_ref()),
             )
         }
     };

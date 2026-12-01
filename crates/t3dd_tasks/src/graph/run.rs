@@ -645,15 +645,6 @@ impl Gather {
     }
 }
 
-/// The message of a panic.
-pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> &str {
-    payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("a panic without a message")
-}
-
 /// The engine of one run on one participant.
 struct Exec<'a> {
     shared: &'a Shared,
@@ -1469,7 +1460,7 @@ impl<'a> Exec<'a> {
     fn caught_panic(&mut self, node: u32, payload: &(dyn Any + Send)) {
         let stack = crate::diagnostics::take_panic_stack();
         if self.panicked(node) {
-            self.report_panic(node, panic_message(payload), stack);
+            self.report_panic(node, t3dd_base::panic_text(payload), stack);
         }
     }
 
@@ -1765,7 +1756,7 @@ impl<'a> Exec<'a> {
                 error,
                 "task",
                 "a port of end panicked: {}",
-                panic_message(payload.as_ref())
+                t3dd_base::panic_text(payload.as_ref())
             );
         }
     }

@@ -1421,11 +1421,7 @@ impl Registry {
                 // journal, off every frame: once per job. The way of an error the handler gave,
                 // but the step is never run again, even with an operation of storage in
                 // flight: `close_job` settles it.
-                let panic = payload
-                    .downcast_ref::<&str>()
-                    .copied()
-                    .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-                    .unwrap_or("a panic without a message");
+                let panic = t3dd_base::panic_text(payload.as_ref());
                 t3dd_journal::journal!(
                     error,
                     "command",
