@@ -2128,6 +2128,17 @@ impl Config {
         }
     }
 
+    /// What the pointer looks like at `point` of the surface of the open list, `size` large.
+    pub(crate) fn surface_cursor(&self, look: &Look, at: ((i64, i64), (f32, f32))) -> Cursor {
+        let open = self.open_surface().and_then(|index| self.rows.get(index));
+        match open.map(|row| &row.control) {
+            Some(Control::Choice(select, options, chosen)) => {
+                select.surface_cursor(look, (options, *chosen), at)
+            }
+            _ => Cursor::Default,
+        }
+    }
+
     /// Draws the open list at (0, 0) of the canvas of its surface, `size` large.
     pub(crate) fn draw_surface(
         &mut self,

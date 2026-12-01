@@ -116,6 +116,17 @@ impl MenuButton {
         }
     }
 
+    /// What the pointer looks like at `point` of the surface of `level`, `size` large, of its
+    /// open menu of `lines`.
+    pub(crate) fn surface_cursor<L: Lines + ?Sized>(
+        &self,
+        (level, look): (Level, &Look),
+        lines: &L,
+        at: ((i64, i64), (f32, f32)),
+    ) -> super::Cursor {
+        self.menu.cursor_at((level, look), lines, at)
+    }
+
     /// Takes `event`, in the pixels of the surface of `level` (`size` large).
     pub(crate) fn event_surface<L: Lines + ?Sized>(
         &mut self,

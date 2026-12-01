@@ -1505,6 +1505,103 @@ impl Running {
         self.surface.touch();
         self.sub_surface.touch();
         self.woken = true;
+        // The pointer as the line under it says, after what the event changed.
+        if let Some(at) = self.host(level).pane_mut().and_then(|pane| pane.cursor) {
+            let shape = self.surface_cursor(level, (at.0 as f32, at.1 as f32));
+            if let Some(pane) = self.host(level).pane_mut() {
+                pane.follow_pointer(shape);
+            }
+        }
+    }
+
+    /// What the pointer looks like at `point` of the surface of `level` open, as the control
+    /// that opened it says: the hand over a line of a list, not allowed over a line greyed, the
+    /// bar of text over a search; the arrow over the lines of the flyout of the status bar,
+    /// which are read, not chosen.
+    fn surface_cursor(&mut self, level: widgets::Level, point: (f32, f32)) -> widgets::Cursor {
+        let host = self.host(level);
+        let (size, owner) = (host.size(), host.owner());
+        let at = (size, point);
+        let look = self.inputs.look;
+        let setup = (&self.text, &look);
+        match owner {
+            Some(Owner::Settings) => self
+                .config
+                .as_ref()
+                .map_or(widgets::Cursor::Default, |config| {
+                    config.surface_cursor(&look, at)
+                }),
+            Some(Owner::List(place)) => {
+                let (words, count, chosen) = self.list_choices(place);
+                self.inputs
+                    .lists
+                    .get(usize::from(place))
+                    .map_or(widgets::Cursor::Default, |select| {
+                        select.surface_cursor(&look, (&words[..count], chosen), at)
+                    })
+            }
+            Some(Owner::Model) => {
+                self.inputs
+                    .model
+                    .surface_cursor(&look, &panels::SampleModels, at)
+            }
+            Some(Owner::Asset(place)) => {
+                let files = crate::sample_data::ASSET_FILES
+                    .get(usize::from(place))
+                    .copied()
+                    .unwrap_or(&[]);
+                self.inputs
+                    .assets
+                    .get(usize::from(place))
+                    .map_or(widgets::Cursor::Default, |field| {
+                        field.surface_cursor(&look, files, at)
+                    })
+            }
+            Some(Owner::Tools(bar)) => {
+                let state = (self.session.editor.moving, self.language);
+                self.tools.surface_cursor(bar, (level, &look), state, at)
+            }
+            Some(Owner::Project) => {
+                let (lines, count) = shell::project_lines(
+                    self.language,
+                    (&self.project.name, &self.inputs.recent_projects),
+                );
+                self.inputs
+                    .project_menu
+                    .surface_cursor((level, &look), &lines[..count], at)
+            }
+            Some(Owner::Browser) => {
+                let rect = self.ui.rect_of(Hit::Browser).unwrap_or_default().control();
+                let words = panels::browser_words(self.language);
+                let orders = panels::browser_orders(self.language);
+                let view =
+                    panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
+                self.inputs.browser.surface_cursor(
+                    setup,
+                    (rect, widgets::BarLay::Header),
+                    (&view, &words),
+                    at,
+                )
+            }
+            Some(Owner::LogBar) => {
+                let values = panels::log_values(self.language);
+                let facets = panels::log_facets(self.language, &values, &self.session.editor);
+                let words = panels::log_words(self.language);
+                self.inputs
+                    .log_bar
+                    .surface_cursor(&look, (&facets, &words), at)
+            }
+            Some(Owner::Shelves) => {
+                let catalog = panels::Palette(self.language);
+                let all = Label::CategoryAll.text(self.language);
+                self.inputs
+                    .shelves
+                    .surface_cursor(&look, (&catalog, all), at)
+            }
+            Some(Owner::Tabs) => self.inputs.documents.surface_cursor(&look, at),
+            Some(Owner::Status(_)) => widgets::StatusFlyout::cursor(),
+            None => widgets::Cursor::Default,
+        }
     }
 
     /// Draws the surface of `level` open, if one is, by the control that opened it; then

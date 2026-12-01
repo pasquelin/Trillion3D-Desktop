@@ -341,6 +341,25 @@ impl Toolbar {
         self.items[open].surface((level, list), (text, look), lines)
     }
 
+    /// What the pointer looks like at `point` of the surface of `level`, `size` large, of the
+    /// list open of `items`.
+    pub(crate) fn surface_cursor(
+        &self,
+        (level, look): (Level, &Look),
+        items: &[ToolItem<'_>],
+        at: ((i64, i64), (f32, f32)),
+    ) -> super::Cursor {
+        match self.open() {
+            Some(open) => items
+                .get(open)
+                .and_then(ToolItem::lines)
+                .map_or(super::Cursor::Default, |lines| {
+                    self.items[open].surface_cursor((level, look), lines, at)
+                }),
+            None => super::Cursor::Default,
+        }
+    }
+
     /// Takes `event`, in the pixels of the surface of `level` (`size` large).
     pub(crate) fn event_surface(
         &mut self,

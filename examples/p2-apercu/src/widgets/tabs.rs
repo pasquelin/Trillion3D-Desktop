@@ -352,6 +352,18 @@ impl TabStrip {
         }
     }
 
+    /// What the pointer looks like at `point` of the surface of the menu of its overflow, `size`
+    /// large.
+    pub(crate) fn surface_cursor(
+        &self,
+        look: &Look,
+        (tabs, chosen): (&[Tab<'_>], usize),
+        at: ((i64, i64), (f32, f32)),
+    ) -> super::Cursor {
+        let lines = TabLines { tabs, chosen };
+        self.more.surface_cursor((Level::List, look), &lines, at)
+    }
+
     /// Draws the menu of its overflow at (0, 0) of the canvas of its surface, `size` large.
     pub(crate) fn draw_surface(
         &self,

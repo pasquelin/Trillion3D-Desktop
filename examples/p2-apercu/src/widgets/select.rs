@@ -109,6 +109,27 @@ impl Select {
         self.event_surface_lines(event, look, &Choices { options, chosen }, size)
     }
 
+    /// What the pointer looks like at `point` of the surface of its list of `options`, `size`
+    /// large.
+    pub(crate) fn surface_cursor(
+        &self,
+        look: &Look,
+        (options, chosen): (&[&str], usize),
+        at: ((i64, i64), (f32, f32)),
+    ) -> Cursor {
+        self.surface_cursor_lines(look, &Choices { options, chosen }, at)
+    }
+
+    /// [`Self::surface_cursor`] for options read one by one.
+    pub(super) fn surface_cursor_lines<L: Lines + ?Sized>(
+        &self,
+        look: &Look,
+        lines: &L,
+        at: ((i64, i64), (f32, f32)),
+    ) -> Cursor {
+        self.list.cursor_at((Level::List, look), lines, at)
+    }
+
     /// [`Self::event_surface`] for options read one by one.
     pub(super) fn event_surface_lines<L: Lines + ?Sized>(
         &mut self,

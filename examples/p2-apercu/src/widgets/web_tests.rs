@@ -790,3 +790,81 @@ fn the_arrow_of_a_line_that_opens_a_submenu_is_in_the_muted_ink_of_a_shortcut() 
         "{brightest} brighter than the muted ink"
     );
 }
+
+#[test]
+fn a_menu_shows_the_hand_over_a_line_not_allowed_over_a_greyed_one_and_the_status_bar_the_arrow() {
+    use super::menu::Menu;
+    let look = Look::chart(1.0);
+    const INNER: [MenuEntry<'static>; 2] = [
+        MenuEntry::Item(MenuItem::new("Cube")),
+        MenuEntry::Item(MenuItem {
+            disabled: true,
+            ..MenuItem::new("Sphère")
+        }),
+    ];
+    const LINES: [MenuEntry<'static>; 4] = [
+        MenuEntry::Heading("Acteur"),
+        MenuEntry::Item(MenuItem::new("Dupliquer")),
+        MenuEntry::Item(MenuItem {
+            disabled: true,
+            ..MenuItem::new("Coller")
+        }),
+        MenuEntry::Submenu(MenuItem::new("Ajouter"), &INNER),
+    ];
+    let mut menu = Menu::default();
+    menu.open_beside(Rect::new(0, 0, 40, 40));
+    let size = (200, 200);
+    let column = |menu: &Menu, level: Level| -> Vec<Cursor> {
+        (0..size.1)
+            .map(|y| menu.cursor_at((level, &look), &LINES[..], (size, (100.0, y as f32))))
+            .collect()
+    };
+    let seen = column(&menu, Level::List);
+    let first = |seen: &[Cursor], cursor: Cursor| seen.iter().position(|seen| *seen == cursor);
+    let (hand, greyed, arrow) = (
+        first(&seen, Cursor::Pointer),
+        first(&seen, Cursor::NotAllowed),
+        first(&seen, Cursor::Default),
+    );
+    assert!(arrow < hand, "the arrow over the heading, above the lines");
+    assert!(
+        hand < greyed,
+        "the hand over « Dupliquer », not allowed over « Coller » under it"
+    );
+    assert!(greyed.is_some());
+    // The line that opens a submenu shows the hand; its submenu, open, the same rule.
+    let row = |index: i64| {
+        let top = look.menu_padding + index * (look.control + look.menu_gap);
+        (100.0, (top + look.control / 2) as f32)
+    };
+    assert_eq!(seen[row(3).1 as usize], Cursor::Pointer);
+    menu.event_surface(
+        (Level::List, Event::Move(row(3), NONE)),
+        &look,
+        &LINES,
+        size,
+    );
+    let sub = column(&menu, Level::Sub);
+    assert_eq!(sub[row(0).1 as usize], Cursor::Pointer);
+    assert_eq!(sub[row(1).1 as usize], Cursor::NotAllowed);
+    assert_eq!(StatusFlyout::cursor(), Cursor::Default);
+}
+
+#[test]
+fn a_list_framed_under_a_search_shows_the_hand_over_its_lines_and_the_bar_of_text_over_its_search()
+{
+    let look = Look::chart(1.0);
+    let field = AssetField::new();
+    let files = ["sol.png", "ciel.hdr"];
+    let size = (240, 200);
+    let at = |point| field.surface_cursor(&look, &files, (size, point));
+    // The search the height of a control at the top, the list under it.
+    let middle_x = (size.0 / 2) as f32;
+    assert_eq!(at((middle_x, (look.control / 2) as f32)), Cursor::Text);
+    let list_top = look.control + look.menu_gap;
+    let first = (
+        middle_x,
+        (list_top + look.menu_padding + look.control / 2) as f32,
+    );
+    assert_eq!(at(first), Cursor::Pointer);
+}

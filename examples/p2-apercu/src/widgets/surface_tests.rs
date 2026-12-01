@@ -7,9 +7,9 @@ use super::test_kit::{NONE, canvas, center, click, drag, text};
 use super::window::Grip;
 use super::{
     AssetField, AssetIntent, AssetSpec, BarIntent, BarLay, BarView, BarWords, BrowserBar,
-    ColorField, ColorIntent, Event, Intent, Key, Level, Look, MenuButton, MenuEntry, MenuItem,
-    Rect, SYSTEM_BUTTONS, Select, StatusFlyout, StatusLine, WindowButton, WindowHead, WindowPart,
-    draw_status_task, status_task_width,
+    ColorField, ColorIntent, Cursor, Event, Intent, Key, Level, Look, MenuButton, MenuEntry,
+    MenuItem, Rect, SYSTEM_BUTTONS, Select, StatusFlyout, StatusLine, WindowButton, WindowHead,
+    WindowPart, draw_status_task, status_task_width,
 };
 use super::{ModelChoice, ModelIntent, Models, TileSpec};
 use crate::canvas::Canvas;
@@ -758,6 +758,24 @@ impl Models for Three {
     fn refusal(&self, index: usize) -> Option<&str> {
         (index == 2).then_some("Hors de l'abonnement.")
     }
+}
+
+#[test]
+fn the_list_of_models_shows_the_bar_of_text_over_its_search_the_hand_over_a_model_and_not_allowed_over_one_refused()
+ {
+    let look = Look::chart(1.0);
+    let choice = ModelChoice::new(64);
+    let pad = look.menu_padding;
+    let size = (240, look.control + look.gap + 2 * pad + 3 * look.tile_row);
+    let at = |y: i64| choice.surface_cursor(&look, &Three, (size, (120.0, y as f32)));
+    let view_top = pad + look.control + look.gap;
+    assert_eq!(at(pad + look.control / 2), Cursor::Text);
+    assert_eq!(at(view_top + look.tile_row / 2), Cursor::Pointer);
+    assert_eq!(
+        at(view_top + 2 * look.tile_row + look.tile_row / 2),
+        Cursor::NotAllowed,
+        "the third model is refused"
+    );
 }
 
 #[test]

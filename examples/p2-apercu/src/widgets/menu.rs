@@ -367,7 +367,55 @@ fn step<L: Lines + ?Sized>(lines: &L, from: Option<usize>, down: bool) -> Option
         .find(|index| lines.entry(*index).playable())
 }
 
+/// What the pointer looks like over `entry`: the hand over a line, not allowed over a line that
+/// cannot be played, the arrow over a title, a rule or nothing.
+fn cursor_of(entry: Option<MenuEntry<'_>>) -> super::Cursor {
+    match entry {
+        Some(MenuEntry::Item(item) | MenuEntry::Submenu(item, _)) => {
+            super::Cursor::hand(item.disabled)
+        }
+        _ => super::Cursor::Default,
+    }
+}
+
 impl Menu {
+    /// What the pointer looks like at `point` of the surface of `level`, `size` large, for the
+    /// list of `lines`: the hand over a line, not allowed over a line greyed.
+    pub(crate) fn cursor_at<L: Lines + ?Sized>(
+        &self,
+        (level, look): (Level, &Look),
+        lines: &L,
+        (size, point): ((i64, i64), (f32, f32)),
+    ) -> super::Cursor {
+        let frame = Rect::new(0, 0, size.0, size.1);
+        let entry = match level {
+            Level::List => {
+                entry_at(look, lines, self.view(look, lines, frame), point).map(|(_, entry)| entry)
+            }
+            Level::Sub => self.sub_items(lines).and_then(|(_, _, items)| {
+                let view = View {
+                    rect: frame,
+                    offset: 0,
+                    most: 0,
+                };
+                entry_at(look, items, view, point).map(|(_, entry)| entry)
+            }),
+        };
+        cursor_of(entry)
+    }
+
+    /// What the pointer looks like at `point` for the list of `lines` lying at `frame` of a
+    /// surface that holds more than it (a search over it), in the pixels of that surface.
+    pub(crate) fn cursor_framed<L: Lines + ?Sized>(
+        &self,
+        look: &Look,
+        lines: &L,
+        (frame, point): (Rect, (f32, f32)),
+    ) -> super::Cursor {
+        let view = self.view(look, lines, frame);
+        cursor_of(entry_at(look, lines, view, point).map(|(_, entry)| entry))
+    }
+
     /// Opens the list under the field at `field`, the line `lit` lit (the choice of a select).
     pub(crate) fn open_under(&mut self, field: Rect, lit: Option<usize>) {
         *self = Self {

@@ -603,6 +603,24 @@ impl BrowserBar {
         self.more.surface(list, (text, look), &folded)
     }
 
+    /// What the pointer looks like at `point` of the surface of its open menu, `size` large.
+    pub(crate) fn surface_cursor(
+        &self,
+        (text, look): (&Text, &Look),
+        (rect, lay): (Rect, BarLay),
+        (view, words): (&BarView<'_>, &BarWords<'_>),
+        at: ((i64, i64), (f32, f32)),
+    ) -> super::Cursor {
+        if self.order.is_open() {
+            return self
+                .order
+                .surface_cursor((Level::List, look), &view.choices(), at);
+        }
+        let parts = Self::parts(text, look, (rect, lay), view);
+        let folded = Folded::new(view, words, parts.folds, look);
+        self.more.surface_cursor((Level::List, look), &folded, at)
+    }
+
     /// Takes `event`, in the pixels of the surface of its open menu (`size` large).
     pub(crate) fn event_surface(
         &mut self,

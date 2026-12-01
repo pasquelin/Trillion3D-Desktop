@@ -204,6 +204,17 @@ impl Documents {
         }
     }
 
+    /// What the pointer looks like at `point` of the surface of the overflow, `size` large.
+    pub(crate) fn surface_cursor(
+        &self,
+        look: &Look,
+        at: ((i64, i64), (f32, f32)),
+    ) -> crate::widgets::Cursor {
+        let (tabs, count) = self.tabs();
+        self.strip
+            .surface_cursor(look, (&tabs[..count], self.chosen), at)
+    }
+
     /// Draws the surface of the overflow at (0, 0) of `canvas`, `size` large.
     pub(crate) fn draw_surface(
         &self,

@@ -165,6 +165,22 @@ impl AssetField {
         }
     }
 
+    /// What the pointer looks like at `point` of the surface of its open list of `files`, `size`
+    /// large: the bar of text over its search, the hand over a line.
+    pub(crate) fn surface_cursor(
+        &self,
+        look: &Look,
+        files: &[&str],
+        (size, point): ((i64, i64), (f32, f32)),
+    ) -> super::Cursor {
+        let (search, list) = Self::surface_parts(look, size);
+        if search.contains(point) {
+            return self.search.cursor();
+        }
+        let found = Footed::of(&self.finds, (files, self.search.text()), self.browse);
+        self.list.cursor_framed(look, &found, (list, point))
+    }
+
     /// The button under the pointer, played or not (0 take, 1 show, 2 open): the caller's tooltip
     /// names it, and says why when it cannot play.
     pub(crate) fn button_over(&self) -> Option<usize> {

@@ -373,6 +373,26 @@ impl LogBar {
         self.menus[index].surface((Level::List, Rect::default()), (text, look), &lines)
     }
 
+    /// What the pointer looks like at `point` of the surface of its open menu, `size` large.
+    pub(crate) fn surface_cursor(
+        &self,
+        look: &Look,
+        (facets, words): (&[Facet<'_>; FACETS], &LogWords<'_>),
+        at: ((i64, i64), (f32, f32)),
+    ) -> super::Cursor {
+        let Some((index, facet)) = self
+            .open()
+            .and_then(|index| Some((index, facets.get(index)?)))
+        else {
+            return super::Cursor::Default;
+        };
+        let lines = FacetLines {
+            facet,
+            all: words.all,
+        };
+        self.menus[index].surface_cursor((Level::List, look), &lines, at)
+    }
+
     /// Takes `event`, in the pixels of the surface of its open menu (`size` large).
     pub(crate) fn event_surface(
         &mut self,

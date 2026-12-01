@@ -483,6 +483,20 @@ impl ViewTools {
         self.chose(bar, intent)
     }
 
+    /// What the pointer looks like at `point` of the surface of `level` of the list open of the
+    /// bar `bar`, `size` large.
+    pub(crate) fn surface_cursor(
+        &mut self,
+        bar: Bar,
+        (level, look): (Level, &Look),
+        state: (bool, Language),
+        at: ((i64, i64), (f32, f32)),
+    ) -> crate::widgets::Cursor {
+        self.with(bar, state, |toolbar, items, _| {
+            toolbar.surface_cursor((level, look), items, at)
+        })
+    }
+
     /// Draws the surface of `level` of the list open of the bar `bar` at (0, 0) of its canvas.
     pub(crate) fn draw_surface(
         &mut self,

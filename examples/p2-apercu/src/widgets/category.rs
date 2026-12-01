@@ -798,6 +798,18 @@ impl Shelves {
         self.seen(before, intent)
     }
 
+    /// What the pointer looks like at `point` of the surface of the list of the categories, `size`
+    /// large.
+    pub(crate) fn surface_cursor<C: Catalog + ?Sized>(
+        &self,
+        look: &Look,
+        (catalog, all): (&C, &str),
+        at: ((i64, i64), (f32, f32)),
+    ) -> super::Cursor {
+        self.list
+            .surface_cursor_lines(look, &self.lines(catalog, all), at)
+    }
+
     /// Draws the list of the categories at (0, 0) of the canvas of its surface, `size` large.
     pub(crate) fn draw_surface<C: Catalog + ?Sized>(
         &self,

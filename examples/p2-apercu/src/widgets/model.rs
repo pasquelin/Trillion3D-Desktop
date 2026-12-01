@@ -81,6 +81,29 @@ impl ModelChoice {
         self.button.cursor()
     }
 
+    /// What the pointer looks like at `point` of the surface of its open list of `models`, `size`
+    /// large: the bar of text over its search, the hand over a model, not allowed over a model
+    /// that cannot be chosen.
+    pub(crate) fn surface_cursor<M: Models + ?Sized>(
+        &self,
+        look: &Look,
+        models: &M,
+        (size, point): ((i64, i64), (f32, f32)),
+    ) -> super::Cursor {
+        let (_, search, view) = Self::inside(look, Rect::new(0, 0, size.0, size.1));
+        if search.contains(point) {
+            return self.search.cursor();
+        }
+        let rows = self.rows(look, view, self.found_count(models));
+        match rows
+            .at(point)
+            .and_then(|place| self.nth_found(models, place))
+        {
+            Some(index) => super::Cursor::hand(models.refusal(index).is_some()),
+            None => super::Cursor::Default,
+        }
+    }
+
     /// The models of `models` found by the search, by their index among all, searched again only
     /// when the words or the models change, never at each image; `None` without a search, when
     /// every model is found and none is read to know it.
