@@ -1064,38 +1064,43 @@ static NOTHING: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
 };
 
 /// The stop of the host stops its scheduler from its own thread while another handle of it
-/// lives — held by a task under way, as a command of `task.*` holds it while it runs —: the stop
-/// waits for that task, which lets the handle go once it reads the stop written (a post refused
-/// by `task.stopping`), and says the workers left; the scheduler then falls, with the registry on
-/// the thread of the host.
+/// lives — held by a task of service under way, as a command of `task.*` holds it while it
+/// runs —: the task lets the handle go once it reads the stop written (a post refused by
+/// `task.stopping`); the stop says the workers left, of service at rest only; the scheduler then
+/// falls, with the registry on the thread of the host.
 #[test]
 fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
     let _alone = alone();
     let project = Project::new(None);
     let host = project.launch(&[], &[]);
     let scheduler = Arc::clone(host.scheduler());
+    let service_workers = scheduler.worker_counts().service;
     let gone = Arc::downgrade(&scheduler);
     let began = Arc::new(AtomicBool::new(false));
+    let saw_the_stop = Arc::new(AtomicBool::new(false));
     let ended = Arc::new(AtomicBool::new(false));
-    let (noted_began, noted_ended) = (Arc::clone(&began), Arc::clone(&ended));
+    let (noted_began, noted_stop, noted_ended) = (
+        Arc::clone(&began),
+        Arc::clone(&saw_the_stop),
+        Arc::clone(&ended),
+    );
     let held = Arc::clone(&scheduler);
     let posted = scheduler.spawn_boxed(
         t3dd_tasks::Band::Service,
         t3dd_tasks::TaskTraits::default(),
         Box::new(move |ctx| {
             noted_began.store(true, Ordering::Release);
-            // Bounded, never panicking on its worker: past the bound, the test fails on what it
-            // reads.
-            let since = std::time::Instant::now();
-            while ctx.spawn_fixed(
-                &NOTHING,
-                t3dd_tasks::TaskPayload::default(),
-                t3dd_tasks::Band::Service,
-            ) != Err(t3dd_tasks::TaskError::Stopping)
-                && since.elapsed() < std::time::Duration::from_secs(60)
-            {
-                std::thread::yield_now();
-            }
+            // Bounded by the looks of the tests, never panicking on its worker: past the bound,
+            // the test fails on what it reads.
+            let stop = look_for(|| {
+                let post = ctx.spawn_fixed(
+                    &NOTHING,
+                    t3dd_tasks::TaskPayload::default(),
+                    t3dd_tasks::Band::Service,
+                );
+                (post == Err(t3dd_tasks::TaskError::Stopping)).then_some(())
+            });
+            noted_stop.store(stop.is_some(), Ordering::Release);
             drop(held);
             noted_ended.store(true, Ordering::Release);
         }),
@@ -1110,7 +1115,16 @@ fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
         Ok(())
     }));
     assert_eq!(code, std::process::ExitCode::SUCCESS);
-    assert!(report.workers_left.is_some(), "{report:?}");
+    assert!(
+        report
+            .workers_left
+            .is_some_and(|left| left <= service_workers),
+        "only workers of service at rest are left: {report:?}, {service_workers} of service"
+    );
+    assert!(
+        saw_the_stop.load(Ordering::Acquire),
+        "the task never saw the stop"
+    );
     assert!(
         ended.load(Ordering::Acquire),
         "the stop did not wait for the task"
