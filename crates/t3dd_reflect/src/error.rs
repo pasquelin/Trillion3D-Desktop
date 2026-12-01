@@ -4,8 +4,6 @@ use core::fmt;
 
 use t3dd_base::{ErrorCode, HasErrorCode};
 
-use crate::pattern_syntax::{PATTERN_ROOM_TEXT, PATTERN_TOO_BIG_TEXT, Refusal};
-
 /// The codes of the reflection, in the domain `ecs` that owns it: a closed list, and `ALL`
 /// holds it.
 pub mod codes {
@@ -62,17 +60,6 @@ pub mod codes {
         /// after the whole value.
         pub UNEXPECTED_EVENT = "ecs.reflect_unexpected_event"
     );
-    t3dd_base::error_code!(
-        /// The pattern of a field is outside the subset this crate checks: a descriptor
-        /// written by hand with a pattern the derivation would have refused.
-        pub PATTERN_UNSUPPORTED = "ecs.reflect_pattern_unsupported"
-    );
-    t3dd_base::error_code!(
-        /// The pattern of a field is too big for the checker, once its repetitions are
-        /// unrolled: a descriptor written by hand with a pattern the derivation would have
-        /// refused.
-        pub PATTERN_TOO_COMPLEX = "ecs.reflect_pattern_too_complex"
-    );
 
     /// Every code of the reflection.
     pub static ALL: &[&ErrorCode] = &[
@@ -88,8 +75,6 @@ pub mod codes {
         &NO_DEFAULT,
         &DUPLICATE_FIELD,
         &UNEXPECTED_EVENT,
-        &PATTERN_UNSUPPORTED,
-        &PATTERN_TOO_COMPLEX,
     ];
 }
 
@@ -121,10 +106,6 @@ pub enum ReflectError {
     DuplicateField,
     /// `ecs.reflect_unexpected_event`.
     UnexpectedEvent,
-    /// `ecs.reflect_pattern_unsupported`.
-    PatternUnsupported,
-    /// `ecs.reflect_pattern_too_complex`.
-    PatternTooComplex,
 }
 
 impl HasErrorCode for ReflectError {
@@ -142,24 +123,9 @@ impl HasErrorCode for ReflectError {
             Self::NoDefault => codes::NO_DEFAULT,
             Self::DuplicateField => codes::DUPLICATE_FIELD,
             Self::UnexpectedEvent => codes::UNEXPECTED_EVENT,
-            Self::PatternUnsupported => codes::PATTERN_UNSUPPORTED,
-            Self::PatternTooComplex => codes::PATTERN_TOO_COMPLEX,
         }
     }
 }
-
-/// The opening of the reason of a pattern too big: what it names, before what the refusal says
-/// of it.
-const TOO_COMPLEX_OPENING: &str = "the pattern of the field ";
-
-/// The reason of a pattern too big: its opening, what the refusal says of it, then the room
-/// this build holds and the build settings that raise it, the sentence of the derivation.
-const TOO_COMPLEX: Refusal<
-    { TOO_COMPLEX_OPENING.len() + PATTERN_TOO_BIG_TEXT.len() + PATTERN_ROOM_TEXT.len() },
-> = Refusal::new()
-    .text(TOO_COMPLEX_OPENING)
-    .text(PATTERN_TOO_BIG_TEXT)
-    .text(PATTERN_ROOM_TEXT);
 
 impl ReflectError {
     /// What went wrong, in a sentence without the field.
@@ -177,10 +143,6 @@ impl ReflectError {
             Self::NoDefault => "the type has no starting value to create an item from",
             Self::DuplicateField => "the field is given twice",
             Self::UnexpectedEvent => "the value is not where a value of this shape can be",
-            Self::PatternUnsupported => {
-                "the pattern of the field is outside the subset the reflection checks"
-            }
-            Self::PatternTooComplex => TOO_COMPLEX.as_str(),
         }
     }
 }
@@ -212,8 +174,6 @@ mod tests {
             ReflectError::NoDefault,
             ReflectError::DuplicateField,
             ReflectError::UnexpectedEvent,
-            ReflectError::PatternUnsupported,
-            ReflectError::PatternTooComplex,
         ];
         assert_eq!(all.len(), codes::ALL.len());
         for (error, code) in all.iter().zip(codes::ALL) {
@@ -221,21 +181,5 @@ mod tests {
             assert_eq!(error.code().domain(), "ecs");
             assert!(!error.to_string().is_empty());
         }
-    }
-
-    #[test]
-    fn a_pattern_too_big_names_the_settings_to_raise() {
-        use crate::{PATTERN_INTERVAL_CAPACITY, PATTERN_PROGRAM_CAPACITY};
-        assert_eq!(
-            ReflectError::PatternTooComplex.to_string(),
-            format!(
-                "the pattern of the field is too big for the checker once its repetitions are \
-                 unrolled: this build holds {PATTERN_PROGRAM_CAPACITY} instructions (the build \
-                 setting reflect.pattern.program_capacity, T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY) \
-                 and {PATTERN_INTERVAL_CAPACITY} intervals (reflect.pattern.interval_capacity, \
-                 T3DD_REFLECT_PATTERN_INTERVAL_CAPACITY), which a project may raise; a loop of \
-                 more than 32767 instructions is refused whatever the room"
-            )
-        );
     }
 }

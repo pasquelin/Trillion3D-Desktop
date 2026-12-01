@@ -505,7 +505,7 @@ impl Writer {
                 map.insert("type".to_owned(), Value::from("string"));
                 map.insert("x-t3dd-kind".to_owned(), Value::from(other.label()));
                 if let Some(pattern) = field.and_then(|field| field.pattern) {
-                    map.insert("pattern".to_owned(), Value::from(pattern));
+                    map.insert("pattern".to_owned(), Value::from(pattern.text()));
                 }
                 if is_text_kind(other) && trust.contains(FieldFlags::UNTRUSTED) {
                     map.insert("x-t3dd-untrusted".to_owned(), Value::from(true));

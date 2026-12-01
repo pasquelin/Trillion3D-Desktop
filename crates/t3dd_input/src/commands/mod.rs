@@ -265,6 +265,7 @@ mod tests {
             .iter()
             .find(|desc| desc.name == field)
             .and_then(|desc| desc.pattern)
+            .map(|pattern| pattern.text())
             .and_then(|pattern| pattern.strip_prefix("^("))
             .and_then(|pattern| pattern.strip_suffix(")$"))
             .map(|names| names.split('|').collect())
