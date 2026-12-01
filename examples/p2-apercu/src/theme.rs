@@ -82,8 +82,10 @@ pub(crate) const RADIUS_SMALL: f64 = 4.0;
 pub(crate) const RADIUS_MIDDLE: f64 = 6.0;
 pub(crate) const RADIUS_LARGE: f64 = 10.0;
 
-/// The colour of the one button that creates (the « + » of the rail), and of the text on it.
+/// The colour of the one button that creates (the « + » of the rail), under the pointer or held,
+/// and of the text on it.
 pub(crate) const CREATE: Pixel = rgb(0x12, 0xb6, 0x00);
+pub(crate) const CREATE_HOVER: Pixel = rgb(0x0e, 0x92, 0x00);
 pub(crate) const CREATE_CONTENT: Pixel = rgb(0x12, 0x18, 0x0f);
 
 /// The tints of the kinds, carried by their icons alone (§2.4): 3D and scenes, the files of
@@ -129,6 +131,10 @@ pub(crate) const WINDOW_BUTTONS: f64 = 78.0;
 pub(crate) const RAIL: f64 = 48.0;
 pub(crate) const RAIL_BUTTON: f64 = 36.0;
 pub(crate) const RAIL_ICON: f64 = 22.0;
+/// A rail: the room at its top and at its bottom, the space between two of its buttons, the room
+/// at each side of the rule after the first button of its top group besides that space, and the
+/// share of a button the rule spans.
+pub(crate) const RAIL_SPACES: (f64, f64, f64, f64) = (6.0, 8.0, 4.0, 0.8);
 /// The columns: the left one, the right one; the height of the low zone.
 pub(crate) const LEFT_COLUMN: f64 = 320.0;
 pub(crate) const RIGHT_COLUMN: f64 = 460.0;

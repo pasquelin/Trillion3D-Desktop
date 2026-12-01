@@ -629,79 +629,129 @@ pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: 
             ..Tool::default()
         },
     };
-    let button = paint.p(theme::RAIL_BUTTON);
+    let lay = RailLay::new(paint.scale);
     // It opens what File › New… opens, the one window that makes a project or a document: the
     // same gesture as that row of the menu.
-    let create = Rect::new(left.x + (left.width - button) / 2, left.y, button, button);
+    let create = lay.top(left, 0);
     let new = Hit::Act(Action::Window(WindowKind::NewDocument, true));
     paint.note(create, new);
     let ground = if paint.ui.look(new) == crate::ui::Look::Resting {
         theme::CREATE
     } else {
-        theme::SUCCESS
+        theme::CREATE_HOVER
     };
     paint.round(create, theme::RADIUS_MIDDLE, ground);
     paint.icon_in(Icon::Plus, create, theme::RAIL_ICON, theme::CREATE_CONTENT);
-    let gap = paint.p(theme::GAP);
-    column(
-        paint,
-        left,
-        create.bottom() + gap * 2,
-        &[
-            panel(PanelId::Palette, Icon::Create),
-            panel(PanelId::Generation, Icon::Sparkle),
-        ],
-        false,
-    );
-    column(
-        paint,
-        left,
-        left.bottom(),
-        &[
-            panel(PanelId::Files, Icon::Files),
-            panel(PanelId::Library, Icon::Library),
-        ],
-        true,
-    );
-    column(
-        paint,
-        right,
-        right.y,
-        &[
-            panel(PanelId::SceneTree, Icon::Tree),
-            panel(PanelId::Properties, Icon::Properties),
-            panel(PanelId::Quality, Icon::Gauge),
-            panel(PanelId::GameMode, Icon::Gamepad),
-        ],
-        false,
-    );
-    column(
-        paint,
-        right,
-        right.bottom(),
-        &[
-            panel(PanelId::Log, Icon::Log),
-            panel(PanelId::Problems, Icon::Alert),
-            panel(PanelId::History, Icon::History),
-        ],
-        true,
-    );
+    let left_top = [
+        panel(PanelId::Palette, Icon::Create),
+        panel(PanelId::Generation, Icon::Sparkle),
+    ];
+    for (rank, entry) in (1..).zip(&left_top) {
+        paint.tool(
+            lay.top(left, rank),
+            entry.hit,
+            entry.icon,
+            ToolHost::Rail,
+            entry.tool,
+        );
+    }
+    let right_top = [
+        panel(PanelId::SceneTree, Icon::Tree),
+        panel(PanelId::Properties, Icon::Properties),
+        panel(PanelId::Quality, Icon::Gauge),
+        panel(PanelId::GameMode, Icon::Gamepad),
+    ];
+    for (rank, entry) in (0..).zip(&right_top) {
+        paint.tool(
+            lay.top(right, rank),
+            entry.hit,
+            entry.icon,
+            ToolHost::Rail,
+            entry.tool,
+        );
+    }
+    for rail in [left, right] {
+        let (x, y, width) = lay.rule(rail);
+        paint.rule(x, y, width);
+    }
+    let left_bottom = [
+        panel(PanelId::Files, Icon::Files),
+        panel(PanelId::Library, Icon::Library),
+    ];
+    let right_bottom = [
+        panel(PanelId::Log, Icon::Log),
+        panel(PanelId::Problems, Icon::Alert),
+        panel(PanelId::History, Icon::History),
+    ];
+    for (rail, buttons) in [(left, &left_bottom[..]), (right, &right_bottom[..])] {
+        let count = i64::try_from(buttons.len()).unwrap_or_default();
+        for (rank, entry) in (0..).zip(buttons) {
+            let rect = lay.bottom(rail, (rank, count));
+            paint.tool(rect, entry.hit, entry.icon, ToolHost::Rail, entry.tool);
+        }
+    }
 }
 
-/// Paints `buttons` down the rail `rail` from `y` (up from it when `from_bottom`).
-fn column(paint: &mut Paint<'_>, rail: Rect, y: i64, buttons: &[RailButton], from_bottom: bool) {
-    let button = paint.p(theme::RAIL_BUTTON);
-    let step = button + paint.p(theme::MENU_PADDING);
-    let count = i64::try_from(buttons.len()).unwrap_or_default();
-    let first = if from_bottom { y - count * step } else { y };
-    for (rank, entry) in (0..).zip(buttons) {
-        let rect = Rect::new(
-            rail.x + (rail.width - button) / 2,
-            first + rank * step,
-            button,
-            button,
-        );
-        paint.tool(rect, entry.hit, entry.icon, ToolHost::Rail, entry.tool);
+/// Where the buttons of a rail lie, in pixels: their side, the room at the top and at the bottom
+/// of the rail, the space between two, the room at each side of the rule after the first button
+/// of the top group besides that space, and the width of that rule.
+#[derive(Debug, Clone, Copy)]
+struct RailLay {
+    button: i64,
+    end: i64,
+    gap: i64,
+    rule_room: i64,
+    rule: i64,
+}
+
+impl RailLay {
+    /// The rail at `scale` pixels to the point.
+    fn new(scale: f64) -> Self {
+        let (end, gap, rule_room, share) = theme::RAIL_SPACES;
+        Self {
+            button: theme::px(theme::RAIL_BUTTON, scale),
+            end: theme::px(end, scale),
+            gap: theme::px(gap, scale),
+            rule_room: theme::px(rule_room, scale),
+            rule: theme::px(theme::RAIL_BUTTON * share, scale),
+        }
+    }
+
+    /// The button `rank` of the top group of `rail`, the rule after its first.
+    fn top(self, rail: Rect, rank: i64) -> Rect {
+        let ruled = if rank > 0 {
+            2 * self.rule_room + theme::EDGE_PIXELS + self.gap
+        } else {
+            0
+        };
+        let y = rail.y + self.end + rank * (self.button + self.gap) + ruled;
+        Rect::new(
+            rail.x + (rail.width - self.button) / 2,
+            y,
+            self.button,
+            self.button,
+        )
+    }
+
+    /// The button `rank` of the `count` of the bottom group of `rail`, the last at its bottom.
+    fn bottom(self, rail: Rect, (rank, count): (i64, i64)) -> Rect {
+        let y = rail.bottom() - self.end - (count - rank) * (self.button + self.gap) + self.gap;
+        Rect::new(
+            rail.x + (rail.width - self.button) / 2,
+            y,
+            self.button,
+            self.button,
+        )
+    }
+
+    /// The rule after the first button of the top group of `rail`: its start, its top, its width.
+    fn rule(self, rail: Rect) -> (i64, i64, i64) {
+        let first = self.top(rail, 0);
+        (
+            rail.x + (rail.width - self.rule) / 2,
+            first.bottom() + self.gap + self.rule_room,
+            self.rule,
+        )
     }
 }
 
@@ -891,6 +941,33 @@ mod tests {
         let middle = |top: i64, height: i64| 2 * top + height;
         assert!((middle(button.y, button.height) - middle(line.y, line.height)).abs() <= 1);
         assert!(button.y < rect.y && button.y + button.height > line.y + line.height);
+    }
+
+    #[test]
+    fn a_rail_lays_its_buttons_6_in_8_apart_and_a_rule_after_the_first_as_the_web_editor_s() {
+        // As the web editor measures it at 1440 by 900: the rail from 46, its first button at 52,
+        // the rule 28.8 wide at 100 and 9.6 in, the next button at 113, then one each 44; the last
+        // of its bottom group 6 over its end.
+        let lay = RailLay::new(1.0);
+        let rail = Rect::new(0, 46, 48, 832);
+        let tops: Vec<(i64, i64)> = (0..4)
+            .map(|rank| lay.top(rail, rank))
+            .map(|button| (button.x, button.y))
+            .collect();
+        assert_eq!(tops, [(6, 52), (6, 113), (6, 157), (6, 201)]);
+        assert_eq!(lay.top(rail, 0).width, 36);
+        assert_eq!(lay.rule(rail), (9, 100, 29));
+        let bottoms: Vec<i64> = (0..3).map(|rank| lay.bottom(rail, (rank, 3)).y).collect();
+        assert_eq!(
+            bottoms,
+            [
+                rail.bottom() - 6 - 124,
+                rail.bottom() - 86,
+                rail.bottom() - 42
+            ]
+        );
+        // The « + » under the pointer or held: the darker green of creation.
+        assert_eq!(theme::CREATE_HOVER, crate::canvas::rgb(14, 146, 0));
     }
 
     #[test]
