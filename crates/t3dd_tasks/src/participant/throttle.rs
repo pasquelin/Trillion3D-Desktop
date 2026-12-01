@@ -297,6 +297,13 @@ pub(crate) struct LevelMeasure {
     /// Tests only: a closer is held at its point now.
     #[cfg(test)]
     held_close: AtomicBool,
+    /// Tests only: the pinger of the calibration of the spinning is held once it calibrated,
+    /// before it clears the roles, while this is set.
+    #[cfg(test)]
+    hold_calibration: AtomicBool,
+    /// Tests only: the pinger is held at its point now.
+    #[cfg(test)]
+    held_calibration: AtomicBool,
     /// Not before this instant, in `Nanos`.
     next_try: AtomicU64,
     /// The ratio measured, as bits; with `measured_present`.
@@ -378,6 +385,10 @@ impl Throttle {
                 hold_close: AtomicBool::new(false),
                 #[cfg(test)]
                 held_close: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_calibration: AtomicBool::new(false),
+                #[cfg(test)]
+                held_calibration: AtomicBool::new(false),
                 next_try: AtomicU64::new(0),
                 measured: AtomicU64::new(0),
                 measured_present: AtomicBool::new(false),
@@ -689,6 +700,16 @@ impl Throttle {
         }
     }
 
+    /// Tests only: the point of the pinger between its calibration of the spinning and the
+    /// clearing of the roles (`calibrate`).
+    #[cfg(test)]
+    pub(crate) fn hold_calibration_point(&self) {
+        crate::participant::worker::tests::hold_at_point(
+            &self.level.hold_calibration,
+            &self.level.held_calibration,
+        );
+    }
+
     /// Asks a measure again (a reread changed a fact): it runs when nothing is in flight.
     pub(crate) fn ask_measure(&self, shared: &Shared) {
         if self.measure_needed(shared) {
@@ -873,6 +894,10 @@ impl Throttle {
     pub(crate) fn maybe_launch(&self, shared: &Shared) {
         let level = &self.level;
         if !level.pending.load(Ordering::Acquire) {
+            return;
+        }
+        // The calibration of the spinning first, then the measure, never together.
+        if shared.calibration_roles.load(Ordering::Acquire) != 0 {
             return;
         }
         let now = shared.clock.now();
@@ -1097,15 +1122,18 @@ mod tests {
 
 #[cfg(test)]
 mod measure_tests {
-    use core::sync::atomic::Ordering;
+    use core::sync::atomic::{AtomicBool, Ordering};
     use core::time::Duration;
+    use std::sync::{Arc, Mutex};
 
     use t3dd_base::NanoDuration;
 
     use super::lock;
+    use crate::fixed::TaskTraits;
     use crate::participant::worker::tests::until;
-    use crate::participant::{Scheduler, SchedulerConfig, TaskError, given_machine};
-    use crate::threads::NoThreads;
+    use crate::participant::{Count, Scheduler, SchedulerConfig, TaskError, given_machine};
+    use crate::queue::Band;
+    use crate::threads::{NativeThreads, NoThreads, ThreadProvider};
 
     /// A scheduler without threads on two levels, whose measures last `window`. The window is
     /// given to the measure itself, after the start: a window of no length, or longer than
@@ -1410,6 +1438,131 @@ mod measure_tests {
         assert!(
             report.started_ns.is_some() && report.ended_ns.is_some(),
             "{report:?}"
+        );
+        Ok(())
+    }
+
+    /// The threads of the system, each body held until `go`; whether the caller may block is
+    /// given.
+    struct HeldThreads {
+        go: Arc<AtomicBool>,
+        caller_may_block: bool,
+    }
+
+    impl ThreadProvider for HeldThreads {
+        fn spawn(
+            &self,
+            name: &str,
+            stack_bytes: usize,
+            body: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), TaskError> {
+            let go = Arc::clone(&self.go);
+            NativeThreads.spawn(
+                name,
+                stack_bytes,
+                Box::new(move || {
+                    // Past the bound, the body runs anyway: a worker held for good would hold
+                    // the stop that ends the test.
+                    let _ = until(|| go.load(Ordering::Acquire));
+                    body();
+                }),
+            )
+        }
+
+        fn max_threads(&self) -> u32 {
+            NativeThreads.max_threads()
+        }
+
+        fn caller_may_block(&self) -> bool {
+            self.caller_may_block
+        }
+    }
+
+    /// Two workers of frame, none of service, the probe on (it is by default).
+    fn two_of_frame() -> SchedulerConfig {
+        SchedulerConfig {
+            frame_workers: Count::Set(2),
+            service_workers: Count::Set(0),
+            ..SchedulerConfig::default()
+        }
+    }
+
+    /// A task of a first scheduler starts a second, on two levels without their capacities, the
+    /// probe on, whose workers are held until the start returned: the start waits for none of
+    /// them and returns; the measure of the ratio is asked, then played by the workers at rest
+    /// and read, its end said.
+    #[test]
+    fn a_scheduler_started_inside_a_task_returns_and_measures_later() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 2), ("Efficiency", 2)])?;
+        let first = Scheduler::start(&two_of_frame(), &topology)?;
+        let go = Arc::new(AtomicBool::new(false));
+        let started = Arc::new(Mutex::new(None));
+        let (held, noted) = (Arc::clone(&go), Arc::clone(&started));
+        let inner = topology.clone();
+        first.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(move |_| {
+                let provider = HeldThreads {
+                    go: held,
+                    caller_may_block: true,
+                };
+                let second = Scheduler::start_with(&two_of_frame(), &inner, Box::new(provider));
+                if let Ok(mut started) = noted.lock() {
+                    *started = Some(second);
+                }
+            }),
+        )?;
+        assert!(
+            until(|| lock(&started).is_some()),
+            "the start inside a task never returned"
+        );
+        let Some(second) = lock(&started).take() else {
+            panic!("the start was taken");
+        };
+        let second = second?;
+        let report = crate::diagnostics::topology_of(&second).level_measure;
+        go.store(true, Ordering::Release);
+        assert!(report.remeasure_pending, "{report:?}");
+        assert!(
+            until(|| crate::diagnostics::topology_of(&second)
+                .level_measure
+                .ended_ns
+                .is_some()),
+            "the measure was never read"
+        );
+        Ok(())
+    }
+
+    /// A start that did not wait asks the measure while the calibration of the spinning runs
+    /// between its two workers of frame: held between the calibration and the clearing of its
+    /// roles, the pinger keeps the measure from launching — a worker at rest that finds it
+    /// asked does not launch it —; let go, the measure launches.
+    #[test]
+    fn a_measure_asked_at_a_start_that_did_not_wait_never_runs_with_the_calibration()
+    -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 2), ("Efficiency", 2)])?;
+        let go = Arc::new(AtomicBool::new(false));
+        let provider = HeldThreads {
+            go: Arc::clone(&go),
+            caller_may_block: false,
+        };
+        let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        let level = &throttle.level;
+        assert!(throttle.remeasure_pending(), "the start asked no measure");
+        level.hold_calibration.store(true, Ordering::Release);
+        go.store(true, Ordering::Release);
+        let held = until(|| level.held_calibration.load(Ordering::Acquire));
+        throttle.maybe_launch(shared);
+        let launched_held = lock(&level.report).launched;
+        level.hold_calibration.store(false, Ordering::Release);
+        assert!(held, "the pinger never came to its point");
+        assert_eq!(launched_held, 0, "the measure ran with the calibration");
+        assert!(
+            until(|| lock(&level.report).launched > 0),
+            "the measure never launched"
         );
         Ok(())
     }

@@ -565,6 +565,8 @@ pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
         shared.rules.fallback_percentile,
         shared.rules.max_duration,
     );
+    #[cfg(test)]
+    shared.throttle.hold_calibration_point();
     shared.calibration_roles.store(0, Ordering::Release);
     wake_waiter(shared);
 }
@@ -801,7 +803,13 @@ impl Scheduler {
             .filter(|place| shared.slots[*place].occupant() == Occupant::FrameWorker)
             .collect();
         let started = u32::try_from(frame.len()).unwrap_or(u32::MAX);
-        if shared.provider.caller_may_block() {
+        // The start waits as any wait of the scheduler: never inside a task nor on a worker,
+        // where it waits for none of its workers and leaves the calibration and the measure to
+        // them, at rest.
+        let may_block = shared.provider.caller_may_block();
+        let refused = may_block && super::caller::refuse_wait(None).is_err();
+        let may_wait = may_block && !refused;
+        if may_wait {
             park_until(|| shared.ready.load(Ordering::Acquire) >= started);
         }
         let calibrating = frame.len() > 1 && shared.rules.round_trips > 0;
@@ -815,16 +823,27 @@ impl Scheduler {
         for place in &workers {
             super::unpark_participant(shared, *place);
         }
-        if calibrating && shared.provider.caller_may_block() {
+        if calibrating && may_wait {
             park_until(|| shared.calibration_roles.load(Ordering::Acquire) == 0);
         }
         shared.throttle.calibrate_length(shared);
         shared.throttle.refresh_factor(shared);
         shared.throttle.reserve_places();
-        if !workers.is_empty()
-            && shared.provider.caller_may_block()
-            && shared.throttle.measure_needed(shared)
-        {
+        if refused {
+            t3dd_journal::journal!(
+                info,
+                "task",
+                "the scheduler starts from a task or on a worker: it waits for none of its workers; the spinning is calibrated and the ratio of the levels measured later, at rest"
+            );
+        }
+        if workers.is_empty() {
+            return;
+        }
+        if !may_wait {
+            // Asked, never played here: a worker of frame at rest launches it once the
+            // calibration of the spinning ended, never with it.
+            shared.throttle.ask_measure(shared);
+        } else if shared.throttle.measure_needed(shared) {
             let wanted = level_ratio_participants(&lock(&shared.topology)).count;
             let joining = u32::try_from(workers.len() + 1).unwrap_or(u32::MAX);
             // This thread reads the measure itself: never a worker of a low class kept off the

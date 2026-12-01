@@ -406,3 +406,39 @@ fn a_stop_without_wait_says_it_once() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }
+
+/// The lines of the journal a start without a wait wrote so far.
+fn start_lines() -> usize {
+    journal_lines("starts from a task or on a worker")
+}
+
+/// The start of a scheduler inside a task of another waits for none of its workers and says it
+/// once in the journal, at the level `info`.
+#[test]
+fn a_start_without_wait_says_it_once() {
+    within(|| {
+        let _alone = alone();
+        let before = start_lines();
+        let (first, bodies) = counted(&workers(1, 0))?;
+        let started = Arc::new(Mutex::new(None));
+        let noted = Arc::clone(&started);
+        first.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(move |_| {
+                let second = Scheduler::start(&workers(2, 0), &one_level(8));
+                if let Ok(mut started) = noted.lock() {
+                    *started = Some(second.map(|second| second.worker_counts().frame));
+                }
+            }),
+        )?;
+        let read = || started.lock().ok().and_then(|started| *started);
+        assert!(until(|| read().is_some()), "the start never returned");
+        assert_eq!(read(), Some(Ok(2)));
+        assert_eq!(start_lines(), before + 1);
+        drop(first);
+        assert!(bodies.all_ended(), "a thread of the scheduler never ended");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
