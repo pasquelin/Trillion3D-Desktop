@@ -1,12 +1,14 @@
 //! The entry point of a host, in the form B (docs/design/commandes.md §3.1.1, §5): one thread
 //! and its loop of `mio`, for every connection.
 //!
-//! [`Endpoint::open`] makes the private folder, draws the token, opens the socket and writes
-//! the announcement; nothing serves yet, and no thread is made. [`Endpoint::serve`] runs the
-//! loop on the thread that calls it — the dedicated thread the module asks of the scheduler —
-//! until [`EndpointHandle::stop`]; then every connection is closed and every file of the host
-//! removed. At rest the thread sleeps in the wait of the system: no wake at a period, no
-//! timer; it wakes for a connection, a message, the waker the frame calls when envelopes wait
+//! [`Endpoint::open`] borrows the loop of the doorbell, makes the private folder, draws the
+//! token, opens the socket and writes the announcement; nothing serves yet, and no thread is
+//! made. [`Endpoint::serve`] runs the loop on the thread that calls it — the dedicated thread
+//! the module asks of the scheduler — until [`EndpointHandle::stop`]; then every connection is
+//! closed, every file of the host removed, and the loop given back to the doorbell. A
+//! connection takes the number of its source from the registry when it greets. At rest the
+//! thread sleeps in the wait of the system: no wake at a period, no timer; it wakes for a
+//! connection, a message, the doorbell the frame rings when envelopes wait
 //! (`OutboundWaker`), the nearest deadline of a wait of a connection, the deadline of an
 //! answer a client leaves unread, the deadline of a greeting not come yet — the one
 //! deadline a connection bears before it greets, gone once it greeted —, the nearest
@@ -30,15 +32,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use mio::net::{TcpListener, TcpStream};
-use mio::{Events, Interest, Poll, Token, Waker};
+use mio::{Events, Interest, Token, Waker};
 use t3dd_base::{ErrorMessage, MessageArgs, MessageTemplate, TrackId};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandError, Envelope,
-    InvocationId, JsonMeasure, NearestWait, OutboundWaker, Registry, Status,
-    codes as command_codes,
+    InvocationId, JsonMeasure, NearestWait, Registry, Status, codes as command_codes,
 };
 
 use crate::announce::{AnnouncedTransport, HostAnnouncement};
+use crate::doorbell::{LentLoop, LinkDoorbell, WAKE, ring};
 use crate::error::LinkError;
 use crate::private::{self, HostFiles, MadeFiles};
 use crate::settings::{LinkSettings, LocalTransport};
@@ -48,8 +50,6 @@ use crate::wire::{self, CallHeader, Hello, ToHost, WIRE, WireFault};
 
 /// Fixed (structure): the token of the listening socket in the loop.
 const LISTENER: Token = Token(0);
-/// Fixed (structure): the token of the waker in the loop.
-const WAKE: Token = Token(1);
 /// Fixed (structure): the token of the first connection; the others follow it.
 const FIRST_CONNECTION: usize = 2;
 /// Fixed (structure): the sockets a place of connection holds in the loop at most: its
@@ -122,7 +122,8 @@ pub struct EndpointStatus {
 
 /// What the loop and its handles share.
 struct Shared {
-    waker: Waker,
+    /// The waker of the doorbell the loop is borrowed from.
+    waker: Arc<Waker>,
     stopping: AtomicBool,
     /// The copies of `link.*` posted so far.
     posts: AtomicU64,
@@ -133,14 +134,7 @@ struct Shared {
 
 impl Shared {
     fn wake(&self) {
-        if let Err(error) = self.waker.wake() {
-            t3dd_journal::journal!(
-                warn,
-                crate::CHANNEL,
-                "the entry point could not be woken: {}",
-                error.to_string().as_str()
-            );
-        }
+        ring(&self.waker);
     }
 }
 
@@ -166,12 +160,6 @@ impl EndpointHandle {
         self.0.wake();
     }
 
-    /// The waker the frame calls when envelopes wait for the endpoint, to install in the
-    /// registry (`Registry::set_waker`): one call to the system, no lock, no allocation.
-    pub fn outbound_waker(&self) -> Box<dyn OutboundWaker> {
-        Box::new(LinkWaker(Arc::clone(&self.0)))
-    }
-
     /// The counters, now.
     pub fn status(&self) -> EndpointStatus {
         let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
@@ -188,15 +176,6 @@ impl EndpointHandle {
             greetings_late: read(&counters.greetings_late),
             greetings_displaced: read(&counters.greetings_displaced),
         }
-    }
-}
-
-/// The waker of the frame: `mio::Waker::wake`, one call to the system.
-struct LinkWaker(Arc<Shared>);
-
-impl OutboundWaker for LinkWaker {
-    fn wake(&self) {
-        self.0.wake();
     }
 }
 
@@ -542,7 +521,6 @@ impl Connection {
 /// An endpoint open, not serving yet.
 pub struct Endpoint {
     registry: Arc<Registry>,
-    poll: Poll,
     listener: Listener,
     shared: Arc<Shared>,
     token: SessionToken,
@@ -553,8 +531,6 @@ pub struct Endpoint {
     ceilings: BufferCeilings,
     /// The user a peer must be; `None` on the loopback of TCP.
     expected_user: Option<u32>,
-    /// The number the next source takes.
-    next_source: u32,
     /// The system refused an acceptance: the connections that wait are accepted at the next
     /// wake.
     accept_again: bool,
@@ -569,28 +545,31 @@ pub struct Endpoint {
     /// The acceptances a test has the system refuse, the connections left in its queue.
     #[cfg(all(test, unix))]
     accepts_to_refuse: u32,
+    /// The loop borrowed from the doorbell: declared after the sockets, so that they leave it
+    /// first; given back as it drops.
+    poll: LentLoop,
     /// The files it made, removed when it goes: declared last, so that the sockets close first.
     _files: MadeFiles,
 }
 
 impl Endpoint {
-    /// Opens the entry point of `registry`: the private folder of `link.socket_dir`, the token,
-    /// the socket of `link.local_transport`, the announcement of `host`. Its connections take
-    /// the numbers of source from `first_source` on. Nothing serves until [`Endpoint::serve`],
-    /// and no thread is made.
+    /// Opens the entry point of `registry`: borrows the loop of `doorbell`, then makes the
+    /// private folder of `link.socket_dir`, the token, the socket of `link.local_transport`, the
+    /// announcement of `host`. Its connections take the numbers of their sources from the
+    /// registry. Nothing serves until [`Endpoint::serve`], and no thread is made; an opening that
+    /// fails gives the loop back.
+    ///
+    /// # Errors
+    ///
+    /// `module.earlier_thread_alive` while a life before still holds the loop; the codes of
+    /// the private folder, the token and the socket otherwise.
     pub fn open(
         registry: Arc<Registry>,
         settings: &LinkSettings,
         host: &HostDescription,
-        first_source: u32,
+        doorbell: &LinkDoorbell,
     ) -> Result<Self, LinkError> {
-        Self::open_in(
-            registry,
-            settings,
-            host,
-            first_source,
-            private::fallback_root(),
-        )
+        Self::open_in(registry, settings, host, doorbell, private::fallback_root())
     }
 
     /// [`Endpoint::open`], the fallback folder made under `fallback_root`.
@@ -598,9 +577,10 @@ impl Endpoint {
         registry: Arc<Registry>,
         settings: &LinkSettings,
         host: &HostDescription,
-        first_source: u32,
+        doorbell: &LinkDoorbell,
         fallback_root: &Path,
     ) -> Result<Self, LinkError> {
+        let (poll, waker) = doorbell.lend()?;
         let pid = std::process::id();
         let unix_wanted = settings.local_transport() != LocalTransport::Tcp;
         let fits = |path: &Path| !unix_wanted || socket_fits(path);
@@ -610,7 +590,6 @@ impl Endpoint {
         let token = SessionToken::draw().map_err(|_| LinkError::NoRandom)?;
         private::write_private_file(&files.token, token.to_text().as_bytes())?;
         made.made(files.token.clone());
-        let poll = Poll::new().map_err(LinkError::io("making the loop of the entry point"))?;
         let (mut listener, transport) = listen(settings.local_transport(), &files, &mut made)?;
         match &mut listener {
             #[cfg(unix)]
@@ -624,8 +603,6 @@ impl Endpoint {
             }
         }
         .map_err(LinkError::io("listening in the loop"))?;
-        let waker = Waker::new(poll.registry(), WAKE)
-            .map_err(LinkError::io("making the waker of the entry point"))?;
         let expected_user = match &listener {
             #[cfg(unix)]
             Listener::Unix(_) => Some(system::our_user()),
@@ -644,7 +621,6 @@ impl Endpoint {
         made.made(files.announcement.clone());
         Ok(Self {
             registry,
-            poll,
             listener,
             shared: Arc::new(Shared {
                 waker,
@@ -659,7 +635,6 @@ impl Endpoint {
             posts_taken: 0,
             ceilings: system::buffer_ceilings(),
             expected_user,
-            next_source: first_source,
             accept_again: false,
             connections: Vec::new(),
             retired: VecDeque::new(),
@@ -667,6 +642,7 @@ impl Endpoint {
             drains_started: 0,
             #[cfg(all(test, unix))]
             accepts_to_refuse: 0,
+            poll,
             _files: made,
         })
     }
@@ -688,8 +664,13 @@ impl Endpoint {
     }
 
     /// Serves on the calling thread until [`EndpointHandle::stop`]: then every connection is
-    /// closed, every source given back to the registry, every file of the host removed. An
-    /// error of the wait of the system ends it the same way, and is given back.
+    /// closed, every source given back to the registry, every file of the host removed, and the
+    /// loop given back to its doorbell, once for this life. An error of the wait of the system
+    /// ends it the same way, and is given back.
+    ///
+    /// # Errors
+    ///
+    /// The wait of the system failed (`command.io_failed`).
     pub fn serve(mut self) -> Result<(), LinkError> {
         // Taken once, for the most places the setting admits, whatever is set after: a burst is
         // read in one turn.
@@ -1398,8 +1379,9 @@ impl Endpoint {
                 source
             }
             None => {
-                let number = self.next_source;
-                let Some(next) = number.checked_add(1) else {
+                // The registry gives the numbers of every source living, once each: one call
+                // per new greeting, out of any image.
+                let Some(number) = self.registry.take_source_number() else {
                     connection.refuse(
                         None,
                         command_codes::LIMIT_EXCEEDED,
@@ -1408,7 +1390,6 @@ impl Endpoint {
                     );
                     return;
                 };
-                self.next_source = next;
                 let kind = if hello.terminal {
                     AuthorKind::Person
                 } else {

@@ -251,8 +251,128 @@ fn a_refused_acceptance_is_taken_again_at_the_next_wake() -> Outcome {
     assert_eq!(stepped.endpoint.greeted(), 0);
     assert_eq!(stepped.endpoint.next_timeout(start), None);
     // Whatever wakes the loop next accepts it, no new connection needed.
-    stepped.endpoint.handle().outbound_waker().wake();
+    stepped.doorbell.waker().wake();
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     assert!(welcomed(&mut raw).is_ok());
+    Ok(())
+}
+
+/// A connection takes the number of its source from the registry when it greets, the one
+/// authority over the numbers of the sources living: never a number another source of the
+/// process took, and a source taken back keeps its own.
+#[test]
+fn a_connection_takes_its_number_from_the_registry() -> Outcome {
+    let registry = registry()?;
+    let before = registry
+        .take_source_number()
+        .ok_or("the registry gives a number")?;
+    let served = serve_with(Arc::clone(&registry), LinkSettings::default(), |_| {})?;
+    let mut first = served.raw()?;
+    send_raw(&mut first, &hello(&served.token))?;
+    let (number, resumed) = welcomed(&mut first)?;
+    assert!(!resumed);
+    assert_eq!(number, before + 1, "the next number of the registry");
+    let mut second = served.raw()?;
+    send_raw(&mut second, &hello(&served.token))?;
+    assert_eq!(welcomed(&mut second)?.0, number + 1);
+    let after = registry
+        .take_source_number()
+        .ok_or("the registry gives a number")?;
+    assert_eq!(after, number + 2, "no number given twice");
+    // The first comes back on its source: it keeps its number, and takes none.
+    drop(first);
+    let mut back = served.raw()?;
+    send_raw(&mut back, &hello_with(&served.token, Some(number)))?;
+    assert_eq!(welcomed(&mut back)?, (number, true));
+    let last = registry
+        .take_source_number()
+        .ok_or("the registry gives a number")?;
+    assert_eq!(last, after + 1, "a source taken back takes no number");
+    Ok(())
+}
+
+/// The loop of a doorbell is lent to one life of the endpoint at a time and comes back as the
+/// life ends, whatever ends it: an opening that fails, a life served and stopped. Its waker is
+/// installed once in a registry; a registry that holds another refuses it.
+#[test]
+fn a_doorbell_lends_its_loop_to_one_life_at_a_time() -> Outcome {
+    let registry = registry()?;
+    let doorbell = LinkDoorbell::new()?;
+    doorbell.install_in(&registry)?;
+    assert!(doorbell.is_installed());
+    // Installed again: nothing to do.
+    doorbell.install_in(&registry)?;
+    // Another doorbell finds the waker taken.
+    let other = LinkDoorbell::new()?;
+    assert_eq!(
+        other
+            .install_in(&registry)
+            .map_err(|error| error.code())
+            .err(),
+        Some(crate::codes::WAKER_TAKEN)
+    );
+    assert!(!other.is_installed());
+    let scratch = Scratch::new(&format!("e{}", FOLDERS.fetch_add(1, Ordering::Relaxed)))?;
+    let settings = LinkSettings {
+        socket_dir: scratch
+            .0
+            .join(crate::ENGINE_SUBDIR)
+            .to_str()
+            .ok_or("the temporary folder is not text")?
+            .to_owned(),
+        ..LinkSettings::default()
+    };
+    let description = HostDescription {
+        kind: "game".to_owned(),
+        project: "demo".to_owned(),
+    };
+    let open = |doorbell: &LinkDoorbell| {
+        Endpoint::open_in(
+            Arc::clone(&registry),
+            &settings,
+            &description,
+            doorbell,
+            &scratch.0,
+        )
+    };
+    let endpoint = open(&doorbell)?;
+    assert!(!doorbell.is_home());
+    // A second life while the first holds the loop is refused.
+    assert_eq!(
+        open(&doorbell)
+            .map(|_| ())
+            .map_err(|error| error.code())
+            .err(),
+        Some(t3dd_module::codes::EARLIER_THREAD_ALIVE)
+    );
+    let handle = endpoint.handle();
+    let thread = std::thread::spawn(move || endpoint.serve());
+    handle.stop();
+    thread.join().map_err(|_| "the loop panicked")??;
+    assert!(doorbell.is_home(), "the life served gave its loop back");
+    // An opening that fails gives the loop back too.
+    let unsafe_dir = LinkSettings {
+        socket_dir: String::from("/"),
+        ..settings.clone()
+    };
+    let refused = Endpoint::open_in(
+        Arc::clone(&registry),
+        &unsafe_dir,
+        &description,
+        &doorbell,
+        &scratch.0,
+    );
+    assert_eq!(
+        refused.map(|_| ()).map_err(|error| error.code()).err(),
+        Some(crate::codes::UNSAFE_DIR)
+    );
+    assert!(
+        doorbell.is_home(),
+        "the opening that failed gave its loop back"
+    );
+    // The next life borrows it and serves.
+    let again = open(&doorbell)?;
+    drop(again);
+    assert!(doorbell.is_home());
     Ok(())
 }

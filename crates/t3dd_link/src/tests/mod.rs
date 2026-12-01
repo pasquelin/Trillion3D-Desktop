@@ -19,13 +19,14 @@ use crate::private::Scratch;
 use crate::wire::{self, Hello, ToClient, WIRE};
 use crate::{
     AnnouncedTransport, ClientCall, ClientIdentity, Endpoint, EndpointHandle, HostAnnouncement,
-    HostDescription, LinkClient, LinkError, LinkSettings, SessionToken,
+    HostDescription, LinkClient, LinkDoorbell, LinkError, LinkSettings, SessionToken,
 };
 
 mod answer;
 mod client;
 mod greeting;
 mod loopback;
+mod module;
 mod probe;
 mod resume;
 mod slow;
@@ -82,6 +83,8 @@ struct Served {
     thread: Option<JoinHandle<Result<(), LinkError>>>,
     announcement: HostAnnouncement,
     token: SessionToken,
+    /// The doorbell the loop is borrowed from.
+    _doorbell: LinkDoorbell,
     // Declared last: the folder goes once the endpoint stopped.
     _scratch: Scratch,
 }
@@ -136,12 +139,17 @@ fn raw(announcement: &HostAnnouncement) -> Result<UnixStream, Box<dyn Error>> {
     }
 }
 
+/// An endpoint opened for a test: the doorbell its loop is borrowed from, and the folder of the
+/// test, which goes with it.
+struct Opened {
+    endpoint: Endpoint,
+    doorbell: LinkDoorbell,
+    scratch: Scratch,
+}
+
 /// Opens an endpoint of `registry` with `settings`, its folder set to one of the test's own,
-/// which goes with the test.
-fn open(
-    registry: Arc<Registry>,
-    mut settings: LinkSettings,
-) -> Result<(Endpoint, Scratch), Box<dyn Error>> {
+/// its loop borrowed from a doorbell of its own, whose waker the registry holds.
+fn open(registry: Arc<Registry>, mut settings: LinkSettings) -> Result<Opened, Box<dyn Error>> {
     let scratch = Scratch::new(&format!("e{}", FOLDERS.fetch_add(1, Ordering::Relaxed)))?;
     settings.socket_dir = scratch
         .0
@@ -153,8 +161,14 @@ fn open(
         kind: "game".to_owned(),
         project: "demo".to_owned(),
     };
-    let endpoint = Endpoint::open_in(registry, &settings, &description, 1, &scratch.0)?;
-    Ok((endpoint, scratch))
+    let doorbell = LinkDoorbell::new()?;
+    doorbell.install_in(&registry)?;
+    let endpoint = Endpoint::open_in(registry, &settings, &description, &doorbell, &scratch.0)?;
+    Ok(Opened {
+        endpoint,
+        doorbell,
+        scratch,
+    })
 }
 
 /// Serves `registry` with `settings` (its folder set to one of the test's own), after `adjust`
@@ -164,12 +178,13 @@ fn serve_with(
     settings: LinkSettings,
     adjust: impl FnOnce(&mut Endpoint),
 ) -> Result<Served, Box<dyn Error>> {
-    let (mut endpoint, scratch) = open(Arc::clone(&registry), settings)?;
+    let Opened {
+        mut endpoint,
+        doorbell,
+        scratch,
+    } = open(registry, settings)?;
     adjust(&mut endpoint);
     let handle = endpoint.handle();
-    if !registry.set_waker(handle.outbound_waker()) {
-        return Err("the registry of the test woke another endpoint".into());
-    }
     let announcement = endpoint.announcement().clone();
     let token = announcement.read_token()?;
     let thread = std::thread::Builder::new()
@@ -180,6 +195,7 @@ fn serve_with(
         thread: Some(thread),
         announcement,
         token,
+        _doorbell: doorbell,
         _scratch: scratch,
     })
 }
@@ -190,6 +206,9 @@ struct Stepped {
     endpoint: Endpoint,
     events: mio::Events,
     token: SessionToken,
+    /// The doorbell the loop is borrowed from: what another thread of the test rings to end
+    /// the wait of a turn.
+    doorbell: LinkDoorbell,
     // Declared last: the folder goes once the endpoint is gone.
     _scratch: Scratch,
 }
@@ -202,12 +221,17 @@ impl Stepped {
 
     /// An endpoint of `registry` with `settings`, not served.
     fn open_on(registry: Arc<Registry>, settings: LinkSettings) -> Result<Self, Box<dyn Error>> {
-        let (endpoint, scratch) = open(registry, settings)?;
+        let Opened {
+            endpoint,
+            doorbell,
+            scratch,
+        } = open(registry, settings)?;
         let token = endpoint.announcement().read_token()?;
         Ok(Self {
             endpoint,
             events: mio::Events::with_capacity(EVENTS_OF_A_TURN),
             token,
+            doorbell,
             _scratch: scratch,
         })
     }
@@ -557,7 +581,7 @@ fn while_turning_watched<T: Send + 'static>(
     let thread = {
         let done = Arc::clone(&done);
         let mut raw = raw.try_clone()?;
-        let waker = stepped.endpoint.handle().outbound_waker();
+        let waker = stepped.doorbell.waker();
         std::thread::spawn(move || {
             let outcome = exchange(&mut raw);
             done.store(true, Ordering::Release);
