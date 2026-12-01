@@ -85,9 +85,9 @@ pub(crate) fn run_pooled(
             None
         }
     });
-    // The slot ends as `end` falls: a child of a node whose panic was caught returned, its
-    // panic being its node's.
+    // A child of a node whose panic was caught returned: its panic is its node's.
     end.returned = true;
+    end_task(shared, slot);
     panicked
 }
 
@@ -162,27 +162,58 @@ impl Drop for RunningMark<'_> {
     }
 }
 
-/// The place of a blocking task (`task.service.max_blocking`), given back as the task ends,
-/// whatever way it leaves: returned, or unwound by a panic. Atomic operations only.
+/// Gives back the blocking place (`task.service.max_blocking`) a task held, if it held one.
+#[inline]
+fn give_blocking_place_back(shared: &Shared, held: bool) {
+    if held {
+        shared.running_blocking.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// The place of a blocking task, given back as the task ends, whatever way it leaves: on the
+/// return by the code after it, which marks the guard `returned`; unwound by a panic, by the
+/// guard as it falls, out of line, off the path of a task that returns. Atomic operations only.
 struct BlockingPlace<'a> {
     shared: &'a Shared,
-    /// Whether the task holds a blocking place.
-    held: bool,
+    /// Whether the task holds a blocking place: read where the task found says it, never
+    /// copied ahead.
+    held: &'a bool,
+    /// Whether the task returned.
+    returned: bool,
+}
+
+/// A blocking task was unwound by a panic: its place is given back. Given values, not the
+/// guard, so that the guard is never stored for it.
+#[cold]
+#[inline(never)]
+fn blocking_task_unwound(shared: &Shared, held: bool) {
+    give_blocking_place_back(shared, held);
 }
 
 impl Drop for BlockingPlace<'_> {
     #[inline]
     fn drop(&mut self) {
-        if self.held {
-            self.shared.running_blocking.fetch_sub(1, Ordering::AcqRel);
+        if !self.returned {
+            blocking_task_unwound(self.shared, *self.held);
         }
     }
 }
 
+/// Ends the task of the reserve in `slot`: its generation moves, its slot goes back to its free
+/// list, its waiter is woken.
+#[inline]
+fn end_task(shared: &Shared, slot: u32) {
+    if let Some(waiter) = shared.pool.finish(slot) {
+        unpark_participant(shared, waiter);
+    }
+}
+
 /// The end of a task of the reserve, whatever way it leaves (§3.24 « 1 bis »): its slot is
-/// given back to its free list, its generation moves, its waiter is woken. Unwound by a panic
-/// (`returned` still false), it first writes in its slot the generation that panicked. Atomic
-/// operations and a wake only: nothing in it can panic during an unwinding.
+/// given back to its free list, its generation moves, its waiter is woken. On the return, by the
+/// code after it, which marks the guard `returned`, so that a task that returns runs what it ran
+/// before; unwound by a panic, by the guard as it falls, out of line, which first writes in the
+/// slot the generation that panicked. Atomic operations and a wake only: nothing in it can
+/// panic during an unwinding.
 struct TaskEnd<'a> {
     shared: &'a Shared,
     slot: u32,
@@ -190,14 +221,21 @@ struct TaskEnd<'a> {
     returned: bool,
 }
 
+/// The task of the reserve in `slot` was unwound by a panic: the generation that panicked is
+/// written, then the task ends. Given values, not the guard, so that the guard is never stored
+/// for it.
+#[cold]
+#[inline(never)]
+fn task_unwound(shared: &Shared, slot: u32) {
+    shared.pool.mark_panicked(slot);
+    end_task(shared, slot);
+}
+
 impl Drop for TaskEnd<'_> {
     #[inline]
     fn drop(&mut self) {
         if !self.returned {
-            self.shared.pool.mark_panicked(self.slot);
-        }
-        if let Some(waiter) = self.shared.pool.finish(self.slot) {
-            unpark_participant(self.shared, waiter);
+            task_unwound(self.shared, self.slot);
         }
     }
 }
@@ -265,9 +303,10 @@ pub(crate) fn run_found(
     }
     let slot = &shared.slots[place];
     // Declared before the mark, so that it falls after it, whatever way the task leaves.
-    let blocking = BlockingPlace {
+    let mut blocking = BlockingPlace {
         shared,
-        held: found.blocking,
+        held: &found.blocking,
+        returned: false,
     };
     slot.state.running.store(
         u8::try_from(found.band.index() + 1).unwrap_or(0),
@@ -302,7 +341,8 @@ pub(crate) fn run_found(
         }
     }
     drop(running);
-    drop(blocking);
+    blocking.returned = true;
+    give_blocking_place_back(shared, found.blocking);
     if shared.counting() {
         slot.counters.add(Counter::tasks_of(found.band), 1);
     }
