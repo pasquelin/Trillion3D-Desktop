@@ -84,6 +84,7 @@ yet).
 | `preview.visibility.set` | the eye of a row of the tree, the switch of the properties, « Masquer l’objet » or « Afficher l’objet » of the menu of a row |
 | `preview.entity_name.set` | F2 on a row of the tree, or « Renommer l’objet » of its menu: its name typed over, kept by Enter or a press elsewhere, left by Escape |
 | `preview.edit.undo`, `.redo` | Cmd+Z, Cmd+Shift+Z |
+| `preview.history.clear` | « Effacer l’historique » in the head of the history (greyed, saying why, while it is empty) |
 | `preview.camera.move`, `.restore` | a drag in the view, the wheel, A D W S Z X; C |
 | `preview.camera_target.set` | Enter on a row of the tree, or « Cadrer la sélection » of its menu: the camera frames its actor |
 | `preview.tool.set` | the tools of the column, V and M |

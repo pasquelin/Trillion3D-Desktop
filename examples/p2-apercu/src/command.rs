@@ -929,6 +929,28 @@ pub mod preview {
         nothing(args)
     }
 
+    /// Forget every step of undo and redo of the scene.
+    ///
+    /// The scene stays as it is, but nothing before can be undone. Refused when there is nothing
+    /// to forget.
+    #[command(name = "preview.history.clear", effect = control, errors = codes::ALL,
+              example(args = "{}"))]
+    fn history_clear(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let history = &mut session(ctx)?.editor.history;
+        if history.depths() == (0, 0) {
+            return Err(refuse(
+                &codes::NOTHING_TO_UNDO,
+                t3dd_base::message!("the history is empty"),
+            ));
+        }
+        history.clear();
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn history_clear_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
     /// Choose a folder of the files of the project.
     #[command(name = "preview.folder.set", effect = control, example(args = r#"{"row": 0}"#))]
     fn folder_set(args: &RowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -1244,6 +1266,8 @@ pub(crate) enum Action {
     LogFilter(u32, u32),
     /// Every line of the log cleared.
     ClearLog,
+    /// Every step of undo and redo forgotten.
+    ClearHistory,
 }
 
 /// The arguments of `entity` and of the colour of red, green and blue `colour`.
@@ -1354,6 +1378,7 @@ impl Action {
                 Box::new(LogFilterArgs { levels, topics }),
             ),
             Self::ClearLog => ("preview.log.clear", none()),
+            Self::ClearHistory => ("preview.history.clear", none()),
         }
     }
 
@@ -1393,6 +1418,7 @@ impl Action {
             Self::Module(..) => Label::ModulesTitle,
             Self::LogFilter(..) => Label::LogFilterHelp,
             Self::ClearLog => Label::LogClear,
+            Self::ClearHistory => Label::HistoryClear,
         }
     }
 }
@@ -2013,6 +2039,7 @@ mod tests {
             Action::Module(0, false),
             Action::LogFilter(0b100, 0b1),
             Action::ClearLog,
+            Action::ClearHistory,
         ] {
             for paused in [false, true] {
                 let (name, _) = action.request(paused);
@@ -2059,6 +2086,36 @@ mod tests {
             "the search, trimmed, in any case"
         );
         assert!(!line.shown((0, 0), "folder"));
+    }
+
+    #[test]
+    fn the_history_is_cleared_by_its_command_which_refuses_when_there_is_nothing_to_clear() {
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let mut play = |action: Action| {
+            let (name, args) = action.request(false);
+            if let Some(refused) = host.call(name, args) {
+                panic!("{name}, refused at once: {:?}", refused.status);
+            }
+            assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
+            let status = host.answer().map(|envelope| envelope.status);
+            (status, session.editor.history.depths())
+        };
+        let (status, depths) = play(Action::CreateBox);
+        assert_eq!((status, depths), (Some(Status::Done), (1, 0)));
+        assert_eq!(play(Action::CreateBox).1, (2, 0));
+        assert_eq!(play(Action::Undo).1, (1, 1), "a step to undo, one to redo");
+        let (status, depths) = play(Action::ClearHistory);
+        assert_eq!(status, Some(Status::Done));
+        assert_eq!(depths, (0, 0), "nothing to undo nor to redo");
+        let (status, _) = play(Action::ClearHistory);
+        assert_ne!(status, Some(Status::Done), "nothing to clear: refused");
     }
 
     #[test]

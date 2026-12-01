@@ -82,6 +82,12 @@ impl History {
         push_bounded(&mut self.done, edit, self.depth);
     }
 
+    /// Every edit forgotten, to undo and to redo; their room is kept.
+    pub(crate) fn clear(&mut self) {
+        self.done.clear();
+        self.undone.clear();
+    }
+
     /// The edit to undo, if any, taken off its pile; once played back, [`History::undone`].
     pub(crate) fn undo(&mut self) -> Option<Edit> {
         self.done.pop()

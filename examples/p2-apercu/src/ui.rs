@@ -171,6 +171,9 @@ pub(crate) enum Hit {
     /// The name of a line of property cut in its column: it does nothing; its tooltip is its
     /// whole name.
     Name(Label),
+    /// A control that cannot be played now, though the engine has it (nothing to clear): it does
+    /// nothing; its tooltip says why.
+    Refused(Label),
 }
 
 /// The places of the faces of the status bar that open a flyout: the generations under way, the
@@ -678,7 +681,8 @@ impl Paint<'_> {
 
     /// The head of the panel `panel` at `head`, the component of a head: its title, its tools,
     /// each playing the piece of the same place in their hits (dim and noted as waiting for the
-    /// engine when it cannot be played), the rule and the button that closes the panel. Where
+    /// engine when it cannot be played, unless its hit says why it is refused), the rule and the
+    /// button that closes the panel. Where
     /// its title ends and where its tools start: the room between is for a bar of the panel.
     pub(crate) fn head(
         &mut self,
@@ -694,7 +698,11 @@ impl Paint<'_> {
             let place = Rect::new(place.x, place.y, place.w, place.h);
             first = first.or(Some(place.x));
             if tool.disabled {
-                self.note_inert(place);
+                // Greyed for now: why, if its hit says it; else the engine has it not yet.
+                match hit {
+                    Hit::Refused(_) => self.note(place, *hit),
+                    _ => self.note_inert(place),
+                }
             } else {
                 self.note(place, *hit);
                 lit = lit.or((self.ui.hovered == Some(*hit)).then_some(index));

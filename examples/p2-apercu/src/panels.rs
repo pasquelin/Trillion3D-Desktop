@@ -403,12 +403,30 @@ pub(crate) fn quality(
     }
 }
 
-/// Paints the steps of undo at `rect` (§3 « Historique d'annulation »): each edit by what it
-/// did, the oldest first, those undone muted; the newest in view.
+/// The tool of the head of the history, `empty` or not: it clears it, or, with nothing to clear,
+/// is greyed and says so.
+fn history_clear(empty: bool) -> (Icon, Hit) {
+    let hit = if empty {
+        Hit::Refused(Label::HistoryClearNone)
+    } else {
+        Hit::Act(Action::ClearHistory)
+    };
+    (Icon::Sweep, hit)
+}
+
+/// Paints the steps of undo at `rect` (§3 « Historique d'annulation »): in its head, the button
+/// that clears it; each edit by what it did, the oldest first, those undone muted; the newest in
+/// view.
 pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::history::History) {
     use crate::history::Edit;
-    let body = paint.panel(rect, (PanelId::History, Label::PanelHistory), false, None);
     let (done, undone) = history.depths();
+    let tool = history_clear(done + undone == 0);
+    let (_, body, _) = band_card(
+        paint,
+        rect,
+        (PanelId::History, Label::PanelHistory),
+        Some(tool),
+    );
     if done + undone == 0 {
         let look = paint.inputs.look;
         let words = paint.word(Label::HistoryEmpty);
@@ -1010,7 +1028,14 @@ fn band_card(
     let look = paint.inputs.look;
     let (head, body) = rect.split_top(crate::widgets::PanelHead::height(&look));
     let (tool, hit) = match tool {
-        Some((icon, hit)) => (crate::widgets::Tool::new(icon), hit),
+        // A tool refused for now is greyed; its bubble says why.
+        Some((icon, hit)) => (
+            crate::widgets::Tool {
+                disabled: matches!(hit, Hit::Refused(_)),
+                ..crate::widgets::Tool::new(icon)
+            },
+            hit,
+        ),
         None => (
             crate::widgets::Tool {
                 disabled: true,
@@ -3041,6 +3066,22 @@ fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_head_of_the_history_clears_it_or_greyed_says_there_is_nothing_to_clear() {
+        assert_eq!(
+            history_clear(false),
+            (Icon::Sweep, Hit::Act(Action::ClearHistory))
+        );
+        assert_eq!(
+            history_clear(true),
+            (Icon::Sweep, Hit::Refused(Label::HistoryClearNone))
+        );
+        assert_eq!(
+            Action::ClearHistory.label().text(Language::French),
+            "Effacer l’historique"
+        );
+    }
 
     #[test]
     fn the_quality_folds_in_the_web_editor_s_sections_the_preset_then_the_groups() {

@@ -3816,7 +3816,7 @@ impl Running {
                 .lists
                 .get(usize::from(place))
                 .map_or(Cursor::Default, widgets::Select::cursor),
-            Hit::Inert(_) => Cursor::NotAllowed,
+            Hit::Inert(_) | Hit::Refused(_) => Cursor::NotAllowed,
             // A name read: the arrow, as the column of names of the web.
             Hit::Name(_) => Cursor::Default,
             Hit::Act(_)
@@ -6537,8 +6537,13 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
             Some(Label::SetHelp),
         ),
         Hit::Act(action @ Action::ClearLog) => (action.label(), None, Some(Label::LogClearHelp)),
+        Hit::Act(action @ Action::ClearHistory) => {
+            (action.label(), None, Some(Label::HistoryClearHelp))
+        }
         Hit::Act(action) => (action.label(), command::shortcut(action), None),
         Hit::Inert(_) => (Label::NotYet, None, None),
+        // A control greyed for now: why.
+        Hit::Refused(why) => (why, None, None),
         // A name cut in its column: its whole name.
         Hit::Name(name) => (name, None, None),
         Hit::Search(_) => (Label::Search, None, None),
@@ -6586,6 +6591,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Home
         | Hit::Status(_)
         | Hit::Inert(_)
+        | Hit::Refused(_)
         | Hit::Name(_) => {}
         Hit::LogShowAll => running.show_all_log(),
         Hit::Fold(fold) => {
@@ -7118,6 +7124,19 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_button_that_clears_the_history_says_what_it_forgets_or_why_it_is_greyed() {
+        let clear = tip_of(Hit::Act(Action::ClearHistory));
+        assert_eq!(
+            clear,
+            Some((Label::HistoryClear, None, Some(Label::HistoryClearHelp)))
+        );
+        assert_eq!(
+            tip_of(Hit::Refused(Label::HistoryClearNone)),
+            Some((Label::HistoryClearNone, None, None))
+        );
+    }
 
     #[test]
     fn a_line_of_the_menu_of_the_tree_says_at_its_right_what_it_does_or_why_it_waits() {
