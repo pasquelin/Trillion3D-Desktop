@@ -1,0 +1,127 @@
+//! The settings of the frame loop (`docs/design/frame.md` §9): every set `frame.*` enters a
+//! registry with its defaults and its scopes, and the blend of the interpolation lasts the
+//! same time on screen at any rate (DEC-224).
+
+use t3dd_base::{HostKind, HostProfile, Rate};
+use t3dd_frame::settings::{FAMILY_KEYS, FrameInterpolationBlendSettings, declare_sets_to_show};
+use t3dd_settings::{Address, Lookup, Scope, SettingValue, SettingsBuilder, SettingsRegistry};
+
+/// A registry of settings with every set `frame.*`, of a host with no family of systems.
+fn frame_registry() -> SettingsRegistry {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    builder.declare_keys(FAMILY_KEYS, &[]);
+    if let Err(error) = declare_sets_to_show(&mut builder) {
+        panic!("the sets frame.* are taken: {error}");
+    }
+    match builder.freeze() {
+        Ok((registry, _)) => registry,
+        Err(error) => panic!("the registry of settings freezes: {error}"),
+    }
+}
+
+#[test]
+fn blend_auto_follows_rate() {
+    let interpolation = FrameInterpolationBlendSettings::default();
+    // The nearest whole number of steps of the duration, at the rates of a display and of the
+    // television: the same time on screen at any rate.
+    for (hz, steps) in [(60, 4), (120, 8), (144, 10), (240, 16)] {
+        assert_eq!(
+            interpolation.ticks_at(Rate::whole(hz)),
+            steps,
+            "at {hz} per second"
+        );
+    }
+    // A rational rate: 67 ms at 24000/1001 per second are 1.6 steps, rounded to 2.
+    assert_eq!(interpolation.ticks_at(Rate::new_const(24_000, 1_001)), 2);
+    // A half rounds up: 125 ms at 4 per second are half a step, one step.
+    let half = FrameInterpolationBlendSettings {
+        blend_span_ms: 125,
+        blend_ticks: None,
+    };
+    assert_eq!(half.ticks_at(Rate::whole(4)), 1);
+    // At least one step, at most the upper bound of the setting.
+    let shortest = FrameInterpolationBlendSettings {
+        blend_span_ms: *FrameInterpolationBlendSettings::BLEND_SPAN_MS_RANGE.start(),
+        blend_ticks: None,
+    };
+    assert_eq!(
+        shortest.ticks_at(Rate::whole(1)),
+        *FrameInterpolationBlendSettings::BLEND_TICKS_RANGE.start()
+    );
+    let longest = FrameInterpolationBlendSettings {
+        blend_span_ms: *FrameInterpolationBlendSettings::BLEND_SPAN_MS_RANGE.end(),
+        blend_ticks: None,
+    };
+    assert_eq!(
+        longest.ticks_at(Rate::whole(1_000)),
+        *FrameInterpolationBlendSettings::BLEND_TICKS_RANGE.end()
+    );
+    // A number of steps the author writes is kept at any rate.
+    let written = FrameInterpolationBlendSettings {
+        blend_ticks: Some(3),
+        ..FrameInterpolationBlendSettings::default()
+    };
+    assert_eq!(written.ticks_at(Rate::whole(240)), 3);
+}
+
+#[test]
+fn frame_settings_declared() {
+    let registry = frame_registry();
+    let index = registry.decl_index();
+    let key = |name: &str| match index.lookup(name) {
+        Lookup::Found { key, .. } => key,
+        _ => panic!("{name} is declared"),
+    };
+    // A setting of each set the crate declares, with the scope it takes effect in.
+    for (name, scope) in [
+        ("frame.clock_mode", Scope::Global),
+        ("frame.time_scale", Scope::Track),
+        ("frame.tracks.limit", Scope::Global),
+        ("frame.pipeline.slots", Scope::Global),
+        ("frame.sim.catchup_span_ms", Scope::Track),
+        ("frame.sim.variable.min_step_fraction", Scope::Track),
+        ("frame.lockstep.substeps", Scope::Track),
+        ("frame.settings.mailbox_slots", Scope::Global),
+        ("frame.clock.external_timeout_periods", Scope::Global),
+        ("frame.output.phase_master", Scope::Global),
+        ("frame.pacing.markers", Scope::Global),
+        ("frame.wait.precision_window", Scope::Global),
+        ("frame.wait.helper_threads", Scope::Global),
+        ("frame.family.quota_weight", Scope::Global),
+        ("frame.reload.max_pause_steps", Scope::Global),
+        ("frame.idle.sleep", Scope::Track),
+        ("frame.interpolation.blend_span_ms", Scope::Output),
+        ("frame.interpolation.blend_ticks", Scope::Output),
+    ] {
+        let decl = index
+            .decl(key(name))
+            .unwrap_or_else(|| panic!("{name} has a declaration"));
+        assert_eq!(decl.scope, scope, "the scope of {name}");
+        assert_eq!(
+            index.module(key(name)).map(|module| module.0),
+            Some("frame")
+        );
+    }
+    // The blend of a late presentation is declared by the work that reads it, not here.
+    for name in ["frame.late.blend_span_ms", "frame.late.blend_ticks"] {
+        assert!(
+            !matches!(index.lookup(name), Lookup::Found { .. }),
+            "{name} has no reader yet"
+        );
+    }
+    // The default of the duration of the blend, and its rule `auto` left empty.
+    let value = |name: &str| registry.effective(key(name), Address::Common).cloned();
+    let interpolation = FrameInterpolationBlendSettings::default();
+    assert_eq!(
+        value("frame.interpolation.blend_span_ms"),
+        Some(SettingValue::Unsigned(u64::from(
+            interpolation.blend_span_ms
+        )))
+    );
+    assert_eq!(interpolation.blend_ticks, None);
+    // Declared twice, the sets are refused: one name has one owner.
+    let mut twice = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    twice.declare_keys(FAMILY_KEYS, &[]);
+    assert!(declare_sets_to_show(&mut twice).is_ok());
+    assert!(declare_sets_to_show(&mut twice).is_err());
+}
