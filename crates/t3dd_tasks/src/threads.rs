@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex, Weak};
 use t3dd_base::ModuleName;
 use t3dd_topology::{ClassRefusal, PinRefusal, ReadBack, ThreadClass};
 
+use crate::fixed::TaskPayload;
 use crate::participant::{AttachedRole, Family, ParticipantIndex, Shared, TaskError, lock};
+use crate::priming::{Priming, PrimingKind, PrimingSpec};
 
 /// The provider of threads (§3.24 point 6): called only when a thread is made, never on the
 /// path of a task.
@@ -485,13 +487,71 @@ impl ThreadRegistry {
 }
 
 /// What a dedicated thread's body receives: the generation of its place, which its stop is
-/// read against, its name and its index.
+/// read against, its name, its index, and the module that opened it.
+///
+/// The body receives it by reference, for the time of its call, and cannot clone it: nothing
+/// kept beyond the body — a value of the module, a node of a step — reaches it, so a priming
+/// enlisted through it is enlisted on this thread, never inside a batch
+/// (`dedicated_context_cannot_leave_its_body`):
+///
+/// ```compile_fail,E0521
+/// use t3dd_tasks::{DedicatedContext, DedicatedSpec, TaskOpener};
+///
+/// // A body that sends its context away, to be used after it returns.
+/// fn leave(opener: &TaskOpener, spec: DedicatedSpec) {
+///     let (send, _receive) = std::sync::mpsc::channel::<&'static DedicatedContext>();
+///     let _ = opener.spawn_dedicated(
+///         spec,
+///         Box::new(move |context| {
+///             let _ = send.send(context);
+///         }),
+///     );
+/// }
+/// ```
+///
+/// Nor can the body keep a copy of it:
+///
+/// ```compile_fail,E0599
+/// // A body that clones its context.
+/// fn copy(context: &t3dd_tasks::DedicatedContext) {
+///     let _kept = t3dd_tasks::DedicatedContext::clone(context);
+/// }
+/// ```
+///
+/// Used inside its body, the same context compiles:
+///
+/// ```no_run
+/// use t3dd_tasks::{DedicatedSpec, Priming, PrimingKind, TaskOpener, TaskPayload};
+///
+/// static KIND: PrimingKind = PrimingKind {
+///     name: "doc.priming",
+///     run: |_payload| Ok(()),
+/// };
+///
+/// fn stay(opener: &TaskOpener, spec: DedicatedSpec) {
+///     let (send, _receive) = std::sync::mpsc::channel::<Priming>();
+///     let _ = opener.spawn_dedicated(
+///         spec,
+///         Box::new(move |context| {
+///             if let Ok(priming) = context.enlist_priming(&KIND, TaskPayload([0; 4])) {
+///                 let _ = send.send(priming);
+///             }
+///         }),
+///     );
+/// }
+/// ```
 pub struct DedicatedContext {
     shared: Arc<Shared>,
     place: Enlisted,
     name: &'static str,
     index: Option<u32>,
+    /// The module that opened the thread; `NO_MODULE` when none did.
+    module: ModuleName,
 }
+
+/// Fixed (structure): the module of a priming a thread opened by no module enlists — none. It
+/// falls with the scheduler, or when its holder drops it.
+const NO_MODULE: ModuleName = ModuleName("");
 
 impl DedicatedContext {
     /// Whether the thread was asked to stop: its body returns soon after.
@@ -508,6 +568,30 @@ impl DedicatedContext {
     /// (`TaskOpener::spawn_dedicated_indexed_for`): the list shows it as `<name>-<index>`.
     pub fn index(&self) -> Option<u32> {
         self.index
+    }
+
+    /// Enlists a priming task from this thread (§3.11), under the module that opened it — none
+    /// for a thread opened by no module, whose enlistment falls with the scheduler. It waits for
+    /// no thread to play it, only for another enlistment under way, a few writes. The thread
+    /// keeps the `Priming`, or hands it to its module: dropped, it is withdrawn.
+    ///
+    /// # Errors
+    ///
+    /// `task.priming_table_full` when every case of `task.priming.max_entries` is taken, or
+    /// that setting is 0; `task.stopping`.
+    pub fn enlist_priming(
+        &self,
+        kind: &'static PrimingKind,
+        payload: TaskPayload,
+    ) -> Result<Priming, TaskError> {
+        crate::priming::enlist(
+            &self.shared,
+            PrimingSpec {
+                kind,
+                payload,
+                module: self.module,
+            },
+        )
     }
 }
 
@@ -688,6 +772,7 @@ pub(crate) fn spawn_dedicated_for(
         place: enlisted,
         name: spec.name,
         index,
+        module: owner.map_or(NO_MODULE, |owner| owner.module),
     };
     let spawned = shared.provider.spawn(
         spec.name,
@@ -842,6 +927,132 @@ mod stop_tests {
             "a late stop of an ended thread erased the stop of the one in its place"
         );
         assert!(ended(&successor));
+        let _ = scheduler.stop();
+        Ok(())
+    }
+}
+
+/// The enlistments of the tests of the crate: those of a dedicated thread, and what the tests of
+/// the opener share with them.
+#[cfg(test)]
+pub(crate) mod priming_tests {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::mpsc;
+
+    use t3dd_base::{ErrorCode, ModuleName};
+
+    use super::thread_bodies::{ended, spec};
+    use super::until;
+    use crate::participant::given_machine;
+    use crate::priming::primings_of;
+    use crate::{
+        Count, Priming, PrimingKind, PrimingState, Scheduler, SchedulerConfig, TaskError,
+        TaskOwner, TaskPayload,
+    };
+
+    /// The workers of frame of the scheduler of the test: each plays the enlistment once.
+    const FRAME_WORKERS: u32 = 1;
+    /// Its workers of service: each plays the enlistment once.
+    const SERVICE_WORKERS: u32 = 1;
+
+    /// The plays of the priming task of the module thread.
+    static MODULE_PLAYS: AtomicU32 = AtomicU32::new(0);
+
+    fn count_module_play(_payload: TaskPayload) -> Result<(), ErrorCode> {
+        MODULE_PLAYS.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    static MODULE_PRIMING: PrimingKind = PrimingKind {
+        name: "test.thread.module_priming",
+        run: count_module_play,
+    };
+
+    fn play_nothing(_payload: TaskPayload) -> Result<(), ErrorCode> {
+        Ok(())
+    }
+
+    /// A priming task that does nothing.
+    pub(crate) static PLAY_NOTHING: PrimingKind = PrimingKind {
+        name: "test.priming.nothing",
+        run: play_nothing,
+    };
+
+    /// The module of the enlistment `task` in the table of `scheduler`, when it is there.
+    pub(crate) fn module_of(scheduler: &Scheduler, task: &str) -> Option<String> {
+        primings_of(scheduler)
+            .primings
+            .into_iter()
+            .find(|entry| entry.task == task)
+            .map(|entry| entry.module)
+    }
+
+    /// Runs on a new dedicated thread, opened by `owner` when given, a body that enlists `kind`
+    /// through its context and hands the enlistment back.
+    fn enlisted_on_a_thread(
+        scheduler: &Scheduler,
+        owner: Option<TaskOwner>,
+        kind: &'static PrimingKind,
+    ) -> Result<Priming, TaskError> {
+        let opener = scheduler.task_opener();
+        let (send, receive) = mpsc::channel::<Result<Priming, TaskError>>();
+        let body = Box::new(move |context: &super::DedicatedContext| {
+            let _ = send.send(context.enlist_priming(kind, TaskPayload([0; 4])));
+        });
+        let thread = match owner {
+            Some(owner) => opener.spawn_dedicated_for(owner, spec("test-priming-thread"), body)?,
+            None => opener.spawn_dedicated(spec("test-priming-thread"), body)?,
+        };
+        assert!(ended(&thread), "the thread did not end");
+        receive
+            .recv()
+            .unwrap_or_else(|_| panic!("the thread handed nothing back"))
+    }
+
+    /// A thread opened for a life of a module enlists a priming through its context, under that
+    /// module: every worker plays it, and dropped by its holder it leaves the table. A thread
+    /// opened by no module enlists under no module.
+    #[test]
+    fn a_module_thread_enlists_a_priming() -> Result<(), TaskError> {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(FRAME_WORKERS);
+        config.service_workers = Count::Set(SERVICE_WORKERS);
+        let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
+        let owner = TaskOwner {
+            module: ModuleName("test.thread_module"),
+            instance: 1,
+        };
+
+        let priming = enlisted_on_a_thread(&scheduler, Some(owner), &MODULE_PRIMING)?;
+        assert_eq!(
+            module_of(&scheduler, MODULE_PRIMING.name).as_deref(),
+            Some("test.thread_module"),
+            "the enlistment is not under the module of the thread"
+        );
+        assert!(
+            until(|| priming.state() == PrimingState::Played),
+            "the workers did not play it: {:?}",
+            priming.state()
+        );
+        assert!(
+            MODULE_PLAYS.load(Ordering::Relaxed) >= FRAME_WORKERS + SERVICE_WORKERS,
+            "a worker missed it"
+        );
+        drop(priming);
+        assert_eq!(
+            module_of(&scheduler, MODULE_PRIMING.name),
+            None,
+            "a dropped enlistment stays in the table"
+        );
+
+        let lone = enlisted_on_a_thread(&scheduler, None, &PLAY_NOTHING)?;
+        assert_eq!(
+            module_of(&scheduler, PLAY_NOTHING.name).as_deref(),
+            Some(""),
+            "a thread of no module enlisted under a module"
+        );
+        drop(lone);
         let _ = scheduler.stop();
         Ok(())
     }

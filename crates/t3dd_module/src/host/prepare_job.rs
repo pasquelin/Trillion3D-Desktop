@@ -11,9 +11,13 @@
 //! the scheduler refuses as the host hands it over gives it too, and wakes whoever waits as any
 //! outcome does: it is not the outcome of the preparation under way, and the pass it asks drops
 //! it without a word.
+//!
+//! What a preparation hands the host (`PrepareContext::keep_for_host`) is written at once in a
+//! cell of its module that the host holds until its end: a panic, a failure or an abandon drops
+//! the context, never the cell.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError};
 use std::thread::Thread;
 
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, NanoDuration};
@@ -28,7 +32,7 @@ use crate::contract::{PreparedModule, PresentModule};
 use crate::facts::FactOutbox;
 use crate::offer::OfferPlace;
 use crate::opener::ModuleOpener;
-use crate::prepare::{Blocked, PrepareContext, PrepareInputs};
+use crate::prepare::{Blocked, HostShare, KeptCell, PrepareContext, PrepareInputs};
 
 /// What one preparation gave back.
 pub(crate) struct Outcome {
@@ -54,24 +58,64 @@ pub(crate) struct Outcomes {
     pub(crate) waiter: OnceLock<Thread>,
     /// The board, told that node S3 has work.
     pub(crate) board: Arc<ModuleBoard>,
+    /// What each module present shares with its preparations for the life of the host, at its
+    /// place: made when the host is born.
+    pub(crate) shelves: Box<[ModuleShelf]>,
+}
+
+/// What one module present shares with its preparations for the life of the host.
+pub(crate) struct ModuleShelf {
+    /// The cell of the value the module keeps for the host, a clone of which each preparation
+    /// holds: what it writes there outlives the preparation, whatever its outcome.
+    pub(crate) kept: KeptCell,
+    /// The topics the sets of commands of the module declare: those it may emit.
+    pub(crate) topics: Box<[&'static str]>,
 }
 
 impl Drop for Outcomes {
     /// The outcomes not taken — what the modules prepared, offered or kept — drop caught, on
-    /// whichever thread lets the queue go last.
+    /// whichever thread lets the queue go last; then a value a preparation handed the host after
+    /// the host ended.
     fn drop(&mut self) {
         while let Some(outcome) = self.results.pop() {
-            let name = self
-                .board
-                .entries
-                .get(outcome.place)
-                .map_or(ModuleName(""), |entry| entry.name);
-            drop_caught(&self.board.counts, name, outcome);
+            drop_caught(&self.board.counts, self.name_at(outcome.place), outcome);
         }
+        self.drop_kept();
     }
 }
 
 impl Outcomes {
+    /// The name of the module at `place`; empty for a place no module holds.
+    fn name_at(&self, place: usize) -> ModuleName {
+        self.board
+            .entries
+            .get(place)
+            .map_or(ModuleName(""), |entry| entry.name)
+    }
+
+    /// Empties the cell of the value each module kept for the host, in the reverse order of the
+    /// sort, as the outcomes drop: a value a preparation handed after the end of the host.
+    fn drop_kept(&self) {
+        for place in (0..self.shelves.len()).rev() {
+            self.drop_kept_at(place);
+        }
+    }
+
+    /// Empties the cell of the value the module at `place` kept for the host: the value leaves
+    /// under the lock of its cell and drops caught once that lock is let go. At the end of the
+    /// host, with its module, and as the outcomes drop; nothing for a place no module holds.
+    pub(super) fn drop_kept_at(&self, place: usize) {
+        let Some(shelf) = self.shelves.get(place) else {
+            return;
+        };
+        let kept = shelf
+            .kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop_caught(&self.board.counts, self.name_at(place), kept);
+    }
+
     /// Gives `outcome` of the module `name`, then wakes whoever waits, always: the push comes
     /// before the wake, so the pass or the start it wakes sees the outcome.
     fn give(&self, name: ModuleName, outcome: Outcome) {
@@ -140,12 +184,21 @@ impl SteppedJob for PrepareJob {
     fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
         let started = self.clock.now();
         let kept = self.inputs.kept.take();
+        // One shelf per module present, at its place: the place of a job is always one. The
+        // context holds a clone of the cell of the value kept for the host, which outlives it
+        // whatever the outcome — a panic, a failure, an abandon.
+        let shelf = &self.outcomes.shelves[self.place];
+        let share = HostShare {
+            kept: Arc::clone(&shelf.kept),
+            topics: &shelf.topics,
+        };
         let mut context = PrepareContext::new(
             self.present.name,
             &self.inputs,
             (&self.opener, &self.facts_out),
             ctx,
             kept,
+            share,
         );
         let module = self.present.module;
         // What the panic left half built is dropped with the unwinding; nothing of it is read.

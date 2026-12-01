@@ -1,0 +1,466 @@
+//! What the commands `gpu.*` read: the state of the module, a resource of the world of the
+//! main track that its installation places and its stop takes out. Every answer is written
+//! here when something changes (the installation, a new reading of the adapters), off the
+//! frame: a command reads a copy, and nothing is computed per image.
+
+use t3dd_base::HasErrorCode;
+use t3dd_ecs::{Resource, ResourceSet};
+use t3dd_module::ServiceRequester;
+use t3dd_reflect::{Reflect, Reflected};
+
+use crate::commands::MODULE_NAME;
+use crate::device::GpuDevice;
+use crate::model::capability::GpuCapabilities;
+use crate::model::error::GpuError;
+use crate::model::handles::AdapterId;
+use crate::model::identity::{FloorVerdict, GpuAdapterInfo, OsVersion};
+use crate::model::path::{PathState, Technique};
+use crate::system::{AdapterChange, AdapterChoice, GpuSystem};
+
+/// The name of the state of the module, as its installation registers it: its stable name.
+pub(crate) const STATE_RESOURCE: &str = <GpuState as Resource>::DECL.desc.stable_name;
+
+/// Fixed (format): what `gpu.status` says of a device open.
+const STATE_OPEN: &str = "open";
+/// Fixed (format): what `gpu.status` says of a host that opens no device.
+const STATE_OFF: &str = "off";
+/// Fixed (format): what `gpu.status` says of a module that waits for an adapter.
+pub(crate) const STATE_BLOCKED: &str = "blocked";
+/// Fixed (format): why a host opens no device.
+const OFF_DETAIL: &str = "gpu.headless is none: no device in a host without a window";
+/// Fixed (format): what `gpu.status` says of a fact `os.version` absent.
+const OS_VERSION_ABSENT: &str = "absent";
+/// Fixed (format): the verdict of an adapter at the floor, and under it.
+const FLOOR_MEETS: &str = "meets";
+const FLOOR_BELOW: &str = "below";
+/// The state of a capability on the device, as `gpu.capability.*` write it and as the filter of
+/// `gpu.capability.list` takes it: its name is the one the reflection publishes.
+#[t3dd_command::command_args]
+#[reflect(name = "gpu.capability_state", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CapabilityState {
+    /// Its path is the one read from the adapter (`taken`).
+    #[default]
+    Taken,
+    /// A setting forces its path (`forced`).
+    Forced,
+    /// No path serves it (`blocked`).
+    Blocked,
+}
+
+impl CapabilityState {
+    /// Its name, as `gpu.capability.*` write it.
+    pub(crate) fn name(self) -> &'static str {
+        <Self as Reflected>::TYPE_DESC.variants[self as usize].name
+    }
+}
+
+/// A choice of adapter that named no adapter at the floor, and what was opened instead.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.choice_fallback", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ChoiceFallback {
+    /// The choice asked, as `gpu.adapter.choice` writes it (`rank:<n>`, `id:<x>`).
+    #[reflect(trusted)]
+    pub(crate) asked: String,
+    /// Why it named nothing: `gpu.adapter_not_found` or `gpu.adapter_below_floor`.
+    #[reflect(trusted)]
+    pub(crate) code: String,
+}
+
+/// What `gpu.status` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.status_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct GpuStatus {
+    /// `open`, `off` (no device in this host) or `blocked`.
+    #[reflect(trusted)]
+    pub(crate) state: String,
+    /// Off, why; blocked, the capability it misses (`gpu.adapter`), its reason said by the host
+    /// in its journal as it blocks the module (`module.blocked`), and the verdict of each
+    /// adapter where `hint_command` reads it; empty when open.
+    #[reflect(trusted)]
+    pub(crate) detail: String,
+    /// Blocked, the command that says more: `journal.read`, the verdict of each adapter on the
+    /// channel `gpu`; empty in the other states.
+    #[reflect(trusted)]
+    pub(crate) hint_command: String,
+    /// The realization the device opened on (`metal`, `vulkan`, `d3d12`, `console`,
+    /// `reference`); empty without a device.
+    #[reflect(trusted)]
+    pub(crate) realization: String,
+    /// The generation of API the device speaks; empty without a device.
+    #[reflect(trusted)]
+    pub(crate) api: String,
+    /// The adapter opened, `id:<x>`; empty without a device.
+    #[reflect(trusted)]
+    pub(crate) adapter: String,
+    /// The choice of adapter that named nothing at the floor, when the rule of `auto` was
+    /// taken instead.
+    pub(crate) choice_fallback: Option<ChoiceFallback>,
+    /// The version of the system the identities carry, `major.minor.patch`, or `absent` when
+    /// the fact `os.version` is; empty when the module holds no state (blocked); the fact
+    /// itself is read by `setting.fact.list`.
+    #[reflect(trusted)]
+    pub(crate) os_version: String,
+}
+
+/// One adapter, as `gpu.adapter.list` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.adapter_entry", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct AdapterEntry {
+    /// Its identifier, as `gpu.adapter.choice` takes it: `id:<x>`.
+    #[reflect(trusted)]
+    pub(crate) id: String,
+    /// Its rank in the list, as `gpu.adapter.choice` takes it: `rank:<n>`.
+    #[reflect(trusted)]
+    pub(crate) rank: String,
+    /// `discrete`, `integrated`, `virtual` or `software`.
+    #[reflect(trusted)]
+    pub(crate) kind: String,
+    /// Its name, as its driver gives it.
+    #[reflect(untrusted)]
+    pub(crate) name: String,
+    /// The vendor, as the API numbers it.
+    pub(crate) vendor: u32,
+    /// The device, as the API numbers it.
+    pub(crate) device: u32,
+    /// The version of its driver.
+    pub(crate) driver_version: u64,
+    /// The version of the system in its identity, packed: 16 bits for each of major, minor
+    /// and patch.
+    pub(crate) os_version: u64,
+    /// The highest generation of API it carries.
+    #[reflect(trusted)]
+    pub(crate) api: String,
+    /// Its family, as the fact `gpu.family` says it.
+    #[reflect(trusted)]
+    pub(crate) family: String,
+    /// Whether its memory is the processor's.
+    pub(crate) unified_memory: bool,
+    /// Its memory, in bytes.
+    pub(crate) device_bytes: u64,
+    /// The budget the system gives, in bytes, as listed.
+    pub(crate) budget_bytes: u64,
+    /// The displays it drives, by their keys.
+    pub(crate) displays: Vec<u64>,
+    /// `meets` or `below`.
+    #[reflect(trusted)]
+    pub(crate) floor: String,
+    /// Under the floor, what it misses (`gpu.family.apple7`, `system.version`); else empty.
+    #[reflect(trusted)]
+    pub(crate) missing: String,
+    /// Under the floor, why; else empty.
+    #[reflect(trusted)]
+    pub(crate) reason: String,
+    /// Whether the device of the module is open on it.
+    pub(crate) opened: bool,
+}
+
+/// What `gpu.adapter.list` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.adapter_list", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct AdapterList {
+    /// The adapters, in the order of the list: every one, those under the floor with what
+    /// they miss.
+    pub(crate) adapters: Vec<AdapterEntry>,
+    /// The number of the last reading `gpu.adapter.reread` asked that is done; 0 before the
+    /// first. The reading `n` is done once this is at least `n`.
+    pub(crate) last_reread: u64,
+    /// What the last reading of the list asked by `gpu.adapter.reread` changed.
+    pub(crate) last_change: AdapterChangeEntry,
+}
+
+/// What a reading of the adapters changed.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.adapter_change", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct AdapterChangeEntry {
+    /// The adapters the list gained, `id:<x>`; none when the reading failed.
+    #[reflect(trusted)]
+    pub(crate) added: Vec<String>,
+    /// The adapters the list lost, `id:<x>`; none when the reading failed.
+    #[reflect(trusted)]
+    pub(crate) removed: Vec<String>,
+    /// The code of the refusal of the backend when the last reading failed, the list kept;
+    /// empty otherwise.
+    #[reflect(trusted)]
+    pub(crate) refused: String,
+}
+
+/// One capability of the table of paths on the device, as `gpu.capability.*` say it.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.capability_entry", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct CapabilityEntry {
+    /// The capability, as the table of paths names it.
+    #[reflect(trusted)]
+    pub(crate) name: String,
+    /// `taken` (read), `forced` (by a setting) or `blocked`.
+    #[reflect(trusted)]
+    pub(crate) state: String,
+    /// The path in use; empty when blocked or turned off.
+    #[reflect(trusted)]
+    pub(crate) path: String,
+    /// Why it is blocked; empty otherwise.
+    #[reflect(trusted)]
+    pub(crate) reason: String,
+    /// The settings that may force it; empty when nothing does.
+    #[reflect(trusted)]
+    pub(crate) forced_by: String,
+}
+
+/// The limits the device read.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.limits", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct LimitsEntry {
+    /// The cases of the table of resources.
+    pub(crate) resource_slots: u32,
+    /// The cases of the table of samplers.
+    pub(crate) sampler_slots: u32,
+    /// The largest buffer, in bytes.
+    pub(crate) max_buffer_bytes: u64,
+    /// The largest side of a texture of two dimensions, in pixels.
+    pub(crate) max_texture_2d_side: u32,
+    /// The most threads of a group.
+    pub(crate) max_group_threads: u32,
+    /// The size of a descriptor, in bytes; 0 where the API writes none.
+    pub(crate) descriptor_bytes: u32,
+}
+
+/// What `gpu.capability.list` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.capability_list", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct CapabilityList {
+    /// Each capability of the table of paths, in the order of the table.
+    pub(crate) capabilities: Vec<CapabilityEntry>,
+    /// The highest level of driving by the GPU in use, after `gpu.indirect.max_level`.
+    pub(crate) indirect_level: u8,
+    /// The limits read.
+    pub(crate) limits: LimitsEntry,
+}
+
+/// What a command asked the module, read at its next service.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Asked {
+    /// The number of the last reading of the adapters asked: one more at each
+    /// `gpu.adapter.reread`; 0 before the first.
+    pub(crate) reread: u64,
+    /// What asks the service of the module: held here for its commands.
+    pub(crate) requester: Option<ServiceRequester>,
+}
+
+/// The state of the module `gpu`, as its commands read it: what the device and the adapters
+/// were at the last change, and what the commands asked.
+#[derive(Debug, Reflect, Resource)]
+#[reflect(name = "gpu.state")]
+pub(crate) struct GpuState {
+    pub(crate) status: GpuStatus,
+    pub(crate) adapters: AdapterList,
+    pub(crate) capabilities: CapabilityList,
+    #[reflect(skip)]
+    pub(crate) asked: Asked,
+}
+
+/// The resources of the module `gpu`, for the registry of the types of its world: its state.
+/// The module declares them; the facade passes them to that registry before it freezes it.
+pub(crate) static GPU_RESOURCES: ResourceSet = ResourceSet {
+    module: MODULE_NAME,
+    resources: &[GpuState::DECL],
+    events: &[],
+};
+
+impl GpuState {
+    /// The state of a host that opens no device (`gpu.headless = none`).
+    pub(crate) fn without_device(os_version: Option<OsVersion>) -> Self {
+        Self {
+            status: GpuStatus {
+                state: STATE_OFF.to_owned(),
+                detail: OFF_DETAIL.to_owned(),
+                os_version: os_version_text(os_version),
+                ..GpuStatus::default()
+            },
+            adapters: AdapterList::default(),
+            capabilities: CapabilityList::default(),
+            asked: Asked::default(),
+        }
+    }
+
+    /// The state of `device`, open on `system` as `opened` says, and `requester`, what asks
+    /// the service of the module.
+    pub(crate) fn open(
+        system: &GpuSystem,
+        device: &GpuDevice,
+        opened: OpenedBy,
+        requester: ServiceRequester,
+    ) -> Self {
+        Self {
+            status: GpuStatus {
+                state: STATE_OPEN.to_owned(),
+                detail: String::new(),
+                hint_command: String::new(),
+                realization: opened.realization.to_owned(),
+                api: device.identity().api.as_str().to_owned(),
+                adapter: device.adapter().to_string(),
+                choice_fallback: opened.fallback.map(|(asked, code)| ChoiceFallback {
+                    asked: asked.to_string(),
+                    code: code.as_str().to_owned(),
+                }),
+                os_version: os_version_text(opened.os_version),
+            },
+            adapters: AdapterList {
+                adapters: adapter_entries(system, device),
+                last_reread: 0,
+                last_change: AdapterChangeEntry::default(),
+            },
+            capabilities: capability_list(device.capabilities()),
+            asked: Asked {
+                reread: 0,
+                requester: Some(requester),
+            },
+        }
+    }
+
+    /// Asks a new reading of the adapters: its number.
+    pub(crate) fn ask_reread(&mut self) -> u64 {
+        self.asked.reread = self.asked.reread.saturating_add(1);
+        self.asked.reread
+    }
+
+    /// The number of the last reading of the adapters asked, when it is not done yet: one
+    /// reading does every one asked before it.
+    pub(crate) fn reread_due(&self) -> Option<u64> {
+        let asked = self.asked.reread;
+        (asked > self.adapters.last_reread).then_some(asked)
+    }
+
+    /// Writes what the reading `number` of the adapters of `system` gave: the list as it is
+    /// now, and what changed; or the refusal of the backend, the list kept and nothing said
+    /// changed.
+    pub(crate) fn read_again(
+        &mut self,
+        system: &GpuSystem,
+        device: &GpuDevice,
+        number: u64,
+        reading: Result<AdapterChange, GpuError>,
+    ) {
+        self.adapters.last_reread = number;
+        let last = &mut self.adapters.last_change;
+        match reading {
+            Ok(change) => {
+                let ids = |ids: &[AdapterId]| ids.iter().map(ToString::to_string).collect();
+                last.added = ids(&change.added);
+                last.removed = ids(&change.removed);
+                last.refused.clear();
+                self.adapters.adapters = adapter_entries(system, device);
+            }
+            Err(error) => {
+                last.added.clear();
+                last.removed.clear();
+                last.refused = error.code().as_str().to_owned();
+            }
+        }
+    }
+}
+
+/// How the device of the module was opened: on which realization, from which choice, with
+/// which version of the system.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OpenedBy {
+    /// The value of `gpu.backend` of the realization.
+    pub(crate) realization: &'static str,
+    /// The choice that named nothing at the floor, and why, when `auto` was taken instead.
+    pub(crate) fallback: Option<(AdapterChoice, t3dd_base::ErrorCode)>,
+    /// The version of the system, from the fact `os.version`.
+    pub(crate) os_version: Option<OsVersion>,
+}
+
+/// `version` as `gpu.status` writes it.
+fn os_version_text(version: Option<OsVersion>) -> String {
+    version.map_or_else(
+        || OS_VERSION_ABSENT.to_owned(),
+        |version| format!("{}.{}.{}", version.major, version.minor, version.patch),
+    )
+}
+
+/// The adapters of `system`, `device` open on one of them.
+fn adapter_entries(system: &GpuSystem, device: &GpuDevice) -> Vec<AdapterEntry> {
+    system
+        .adapters()
+        .iter()
+        .enumerate()
+        .map(|(rank, adapter)| adapter_entry(rank, adapter, device))
+        .collect()
+}
+
+/// The entry of `adapter`, at `rank` in its list.
+fn adapter_entry(rank: usize, adapter: &GpuAdapterInfo, device: &GpuDevice) -> AdapterEntry {
+    let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+    let (floor, missing, reason) = match adapter.floor {
+        FloorVerdict::Meets => (FLOOR_MEETS, "", ""),
+        FloorVerdict::Below { missing, reason } => (FLOOR_BELOW, missing, reason),
+    };
+    let profile = &adapter.profile;
+    AdapterEntry {
+        id: adapter.id.to_string(),
+        rank: AdapterChoice::Rank(rank).to_string(),
+        kind: adapter.kind.as_str().to_owned(),
+        name: adapter.name.text().to_owned(),
+        vendor: adapter.driver.vendor,
+        device: adapter.driver.device,
+        driver_version: adapter.driver.driver_version,
+        os_version: adapter.driver.os_version,
+        api: adapter.driver.api.as_str().to_owned(),
+        family: profile.family.to_owned(),
+        unified_memory: adapter.unified_memory,
+        device_bytes: profile.memory.device_bytes,
+        budget_bytes: profile.memory.budget_bytes,
+        displays: adapter.displays.iter().map(|display| display.0).collect(),
+        floor: floor.to_owned(),
+        missing: missing.to_owned(),
+        reason: reason.to_owned(),
+        opened: device.adapter() == adapter.id,
+    }
+}
+
+/// The capabilities of a device, in the order of the table of paths.
+fn capability_list(capabilities: &GpuCapabilities) -> CapabilityList {
+    let limits = capabilities.profile().limits;
+    CapabilityList {
+        capabilities: Technique::ALL
+            .into_iter()
+            .map(|technique| capability_entry(technique, capabilities.path(technique)))
+            .collect(),
+        indirect_level: capabilities.indirect_level(),
+        limits: LimitsEntry {
+            resource_slots: limits.resource_slots,
+            sampler_slots: limits.sampler_slots,
+            max_buffer_bytes: limits.max_buffer_bytes,
+            max_texture_2d_side: limits.max_texture_2d_side,
+            max_group_threads: limits.max_group_threads,
+            descriptor_bytes: limits.descriptor_bytes,
+        },
+    }
+}
+
+/// The entry of `technique`, in `state`.
+fn capability_entry(technique: Technique, state: PathState) -> CapabilityEntry {
+    let (said, reason) = match state {
+        PathState::Taken(_) => (CapabilityState::Taken, ""),
+        PathState::Forced(_) => (CapabilityState::Forced, ""),
+        PathState::Blocked(reason) => (CapabilityState::Blocked, reason.text()),
+    };
+    CapabilityEntry {
+        name: technique.name().to_owned(),
+        state: said.name().to_owned(),
+        path: state
+            .path()
+            .map_or_else(String::new, |path| path.name().to_owned()),
+        reason: reason.to_owned(),
+        forced_by: technique.row().forced_by.to_owned(),
+    }
+}

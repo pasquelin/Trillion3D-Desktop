@@ -1,0 +1,85 @@
+//! An open device: one per GPU opened, never a singleton. Two devices live side by side, each
+//! with its own realization and its own capabilities.
+
+use core::any::Any;
+
+use crate::backend::{DeviceBackend, DeviceOptions};
+use crate::model::capability::GpuCapabilities;
+use crate::model::error::GpuError;
+use crate::model::handles::AdapterId;
+use crate::model::identity::DriverIdentity;
+use crate::retire::DeviceObjects;
+
+/// A device opened on one adapter by `GpuSystem::open`. Its fields drop in the order they are
+/// declared: the realization (`backend`) stays last, so that the parts of the layer drop
+/// first; dropped last, the realization gives back every native object it still holds.
+pub struct GpuDevice {
+    adapter: AdapterId,
+    identity: DriverIdentity,
+    capabilities: GpuCapabilities,
+    /// Its objects, its tables, its queues: dropped before the realization.
+    pub(crate) objects: DeviceObjects,
+    backend: Box<dyn DeviceBackend>,
+}
+
+impl GpuDevice {
+    /// A device of `backend`, opened on `adapter` of `identity` (its generation the one
+    /// spoken), with `capabilities` chosen at its opening and `options`.
+    ///
+    /// # Errors
+    ///
+    /// What the realization refused when the parts of the device were made.
+    pub(crate) fn new(
+        adapter: AdapterId,
+        identity: DriverIdentity,
+        capabilities: GpuCapabilities,
+        options: &DeviceOptions,
+        backend: Box<dyn DeviceBackend>,
+    ) -> Result<Self, GpuError> {
+        Ok(Self {
+            adapter,
+            identity,
+            objects: DeviceObjects::new(&capabilities, options, backend.as_ref())?,
+            capabilities,
+            backend,
+        })
+    }
+
+    /// The realization's device, for the parts of the layer: one indirect call per method.
+    #[inline]
+    pub(crate) fn backend_ref(&self) -> &dyn DeviceBackend {
+        self.backend.as_ref()
+    }
+
+    /// The identity of its driver, the generation spoken in `api`: the key of the pipeline
+    /// cache.
+    pub fn identity(&self) -> &DriverIdentity {
+        &self.identity
+    }
+
+    /// The adapter it was opened on.
+    pub fn adapter(&self) -> AdapterId {
+        self.adapter
+    }
+
+    /// Its capabilities: a value of this device, chosen once at its opening.
+    pub fn capabilities(&self) -> &GpuCapabilities {
+        &self.capabilities
+    }
+
+    /// The realization's device, cold, never on the path of an image: only the realization
+    /// names its type, so only it can find it again by `downcast_ref`.
+    pub fn realization(&self) -> &dyn Any {
+        self.backend.as_any()
+    }
+}
+
+impl core::fmt::Debug for GpuDevice {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("GpuDevice")
+            .field("adapter", &self.adapter)
+            .field("identity", &self.identity)
+            .field("capabilities", &self.capabilities)
+            .finish_non_exhaustive()
+    }
+}

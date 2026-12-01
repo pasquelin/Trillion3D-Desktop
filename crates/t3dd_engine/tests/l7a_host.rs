@@ -463,20 +463,8 @@ fn build_settings_read_and_refused_on_write() {
             t3dd_reflect::DESCRIPTIONS_BUILT.to_string(),
         ),
         (
-            "reflect.pattern.kept_on_stack",
-            built(Some(t3dd_reflect::PATTERN_KEPT_ON_STACK)),
-        ),
-        (
-            "reflect.pattern.stack_room_bytes",
-            built(Some(t3dd_reflect::PATTERN_STACK_ROOM_BYTES)),
-        ),
-        (
             "reflect.pattern.program_capacity",
             built(Some(t3dd_reflect::PATTERN_PROGRAM_CAPACITY)),
-        ),
-        (
-            "reflect.pattern.interval_capacity",
-            built(Some(t3dd_reflect::PATTERN_INTERVAL_CAPACITY)),
         ),
         (
             "profiling.instrumentation",
@@ -516,26 +504,6 @@ fn build_settings_read_and_refused_on_write() {
     assert_eq!(
         refused.error_code().map(|code| code.as_str()),
         Some("setting.build_time")
-    );
-}
-
-#[test]
-fn a_stack_under_its_bound_plus_the_pattern_room_is_refused_at_the_write() {
-    let _alone = alone();
-    let project = Project::new(None);
-    let mut host = project.launch(&[], &[]);
-    let least = *t3dd_tasks::TaskStackSettings::FRAME_RANGE.start();
-    let refused = call(
-        &mut host,
-        "setting.project.set",
-        &format!(r#"{{"name":"task.stack_bytes.frame","value":"{least}"}}"#),
-    );
-    let answer = json(&host, &refused).to_string();
-    assert_ne!(refused.status, Status::Done, "{answer}");
-    assert!(answer.contains("task.stack_bytes.frame"), "{answer}");
-    assert!(
-        answer.contains("reflect.pattern.stack_room_bytes"),
-        "{answer}"
     );
 }
 

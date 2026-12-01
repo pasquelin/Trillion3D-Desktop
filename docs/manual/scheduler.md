@@ -69,6 +69,17 @@ worker added later plays it before its first task, an attached thread at its nex
 pump. A thread the engine dedicates to one job (a device, a socket) is not primed: its module
 prepares it itself. When the module is turned off, its enlistment goes with it.
 
+A module enlists from two places only. Its preparation calls
+`PrepareContext::enlist_priming`, and keeps the `Priming` it gets in its prepared value, then
+in its running state. One of its dedicated threads calls `DedicatedContext::enlist_priming`,
+at any time, and keeps the `Priming` or hands it to its module. Either way the enlistment
+carries the name of the module, and dropping the `Priming` withdraws it. A dedicated thread
+opened by no module may enlist too: its enlistment belongs to no module, and lasts until it is
+dropped or the scheduler stops. Neither context can be kept or copied: the preparation's lives
+for the call of `prepare`, the thread's for the run of its body, and the compiler refuses code
+that sends one away or clones it. So no system, and no call of the module at its service
+point (its installation, a change of its settings, its stop), can enlist.
+
 `task.priming.list` shows each enlistment: its module and task, whether it is `pending`,
 `played` by every worker, or `failed` (a fault or a panic: it is then withdrawn, the workers
 go on, and the journal says why), how many workers played it, and its longest play.

@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{ModuleName, TickIndex};
+use t3dd_base::ModuleName;
 use t3dd_collections::ContentHash;
 use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, InvocationId, Registry};
 
@@ -76,13 +76,7 @@ fn emit_words(registry: &Registry, topic: &str, given: &[u64]) {
         for (slot, word) in words.iter_mut().zip(given) {
             *slot = *word;
         }
-        registry.emit(
-            topic,
-            t3dd_command::MAIN_TRACK,
-            TickIndex(0),
-            InvocationId::NONE,
-            words,
-        );
+        crate::emitter::emit_for_module(registry, topic, words);
     }
 }
 
