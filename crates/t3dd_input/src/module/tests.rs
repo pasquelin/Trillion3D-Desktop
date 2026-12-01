@@ -2129,18 +2129,23 @@ fn attach_lost_cases(
     // instant of the boundary.
     overflow(window, keyboard, 130, 0)?;
     let mouse = attach_to_window(window, DeviceKind::Mouse, "mouse", 140)?;
+    // The boundary allocates nothing, nor does the detach written during it.
     let mut leaving = Some(mouse);
-    rings.drain(t3dd_base::Nanos(160), &mut |_| {
-        if let Some(mouse) = leaving.take() {
-            let written = window.detach(
-                mouse,
-                InputKind::Button,
-                EventTime::received(t3dd_base::Nanos(150)),
-            );
-            assert_eq!(written, Written::Pushed);
-        }
-    });
-    assert!(leaving.is_none());
+    let mut written = None;
+    let allocations = allocation_counter::measure(|| {
+        rings.drain(t3dd_base::Nanos(160), &mut |_| {
+            if let Some(mouse) = leaving.take() {
+                written = Some(window.detach(
+                    mouse,
+                    InputKind::Button,
+                    EventTime::received(t3dd_base::Nanos(150)),
+                ));
+            }
+        });
+    })
+    .count_total;
+    assert_eq!(allocations, 0);
+    assert_eq!(written, Some(Written::Pushed));
     assert_eq!(
         heard.said(commands),
         [
