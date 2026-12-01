@@ -19,7 +19,10 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use t3dd_base::{
     HostKind, HostProfile, NanoDuration, Nanos, Rate, SessionSeed, TickIndex, TrackId,
 };
-use t3dd_collections::{DEFAULT_NAME_MAX_BYTES, InlineVec};
+use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
+use t3dd_collections::{
+    DEFAULT_NAME_MAX_BYTES, InlineVec, NameSettingsValues, apply_name_settings, name_status,
+};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues, Envelope,
     Grants, HostFacts, Registry, RegistryBuilder, ShippedOutput, Status, codes as command_codes,
@@ -341,35 +344,68 @@ fn status_says_role_group_and_state() {
     });
 }
 
-/// A track whose name is as long as a name may be by default (`name.max_bytes`) is found by
-/// that name, the one `frame.track.list` gives, by `frame.status` and `frame.track.describe`.
+/// The longest name `name.max_bytes` allows, in force for the whole process while held, put in
+/// force as the facade does; its default given back when dropped, whether the checks passed or
+/// not: no other test of the program puts another in force.
+struct LongestName;
+
+impl LongestName {
+    fn hold(max_bytes: u32) -> Self {
+        put_longest_name(max_bytes);
+        Self
+    }
+}
+
+impl Drop for LongestName {
+    fn drop(&mut self) {
+        put_longest_name(DEFAULT_NAME_MAX_BYTES);
+    }
+}
+
+/// Puts `max_bytes` in force as `name.max_bytes`, the shards of the table of names kept: those
+/// in force, or those it would take.
+fn put_longest_name(max_bytes: u32) {
+    let intern_shards = name_status().shards;
+    let _shards = apply_name_settings(&NameSettingsValues {
+        max_bytes,
+        intern_shards,
+    });
+}
+
+/// A track whose name is as long as a name may be (`name.max_bytes`), by default and at the
+/// highest bound of the setting, is found by that name, the one `frame.track.list` gives, by
+/// `frame.status` and `frame.track.describe`. Alone among the tests of the program while the
+/// longest name is raised: it holds for the whole process.
 #[test]
 fn a_long_track_name_is_read_by_its_name() {
-    within(|| {
-        let mut scene = Scene::new();
-        let prefix = "l6.long.";
-        let longest = match usize::try_from(DEFAULT_NAME_MAX_BYTES) {
-            Ok(bytes) => bytes,
-            Err(_) => panic!("the longest name fits in memory"),
-        };
-        let name = format!("{prefix}{}", "n".repeat(longest - prefix.len()));
-        let service = idle_service(&scene.rig.scheduler);
-        let probe = Arc::clone(&scene.probe);
-        let track = scene
-            .rig
-            .add_track(&name, Rate::whole(120), true, &probe, service);
-        scene.play(1);
-        let registry = registry(Some(scene.reader.clone()));
-        let list: TrackList = result(&registry, "frame.track.list", "{}");
-        assert!(
-            list.tracks.iter().any(|entry| entry.name == name),
-            "the list gives the long name"
-        );
-        let args = format!("{{\"track\":\"{name}\"}}");
-        let described: TrackEntry = result(&registry, "frame.track.describe", &args);
-        assert_eq!(described.track, u32::from(track.to_raw()));
-        let only: FrameStatus = result(&registry, "frame.status", &args);
-        assert_eq!(only.tracks.as_slice(), core::slice::from_ref(&described));
+    within_alone(|| {
+        for longest in [DEFAULT_NAME_MAX_BYTES, NAME_MAX_BYTES_HIGHEST] {
+            let _longest = LongestName::hold(longest);
+            let mut scene = Scene::new();
+            let prefix = format!("l6.long.{longest}.");
+            let bytes = match usize::try_from(longest) {
+                Ok(bytes) => bytes,
+                Err(_) => panic!("the longest name fits in memory"),
+            };
+            let name = format!("{prefix}{}", "n".repeat(bytes - prefix.len()));
+            let service = idle_service(&scene.rig.scheduler);
+            let probe = Arc::clone(&scene.probe);
+            let track = scene
+                .rig
+                .add_track(&name, Rate::whole(120), true, &probe, service);
+            scene.play(1);
+            let registry = registry(Some(scene.reader.clone()));
+            let list: TrackList = result(&registry, "frame.track.list", "{}");
+            assert!(
+                list.tracks.iter().any(|entry| entry.name == name),
+                "the list gives the name of {longest} bytes"
+            );
+            let args = format!("{{\"track\":\"{name}\"}}");
+            let described: TrackEntry = result(&registry, "frame.track.describe", &args);
+            assert_eq!(described.track, u32::from(track.to_raw()));
+            let only: FrameStatus = result(&registry, "frame.status", &args);
+            assert_eq!(only.tracks.as_slice(), core::slice::from_ref(&described));
+        }
     });
 }
 
