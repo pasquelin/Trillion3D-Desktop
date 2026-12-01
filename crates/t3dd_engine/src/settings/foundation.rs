@@ -284,7 +284,7 @@ pub struct JournalSettings {
     /// The file the journal is written to; empty: none.
     #[setting(default = String::new(), machine = none,
               origin = "reasoning: no file unless asked",
-              sources = "project, user, session", writer = author)]
+              sources = "project, user, session", writer = author, admin)]
     pub file: String,
 
     /// The level of each channel.

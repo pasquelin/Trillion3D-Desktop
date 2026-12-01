@@ -108,7 +108,7 @@ pub struct FileSettings {
     /// folder.
     #[setting(default = derived(dev_user_dir_rule, reads = ["os.user_config_dir"]),
               origin = "fact: os.user_config_dir: outside the project, one file per project",
-              sources = "session", writer = author,
+              sources = "session", writer = author, admin,
               takes_effect = reload(resource("settings_files"),
                                     reason = "read when the files of settings are loaded"))]
     pub dev_user_dir: String,
@@ -119,7 +119,7 @@ pub struct FileSettings {
               origin = "standard: the folder of configuration of the user each system defines \
                         (Application Support on macOS, the known folder APPDATA on Windows, \
                         XDG_CONFIG_HOME of the XDG Base Directory specification on Linux)",
-              sources = "project, session", writer = author,
+              sources = "project, session", writer = author, admin,
               takes_effect = reload(host, reason = "read when the host starts, before the \
                                                     registry freezes"))]
     pub user_file: String,
@@ -153,7 +153,7 @@ pub struct FileSettings {
     /// read the machine.
     #[setting(default = String::new(), machine = none,
               origin = "reasoning: the facts are read on the machine unless a file is given",
-              sources = "project, session", writer = author,
+              sources = "project, session", writer = author, admin,
               takes_effect = reload(host, reason = "read when the host starts, before the \
                                                     registry freezes"))]
     pub facts_override: String,
@@ -173,7 +173,7 @@ pub struct FileSettings {
     #[setting(default = 128, machine = none,
               origin = "standard: the depth serde_json accepts by default, 128, with which the \
                         commands read their arguments",
-              sources = "project, session", writer = author,
+              sources = "project, session", writer = author, admin,
               takes_effect = reload(resource("settings_files"),
                                     reason = "read when the files of settings are loaded"))]
     pub file_max_depth: u32,
@@ -184,7 +184,7 @@ pub struct FileSettings {
               origin = "reasoning: a file of the player holds some hundreds of settings, tens of \
                         kibibytes; 16 MiB is past any file of settings and keeps a task from \
                         parsing without end",
-              sources = "project, session", writer = author,
+              sources = "project, session", writer = author, admin,
               takes_effect = reload(resource("settings_files"),
                                     reason = "read when the files of settings are loaded"))]
     pub file_max_bytes: u32,
@@ -209,7 +209,7 @@ pub struct FileSettings {
     #[setting(default = String::from(".t3dd/schema/settings.schema.json"), machine = none,
               origin = "reasoning: one schema for every file of the author, kept in the folder \
                         the engine keeps in the project, apart from the files it describes",
-              sources = "project, session", writer = author)]
+              sources = "project, session", writer = author, admin)]
     pub schema_path: String,
 }
 
@@ -271,4 +271,28 @@ pub struct UserSettings {
 /// a name: through the static of the set, the address the registry holds.
 pub(crate) fn follow_platform_decl() -> &'static SettingDecl {
     &UserSettings::DECL.settings[UserSettings::FOLLOW_PLATFORM.field.index()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FileSettings;
+
+    /// The settings that choose the player's file, its folder, or the facts their defaults
+    /// read: an agent that moved them would make a reduction a person wrote in that file stop
+    /// acting.
+    #[test]
+    fn the_settings_that_move_the_players_file_are_marked_admin() {
+        for setting in [
+            FileSettings::DEV_USER_DIR,
+            FileSettings::USER_FILE,
+            FileSettings::FACTS_OVERRIDE,
+        ] {
+            let decl = setting.decl();
+            assert!(
+                decl.is_some_and(|decl| decl.admin),
+                "{:?} is marked admin",
+                decl.map(|decl| decl.name)
+            );
+        }
+    }
 }
