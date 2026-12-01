@@ -474,6 +474,38 @@ mod set {
     use crate::commands::status::GpuState;
     use crate::memory::heap::TrimReport;
 
+    /// The words of an event of the domain `gpu`, six, those not said 0: for
+    /// `gpu.memory.pressure_changed`, `{pressure, budget_bytes, bytes, used_read, 0, 0}`, the
+    /// pressure 0 normal, 1 warning, 2 critical, `bytes` the memory in use as the system says
+    /// it when `used_read` is 1, else what the engine took itself; for `gpu.memory.trimmed`,
+    /// `{given_back_bytes, refused_blocks, by_command, 0, 0, 0}`, `by_command` 0 for the trim of
+    /// a critical pressure and 1 for the trims of `gpu.memory.trim`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "gpu.event_words", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct GpuEventWords {
+        /// The words.
+        pub words: Vec<u64>,
+    }
+
+    /// The pressure of the memory of the device changed.
+    ///
+    /// Classed at a service point of the module against `gpu.memory.warning_permille` and
+    /// `gpu.memory.critical_permille`, once per change: the new pressure, the budget read, and
+    /// what classed it — the memory in use as the system says it, or, while it does not, what
+    /// the engine took itself; `gpu.memory.status` says the same at any time.
+    #[event_topic(name = "gpu.memory.pressure_changed")]
+    pub(crate) type PressureChanged = GpuEventWords;
+
+    /// Empty blocks of the device's own heaps were given back.
+    ///
+    /// Once per service point for the trim of a critical pressure, and once for every trim of
+    /// `gpu.memory.trim` since the last one: the bytes given back (once every queue passed
+    /// them), the blocks whose destruction was refused (those of the last trim of the command,
+    /// which takes again every block refused before it), and whether the command asked it.
+    #[event_topic(name = "gpu.memory.trimmed")]
+    pub(crate) type Trimmed = GpuEventWords;
+
     /// Give back now the empty blocks of the device's own heaps; answers what was given back.
     ///
     /// The trim is done by the command, at once: the bytes of the empty blocks whose
@@ -538,4 +570,4 @@ mod set {
     }
 }
 
-pub(crate) use set::SET;
+pub(crate) use set::{PRESSURE_CHANGED, SET, TRIMMED};

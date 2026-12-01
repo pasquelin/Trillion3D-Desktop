@@ -1,43 +1,73 @@
 //! The service of the objects of the device of the module, at its service point (node S3 of
 //! the main track): the objects destroyed given back once every queue passed them, the budget
 //! read and the pressure classed, the fact `gpu.memory.budget_bytes` published again when the
-//! budget the system gives changes, and what the trims of `gpu.memory.trim` deposited taken.
-//! It runs only when the service of the module is asked — by a destruction, by a service point
-//! that moved a request forward while some wait, by a trim of the command —, never per image
-//! and never at rest.
+//! budget the system gives changes, and the events `gpu.memory.pressure_changed` and
+//! `gpu.memory.trimmed`, at most once each per service point. It runs only when the service of
+//! the module is asked — by a destruction, by a service point that moved a request forward
+//! while some wait, by a trim of the command —, never per image and never at rest.
 
+use t3dd_base::EngineError;
+use t3dd_command::EVENT_PAYLOAD_WORDS;
 use t3dd_journal::journal;
-use t3dd_module::{FactOutbox, PrepareContext, ServiceContext};
+use t3dd_module::{FactOutbox, PrepareContext, ServiceContext, TopicEmitter};
 use t3dd_settings::FactValue;
 use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
 
+use crate::commands::memory::{PRESSURE_CHANGED, TRIMMED};
 use crate::commands::status::GpuState;
 use crate::device::GpuDevice;
+use crate::memory::budget::MemoryPressure;
 use crate::memory::heap::TrimReport;
 use crate::module::GPU_CHANNEL;
+
+/// The words of an event, those not said 0.
+type EventWords = [u64; EVENT_PAYLOAD_WORDS];
+
+/// Fixed (format): the third word of `gpu.memory.trimmed` for the trim of a critical pressure.
+const TRIMMED_UNDER_PRESSURE: u64 = 0;
+/// Fixed (format): the third word of `gpu.memory.trimmed` for the trims of `gpu.memory.trim`.
+const TRIMMED_BY_COMMAND: u64 = 1;
 
 /// What the service point of the module does for the objects of its device. Made once, at the
 /// preparation, with the device it serves.
 pub(crate) struct ObjectService {
     /// The outbox of the facts of the module.
     facts: FactOutbox,
+    /// What emits `gpu.memory.pressure_changed`.
+    pressure_changed: TopicEmitter,
+    /// What emits `gpu.memory.trimmed`.
+    trimmed: TopicEmitter,
 }
 
 impl ObjectService {
     /// The service of the objects of `device`, opened by the preparation `context`: it keeps the
-    /// outbox of the facts of the module, and gives `device` what asks the service of the
-    /// module, before the device is shared.
-    pub(crate) fn new(context: &PrepareContext<'_>, device: &mut GpuDevice) -> Self {
+    /// outbox of the facts of the module and the emitters of its two topics of the memory, and
+    /// gives `device` what asks the service of the module, before the device is shared.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of an emitter, as it is: `module.topic_not_its_own` when no set of the
+    /// module declares the topic, `command.not_found` when the registry was frozen without the
+    /// sets of the module.
+    pub(crate) fn new(
+        context: &PrepareContext<'_>,
+        device: &mut GpuDevice,
+    ) -> Result<Self, EngineError> {
+        let pressure_changed = context.emitter(PRESSURE_CHANGED.name)?;
+        let trimmed = context.emitter(TRIMMED.name)?;
         device.set_service_requester(context.opener().service_requester());
-        Self {
+        Ok(Self {
             facts: context.facts_out().clone(),
-        }
+            pressure_changed,
+            trimmed,
+        })
     }
 
-    /// Serves the objects of `device` once: the service point of the device, then the budget
-    /// it read published again when it changed, then what the trims of the command deposited in
-    /// the state of `ctx`, taken. A budget unchanged publishes nothing; a publication refused is
-    /// said in the journal of the module.
+    /// Serves the objects of `device` once: the service point of the device; then the budget
+    /// it read published again when it changed; then, each at most once, the pressure it
+    /// classed anew, the trim of a critical pressure it made, and what the trims of the command
+    /// deposited in the state of `ctx` since the last service point, taken. A budget unchanged
+    /// publishes nothing; a publication refused is said in the journal of the module.
     pub(crate) fn serve(&self, device: &GpuDevice, ctx: &mut ServiceContext<'_>) {
         let report = device.serve_objects();
         if let Some(budget) = report.budget.budget_bytes {
@@ -53,8 +83,42 @@ impl ObjectService {
                 );
             }
         }
-        if let Ok(mut state) = ctx.world.resource_mut::<GpuState>() {
-            state.asked.trims = TrimReport::default();
+        if let Some(pressure) = report.budget.pressure {
+            self.pressure_changed.emit(pressure_words(pressure, device));
+        }
+        if report.trim != TrimReport::default() {
+            self.trimmed
+                .emit(trimmed_words(report.trim, TRIMMED_UNDER_PRESSURE));
+        }
+        let deposited = ctx
+            .world
+            .resource_mut::<GpuState>()
+            .map(|mut state| core::mem::take(&mut state.asked.trims));
+        if let Ok(trims) = deposited
+            && trims != TrimReport::default()
+        {
+            self.trimmed.emit(trimmed_words(trims, TRIMMED_BY_COMMAND));
         }
     }
+}
+
+/// The words of `gpu.memory.pressure_changed` for `pressure`, the memory of `device` read just
+/// after the service point that classed it.
+fn pressure_words(pressure: MemoryPressure, device: &GpuDevice) -> EventWords {
+    let status = device.memory_status();
+    let mut words = [0; EVENT_PAYLOAD_WORDS];
+    words[0] = u64::from(pressure as u8);
+    words[1] = status.budget_bytes;
+    words[2] = status.used_bytes.unwrap_or(status.taken_bytes);
+    words[3] = u64::from(status.used_bytes.is_some());
+    words
+}
+
+/// The words of `gpu.memory.trimmed` for `trim`, made `by` the pressure or the command.
+fn trimmed_words(trim: TrimReport, by: u64) -> EventWords {
+    let mut words = [0; EVENT_PAYLOAD_WORDS];
+    words[0] = trim.given_back_bytes;
+    words[1] = u64::from(trim.refused_blocks);
+    words[2] = by;
+    words
 }

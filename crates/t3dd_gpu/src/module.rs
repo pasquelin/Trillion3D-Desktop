@@ -550,7 +550,7 @@ impl ModuleDefinition for GpuModule {
             Ok(mut opened) => {
                 // What may fail is done on `Opened` whole: dropped, its device goes before its
                 // system.
-                let objects = ObjectService::new(context, &mut opened.device);
+                let objects = ObjectService::new(context, &mut opened.device)?;
                 let allow_software = values.adapter.allow_software;
                 let adapter_count = facts::publish_device(
                     context.facts_out(),

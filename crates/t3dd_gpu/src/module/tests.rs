@@ -1763,12 +1763,13 @@ mod objects_served {
     use core::sync::atomic::AtomicU64;
     use std::sync::Weak;
 
+    use t3dd_command::{EVENT_PAYLOAD_WORDS, EventSorter, SourceId, TopicId};
     use t3dd_module::ServiceRequester;
     use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
 
     use super::*;
     use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
-    use crate::commands::memory::MemoryReport;
+    use crate::commands::memory::{MemoryReport, PRESSURE_CHANGED, TRIMMED};
     use crate::commands::status::NoDevice;
     use crate::memory::heap::TrimReport;
     use crate::memory::kinds::{DeviceObject, Placement};
@@ -2473,6 +2474,245 @@ mod objects_served {
             ))
         );
         scheduler.stop();
+        Ok(())
+    }
+
+    /// Fixed (test): the most events a test of the memory reads at once; more fails it, never
+    /// cut in silence.
+    const EVENTS_HEARD_AT_MOST: usize = 16;
+
+    /// The words of an event, those not said 0.
+    type Words = [u64; EVENT_PAYLOAD_WORDS];
+
+    /// What a test hears of the two topics of the memory, subscribed before anything is
+    /// emitted.
+    struct Heard {
+        topics: [TopicId; 2],
+        sorter: EventSorter,
+        last: u64,
+    }
+
+    impl Heard {
+        /// Subscribes to the topics of the memory of `registry`, and takes its sorter.
+        fn of(registry: &Registry) -> Outcome<Self> {
+            let topic = |name: &str| {
+                registry
+                    .topic(name)
+                    .ok_or_else(|| format!("no topic {name}"))
+            };
+            let topics = [topic(PRESSURE_CHANGED.name)?, topic(TRIMMED.name)?];
+            registry
+                .subscribe(SourceId::live(1), &topics)
+                .ok_or("the subscription was refused")?;
+            let sorter = registry.event_sorter().ok_or("the sorter was taken")?;
+            Ok(Self {
+                topics,
+                sorter,
+                last: 0,
+            })
+        }
+
+        /// The events heard since the last call, in their order: the name of the topic and the
+        /// words.
+        fn since(&mut self, registry: &Registry) -> Vec<(&'static str, Words)> {
+            registry.sort_events(&mut self.sorter);
+            let read = registry.read_events(&self.topics, self.last, EVENTS_HEARD_AT_MOST + 1);
+            assert!(read.events.len() <= EVENTS_HEARD_AT_MOST);
+            self.last = read.last;
+            read.events
+                .iter()
+                .map(|record| {
+                    let name = if record.topic == self.topics[0].0 {
+                        PRESSURE_CHANGED.name
+                    } else {
+                        TRIMMED.name
+                    };
+                    (name, record.payload)
+                })
+                .collect()
+        }
+
+        /// The events of `gpu.memory.trimmed` heard since the last call: their words.
+        fn trimmed(&mut self, registry: &Registry) -> Vec<Words> {
+            self.since(registry)
+                .into_iter()
+                .filter(|(name, _)| *name == TRIMMED.name)
+                .map(|(_, words)| words)
+                .collect()
+        }
+    }
+
+    /// `words`, the rest 0.
+    fn words(said: &[u64]) -> Words {
+        let mut words = [0; EVENT_PAYLOAD_WORDS];
+        words[..said.len()].copy_from_slice(said);
+        words
+    }
+
+    /// The budget the devices of `budget_pressed` read.
+    static PRESSED_BUDGET: AtomicU64 = AtomicU64::new(SIMULATED_BUDGET_BYTES);
+
+    /// A card whose budget a test lowers from outside the device.
+    fn budget_pressed(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(budget_read_from(&PRESSED_BUDGET)))
+    }
+
+    static PRESSED: GpuModule = GpuModule::new(&[realization(budget_pressed)], None);
+    static P_PRESSED: PresentModule = present(&PRESSED);
+
+    /// Fixed (test): a budget under anything a device holds.
+    const BUDGET_UNDER_ALL: u64 = 1;
+
+    #[test]
+    fn a_pressure_change_is_emitted_once() -> Outcome {
+        let mut running = ServingHost::start(&P_PRESSED)?;
+        let mut heard = Heard::of(&running.registry)?;
+        // The budget falls under what the device holds: the next lot classes the pressure
+        // critical, and says it once, with what classed it.
+        PRESSED_BUDGET.store(BUDGET_UNDER_ALL, Ordering::Relaxed);
+        running.requester.request();
+        running.lot();
+        let status = running.device.memory_status();
+        let classed = status.used_bytes.unwrap_or(status.taken_bytes);
+        let read = u64::from(status.used_bytes.is_some());
+        assert_eq!(
+            heard.since(&running.registry),
+            [(
+                PRESSURE_CHANGED.name,
+                words(&[2, BUDGET_UNDER_ALL, classed, read])
+            )]
+        );
+        // Unchanged: a lot of service says nothing.
+        running.requester.request();
+        running.lot();
+        assert_eq!(heard.since(&running.registry), []);
+        running.stop();
+        Ok(())
+    }
+
+    /// The budget the devices of `budget_critical` read.
+    static CRITICAL_BUDGET: AtomicU64 = AtomicU64::new(SIMULATED_BUDGET_BYTES);
+
+    /// A card whose budget a test lowers from outside the device.
+    fn budget_critical(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(budget_read_from(&CRITICAL_BUDGET)))
+    }
+
+    static CRITICAL: GpuModule = GpuModule::new(&[realization(budget_critical)], None);
+    static P_CRITICAL: PresentModule = present(&CRITICAL);
+
+    #[test]
+    fn a_trim_under_critical_pressure_is_emitted() -> Outcome {
+        let mut running = ServingHost::start(&P_CRITICAL)?;
+        let mut heard = Heard::of(&running.registry)?;
+        let before = block_emptied(&mut running)?;
+        // A critical pressure: the next lot gives the empty block back itself, and says it.
+        CRITICAL_BUDGET.store(BUDGET_UNDER_ALL, Ordering::Relaxed);
+        running.requester.request();
+        running.lot();
+        assert_eq!(
+            heard.trimmed(&running.registry),
+            [words(&[before.block_bytes, 0, 0])]
+        );
+        assert_eq!(running.device.memory_report().blocks, 0);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_trim_by_the_command_is_emitted_once() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut gate = running.gate()?;
+        let mut heard = Heard::of(&running.registry)?;
+        let before = block_emptied(&mut running)?;
+        let _: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        // The lot the trim asked says it, once.
+        running.lot();
+        assert_eq!(
+            heard.trimmed(&running.registry),
+            [words(&[before.block_bytes, 0, 1])]
+        );
+        running.requester.request();
+        running.lot();
+        assert_eq!(heard.trimmed(&running.registry), Vec::<Words>::new());
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn two_refused_trims_count_their_block_once() -> Outcome {
+        let fewest = GpuRetireSettings {
+            capacity: RETIRE_CAPACITY_LOWEST,
+        };
+        let mut running = ServingHost::start_with(&P_OPENS, vec![Box::new(fewest)])?;
+        let mut gate = running.gate()?;
+        let mut heard = Heard::of(&running.registry)?;
+        block_emptied(&mut running)?;
+        fill_the_retire_queue(&running.device);
+        // Two trims before one lot, each refused the same block.
+        for _ in 0..2 {
+            let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+            assert_eq!(trimmed.refused_blocks, 1);
+        }
+        running.lot();
+        assert_eq!(heard.trimmed(&running.registry), [words(&[0, 1, 1])]);
+        running.stop();
+        Ok(())
+    }
+
+    /// What the ends of the devices of `ends_unprepared` and of their systems say.
+    static UNPREPARED_ENDS: EndLog = EndLog::new();
+
+    /// A card whose device and system note their ends in `UNPREPARED_ENDS`.
+    fn ends_unprepared(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ends_noted_in(&UNPREPARED_ENDS)))
+    }
+
+    static UNPREPARED: GpuModule = GpuModule::new(&[realization(ends_unprepared)], None);
+    static P_UNPREPARED: PresentModule = present(&UNPREPARED);
+
+    #[test]
+    fn a_registry_without_the_topics_of_the_module_fails_its_preparation() -> Outcome {
+        let scheduler = scheduler()?;
+        // The registry frozen with the set of the adapters alone.
+        let settings = command_settings();
+        let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+        builder.add_set(&commands::SET)?;
+        let registry = Arc::new(builder.freeze()?);
+        let Err(error) = host_of(&P_UNPREPARED, &Start::on(Vec::new()), &scheduler, &registry)
+        else {
+            panic!("a preparation without the topics of the module passed");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains(t3dd_command::codes::NOT_FOUND.as_str()),
+            "{error}"
+        );
+        // The device it opened dropped before its system.
+        assert_eq!(UNPREPARED_ENDS.taken(), [DEVICE_ENDED, SYSTEM_ENDED]);
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn the_topics_of_the_module_enter_the_registry() -> Outcome {
+        let host = ModuleHost::declare(&[&P_OPENS], DIRECTORY, values(), MonotonicClock::start())?;
+        let settings = command_settings();
+        let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+        for (_, declared) in host.declarations() {
+            for set in declared.command_sets() {
+                builder.add_set(set)?;
+            }
+        }
+        let registry = builder.freeze()?;
+        for name in ["gpu.memory.pressure_changed", "gpu.memory.trimmed"] {
+            let payload = registry
+                .topic_decls()
+                .find(|(decl, _)| decl.name == name)
+                .map(|(decl, _)| decl.payload.stable_name);
+            assert_eq!(payload, Some("gpu.event_words"), "{name}");
+        }
         Ok(())
     }
 }
