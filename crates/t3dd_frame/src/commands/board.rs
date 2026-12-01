@@ -984,7 +984,7 @@ impl StatusBoard {
     /// centiles; a cycle never walks its classes.
     pub(crate) fn read_lateness(&mut self, lateness: LatenessReader) {
         self.wait_method = lateness.method();
-        // Set once: a board moved to another conductor keeps the first.
+        // Set once: the board is set on one conductor, once, and never given back.
         let _ = self.shared.lateness.set(lateness);
     }
 

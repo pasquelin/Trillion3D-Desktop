@@ -243,7 +243,9 @@ fn status_board_reads_only_touched_tracks() -> Outcome {
 }
 
 /// A track taken back, then launched again, cycle after cycle: the record of the conductor is
-/// not written again, and the eight counts of the cycle move on.
+/// not written again, and the counts of the cycle that cycles led by hand move do: its instant,
+/// its cycles, the lots out, its deadline. The wakes, the beats and the sleeps skipped move in
+/// the conductor's own loop alone (`tests/l6_status.rs`).
 #[test]
 fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
     let mut rig = Rig::new()?;
