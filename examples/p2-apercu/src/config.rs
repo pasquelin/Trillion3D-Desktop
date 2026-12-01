@@ -637,8 +637,11 @@ impl Config {
                         sample_data::Initial::Color(color) => color,
                         _ => Pixel::default(),
                     };
-                    // The line has the button that puts the default back: not the field.
-                    Control::Color(Box::new(ColorField::new(color, None)))
+                    // The line has the button that puts the default back: not the field. Its
+                    // swatch alone, as the web editor's.
+                    let mut field = ColorField::new(color, None);
+                    field.swatch_only = true;
+                    Control::Color(Box::new(field))
                 }
                 Kind::Action(words) => {
                     let mut state = ButtonState::default();
@@ -2467,8 +2470,8 @@ fn holder_of(
 
 /// The rectangle of `control` in `room`, the room its line keeps for it: at the end of it, as wide
 /// as the web editor draws it (a list as its widest choice, a field, a slider and its value, the
-/// buttons of a shortcut, a button as its word); a switch, a colour, a readout and keys take the
-/// room and lay themselves in it.
+/// buttons of a shortcut, a button as its word, the swatch of a colour alone); a switch, a readout
+/// and keys take the room and lay themselves in it.
 fn own_rect(control: &Control, (text, look): (&Text, &Look), room: Rect) -> Rect {
     let widths = look.setting_controls;
     let width = match control {
@@ -2480,11 +2483,8 @@ fn own_rect(control: &Control, (text, look): (&Text, &Look), room: Rect) -> Rect
             count * widths.shortcut + (count - 1) * look.gap
         }
         Control::Action(_, words) => Button::width(text, look, words),
-        Control::Toggle(..)
-        | Control::Color(_)
-        | Control::Readout(_)
-        | Control::Keys(_)
-        | Control::None => room.w,
+        Control::Color(_) => widths.swatch,
+        Control::Toggle(..) | Control::Readout(_) | Control::Keys(_) | Control::None => room.w,
     }
     .min(room.w);
     Rect::new(room.right() - width, room.y, width, room.h)
@@ -2868,6 +2868,13 @@ mod tests {
         });
         assert!(list.w < controls.most, "{} wide", list.w);
         assert_eq!(list.right(), room.right());
+        // A colour: its swatch alone, of 64, at the end of the room.
+        let (swatch, room) = seen(
+            PageId::Appearance,
+            &|control| matches!(control, Control::Color(field) if field.swatch_only),
+        );
+        assert_eq!(swatch.w, controls.swatch);
+        assert_eq!(swatch.right(), room.right());
         // A field of text of 150.
         let (field, _) = seen(PageId::Project, &|control| {
             matches!(control, Control::Text(_))

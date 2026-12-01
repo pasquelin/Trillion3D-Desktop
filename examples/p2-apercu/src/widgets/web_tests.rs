@@ -775,3 +775,20 @@ fn in_an_alert_enter_and_space_play_the_button_with_the_focus_tab_moves_it_escap
         DialogIntent::None
     );
 }
+
+#[test]
+fn the_colour_of_a_setting_is_its_swatch_alone_as_wide_as_its_room() {
+    let text = text(1.0);
+    let look = Look::chart(1.0);
+    let red = crate::canvas::rgb(0xe0, 0x31, 0x31);
+    let rect = Rect::new(4, 4, look.setting_controls.swatch, look.control);
+    let mut canvas = canvas(80, 40);
+    let mut field = ColorField::new(red, None);
+    field.swatch_only = true;
+    field.draw(&mut canvas, &text, &look, rect);
+    // The colour runs to the end of the room, inside its edge: no value written after it.
+    let inside = look.edge + look.swatch.1;
+    let middle = rect.y + rect.h / 2;
+    assert_eq!(canvas.pixel(rect.right() - inside - 2, middle), Some(red));
+    assert_eq!(canvas.pixel(rect.x + inside + 2, middle), Some(red));
+}

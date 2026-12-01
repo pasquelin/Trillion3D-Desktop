@@ -6,6 +6,8 @@
 //! outside validates, Escape puts it back), then, when the field has a default, the button that
 //! puts it back, played only while the color differs from it.
 //!
+//! A line of the settings shows its swatch alone, 64 points wide, as the web editor's.
+//!
 //! A click on the swatch opens the picker, the content of a window of the editor of its own, not
 //! modal (the host gives it the window, with our head and the name of the property as its title;
 //! a click on the swatch again brings it to the front): a square of saturation (across) and
@@ -118,6 +120,9 @@ pub(crate) struct ColorField {
     buttons: [ButtonState; 2],
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
+    /// Whether it is its swatch alone, as wide as its room, with no value in hexadecimal (a line
+    /// of the settings).
+    pub(crate) swatch_only: bool,
 }
 
 impl ColorField {
@@ -143,6 +148,7 @@ impl ColorField {
             hues: Vec::new(),
             buttons: [ButtonState::default(); 2],
             disabled: false,
+            swatch_only: false,
         }
     }
 
@@ -198,8 +204,12 @@ impl ColorField {
         }
     }
 
-    /// The parts of the field at `rect`: the swatch, the value in hexadecimal, the reset.
+    /// The parts of the field at `rect`: the swatch, the value in hexadecimal, the reset. The
+    /// swatch alone takes the whole of it, its value nowhere.
     fn parts(&self, look: &Look, rect: Rect) -> (Rect, Rect, Option<Rect>) {
+        if self.swatch_only {
+            return (rect, Rect::new(rect.right(), rect.y, 0, rect.h), None);
+        }
         let swatch = Rect::new(rect.x, rect.y, look.swatch.0, rect.h);
         let reset = self.default.map(|_| {
             let side = look.control_inline;

@@ -454,6 +454,8 @@ pub(crate) struct SettingControls {
     pub(crate) slider: (i64, i64),
     /// A button of a shortcut.
     pub(crate) shortcut: i64,
+    /// The swatch of a colour, alone.
+    pub(crate) swatch: i64,
 }
 
 /// The look of the controls: colors and measures, in pixels at one density. The caller fills it
@@ -858,6 +860,7 @@ impl Look {
                 field: px(theme::SETTING_FIELD),
                 slider: (px(theme::SETTING_SLIDER.0), px(theme::SETTING_SLIDER.1)),
                 shortcut: px(theme::SHORTCUT_BUTTON),
+                swatch: px(theme::SETTING_SWATCH),
             },
             setting_style: Style::Button,
             caption: (

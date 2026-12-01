@@ -272,11 +272,13 @@ pub(crate) const INPUT_PADDING: f64 = 12.0;
 /// The controls of a line of a setting, each at the end of its line at a width of its own: a list
 /// as wide as its widest choice up to the most (`max-w-xs`), a field of text or of a number
 /// (the width of the web editor's field that sets none, measured on `10-reglages-03-projet.png`),
-/// a slider and its value after it (`w-40`, `w-10`), a button of a shortcut (`w-40`).
+/// a slider and its value after it (`w-40`, `w-10`), a button of a shortcut (`w-40`), the swatch
+/// of a colour (`w-16`).
 pub(crate) const SETTING_CONTROL_MOST: f64 = 320.0;
 pub(crate) const SETTING_FIELD: f64 = 150.0;
 pub(crate) const SETTING_SLIDER: (f64, f64) = (160.0, 40.0);
 pub(crate) const SHORTCUT_BUTTON: f64 = 160.0;
+pub(crate) const SETTING_SWATCH: f64 = 64.0;
 /// A quiet button (`btn`, the shortcut of a setting): its ground the panel's; under the pointer,
 /// black at this share over it (7 %).
 pub(crate) const QUIET_HOVER_SHARE: u8 = 18;
