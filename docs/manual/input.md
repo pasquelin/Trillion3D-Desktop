@@ -22,10 +22,6 @@ The module is written; some of what this page describes waits for other parts of
   `input.ring_overflowed` are sent from the boundary of a step (see [Events](#events)), which
   nothing runs yet: until then none is sent. `input.status` gives the overflows of each
   producer, and `input.device.list` the devices.
-- **An overflow within the interval is said late.** When a ring overflows again within
-  `input.report_interval_ms` after the event of its producer, the event that says it waits
-  for the next overflow of that producer past the interval, instead of coming at the end of
-  the interval. `input.status` gives the whole count meanwhile.
 - **There is no window yet.** The keyboard, the mouse and the touches of the window system
   arrive with the module `window`, and so does the loss of the focus of the process: until
   then, only the injected input exists, and the process keeps the focus.
@@ -41,8 +37,11 @@ device, no command `input.*`. Chosen and switched off (`module.disable input`), 
 nothing: no ring, no thread, nothing in the world, and its service points cost nothing.
 
 The module `window` requires it: the window writes the events of the system into the ring
-`input` offers it. A tool without a window still has the module: it injects input by
-command, and will read the gamepads once their producers come.
+`input` offers it. That ring is made only when the module `window` is present, switched on or
+not: a tool without a window still has the module, but neither the ring of the window
+(`input.ring_records` records) nor its places of fingers; `input.status` says that ring
+closed. Such a tool injects input by command, and will read the gamepads once their
+producers come.
 
 ## Reading the input from a terminal
 
@@ -53,8 +52,9 @@ command, and will read the gamepads once their producers come.
 | `input.device.get` | one device: what it is, and what it holds now |
 | `input.state.get` | what one device, or every attached device, holds now |
 
-A ring is said open while it exists: the ring of the window stays open while the module
-`window` is switched off, and keeps what it holds, even though nothing writes in it.
+A ring is said open while it exists: the ring of the window, made when the module `window` is
+present, stays open while that module is switched off, and keeps what it holds, even though
+nothing writes in it.
 
 ## Events
 
@@ -83,7 +83,12 @@ a device that neither the list nor an event showed it.
 
 A ring that overflows loses no button: the boundary puts the held buttons right. The event
 says how much was lost, and the boundary asks the module to say it only when it sees an
-overflow: a module whose rings never overflow does nothing for it. While nobody subscribes,
+overflow: a module whose rings never overflow does nothing for it. A ring that overflows
+again within `input.report_interval_ms` after the event of its producer is said at the end
+of that interval, with all that did not fit meanwhile: the module asks to be served again at
+that instant (its due of service, which `module.status` shows in `dues`), and at most a
+service lot later the event comes. A changed interval counts from the next service of the
+module; an end already given stays. While nobody subscribes,
 the event of a device costs two atomic reads, and only when a device comes or goes.
 
 ## Injecting input

@@ -89,7 +89,8 @@ pub struct InputBaseSettings {
     pub background: Background,
 
     /// The least time between two grouped events (`input.ring_overflowed`) of one producer:
-    /// the overflows within it are said together, with the next event.
+    /// the overflows seen within it are said together at its end, in one event, the module
+    /// being served again at that end.
     #[reflect(range(100..=60_000), unit = "ms")]
     #[setting(default = 1_000, machine = none,
               origin = "reasoning: one grouped event a second at most, not to drown the subscribers; the module reads its own, as it lives without the presentation in a host of tools",

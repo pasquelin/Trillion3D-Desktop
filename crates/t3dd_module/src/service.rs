@@ -6,19 +6,23 @@
 //!   track, and node S3 serves it (`ModuleHost::serve`) with the world of the track, the
 //!   settings service and the budget of the lot. In a lot that came without the host, it
 //!   still takes the sets that changed, so that no pass piles up, notes that they are to be
-//!   told, and says it in the journal (`module.host_not_lent`).
+//!   told, and says it in the journal (`module.host_not_lent`). At the end of the node, the
+//!   nearest due of service of the modules goes in the load of the main track
+//!   (`MainServiceLoad::modules_due`), which node S6 puts in the deadline of the lot; `None` in
+//!   a lot that came without the host.
 //! - **The trim of the modules, the exclusive part of S5**: when the demand of the lot carries
 //!   the trim, each module running and present gives back what it keeps, from where the last
 //!   trim stopped; a module stopped by node S3 of the same lot is skipped.
 //!
-//! A lot of the main track pays, at node S3, the test of an `Option`, one downcast, and what
-//! `ModuleHost::serve` pays at rest; at the trim, the test of the demand.
+//! A lot of the main track pays, at node S3, the test of an `Option`, one downcast, what
+//! `ModuleHost::serve` pays at rest and the write of an `Option`; at the trim, the test of the
+//! demand.
 
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::MonotonicClock;
-use t3dd_frame::conductor::{ServiceBundle, ServiceDemand, TrackLot};
+use t3dd_frame::conductor::{MainServiceLoad, ServiceBundle, ServiceDemand, TrackLot};
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::contract::ServiceContext;
@@ -62,25 +66,38 @@ impl ExclusiveTask for ModuleServiceNode {
         let lot = lot_of(input)?;
         let track = lot.track();
         let TrackLot { world, service, .. } = lot;
-        let main = service.main.as_deref_mut();
+        let (settings, budget, modules_due) = match service.main.as_deref_mut() {
+            Some(MainServiceLoad {
+                settings,
+                budget,
+                modules_due,
+                ..
+            }) => (settings.as_deref_mut(), Some(*budget), Some(modules_due)),
+            None => (None, None, None),
+        };
         let Some(host) = host_of(&mut service.bundle) else {
-            // Off the steady state: a fault of the facade, said and counted.
-            self.board
-                .take_missed(main.and_then(|load| load.settings.as_deref_mut()));
+            // Off the steady state: a fault of the facade, said and counted. No due of a module
+            // is given: a due passed would make the conductor run lots for nothing; the first
+            // lot that lends the host gives it again.
+            self.board.take_missed(settings);
+            if let Some(modules_due) = modules_due {
+                *modules_due = None;
+            }
             t3dd_journal::journal!(
                 error,
                 "module",
-                "module.host_not_lent: a lot of the main track {} came without the host of the modules; the sets that changed are told at the first lot that lends it",
+                "module.host_not_lent: a lot of the main track {} came without the host of the modules; the sets that changed are told, and the dues of the modules given, at the first lot that lends it",
                 track.to_raw()
             );
             return Ok(ExclusiveOutcome::Continue);
         };
-        let budget = main.as_ref().map(|load| load.budget);
-        let settings = main.and_then(|load| load.settings.as_deref_mut());
         host.serve(
             &mut ServiceContext { track, world },
             ServeLent { settings, budget },
         );
+        if let Some(modules_due) = modules_due {
+            *modules_due = host.service_due();
+        }
         Ok(ExclusiveOutcome::Continue)
     }
 }
