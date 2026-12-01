@@ -1505,7 +1505,7 @@ fn sheet(
         ),
         (
             ToolHost::Bar,
-            crate::icons::Icon::Rotate,
+            crate::icons::Icon::Axes,
             false,
             false,
             true,

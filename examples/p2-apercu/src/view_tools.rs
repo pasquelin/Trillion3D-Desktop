@@ -40,7 +40,7 @@ impl Bar {
 }
 
 /// The items of the column, of the bar, and the room for either.
-const COLUMN_ITEMS: usize = 17;
+const COLUMN_ITEMS: usize = 18;
 const ROW_ITEMS: usize = 13;
 const ITEMS_MOST: usize = if COLUMN_ITEMS > ROW_ITEMS {
     COLUMN_ITEMS
@@ -49,8 +49,8 @@ const ITEMS_MOST: usize = if COLUMN_ITEMS > ROW_ITEMS {
 };
 /// In the column: the tool that adds a shape, the tool that chooses, the tool that moves.
 pub(crate) const ADD_SHAPE: usize = 0;
-pub(crate) const CHOOSE: usize = 4;
-pub(crate) const MOVE: usize = 6;
+pub(crate) const CHOOSE: usize = 5;
+pub(crate) const MOVE: usize = 7;
 /// In the column: the menu of the views of the engine, at its foot.
 pub(crate) const VIEWS: usize = COLUMN_ITEMS - 1;
 /// In the bar: the list of the mode, each list of numbers, the list of the surface, and the items
@@ -288,27 +288,31 @@ impl<'a> Lines<'a> {
         let mut items = [ToolItem::Separator; ITEMS_MOST];
         match bar {
             Bar::Column => {
+                // The glyphs and the order of the web editor's column: what is added (shapes,
+                // lights, figures, objects), then choose, navigate, move, turn, size; snap and the
+                // space of the handles; the way the view draws and the four views.
                 let column: [ToolItem<'a>; COLUMN_ITEMS] = [
                     ToolItem::Tool(Tool {
                         modes: &self.shapes,
-                        ..Tool::new(Icon::Cube)
+                        ..Tool::new(Icon::Shapes)
                     }),
                     ToolItem::Tool(Tool {
                         modes: &self.lights,
                         ..Tool::new(Icon::Bulb)
                     }),
                     off(Icon::Person),
+                    off(Icon::PlaceShapes),
                     ToolItem::Separator,
                     ToolItem::button(Icon::Select, !moving, false),
-                    off(Icon::Grid),
+                    off(Icon::ThreeD),
                     ToolItem::button(Icon::Move, moving, false),
-                    off(Icon::Rotate),
+                    off(Icon::Axes),
                     off(Icon::Scale),
                     ToolItem::Separator,
                     off(Icon::Magnet),
-                    off(Icon::Walk),
+                    off(Icon::AxesLocked),
                     ToolItem::Separator,
-                    off(Icon::Sphere),
+                    off(Icon::Hexagon),
                     off(Icon::Grid),
                     ToolItem::Separator,
                     ToolItem::Tool(Tool {
@@ -714,6 +718,47 @@ mod tests {
                 "{list}"
             );
         }
+    }
+
+    #[test]
+    fn the_column_wears_the_glyphs_of_the_web_editor_s_in_its_order() {
+        let mut words = Words::new();
+        words.write(Language::French);
+        let lines = Lines::new(&words, ViewTools::new().chosen, Language::French);
+        let (items, count) = lines.items(Bar::Column, false, 0);
+        let glyphs: Vec<Option<Icon>> = items[..count]
+            .iter()
+            .map(|item| match item {
+                ToolItem::Tool(tool) => Some(tool.icon),
+                _ => None,
+            })
+            .collect();
+        let tool = Some;
+        assert_eq!(
+            glyphs,
+            [
+                tool(Icon::Shapes),
+                tool(Icon::Bulb),
+                tool(Icon::Person),
+                tool(Icon::PlaceShapes),
+                None,
+                tool(Icon::Select),
+                tool(Icon::ThreeD),
+                tool(Icon::Move),
+                tool(Icon::Axes),
+                tool(Icon::Scale),
+                None,
+                tool(Icon::Magnet),
+                tool(Icon::AxesLocked),
+                None,
+                tool(Icon::Hexagon),
+                tool(Icon::Grid),
+                None,
+                tool(Icon::LayersSearch),
+            ]
+        );
+        assert_eq!(glyphs[CHOOSE], Some(Icon::Select));
+        assert_eq!(glyphs[MOVE], Some(Icon::Move));
     }
 
     #[test]

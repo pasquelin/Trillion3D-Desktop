@@ -1814,7 +1814,7 @@ fn bar_with_lists(armed: bool) -> [ToolItem<'static>; 3] {
             ..Tool::new(Icon::Move)
         }),
         ToolItem::List(ToolList {
-            icon: Some(Icon::Rotate),
+            icon: Some(Icon::Angle),
             value: "15°",
             lines: &STEPS,
             disabled: false,
