@@ -52,8 +52,17 @@ pub(crate) const GUTTER: f64 = 6.0;
 pub(crate) const HEADER: f64 = 40.0;
 /// The bar at the top of the window.
 pub(crate) const TITLE_BAR: f64 = 40.0;
-/// The status bar at the bottom.
-pub(crate) const STATUS_BAR: f64 = 24.0;
+/// The status bar at the bottom: the line of its small text (11 on 16.5) and the gutter under it
+/// (6); no height of its own, no gutter over it.
+pub(crate) const STATUS_BAR: f64 = 22.5;
+/// The status bar: its sides (the inset of the rail), the gutter under its line, the space between
+/// two of its parts, and between the glyph of a part and its words. Its buttons are a control high,
+/// centred on its line, over the gutters above and under it.
+pub(crate) const STATUS_SPACES: (f64, f64, f64, f64) = (14.0, 6.0, 12.0, 6.0);
+/// The right of the header: the space between the readout, the chooser of the project and the
+/// scene, and between a glyph and its words (the glyph of the scene, the mark of a scene not
+/// saved).
+pub(crate) const HEADER_SPACES: (f64, f64) = (12.0, 4.0);
 /// The space inside a panel, and at the sides of a bar.
 pub(crate) const INSET: f64 = 8.0;
 /// The space between two controls.

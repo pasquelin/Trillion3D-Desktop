@@ -536,13 +536,17 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         Tool::default(),
     );
     let mut right = settings.x - paint.p(theme::GAP);
+    let (between, glyph_gap) = (
+        paint.p(theme::HEADER_SPACES.0),
+        paint.p(theme::HEADER_SPACES.1),
+    );
     // The scene not saved since its last edit: the mark of a document not saved after its name.
     if state.editor.history.depths().0 > 0 {
         let look = paint.inputs.look;
         let mark = look.modified_mark;
         let center = ((right - mark / 2) as f32, (row.y + row.height / 2) as f32);
         crate::widgets::draw_unsaved_mark(paint.canvas, &look, center);
-        right -= mark + paint.p(4.0);
+        right -= mark + glyph_gap;
     }
     // The scene wears the glyph and the colour of its kind; its name muted, as the project's.
     right = labelled(
@@ -551,7 +555,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         state.scene,
         (Icon::Scene, theme::TINT_SCENE),
     );
-    right -= paint.p(12.0);
+    right -= between;
     // The chooser of the project, a flat button of the title bar with the glyph of a folder,
     // whose menu opens in a window of the system.
     let look = paint.inputs.look;
@@ -569,7 +573,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         chooser.control(),
         (Some(Icon::Folder), state.project),
     );
-    right = chooser.x - paint.p(12.0);
+    right = chooser.x - between;
     paint.write_right(
         (right, row.y, row.height),
         Style::Figures,
@@ -587,7 +591,7 @@ fn labelled(
     (icon, tint): (Icon, Pixel),
 ) -> i64 {
     let small = paint.p(theme::ICON_TINY);
-    let gap = paint.p(4.0);
+    let gap = paint.p(theme::HEADER_SPACES.1);
     let start = paint.write_right(
         (right, row.y, row.height),
         Style::Label,
@@ -705,14 +709,18 @@ fn column(paint: &mut Paint<'_>, rail: Rect, y: i64, buttons: &[RailButton], fro
 /// the browser is; on its right, the counts, the bridge of the agents, the history.
 pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) {
     paint.fill(rect, theme::CHASSIS);
-    let pad = paint.p(theme::INSET);
-    let small = paint.p(theme::ICON_SMALL);
-    let mut x = rect.x + pad;
+    let (sides, under, between, glyph_gap) = theme::STATUS_SPACES;
+    let (sides, between, glyph_gap) = (paint.p(sides), paint.p(between), paint.p(glyph_gap));
+    let line = status_line(rect, paint.p(under));
+    let control = paint.p(theme::CONTROL);
+    let small = paint.p(theme::ICON_TINY);
+    let icon_y = line.y + (line.height - small) / 2;
+    let mut x = rect.x + sides;
     for panel in [PanelId::Files, PanelId::Log] {
         let open = state.editor.open(panel);
         let words = paint.word(command::panel_title(panel));
-        let width = small + paint.p(4.0) + paint.width(Style::Label, words) + 2 * pad;
-        let cell = Rect::new(x, rect.y, width, rect.height);
+        let width = small + glyph_gap + paint.width(Style::Label, words);
+        let cell = status_button(line, (x, width), control);
         let hit = Hit::Act(Action::Panel(panel, !open));
         paint.note(cell, hit);
         let ink = if open || paint.ui.hovered == Some(hit) {
@@ -725,31 +733,26 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         } else {
             Icon::Log
         };
-        paint.icon(
-            icon,
-            (x + pad, rect.y + (rect.height - small) / 2),
-            theme::ICON_SMALL,
-            ink,
-        );
+        paint.icon(icon, (x, icon_y), theme::ICON_TINY, ink);
         paint.write(
-            (x + pad + small + paint.p(4.0), rect.y, rect.height),
+            (x + small + glyph_gap, line.y, line.height),
             Style::Label,
             ink,
             words,
             width,
         );
-        x += width;
+        x += width + between;
     }
     let browser = paint.word(Label::Browser);
     let after = paint.write(
-        (x + pad, rect.y, rect.height),
+        (x, line.y, line.height),
         Style::Label,
         theme::MUTED,
         browser,
         rect.width / 4,
     );
     paint.write(
-        (after, rect.y, rect.height),
+        (after, line.y, line.height),
         Style::Label,
         theme::MUTED,
         " · ",
@@ -757,7 +760,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     );
     let after = after + paint.width(Style::Label, " · ");
     paint.write(
-        (after, rect.y, rect.height),
+        (after, line.y, line.height),
         Style::Label,
         theme::MUTED,
         state.project,
@@ -766,36 +769,30 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     // From the end, as the editor of the style lays them: the activity, the tasks, the
     // generations, the bridge, the counts. The activity and the generations open their flyout
     // over the bar; the list of the tasks waits for the engine's.
-    let icon_y = rect.y + (rect.height - small) / 2;
-    let mut right = rect.right() - pad;
-    // The activity: the journal, never silent.
-    let history = Rect::new(right - small, icon_y, small, small);
+    let mut right = rect.right() - sides;
+    // The activity: the journal, never silent; a button a control wide, its glyph in the middle.
+    let history = status_button(line, (right - control, control), control);
     paint.note(history, Hit::Status(crate::ui::STATUS_ACTIVITY));
     paint.icon(
         Icon::History,
-        (history.x, history.y),
-        theme::ICON_SMALL,
+        (history.x + (control - small) / 2, icon_y),
+        theme::ICON_TINY,
         theme::MUTED,
     );
-    right = history.x - pad * 2;
+    right = history.x - between;
     // The tasks under way, shown only while one runs (a world being made).
     if state.editor.making.is_some() {
         let words = paint.word(Label::TaskOne);
         let after = paint.write_right(
-            (right, rect.y, rect.height),
+            (right, line.y, line.height),
             Style::Label,
             theme::TEXT,
             words,
         );
-        let icon = Rect::new(after - paint.p(4.0) - small, icon_y, small, small);
-        paint.note_inert(Rect::new(icon.x, rect.y, right - icon.x, rect.height));
-        paint.icon(
-            Icon::Gauge,
-            (icon.x, icon.y),
-            theme::ICON_SMALL,
-            theme::TEXT,
-        );
-        right = icon.x - pad * 2;
+        let icon_x = after - glyph_gap - small;
+        paint.note_inert(status_button(line, (icon_x, right - icon_x), control));
+        paint.icon(Icon::Gauge, (icon_x, icon_y), theme::ICON_TINY, theme::TEXT);
+        right = icon_x - between;
     }
     // The generations under way, shown only while one runs: the one of example of the panel of
     // generation, while a key is in use; its words, its bar and its share, then the chevron.
@@ -805,18 +802,18 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     {
         let words = paint.word(Label::JobsOne);
         let look = paint.inputs.look;
-        let chevron = Rect::new(right - small, icon_y, small, small);
+        let chevron_x = right - small;
         paint.icon(
             Icon::ChevronUp,
-            (chevron.x, chevron.y),
-            theme::ICON_SMALL,
+            (chevron_x, icon_y),
+            theme::ICON_TINY,
             theme::MUTED,
         );
         // Its face at the measure of the status bar (§4.13): its words in its small text, muted,
         // its bar, its share.
         let width = crate::widgets::status_task_width(paint.text, &look, words);
         let face =
-            crate::widgets::Rect::new(chevron.x - paint.p(4.0) - width, rect.y, width, rect.height);
+            crate::widgets::Rect::new(chevron_x - glyph_gap - width, line.y, width, line.height);
         crate::widgets::draw_status_task(
             paint.canvas,
             (paint.text, &look),
@@ -824,34 +821,44 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
             (words, crate::sample_data::GENERATION_DONE),
         );
         paint.note(
-            Rect::new(face.x, rect.y, right - face.x, rect.height),
+            status_button(line, (face.x, right - face.x), control),
             Hit::Status(crate::ui::STATUS_JOBS),
         );
-        right = face.x - pad * 2;
+        right = face.x - between;
     }
     let bridge = paint.word(Label::BridgeOff);
     let start = paint.write_right(
-        (right, rect.y, rect.height),
+        (right, line.y, line.height),
         Style::Label,
         theme::MUTED,
         bridge,
     );
+    let icon_x = start - glyph_gap - small;
     paint.icon(
         Icon::Sparkle,
-        (
-            start - paint.p(4.0) - small,
-            rect.y + (rect.height - small) / 2,
-        ),
-        theme::ICON_SMALL,
+        (icon_x, icon_y),
+        theme::ICON_TINY,
         theme::MUTED,
     );
-    right = start - small - pad * 3;
+    right = icon_x - between;
     paint.write_right(
-        (right, rect.y, rect.height),
+        (right, line.y, line.height),
         Style::Figures,
         theme::MUTED,
         state.counts,
     );
+}
+
+/// The line of text of the status bar at `rect`: the bar less the gutter `under` under it (no
+/// height of its own, no gutter over it).
+fn status_line(rect: Rect, under: i64) -> Rect {
+    Rect::new(rect.x, rect.y, rect.width, (rect.height - under).max(0))
+}
+
+/// A button of the status bar on `line`, from `x`, `width` wide: a control high, centred on the
+/// line, over the gutters above and under it, so that the bar does not grow for it.
+fn status_button(line: Rect, (x, width): (i64, i64), control: i64) -> Rect {
+    Rect::new(x, line.y + (line.height - control) / 2, width, control)
 }
 
 #[cfg(test)]
@@ -859,6 +866,28 @@ mod tests {
     use super::*;
     use crate::session::Host;
     use crate::swarm::Swarm;
+
+    #[test]
+    fn the_status_bar_is_its_line_of_small_text_over_a_gutter_and_its_buttons_overhang_it() {
+        // As the web editor measures it: 22.5 high, its line of 16.5 over a gutter of 6, its
+        // sides 14 in, 12 between two parts, 6 between a glyph and its words.
+        assert_eq!(theme::STATUS_BAR, 16.5 + theme::STATUS_SPACES.1);
+        assert_eq!(theme::STATUS_SPACES, (14.0, 6.0, 12.0, 6.0));
+        let scale = 2.0;
+        let height = theme::px(theme::STATUS_BAR, scale);
+        let under = theme::px(theme::STATUS_SPACES.1, scale);
+        assert_eq!((height, under), (45, 12));
+        let rect = Rect::new(0, 855, 2880, height);
+        let line = status_line(rect, under);
+        assert_eq!((line.y, line.height), (855, 33), "the bar less its gutter");
+        // A button: a control high, centred on the line, over the gutters above and under it.
+        let control = theme::px(theme::CONTROL, scale);
+        let button = status_button(line, (28, 100), control);
+        assert_eq!((button.x, button.width, button.height), (28, 100, control));
+        let middle = |top: i64, height: i64| 2 * top + height;
+        assert!((middle(button.y, button.height) - middle(line.y, line.height)).abs() <= 1);
+        assert!(button.y < rect.y && button.y + button.height > line.y + line.height);
+    }
 
     #[test]
     fn every_row_of_the_menus_plays_its_command_of_the_registry() {
