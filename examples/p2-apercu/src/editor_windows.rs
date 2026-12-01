@@ -38,59 +38,89 @@ use crate::widgets::{
 /// The room of the words of a search and of a name, in bytes.
 const FIELD_BYTES: usize = 64;
 
-/// The folders of the project a new document goes to, read when the window opens: the name of
-/// the project, its folders, the folders in each; the folder chosen in the first column and in
-/// the second, where the document goes.
+/// The folders of the project a new document goes to, walked as a browser in columns: the name of
+/// the project and where it lies; the folders of each column (the project's, then those of each
+/// folder chosen, read from the disk when it is chosen, at any depth); the folder chosen in each
+/// column, the walk down to where the document goes.
 #[derive(Debug)]
 struct Places {
     project: String,
-    folders: Vec<String>,
-    inside: Vec<Vec<String>>,
-    chosen: (Option<usize>, Option<usize>),
+    root: std::path::PathBuf,
+    columns: Vec<Vec<String>>,
+    walk: Vec<usize>,
+    /// What reads the folders in a folder: the disk's.
+    read: fn(&std::path::Path) -> Vec<String>,
 }
 
 impl Places {
     /// The folders of `project`, the folder named `home` chosen if it has one.
     fn new(project: &crate::panels::Project, home: &str) -> Self {
+        Self::reading(project, home, crate::panels::folders_in)
+    }
+
+    /// The folders of `project` that `read` reads, the folder named `home` chosen if it has one.
+    fn reading(
+        project: &crate::panels::Project,
+        home: &str,
+        read: fn(&std::path::Path) -> Vec<String>,
+    ) -> Self {
         let mut places = Self {
             project: project.name.clone(),
-            folders: project.folders.clone(),
-            inside: project.inside.clone(),
-            chosen: (None, None),
+            root: project.root.clone(),
+            columns: vec![project.folders.clone()],
+            walk: Vec::new(),
+            read,
         };
         places.go_home(home);
         places
     }
 
-    /// Chooses the folder named `home` of the first column, none in it.
+    /// Chooses the folder named `home` of the first column, if it has one.
     fn go_home(&mut self, home: &str) {
-        self.chosen = (self.folders.iter().position(|name| name == home), None);
-    }
-
-    /// Chooses the folder at `index` of `column`: a folder of the first column opens its own,
-    /// none chosen in it.
-    fn choose(&mut self, column: usize, index: usize) {
-        match column {
-            0 => self.chosen = (Some(index), None),
-            1 => self.chosen.1 = Some(index),
-            _ => {}
+        self.walk.clear();
+        self.columns.truncate(1);
+        let home = self
+            .columns
+            .first()
+            .and_then(|folders| folders.iter().position(|name| name == home));
+        if let Some(index) = home {
+            self.choose(0, index);
         }
     }
 
-    /// The folders in the folder chosen in the first column.
-    fn second(&self) -> &[String] {
-        self.chosen
-            .0
-            .and_then(|top| self.inside.get(top))
-            .map_or(&[], Vec::as_slice)
+    /// Chooses the folder at `index` of `column`: every column past it is dropped, and the folder
+    /// opens its own, its folders read, none chosen in it.
+    fn choose(&mut self, column: usize, index: usize) {
+        if self
+            .columns
+            .get(column)
+            .is_none_or(|folders| index >= folders.len())
+        {
+            return;
+        }
+        self.walk.truncate(column);
+        self.columns.truncate(column + 1);
+        self.walk.push(index);
+        let mut path = self.root.clone();
+        for name in self.walked() {
+            path.push(name);
+        }
+        let inside = (self.read)(&path);
+        self.columns.push(inside);
+    }
+
+    /// The names of the folders walked down, from the project's.
+    fn walked(&self) -> impl Iterator<Item = &str> {
+        self.walk
+            .iter()
+            .zip(&self.columns)
+            .filter_map(|(index, folders)| folders.get(*index).map(String::as_str))
     }
 
     /// Where a document goes: the project, then each folder chosen, a slash between two.
     fn path(&self) -> String {
         let mut path = self.project.clone();
-        let top = self.chosen.0.and_then(|top| self.folders.get(top));
-        let inner = self.chosen.1.and_then(|inner| self.second().get(inner));
-        for name in [top, inner].into_iter().flatten() {
+        for name in self.walked() {
             path.push_str(" / ");
             path.push_str(name);
         }
@@ -100,34 +130,25 @@ impl Places {
 
 impl FolderTree for Places {
     fn columns(&self) -> usize {
-        1 + usize::from(self.chosen.0.is_some()) + usize::from(self.chosen.1.is_some())
+        self.columns.len()
     }
 
     fn count(&self, column: usize) -> usize {
-        match column {
-            0 => self.folders.len(),
-            1 => self.second().len(),
-            // The folders are read two deep.
-            _ => 0,
-        }
+        self.columns.get(column).map_or(0, Vec::len)
     }
 
     fn folder(&self, column: usize, index: usize) -> (Icon, Option<Pixel>, &str) {
-        let name = match column {
-            0 => self.folders.get(index),
-            _ => self.second().get(index),
-        }
-        .map_or("", String::as_str);
+        let name = self
+            .columns
+            .get(column)
+            .and_then(|folders| folders.get(index))
+            .map_or("", String::as_str);
         let (icon, tint) = crate::panels::folder_icon(name);
         (icon, Some(tint), name)
     }
 
     fn chosen(&self, column: usize) -> Option<usize> {
-        match column {
-            0 => self.chosen.0,
-            1 => self.chosen.1,
-            _ => None,
-        }
+        self.walk.get(column).copied()
     }
 }
 
@@ -1027,7 +1048,7 @@ impl EditorWindow {
     /// and one is.
     pub(crate) fn folder_chosen(&self) -> Option<usize> {
         match &self.content {
-            Content::NewDocument { places, .. } => places.chosen.0,
+            Content::NewDocument { places, .. } => places.walk.first().copied(),
             _ => None,
         }
     }
@@ -1301,14 +1322,25 @@ fn draw_module(
 mod tests {
     use super::{FolderTree, Language, Places, WindowKind, captions, named, snapshot_name};
 
+    /// The folders of a project of example, by the path of their folder.
+    fn inside(path: &std::path::Path) -> Vec<String> {
+        let folders: &[&str] = match path.to_string_lossy().as_ref() {
+            "/sample-project/Materials" => &["Metals", "Woods"],
+            "/sample-project/Materials/Metals" => &["Copper", "Steel"],
+            "/sample-project/Materials/Metals/Steel" => &["Brushed"],
+            _ => &[],
+        };
+        folders.iter().map(|name| (*name).to_owned()).collect()
+    }
+
     #[test]
     fn a_new_document_opens_on_the_folder_of_its_kind_and_each_folder_chosen_opens_its_own() {
         let project = crate::panels::Project {
             name: "sample-project".to_owned(),
+            root: std::path::PathBuf::from("/sample-project"),
             folders: vec!["Audio".to_owned(), "Materials".to_owned()],
-            inside: vec![vec![], vec!["Metals".to_owned(), "Woods".to_owned()]],
         };
-        let mut places = Places::new(&project, "Materials");
+        let mut places = Places::reading(&project, "Materials", inside);
         assert_eq!(places.chosen(0), Some(1), "its kind's folder chosen");
         assert_eq!(places.columns(), 2, "the folder chosen opens its column");
         assert_eq!(places.count(1), 2);
@@ -1316,7 +1348,21 @@ mod tests {
         places.choose(1, 0);
         assert_eq!(places.columns(), 3);
         assert_eq!(places.path(), "sample-project / Materials / Metals");
-        // A folder of the first column chosen drops every column past it.
+        // Deeper than two: each folder chosen opens its column, at any depth.
+        assert_eq!(
+            places.count(2),
+            2,
+            "the third column holds what Metals holds"
+        );
+        places.choose(2, 1);
+        assert_eq!((places.columns(), places.count(3)), (4, 1));
+        assert_eq!(places.folder(3, 0).2, "Brushed");
+        assert_eq!(places.path(), "sample-project / Materials / Metals / Steel");
+        // A folder higher up chosen drops every column past it.
+        places.choose(1, 1);
+        assert_eq!((places.columns(), places.count(2)), (3, 0));
+        assert_eq!(places.chosen(2), None);
+        assert_eq!(places.path(), "sample-project / Materials / Woods");
         places.choose(0, 0);
         assert_eq!((places.columns(), places.count(1)), (2, 0));
         assert_eq!(places.path(), "sample-project / Audio");

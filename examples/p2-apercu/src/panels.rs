@@ -2011,17 +2011,16 @@ impl Lines<'_> {
     }
 }
 
-/// The folders of the project the files show: its name, the names of its folders and of the
-/// folders in each, read once at the opening from the disk.
+/// The folders of the project the files show: its name, where it lies, the names of its folders,
+/// read once at the opening from the disk.
 pub(crate) struct Project {
     pub(crate) name: String,
+    pub(crate) root: std::path::PathBuf,
     pub(crate) folders: Vec<String>,
-    /// The folders in each folder, by the place of the folder.
-    pub(crate) inside: Vec<Vec<String>>,
 }
 
 /// The names of the folders in the folder at `path`, sorted by name; none if it cannot be read.
-fn folders_in(path: &std::path::Path) -> Vec<String> {
+pub(crate) fn folders_in(path: &std::path::Path) -> Vec<String> {
     let mut folders: Vec<String> = std::fs::read_dir(path)
         .map(|entries| {
             entries
@@ -2036,20 +2035,15 @@ fn folders_in(path: &std::path::Path) -> Vec<String> {
 }
 
 impl Project {
-    /// The project at `path`: its folders and the folders in each.
+    /// The project at `path`: its folders (those deeper are read as they are walked to).
     pub(crate) fn read(path: &std::path::Path) -> Self {
         let name = path
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        let folders = folders_in(path);
-        let inside = folders
-            .iter()
-            .map(|folder| folders_in(&path.join(folder)))
-            .collect();
         Self {
             name,
-            folders,
-            inside,
+            root: path.to_path_buf(),
+            folders: folders_in(path),
         }
     }
 }
