@@ -183,6 +183,36 @@ impl Hosted {
         Ok(())
     }
 
+    /// A client of the endpoint the module serves, whose call waits for a job of `jobs`, which
+    /// the test ends: its answer goes out through the outbound queue of `registry` and its
+    /// waker, the loop asleep until the waker rings it.
+    fn answers_later(&self, registry: &Registry, jobs: &probe::HeldJobs) -> Outcome {
+        let announcement = self.announcement()?;
+        let token = announcement.read_token()?;
+        let mut client = attach_bounded(&announcement, &token, &ClientIdentity::default())?;
+        let given = jobs.given();
+        let id = client.send(&ClientCall {
+            wait_ms: WAITS_FOR_ITS_JOB_MS,
+            ..ClientCall::new("probe.text.run", r#"{"bytes":1}"#)
+        })?;
+        let give_up = Instant::now() + READ_GUARD;
+        while jobs.given() == given {
+            if Instant::now() >= give_up {
+                return Err("the call never gave its job".into());
+            }
+            std::thread::yield_now();
+        }
+        jobs.finish(registry);
+        let answer = client.receive()?;
+        assert_eq!(answer.id, Some(id));
+        let envelope = answer.outcome?;
+        assert!(
+            text(&envelope)?.contains(r#""status":"done""#),
+            "{envelope:?}"
+        );
+        Ok(())
+    }
+
     /// The threads of the module `link` the scheduler lists, and their kinds.
     fn link_threads(&self) -> Vec<ThreadKind> {
         self.scheduler
@@ -391,17 +421,19 @@ fn link_threads_match_form() -> Outcome {
     hosted.end()
 }
 
-/// Switched off then on, the module answers again: the doorbell the host holds for it outlives
-/// each life, and the registry keeps the one waker it took.
+/// Switched off then on, the module answers again, an answer that comes later included: the
+/// doorbell the host holds for it outlives each life, and the one waker the registry took rings
+/// the loop of the life that serves now.
 #[test]
 fn a_link_switched_off_then_on_answers_again() -> Outcome {
-    let registry = registry()?;
+    let (registry, jobs) = probe::registry()?;
     let mut hosted = Hosted::new(&registry)?;
     hosted.switch_on()?;
     hosted.answers()?;
     hosted.switch_off()?;
     hosted.switch_on()?;
     hosted.answers()?;
+    hosted.answers_later(&registry, &jobs)?;
     hosted.end()
 }
 
