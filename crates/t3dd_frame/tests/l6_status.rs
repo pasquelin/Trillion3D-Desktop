@@ -27,19 +27,24 @@ use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues, Envelope,
     Grants, HostFacts, Registry, RegistryBuilder, ShippedOutput, Status, codes as command_codes,
 };
+use t3dd_ecs::{TypeRegistry, WorldId};
+use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::{
     FRAME_SET, FrameStatus, StatusBoard, StatusReader, TrackEntry, TrackList,
 };
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorStop, ConductorWaiter, FrameSettings, LatenessReader, LatenessWindow,
-    LotKind, MAIN_OUTPUT, OutputId, ParkWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle,
+    LotKind, MAIN_OUTPUT, OutputId, ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource,
+    WaitMethod, WaitPrecision, WakeCause, WakeHandle,
 };
+use t3dd_frame::service::{CompiledTrackGraphs, TrackBirth};
 use t3dd_frame::track::{SimTrack, TrackGroup, TrackState, codes as track_codes};
 
+use l2_common::facts::test_rules;
 use l2_common::settings::key;
 use l2_common::{
     INNER_LIMIT, ImageProbe, MS, Probe, Rig, STEP_120, TestStage, config, idle_service,
-    image_graph, wakes, within, within_alone,
+    image_graph, spec, wakes, within, within_alone,
 };
 use rest::{Relay, WaitsSeen, seen_rig};
 
@@ -531,9 +536,64 @@ fn status_board_allocates_nothing_once_warm() {
     });
 }
 
+/// A facade that hands one birth to the next lot of service of `track`, which is not the main
+/// track: no node of that lot makes a track, so the birth comes back refused.
+struct MisplacedBirth {
+    track: TrackId,
+    birth: Option<TrackBirth>,
+}
+
+impl MisplacedBirth {
+    /// A birth for `track` with no graph: it is refused before any graph is needed.
+    fn to(track: TrackId) -> Self {
+        let types = match TypeRegistry::new().freeze() {
+            Ok(types) => types,
+            Err(error) => panic!("no type freezes: {error}"),
+        };
+        let graphs = CompiledTrackGraphs {
+            step: None,
+            service: None,
+            authority: None,
+        };
+        let born = spec("l6.misplaced", Rate::whole(120), StepMode::Fixed, true);
+        Self {
+            track,
+            birth: Some(TrackBirth::new(
+                WorldId::reserve(),
+                types,
+                test_rules(),
+                born,
+                graphs,
+            )),
+        }
+    }
+}
+
+impl ServiceSource for MisplacedBirth {
+    fn pending(&self, track: TrackId) -> ServiceDemand {
+        if track == self.track && self.birth.is_some() {
+            ServiceDemand::GRAPHS
+        } else {
+            ServiceDemand::NONE
+        }
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        let mut bundle = ServiceBundle::new(track, demand);
+        if track == self.track {
+            bundle.births.extend(self.birth.take());
+        }
+        bundle
+    }
+
+    fn give_back(&mut self, _: ServiceBundle) {}
+}
+
 /// The counts of the conductor that a cycle seldom changes, as `frame.status` says them: an
-/// image asked by the system is counted once its cycle found it, and every count equals the
-/// conductor's own.
+/// image asked by the system is counted once its cycle found it, a birth handed to a track that
+/// makes none is counted refused, and every count equals the conductor's own. The births, the
+/// graphs of steps refused and the reloads of the clocks, put in place or refused, are compared
+/// at rest only: none moves here.
 #[test]
 fn status_says_the_counts_of_the_conductor() {
     within(|| {
@@ -553,6 +613,16 @@ fn status_says_the_counts_of_the_conductor() {
         scene.rig.settle(now);
         let status = scene.rig.conductor.status();
         assert_eq!(status.system_image_requests, asked + 1, "the request found");
+        let main = scene.rig.conductor.main_track();
+        let Some(track) = scene.grouped.into_iter().find(|&track| Some(track) != main) else {
+            panic!("a track that is not the main one");
+        };
+        let mut facade = MisplacedBirth::to(track);
+        scene.rig.ask_service(track);
+        scene.rig.settle_with(&mut facade, now);
+        assert!(facade.birth.is_none(), "the birth left with the lot");
+        let status = scene.rig.conductor.status();
+        assert_eq!(status.births_refused, 1, "the birth refused");
         let said: FrameStatus = result(&registry, "frame.status", "{}");
         let said = &said.conductor;
         assert_eq!(said.system_image_requests, status.system_image_requests);
