@@ -376,3 +376,51 @@ fn a_doorbell_lends_its_loop_to_one_life_at_a_time() -> Outcome {
     assert!(doorbell.is_home());
     Ok(())
 }
+
+/// A life of the endpoint removes its files before it gives its loop back: a life after, which
+/// borrows the loop and writes files of the same names, never sees them removed by the life
+/// that ends. The test holds the home of the loop, so that the life that ends waits there.
+#[test]
+fn a_life_removes_its_files_before_it_gives_its_loop_back() -> Outcome {
+    let registry = registry()?;
+    let doorbell = LinkDoorbell::new()?;
+    let scratch = Scratch::new(&format!("e{}", FOLDERS.fetch_add(1, Ordering::Relaxed)))?;
+    let private_dir = scratch.0.join(crate::ENGINE_SUBDIR);
+    let settings = LinkSettings {
+        socket_dir: private_dir
+            .to_str()
+            .ok_or("the temporary folder is not text")?
+            .to_owned(),
+        ..LinkSettings::default()
+    };
+    let description = HostDescription {
+        kind: "game".to_owned(),
+        project: "demo".to_owned(),
+    };
+    let endpoint = Endpoint::open_in(
+        Arc::clone(&registry),
+        &settings,
+        &description,
+        &doorbell,
+        &scratch.0,
+    )?;
+    let files = || std::fs::read_dir(&private_dir).map(Iterator::count);
+    assert!(files()? > 0);
+    let home = doorbell.hold_home();
+    let ending = std::thread::spawn(move || drop(endpoint));
+    let give_up = Instant::now() + READ_GUARD;
+    while files()? > 0 {
+        if Instant::now() >= give_up {
+            return Err("the life that ends kept its files until its loop came home".into());
+        }
+        std::thread::yield_now();
+    }
+    assert!(
+        !ending.is_finished(),
+        "the life waits to give its loop back"
+    );
+    drop(home);
+    ending.join().map_err(|_| "the life that ends panicked")?;
+    assert!(doorbell.is_home());
+    Ok(())
+}

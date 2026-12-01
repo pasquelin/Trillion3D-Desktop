@@ -545,11 +545,12 @@ pub struct Endpoint {
     /// The acceptances a test has the system refuse, the connections left in its queue.
     #[cfg(all(test, unix))]
     accepts_to_refuse: u32,
-    /// The loop borrowed from the doorbell: declared after the sockets, so that they leave it
-    /// first; given back as it drops.
-    poll: LentLoop,
-    /// The files it made, removed when it goes: declared last, so that the sockets close first.
+    /// The files it made, removed when it goes: declared after the sockets, so that they close
+    /// first.
     _files: MadeFiles,
+    /// The loop borrowed from the doorbell, given back as it drops: declared last, so that the
+    /// files are gone before the next life can borrow it and write files of the same names.
+    poll: LentLoop,
 }
 
 impl Endpoint {
@@ -642,8 +643,8 @@ impl Endpoint {
             drains_started: 0,
             #[cfg(all(test, unix))]
             accepts_to_refuse: 0,
-            poll,
             _files: made,
+            poll,
         })
     }
 

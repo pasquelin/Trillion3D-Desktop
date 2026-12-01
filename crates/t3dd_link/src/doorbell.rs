@@ -107,6 +107,13 @@ impl LinkDoorbell {
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
     }
+
+    /// Holds the home of the loop, for the tests that see what a life does before its loop
+    /// comes home: a life that gives it back waits until the guard drops.
+    #[cfg(test)]
+    pub(crate) fn hold_home(&self) -> std::sync::MutexGuard<'_, Option<Poll>> {
+        self.home.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl core::fmt::Debug for LinkDoorbell {
