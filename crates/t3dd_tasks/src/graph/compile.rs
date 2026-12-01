@@ -75,6 +75,8 @@ impl CompiledGraph {
             }))
             .unwrap_or_else(|payload| {
                 // Written to the journal with its message, then refused (amendment 16 point 9).
+                // Its stack is not reported: let go here rather than kept until the next panic.
+                drop(crate::diagnostics::take_panic_stack());
                 t3dd_journal::journal!(
                     error,
                     "task",
@@ -472,4 +474,66 @@ fn build(
         _ => None,
     };
     GraphBody::new(name, bodies, succ_start, succs, final_node, bound)
+}
+
+#[cfg(test)]
+mod tests {
+    use core::any::Any;
+    use core::ops::Range;
+
+    use super::compile;
+    use crate::graph::spec::{
+        BindError, FrameTask, GraphSpec, NodeKind, NodeSpec, PlanInput, TaskFault, WorkPlan,
+    };
+    use crate::participant::TaskContext;
+
+    /// A node whose binding panics.
+    struct BindPanics;
+
+    impl FrameTask for BindPanics {
+        fn plan(&self, _: &PlanInput) -> WorkPlan {
+            WorkPlan::default()
+        }
+
+        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+            Ok(())
+        }
+
+        fn bind(&mut self, _: &mut dyn Any) -> Result<(), BindError> {
+            panic!("a binding of the test panics");
+        }
+    }
+
+    /// A binding that panics on a thread that captures the stacks of its panics, as the
+    /// threads of the scheduler do, refuses its graph and lets the stack of its panic go.
+    #[test]
+    fn a_panicking_binding_lets_its_stack_go() {
+        let Ok(compiled) = compile(GraphSpec::new(
+            "test",
+            vec![NodeSpec::new(
+                "binds",
+                t3dd_base::ModuleName("test"),
+                NodeKind::Parallel(Box::new(BindPanics)),
+            )],
+        )) else {
+            panic!("not compiled");
+        };
+        crate::diagnostics::install_panic_hook();
+        let switch = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(true));
+        crate::diagnostics::capture_for_this_thread(Some(&switch));
+        let refused = compiled.bind(&mut ());
+        let left = crate::diagnostics::take_panic_stack();
+        crate::diagnostics::capture_for_this_thread(None);
+        match refused {
+            Err(refused) => {
+                assert_eq!(refused.node, "binds");
+                assert_eq!(refused.error.code, crate::graph::codes::BIND_FAILED);
+            }
+            Ok(_) => panic!("a binding that panicked was accepted"),
+        }
+        assert!(
+            left.is_none(),
+            "the stack of a binding that panicked outlives it"
+        );
+    }
 }

@@ -1484,8 +1484,12 @@ impl<'a> Exec<'a> {
             // panicked, its input back): taken out and put back.
             let input = &self.state.input;
             let step = input.pop().map_or(0, |taken| {
-                let step =
-                    std::panic::catch_unwind(AssertUnwindSafe(|| taken.step_mark())).unwrap_or(0);
+                // A mark that panics reads 0; its stack, not reported, is let go.
+                let step = std::panic::catch_unwind(AssertUnwindSafe(|| taken.step_mark()))
+                    .unwrap_or_else(|_| {
+                        drop(crate::diagnostics::take_panic_stack());
+                        0
+                    });
                 if let Err(back) = input.push(taken) {
                     drop(back);
                 }
@@ -2478,6 +2482,87 @@ mod tests {
                 })
             ),
             "a body replaced was dropped, the list of the retired ones full"
+        );
+    }
+
+    /// A system that always panics.
+    struct AlwaysPanics;
+
+    impl FrameTask for AlwaysPanics {
+        fn plan(&self, _: &PlanInput) -> WorkPlan {
+            WorkPlan {
+                blocks: 1,
+                rows: None,
+            }
+        }
+
+        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+            panic!("a system of the test panics");
+        }
+    }
+
+    /// An input whose mark of step panics.
+    struct Brittle;
+
+    impl crate::graph::RunInput for Brittle {
+        fn as_any_mut(&mut self) -> &mut dyn core::any::Any {
+            self
+        }
+
+        fn step_mark(&self) -> u64 {
+            panic!("a mark of step of the test panics");
+        }
+    }
+
+    /// A system that panics, then the mark of step of the input that panics as it is read: the
+    /// system is suspended at the mark 0, and the stack of the panic of the mark, not
+    /// reported, is let go on the thread that read it — the stack of the system is the node's.
+    #[test]
+    fn a_panicking_step_mark_lets_its_stack_go() {
+        let (scheduler, mut me, slot) = with_config(
+            SchedulerConfig::default(),
+            vec![
+                NodeSpec::new(
+                    "failing",
+                    t3dd_base::ModuleName("test"),
+                    NodeKind::Parallel(Box::new(AlwaysPanics)),
+                ),
+                NodeSpec::new(
+                    "ends",
+                    t3dd_base::ModuleName("test"),
+                    NodeKind::Exclusive(Box::new(Ends)),
+                ),
+            ],
+        );
+        let back = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+        let Ok(port) =
+            scheduler.register_port(std::sync::Arc::new(Counts(std::sync::Arc::clone(&back))))
+        else {
+            panic!("no port");
+        };
+        let Ok(ticket) =
+            me.run_graph_owned(slot, Band::Frame, VersionBase(0), Box::new(Brittle), port)
+        else {
+            panic!("refused");
+        };
+        let ended = pumped(&mut me, ticket);
+        // Read while the test thread is attached: its detachment lets a stack go too.
+        let left = crate::diagnostics::take_panic_stack();
+        assert!(
+            matches!(ended, Some(RunOutcome::Ended { node: "ends", .. })),
+            "{ended:?}"
+        );
+        let suspended = scheduler.suspended_systems();
+        assert_eq!(
+            suspended
+                .iter()
+                .map(|system| (system.name, system.step))
+                .collect::<Vec<_>>(),
+            [("failing", 0)]
+        );
+        assert!(
+            left.is_none(),
+            "the stack of a mark of step that panicked outlives it"
         );
     }
 }
