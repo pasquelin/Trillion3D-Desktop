@@ -609,6 +609,25 @@ impl ViewTools {
         self.bars[bar.index()].due()
     }
 
+    /// Whether the list open of the bar `bar`, if any, was asked for by a click or the keys: only
+    /// then does it take the keys.
+    pub(crate) fn asked(&self, bar: Bar) -> bool {
+        self.bars[bar.index()].asked()
+    }
+
+    /// The pointer moved over the window of the surface of `level` of the list open of the bar
+    /// `bar`, which lies at `placed`, to `at` (none: off it), both in the pixels of the main
+    /// window.
+    pub(crate) fn pointer_on_surface(
+        &mut self,
+        bar: Bar,
+        (level, placed): (Level, Rect),
+        at: Option<(f32, f32)>,
+        look: &Look,
+    ) {
+        self.bars[bar.index()].pointer_on_surface((level, placed), at, look);
+    }
+
     /// The frame of the bar `bar` where it was last drawn, if it was.
     pub(crate) fn frame(&self, bar: Bar) -> Option<Rect> {
         self.frames[bar.index()]

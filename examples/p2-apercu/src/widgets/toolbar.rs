@@ -10,7 +10,7 @@
 //! tooltip that names it.
 
 use super::menu::{Level, MenuEntry};
-use super::menu_button::opens_at;
+use super::menu_button::{Opening, opens_at};
 use super::surface::Surface;
 use super::tooltip::Placement;
 use super::{ButtonState, Event, Intent, Look, MenuButton, Rect, ToolButton, ToolHost, paint};
@@ -292,7 +292,38 @@ impl Toolbar {
         self.items.get(self.open()?)?.due()
     }
 
-    /// Takes `event` for the bar of `items` whose frame starts at `at`.
+    /// Whether the list open, if any, was asked for by a click or the keys: only then does it take
+    /// the keys; one the pointer opened in passing lets them play the editor's.
+    pub(crate) fn asked(&self) -> bool {
+        self.items.iter().any(MenuButton::asked)
+    }
+
+    /// The pointer moved over the window of the surface of `level` of the list open, which lies at
+    /// `placed`, to `at` (none: off it), both in the pixels of the window the bar is in: the list
+    /// stays while the pointer is on it, on its way to it or on its submenu.
+    pub(crate) fn pointer_on_surface(
+        &mut self,
+        (level, placed): (Level, Rect),
+        at: Option<(f32, f32)>,
+        look: &Look,
+    ) {
+        if let Some(open) = self.open() {
+            self.items[open].pointer_on_surface((level, placed), at, look.menu_grace);
+        }
+    }
+
+    /// The item of `items` at `rect` whose list the pointer opens by coming over it: one that has
+    /// a list and can be played.
+    fn opens_on_hover(item: &ToolItem<'_>) -> bool {
+        !item.disabled() && item.lines().is_some()
+    }
+
+    /// Takes `event` for the bar of `items` whose frame starts at `at`. The pointer coming over an
+    /// item that has a list opens it, at once, closing the list of another item of the bar (one the
+    /// keys walk stays); the list stays while the pointer is on its item, on it or on its
+    /// submenu, and closes [`Look::menu_grace`] after the pointer left all three (the clock given
+    /// by [`Event::Tick`] before the move). A press on the item of the list open asks it, as a
+    /// click opens it; a tool whose mode is armed acts at its click, its list staying.
     pub(crate) fn event(
         &mut self,
         event: Event<'_>,
@@ -301,26 +332,79 @@ impl Toolbar {
         items: &[ToolItem<'_>],
     ) -> ToolIntent {
         let beside = self.lay == Lay::Column;
+        if let Event::Tick(now) = event {
+            let mut intent = ToolIntent::None;
+            for state in &mut self.items {
+                if state.tick(now) == Intent::Closed {
+                    intent = ToolIntent::Closed;
+                }
+            }
+            return intent;
+        }
         if let Some(open) = self.open() {
-            if let Event::Move(..) = event {
+            let lay = (self.host, self.lay, self.wrap);
+            let places = || Self::places((text, look), lay, at, items);
+            if let Event::Move(point, _) = event {
                 // The other buttons follow the pointer still, so that none stays lit once the
                 // list closes.
-                for (index, rect) in
-                    Self::places((text, look), (self.host, self.lay, self.wrap), at, items)
-                {
+                let mut hovered = None;
+                for (index, rect) in places() {
                     if let Some(state) = self.items.get_mut(index) {
                         state.button_mut().event(event, rect);
+                    }
+                    if rect.contains(point) {
+                        hovered = Some((index, rect));
+                    }
+                }
+                match hovered {
+                    Some((index, rect))
+                        if index != open
+                            && !self.items[open].kept_by_keys()
+                            && items.get(index).is_some_and(Self::opens_on_hover) =>
+                    {
+                        let _ = self.items[open].close();
+                        self.items[index].open_from(rect, beside, Opening::Pointer);
+                        return ToolIntent::Opened(index);
+                    }
+                    _ => {
+                        let over = hovered.is_some_and(|(index, _)| index == open);
+                        self.items[open].pointer_on_button(over, look.menu_grace);
+                        return ToolIntent::None;
                     }
                 }
             }
             let lines = items.get(open).and_then(ToolItem::lines);
-            let rect = Self::places((text, look), (self.host, self.lay, self.wrap), at, items)
-                .nth(open)
-                .map(|(_, rect)| rect);
+            let rect = places().nth(open).map(|(_, rect)| rect);
             let (Some(lines), Some(rect)) = (lines, rect) else {
                 return Self::intent(open, self.items[open].close());
             };
-            return Self::intent(open, self.items[open].event_button(event, rect, lines));
+            // A press on the item whose list is open: the list stays, asked by the click; a tool
+            // whose mode is armed acts at the release, as it does with its list closed.
+            if let Event::Down(point, _) | Event::Up(point, _) | Event::Secondary(point, _) = event
+                && rect.contains(point)
+            {
+                let armed = matches!(items[open], ToolItem::Tool(tool) if tool.mode_armed);
+                let state = &mut self.items[open];
+                if armed && !matches!(event, Event::Secondary(..)) {
+                    if state.button_mut().event(event, rect) == Intent::Pressed {
+                        return ToolIntent::Pressed(open);
+                    }
+                } else {
+                    state.ask();
+                }
+                return ToolIntent::None;
+            }
+            let asked = self.items[open].asked();
+            match event {
+                // A menu the pointer opened in passing takes no key.
+                Event::Key(..) if !asked => return ToolIntent::None,
+                // A press away from it closes it and plays where it falls, as if it was not
+                // there: the pointer only crossed it.
+                Event::Down(..) | Event::Secondary(..) if !asked => {
+                    let _ = self.items[open].close();
+                }
+                _ => return Self::intent(open, self.items[open].event_button(event, rect, lines)),
+            }
         }
         if !event.is_pointer() {
             return ToolIntent::None;
@@ -332,8 +416,10 @@ impl Toolbar {
                 break;
             };
             state.button_mut().disabled = item.disabled();
-            // A list opens at the press on it, as a desktop does; the modes of a tool armed at
-            // the press of the second button.
+            // The pointer coming over an item opens its list; a list opens at the press on it, as
+            // a desktop does; the modes of a tool armed at the press of the second button.
+            let hovers = matches!(event, Event::Move(point, _) if rect.contains(point))
+                && Self::opens_on_hover(&item);
             let opens = !item.disabled()
                 && match (item, event) {
                     (ToolItem::List(_), _) => opens_at(event, rect),
@@ -346,10 +432,14 @@ impl Toolbar {
                     (ToolItem::Separator, _) => false,
                 };
             let pressed = state.button_mut().event(event, rect) == Intent::Pressed;
+            if hovers {
+                state.open_from(rect, beside, Opening::Pointer);
+                return ToolIntent::Opened(index);
+            }
             if opens {
                 // The release of the press that opens it is no click of the button.
                 state.button_mut().event(Event::FocusLost, rect);
-                state.open_from(rect, beside);
+                state.open_from(rect, beside, Opening::Hand);
                 return ToolIntent::Opened(index);
             }
             if pressed

@@ -2037,6 +2037,190 @@ fn a_tool_with_modes_opens_them_at_its_right_in_a_column_at_a_click_or_at_a_righ
     );
 }
 
+/// A column of two tools of modes and a third one greyed, none armed.
+fn column_of_modes() -> [ToolItem<'static>; 3] {
+    let modes = |icon, disabled| {
+        ToolItem::Tool(Tool {
+            modes: &MODES,
+            disabled,
+            ..Tool::new(icon)
+        })
+    };
+    [
+        modes(Icon::Shapes, false),
+        modes(Icon::Bulb, false),
+        modes(Icon::LayersSearch, true),
+    ]
+}
+
+#[test]
+fn the_pointer_coming_over_a_tool_with_modes_opens_them_at_once_with_no_bubble_and_a_greyed_one_opens_nothing()
+ {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let items = column_of_modes();
+    let mut bar = Toolbar::new(items.len(), ToolHost::Bar, Lay::Column);
+    let at = (0, 0);
+    let list = (Level::List, Rect::default());
+    let greyed = item_center(&look, at, 2, None);
+    assert_eq!(
+        bar.event(Event::Move(greyed, NONE), (&text, &look), at, &items),
+        ToolIntent::None,
+        "a greyed tool opens nothing"
+    );
+    assert!(bar.surface(list, (&text, &look), &items).is_none());
+    assert!(
+        bar.tip((&text, &look), at, &items).is_some(),
+        "the greyed tool keeps its bubble"
+    );
+    let first = item_center(&look, at, 0, None);
+    assert_eq!(
+        bar.event(Event::Move(first, NONE), (&text, &look), at, &items),
+        ToolIntent::Opened(0),
+        "the pointer over the tool opens its modes, with no click and no wait"
+    );
+    let Some(surface) = bar.surface(list, (&text, &look), &items) else {
+        panic!("its modes open over the content");
+    };
+    assert!(surface.anchor.contains(first));
+    assert_eq!(
+        bar.tip((&text, &look), at, &items),
+        None,
+        "no bubble while its menu shows"
+    );
+}
+
+#[test]
+fn a_menu_the_pointer_opened_stays_on_the_way_to_it_and_closes_a_moment_after_the_pointer_left_all()
+{
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let items = column_of_modes();
+    let mut bar = Toolbar::new(items.len(), ToolHost::Bar, Lay::Column);
+    let at = (0, 0);
+    let list = (Level::List, Rect::default());
+    let play = |bar: &mut Toolbar, event| bar.event(event, (&text, &look), at, &items);
+    let tool = item_center(&look, at, 0, None);
+    play(&mut bar, Event::Tick(1000));
+    assert_eq!(
+        play(&mut bar, Event::Move(tool, NONE)),
+        ToolIntent::Opened(0)
+    );
+    let Some(surface) = bar.surface(list, (&text, &look), &items) else {
+        panic!("its modes open");
+    };
+    let placed = surface.place(Rect::new(0, 0, 4000, 4000));
+    let anchor = surface.anchor;
+    assert!(placed.x > anchor.right(), "at the right of the column");
+    let grace = look.menu_grace;
+    // The pointer leaves the main window for the window of the menu: no list is lit there yet.
+    play(&mut bar, Event::Tick(1010));
+    play(&mut bar, pointer_gone(NONE));
+    assert_eq!(bar.due(), Some(1010 + grace), "it waits to close");
+    // Over the gap between the button and the menu, in the margin of the shadow of its window.
+    let gap = ((anchor.right() + placed.x) as f32 / 2.0, tool.1);
+    play(&mut bar, Event::Tick(1012));
+    bar.pointer_on_surface((Level::List, placed), Some(gap), &look);
+    assert_eq!(bar.due(), None, "on its way to the menu it stays");
+    let on_menu = ((placed.x + 10) as f32, (placed.y + 10) as f32);
+    bar.pointer_on_surface((Level::List, placed), Some(on_menu), &look);
+    play(&mut bar, Event::Tick(5000));
+    assert!(
+        bar.surface(list, (&text, &look), &items).is_some(),
+        "over it, it stays"
+    );
+    // The pointer in the margin of the shadow under the menu: off it.
+    let under = (on_menu.0, (placed.bottom() + 4) as f32);
+    bar.pointer_on_surface((Level::List, placed), Some(under), &look);
+    assert_eq!(bar.due(), Some(5000 + grace));
+    assert_eq!(
+        play(&mut bar, Event::Tick(5000 + grace - 1)),
+        ToolIntent::None
+    );
+    assert!(
+        bar.surface(list, (&text, &look), &items).is_some(),
+        "not before the grace"
+    );
+    assert_eq!(
+        play(&mut bar, Event::Tick(5000 + grace)),
+        ToolIntent::Closed
+    );
+    assert!(
+        bar.surface(list, (&text, &look), &items).is_none(),
+        "then it closes"
+    );
+    assert_eq!(bar.due(), None, "and nothing waits any more");
+}
+
+#[test]
+fn a_second_tool_the_pointer_comes_over_closes_the_menu_of_the_first_at_once() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let items = column_of_modes();
+    let mut bar = Toolbar::new(items.len(), ToolHost::Bar, Lay::Column);
+    let at = (0, 0);
+    let list = (Level::List, Rect::default());
+    let (first, second) = (
+        item_center(&look, at, 0, None),
+        item_center(&look, at, 1, None),
+    );
+    bar.event(Event::Move(first, NONE), (&text, &look), at, &items);
+    assert_eq!(
+        bar.event(Event::Move(second, NONE), (&text, &look), at, &items),
+        ToolIntent::Opened(1)
+    );
+    let Some(surface) = bar.surface(list, (&text, &look), &items) else {
+        panic!("the modes of the second tool open");
+    };
+    assert!(
+        surface.anchor.contains(second),
+        "the menu of the second, alone"
+    );
+    assert_eq!(bar.due(), None, "nothing of the first waits on screen");
+}
+
+#[test]
+fn a_menu_the_pointer_opened_takes_no_key_until_a_click_asks_it_and_an_armed_tool_still_acts() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let at = (0, 0);
+    let list = (Level::List, Rect::default());
+    let free = bar_with_lists(false);
+    let mut bar = Toolbar::new(free.len(), ToolHost::Bar, Lay::Column);
+    let tool = item_center(&look, at, 1, None);
+    bar.event(Event::Move(tool, NONE), (&text, &look), at, &free);
+    assert!(!bar.asked(), "crossed by the pointer, not asked");
+    assert_eq!(
+        bar.event(Event::Key(Key::Escape, NONE), (&text, &look), at, &free),
+        ToolIntent::None
+    );
+    assert!(
+        bar.surface(list, (&text, &look), &free).is_some(),
+        "the keys go to the editor, not to it"
+    );
+    let [down, up] = click(tool);
+    bar.event(down, (&text, &look), at, &free);
+    bar.event(up, (&text, &look), at, &free);
+    assert!(bar.asked(), "a click on its tool asks it");
+    assert!(
+        bar.surface(list, (&text, &look), &free).is_some(),
+        "and does not close it"
+    );
+    assert_eq!(
+        bar.event(Event::Key(Key::Escape, NONE), (&text, &look), at, &free),
+        ToolIntent::Closed
+    );
+    let armed = bar_with_lists(true);
+    let mut bar = Toolbar::new(armed.len(), ToolHost::Bar, Lay::Column);
+    assert_eq!(
+        bar.event(Event::Move(tool, NONE), (&text, &look), at, &armed),
+        ToolIntent::Opened(1)
+    );
+    bar.event(down, (&text, &look), at, &armed);
+    assert_eq!(
+        bar.event(up, (&text, &look), at, &armed),
+        ToolIntent::Pressed(1),
+        "a mode armed: the click acts"
+    );
+    assert!(bar.surface(list, (&text, &look), &armed).is_some());
+}
+
 #[test]
 fn the_tool_under_the_pointer_is_named_for_its_tooltip_even_greyed() {
     let (look, text) = (Look::chart(1.0), text(1.0));

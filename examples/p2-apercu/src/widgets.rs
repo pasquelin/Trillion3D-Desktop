@@ -601,6 +601,9 @@ pub(crate) struct Look {
     /// The milliseconds the pointer rests on a line of a list before its submenu opens, or the
     /// submenu open closes for a plain line.
     pub(crate) submenu_delay: u64,
+    /// The milliseconds a menu the pointer opened (or a click) stays once the pointer has left its
+    /// button, its list and its submenu: the time to cross from one window to the other.
+    pub(crate) menu_grace: u64,
     /// The pixels the pointer moves before a press on a number becomes a drag.
     pub(crate) drag_threshold: f32,
     /// How much Shift multiplies a step.
@@ -803,6 +806,10 @@ const SCROLL_LINGER: u64 = 1000;
 /// opens, as the web editor waits (short enough to feel at once, long enough that a sweep down the
 /// list opens nothing on its way).
 const SUBMENU_DELAY: u64 = 100;
+/// Default (setting): the milliseconds a menu of a button stays once the pointer has left the
+/// button and the menu, as the web editor waits: the pointer crosses from the button to the menu,
+/// a window of its own, in a few milliseconds; a menu left behind closes almost at once.
+const MENU_GRACE: u64 = 50;
 
 impl Look {
     /// The values of the chart (comfortable density, dark theme) at `scale` pixels to the point.
@@ -886,6 +893,7 @@ impl Look {
             scroll_shown: ScrollShown::Always,
             scroll_linger: SCROLL_LINGER,
             submenu_delay: SUBMENU_DELAY,
+            menu_grace: MENU_GRACE,
             drag_threshold: (4.0 * scale) as f32,
             shift_factor: 10.0,
             decimal: ',',

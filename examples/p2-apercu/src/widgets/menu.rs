@@ -504,6 +504,15 @@ impl Menu {
         self.anchor.is_some()
     }
 
+    /// What it hangs from, if it is open, in the pixels of the window that opened it: the field or
+    /// the control, or the point of a right click.
+    pub(crate) fn anchor_rect(&self) -> Option<Rect> {
+        self.anchor.map(|anchor| match anchor {
+            Anchor::Under(rect) | Anchor::Beside(rect) => rect,
+            Anchor::At((x, y)) => Rect::new(x, y, 0, 0),
+        })
+    }
+
     /// What the list of `lines` opens over the content, if it is open: its anchor in the pixels of
     /// the window that opened it.
     pub(crate) fn surface<L: Lines + ?Sized>(
