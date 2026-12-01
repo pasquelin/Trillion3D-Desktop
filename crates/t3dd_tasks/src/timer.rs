@@ -837,11 +837,43 @@ fn fire_case(ctx: &TaskContext<'_>, table: &TimerTable, case: &TimerCase, now: u
     (entry.kind.run)(ctx, entry.payload);
     departure.returned = true;
     table.fired.fetch_add(1, Ordering::Relaxed);
+    end_departure(table, case, seen, due, now);
 }
 
-/// The departure of a timer: its end played as it falls; unwound by a panic of the timer, it
-/// first marks the thread with the number of that panic, a panic of the application (§3.24
-/// « 1 bis »). Atomic operations and a bounded wait only: nothing in it can panic.
+/// The end of the departure of the timer of `case`, its word `seen` when it began, fired for
+/// `due` in the round of `now`: the next due of a periodic timer, its periods passed skipped and
+/// counted, then the case armed again, or its place given back. Bounded on the unwinding as on
+/// the return: only `retime` holds the phase `period_after_fire` waits out, between its exchange
+/// and a few writes of the crate, with no code of the application. In line on the return, as it
+/// was before the guard.
+#[inline(always)]
+fn end_departure(table: &TimerTable, case: &TimerCase, seen: u64, due: u64, now: u64) {
+    let period = case.words.period_after_fire();
+    let next = (period > 0).then(|| {
+        let (next, skipped) = next_due(due, period, now);
+        table.skipped.fetch_add(skipped, Ordering::Relaxed);
+        next
+    });
+    let given = case.tolerance_given.load(Ordering::Relaxed);
+    case.words.end_fire(generation_of(seen), next, |period| {
+        (!given).then(|| table.derived_tolerance(period))
+    });
+}
+
+/// A timer was unwound by a panic: the thread is marked with the number of that panic, a panic
+/// of the application (§3.24 « 1 bis »), then its departure ends. Given values, not the guard,
+/// so that the guard is never stored for it.
+#[cold]
+#[inline(never)]
+fn departure_unwound(table: &TimerTable, case: &TimerCase, seen: u64, due: u64, now: u64) {
+    crate::diagnostics::mark_application_panic();
+    end_departure(table, case, seen, due, now);
+}
+
+/// The departure of a timer, ended whatever way the timer leaves: on the return by the code
+/// after it, which marks the guard `returned`, so that a timer that returns runs what it ran
+/// before; unwound by a panic, by the guard as it falls, out of line. Atomic operations and a
+/// bounded wait only: nothing in it can panic.
 struct Departure<'a> {
     table: &'a TimerTable,
     case: &'a TimerCase,
@@ -859,22 +891,8 @@ impl Drop for Departure<'_> {
     #[inline]
     fn drop(&mut self) {
         if !self.returned {
-            crate::diagnostics::mark_application_panic();
+            departure_unwound(self.table, self.case, self.seen, self.due, self.now);
         }
-        let (table, case) = (self.table, self.case);
-        // Bounded on the unwinding as on the return: only `retime` holds the phase it waits out,
-        // between its exchange and a few writes of the crate, with no code of the application.
-        let period = case.words.period_after_fire();
-        let next = (period > 0).then(|| {
-            let (next, skipped) = next_due(self.due, period, self.now);
-            table.skipped.fetch_add(skipped, Ordering::Relaxed);
-            next
-        });
-        let given = case.tolerance_given.load(Ordering::Relaxed);
-        case.words
-            .end_fire(generation_of(self.seen), next, |period| {
-                (!given).then(|| table.derived_tolerance(period))
-            });
     }
 }
 
