@@ -919,6 +919,31 @@ fn a_menu_keeps_8_at_its_end_for_its_bar_writes_its_shortcuts_in_10_and_grows_to
 }
 
 #[test]
+fn the_shortcut_of_a_line_of_a_menu_stands_20_after_its_words() {
+    // `MenuRow` of the web editor: 8 between the parts of the line, 12 before the shortcut.
+    use super::menu::Menu;
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let label = "Rechercher dans le navigateur de contenu";
+    let bare = [MenuEntry::Item(MenuItem::new(label))];
+    let keyed = [MenuEntry::Item(MenuItem {
+        shortcut: "⌘B",
+        ..MenuItem::new(label)
+    })];
+    let mut menu = Menu::default();
+    menu.open_beside(Rect::new(0, 0, 40, 40));
+    let width = |lines: &[MenuEntry<'_>]| {
+        menu.surface((&text, &look), lines)
+            .map(|surface| surface.size.0)
+    };
+    let (Some(bare), Some(keyed)) = (width(&bare), width(&keyed)) else {
+        panic!("the menu open");
+    };
+    assert!(bare > look.menu_min_width, "wider than the least");
+    let shortcut = text.width(look.menu_shortcut_style, "⌘B");
+    assert_eq!(keyed - bare, 20 + shortcut);
+}
+
+#[test]
 fn a_list_framed_under_a_search_shows_the_hand_over_its_lines_and_the_bar_of_text_over_its_search()
 {
     let look = Look::chart(1.0);

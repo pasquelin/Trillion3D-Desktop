@@ -1261,10 +1261,11 @@ pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect) {
     );
 }
 
-/// The icon and the tint of an entity of `kind`.
+/// The icon and the tint of an entity of `kind`: a shape in the tint of 3D, a light in the
+/// warning's, as the web editor's.
 fn kind_icon(kind: EntityKind) -> (Icon, Pixel) {
     match kind {
-        EntityKind::Plane => (Icon::Square, theme::TINT_LIGHT),
+        EntityKind::Plane => (Icon::Square, theme::TINT_SCENE),
         EntityKind::Cube => (Icon::Cube, theme::TINT_SCENE),
         EntityKind::Sun => (Icon::Sun, theme::TINT_LIGHT),
         EntityKind::Ambient => (Icon::AmbientLight, theme::TINT_LIGHT),
@@ -2997,6 +2998,20 @@ fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_light_wears_the_warning_s_ink_and_the_floor_the_tint_of_3d() {
+        // `actorIcons.ts` of the web editor: a light `text-warning` (rgb(224,163,80)), a shape
+        // `text-domain-3d` (rgb(202,159,71)), the floor being a plane.
+        assert_eq!(theme::TINT_LIGHT, crate::canvas::rgb(224, 163, 80));
+        assert_eq!(kind_icon(EntityKind::Sun).1, theme::TINT_LIGHT);
+        assert_eq!(kind_icon(EntityKind::Ambient).1, theme::TINT_LIGHT);
+        assert_eq!(
+            kind_icon(EntityKind::Plane).1,
+            crate::canvas::rgb(202, 159, 71)
+        );
+        assert_eq!(kind_icon(EntityKind::Cube).1, theme::TINT_SCENE);
+    }
 
     #[test]
     fn the_rows_of_the_basic_group_wear_the_tints_the_web_editor_s_show() {

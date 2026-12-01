@@ -98,7 +98,8 @@ pub(crate) const TINT_AUDIO: Pixel = rgb(0x37, 0xbe, 0x37);
 pub(crate) const TINT_EFFECTS: Pixel = rgb(0xff, 0xbe, 0xd5);
 pub(crate) const TINT_CONTROLS: Pixel = rgb(0x65, 0xa7, 0xfd);
 pub(crate) const TINT_ANIMATION: Pixel = rgb(0x91, 0xf6, 0xa1);
-pub(crate) const TINT_LIGHT: Pixel = rgb(0xe8, 0xb8, 0x3a);
+/// The light wears the warning's ink (`--color-warning`), as the web editor inks its lights.
+pub(crate) const TINT_LIGHT: Pixel = rgb(0xe0, 0xa3, 0x50);
 pub(crate) const TINT_CAMERA: Pixel = rgb(0xde, 0x92, 0x8a);
 pub(crate) const TINT_PLAYER: Pixel = rgb(0x61, 0x93, 0xf3);
 pub(crate) const TINT_TRIGGER: Pixel = rgb(0x36, 0xb9, 0x98);
@@ -183,6 +184,9 @@ pub(crate) const TOOLTIP_DELAY: u64 = 500;
 /// A menu: its least width, and its most height (beyond, it scrolls).
 pub(crate) const MENU_LEAST: f64 = 176.0;
 pub(crate) const MENU_MOST: f64 = 512.0;
+/// The space between the words of a line of a menu and its shortcut: the space between the parts
+/// of the line (8) and the room before the shortcut (12).
+pub(crate) const MENU_SHORTCUT_GAP: f64 = 20.0;
 /// The space inside a menu, around its rows; inside a toolbar.
 pub(crate) const MENU_PADDING: f64 = 4.0;
 /// A search in a line of title, at most.

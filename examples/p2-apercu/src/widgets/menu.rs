@@ -242,7 +242,7 @@ fn natural<L: Lines + ?Sized>(text: &Text, look: &Look, lines: &L) -> (i64, i64)
                 let shortcut = if item.shortcut.is_empty() {
                     0
                 } else {
-                    look.gap * 2 + text.width(look.menu_shortcut_style, item.shortcut)
+                    look.menu_shortcut_gap + text.width(look.menu_shortcut_style, item.shortcut)
                 };
                 text.width(style, item.label) + shortcut
             }
@@ -1004,7 +1004,7 @@ fn draw_line(
             muted_ink,
             item.shortcut,
         );
-        end -= width + look.gap * 2;
+        end -= width + look.menu_shortcut_gap;
     }
     text.draw_within(
         canvas,
