@@ -251,10 +251,12 @@ fn host_facts() -> HostFacts {
     }
 }
 
-/// The frozen registry of the commands of the tests.
+/// The frozen registry of the commands of the tests: the set of the device the module
+/// declares, whose topics its preparation takes.
 fn commands() -> Outcome<Arc<Registry>> {
     let settings = command_settings();
-    let builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+    builder.add_set(&commands::memory::SET)?;
     Ok(Arc::new(builder.freeze()?))
 }
 
@@ -1303,6 +1305,7 @@ fn host_with_commands(
         },
     );
     builder.add_set(&commands::SET)?;
+    builder.add_set(&commands::memory::SET)?;
     builder.publish(Box::new(host.board()))?;
     let registry = Arc::new(builder.freeze()?);
     prepare(&mut host, start, scheduler, &registry, clock)?;
@@ -1765,23 +1768,28 @@ mod objects_served {
 
     use super::*;
     use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
+    use crate::commands::memory::MemoryReport;
     use crate::commands::status::NoDevice;
+    use crate::memory::heap::TrimReport;
     use crate::memory::kinds::{DeviceObject, Placement};
     use crate::model::handles::BufferId;
     use crate::queue::QueueRole;
     use crate::reference::CaseContent;
     use crate::retire::tests::{
         CreationStop, DEVICE_ENDED, EndLog, SYSTEM_ENDED, budget_read_from, buffer_desc,
-        ends_noted_in, heap_desc, own_bytes, reference, stopped_at, view_of,
+        ends_noted_in, fill_the_retire_queue, heap_desc, own_bytes, reference, stopped_at, view_of,
     };
+    use crate::settings::memory::RETIRE_CAPACITY_LOWEST;
 
-    /// The module `gpu` running, installed in its world, and what its test reaches through its
-    /// state: its device and what asks its service. The device is declared first, so that a
-    /// test that fails still lets it go before the module drops it, then its system.
+    /// The module `gpu` running, installed in its world, the registry of its commands, and what
+    /// its test reaches through its state: its device and what asks its service. The device is
+    /// declared first, so that a test that fails still lets it go before the module drops it,
+    /// then its system.
     struct ServingHost {
         device: Arc<GpuDevice>,
         requester: ServiceRequester,
         host: ModuleHost,
+        registry: Arc<Registry>,
         world: World,
         scheduler: Scheduler,
     }
@@ -1789,8 +1797,18 @@ mod objects_served {
     impl ServingHost {
         /// The module `gpu` of `present` running, the facts of its opening taken.
         fn start(present: &'static PresentModule) -> Outcome<Self> {
+            Self::start_with(present, Vec::new())
+        }
+
+        /// The module `gpu` of `present` running with `settings`, the facts of its opening
+        /// taken.
+        fn start_with(
+            present: &'static PresentModule,
+            settings: Vec<Box<dyn SettingSetValue>>,
+        ) -> Outcome<Self> {
             let scheduler = scheduler()?;
-            let mut host = host_of(present, &Start::on(Vec::new()), &scheduler, &commands()?)?;
+            let (mut host, registry) =
+                host_with_commands(present, &Start::on(settings), &scheduler, Capabilities::GPU)?;
             let mut world = new_world(&host)?;
             installed(&mut host, &mut world)?;
             facts_of(&host);
@@ -1810,9 +1828,15 @@ mod objects_served {
                 device,
                 requester,
                 host,
+                registry,
                 world,
                 scheduler,
             })
+        }
+
+        /// The gate of the commands of its registry.
+        fn gate(&self) -> Outcome<Gate> {
+            Gate::new(&self.registry)
         }
 
         /// A lot of service of the main track: the modules served in it.
@@ -2304,6 +2328,150 @@ mod objects_served {
         assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
         drop(device);
         host.stop_all(&mut ctx, ChangeCause::HostStop);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// Fixed (format): the command of the trim.
+    const TRIM: &str = "gpu.memory.trim";
+
+    /// A block of the device of `running` emptied: its one buffer given back by a lot of
+    /// service. What the memory of the device was then.
+    fn block_emptied(running: &mut ServingHost) -> Outcome<MemoryReport> {
+        let device = Arc::clone(&running.device);
+        let buffer = device.create_buffer(&buffer_desc(256), None)?;
+        device.destroy(DeviceObject::Buffer(buffer))?;
+        running.lot();
+        let report = device.memory_report();
+        assert_eq!((report.blocks, report.block_taken_bytes), (1, 0));
+        Ok(report)
+    }
+
+    #[test]
+    fn a_trim_answers_what_it_gave_back() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut gate = running.gate()?;
+        let before = block_emptied(&mut running)?;
+        let device = Arc::clone(&running.device);
+        // The dry run says its bytes and its block, and changes nothing.
+        let planned = gate.call(&mut running.world, CallRequest::json(TRIM, "{}").dry_run())?;
+        let plan = planned
+            .result_as::<Plan>()
+            .ok_or("the dry run answers its plan")?;
+        assert!(
+            plan.summary
+                .starts_with(&format!("{} bytes in 1 empty blocks", before.block_bytes)),
+            "{}",
+            plan.summary
+        );
+        assert_eq!(device.memory_report().blocks, 1);
+        assert!(!running.asked());
+        // The call trims, answers what it gave back, and asks the lot that gives it back.
+        let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        assert_eq!(
+            trimmed,
+            TrimReport {
+                given_back_bytes: before.block_bytes,
+                refused_blocks: 0,
+            }
+        );
+        assert_eq!(device.memory_report().blocks, 0);
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.memory_report().heaps, before.heaps - 1);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_trim_says_its_blocks() -> Outcome {
+        let fewest = GpuRetireSettings {
+            capacity: RETIRE_CAPACITY_LOWEST,
+        };
+        let mut running = ServingHost::start_with(&P_OPENS, vec![Box::new(fewest)])?;
+        let mut gate = running.gate()?;
+        block_emptied(&mut running)?;
+        fill_the_retire_queue(&running.device);
+        // The queue of retirements full: the block is refused, said, and stays open.
+        let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        assert_eq!(
+            trimmed,
+            TrimReport {
+                given_back_bytes: 0,
+                refused_blocks: 1,
+            }
+        );
+        assert_eq!(running.device.memory_report().blocks, 1);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn the_memory_commands_say_why_they_cannot_answer() -> Outcome {
+        let scheduler = scheduler()?;
+        let refused = |host: ModuleHost, registry: &Arc<Registry>| -> Outcome<_> {
+            let mut host = host;
+            let mut world = new_world(&host)?;
+            let mut ctx = installed(&mut host, &mut world)?;
+            let mut gate = Gate::new(registry)?;
+            let said = refusal_of(&gate.run(ctx.world, TRIM, "{}")?);
+            host.stop_all(&mut ctx, ChangeCause::HostStop);
+            Ok(said.map(|(code, _, hint)| (code, hint)))
+        };
+        // Off: no state.
+        let off = Start {
+            on: false,
+            ..Start::on(Vec::new())
+        };
+        let (host, registry) = host_with_commands(&P_OPENS, &off, &scheduler, Capabilities::GPU)?;
+        assert_eq!(
+            refused(host, &registry)?,
+            Some((t3dd_command::codes::MODULE_OFF, Some(READ_THE_JOURNAL)))
+        );
+        // Blocked: no state either.
+        let on = Start::on(Vec::new());
+        let (host, registry) = host_with_commands(&P_WAITS, &on, &scheduler, Capabilities::GPU)?;
+        assert_eq!(
+            refused(host, &registry)?,
+            Some((t3dd_command::codes::UNAVAILABLE, Some(READ_THE_JOURNAL)))
+        );
+        // A state without a device: the reason gpu.status says.
+        let headless = Start::headless_none();
+        let (mut host, registry) =
+            host_with_commands(&P_OPENS, &headless, &scheduler, Capabilities::GPU)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let mut gate = Gate::new(&registry)?;
+        let status: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
+        let without = gate.run(ctx.world, TRIM, "{}")?;
+        assert_eq!(
+            refusal_of(&without),
+            Some((
+                t3dd_command::codes::UNSUPPORTED_IN_MODE,
+                status.detail,
+                Some("gpu.status")
+            ))
+        );
+        let planned = gate.call(ctx.world, CallRequest::json(TRIM, "{}").dry_run())?;
+        assert_eq!(refusal_of(&planned), refusal_of(&without));
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        // The host dropped without a stop: the state left in the world reaches a device closed.
+        let (mut host, registry) =
+            host_with_commands(&P_OPENS, &on, &scheduler, Capabilities::GPU)?;
+        let mut world = new_world(&host)?;
+        installed(&mut host, &mut world)?;
+        drop(host);
+        let mut gate = Gate::new(&registry)?;
+        let closed = gate.run(&mut world, TRIM, "{}")?;
+        assert_eq!(
+            refusal_of(&closed),
+            Some((
+                t3dd_command::codes::UNAVAILABLE,
+                String::from("the device of the module gpu is closed"),
+                Some("gpu.status")
+            ))
+        );
         scheduler.stop();
         Ok(())
     }

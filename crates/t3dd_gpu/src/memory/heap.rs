@@ -70,7 +70,9 @@ pub(crate) struct HeapBlocks {
     pub(crate) refuse_new_take: AtomicBool,
 }
 
-/// What a trim gave back.
+/// What a trim gave back: what `gpu.memory.trim` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.trim_report", default)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct TrimReport {
     /// The bytes of the empty blocks destroyed: given back once the counters pass them.

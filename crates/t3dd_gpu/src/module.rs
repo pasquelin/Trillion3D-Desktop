@@ -524,6 +524,7 @@ impl ModuleDefinition for GpuModule {
         declared.capability(HOST_CAPABILITY);
         declared.fact(facts::GPU_FACTS);
         declared.commands(&commands::SET);
+        declared.commands(&commands::memory::SET);
         declared.resources(&GPU_RESOURCES);
         Ok(declared)
     }
@@ -693,7 +694,7 @@ impl RunningModule for Running {
         let Some(live) = &mut self.live else {
             return;
         };
-        live.objects.serve(&live.device);
+        live.objects.serve(&live.device, ctx);
         let Ok(mut state) = ctx.world.resource_mut::<GpuState>() else {
             return;
         };

@@ -1,10 +1,16 @@
 //! What the commands `gpu.memory.status`, `gpu.memory.trim`, `gpu.resource.list` and
 //! `gpu.resource.get` read of a device: plain values, off the frame, written into what the
-//! caller gives so that a reading allocates only what the caller grows.
+//! caller gives so that a reading allocates only what the caller grows. And the set of those
+//! commands: each reaches the device through the weak reference the state of the module holds,
+//! and lets it go before it answers.
 
 use t3dd_alloc::MemoryAccount;
+use t3dd_base::{ErrorMessage, MessageTemplate};
 use t3dd_collections::NameId;
+use t3dd_command::CommandError;
 
+use crate::commands::status::{GpuState, NoDevice};
+use crate::commands::{MODULE_NAME, refusal_with};
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
 use crate::memory::kinds::{DeviceObject, MemoryKind, Placement};
@@ -412,3 +418,124 @@ fn add_to(out: &mut Vec<MemoryGroup>, mut group: MemoryGroup) {
         Err(at) => out.insert(at, group),
     }
 }
+
+/// What a command of the device answers when the state of the module reaches no device: the
+/// host opens none (`gpu.headless = none`), with the reason `gpu.status` says (`detail`); or
+/// the device is closed, the module that owned it gone.
+fn refusal_without_device(missing: NoDevice, state: &GpuState) -> CommandError {
+    match missing {
+        NoDevice::NotInThisHost => CommandError::new(
+            t3dd_command::codes::UNSUPPORTED_IN_MODE,
+            ErrorMessage::built(&NO_DEVICE_HERE, state.status.detail.clone(), Vec::new()),
+        ),
+        NoDevice::Closed => refusal_with(
+            t3dd_command::codes::UNAVAILABLE,
+            &DEVICE_CLOSED,
+            &[&MODULE_NAME],
+        ),
+    }
+}
+
+/// Fixed (format): the command that says the state of the device.
+const SAY_THE_STATUS: &str = "gpu.status";
+
+/// A host that opens no device: the reason `gpu.status` says.
+static NO_DEVICE_HERE: MessageTemplate =
+    MessageTemplate::checked("{reason}", &["reason"], None, Some(SAY_THE_STATUS));
+
+/// The device of the module closed.
+static DEVICE_CLOSED: MessageTemplate = MessageTemplate::checked(
+    "the device of the module {module} is closed",
+    &["module"],
+    None,
+    Some(SAY_THE_STATUS),
+);
+
+/// Runs `read` on the device the state of the module reaches, from a command at node S2; the
+/// device dropped before the answer, never kept. Without a state, or without a device, the
+/// refusal of the call.
+fn on_device<R>(state: &GpuState, read: impl FnOnce(&GpuDevice) -> R) -> Result<R, CommandError> {
+    let device = state
+        .device()
+        .map_err(|missing| refusal_without_device(missing, state))?;
+    Ok(read(&device))
+}
+
+// The commands that read or act on the device of the module. They refuse while the module is
+// off (`when_module_off = refuse`, the default), and need a device (`requires(gpu)`).
+#[t3dd_command::command_set(module = "gpu")]
+mod set {
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
+    };
+
+    use super::on_device;
+    use crate::commands::refusal_without_state;
+    use crate::commands::status::GpuState;
+    use crate::memory::heap::TrimReport;
+
+    /// Give back now the empty blocks of the device's own heaps; answers what was given back.
+    ///
+    /// The trim is done by the command, at once: the bytes of the empty blocks whose
+    /// destruction is taken (given back to the system once every queue passed them, at the
+    /// next service point, which it asks), and the blocks whose destruction was refused (the
+    /// queue of retirements full, or the realization): they stay open, and a later trim takes
+    /// them again. Its dry run says what would be given back, changing nothing; a refusal is
+    /// known only at the call.
+    #[command(
+        name = "gpu.memory.trim",
+        effect = control,
+        scope = global,
+        requires(gpu),
+        example(args = "{}"),
+    )]
+    fn gpu_memory_trim(
+        _args: &NoArgs,
+        result: &mut TrimReport,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        *result = ctx
+            .with_module_state::<GpuState, _>(|state| {
+                let report = on_device(state, |device| device.trim(false))?;
+                // Deposited for the service point: the bytes added, the refusals replaced, each
+                // trim taking again the blocks refused before it.
+                let trims = &mut state.asked.trims;
+                trims.given_back_bytes = trims
+                    .given_back_bytes
+                    .saturating_add(report.given_back_bytes);
+                trims.refused_blocks = report.refused_blocks;
+                if report != TrimReport::default()
+                    && let Some(requester) = &state.asked.requester
+                {
+                    requester.request();
+                }
+                Ok::<_, CommandError>(report)
+            })
+            .map_err(|missing| refusal_without_state(ctx.registry(), missing))??;
+        Ok(Applied::Done)
+    }
+
+    /// What `gpu.memory.trim` would give back: the bytes and the number of the empty blocks,
+    /// nothing changed; without a state of the module or without a device, the refusal of the
+    /// call, never a promise.
+    #[plan]
+    fn gpu_memory_trim_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let (bytes, blocks) = ctx
+            .with_module_state::<GpuState, _>(|state| {
+                on_device(state, |device| {
+                    let bytes = device.trim(true).given_back_bytes;
+                    let block = device.objects.blocks.block_bytes();
+                    (bytes, bytes.checked_div(block).unwrap_or(0))
+                })
+            })
+            .map_err(|missing| refusal_without_state(ctx.registry(), missing))??;
+        Ok(Plan {
+            summary: format!(
+                "{bytes} bytes in {blocks} empty blocks would be given back; a refusal is known only at the call"
+            ),
+            ..Plan::default()
+        })
+    }
+}
+
+pub(crate) use set::SET;

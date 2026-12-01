@@ -12,6 +12,7 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::commands::MODULE_NAME;
 use crate::device::GpuDevice;
+use crate::memory::heap::TrimReport;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
@@ -266,6 +267,10 @@ pub(crate) struct Asked {
     pub(crate) reread: u64,
     /// What asks the service of the module: held here for its commands.
     pub(crate) requester: Option<ServiceRequester>,
+    /// What the trims of `gpu.memory.trim` did since the last service point, which takes it:
+    /// the sum of their bytes given back, and the blocks the last one saw refused (each trim
+    /// takes again every block refused before it); nothing when there was none.
+    pub(crate) trims: TrimReport,
 }
 
 /// The state of the module `gpu`, as its commands read it: what the device and the adapters
@@ -351,6 +356,7 @@ impl GpuState {
             asked: Asked {
                 reread: 0,
                 requester: Some(requester),
+                trims: TrimReport::default(),
             },
             device: Some(Arc::downgrade(device)),
         }

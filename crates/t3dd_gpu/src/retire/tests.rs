@@ -1263,7 +1263,7 @@ fn waiting_resource_returns_even_when_the_queue_is_full() {
 
 /// Takes every place of the queue of retirements of `device` by the views of a texture of its
 /// own, destroyed: two service points give them back.
-fn fill_the_retire_queue(device: &GpuDevice) {
+pub(crate) fn fill_the_retire_queue(device: &GpuDevice) {
     let texture = device
         .create_texture(&own_texture(device), None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
