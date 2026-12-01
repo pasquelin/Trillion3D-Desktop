@@ -169,6 +169,25 @@ impl CreationStop {
         self.meeting.wait();
     }
 
+    /// What the thread of a creation that may stop here holds while it creates: dropped, on a
+    /// return as on a panic, it meets the test twice in the place of a creation that ended
+    /// without the stop, so that the test sees a wrong result and fails, never waits.
+    pub(crate) fn creating(&self) -> OwedMeetings<'_> {
+        OwedMeetings {
+            stop: self,
+            by: Owing::Creation,
+        }
+    }
+
+    /// What the thread of the test holds between its two meetings: dropped, on a return as on
+    /// a panic, it makes the second, so that the creation is never left waiting.
+    pub(crate) fn between(&self) -> OwedMeetings<'_> {
+        OwedMeetings {
+            stop: self,
+            by: Owing::Test,
+        }
+    }
+
     /// Whether `request` is the creation this stop waits for: then it meets the test twice.
     fn stops(&self, request: &CreateRequest<'_>) -> bool {
         let named = matches!(
@@ -183,6 +202,34 @@ impl CreationStop {
         self.meet();
         self.meet();
         true
+    }
+}
+
+/// Which thread owes the meetings of an `OwedMeetings`.
+enum Owing {
+    /// The creation: both, when the stop was never served.
+    Creation,
+    /// The test: the second.
+    Test,
+}
+
+/// The meetings of a `CreationStop` a thread owes, made as it drops.
+pub(crate) struct OwedMeetings<'s> {
+    stop: &'s CreationStop,
+    by: Owing,
+}
+
+impl Drop for OwedMeetings<'_> {
+    fn drop(&mut self) {
+        match self.by {
+            Owing::Creation => {
+                if self.stop.armed.swap(false, Ordering::SeqCst) {
+                    self.stop.meet();
+                    self.stop.meet();
+                }
+            }
+            Owing::Test => self.stop.meet(),
+        }
     }
 }
 

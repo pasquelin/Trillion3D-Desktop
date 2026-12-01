@@ -2101,17 +2101,23 @@ mod objects_served {
     /// What a creation stopped at `stop`, made by `create` on another thread, saw on the
     /// thread of the test: `between` runs once the dependant is taken, before the creation is
     /// let go to be refused; then the creation's result. Nothing is asserted before the second
-    /// meeting, so that a failure never leaves the other thread waiting.
+    /// meeting, so that a failure never leaves the other thread waiting; a creation that ends
+    /// without the stop, or a `between` that panics, still makes the meetings it owes.
     fn refused_meanwhile<T: Send, S>(
         stop: &CreationStop,
         create: impl FnOnce() -> Result<T, GpuError> + Send,
         between: impl FnOnce() -> S,
     ) -> Outcome<(S, Result<T, GpuError>)> {
         std::thread::scope(|scope| {
-            let making = scope.spawn(create);
+            let making = scope.spawn(|| {
+                let _owed = stop.creating();
+                create()
+            });
             stop.meet();
-            let seen = between();
-            stop.meet();
+            let seen = {
+                let _owed = stop.between();
+                between()
+            };
             let made = making.join().map_err(|_| "the creation stopped panicked")?;
             Ok((seen, made))
         })
