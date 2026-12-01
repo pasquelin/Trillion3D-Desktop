@@ -601,8 +601,9 @@ pub(crate) struct Look {
     pub(crate) tab_margin: (i64, i64),
     /// The space inside a tab, across.
     pub(crate) tab_padding: i64,
-    /// The diameter of the button that closes a tab.
-    pub(crate) tab_close: i64,
+    /// The side of the button that closes a tab, and the room after it before the padding of
+    /// the tab.
+    pub(crate) tab_close: (i64, i64),
     /// One step of indent of a tree.
     pub(crate) indent: i64,
     /// The space inside a line of a list across, and around the tile of a line.
@@ -842,7 +843,7 @@ impl Look {
             tab_band: px(40.0),
             tab_margin: (px(6.0), px(2.0)),
             tab_padding: px(4.0),
-            tab_close: px(18.0),
+            tab_close: (px(theme::TAB_CLOSE.0), px(theme::TAB_CLOSE.1)),
             indent: px(theme::INDENT),
             row_padding: px(4.0),
             label_share: ((theme::LABEL_SHARE * 1000.0) as i64, px(theme::LABEL_MAX)),

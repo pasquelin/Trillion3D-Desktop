@@ -150,7 +150,7 @@ impl TabStrip {
     fn width(text: &Text, look: &Look, tab: &Tab<'_>) -> i64 {
         let glyph = tab.icon.map_or(0, |_| look.glyph_row + look.gap / 2);
         let close = if tab.closable {
-            look.gap / 2 + look.tab_close
+            look.gap / 2 + look.tab_close.0 + look.tab_close.1
         } else {
             0
         };
@@ -221,12 +221,13 @@ impl TabStrip {
             let width = Self::width(text, look, tab).min(lay.limit - across - (x + across));
             let rect = Rect::new(x + across, band.y + down, width.max(0), band.h - 2 * down);
             x = rect.right() + across;
+            let (side, after) = look.tab_close;
             let close = tab.closable.then(|| {
                 Rect::new(
-                    rect.right() - look.tab_padding - look.tab_close,
-                    rect.y + (rect.h - look.tab_close) / 2,
-                    look.tab_close,
-                    look.tab_close,
+                    rect.right() - look.tab_padding - after - side,
+                    rect.y + (rect.h - side) / 2,
+                    side,
+                    side,
                 )
             });
             (index, Place { tab: rect, close })
@@ -427,6 +428,7 @@ impl TabStrip {
                 paint::rounded(canvas, place.tab, look.radius_middle, Some(ground), None);
             }
             let mut x = place.tab.x + look.tab_padding;
+            // The glyph of the kind is muted, chosen or not: the name alone says which is chosen.
             if let Some(icon) = tab.icon {
                 let side = look.glyph_row;
                 text.icon(
@@ -435,7 +437,7 @@ impl TabStrip {
                     x,
                     place.tab.y + (place.tab.h - side) / 2,
                     side,
-                    ink,
+                    look.muted,
                 );
                 x += side + look.gap / 2;
             }
@@ -456,11 +458,7 @@ impl TabStrip {
             };
             let over = self.hover == Some((index, true));
             if over {
-                let center = (
-                    close.x as f32 + close.w as f32 / 2.0,
-                    close.y as f32 + close.h as f32 / 2.0,
-                );
-                paint::disc(canvas, center, close.w as f32 / 2.0, look.elevated);
+                paint::rounded(canvas, close, look.radius_middle, Some(look.elevated), None);
             }
             let side = look.glyph_small;
             text.icon(

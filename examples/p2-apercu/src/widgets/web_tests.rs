@@ -949,3 +949,42 @@ fn the_name_over_a_field_of_a_form_is_written_in_the_words_of_the_form_as_the_we
     draw_help(&mut help, &text, &look, (0, 0), 200, words);
     assert!(named.bytes() != help.bytes(), "not in the words of a help");
 }
+
+#[test]
+fn the_cross_of_a_tab_is_16_and_8_from_its_end_and_the_glyph_of_its_kind_stays_muted() {
+    // `07-panneaux.md`: the tab « Main » ends at 459.1, its cross of 16 at 435.1 (its margin of
+    // 4, then the padding of 4 of the tab); the glyph of the kind muted on the tab chosen too.
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let tabs = [Tab {
+        label: "Main",
+        icon: Some(crate::icons::Icon::Cube),
+        unsaved: false,
+        closable: true,
+    }];
+    let band = Rect::new(0, 0, 400, look.tab_band);
+    let Some((tab, Some(cross))) = TabStrip::tab_rect((&text, &look), band, (&tabs, 0), 0) else {
+        panic!("the tab and its cross");
+    };
+    assert_eq!((cross.w, cross.h), (16, 16));
+    assert_eq!(tab.right() - cross.right(), 8);
+    let mut drawn_tab = canvas(400, look.tab_band as u32);
+    let kind = TabKind::Documents { focused: true };
+    TabStrip::default().draw(&mut drawn_tab, &text, &look, (band, kind), (&tabs, 0));
+    let glyph = Rect::new(tab.x + look.tab_padding, tab.y, look.glyph_row, tab.h);
+    let inks: Vec<_> = seen(&drawn_tab, glyph).into_iter().flatten().collect();
+    assert!(inks.contains(&look.muted), "the glyph in the muted ink");
+    assert!(!inks.contains(&look.text), "never in the ink of the name");
+    // Under the pointer, the cross takes the raised ground in a square of its radius, its
+    // corners left as they were.
+    let mut strip = TabStrip::default();
+    strip.event(
+        Event::Move(center(cross), NONE),
+        (&text, &look),
+        band,
+        (&tabs, 0),
+    );
+    let mut lit = canvas(400, look.tab_band as u32);
+    strip.draw(&mut lit, &text, &look, (band, kind), (&tabs, 0));
+    let near_corner = (cross.x + 2, cross.y + 3);
+    assert_eq!(lit.pixel(near_corner.0, near_corner.1), Some(look.elevated));
+}

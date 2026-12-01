@@ -690,10 +690,11 @@ fn the_cross_of_a_tab_shows_without_the_pointer_and_its_mark_not_saved_follows_i
         + look.modified_mark
         + look.gap / 2
         + look.gap / 2
-        + look.tab_close;
+        + look.tab_close.0
+        + look.tab_close.1;
     let right = band.x + look.gutter + across + width;
     let cross = (
-        right - look.tab_padding - look.tab_close / 2,
+        right - look.tab_padding - look.tab_close.1 - look.tab_close.0 / 2,
         band.y + down + (band.h - 2 * down) / 2,
     );
     let at = canvas.pixel(cross.0, cross.1);
@@ -703,7 +704,7 @@ fn the_cross_of_a_tab_shows_without_the_pointer_and_its_mark_not_saved_follows_i
         Some(look.warning),
         "the mark not saved is no longer in its place"
     );
-    let marked = (band.x..right - look.tab_padding - look.tab_close)
+    let marked = (band.x..right - look.tab_padding - look.tab_close.1 - look.tab_close.0)
         .flat_map(|x| (band.y..band.bottom()).map(move |y| (x, y)))
         .any(|(x, y)| canvas.pixel(x, y) == Some(look.warning));
     assert!(marked, "the mark follows the name");

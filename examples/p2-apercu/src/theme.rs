@@ -159,6 +159,9 @@ pub(crate) const RIGHT_SPLIT: f64 = 0.5;
 pub(crate) const LOW_SPLIT: f64 = 0.5;
 /// The band of the tabs of documents: the tab and its air above and below.
 pub(crate) const TAB: f64 = 40.0;
+/// The button that closes a tab of a document: its side, and the room after it before the
+/// padding of the tab.
+pub(crate) const TAB_CLOSE: (f64, f64) = (16.0, 4.0);
 /// One step of the indent of a tree.
 pub(crate) const INDENT: f64 = 12.0;
 /// A button in a row of a list (the eye).
