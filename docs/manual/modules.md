@@ -41,12 +41,65 @@ After `stop`, the host closes what the life still holds: it disarms its timers a
 threads to stop, and says what the module left (`module.stop_left_over`). It never waits for
 a thread.
 
+The preparation also gives, on demand:
+
+- `shared_commands`, the frozen registry of the commands as a shared pointer: a thread of the
+  module that serves calls keeps it for its whole life;
+- `emitter(topic)`, a `TopicEmitter` for one of the topics your sets of commands declare (see
+  below);
+- `keep_for_host` and `kept_for_host`, a value the host holds for you from one life to the next
+  (see below).
+
+## Emitting your own topics
+
+A topic says an instant: a device plugged in, a device gone. A client that subscribes sees it
+come without reading a list again; what lasts, such as the number of devices, stays a fact you
+publish. Declare the topic in one of your sets of commands, then ask an emitter for it in your
+preparation: `context.emitter("mymodule.device_added")?`. A topic that none of your sets
+declares is refused with `module.topic_not_its_own`: a module emits only its own topics. A
+topic you declare that the registry of the commands does not hold, because your sets were not
+merged into it when it was frozen, is refused with `command.not_found`.
+
+`TopicEmitter` can be cloned and shared between threads: keep it in your running state, on one
+of your threads, or in the state of your module in the world. `emit(payload)` sends the event
+on the main track, at step 0 and for no command, as the host sends the `module.*` events. It
+allocates nothing and takes no lock, so it may be called anywhere, a step included: when nobody
+listens, it costs two atomic loads and returns `false`.
+
+The emitter belongs to one life of the module, which begins with the preparation that made it:
+an event sent while that preparation runs is sent, even if the switch-on then fails. Once that
+life ended, `emit` sends nothing and returns `false`. It reads the life without a lock: a call
+that read it just before the stop may still send one event after it, so after `module.stopped`
+— after the next `module.started` too, should that call be held up that long. A client must not
+take an event that closely follows the stop of its module for a false one.
+
+## Handing a value to the host
+
+`keep_for_host(value)` hands the host a value, an `Arc` of anything shareable, that it holds
+until the host itself ends. Use it for what must outlive a life of your module, such as the
+doorbell a thread of a later life rings. The value is written at once: whatever happens next to
+the preparation — it fails, panics, or is abandoned because the module was asked off — the
+value stays. Each later preparation reads it with `kept_for_host`, which gives a clone of the
+pointer (`Arc::downcast` it to your type); after a call in the same preparation, it gives that
+value. Nothing ever takes it away. One value per module: a second call replaces the first.
+`take_kept`, what a blocked preparation kept for its next try, is a separate thing and does not
+touch it.
+
+When the host ends, each value drops with its module, after what the life of that module made,
+from the module started last to the module started first; a drop that panics there is caught, counted
+and written to the journal (`module.drop_panicked`), as for every value of yours. A value
+handed by a preparation still running when the host ended drops, caught the same way, once the
+last preparation still running ends. A clone that one of your threads still holds keeps the
+value alive: it drops with that clone, on that thread. A value replaced by a second call drops
+at once, in your preparation, caught the same way: a drop that panics there is counted and
+written to the journal, and your preparation goes on.
+
 ## Keeping a handle out of the world
 
 `ModuleOpener` and `FactOutbox` can move to another thread, but cannot be shared between
 threads. The compiler refuses them in a resource, a component or an event, since what the
-world holds is shared by the systems of a step. `ServiceRequester` can be shared: the state
-of a module in the world holds it, for its commands.
+world holds is shared by the systems of a step. `ServiceRequester` and `TopicEmitter` can be
+shared: the state of a module in the world holds them, for its commands.
 
 What makes a value shareable without the compiler seeing it — a lock, a queue, a cell set
 once, a variable of a thread — is checked by the conformity step of `tools/check.sh`. That

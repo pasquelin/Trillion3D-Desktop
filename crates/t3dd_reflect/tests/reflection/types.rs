@@ -12,7 +12,7 @@ use t3dd_math::{Vec3, WorldPosition};
 use t3dd_reflect::{
     CellCoords, EXACT_JSON_INTEGER, FieldDesc, FieldFlags, FieldTexts, NumericRange, Reflect,
     ReflectError, Reflected, TimecodeFormatSource, TypeDesc, TypeTexts, Unit, ValueKind,
-    ValueVisitor, VariantDesc, boxed_default, copy_value, value_as, visit_composite,
+    ValueVisitor, VariantDesc, boxed_default, copy_value, text_pattern, value_as, visit_composite,
 };
 
 /// Implements `Reflected` and `Reflect` for a structure or a tuple: each rank reaches its
@@ -211,7 +211,7 @@ pub const SPAWN_FIELDS: &[FieldDesc] = &[
         .with_texts(&FieldTexts::documented("How many to spawn.")),
     FieldDesc::of::<String>("label")
         .with_length(1, 8)
-        .with_pattern("^[a-z]+$"),
+        .with_pattern(text_pattern!("^[a-z]+$")),
     FieldDesc::of::<f32>("speed")
         .with_range(NumericRange::Float {
             min: 0.0,
@@ -221,7 +221,7 @@ pub const SPAWN_FIELDS: &[FieldDesc] = &[
     FieldDesc::of::<bool>("enabled"),
     FieldDesc::of::<Vec<String>>("tags")
         .with_length(0, 3)
-        .with_pattern("^[a-z]+$"),
+        .with_pattern(text_pattern!("^[a-z]+$")),
     FieldDesc::of::<Option<f64>>("lift").with_range(NumericRange::Float {
         min: -10.0,
         max: 10.0,
@@ -730,8 +730,8 @@ pub const TRACK_FIELDS: &[FieldDesc] = &[
     FieldDesc::of::<Option<Item>>("item"),
     FieldDesc::of::<Vec<Item>>("items"),
     FieldDesc::of::<Cue>("span"),
-    // Outside the subset: a descriptor written by hand, which the derivation would refuse.
-    FieldDesc::of::<String>("word").with_pattern("\\b"),
+    // A pattern written by hand, compiled with the crate as a derived one is.
+    FieldDesc::of::<String>("word").with_pattern(text_pattern!("^[a-z]+$")),
     FieldDesc::of::<Vec<WorldPosition>>("places"),
     FieldDesc::of::<Option<WorldPosition>>("spot"),
     FieldDesc::of::<Vec<Timecode>>("marks").with_value_kind(ValueKind::Timecode {

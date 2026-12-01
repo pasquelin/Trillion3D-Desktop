@@ -2380,6 +2380,8 @@ impl ModuleHost {
             self.drop_phase(place);
             let module = &mut self.modules[place];
             drop_offers(&self.board.counts, module.present.name, &mut module.offered);
+            // The value the module kept for the host drops with it, after what its life made.
+            self.outcomes.drop_kept_at(place);
             self.tell(HostEvent::ModuleDropped(place), None, None, None);
         }
     }

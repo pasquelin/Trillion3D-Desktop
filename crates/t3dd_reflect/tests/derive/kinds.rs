@@ -11,8 +11,8 @@ use t3dd_collections::{NameId, intern};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_reflect::{
     CellCoords, EditorDisplay, FieldDesc, FieldFlags, LengthRange, NumericRange, Reflect,
-    ReflectError, Reflected, TimecodeFormatSource, TypeKind, Unit, ValueKind, resolve_mut,
-    shape_hash,
+    ReflectError, Reflected, TextPattern, TimecodeFormatSource, TypeKind, Unit, ValueKind,
+    resolve_mut, shape_hash,
 };
 
 use crate::Outcome;
@@ -238,7 +238,10 @@ fn a_type_of_each_kind() -> Outcome {
     assert_eq!(field("gain")?.unit, Some(Unit::Decibel));
     assert_eq!(field("loudness")?.unit, Some(Unit::Lkfs));
     assert_eq!(field("block")?.unit, Some(Unit::Sample));
-    assert_eq!(field("label")?.pattern, Some("^[a-z_]+$"));
+    assert_eq!(
+        field("label")?.pattern.map(TextPattern::text),
+        Some("^[a-z_]+$")
+    );
     assert_eq!(field("tint")?.color_space, Some(ColorSpace::AcesCg));
     // Flags: saved by default, references marked by their kind, the attributes added.
     assert_eq!(field("on")?.flags, FieldFlags::SAVED);

@@ -109,6 +109,14 @@ mod derived_flags_equal_handwritten {}
 ///     }
 /// }
 ///
+/// mod text_pattern_outside_the_subset_refused {
+///     const WORD: &t3dd_reflect::TextPattern = t3dd_reflect::text_pattern!("^word");
+/// }
+///
+/// mod text_pattern_too_big_refused {
+///     const CODE: &t3dd_reflect::TextPattern = t3dd_reflect::text_pattern!("a{8}");
+/// }
+///
 /// mod type_without_name_refused {
 ///     #[derive(t3dd_reflect::Reflect)]
 ///     #[reflect(name = "demo.level")]
@@ -378,6 +386,23 @@ mod pattern_outside_the_subset_refused {
     //!     #[reflect(pattern = "\\bword")]
     //!     text: String,
     //! }
+    //! ```
+}
+
+mod text_pattern_outside_the_subset_refused {
+    //! A pattern written by hand outside the subset the reflection checks:
+    //!
+    //! ```compile_fail
+    //! const WORD: &t3dd_reflect::TextPattern = t3dd_reflect::text_pattern!("\\bword");
+    //! ```
+}
+
+mod text_pattern_too_big_refused {
+    //! A pattern written by hand with more instructions, once its repetitions are unrolled, than
+    //! any value of `reflect.pattern.program_capacity` holds:
+    //!
+    //! ```compile_fail
+    //! const CODE: &t3dd_reflect::TextPattern = t3dd_reflect::text_pattern!("a{70000}");
     //! ```
 }
 

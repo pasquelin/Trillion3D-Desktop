@@ -9,9 +9,8 @@ use t3dd_base::{RawHandle, Timecode};
 use t3dd_collections::{find_name, intern};
 use t3dd_math::{Vec3, WorldPosition};
 use t3dd_reflect::{
-    Admitted, FieldDesc, NameRule, NumericRange, PATTERN_PROGRAM_CAPACITY, ReflectError,
-    ReflectReader, TextSpan, UnknownFields, ValueEvent as E, check_bounds,
-    check_bounds_keeping_infinities, pattern_is_supported,
+    Admitted, FieldDesc, NameRule, NumericRange, ReflectError, ReflectReader, TextSpan,
+    UnknownFields, ValueEvent as E, check_bounds, check_bounds_keeping_infinities,
 };
 
 use crate::Outcome;
@@ -584,31 +583,27 @@ fn integers_past_the_signed_ones() {
 }
 
 #[test]
-fn a_pattern_outside_the_subset_says_so() -> Outcome {
+fn a_hand_written_descriptor_takes_a_compiled_pattern() -> Outcome {
+    // The field `word` of `Track`, written by hand, takes its pattern by `text_pattern!`.
     let mut track = Track::default();
-    let errors = read_into(&mut track, &one_field("word", &[E::Text("anything")]));
+    let errors = read_into(&mut track, &one_field("word", &[E::Text("Any word")]));
     assert_eq!(
-        (errors[0].error, errors[0].path),
-        (ReflectError::PatternUnsupported, path(&[14])?)
+        (errors[0].error, errors[0].path, errors[0].admitted),
+        (
+            ReflectError::PatternMismatch,
+            path(&[14])?,
+            Admitted::Pattern("^[a-z]+$")
+        )
     );
+    assert_eq!(track.word, "");
     assert_eq!(
-        check_bounds(&TRACK_FIELDS[14], &String::from("anything")),
-        Err(ReflectError::PatternUnsupported)
+        read_into(&mut track, &one_field("word", &[E::Text("word")])),
+        []
     );
-    Ok(())
-}
-
-#[test]
-fn a_pattern_too_big_says_so() -> Outcome {
-    // One repetition more than the room of the build: each an instruction, and one to end.
-    static HUGE: std::sync::LazyLock<String> =
-        std::sync::LazyLock::new(|| format!("a{{{PATTERN_PROGRAM_CAPACITY}}}"));
-    let huge: &'static str = &HUGE;
-    assert!(pattern_is_supported(huge).is_err());
-    let field = TRACK_FIELDS[14].with_pattern(huge);
+    assert_eq!(track.word, "word");
     assert_eq!(
-        check_bounds(&field, &String::from("a")),
-        Err(ReflectError::PatternTooComplex)
+        check_bounds(&TRACK_FIELDS[14], &String::from("Any word")),
+        Err(ReflectError::PatternMismatch)
     );
     Ok(())
 }
