@@ -78,6 +78,7 @@ yet).
 | `preview.tool.set` | the tools of the column, V and M |
 | `preview.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
 | `preview.scroll.move`, `preview.folder.set`, `preview.sort.set` | the wheel over the tree, a row of the files, their order |
+| `preview.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
 | `preview.swarm.add`, `.remove`, `preview.world.pause`, `.resume` | `+`, `-`, P |
 | `preview.fullscreen.set`, `preview.app.close` | the button of the header; Cmd+Q |
 

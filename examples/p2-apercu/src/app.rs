@@ -2660,6 +2660,7 @@ impl Running {
             rows: &self.tree_rows,
             root: Label::SceneRoot.text(self.language),
             chosen: self.session.editor.chosen,
+            open: panels::scene_open(&self.session.editor),
         };
         let intent = self
             .inputs
@@ -2682,6 +2683,13 @@ impl Running {
             self.woken = true;
         }
         match intent {
+            // The root stands for the scene: its chevron folds it, a press on it chooses nothing.
+            widgets::TreeIntent::Row(0, widgets::RowIntent::Fold(open)) => {
+                self.call(Action::SceneOpen(open), source);
+            }
+            widgets::TreeIntent::Row(0, widgets::RowIntent::Choose { .. }) => {
+                self.call(Action::ChooseNone, source);
+            }
             widgets::TreeIntent::Row(index, widgets::RowIntent::Choose { .. }) => {
                 if let Some(entity) = self.tree_rows.entity(index) {
                     self.call(Action::Choose(entity), source);
@@ -3325,6 +3333,7 @@ impl Running {
                     rows: &self.tree_rows,
                     root: Label::SceneRoot.text(self.language),
                     chosen: self.session.editor.chosen,
+                    open: panels::scene_open(&self.session.editor),
                 };
                 inputs
                     .tree

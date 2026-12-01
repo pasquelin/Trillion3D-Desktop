@@ -197,8 +197,11 @@ pub(crate) struct Editor {
     pub(crate) made: u32,
     /// The panels open, by [`PanelId::index`].
     pub(crate) panels: [bool; PANEL_COUNT],
-    /// The first row the tree of the scene shows.
+    /// The first row the tree of the scene shows, and whether its root is open (its entities
+    /// shown under it): open at the opening, a way of looking kept for the session, taken back by
+    /// no undo.
     pub(crate) tree_first: usize,
+    pub(crate) scene_open: bool,
     /// The folder chosen in the files, by its row, and whether its list is sorted from Z to A.
     pub(crate) folder: Option<u32>,
     pub(crate) descending: bool,
@@ -254,6 +257,7 @@ impl Editor {
             made: 0,
             panels: OPENING_PANELS,
             tree_first: 0,
+            scene_open: true,
             folder: None,
             descending: false,
             fullscreen: false,

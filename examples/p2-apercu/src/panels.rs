@@ -1359,11 +1359,19 @@ pub(crate) struct SceneBranches<'a> {
     /// The name of the root.
     pub(crate) root: &'a str,
     pub(crate) chosen: Option<EntityHandle>,
+    /// Whether the root is open ([`scene_open`]).
+    pub(crate) open: bool,
+}
+
+/// Whether the root of the tree of the scene shows its entities: open, or searched (a search
+/// opens the branch above what it finds).
+pub(crate) fn scene_open(editor: &crate::session::Editor) -> bool {
+    editor.scene_open || !editor.filters[1].is_empty()
 }
 
 impl crate::widgets::Branches for SceneBranches<'_> {
     fn count(&self) -> usize {
-        self.rows.count
+        if self.open { self.rows.count } else { 1 }
     }
 
     fn row(&self, index: usize) -> TreeSpec<'_> {
@@ -1380,7 +1388,7 @@ impl crate::widgets::Branches for SceneBranches<'_> {
         if index == 0 {
             return TreeSpec {
                 depth: 0,
-                branch: Some(true),
+                branch: Some(self.open),
                 icon: Some((Icon::Scene, Some(theme::TEXT))),
                 name: self.root,
                 ..blank
@@ -1419,6 +1427,13 @@ fn read_tree(
     (look, tree): (&Look, &ScrolledTree),
     list: crate::widgets::Rect,
 ) -> Result<(), String> {
+    if !scene_open(&session.editor) {
+        // Folded: its root alone, no entity read.
+        rows.count = 1;
+        rows.first = 0;
+        rows.rows.clear();
+        return Ok(());
+    }
     let filter = &session.editor.filters[1];
     if filter.is_empty() {
         rows.count = usize::try_from(session.swarm.entities())
@@ -1517,6 +1532,7 @@ pub(crate) fn tree(
         rows,
         root: Label::SceneRoot.text(paint.language),
         chosen: session.editor.chosen,
+        open: scene_open(&session.editor),
     };
     paint.inputs.tree.draw(
         paint.canvas,
@@ -2935,6 +2951,7 @@ mod tests {
             rows: &rows,
             root: "Scène",
             chosen: Some(first[0].0),
+            open: true,
         };
         let root = branches.row(0);
         assert_eq!(
@@ -2957,6 +2974,7 @@ mod tests {
             rows: &rows,
             root: "Scène",
             chosen: None,
+            open: true,
         };
         assert_eq!(scrolled.row(1).name, "", "a row not read is blank");
         assert!(!scrolled.row(100).name.is_empty());
@@ -2975,6 +2993,44 @@ mod tests {
         tree.scroll_to(0);
         read(&mut session, &mut rows, &tree);
         assert_eq!(rows.count(), matched + 1);
+        // The root folded: its chevron closed, its root alone, no entity read; a search opens it.
+        session.editor.scene_open = false;
+        assert!(
+            scene_open(&session.editor),
+            "searched, it shows what it finds"
+        );
+        session.editor.filters[1].clear();
+        assert!(!scene_open(&session.editor));
+        read(&mut session, &mut rows, &tree);
+        let folded = SceneBranches {
+            rows: &rows,
+            root: "Scène",
+            chosen: None,
+            open: scene_open(&session.editor),
+        };
+        assert_eq!((folded.count(), rows.read().count()), (1, 0));
+        assert_eq!(folded.row(0).branch, Some(false));
+    }
+
+    #[test]
+    fn the_root_of_the_tree_of_the_scene_folds_by_its_command_and_its_tree_starts_again_at_its_top()
+    {
+        let swarm = match crate::swarm::Swarm::new(crate::swarm::BASE_ENTITIES, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        session.editor.tree_first = 40;
+        for (open, name) in [(false, "folded"), (true, "opened")] {
+            let (command, args) = Action::SceneOpen(open).request(false);
+            host.call(command, args);
+            host.boundary(&mut session);
+            assert_eq!(session.editor.scene_open, open, "{name}");
+            assert_eq!(session.editor.tree_first, 0, "{name}");
+        }
     }
 
     #[test]

@@ -586,6 +586,23 @@ pub mod preview {
         nothing(args)
     }
 
+    /// Open the root of the tree of the scene, its entities shown under it (on), or fold it.
+    #[command(name = "preview.scene_root.set", effect = control,
+              example(args = r#"{"on": false}"#))]
+    fn scene_root_set(
+        args: &SwitchArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        editor.scene_open = args.on;
+        editor.tree_first = 0;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn scene_root_set_plan(args: &SwitchArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
     /// Choose an entity.
     #[command(name = "preview.selection.set", effect = control, errors = codes::ALL,
               example(args = r#"{"index": 1, "generation": 1}"#))]
@@ -1050,6 +1067,8 @@ pub(crate) enum Action {
     Panel(PanelId, bool),
     /// The tree scrolled by lines of a wheel.
     Scroll(f32),
+    /// The root of the tree of the scene opened, or folded.
+    SceneOpen(bool),
     /// A folder of the files chosen, by its row.
     Folder(u32),
     /// The files sorted from Z to A, or from A to Z.
@@ -1152,6 +1171,7 @@ impl Action {
                 }),
             ),
             Self::Scroll(lines) => ("preview.scroll.move", Box::new(ScrollArgs { lines })),
+            Self::SceneOpen(on) => ("preview.scene_root.set", switch(on)),
             Self::Folder(row) => ("preview.folder.set", Box::new(RowArgs { row })),
             Self::Sort(on) => ("preview.sort.set", switch(on)),
             Self::Fullscreen(on) => ("preview.fullscreen.set", switch(on)),
@@ -1199,7 +1219,7 @@ impl Action {
             Self::Place(..) | Self::Move(..) => Label::MoveAlong,
             Self::Show(..) => Label::ToggleShown,
             Self::Panel(panel, _) => panel_title(panel),
-            Self::Scroll(_) => Label::PanelOutline,
+            Self::Scroll(_) | Self::SceneOpen(_) => Label::PanelOutline,
             Self::Folder(_) => Label::ChooseFolder,
             Self::Sort(_) => Label::SortFolders,
             Self::Fullscreen(_) => Label::Fullscreen,
@@ -1813,6 +1833,7 @@ mod tests {
             Action::Show(entity, false),
             Action::Panel(PanelId::Log, true),
             Action::Scroll(1.0),
+            Action::SceneOpen(false),
             Action::Folder(0),
             Action::Sort(true),
             Action::Fullscreen(true),
