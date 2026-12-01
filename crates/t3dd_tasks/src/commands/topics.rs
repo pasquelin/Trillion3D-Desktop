@@ -6,8 +6,8 @@
 //!
 //! The topics of the state of the scheduler (`task.system_suspended`,
 //! `task.thread.class_refused`, `task.topology.changed`, `task.workers.changed`,
-//! `task.batch_overran`, `task.run.failed`, `task.graph.installed`, `task.overflowed`,
-//! `task.step_overran`) by `TaskEvents`, the pump the facade calls at its service point
+//! `task.batch_overran`, `task.run.failed`, `task.graph.installed`, `task.worker_panicked`,
+//! `task.overflowed`, `task.step_overran`) by `TaskEvents`, the pump the facade calls at its service point
 //! (amendment 25 point 5).
 //!
 //! An event carries fixed words (`t3dd_command::EVENT_PAYLOAD_WORDS`), never a text nor a
@@ -18,16 +18,15 @@ use core::sync::atomic::Ordering;
 use std::backtrace::Backtrace;
 
 use t3dd_base::{Nanos, TickIndex};
-use t3dd_collections::ContentHash;
 use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry, TopicDecl, TopicId};
 
 use super::declared::{
     BATCH_OVERRAN, CLASS_REFUSED, GRAPH_INSTALLED, OVERFLOWED, PRIMING_FAILED, PRIMING_PLAYED,
     RUN_FAILED, STEP_OVERRAN, SYSTEM_RESUMED, SYSTEM_SUSPENDED, THROTTLED, TOPOLOGY_CHANGED,
-    UNTHROTTLED, WORKERS_CHANGED,
+    UNTHROTTLED, WORKER_PANICKED, WORKERS_CHANGED,
 };
 
-use crate::diagnostics::{Signal, version_bits, wide, word_node, word_pair};
+use crate::diagnostics::{Signal, name_head, version_bits, wide, word_node, word_pair};
 use crate::graph::SuspendedSystem;
 use crate::participant::{Scheduler, ThrottleReading, put_cell};
 use crate::priming::PrimingEnd;
@@ -47,14 +46,6 @@ pub struct TaskEventWords {
 
 /// The words of one event.
 type Words = [u64; EVENT_PAYLOAD_WORDS];
-
-/// The first eight bytes of the hash of `text`: how a name travels in an event.
-pub(crate) fn name_head(text: &str) -> u64 {
-    let hash = ContentHash::of(text.as_bytes());
-    let mut head = [0_u8; size_of::<u64>()];
-    head.copy_from_slice(&hash.0[..size_of::<u64>()]);
-    u64::from_le_bytes(head)
-}
 
 /// The words of `task.system_resumed` for `system`.
 pub(crate) fn system_words(system: &SuspendedSystem) -> Words {
@@ -176,7 +167,7 @@ enum StateTopic {
 
 /// Fixed (structure): the topics of the pump, with their declarations: a topic renamed is
 /// renamed here too.
-static STATE_TOPICS: [(StateTopic, &TopicDecl); 9] = [
+static STATE_TOPICS: [(StateTopic, &TopicDecl); 10] = [
     (
         StateTopic::Signal(Signal::SystemSuspended),
         &SYSTEM_SUSPENDED,
@@ -190,6 +181,7 @@ static STATE_TOPICS: [(StateTopic, &TopicDecl); 9] = [
     (StateTopic::Signal(Signal::BatchOverran), &BATCH_OVERRAN),
     (StateTopic::Signal(Signal::RunFailed), &RUN_FAILED),
     (StateTopic::Signal(Signal::GraphInstalled), &GRAPH_INSTALLED),
+    (StateTopic::Signal(Signal::WorkerPanicked), &WORKER_PANICKED),
     (StateTopic::Overflowed, &OVERFLOWED),
     (StateTopic::StepOverran, &STEP_OVERRAN),
 ];
@@ -494,6 +486,20 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
                     )
                 });
             [word, version.0, version.1, 0, 0, 0]
+        }
+        StateTopic::Signal(Signal::WorkerPanicked) => {
+            // `{place, family, origin, head of the message, panics so far}`.
+            let (place, kind) = word_pair(word);
+            let family = kind >> u16::BITS;
+            let origin = kind & u32::from(u16::MAX);
+            [
+                u64::from(place),
+                u64::from(family),
+                u64::from(origin),
+                scheduler.shared.signals.worker_panic_head(),
+                count,
+                0,
+            ]
         }
         StateTopic::Signal(Signal::TopologyChanged) => [count, 0, 0, 0, 0, 0],
         StateTopic::Overflowed => [count, 0, 0, 0, 0, 0],

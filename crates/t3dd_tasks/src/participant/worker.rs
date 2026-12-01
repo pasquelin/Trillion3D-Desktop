@@ -661,6 +661,13 @@ impl Frontier {
         let source = crate::diagnostics::caught_panic_source(&mut self.counted);
         let taken_up = source == crate::diagnostics::PanicSource::Application
             && !shared.graphs.tunables.panic_stop.load(Ordering::Relaxed);
+        // Counted in `worker_panics` and told by `task.worker_panicked`, each panic.
+        shared.signals.worker_panicked(
+            place,
+            family,
+            source,
+            t3dd_base::panic_text(payload.as_ref()),
+        );
         let now = shared.clock.now();
         let interval = shared.signals.report_interval();
         let tells = !taken_up
@@ -761,6 +768,10 @@ fn run_turns(
     let place = start.place;
     let family = start.family;
     'turns: loop {
+        // A fault of the engine a test posed: the code of the crate panics here, out of every
+        // guard.
+        #[cfg(test)]
+        tests::engine_fault(shared);
         // The look of a turn with no task in hand (its birth, a rest, a measure): a request of
         // priming waits for its rest, so that a worker woken for a task runs it first.
         if ends_turn(shared, slot, place, None) {
@@ -1735,6 +1746,165 @@ pub(super) mod tests {
             || priming.state() == crate::priming::PrimingState::Played
         ));
         scheduler.close_frame_run();
+        Ok(())
+    }
+
+    /// The state of the scheduler whose worker panics at its next turn, by its address; 0:
+    /// none. Posed by one test at a time (`FAULTS_ALONE`).
+    static ENGINE_FAULT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    /// The tests that pose a fault of the engine, one at a time.
+    static FAULTS_ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Tests only: the code of the crate panics here, out of every guard, once, when a test
+    /// posed the fault for this scheduler.
+    pub(crate) fn engine_fault(shared: &crate::participant::Shared) {
+        let at = core::ptr::from_ref(shared).addr();
+        if ENGINE_FAULT.load(Ordering::Relaxed) == at
+            && ENGINE_FAULT
+                .compare_exchange(at, 0, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        {
+            panic!("a fault of the engine posed by a test");
+        }
+    }
+
+    /// Poses a fault of the engine on the next turn of a worker of `scheduler`, then wakes one
+    /// by a task posted for it.
+    fn pose_engine_fault(scheduler: &Scheduler) -> Result<(), TaskError> {
+        ENGINE_FAULT.store(
+            core::ptr::from_ref(&*scheduler.shared).addr(),
+            Ordering::Release,
+        );
+        scheduler.spawn_fixed(&AFTER_KIND, TaskPayload::default(), Band::Frame)
+    }
+
+    /// One worker of frame, none of service, the test thread attached as `Main` to wait.
+    fn one_frame_worker() -> Result<(Scheduler, crate::participant::AttachedThread), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let me = scheduler.attach_current_thread(
+            crate::participant::AttachedRole::Main,
+            crate::threads::CoreOccupancy::Sleeping,
+        )?;
+        Ok((scheduler, me))
+    }
+
+    /// A panic of the code of the crate on a worker, out of every guard, is not taken up: the
+    /// worker gives its place back and leaves, the stop waits for nothing, and the panic is
+    /// counted as one of the engine.
+    #[test]
+    fn a_panic_of_the_engine_is_not_taken_up_and_gives_the_place_back() -> Result<(), TaskError> {
+        let _alone = FAULTS_ALONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (scheduler, me) = one_frame_worker()?;
+        let shared = std::sync::Arc::clone(&scheduler.shared);
+        assert!(until(|| shared.sleep.sleepers[Family::Frame.index()]
+            .count()
+            == 1));
+        pose_engine_fault(&scheduler)?;
+        assert!(
+            until(|| scheduler.status().live_workers == 0),
+            "the worker stayed"
+        );
+        assert!(
+            (0..shared.worker_places).all(|place| shared.slots[place].occupant() == Occupant::Free),
+            "a place of worker is still held"
+        );
+        let status = scheduler.status();
+        assert_eq!(
+            (
+                status.worker_panics_application,
+                status.worker_panics_engine
+            ),
+            (0, 1)
+        );
+        drop(me);
+        assert_eq!(scheduler.stop().workers_left, 0);
+        Ok(())
+    }
+
+    /// A task of the reserve catches itself a panic of its code that crossed a guard of the
+    /// crate; a fault of the engine on the same worker then is not taken up: the mark the guard
+    /// left holds the number of the panic caught, not of this one.
+    #[test]
+    fn a_panic_caught_outside_the_crate_leaves_no_application_mark() -> Result<(), TaskError> {
+        let _alone = FAULTS_ALONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (scheduler, mut me) = one_frame_worker()?;
+        let handle = scheduler.spawn_boxed(
+            Band::Frame,
+            crate::fixed::TaskTraits::default(),
+            Box::new(|_| {
+                let caught = std::panic::catch_unwind(|| {
+                    let _call = super::ApplicationCall { returned: false };
+                    panic!("a panic of the task, caught by the task");
+                });
+                assert!(caught.is_err());
+            }),
+        )?;
+        assert_eq!(
+            me.wait_task(handle),
+            Ok(crate::participant::WaitReport::Done)
+        );
+        let shared = std::sync::Arc::clone(&scheduler.shared);
+        assert!(until(|| shared.sleep.sleepers[Family::Frame.index()]
+            .count()
+            == 1));
+        pose_engine_fault(&scheduler)?;
+        assert!(
+            until(|| scheduler.status().live_workers == 0),
+            "the panic of the engine was taken up"
+        );
+        assert_eq!(scheduler.status().worker_panics_engine, 1);
+        Ok(())
+    }
+
+    /// Under `task.panic.on_system = stop`, a task of the reserve that panics on a worker is not
+    /// taken up: the worker leaves, the panic is counted as one of the application, and the
+    /// topic `task.worker_panicked` has it to tell, with its place and its origin.
+    #[test]
+    fn on_system_stop_takes_up_no_panic() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        config.graph.panic_on_system = crate::graph::PanicPolicy::Stop;
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let place = (0..scheduler.shared.worker_places)
+            .find(|place| scheduler.shared.slots[*place].occupant() == Occupant::FrameWorker)
+            .ok_or(TaskError::Stopping)?;
+        scheduler.spawn_boxed(
+            Band::Frame,
+            crate::fixed::TaskTraits::default(),
+            Box::new(|_| panic!("a task of the test panics under stop")),
+        )?;
+        assert!(
+            until(|| scheduler.status().live_workers == 0),
+            "the panic was taken up"
+        );
+        let status = scheduler.status();
+        assert_eq!(
+            (
+                status.worker_panics_application,
+                status.worker_panics_engine
+            ),
+            (1, 0)
+        );
+        let (told, word) = scheduler
+            .shared
+            .signals
+            .read(crate::diagnostics::Signal::WorkerPanicked);
+        assert_eq!(told, 1, "the topic has the panic to tell");
+        let (at, kind) = crate::diagnostics::word_pair(word);
+        assert_eq!(usize::try_from(at).ok(), Some(place));
+        assert_eq!(kind & u32::from(u16::MAX), 0, "the origin: the application");
         Ok(())
     }
 

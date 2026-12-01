@@ -1171,3 +1171,30 @@ fn a_one_shot_timer_that_panics_gives_its_place_back() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }
+
+/// `task.panic.capture_backtrace` off: a panic of the application on a worker is still taken
+/// up — the hook that counts the panics is installed by every start, capture or not — and is
+/// counted as one of the application.
+#[test]
+fn a_panic_of_the_application_is_taken_up_without_capture() {
+    within(|| {
+        let mut config = workers(1, 0);
+        config.graph.capture_backtrace = false;
+        let (scheduler, bodies, mut me) = on_workers(&config)?;
+        let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), panicking())?;
+        assert_eq!(me.wait_task(handle), Err(TaskError::TaskPanicked));
+        let after = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_| {}))?;
+        assert_eq!(me.wait_task(after), Ok(WaitReport::Done));
+        assert!(bodies.none_ended(), "the worker ended");
+        let status = scheduler.status();
+        assert_eq!(
+            (
+                status.worker_panics_application,
+                status.worker_panics_engine
+            ),
+            (1, 0)
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}

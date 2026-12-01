@@ -132,6 +132,12 @@ pub struct SchedulerStatus {
     pub occupied_units: u32,
     /// Whether the counters count.
     pub counters_on: bool,
+    /// The panics of the application the frontiers of the workers caught (§3.24 « 1 bis »):
+    /// taken up, the worker went on, unless `task.panic.on_system` is `stop`. Always counted.
+    pub worker_panics_application: u64,
+    /// The panics of the engine, or of a site no guard covers, the frontiers of the workers
+    /// caught: never taken up, the worker left. Always counted.
+    pub worker_panics_engine: u64,
     /// The lists of waiting tasks of the graphs grown during a run, every queue full and the
     /// room reserved full too.
     pub graph_spill_growths: u64,
@@ -758,7 +764,7 @@ impl Scheduler {
             lanes,
             timers: crate::timer::TimerTable::new(&config.timers),
             jobs: crate::job::JobTable::new(&config.jobs, places, reserved, lane_cases),
-            signals: crate::diagnostics::TaskSignals::new(config),
+            signals: crate::diagnostics::TaskSignals::new(config, places),
             priming: crate::priming::PrimingTable::new(config.priming_max_entries),
         });
         tune(&shared.tunables, config, &resolved);
@@ -1450,6 +1456,7 @@ impl Scheduler {
             }
         }
         let level = shared.throttle.level_report();
+        let [worker_panics_application, worker_panics_engine] = shared.signals.all_worker_panics();
         SchedulerStatus {
             counts: self.worker_counts(),
             live_workers: shared.live_workers.load(Ordering::Acquire),
@@ -1473,6 +1480,8 @@ impl Scheduler {
             throttle: shared.throttle.reading(shared),
             occupied_units: shared.threads.occupying(),
             counters_on: shared.counting(),
+            worker_panics_application,
+            worker_panics_engine,
             graph_spill_growths: shared.graphs.spill_growths.load(Ordering::Relaxed),
             graph_tail_handoffs: shared.graphs.tail_handoffs.load(Ordering::Relaxed),
             inbox_waiting,
