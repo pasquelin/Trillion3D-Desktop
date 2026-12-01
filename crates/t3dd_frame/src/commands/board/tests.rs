@@ -244,8 +244,9 @@ fn status_board_reads_only_touched_tracks() -> Outcome {
 
 /// A track taken back, then launched again, cycle after cycle: the record of the conductor is
 /// not written again, while four counts of the cycle move on: its instant, its cycles, the lots
-/// out, its deadline. The wakes, the beats and the sleeps skipped move only in the conductor's
-/// own loop (`tests/l6_status.rs`).
+/// out, its deadline; the sleeps skipped stay as they were, no sleep being skipped. The wakes,
+/// the beats and the sleeps skipped move only in the conductor's own loop
+/// (`tests/l6_status.rs`).
 #[test]
 fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
     let mut rig = Rig::new()?;
@@ -270,6 +271,10 @@ fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
     assert!(after.now > before.now);
     assert_eq!(after.in_flight, 0);
     assert!(after.deadline.is_some(), "its next step is a deadline");
+    assert_eq!(
+        after.sleeps_skipped, before.sleeps_skipped,
+        "no sleep skipped on an ordinary cycle"
+    );
     Ok(())
 }
 
