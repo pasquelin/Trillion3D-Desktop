@@ -184,26 +184,67 @@ pub(crate) struct Extent {
     pub(crate) half: Vec3,
 }
 
-/// The name of an entity: one of the names of the scene ([`NAMES`]), and a number after it
-/// when it is not zero ("Box 3").
+/// The name of an entity: one of the names of the scene ([`NAMES`]) or one given by a rename (past
+/// them, among the names given), and a number after it when it is not zero ("Box 3"). The words
+/// of a name are kept once, however many entities wear it: an entity keeps a number.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
 #[reflect(name = "apercu.naming")]
 pub(crate) struct Naming {
-    pub(crate) name: u8,
+    pub(crate) name: u32,
     pub(crate) number: u32,
 }
+
+/// Fixed (format): the longest name a rename gives an entity, in bytes.
+pub(crate) const NAME_BYTES: usize = 48;
 
 /// The names of the entities of the scene: data of the scene, as a project would hold them,
 /// not words of the window.
 pub(crate) const NAMES: [&str; 5] = ["Floor", "Box", "DirectionalLight", "AmbientLight", "Camera"];
 
 impl Naming {
-    /// Its name without its number.
-    pub(crate) fn stem(self) -> &'static str {
+    /// Its name without its number, `given` the names given by a rename.
+    pub(crate) fn stem(self, given: &[String]) -> &str {
+        let at = usize::try_from(self.name).unwrap_or(usize::MAX);
         NAMES
-            .get(usize::from(self.name))
+            .get(at)
             .copied()
+            .or_else(|| {
+                let at = at.checked_sub(NAMES.len())?;
+                given.get(at).map(String::as_str)
+            })
             .unwrap_or(NAMES[1])
+    }
+}
+
+/// The names given by a rename, past the names of the scene: each kept once, never forgotten
+/// (an undo gives an entity its name back). Off the images: a name new allocates once.
+#[derive(Debug, Default)]
+pub(crate) struct GivenNames {
+    names: Vec<String>,
+}
+
+impl GivenNames {
+    /// The names given.
+    pub(crate) fn all(&self) -> &[String] {
+        &self.names
+    }
+
+    /// The naming of the name `words`, alone (no number after it): one of the scene's, one
+    /// given before, or a new one kept here; none when no more names can be kept.
+    pub(crate) fn naming(&mut self, words: &str) -> Option<Naming> {
+        let known = NAMES.iter().position(|name| *name == words).or_else(|| {
+            let at = self.names.iter().position(|name| name == words)?;
+            Some(NAMES.len() + at)
+        });
+        let name = match known {
+            Some(at) => u32::try_from(at).ok()?,
+            None => {
+                let name = u32::try_from(NAMES.len() + self.names.len()).ok()?;
+                self.names.push(words.to_owned());
+                name
+            }
+        };
+        Some(Naming { name, number: 0 })
     }
 }
 
@@ -380,10 +421,12 @@ pub(crate) struct Swarm {
     reading: QueryState<Reading>,
     /// The query that reads one entity whole, by its handle.
     inspecting: QueryState<Whole>,
-    /// The queries that write the position, the colour, or the visibility of one entity.
+    /// The queries that write the position, the colour, the visibility or the name of one
+    /// entity.
     placing: QueryState<&'static mut Position>,
     painting: QueryState<&'static mut Tint>,
     showing: QueryState<&'static mut Visibility>,
+    naming: QueryState<&'static mut Naming>,
     /// The nodes of a step: none, the walks run as one exclusive node; made once.
     no_nodes: NodeSet,
     anchor: RateAnchor,
@@ -488,6 +531,7 @@ impl Swarm {
                 placing: QueryState::new(world.types()).map_err(failed)?,
                 painting: QueryState::new(world.types()).map_err(failed)?,
                 showing: QueryState::new(world.types()).map_err(failed)?,
+                naming: QueryState::new(world.types()).map_err(failed)?,
                 world,
                 entities: still + swarm,
                 swarm,
@@ -718,6 +762,14 @@ impl Swarm {
         self.world
             .query(&mut self.showing, WorldVersion(0))
             .and_then(|mut query| query.get_mut(entity, |mut seen| seen.shown = shown))
+            .is_ok()
+    }
+
+    /// Gives `entity` the name `naming`; whether it lives.
+    pub(crate) fn name(&mut self, entity: EntityHandle, naming: Naming) -> bool {
+        self.world
+            .query(&mut self.naming, WorldVersion(0))
+            .and_then(|mut query| query.get_mut(entity, |mut name| *name = naming))
             .is_ok()
     }
 

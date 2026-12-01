@@ -2654,6 +2654,11 @@ impl Running {
         let Some(rect) = self.ui.rect_of(Hit::Tree) else {
             return false;
         };
+        // A name typed over takes the keys and the text, and a press in it; a press elsewhere
+        // keeps what was typed, then plays on the tree.
+        if self.inputs.renaming.is_some() && self.give_rename(rect.control(), event) {
+            return true;
+        }
         let look = self.inputs.look;
         let before = self.inputs.tree;
         let branches = panels::SceneBranches {
@@ -2695,6 +2700,12 @@ impl Running {
                     self.call(Action::Choose(entity), source);
                 }
             }
+            // F2 opens the name of the entity of the row to be typed over.
+            widgets::TreeIntent::Row(index, widgets::RowIntent::Rename) => {
+                if let Some(entity) = self.tree_rows.entity(index) {
+                    self.start_rename(entity);
+                }
+            }
             // Enter frames the entity, as the menu's « Cadrer la sélection » would.
             widgets::TreeIntent::Row(index, widgets::RowIntent::Open) => {
                 if let Some(entity) = self.tree_rows.entity(index) {
@@ -2707,9 +2718,91 @@ impl Running {
                 }
             }
             widgets::TreeIntent::Remove => self.call(Action::Remove, source),
+            // F2 with no row walked to by the tree: the entity chosen, from the view.
+            widgets::TreeIntent::None
+                if matches!(event, widgets::Event::Key(widgets::Key::Rename, _)) =>
+            {
+                if let Some(entity) = self.session.editor.chosen {
+                    self.start_rename(entity);
+                }
+            }
             _ => {}
         }
-        intent != widgets::TreeIntent::None || event.is_pointer()
+        intent != widgets::TreeIntent::None || event.is_pointer() || self.inputs.renaming.is_some()
+    }
+
+    /// Opens the name of `entity` in the tree to be typed over, all of it selected: what is
+    /// typed replaces it.
+    fn start_rename(&mut self, entity: EntityHandle) {
+        let Some(values) = self.session.swarm.read(entity) else {
+            return;
+        };
+        // A gesture, not an image: its name is written once here.
+        let mut name = String::new();
+        panels::write_name(&mut name, values.naming, self.session.names.all());
+        self.inputs.rename.open(&name);
+        self.inputs.renaming = Some(entity);
+        self.layer_stale = true;
+        self.woken = true;
+    }
+
+    /// Gives `event` to the name typed over in the tree at `list`: validated (Enter, a press
+    /// elsewhere, the focus lost), the name typed, its spaces at the ends left out, is given by
+    /// its command if it is not empty and not the one it had; Escape leaves it as it was. Whether
+    /// the field took the event (a press elsewhere goes on to the tree).
+    fn give_rename(&mut self, list: widgets::Rect, event: widgets::Event<'_>) -> bool {
+        let Some(entity) = self.inputs.renaming else {
+            return false;
+        };
+        // Where the name lies, if its row is in view; else nowhere: a press anywhere is
+        // elsewhere.
+        let look = self.inputs.look;
+        let count = self.tree_rows.count();
+        let field = self
+            .tree_rows
+            .read()
+            .find(|(_, read)| *read == entity)
+            .map_or_else(widgets::Rect::default, |(index, _)| {
+                let row = self.inputs.tree.row_rect(&look, list, (count, index));
+                let branches = panels::SceneBranches {
+                    rows: &self.tree_rows,
+                    root: "",
+                    chosen: None,
+                    open: true,
+                };
+                let spec = widgets::Branches::row(&branches, index);
+                widgets::TreeRow::rename_rect(&look, row, (&spec, None))
+            });
+        self.layer_stale = true;
+        self.woken = true;
+        let renamed = match self.inputs.rename.event(event, field, &look, &self.text) {
+            widgets::NameIntent::None => return Self::rename_takes(event, field),
+            widgets::NameIntent::Closed => None,
+            widgets::NameIntent::Renamed(words) => Some(words.to_owned()),
+        };
+        self.inputs.renaming = None;
+        if let Some(name) = renamed {
+            let args = command::NameArgs {
+                entity: command::entity_args(entity),
+                name,
+            };
+            self.log.called(Source::Key);
+            if let Some(envelope) = self.host.call("preview.entity_name.set", Box::new(args)) {
+                self.log
+                    .answered("preview.entity_name.set", &envelope, self.language);
+            }
+        }
+        Self::rename_takes(event, field)
+    }
+
+    /// Whether a name typed over at `field` keeps `event` from the tree: its keys and its text,
+    /// a press in it.
+    fn rename_takes(event: widgets::Event<'_>, field: widgets::Rect) -> bool {
+        match event {
+            widgets::Event::Down(point, _) => field.contains(point),
+            widgets::Event::Key(..) | widgets::Event::Text(_) => true,
+            _ => false,
+        }
     }
 
     /// The rows of the tree of the folders of the content browser.
@@ -6428,6 +6521,7 @@ fn control_key(logical: &Key, mods: widgets::Mods) -> Option<widgets::Key> {
         Key::Named(NamedKey::End) => widgets::Key::End,
         Key::Named(NamedKey::PageUp) => widgets::Key::PageUp,
         Key::Named(NamedKey::PageDown) => widgets::Key::PageDown,
+        Key::Named(NamedKey::F2) => widgets::Key::Rename,
         Key::Character(text) if mods.command => widgets::Key::Letter(text.chars().next()?),
         _ => return None,
     })

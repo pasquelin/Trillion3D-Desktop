@@ -8,7 +8,7 @@
 use t3dd_ecs::EntityHandle;
 use t3dd_math::Vec3;
 
-use crate::swarm::{EntityValues, Tint};
+use crate::swarm::{EntityValues, Naming, Tint};
 
 /// The edits kept to undo, at most, by default.
 pub(crate) const DEPTH: usize = 64;
@@ -26,6 +26,8 @@ pub(crate) enum Edit {
     Recoloured(EntityHandle, Tint, Tint),
     /// An entity shown (true) or hidden.
     Shown(EntityHandle, bool),
+    /// An entity named again, from a name to another.
+    Renamed(EntityHandle, Naming, Naming),
 }
 
 impl Edit {
@@ -38,6 +40,7 @@ impl Edit {
             Self::Moved(entity, from, to) => Self::Moved(rename(entity), from, to),
             Self::Recoloured(entity, from, to) => Self::Recoloured(rename(entity), from, to),
             Self::Shown(entity, shown) => Self::Shown(rename(entity), shown),
+            Self::Renamed(entity, from, to) => Self::Renamed(rename(entity), from, to),
         }
     }
 
@@ -48,7 +51,8 @@ impl Edit {
             | Self::Removed(_, entity)
             | Self::Moved(entity, ..)
             | Self::Recoloured(entity, ..)
-            | Self::Shown(entity, _) => entity,
+            | Self::Shown(entity, _)
+            | Self::Renamed(entity, ..) => entity,
         }
     }
 }

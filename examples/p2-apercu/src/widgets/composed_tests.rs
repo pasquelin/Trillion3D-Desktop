@@ -2237,6 +2237,7 @@ fn a_tree_walks_by_its_arrows_into_a_branch_and_back_to_its_parent() {
     for _ in 0..3 {
         key(&mut tree, Key::Down, NONE);
     }
+    assert_eq!(tree.lead(), Some(3));
     assert_eq!(
         key(&mut tree, Key::Left, NONE),
         Some((1, false)),
@@ -2246,6 +2247,10 @@ fn a_tree_walks_by_its_arrows_into_a_branch_and_back_to_its_parent() {
     assert_eq!(
         tree.event(Event::Key(Key::Enter, NONE), &look, rect, &forest),
         TreeIntent::Row(0, RowIntent::Open)
+    );
+    assert_eq!(
+        tree.event(Event::Key(Key::Rename, NONE), &look, rect, &forest),
+        TreeIntent::Row(0, RowIntent::Rename)
     );
     assert_eq!(
         tree.event(Event::Key(Key::Delete, NONE), &look, rect, &forest),

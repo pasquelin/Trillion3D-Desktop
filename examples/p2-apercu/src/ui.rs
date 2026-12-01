@@ -348,6 +348,9 @@ pub(crate) struct Inputs {
     /// it last went to.
     pub(crate) tree: widgets::ScrolledTree,
     pub(crate) tree_first: usize,
+    /// The entity of the tree whose name is being typed over, if one, and its name typed over.
+    pub(crate) renaming: Option<EntityHandle>,
+    pub(crate) rename: widgets::NameEdit,
     /// The trail of folders at the foot of the content browser.
     pub(crate) crumbs: widgets::Crumbs,
     /// The fields of a file of the panels (the sky of the scene, the files of the game mode), by
@@ -418,6 +421,8 @@ impl Inputs {
             shelves: widgets::Shelves::new(crate::panels::PALETTE_CATEGORIES, SEARCH_BYTES),
             tree: widgets::ScrolledTree::default(),
             tree_first: 0,
+            renaming: None,
+            rename: widgets::NameEdit::new(crate::swarm::NAME_BYTES),
             crumbs: widgets::Crumbs::default(),
             browser: widgets::BrowserBar::new(SEARCH_BYTES),
             files_grid: false,

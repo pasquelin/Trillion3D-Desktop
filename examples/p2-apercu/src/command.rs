@@ -57,6 +57,15 @@ pub struct MoveArgs {
     pub to_z: f32,
 }
 
+/// An entity given a name.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.name_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NameArgs {
+    pub entity: EntityArgs,
+    pub name: String,
+}
+
 /// An entity shown in the view, or hidden.
 #[t3dd_command::command_args]
 #[reflect(name = "preview.show_args", default)]
@@ -218,6 +227,10 @@ pub(crate) mod codes {
         /// The setting named is unknown, or the value does not fit it.
         pub SETTING_REFUSED = "preview.setting_refused"
     );
+    t3dd_base::error_code!(
+        /// A name given is empty (spaces alone count as none), or no more names can be kept.
+        pub NO_NAME = "preview.no_name"
+    );
 
     /// Every code of the preview.
     pub(crate) static ALL: &[&t3dd_base::ErrorCode] = &[
@@ -229,6 +242,7 @@ pub(crate) mod codes {
         &GONE,
         &NO_SHAPE,
         &SETTING_REFUSED,
+        &NO_NAME,
     ];
 }
 
@@ -241,8 +255,8 @@ pub mod preview {
 
     use super::{
         CameraArgs, ColourArgs, EntityArgs, FilterArgs, LogFilterArgs, ModuleArgs, MoveArgs,
-        PanelArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs, SettingNameArgs, ShowArgs,
-        SwitchArgs, WindowArgs, codes,
+        NameArgs, PanelArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs, SettingNameArgs,
+        ShowArgs, SwitchArgs, WindowArgs, codes,
     };
     use crate::history::Edit;
     use crate::session::{PanelId, Session, WindowKind};
@@ -746,6 +760,60 @@ pub mod preview {
         nothing(args)
     }
 
+    /// Give an entity a name.
+    ///
+    /// Its spaces at both ends are left out; past the longest name, it is cut. The same name
+    /// again changes nothing; one step of undo otherwise.
+    #[command(name = "preview.entity_name.set", effect = control, errors = codes::ALL,
+              example(args = r#"{"entity": {"index": 1, "generation": 1}, "name": "Table"}"#))]
+    fn entity_name_set(
+        args: &NameArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let entity = handle(&args.entity)?;
+        let session = session(ctx)?;
+        let words = cut_name(args.name.trim());
+        if words.is_empty() {
+            return Err(refuse(
+                &codes::NO_NAME,
+                t3dd_base::message!("a name is needed"),
+            ));
+        }
+        let Some(from) = session.swarm.read(entity).map(|values| values.naming) else {
+            return Err(refuse(
+                &codes::GONE,
+                t3dd_base::message!("the entity is gone"),
+            ));
+        };
+        let Some(to) = session.names.naming(words) else {
+            return Err(refuse(
+                &codes::NO_NAME,
+                t3dd_base::message!("no more names can be kept"),
+            ));
+        };
+        if to != from {
+            session.swarm.name(entity, to);
+            session
+                .editor
+                .history
+                .record(Edit::Renamed(entity, from, to));
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn entity_name_set_plan(args: &NameArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// `words` within the longest name, cut on a letter.
+    fn cut_name(words: &str) -> &str {
+        let mut end = words.len().min(crate::swarm::NAME_BYTES);
+        while !words.is_char_boundary(end) {
+            end -= 1;
+        }
+        &words[..end]
+    }
+
     /// Open a panel, or close it.
     #[command(name = "preview.panel.set", effect = control,
               example(args = r#"{"panel": 4, "open": true}"#))]
@@ -1042,6 +1110,13 @@ pub mod preview {
                 }
                 Edit::Shown(entity, shown)
             }
+            (Edit::Renamed(entity, from, to), undo) => {
+                if !swarm.name(entity, if undo { from } else { to }) {
+                    return Err(gone());
+                }
+                editor.chosen = Some(entity);
+                Edit::Renamed(entity, from, to)
+            }
         })
     }
 }
@@ -1132,7 +1207,7 @@ fn colour_args(entity: EntityHandle, [red, green, blue]: [u8; 3]) -> Box<dyn Ref
 }
 
 /// The arguments of `entity`.
-fn entity_args(entity: EntityHandle) -> EntityArgs {
+pub(crate) fn entity_args(entity: EntityHandle) -> EntityArgs {
     let raw = entity.raw();
     EntityArgs {
         index: raw.index(),
@@ -1646,8 +1721,10 @@ impl LogTopic {
     pub(crate) fn of_command(name: &str) -> Self {
         let what = name.split('.').nth(1).unwrap_or_default();
         match what {
-            "world" | "swarm" | "camera" | "camera_target" | "entity" | "colour"
-            | "colour_shown" | "tool" | "selection" | "position" | "visibility" => Self::Document,
+            "world" | "swarm" | "camera" | "camera_target" | "entity" | "entity_name"
+            | "colour" | "colour_shown" | "tool" | "selection" | "position" | "visibility" => {
+                Self::Document
+            }
             "folder" | "sort" => Self::Library,
             _ => Self::Shell,
         }
@@ -1796,7 +1873,7 @@ impl Log {
 }
 
 /// The words of each code of [`codes::ALL`], in its order.
-const REFUSALS: [Label; 8] = [
+const REFUSALS: [Label; 9] = [
     Label::RefusedMost,
     Label::RefusedMaking,
     Label::RefusedNoneChosen,
@@ -1805,6 +1882,7 @@ const REFUSALS: [Label; 8] = [
     Label::RefusedGone,
     Label::RefusedNotMovable,
     Label::RefusedSetting,
+    Label::RefusedNoName,
 ];
 
 #[cfg(test)]
@@ -1997,6 +2075,75 @@ mod tests {
             LogTopic::of_command("preview.camera_target.set"),
             LogTopic::Document
         );
+    }
+
+    #[test]
+    fn an_entity_named_again_by_its_command_is_one_step_of_undo_and_an_empty_name_is_refused() {
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let mut first = None;
+        let walked = session.swarm.visit(|entity, seen| {
+            first = first.or(Some((entity, seen.naming)));
+        });
+        let (Ok(()), Some((entity, before))) = (walked, first) else {
+            panic!("an entity in the world");
+        };
+        use crate::session::Session;
+        let mut play = |session: &mut Session, name: &str| {
+            let args = NameArgs {
+                entity: entity_args(entity),
+                name: name.to_owned(),
+            };
+            host.call("preview.entity_name.set", Box::new(args));
+            host.boundary(session);
+            host.answer().map(|envelope| envelope.status)
+        };
+        let name_of = |session: &mut Session| {
+            let mut name = String::new();
+            if let Some(values) = session.swarm.read(entity) {
+                crate::panels::write_name(&mut name, values.naming, session.names.all());
+            }
+            name
+        };
+        assert_eq!(play(&mut session, "  Table "), Some(Status::Done));
+        assert_eq!(
+            name_of(&mut session),
+            "Table",
+            "its spaces at the ends left out"
+        );
+        assert_eq!(
+            session.editor.history.steps().count(),
+            1,
+            "one step of undo"
+        );
+        // The same name again: nothing more to undo.
+        play(&mut session, "Table");
+        assert_eq!(session.editor.history.steps().count(), 1);
+        // Spaces alone are no name.
+        assert_ne!(play(&mut session, "   "), Some(Status::Done));
+        assert_eq!(name_of(&mut session), "Table");
+        // Past the longest name, cut on a letter.
+        let long = "é".repeat(crate::swarm::NAME_BYTES);
+        play(&mut session, &long);
+        assert_eq!(name_of(&mut session).len(), crate::swarm::NAME_BYTES);
+        // A name of the scene is one of the scene's: no name kept for it.
+        let kept = session.names.all().len();
+        play(&mut session, "Floor");
+        assert_eq!(session.names.all().len(), kept);
+        // Undone three times: the name it had.
+        for _ in 0..3 {
+            let (name, args) = Action::Undo.request(false);
+            host.call(name, args);
+            host.boundary(&mut session);
+        }
+        let after = session.swarm.read(entity).map(|values| values.naming);
+        assert_eq!(after, Some(before));
     }
 
     #[test]

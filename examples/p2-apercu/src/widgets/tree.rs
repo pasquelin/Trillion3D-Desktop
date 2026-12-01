@@ -8,7 +8,7 @@
 //! over it, and a press on it chooses nothing; the button at its end still plays.
 //!
 //! A press on the chevron folds or unfolds at once; on the eye, shows or hides; elsewhere, chooses the row
-//! (Shift extends, Command adds). Enter opens it.
+//! (Shift extends, Command adds). The key that renames asks to rename it; Enter opens it.
 //!
 //! The tree ([`ScrolledTree`]) holds those rows in a view that scrolls: the caller gives its rows one
 //! by one (the branches open laid flat, [`Branches`]), and only the rows in view are read and
@@ -68,6 +68,8 @@ pub(crate) enum RowIntent {
     },
     /// It is shown (`true`) or hidden.
     Show(bool),
+    /// It is to be renamed: the caller starts the field of its name.
+    Rename,
     /// It is to be opened.
     Open,
     /// The button at its end is pressed (the « + » of a row that adds under it).
@@ -151,11 +153,22 @@ impl TreeRow {
         ((name.w - width - look.gap / 2).max(0), Some(width))
     }
 
-    /// The room of the name of the row at `rect`: where the field of a rename goes (no tree
-    /// renames in place yet: read by the tests).
+    /// The room of the name of the row at `rect` (read by the tests).
     #[cfg(test)]
     pub(crate) fn name_rect(look: &Look, rect: Rect, spec: &TreeSpec<'_>) -> Rect {
         Self::parts(look, rect, (spec, None)).name
+    }
+
+    /// Where the field of a rename lies in the row at `rect` showing `spec`, with the button of
+    /// `action` at its end if given: over the room of its name, its suffix left out, a line clear
+    /// of its top and bottom.
+    pub(crate) fn rename_rect(
+        look: &Look,
+        rect: Rect,
+        (spec, action): (&TreeSpec<'_>, Option<Icon>),
+    ) -> Rect {
+        let name = Self::parts(look, rect, (spec, action)).name;
+        Rect::new(name.x, rect.y + look.edge, name.w, rect.h - 2 * look.edge)
     }
 
     /// Takes `event` for the row at `rect` showing `spec`.
@@ -209,6 +222,7 @@ impl TreeRow {
                     add: mods.command,
                 }
             }
+            Event::Key(Key::Rename, _) => RowIntent::Rename,
             Event::Key(Key::Enter, _) => RowIntent::Open,
             Event::Key(Key::Right, _) if spec.branch == Some(false) => RowIntent::Fold(true),
             Event::Key(Key::Left, _) if spec.branch == Some(true) => RowIntent::Fold(false),
@@ -283,12 +297,7 @@ impl TreeRow {
         let (room, suffix) = Self::name_room(text, look, parts.name, spec);
         let named = match rename {
             Some(field) => {
-                let room = Rect::new(
-                    parts.name.x,
-                    rect.y + look.edge,
-                    room,
-                    rect.h - 2 * look.edge,
-                );
+                let room = Self::rename_rect(look, rect, (spec, action));
                 field.draw(canvas, text, look, room, "");
                 // Renamed, the name alone: no suffix after the field.
                 None
@@ -453,6 +462,12 @@ impl ScrolledTree {
     /// Where the row `index` of a tree of `count` rows at `rect` lies.
     pub(crate) fn row_rect(&self, look: &Look, rect: Rect, (count, index): (usize, usize)) -> Rect {
         self.rows_of(look, rect, count).place(index)
+    }
+
+    /// The row the keys walk from: the one chosen last (read by the tests).
+    #[cfg(test)]
+    pub(crate) fn lead(&self) -> Option<usize> {
+        self.lead
     }
 
     /// The pixels it is scrolled down.

@@ -59,7 +59,8 @@
 //! | `TabStrip`, `NavList` | tabs; the categories of a window, two levels, scrolling | `event` → `TabIntent`; `Chosen`; `event_pages` → `NavIntent` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
 //! | `ColumnHead` | the titles of columns that sort, over a table or a tree | `event` → the new sort |
-//! | `TreeRow` | a row of a tree, a button at its end if asked | `event` (`event_with` for the button) → `RowIntent`; renamed by a `TextField` |
+//! | `TreeRow` | a row of a tree, a button at its end if asked | `event` (`event_with` for the button) → `RowIntent`; renamed by a `NameEdit` at `rename_rect` |
+//! | `NameEdit` | a name typed over where it is read: all selected, kept by Enter or a press elsewhere, left by Escape | `open`; `event` → `NameIntent`; `field` drawn by the row |
 //! | `ScrolledTree` (with `Branches`) | a tree that scrolls, only its rows in view read; a row greyed, a button at the end of a row; flat under a head of columns, a list | `in_view` (the rows to read); `event` → `TreeIntent`; `draw`, `draw_columns`; `cursor_at` |
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` (the last too: shown whole again) |
 //! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
@@ -112,6 +113,7 @@ mod panel_head;
 mod pointer;
 mod progress;
 mod property;
+mod rename;
 mod sash;
 mod scroll;
 mod section;
@@ -157,6 +159,7 @@ pub(crate) use property::{
     AlertLine, PropertyLine, ResetButton, draw_block, draw_help, draw_legend, draw_readout,
     legend_height,
 };
+pub(crate) use rename::{NameEdit, NameIntent};
 pub(crate) use sash::{Sash, SashAxis, SashSpec};
 pub(crate) use scroll::{ScrollBar, ScrollShown};
 pub(crate) use section::{SectionHead, SectionSpec};
@@ -305,6 +308,8 @@ pub(crate) enum Key {
     Space,
     /// A letter with Command: select all (`a`), copy (`c`), cut (`x`). Pasting is text given.
     Letter(char),
+    /// Rename what is chosen (F2).
+    Rename,
 }
 
 /// An event, in pixels of the canvas.

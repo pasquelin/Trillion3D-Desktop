@@ -296,6 +296,9 @@ impl Editor {
 /// the tables the boundary of the registry keeps in the world of its track.
 pub(crate) struct Session {
     pub(crate) swarm: Swarm,
+    /// The names given to its entities by a rename: kept across a world made again, which
+    /// carries its entities with their names.
+    pub(crate) names: crate::swarm::GivenNames,
     pub(crate) editor: Editor,
     /// The engine's settings, in their registry.
     pub(crate) settings: EngineSettings,
@@ -424,6 +427,7 @@ impl Host {
         let players = PlayerTable::new(&limits).map_err(|error| failed("the players", &error))?;
         let session = Session {
             swarm,
+            names: crate::swarm::GivenNames::default(),
             editor: Editor::new(depth),
             settings: EngineSettings::open()?,
             samples: Samples::new(),

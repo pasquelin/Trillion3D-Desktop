@@ -442,6 +442,7 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::histor
             Edit::Moved(..) => Label::MoveAlong,
             Edit::Recoloured(..) => Label::FieldColour,
             Edit::Shown(..) => Label::ToggleShown,
+            Edit::Renamed(..) => Label::RenameObject,
         };
         let ink = if is_done { theme::TEXT } else { theme::MUTED };
         let words = paint.word(label);
@@ -1317,8 +1318,11 @@ pub(crate) struct TreeRows {
     name: String,
 }
 
-/// The room of a name, in bytes.
-const NAME_BYTES: usize = 48;
+/// The room of a name, in bytes: the longest a rename gives, and the room of a number after it.
+const NAME_BYTES: usize = swarm::NAME_BYTES + NUMBER_BYTES;
+
+/// The room of a number after a name, in bytes: a space and the ten digits of the largest.
+const NUMBER_BYTES: usize = 11;
 
 impl TreeRows {
     /// The rooms of the rows, made once. Off the images: it allocates.
@@ -1457,8 +1461,9 @@ fn read_tree(
             let (mut matched, mut filled) = (0_usize, 0_usize);
             let name = &mut rows.name;
             let out = &mut rows.rows;
+            let given = session.names.all();
             session.swarm.visit(|entity, look| {
-                write_name(name, look.naming);
+                write_name(name, look.naming, given);
                 if holds(name, filter) {
                     if matched >= first && filled < out.len() {
                         out[filled] = (entity, look);
@@ -1476,15 +1481,15 @@ fn read_tree(
         rows.count = count;
     }
     for ((_, seen), name) in rows.rows.iter().zip(rows.names.iter_mut()) {
-        write_name(name, seen.naming);
+        write_name(name, seen.naming, session.names.all());
     }
     Ok(())
 }
 
-/// Writes the name of `seen` into `out`.
-pub(crate) fn write_name(out: &mut String, naming: swarm::Naming) {
+/// Writes the name `naming` into `out`, `given` the names given by a rename.
+pub(crate) fn write_name(out: &mut String, naming: swarm::Naming, given: &[String]) {
     out.clear();
-    out.push_str(naming.stem());
+    out.push_str(naming.stem(given));
     if naming.number > 0 {
         let _ = write!(out, " {}", naming.number);
     }
@@ -1534,12 +1539,18 @@ pub(crate) fn tree(
         chosen: session.editor.chosen,
         open: scene_open(&session.editor),
     };
-    paint.inputs.tree.draw(
+    // The row whose name is typed over shows the field of the rename, if it is in view.
+    let inputs = &mut *paint.inputs;
+    let renamed = inputs
+        .renaming
+        .and_then(|entity| rows.read().find(|(_, read)| *read == entity))
+        .map(|(index, _)| (index, inputs.rename.field()));
+    inputs.tree.draw(
         paint.canvas,
-        (paint.text, &paint.inputs.look),
+        (paint.text, &inputs.look),
         list,
         &branches,
-        None,
+        renamed,
     );
     Ok(())
 }
@@ -1697,7 +1708,7 @@ pub(crate) fn details(
         return;
     };
     let [name, hex, ..] = &mut texts.values;
-    write_name(name, values.naming);
+    write_name(name, values.naming, session.names.all());
     let at = values.position.at;
     let step = values.velocity.per_step;
     let half = values.extent.half;
@@ -2984,7 +2995,7 @@ mod tests {
         let mut matched = 0;
         let mut name = String::new();
         let walked = session.swarm.visit(|_, seen| {
-            write_name(&mut name, seen.naming);
+            write_name(&mut name, seen.naming, &[]);
             matched += usize::from(holds(&name, words));
         });
         if let Err(error) = walked {

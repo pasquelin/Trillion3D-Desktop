@@ -73,6 +73,7 @@ yet).
 | `preview.position.set`, `preview.entity.move` | a drag on an axis of the actor chosen (its moves, then one step of undo) |
 | `preview.colour.set`, `preview.colour_shown.set` | the field of the colour in the properties: its picker, a window of its own (the colour shown as it changes, then one step of undo), or its value typed |
 | `preview.visibility.set` | the eye of a row of the tree, the switch of the properties |
+| `preview.entity_name.set` | F2 on a row of the tree: its name typed over, kept by Enter or a press elsewhere, left by Escape |
 | `preview.edit.undo`, `.redo` | Cmd+Z, Cmd+Shift+Z |
 | `preview.camera.move`, `.restore` | a drag in the view, the wheel, A D W S Z X; C |
 | `preview.camera_target.set` | Enter on a row of the tree: the camera frames its actor |
