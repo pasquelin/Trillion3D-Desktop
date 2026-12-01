@@ -31,7 +31,8 @@ the blend an output stage plays when the way it shows the steps changes:
 `frame.interpolation.blend_span_ms` (67 ms by default) is a duration, which
 `frame.interpolation.blend_ticks`, left empty, turns into steps of the track — 8 steps at 120
 steps per second, 4 at 60, 16 at 240. Write a number of steps in `blend_ticks` only to fix it
-whatever the rate.
+whatever the rate. Both are read by each output stage once the stage reads its settings; until
+then each setting is shown and checked.
 
 ## When the machine falls behind
 
