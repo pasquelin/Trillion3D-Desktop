@@ -97,10 +97,14 @@ pub(crate) const TINT_EFFECTS: Pixel = rgb(0xff, 0xbe, 0xd5);
 pub(crate) const TINT_CONTROLS: Pixel = rgb(0x65, 0xa7, 0xfd);
 pub(crate) const TINT_ANIMATION: Pixel = rgb(0x91, 0xf6, 0xa1);
 pub(crate) const TINT_LIGHT: Pixel = rgb(0xe8, 0xb8, 0x3a);
-pub(crate) const TINT_CAMERA: Pixel = rgb(0xe0, 0x5a, 0x4f);
-pub(crate) const TINT_PLAYER: Pixel = rgb(0x5b, 0x8d, 0xef);
-pub(crate) const TINT_TRIGGER: Pixel = rgb(0x3f, 0xb9, 0x8a);
-pub(crate) const TINT_GROUP: Pixel = rgb(0xa0, 0xa4, 0xab);
+pub(crate) const TINT_CAMERA: Pixel = rgb(0xde, 0x92, 0x8a);
+pub(crate) const TINT_PLAYER: Pixel = rgb(0x61, 0x93, 0xf3);
+pub(crate) const TINT_TRIGGER: Pixel = rgb(0x36, 0xb9, 0x98);
+pub(crate) const TINT_GROUP: Pixel = MUTED;
+/// The parts of an avatar: the arm its camera hangs from (the danger's ink), the capsule its body
+/// is (the accent).
+pub(crate) const TINT_ARM: Pixel = DANGER;
+pub(crate) const TINT_BODY: Pixel = ACCENT;
 /// The tints of the kinds of document beside those above, as the editor of the style inks their
 /// icons: an interface, a sequence, a type of foliage, a sky, an image, a material, a layer of
 /// distant scenery, a script.

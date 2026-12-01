@@ -140,13 +140,13 @@ const PALETTE: [(Label, &[Placeable]); 7] = [
                 Label::PlaceArm,
                 Label::PlaceArmHelp,
                 Icon::ArrowDiagonal,
-                theme::TINT_CAMERA,
+                theme::TINT_ARM,
             ),
             placeable(
                 Label::PlaceCapsule,
                 Label::PlaceCapsuleHelp,
                 Icon::Capsule,
-                theme::TINT_PLAYER,
+                theme::TINT_BODY,
             ),
             placeable(
                 Label::PlaceTrigger,
@@ -3010,6 +3010,29 @@ fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rows_of_the_basic_group_wear_the_tints_the_web_editor_s_show() {
+        // Measured on the web editor's « Placer des acteurs »: the group grey, the start of the
+        // player light blue, the camera pink, its arm red-orange, the capsule the accent, the
+        // trigger sea green, the shapes ochre.
+        use crate::canvas::rgb;
+        let (_, rows) = PALETTE[0];
+        let tints: Vec<_> = rows.iter().take(8).map(|row| row.tint).collect();
+        assert_eq!(
+            tints,
+            [
+                rgb(145, 149, 155),
+                rgb(97, 147, 243),
+                rgb(222, 146, 138),
+                rgb(255, 113, 91),
+                rgb(52, 110, 242),
+                rgb(54, 185, 152),
+                rgb(202, 159, 71),
+                rgb(202, 159, 71),
+            ]
+        );
+    }
 
     /// A project of three folders.
     fn sample_project() -> Project {
