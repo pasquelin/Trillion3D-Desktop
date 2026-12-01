@@ -326,37 +326,79 @@ fn no_setting_lifts_the_marked_confirmation() -> Outcome {
     Ok(())
 }
 
+/// Gives the registry of commands of `host` the settings of the commands of the tests with
+/// `change` made: the way a host applies them live.
+fn command_settings(host: &Host, change: impl FnOnce(&mut CommandSettingsValues)) {
+    let before = CommandSettingsValues::with_rules(None, 1 << 30);
+    let mut after = before.clone();
+    change(&mut after);
+    let _ = host
+        .commands
+        .apply_settings(&after, &CommandSettingsChanged::between(&before, &after));
+}
+
+/// How many of `waiting` were told that no person confirmed them in time.
+fn expired(host: &Host, waiting: &[InvocationId]) -> usize {
+    host.answers
+        .iter()
+        .filter(|envelope| waiting.contains(&envelope.invocation))
+        .filter(|envelope| envelope.error_code() == Some(codes::CONFIRMATION_EXPIRED))
+        .count()
+}
+
 #[test]
 fn without_a_person_a_marked_write_expires_unchanged() -> Outcome {
+    let set = |value: &str| json!({"name": SCOPES, "value": value}).to_string();
+    // By the delay: `confirmation.ttl_ms` at its least, before the call; no person answers.
+    let least = t3dd_command::settings::bounds::CONFIRMATION_TTL_MS_LEAST;
     let mut host = host();
+    let mut changes = Changes::watch(&host)?;
     let mut caller = agent();
     let before = state(&mut host, SCOPES)?;
-    let set = |value: &str| json!({"name": SCOPES, "value": value}).to_string();
+    command_settings(&host, |settings| settings.confirmation_ttl_ms = least);
+    let waiting = asked(&mut host, &mut caller, "setting.set", &set("[\"admin\"]"))?.invocation;
+    // The time the call has follows the setting: at most its least, read at once.
+    let ttl = core::time::Duration::from_millis(u64::from(least));
+    let left = host
+        .commands
+        .confirmations_time_left()
+        .ok_or("a call waits for a person")?;
+    assert!(left <= ttl, "{left:?} left, beyond {ttl:?}");
+    // The wait the setting bounds, read again until its time passed; no duration written.
+    let mut left = left;
+    while !left.is_zero() {
+        std::thread::sleep(left);
+        left = host
+            .commands
+            .confirmations_time_left()
+            .ok_or("the call still waits for a person")?;
+    }
+    host.commands.expire_confirmations();
+    host.lot();
+    assert_eq!(expired(&host, &[waiting]), 1, "{:?}", host.answers);
+    host.settle();
+    assert_eq!(state(&mut host, SCOPES)?, before, "nothing applied");
+    assert_eq!(changes.of(&mut host, SCOPES)?, 0);
+
+    // By the table, on another host, at the default delay no wait of the test reaches: two
+    // calls wait, the table lowered to fewer; the call let go is told, nothing applied.
+    let mut host = self::host();
+    let mut changes = Changes::watch(&host)?;
+    let mut caller = agent();
+    let before = state(&mut host, SCOPES)?;
     let waiting = [
         asked(&mut host, &mut caller, "setting.set", &set("[\"admin\"]"))?.invocation,
         asked(&mut host, &mut caller, "setting.set", &set("[\"edit\"]"))?.invocation,
     ];
-    // No person answers: the table of confirmations keeps fewer calls than wait, as
-    // `confirmation.max_pending` lowered; a call let go is told that no person confirmed it
-    // in time, without a delay of the clock in the test.
-    let before_settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut after_settings = before_settings.clone();
-    after_settings.confirmation_max_pending =
-        t3dd_command::settings::bounds::CONFIRMATION_MAX_PENDING_LEAST;
-    let _ = host.commands.apply_settings(
-        &after_settings,
-        &CommandSettingsChanged::between(&before_settings, &after_settings),
-    );
+    command_settings(&host, |settings| {
+        settings.confirmation_max_pending =
+            t3dd_command::settings::bounds::CONFIRMATION_MAX_PENDING_LEAST;
+    });
     host.lot();
-    let expired = host
-        .answers
-        .iter()
-        .filter(|envelope| waiting.contains(&envelope.invocation))
-        .filter(|envelope| envelope.error_code() == Some(codes::CONFIRMATION_EXPIRED))
-        .count();
-    assert_eq!(expired, 1, "{:?}", host.answers);
+    assert_eq!(expired(&host, &waiting), 1, "{:?}", host.answers);
     host.settle();
     assert_eq!(state(&mut host, SCOPES)?, before, "nothing applied");
+    assert_eq!(changes.of(&mut host, SCOPES)?, 0);
     Ok(())
 }
 
