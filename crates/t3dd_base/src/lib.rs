@@ -1,5 +1,6 @@
 //! Foundation types: handles, ids, time, errors, module names and hosts, the units every
-//! crate counts in, and the one reading of a numeric build setting.
+//! crate counts in, the one reading of a numeric build setting, and the one reading of the
+//! text of a caught panic.
 //!
 //! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
 //! amendments 2 and 3, §15).
