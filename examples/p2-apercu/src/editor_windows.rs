@@ -38,6 +38,9 @@ use crate::widgets::{
 /// The room of the words of a search and of a name, in bytes.
 const FIELD_BYTES: usize = 64;
 
+/// The title of a page of a window of a new document: 16 points, semibold, as the web editor's.
+const PAGE_TITLE: Style = Style::PageTitle;
+
 /// The folders of the project a new document goes to, walked as a browser in columns: the name of
 /// the project and where it lies; the folders of each column (the project's, then those of each
 /// folder chosen, read from the disk when it is chosen, at any depth); the folder chosen in each
@@ -652,7 +655,7 @@ impl EditorWindow {
                 );
                 layout.body = page;
                 let caption = text.line_height(look.form_style);
-                let name_top = page.y + text.line_height(Style::Title) + under_title;
+                let name_top = page.y + text.line_height(PAGE_TITLE) + under_title;
                 layout.field =
                     Rect::new(page.x, name_top, page.w, FileNameField::height(text, look));
                 let templates_top = layout.field.bottom() + between;
@@ -1264,7 +1267,7 @@ impl EditorWindow {
                 text.draw_within(
                     canvas,
                     (page_rect.x, page_rect.y),
-                    Style::Title,
+                    PAGE_TITLE,
                     look.text,
                     page.title.text(language),
                     page_rect.w,
@@ -1423,6 +1426,12 @@ fn draw_module(
 mod tests {
     use super::{FolderTree, Language, Places, WindowKind, captions, named, snapshot_name};
     use super::{Label, NEW_KINDS, NEW_SEQUENCE, linked_words, scene_rounds};
+
+    #[test]
+    fn the_title_of_a_page_of_a_new_document_is_written_in_16_semibold() {
+        // « Nouvelle matière » in the web editor: 16 on 24, 600.
+        assert_eq!(super::PAGE_TITLE, crate::text::Style::PageTitle);
+    }
 
     #[test]
     fn a_new_sequence_asks_the_scene_it_works_with_linked_to_the_one_open_or_none() {

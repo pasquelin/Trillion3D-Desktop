@@ -619,6 +619,9 @@ fn the_gauge_is_13_points_regular_its_digits_at_one_width() {
     let gauge = STYLES[place(Style::Gauge)];
     assert_eq!((gauge.points, gauge.weight), (13.0, Weight::Regular));
     assert!(gauge.tabular && gauge.family == Family::Sans);
+    // The title of a page of a window: 16 on 24, 600.
+    let page = STYLES[place(Style::PageTitle)];
+    assert_eq!((page.points, page.weight), (16.0, Weight::Semibold));
 }
 
 #[test]
