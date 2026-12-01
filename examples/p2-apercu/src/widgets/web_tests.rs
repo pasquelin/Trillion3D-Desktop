@@ -859,6 +859,39 @@ fn a_menu_shows_the_hand_over_a_line_not_allowed_over_a_greyed_one_and_the_statu
 }
 
 #[test]
+fn a_menu_keeps_8_at_its_end_for_its_bar_writes_its_shortcuts_in_10_and_grows_to_512() {
+    // As the web editor's menus: their room 4 8 4 4, a shortcut in 10 points, 512 high at most.
+    use super::menu::Menu;
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    assert_eq!(look.menu_most, 512);
+    assert_eq!(look.menu_shortcut_style, crate::text::Style::Caption);
+    const LINES: [MenuEntry<'static>; 1] = [MenuEntry::Item(MenuItem {
+        shortcut: "F",
+        ..MenuItem::new("Cadrer")
+    })];
+    let mut menu = Menu::default();
+    menu.open_beside(Rect::new(0, 0, 40, 40));
+    let size = (200, 40);
+    let middle = (100.0, (look.menu_padding + look.control / 2) as f32);
+    menu.event_surface(
+        (Level::List, Event::Move(middle, NONE)),
+        &look,
+        &LINES,
+        size,
+    );
+    let mut canvas = canvas(200, 40);
+    menu.draw_surface((Level::List, &mut canvas), (&text, &look), &LINES, size);
+    let y = middle.1 as i64;
+    assert_eq!(canvas.pixel(look.menu_padding + 1, y), Some(look.accent));
+    assert_eq!(canvas.pixel(200 - 8 - 1, y), Some(look.accent));
+    assert_ne!(
+        canvas.pixel(200 - 8, y),
+        Some(look.accent),
+        "8 kept at its end"
+    );
+}
+
+#[test]
 fn a_list_framed_under_a_search_shows_the_hand_over_its_lines_and_the_bar_of_text_over_its_search()
 {
     let look = Look::chart(1.0);

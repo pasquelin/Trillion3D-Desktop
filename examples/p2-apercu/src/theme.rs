@@ -169,8 +169,9 @@ pub(crate) const ICON_BAR: f64 = 16.0;
 pub(crate) const ICON_TINY: f64 = 12.0;
 /// An empty panel: its icon.
 pub(crate) const ICON_EMPTY: f64 = 32.0;
-/// A menu: its least width.
+/// A menu: its least width, and its most height (beyond, it scrolls).
 pub(crate) const MENU_LEAST: f64 = 176.0;
+pub(crate) const MENU_MOST: f64 = 512.0;
 /// The space inside a menu, around its rows; inside a toolbar.
 pub(crate) const MENU_PADDING: f64 = 4.0;
 /// A search in a line of title, at most.

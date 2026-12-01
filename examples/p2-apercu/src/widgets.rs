@@ -510,7 +510,11 @@ pub(crate) struct Look {
     pub(crate) menu_gap: i64,
     /// The smallest width of a menu.
     pub(crate) menu_min_width: i64,
-    /// The tallest a list that floats under a control grows (it scrolls beyond).
+    /// The tallest a menu or a list grows (it scrolls beyond).
+    pub(crate) menu_most: i64,
+    /// The words of the shortcut of a line of a menu.
+    pub(crate) menu_shortcut_style: Style,
+    /// The tallest a flyout of the status bar or a list of models grows (it scrolls beyond).
     pub(crate) flyout_height: i64,
     /// A glyph of a bar of tools.
     pub(crate) glyph_bar: i64,
@@ -788,6 +792,8 @@ impl Look {
             menu_padding: px(theme::MENU_PADDING),
             menu_gap: px(2.0),
             menu_min_width: px(theme::MENU_LEAST),
+            menu_most: px(theme::MENU_MOST),
+            menu_shortcut_style: Style::Caption,
             flyout_height: px(320.0),
             glyph_bar: px(theme::ICON_BAR),
             glyph_row: px(theme::ICON_SMALL),

@@ -188,10 +188,7 @@ fn a_long_list_is_held_to_its_room_scrolls_by_the_wheel_and_follows_the_keys() {
     let Some(surface) = select.surface((&text, &look), (&options, 0)) else {
         panic!("open");
     };
-    assert_eq!(
-        surface.size.1, look.flyout_height,
-        "no taller than the look"
-    );
+    assert_eq!(surface.size.1, look.menu_most, "no taller than the look");
     let work = Rect::new(0, 0, 1000, 240);
     let placed = surface.place(work);
     assert_eq!(placed.bottom(), work.bottom(), "held to the room below");

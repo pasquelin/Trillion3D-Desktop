@@ -242,7 +242,7 @@ fn natural<L: Lines + ?Sized>(text: &Text, look: &Look, lines: &L) -> (i64, i64)
                 let shortcut = if item.shortcut.is_empty() {
                     0
                 } else {
-                    look.gap * 2 + text.width(style, item.shortcut)
+                    look.gap * 2 + text.width(look.menu_shortcut_style, item.shortcut)
                 };
                 text.width(style, item.label) + shortcut
             }
@@ -254,7 +254,8 @@ fn natural<L: Lines + ?Sized>(text: &Text, look: &Look, lines: &L) -> (i64, i64)
     }
     let column = look.glyph_row + look.gap;
     let shown = i64::from(columns.ticks) + i64::from(columns.glyphs) + i64::from(columns.arrows);
-    let width = widest + shown * column + 2 * look.field_padding + 2 * look.menu_padding;
+    let width =
+        widest + shown * column + 2 * look.field_padding + look.menu_padding + look.scroll_room;
     (width, height)
 }
 
@@ -295,7 +296,11 @@ fn rows_from<'l, L: Lines + ?Sized>(
     (menu, offset): (Rect, i64),
     first: usize,
 ) -> impl Iterator<Item = (usize, MenuEntry<'l>, Rect)> {
-    let (x, w) = (menu.x + look.menu_padding, menu.w - 2 * look.menu_padding);
+    // The room at its end for the bar of scrolling laid over it.
+    let (x, w) = (
+        menu.x + look.menu_padding,
+        menu.w - look.menu_padding - look.scroll_room,
+    );
     let gap = look.menu_gap;
     let mut y = menu.y + plain_top(look, first) - offset;
     (first..lines.count()).map(move |index| {
@@ -458,12 +463,12 @@ impl Menu {
             Anchor::Under(field) => list_surface(
                 look,
                 (field, Side::Below, look.menu_gap),
-                (width.max(field.w), height.min(look.flyout_height)),
+                (width.max(field.w), height.min(look.menu_most)),
             ),
             Anchor::Beside(control) => list_surface(
                 look,
                 (control, Side::Right, look.menu_gap),
-                (width, height.min(look.flyout_height)),
+                (width, height.min(look.menu_most)),
             ),
         })
     }
@@ -989,13 +994,14 @@ fn draw_line(
     }
     let top = text.centred(style, row.y, row.h);
     if !item.shortcut.is_empty() {
-        let width = text.width(style, item.shortcut);
-        let shortcut_ink = muted_ink;
+        // Smaller than the words of the line.
+        let small = look.menu_shortcut_style;
+        let width = text.width(small, item.shortcut);
         text.draw(
             canvas,
-            (end - width, top),
-            style,
-            shortcut_ink,
+            (end - width, text.centred(small, row.y, row.h)),
+            small,
+            muted_ink,
             item.shortcut,
         );
         end -= width + look.gap * 2;
