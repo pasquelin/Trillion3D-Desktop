@@ -16,6 +16,9 @@ pub(crate) enum ButtonKind {
     Neutral,
     /// In the accent: the main action of a form.
     Primary,
+    /// In the accent, its words semibold, its corners small, edged in the accent, a step darker
+    /// under the pointer: the button that makes a project, at the head of a column.
+    Project,
 }
 
 /// Where a button of a glyph sits: it sets its size and the size of its glyph.
@@ -98,6 +101,14 @@ impl Button {
         text.width(look.button_style, label) + glyph + 2 * look.button_padding
     }
 
+    /// The style of the words of a button of `kind`, and the radius of its corners.
+    pub(super) fn shape(look: &Look, kind: ButtonKind) -> (crate::text::Style, i64) {
+        match kind {
+            ButtonKind::Project => (look.project_button_style, look.radius_small),
+            ButtonKind::Neutral | ButtonKind::Primary => (look.button_style, look.radius_middle),
+        }
+    }
+
     /// Draws the button of `kind` at `rect` showing `label`.
     pub(crate) fn draw(
         canvas: &mut Canvas,
@@ -125,15 +136,13 @@ impl Button {
             (ButtonKind::Neutral, true) => (look.elevated, look.text),
             (ButtonKind::Primary, false) => (look.accent, look.accent_content),
             (ButtonKind::Primary, true) => (look.accent_hover, look.accent_content),
+            (ButtonKind::Project, false) => (look.accent, look.accent_content),
+            (ButtonKind::Project, true) => (look.project_hover, look.accent_content),
         };
-        paint::rounded(
-            canvas,
-            rect,
-            look.radius_middle,
-            Some(look.faded(fill, disabled)),
-            None,
-        );
-        let style = look.button_style;
+        let (style, radius) = Self::shape(look, kind);
+        let edge =
+            (kind == ButtonKind::Project).then(|| (look.faded(look.accent, disabled), look.edge));
+        paint::rounded(canvas, rect, radius, Some(look.faded(fill, disabled)), edge);
         let ink = look.faded(ink, disabled);
         let lead = glyph.map_or(0, |_| look.glyph_row + look.label_glyph_gap);
         let room = (rect.w - 2 * look.button_padding - lead).max(0);

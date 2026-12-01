@@ -82,6 +82,8 @@ pub(crate) const RADIUS_SMALL: f64 = 4.0;
 pub(crate) const RADIUS_MIDDLE: f64 = 6.0;
 pub(crate) const RADIUS_LARGE: f64 = 10.0;
 
+/// The button that makes a project (in the accent) under the pointer.
+pub(crate) const PROJECT_HOVER: Pixel = rgb(0x2e, 0x63, 0xdc);
 /// The colour of the one button that creates (the « + » of the rail), under the pointer or held,
 /// and of the text on it.
 pub(crate) const CREATE: Pixel = rgb(0x12, 0xb6, 0x00);

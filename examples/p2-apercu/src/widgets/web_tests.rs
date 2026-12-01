@@ -955,6 +955,38 @@ fn the_name_over_a_field_of_a_form_is_written_in_the_words_of_the_form_as_the_we
 }
 
 #[test]
+fn the_button_that_makes_a_project_is_semibold_its_corners_4_edged_in_the_accent_and_darker_lit() {
+    // `09-nouveau-document.md`: 12/18 600, radius 4, an edge of 1 in the accent, the accent
+    // filled, rgb(46,99,220) under the pointer.
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    assert_eq!(
+        Button::shape(&look, ButtonKind::Project),
+        (crate::text::Style::Strong, 4)
+    );
+    assert_eq!(
+        Button::shape(&look, ButtonKind::Primary),
+        (look.button_style, 6),
+        "the other buttons keep theirs"
+    );
+    let rect = Rect::new(0, 0, 191, 28);
+    let mut state = ButtonState::default();
+    state.event(Event::Move(center(rect), NONE), rect);
+    let mut lit = canvas(191, 28);
+    let kind = (
+        "Créer un projet",
+        ButtonKind::Project,
+        Some(crate::icons::Icon::FolderPlus),
+    );
+    Button::draw_with(&mut lit, (&text, &look), rect, kind, &state);
+    assert_eq!(lit.pixel(20, 3), Some(crate::canvas::rgb(46, 99, 220)));
+    assert_eq!(
+        lit.pixel(20, 0),
+        Some(look.accent),
+        "its edge in the accent"
+    );
+}
+
+#[test]
 fn the_cross_of_a_tab_is_16_and_8_from_its_end_and_the_glyph_of_its_kind_stays_muted() {
     // `07-panneaux.md`: the tab « Main » ends at 459.1, its cross of 16 at 435.1 (its margin of
     // 4, then the padding of 4 of the tab); the glyph of the kind muted on the tab chosen too.

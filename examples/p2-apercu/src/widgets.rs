@@ -461,6 +461,9 @@ pub(crate) struct Look {
     pub(crate) accent_content: Pixel,
     /// The accent under the pointer.
     pub(crate) accent_hover: Pixel,
+    /// The button that makes a project under the pointer, and the style of its words.
+    pub(crate) project_hover: Pixel,
+    pub(crate) project_button_style: Style,
     /// A selection of text, a chosen row.
     pub(crate) accent_soft: Pixel,
     /// The opacity of a control that cannot be played, out of 255.
@@ -765,6 +768,8 @@ impl Look {
             accent: theme::ACCENT,
             accent_content: theme::ACCENT_CONTENT,
             accent_hover: ACCENT_HOVER,
+            project_hover: theme::PROJECT_HOVER,
+            project_button_style: Style::Strong,
             accent_soft: theme::ACCENT_SOFT,
             disabled_opacity: DISABLED_OPACITY,
             control: px(theme::CONTROL),

@@ -41,6 +41,10 @@ const FIELD_BYTES: usize = 64;
 /// The title of a page of a window of a new document: 16 points, semibold, as the web editor's.
 const PAGE_TITLE: Style = Style::PageTitle;
 
+/// The button that makes a project, at the head of the column of the kinds: its own kind, as the
+/// web editor's.
+const PROJECT_BUTTON: ButtonKind = ButtonKind::Project;
+
 /// The glyph before the words of the buttons that make a project and a folder: a new folder, as
 /// the web editor's.
 const NEW_GLYPH: Icon = Icon::FolderPlus;
@@ -1268,7 +1272,7 @@ impl EditorWindow {
                     layout.project,
                     (
                         Label::DocCreateProject.text(language),
-                        ButtonKind::Primary,
+                        PROJECT_BUTTON,
                         Some(NEW_GLYPH),
                     ),
                     project,
@@ -1451,6 +1455,11 @@ mod tests {
     fn the_title_of_a_page_of_a_new_document_is_written_in_16_semibold() {
         // « Nouvelle matière » in the web editor: 16 on 24, 600.
         assert_eq!(super::PAGE_TITLE, crate::text::Style::PageTitle);
+    }
+
+    #[test]
+    fn the_button_that_makes_a_project_is_of_its_own_kind() {
+        assert_eq!(super::PROJECT_BUTTON, crate::widgets::ButtonKind::Project);
     }
 
     #[test]
