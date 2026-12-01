@@ -319,13 +319,14 @@ impl GpuDevice {
             .saturating_add(self.not_ready_in(&objects.textures))
     }
 
-    /// The objects `table` holds that the realization does not say ready.
+    /// The objects `table` holds that the realization does not say ready: their native slots
+    /// alone read, their information never copied.
     fn not_ready_in<I: Copy>(&self, table: &ObjectSlots<I>) -> u32 {
         let backend = self.backend_ref();
         let mut waiting: u32 = 0;
         for index in 0..table.capacity() {
-            if let Some(held) = table.held_at(index)
-                && !backend.is_ready(held.native)
+            if let Some(native) = table.native_held_at(index)
+                && !backend.is_ready(native)
             {
                 waiting = waiting.saturating_add(1);
             }

@@ -276,9 +276,16 @@ pub(crate) struct ObjectSlots<I> {
     free: BoundedQueue<u32>,
     /// What the commands read, written at a creation and at a release, never in a frame.
     info: Mutex<Vec<Option<I>>>,
-    /// For the tests: what `held_at` runs just after it read the word of a slot.
+    /// For the tests: what the reading of a slot for the commands runs between its first read
+    /// of the word of a slot held and the lock of the information.
     #[cfg(test)]
     pub(crate) after_word: Option<fn(&ObjectSlots<I>, u32)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For the tests: the locks of the information of a table this thread took.
+    pub(crate) static INFO_LOCKS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
 /// The word of a slot of `generation`, in `state`, named by `count` live objects.
@@ -347,6 +354,8 @@ impl<I: Copy> ObjectSlots<I> {
     }
 
     fn info(&self) -> std::sync::MutexGuard<'_, Vec<Option<I>>> {
+        #[cfg(test)]
+        INFO_LOCKS.with(|count| count.set(count.get() + 1));
         self.info.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -615,44 +624,66 @@ impl<I: Copy> ObjectSlots<I> {
         let next = handle.generation().get().checked_add(1).unwrap_or(1);
         // Release: the next occupant, published after its take from the free queue, follows
         // the reading of what this one kept. The free word is written before the slot goes
-        // back to the free queue, never after: a command that reads the word under the lock
-        // of the information (`held_at`) then never reads the word of this occupant with the
-        // information of the next.
+        // back to the free queue, never after: a command that reads the word again under the
+        // lock of the information (`held_at`, `native_held_at`) then never reads the word of
+        // this occupant with the information of the next.
         self.words[slot].store(word_of(next, FREE, 0), Ordering::Release);
         self.put_back(handle.index());
         kept
     }
 
-    /// What the slot `index` holds, live or retiring: read by the commands, off the frame. The
-    /// word of the slot is read under the lock of the information, never before it: `release`
-    /// takes the information out under that lock before it writes the free word, then gives
-    /// the slot back to the free queue, from which only the next creation takes it; `publish`
-    /// writes the information of the next occupant under that lock before its live word. A
-    /// word and an information read under the lock are therefore those of one occupant; a
-    /// slot free, or whose information is taken out already, is skipped.
+    /// What the slot `index` holds, live or retiring: read by the commands, off the frame, by
+    /// `reading` (a free slot skipped without the lock).
     pub(crate) fn held_at(&self, index: u32) -> Option<Held<I>> {
-        let slot = widen(index);
-        let infos = self.info();
-        // Acquire: the information of a slot read held was written before its publication.
-        let word = self.words.get(slot)?.load(Ordering::Acquire);
-        #[cfg(test)]
-        if let Some(step) = self.after_word {
-            step(self, index);
-        }
-        let state = state_of(word);
-        if state == FREE {
-            return None;
-        }
-        let info = infos.get(slot).copied().flatten()?;
-        let native = self.native(slot);
-        drop(infos);
+        let (word, native, info) = self.reading(index, |info| *info)?;
         Some(Held {
             handle: RawHandle::new(index, NonZeroU32::new(generation_of(word))?),
-            retiring: state != LIVE,
+            retiring: state_of(word) != LIVE,
             dependants: narrow(count_of(word)),
             native,
             info,
         })
+    }
+
+    /// The native slot of what the slot `index` holds, live or retiring: read by the commands,
+    /// off the frame, by `reading`, its information never copied.
+    pub(crate) fn native_held_at(&self, index: u32) -> Option<NativeSlot> {
+        self.reading(index, |_| ()).map(|(_, native, ())| native)
+    }
+
+    /// The slot `index` read for a command, off the frame: its word, its native slot and what
+    /// `read` takes of its information, all of one occupant; none for a slot free, or whose
+    /// information is taken out already.
+    ///
+    /// A first read of the word, without the lock, skips a free slot alone: nothing of the
+    /// answer comes from it. For a slot held, the word is read again under the lock of the
+    /// information, and the answer is made of that second read only: `release` takes the
+    /// information out under that lock before it writes the free word, then gives the slot
+    /// back to the free queue, from which only the next creation takes it; `publish` writes the
+    /// information of the next occupant under that lock before its live word. A word and an
+    /// information read under the lock are therefore those of one occupant.
+    fn reading<R>(&self, index: u32, read: impl FnOnce(&I) -> R) -> Option<(u64, NativeSlot, R)> {
+        let slot = widen(index);
+        let cell = self.words.get(slot)?;
+        // Relaxed: this read decides only to skip a free slot, and orders no other read. A slot
+        // published before the call is read live here or later, by the coherence of one atomic.
+        if state_of(cell.load(Ordering::Relaxed)) == FREE {
+            return None;
+        }
+        #[cfg(test)]
+        if let Some(step) = self.after_word {
+            step(self, index);
+        }
+        let infos = self.info();
+        // Acquire: the information of a slot read held was written before its publication.
+        let word = cell.load(Ordering::Acquire);
+        if state_of(word) == FREE {
+            return None;
+        }
+        let read = read(infos.get(slot)?.as_ref()?);
+        let native = self.native(slot);
+        drop(infos);
+        Some((word, native, read))
     }
 }
 

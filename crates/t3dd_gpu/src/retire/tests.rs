@@ -39,7 +39,7 @@ use crate::queue::{QueueRole, QueueService};
 use crate::reference::{
     ALL_LINKS, CaseContent, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
 };
-use crate::retire::{ObjectSlots, generation_of, widen};
+use crate::retire::{INFO_LOCKS, ObjectSlots, generation_of, widen};
 use crate::settings::base::{GpuPathSettings, GpuQueueSettings, PathSettingValues, QueueChoice};
 use crate::settings::memory::{
     GpuHandleSettings, GpuHeapSettings, GpuTableSettings, GpuUploadSettings, PERMILLE,
@@ -3501,10 +3501,11 @@ fn a_destruction_the_layer_refuses_gives_its_place_back() {
 /// The passes of the stop of `a_listed_entry_never_mixes_two_resources`.
 static ENTRY_STOP_PASSES: AtomicU32 = AtomicU32::new(0);
 
-/// The stop of `a_listed_entry_never_mixes_two_resources`, which `held_at` runs just after it
-/// read the word of the slot `index`: counted; then, only when it gets the lock of the
-/// information, given back at once, the slot is released and taken again by its next
-/// generation, whose information is that generation.
+/// The stop of `a_listed_entry_never_mixes_two_resources`, which `held_at` runs between its first
+/// read of the word of the slot `index` and the lock of the information: counted; then, only
+/// when it gets that lock by a try, given back at once (a fault that holds the lock there never
+/// makes it block), the slot is released and taken again by its next generation, whose
+/// information is that generation.
 fn take_the_slot_again(slots: &ObjectSlots<u32>, index: u32) {
     ENTRY_STOP_PASSES.fetch_add(1, Ordering::Relaxed);
     if slots.info.try_lock().is_err() {
@@ -3536,21 +3537,70 @@ fn a_listed_entry_never_mixes_two_resources() {
     let first = slots.publish(index, NativeSlot::new(0, 1, 0), 1);
     assert_eq!(first.generation().get(), 1);
     let before = ENTRY_STOP_PASSES.load(Ordering::Relaxed);
+    let mut generation = first.generation().get();
     for _ in 0..ENTRIES_READ {
         let held = slots
             .held_at(index)
             .unwrap_or_else(|| panic!("the slot is held"));
-        // Read under the lock, the word and the information are those of one occupant.
+        // Read again under the lock, the word and the information are those of one occupant.
         assert_eq!(
             held.info,
             held.handle.generation().get(),
             "an entry mixes two occupants"
+        );
+        // That occupant took the slot again, before the lock: a stop that moves nothing proves
+        // nothing.
+        generation += 1;
+        assert_eq!(
+            held.info, generation,
+            "the slot is taken again at each reading"
         );
     }
     // The stop was reached at each reading: a stop never run would prove nothing.
     assert_eq!(
         ENTRY_STOP_PASSES.load(Ordering::Relaxed) - before,
         ENTRIES_READ
+    );
+}
+
+#[test]
+fn a_free_slot_is_skipped_without_the_lock() {
+    // Four slots: one published, one taken and never published, one published then released,
+    // one never taken.
+    let slots: ObjectSlots<u32> = ObjectSlots::new("tests", "none", 4);
+    let take = || {
+        slots
+            .take()
+            .unwrap_or_else(|error| panic!("a slot: {error}"))
+    };
+    let published = take();
+    slots.publish(published, NativeSlot::new(0, 1, 0), 1);
+    let _taken = take();
+    let released = take();
+    let gone = slots.publish(released, NativeSlot::new(1, 1, 0), 1);
+    assert_eq!(slots.release(gone), Some(1));
+    let locks = || INFO_LOCKS.with(core::cell::Cell::get);
+    // A count of the locks taken, and not a lock held by the test: taking again a lock this
+    // thread holds would never return, and the test would hang instead of failing.
+    let before = locks();
+    let entries = (0..slots.capacity())
+        .filter_map(|index| slots.held_at(index))
+        .count();
+    assert_eq!(entries, 1, "the slot published alone");
+    assert_eq!(
+        locks() - before,
+        1,
+        "the lock taken for the slot held alone"
+    );
+    let before = locks();
+    let natives = (0..slots.capacity())
+        .filter_map(|index| slots.native_held_at(index))
+        .count();
+    assert_eq!(natives, 1, "the slot published alone");
+    assert_eq!(
+        locks() - before,
+        1,
+        "the lock taken for the slot held alone"
     );
 }
 
