@@ -18,19 +18,20 @@ and a small file that tells a tool how to reach the host.
 Switching it on or off asks the scope `admin`:
 
 ```
-t3dd call module.enable '{"name":"link"}'
-t3dd call module.disable '{"name":"link"}'
+t3dd call module.enable --args '{"name":"link"}'
+t3dd call module.disable --args '{"name":"link"}'
 ```
 
 Switched off, the host has no thread of the link, no socket, no file of the link; nothing of it
-runs. Switched off after it ran once, the host keeps only the loop of the system the link waits
-in (a few descriptors of the system), so that it can be switched on again.
+runs. Once a switch-on was tried — even one that failed —, the host keeps the loop of the
+system the link waits in (a few descriptors of the system), so that it can be switched on
+again.
 
 ## What it costs while it runs
 
 The entry point serves every connection on **one thread**, `t3dd-link`, listed by
-`task.thread.list` as a dedicated thread of the role `link`. Its class and its stack are the
-settings of that role, `task.dedicated_class.link` and `task.stack_bytes.dedicated.link` (see
+`task.thread.list` with the role `dedicated:service`. Its class and its
+stack are the settings `task.dedicated_class.link` and `task.stack_bytes.dedicated.link` (see
 [The scheduler](scheduler.md)). At rest the thread sleeps in the wait of the system: a host
 nobody talks to pays nothing per image. When answers wait for a client, the frame rings the
 thread once, by one call to the system, without a lock and without an allocation.
@@ -65,7 +66,7 @@ The switch-on fails, the module stays off, and the journal (channel `link`) says
 | `link.no_private_dir` | the system gives no private folder of the user | set `link.socket_dir` |
 | `link.socket_path_too_long` | the path of the socket does not fit the system, nor its fallback | set `link.socket_dir` to a shorter folder |
 | `link.local_transport_unavailable` | `link.local_transport` asks a socket of the Unix domain the system cannot open | set it to `unix_then_tcp` or `tcp` |
-| `link.waker_taken` | another entry point of the same host already receives the answers of its commands | a host serves its answers through one entry point: switch the other off |
+| `link.waker_taken` | another entry point of the same host already receives the answers of its commands | a host serves its answers through one entry point, which it keeps for its whole life: switching the other off frees nothing; start the host without that other entry point |
 | `module.earlier_thread_alive` | the thread of the life before has not ended yet | switch it on again a moment later |
 
 A failed switch-on changes nothing for the next one: once the cause is fixed, `module.enable`
