@@ -14,13 +14,15 @@ mod l2_common;
 #[path = "l2_common/asleep.rs"]
 mod asleep;
 
+#[path = "l2_common/rest.rs"]
+mod rest;
+
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
 use t3dd_base::{NameKey, Nanos, Rate, TrackId};
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorWaiter, FrameSettings, ImageReport, ImageRequest, ImageRequestHandle,
-    LotKind, MAIN_OUTPUT, OutputId, OutputStage, ParkWaiter, WaitPrecision, WakeCause, WakeHandle,
+    FrameSettings, ImageReport, ImageRequest, LotKind, MAIN_OUTPUT, OutputId, OutputStage,
 };
 use t3dd_frame::track::TrackState;
 use t3dd_settings::PublishedCopies;
@@ -29,9 +31,13 @@ use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot, Scheduler};
 use asleep::put_to_sleep;
 use l2_common::settings::key;
 use l2_common::{
-    INNER_LIMIT, Probe, Rig, STEP_120, TestStage, config, graph_of, idle_service, image, locked,
-    wakes, within, within_alone,
+    INNER_LIMIT, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image, locked, within,
+    within_alone,
 };
+use rest::{Relay, seen_rig};
+
+/// The paused track of the rigs that rest.
+const PAUSED_TRACK: &str = "p2.paused";
 
 /// What an image of the tests saw: whether it was asked with `redraw`, the slots it took, and
 /// the newest step they hold.
@@ -324,89 +330,12 @@ fn request_all_reaches_every_stage_once() {
     });
 }
 
-/// What the waits of the conductor's loop say, read from the test's other thread.
-#[derive(Default)]
-struct WaitsSeen {
-    /// Inside a wait without a deadline: at rest, only a wake ends it.
-    resting: AtomicBool,
-    /// The waits with a deadline.
-    timed: AtomicU64,
-    /// The waits ended by a wake.
-    woken: AtomicU64,
-    /// While set, a wait holds before it returns, and says so in `held`.
-    gate: AtomicBool,
-    /// A wait holds at the gate.
-    held: AtomicBool,
-}
-
-/// A park of the conductor's thread that says what its waits do.
-struct SeenWaiter {
-    inner: ParkWaiter,
-    seen: Arc<WaitsSeen>,
-}
-
-impl ConductorWaiter for SeenWaiter {
-    fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
-        if deadline.is_some() {
-            self.seen.timed.fetch_add(1, Ordering::AcqRel);
-        }
-        self.seen
-            .resting
-            .store(deadline.is_none(), Ordering::Release);
-        let cause = self.inner.wait_until(deadline);
-        self.seen.resting.store(false, Ordering::Release);
-        if cause == WakeCause::Woken {
-            self.seen.woken.fetch_add(1, Ordering::AcqRel);
-        }
-        // Held at most half the bound of a wait of the tests: a test whose step never comes
-        // still ends with its own message.
-        let held = std::time::Instant::now();
-        while self.seen.gate.load(Ordering::Acquire) && held.elapsed() < INNER_LIMIT / 2 {
-            self.seen.held.store(true, Ordering::Release);
-            std::thread::yield_now();
-        }
-        self.seen.held.store(false, Ordering::Release);
-        cause
-    }
-
-    fn wake_handle(&self) -> WakeHandle {
-        self.inner.wake_handle()
-    }
-
-    fn precision(&self) -> WaitPrecision {
-        self.inner.precision()
-    }
-}
-
-/// A rig whose conductor waits by a `SeenWaiter`, with one paused track: at rest from its start.
-fn seen_rig() -> (Rig, Arc<WaitsSeen>) {
-    let seen = Arc::new(WaitsSeen::default());
-    let settings = FrameSettings::default();
-    let window = wakes(settings.wait_precision_window);
-    let waiter_seen = Arc::clone(&seen);
-    let mut rig = Rig::with_waiter(
-        &config(2, None),
-        &settings,
-        ConductorDrive::Owned,
-        move |scheduler| {
-            Box::new(SeenWaiter {
-                inner: ParkWaiter::new(scheduler.clock(), t3dd_base::NanoDuration(0), window),
-                seen: waiter_seen,
-            })
-        },
-    );
-    let probe = Arc::new(Probe::default());
-    let service = idle_service(&rig.scheduler);
-    let _track = rig.add_track("p2.paused", Rate::whole(120), true, &probe, service);
-    (rig, seen)
-}
-
 #[test]
 fn an_image_request_at_rest_wakes_the_conductor_once() {
     // The conductor's own loop, in real time: alone, so that no other test's record in the log
     // wakes it at rest.
     within_alone(|| {
-        let (mut rig, seen) = seen_rig();
+        let (mut rig, seen) = seen_rig(PAUSED_TRACK);
         let (window_stage, shown, calls) = on_demand(&mut rig, "window");
         let requests = rig.conductor.image_requests();
         // The steps of the test, on the thread that watches the loop: at rest, a request, then
@@ -668,53 +597,21 @@ fn a_requested_image_the_scheduler_refuses_leaves_once_it_is_taken() {
     });
 }
 
-/// A stage that draws nothing and, once armed, asks the system's route for an image of another
-/// stage as the conductor asks it for its own: a request that comes after the cycle read the
-/// summary, before the conductor goes to rest.
-struct Relay {
-    graph: GraphSlot,
-    requests: ImageRequestHandle,
-    target: OutputId,
-    armed: Arc<AtomicBool>,
-}
-
-impl OutputStage for Relay {
-    fn image_due(&mut self, _: Nanos) -> Option<ImageRequest> {
-        if self.armed.swap(false, Ordering::AcqRel) {
-            self.requests.request(self.target);
-        }
-        None
-    }
-
-    fn next_due(&self) -> Option<Nanos> {
-        None
-    }
-
-    fn rate(&self) -> Option<Rate> {
-        None
-    }
-
-    fn graph(&self) -> GraphSlot {
-        self.graph
-    }
-
-    fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
-}
-
 #[test]
 fn a_request_raised_before_the_rest_keeps_the_conductor_from_sleeping() {
     // The conductor's own loop at rest, alone: only the test wakes it.
     within_alone(|| {
-        let (mut rig, seen) = seen_rig();
+        let (mut rig, seen) = seen_rig(PAUSED_TRACK);
         let (window, shown, _) = on_demand(&mut rig, "window");
         let unused = Arc::new(Drawings::default());
         let armed = Arc::new(AtomicBool::new(false));
-        let relay = Relay {
-            graph: rig.install(drawing_graph(&rig.scheduler, &unused)),
-            requests: rig.conductor.image_requests(),
-            target: window,
-            armed: Arc::clone(&armed),
-        };
+        // Never asked by the system itself: it draws nothing.
+        let relay = Relay::new(
+            rig.install(drawing_graph(&rig.scheduler, &unused)),
+            rig.conductor.image_requests(),
+            Some(window),
+            Arc::clone(&armed),
+        );
         if let Err(error) =
             rig.conductor
                 .add_output_stage(&rig.scheduler, key("relay"), Box::new(relay))

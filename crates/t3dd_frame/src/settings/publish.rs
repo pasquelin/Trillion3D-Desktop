@@ -146,7 +146,8 @@ pub struct FramePublishProbeSettings {
 }
 
 /// Every set the publication of the steps, the interpolation and the cadence of the images
-/// read, as this crate declares them: the list a host inscribes, never copied.
+/// read, as this crate declares them: a part of `SETTING_SETS`, the list a host inscribes, read
+/// by the tests that look for these sets in a host.
 pub const PUBLISH_SETS: &[&t3dd_settings::SettingSetDecl] = &[
     FramePublishSettings::DECL,
     FrameInterpolationSettings::DECL,
