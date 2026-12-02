@@ -1,5 +1,7 @@
 //! The upload ring of a device: one buffer the processor writes, marked so that the GPU never
-//! writes it, cut in one region per image in flight (`gpu.upload.bytes_per_image`). The
+//! writes it, cut in one region per image in flight (`gpu.upload.bytes_per_image`), then
+//! `gpu.upload.background_regions` background regions of the same size, which this layer alone
+//! opens, for the work outside an image. The
 //! realization alone makes its memory writable, so it alone takes the slices and proves that
 //! two of them never overlap, and that a region never opens again under a live slice. This
 //! layer keeps what is common: the state of each region for its image, its seal (the value its
@@ -62,6 +64,8 @@ pub struct UploadRing {
     region_bytes: u64,
     /// What the engine took for it: the footprint the API gives for its buffer.
     taken: u64,
+    /// The regions of the images, the first of `regions`; the background regions follow.
+    images: u32,
     regions: Box<[Region]>,
     /// The slices refused for want of room.
     refused: AtomicU64,
@@ -75,10 +79,13 @@ impl UploadRing {
         sizes: &ObjectSizes,
         desc: BufferDesc,
     ) -> Result<Self, GpuError> {
-        let images = sizes.images_in_flight;
+        // The regions of the images, then the background regions, all of one size.
+        let regions = sizes
+            .images_in_flight
+            .saturating_add(sizes.upload_background_regions);
         let bytes = sizes
             .upload_bytes_per_image
-            .saturating_mul(u64::from(images));
+            .saturating_mul(u64::from(regions));
         let desc = BufferDesc {
             bytes,
             kind: MemoryKind::Upload,
@@ -95,7 +102,8 @@ impl UploadRing {
             native,
             region_bytes: sizes.upload_bytes_per_image,
             taken,
-            regions: (0..images)
+            images: sizes.images_in_flight,
+            regions: (0..regions)
                 .map(|_| Region {
                     state: AtomicU8::new(IDLE),
                     after: AtomicU64::new(0),
@@ -112,7 +120,14 @@ impl UploadRing {
 
     /// Its regions, one per image in flight.
     pub fn regions(&self) -> u32 {
-        u32::try_from(self.regions.len()).unwrap_or(u32::MAX)
+        self.images
+    }
+
+    /// Its background regions, after those of the images (`gpu.upload.background_regions`).
+    pub fn background_regions(&self) -> u32 {
+        u32::try_from(self.regions.len())
+            .unwrap_or(u32::MAX)
+            .saturating_sub(self.images)
     }
 
     /// The bytes of a region.
@@ -196,10 +211,17 @@ impl GpuDevice {
     ///
     /// # Errors
     ///
-    /// `gpu.out_of_bounds` for a region the ring has not; what the realization refused.
+    /// `gpu.out_of_bounds` for a region the ring has not; `gpu.usage_mismatch` for a
+    /// background region, which this layer alone opens, at the service point; what the
+    /// realization refused.
     pub fn begin_upload_region(&self, region: u32) -> Result<RegionOutcome, GpuError> {
         let objects = &self.objects;
         let held = objects.upload.region(region)?;
+        if region >= objects.upload.images {
+            return Err(GpuError::UsageMismatch {
+                what: "the opening of a background region by an image",
+            });
+        }
         // Acquire: a seal read shows the value written before it (release).
         let after = match held.state.load(Ordering::Acquire) {
             // Open for this image already: its position and its slices stay.

@@ -1160,7 +1160,8 @@ fn budget_unread_is_said_unread() {
         .create_buffer(&buffer_desc(4_096), None)
         .unwrap_or_else(|error| panic!("a buffer in a block: {error}"));
     let ring = device.upload_ring();
-    let ring_desc = buffer_desc(ring.region_bytes() * u64::from(ring.regions()));
+    let ring_desc =
+        buffer_desc(ring.region_bytes() * u64::from(ring.regions() + ring.background_regions()));
     let ring_bytes = footprint(&ring_desc);
     assert_ne!(ring_bytes, ring_desc.bytes, "the probe pads the ring");
     let taken = device.memory_status().taken_bytes;

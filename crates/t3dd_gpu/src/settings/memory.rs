@@ -177,6 +177,10 @@ pub(crate) const UPLOAD_BYTES_HIGHEST: u64 = 1 << 30;
 pub(crate) const UPLOAD_PERMILLE_LOWEST: u32 = 1;
 /// Setting bound (gpu.upload.memory_permille): the most share of the budget.
 pub(crate) const UPLOAD_PERMILLE_HIGHEST: u32 = 200;
+/// Setting bound (gpu.upload.background_regions): none, no upload outside an image.
+pub(crate) const UPLOAD_BACKGROUND_LOWEST: u32 = 0;
+/// Setting bound (gpu.upload.background_regions): at most 64.
+pub(crate) const UPLOAD_BACKGROUND_HIGHEST: u32 = 64;
 
 /// The settings `gpu.upload.*`: the ring the processor writes small data through.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -192,13 +196,24 @@ pub struct GpuUploadSettings {
               takes_effect = reload(resource("upload_ring"), reason = "the ring is reserved for its regions"))]
     pub bytes_per_image: Option<u64>,
 
-    /// The share of the budget the upload ring may take, in thousandths.
+    /// The share of the budget the image regions of the upload ring may take, in thousandths;
+    /// the background regions come on top of it.
     #[reflect(range(UPLOAD_PERMILLE_LOWEST..=UPLOAD_PERMILLE_HIGHEST), unit = "count(permille)")]
     #[setting(default = 8, machine = none,
               origin = "to_measure: bench/gpu-enregistrement",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(resource("upload_ring"), reason = "the ring is reserved for its regions"))]
     pub memory_permille: u32,
+
+    /// The background regions of the upload ring, each as large as the region of an image,
+    /// after the regions of the images: what a submission outside an image uploads into. 0:
+    /// no upload outside an image.
+    #[reflect(range(UPLOAD_BACKGROUND_LOWEST..=UPLOAD_BACKGROUND_HIGHEST), unit = "count(regions)")]
+    #[setting(default = 1, machine = none,
+              origin = "reasoning: one loading that uploads at a time per device, a second one waiting for the value of the first and the next service point (refusal counted); a bulk loading goes through the direct reading to the card",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(resource("upload_ring"), reason = "the ring is reserved for its regions"))]
+    pub background_regions: u32,
 }
 
 /// Setting bound (gpu.retire.capacity): the fewest requests the queue of retirements holds.
@@ -493,6 +508,8 @@ pub struct ObjectSizes {
     pub dedicated_min_bytes: u64,
     /// The bytes of one region of the upload ring.
     pub upload_bytes_per_image: u64,
+    /// The background regions of the upload ring, after its image regions.
+    pub upload_background_regions: u32,
     /// The requests of the queue of retirements.
     pub retire_capacity: u32,
     /// The bytes of the neutral buffer.
@@ -605,6 +622,11 @@ impl ObjectOptions {
             block_bytes,
             dedicated_min_bytes,
             upload_bytes_per_image,
+            upload_background_regions: within(
+                GpuUploadSettings::BACKGROUND_REGIONS,
+                GpuUploadSettings::BACKGROUND_REGIONS_RANGE,
+                self.upload.background_regions,
+            )?,
             retire_capacity: within(
                 GpuRetireSettings::CAPACITY,
                 GpuRetireSettings::CAPACITY_RANGE,

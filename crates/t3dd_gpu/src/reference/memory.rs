@@ -107,13 +107,16 @@ impl Drop for LiveSlice<'_> {
 }
 
 impl ReferenceRing {
-    /// The ring of a device sized by `sizes`: one region per image in flight, its bytes set to
-    /// zero now, off the frame.
+    /// The ring of a device sized by `sizes`: one region per image in flight, then the
+    /// background regions, all of one size, its bytes set to zero now, off the frame.
     fn new(sizes: &ObjectSizes, align: u32) -> Self {
-        let regions = widen(sizes.images_in_flight);
+        let count = sizes
+            .images_in_flight
+            .saturating_add(sizes.upload_background_regions);
+        let regions = widen(count);
         let bytes = sizes
             .upload_bytes_per_image
-            .saturating_mul(u64::from(sizes.images_in_flight));
+            .saturating_mul(u64::from(count));
         Self {
             region_bytes: AtomicU64::new(sizes.upload_bytes_per_image),
             marked: Mutex::new(None),

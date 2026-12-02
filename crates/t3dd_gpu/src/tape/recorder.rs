@@ -923,6 +923,29 @@ mod tests {
             other.upload(10, &mut |_| {}),
             Err(GpuError::UsageMismatch { .. })
         ));
+    }
+
+    /// The refusals of the work outside an image, each with its code, changing nothing. The
+    /// refusals of the submission outside an image and of the lease join them with the
+    /// submission.
+    #[test]
+    fn background_refusals_are_named() {
+        let device = device_of(CHUNKS_LOWEST);
+        let ring = device.upload_ring();
+        assert_eq!(ring.background_regions(), 1, "the default: one region");
+        // A background region is opened by this layer alone, never by an image.
+        let background = ring.regions();
+        assert_eq!(
+            device.begin_upload_region(background),
+            Err(GpuError::UsageMismatch {
+                what: "the opening of a background region by an image",
+            })
+        );
+        // Past the background regions, the ring has no region.
+        assert!(matches!(
+            device.begin_upload_region(background + 1),
+            Err(GpuError::OutOfBounds { .. })
+        ));
         // A pass without a region refuses any upload, and says why.
         let mut without = device
             .begin_copy(&PassHeader {
