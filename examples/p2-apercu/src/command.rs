@@ -316,7 +316,6 @@ pub mod preview {
     };
     use crate::history::Edit;
     use crate::session::{PanelId, PanelZone, Session, WindowKind};
-    use crate::space::Camera;
     use crate::swarm::{BASE_ENTITIES, EntityKind, EntityValues};
 
     /// The most boxes the swarm takes: four million.
@@ -503,7 +502,7 @@ pub mod preview {
     /// Put the camera back where it started.
     #[command(name = "preview.camera.restore", effect = control, example(args = "{}"))]
     fn camera_restore(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        session(ctx)?.editor.camera = Camera::START;
+        session(ctx)?.editor.camera.restart();
         Ok(NoResult::default())
     }
     #[plan]
@@ -2780,6 +2779,50 @@ mod tests {
             LogTopic::of_command("preview.camera_target.set"),
             LogTopic::Document
         );
+    }
+
+    /// The camera put back where it started keeps the field of view of the bar and the shape of
+    /// the view: a frame asked in the same batch frames as one asked alone, never on the square
+    /// view of the start.
+    #[test]
+    fn the_camera_put_back_keeps_its_lens_for_a_frame_asked_after() {
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let mut first = None;
+        let walked = session.swarm.visit(|entity, seen| {
+            if seen.kind.has_shape() && first.is_none() {
+                first = Some(entity);
+            }
+        });
+        let (Ok(()), Some(entity)) = (walked, first) else {
+            panic!("an entity with a shape");
+        };
+        // A view twice as high as wide, a field of view of 70 degrees.
+        let lensed = || {
+            let mut camera = crate::space::Camera::START;
+            camera.set_lens(70_f32.to_radians(), 0.5);
+            camera
+        };
+        let mut play = |session: &mut crate::session::Session, actions: &[Action]| {
+            for action in actions {
+                let (name, args) = action.request(false);
+                host.call(name, args);
+            }
+            host.boundary(session);
+        };
+        session.editor.camera = lensed();
+        session.editor.camera.frame(Vec3::ZERO, Vec3::ONE);
+        play(&mut session, &[Action::CameraBack, Action::Frame(entity)]);
+        let after_back = session.editor.camera;
+        session.editor.camera = lensed();
+        play(&mut session, &[Action::Frame(entity)]);
+        assert_eq!(after_back, session.editor.camera);
     }
 
     #[test]

@@ -563,6 +563,15 @@ impl Camera {
         lens: (FIELD_OF_VIEW, 1.0),
     };
 
+    /// Goes back where it started, still seeing through the field of view and on the shape of the
+    /// view it saw through: a frame asked right after reads them, never those of the start.
+    pub(crate) fn restart(&mut self) {
+        *self = Self {
+            lens: self.lens,
+            ..Self::START
+        };
+    }
+
     /// Sees through a field of view of `field` radians from top to bottom, on a view `aspect`
     /// times as wide as high; whether that changed.
     pub(crate) fn set_lens(&mut self, field: f32, aspect: f32) -> bool {
