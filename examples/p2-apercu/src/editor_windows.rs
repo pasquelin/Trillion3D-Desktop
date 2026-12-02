@@ -435,6 +435,20 @@ fn captions(language: Language) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Where the table of the licences lies in the `body` of its window, from `top` down: its words
+/// at the one margin of the window, that of its introduction above, its grounds (its head, a row
+/// chosen) reaching past them into the margin by the space a cell keeps before its words, at each
+/// end.
+fn licences_table(look: &Look, body: Rect, top: i64) -> Rect {
+    let pad = look.field_padding;
+    Rect::new(
+        body.x - pad,
+        top,
+        body.w + 2 * pad,
+        (body.bottom() - top).max(0),
+    )
+}
+
 /// The table of the licences, in the order chosen.
 struct Licences<'a>(&'a [usize]);
 
@@ -793,7 +807,7 @@ impl EditorWindow {
             WindowKind::Licences => {
                 let words = Label::LicencesIntro.text(language);
                 let top = body.y + widgets::legend_height(text, look, body.w, words) + look.gap;
-                layout.list = Rect::new(body.x, top, body.w, (body.bottom() - top).max(0));
+                layout.list = licences_table(look, body, top);
             }
             WindowKind::About => {
                 if let Content::About { version, .. } = &self.content {
@@ -1529,6 +1543,18 @@ mod tests {
             waiting_at(NEW_KIND_COUNT, (&rects, &states), inside(rects[0])),
             None
         );
+    }
+
+    #[test]
+    fn the_words_of_the_table_of_the_licences_start_at_the_margin_of_its_introduction() {
+        let look = crate::widgets::Look::chart(2.0);
+        let body = super::Rect::new(64, 80, 900, 600);
+        let table = super::licences_table(&look, body, 200);
+        // A cell writes its words past the space it keeps: those of the first column at the
+        // margin of the introduction, written at the body's start; the last end at its end.
+        assert_eq!(table.x + look.field_padding, body.x);
+        assert_eq!(table.right() - look.field_padding, body.right());
+        assert_eq!((table.y, table.bottom()), (200, body.bottom()));
     }
 
     #[test]
