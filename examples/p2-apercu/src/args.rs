@@ -65,6 +65,9 @@ Options:
   --snapshot <path>  at the end, write the last image composed to <path> (BMP)
   --width <points>   width of the window at its opening, in points (default 1440)
   --height <points>  height of the window at its opening, in points (default 900)
+  --full-screen      open the window in the full screen of the system, as its green button
+                     does (with --spin, --seconds or --snapshot: a measure at the size the
+                     editor is used at)
   --font <path>      the TrueType font of the text (default /System/Library/Fonts/SFNS.ttf;
                      a font that cannot be read leaves a small font of dots)
   --swarm <n>        boxes that move, besides the scene, at the opening (default 0; keys + and -
@@ -151,6 +154,8 @@ pub(crate) struct Options {
     pub(crate) width_points: f64,
     /// The height of the window at its opening, in points.
     pub(crate) height_points: f64,
+    /// Whether the window opens in the full screen of the system.
+    pub(crate) full_screen: bool,
     /// Whether to run the self-test.
     pub(crate) self_test: bool,
     /// The boxes of the swarm at the opening.
@@ -216,6 +221,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         snapshot: None,
         width_points: DEFAULT_WIDTH_POINTS,
         height_points: DEFAULT_HEIGHT_POINTS,
+        full_screen: false,
         self_test: false,
         swarm: DEFAULT_SWARM,
         font: PathBuf::from(DEFAULT_FONT),
@@ -242,6 +248,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         match name.as_str() {
             "--help" | "-h" => return Ok(Parsed::Help),
             "--self-test" => options.self_test = true,
+            "--full-screen" => options.full_screen = true,
             "--swarm" => {
                 let value = positive(&name, arguments.next())?;
                 if value.fract() != 0.0 || value > MAX_SWARM_ARGUMENT {
@@ -401,6 +408,23 @@ mod tests {
         assert_eq!(options.cadence.most_idle_wakes, 20);
         assert!(parse(words("--least-presented 1.5")).is_err());
         assert!(parse(words("--most-idle-wakes 0")).is_err());
+    }
+
+    #[test]
+    fn the_full_screen_is_asked_by_its_option_and_goes_with_a_measure() {
+        let Ok(Parsed::Run(options)) = parse(words("")) else {
+            panic!("no argument runs with the defaults");
+        };
+        assert!(!options.full_screen, "a window, by default");
+        let Ok(Parsed::Run(options)) = parse(words(
+            "--full-screen --spin 0.01 --seconds 10 --snapshot out.bmp",
+        )) else {
+            panic!("the full screen goes with a measure");
+        };
+        assert!(options.full_screen);
+        assert_eq!(options.spin, Some(0.01));
+        assert_eq!(options.seconds, Some(10.0));
+        assert!(usage().contains("--full-screen"), "the help says it");
     }
 
     #[test]

@@ -16,8 +16,12 @@
 use std::path::Path;
 
 /// The files and folders under `src/` that draw by nature, each with its reason.
-const ASIDE: [(&str, &str); 8] = [
+const ASIDE: [(&str, &str); 9] = [
     ("canvas.rs", "the canvas: the primitives themselves"),
+    (
+        "bands.rs",
+        "the scene of the view drawn on several cores, a band of its rows to each",
+    ),
     ("text.rs", "the text: it lays the letters"),
     ("text", "the text: its parts and tests"),
     ("font.rs", "the text without a font: it lays its dots"),

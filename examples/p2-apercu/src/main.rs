@@ -14,6 +14,9 @@ mod args;
 // What the editor asks the system to show: its alerts, its boxes to open.
 #[cfg(target_os = "macos")]
 mod asks;
+// The view in space drawn on several cores, a band of its rows to each.
+#[cfg(target_os = "macos")]
+mod bands;
 #[cfg(target_os = "macos")]
 mod canvas;
 #[cfg(target_os = "macos")]

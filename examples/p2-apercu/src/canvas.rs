@@ -106,31 +106,37 @@ impl Canvas {
         self.clip = previous;
     }
 
-    /// Takes the size and the pixels of `other`. No allocation within the storage reserved.
-    pub(crate) fn copy_from(&mut self, other: &Self) {
-        self.resize(other.width, other.height);
-        self.pixels.copy_from_slice(&other.pixels);
-    }
-
-    /// Takes the pixels of the rectangle of `other` of corner `x`, `y` and of size `width` by
-    /// `height` (within `other`), at that size. No allocation within the storage reserved.
-    pub(crate) fn copy_part(&mut self, other: &Self, (x, y, width, height): (i64, i64, i64, i64)) {
-        let left = x.clamp(0, i64::from(other.width));
-        let top = y.clamp(0, i64::from(other.height));
-        let width = width.clamp(0, i64::from(other.width) - left);
-        let height = height.clamp(0, i64::from(other.height) - top);
-        self.resize(
-            u32::try_from(width).unwrap_or(0),
-            u32::try_from(height).unwrap_or(0),
-        );
-        let (from, count, stride) = (left as usize, width as usize, other.width as usize);
-        if count == 0 {
-            return;
+    /// Takes the size of `other`, and its pixels of the rows from `rows.0` to `rows.1` (past the
+    /// end), but those of the rectangle `hole` (corner, width and height), left as they are. No
+    /// allocation within the storage reserved.
+    pub(crate) fn copy_rows_around(
+        &mut self,
+        other: &Self,
+        rows: (i64, i64),
+        hole: Option<(i64, i64, i64, i64)>,
+    ) {
+        if (self.width, self.height) != (other.width, other.height) {
+            self.resize(other.width, other.height);
         }
-        for (row, line) in (top as usize..).zip(self.pixels.chunks_exact_mut(count)) {
-            let start = row * stride + from;
-            if let Some(source) = other.pixels.get(start..start + count) {
-                line.copy_from_slice(source);
+        let (width, height) = (i64::from(other.width), i64::from(other.height));
+        let stride = other.width as usize;
+        for row in rows.0.clamp(0, height)..rows.1.clamp(0, height) {
+            let start = row as usize * stride;
+            let (Some(line), Some(source)) = (
+                self.pixels.get_mut(start..start + stride),
+                other.pixels.get(start..start + stride),
+            ) else {
+                continue;
+            };
+            match hole {
+                Some((x, y, across, down)) if (y..y.saturating_add(down)).contains(&row) => {
+                    let left = x.clamp(0, width) as usize;
+                    let right = (x.saturating_add(across)).clamp(0, width) as usize;
+                    line[..left].copy_from_slice(&source[..left]);
+                    let right = right.max(left);
+                    line[right..].copy_from_slice(&source[right..]);
+                }
+                _ => line.copy_from_slice(source),
             }
         }
     }
@@ -192,16 +198,6 @@ impl Canvas {
         inside.then(|| self.pixels[y as usize * self.width as usize + x as usize])
     }
 
-    /// The pixels of the row `y`, if it is inside the clip; the whole row: a drawing that can
-    /// reach past the sides of the clip takes [`Self::span_mut`].
-    #[inline]
-    pub(crate) fn row_mut(&mut self, y: i64) -> Option<&mut [Pixel]> {
-        let width = self.width as usize;
-        (self.clip.top..self.clip.bottom)
-            .contains(&y)
-            .then(|| &mut self.pixels[y as usize * width..(y as usize + 1) * width])
-    }
-
     /// The pixels of the row `y` from `x` for `width` pixels, cut to the clip: where the part
     /// kept starts, and its pixels; none when nothing of it is inside.
     #[inline]
@@ -220,7 +216,9 @@ impl Canvas {
     }
 
     /// The part inside the clip of the rectangle of corner `x`, `y` and of size `width` by
-    /// `height`, the same way; none when nothing of it is.
+    /// `height`, the same way; none when nothing of it is. For the tests, which draw a view into an
+    /// image without the bands.
+    #[cfg(test)]
     pub(crate) fn clip_of(
         &self,
         (x, y, width, height): (i64, i64, i64, i64),
@@ -234,6 +232,7 @@ impl Canvas {
 
     /// Its pixels, rows packed top to bottom, and the pixels of a row: for a drawing that keeps
     /// within [`Self::clip_of`] itself, one pixel after another with no bound to check again.
+    #[cfg(test)]
     pub(crate) fn pixels_mut(&mut self) -> (&mut [Pixel], usize) {
         (&mut self.pixels, self.width as usize)
     }
@@ -346,22 +345,28 @@ mod tests {
     const RED: Pixel = rgb(255, 0, 0);
 
     #[test]
-    fn a_part_taken_and_laid_back_gives_the_same_pixels_and_allocates_nothing() {
+    fn rows_taken_around_a_hole_leave_it_and_allocate_nothing() {
+        let mut layer = Canvas::with_capacity(64);
+        layer.resize(8, 8);
+        layer.fill(0, 0, 8, 8, RED);
         let mut image = Canvas::with_capacity(64);
-        image.resize(8, 8);
-        image.fill(0, 0, 8, 8, rgb(1, 2, 3));
-        image.fill(2, 3, 4, 2, RED);
-        let mut part = Canvas::with_capacity(64);
-        let room = part.pixels.as_ptr();
-        part.copy_part(&image, (2, 3, 4, 2));
-        assert_eq!((part.width(), part.height()), (4, 2));
-        assert!(part.pixels.iter().all(|pixel| *pixel == RED));
-        assert_eq!(part.pixels.as_ptr(), room, "no allocation");
-        let mut other = Canvas::with_capacity(64);
-        other.resize(8, 8);
-        other.fill(0, 0, 8, 8, rgb(1, 2, 3));
-        other.paste(&part, (2, 3));
-        assert_eq!(other.pixels, image.pixels);
+        let room = image.pixels.as_ptr();
+        // The whole of it but a hole of four by two at 2, 3: the size taken, the hole left blank.
+        image.copy_rows_around(&layer, (0, 8), Some((2, 3, 4, 2)));
+        assert_eq!((image.width(), image.height()), (8, 8));
+        assert_eq!(image.pixels.as_ptr(), room, "no allocation");
+        let hole = |index: usize| (2..6).contains(&(index % 8)) && (3..5).contains(&(index / 8));
+        let red = red_places(&image);
+        assert_eq!(
+            red,
+            (0..64).filter(|index| !hole(*index)).collect::<Vec<_>>()
+        );
+        // Two rows alone: the others are left as they are.
+        layer.fill(0, 0, 8, 8, rgb(1, 2, 3));
+        image.copy_rows_around(&layer, (1, 3), None);
+        assert_eq!(red_places(&image).len(), red.len() - 16);
+        assert_eq!(image.pixel(0, 1), Some(rgb(1, 2, 3)));
+        assert_eq!(image.pixel(0, 3), Some(RED));
     }
 
     #[test]
@@ -426,7 +431,7 @@ mod tests {
         canvas.blend(0, 0, RED, u8::MAX);
         canvas.blend(2, 3, RED, u8::MAX);
         assert_eq!(red_places(&canvas), vec![5, 14]);
-        assert!(canvas.row_mut(0).is_none() && canvas.row_mut(1).is_some());
+        assert!(canvas.span_mut(0, 0, 4).is_none() && canvas.span_mut(1, 0, 4).is_some());
         let Some((start, span)) = canvas.span_mut(2, -3, 10) else {
             panic!("the row 2 is inside");
         };

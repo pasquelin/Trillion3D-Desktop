@@ -465,11 +465,9 @@ struct ViewKey {
     handles: (bool, Option<usize>),
 }
 
-/// The last image of the view in space, kept: an image for the interface alone lays it again
-/// rather than drawing the view, and counts no rate. One image of the view in memory (at most the
-/// largest screen, reserved once).
+/// What the last image of the view in space shows (the view keeps the image): an image for the
+/// interface alone lays it again rather than drawing the view, and counts no rate.
 struct ViewKept {
-    image: Canvas,
     /// What the image kept shows; none before the first, or once the world was made again.
     key: Option<ViewKey>,
     /// The times the view was drawn.
@@ -477,10 +475,9 @@ struct ViewKept {
 }
 
 impl ViewKept {
-    /// Room for an image of the view of `largest_pixels` pixels. Off the images: it allocates.
-    fn new(largest_pixels: usize) -> Self {
+    /// Nothing kept yet.
+    fn new() -> Self {
         Self {
-            image: Canvas::with_capacity(largest_pixels),
             key: None,
             drawn: 0,
         }
@@ -615,12 +612,17 @@ struct Running {
     layer_stale: bool,
     /// The image composed: the layer, then the view and its bars drawn over it.
     frame: Canvas,
+    /// What the image composed holds from one image to the next: the layer everywhere but under
+    /// the readout and the rectangle the view lays its own pixels on, if any; none when it must
+    /// take the whole layer again.
+    frame_holds: Option<Option<space::Viewport>>,
     text: Text,
     /// The registry of commands and the session its commands play on.
     host: Host,
     session: Session,
+    /// The view in space; it keeps the last image of it drawn, laid again while it does not change.
     space: Space,
-    /// The last image of the view in space, laid again while it does not change.
+    /// What the last image of the view in space shows.
     view_kept: ViewKept,
     zones: Zones,
     sizes: Sizes,
@@ -4454,6 +4456,27 @@ impl Running {
         }
     }
 
+    /// Takes the layer into the image composed, but the rectangle `hole` the view lays its own
+    /// pixels on: whole once the layer was `repainted`, the hole moved or the image changed size;
+    /// else only under the readout, the one thing drawn over the layer outside the view, which the
+    /// image keeps from one image to the next. Cost: a copy of the window once, then of a band of
+    /// the header.
+    fn take_layer(&mut self, repainted: bool, hole: Option<space::Viewport>) {
+        let size = (self.layer.width(), self.layer.height());
+        let holds = !repainted
+            && self.frame_holds == Some(hole)
+            && (self.frame.width(), self.frame.height()) == size;
+        let rows = if holds {
+            let at = self.readout.place;
+            (at.y, at.y + at.height)
+        } else {
+            (0, i64::from(size.1))
+        };
+        let area = hole.map(|view| (view.left, view.top, view.width, view.height));
+        self.frame.copy_rows_around(&self.layer, rows, area);
+        self.frame_holds = Some(hole);
+    }
+
     /// Paints the layer again, whole: the frame, the rails, the panels, the band of tabs.
     fn paint_layer(&mut self) -> Result<(), String> {
         let (width, height) = (
@@ -4717,11 +4740,12 @@ impl App {
             layer: Canvas::with_capacity(largest_pixels),
             layer_stale: true,
             frame: Canvas::with_capacity(largest_pixels),
+            frame_holds: None,
             text: Text::load(&self.options.font).with_icon_bounds(self.options.icon_bounds),
             host,
             session,
             space: Space::new(largest_pixels),
-            view_kept: ViewKept::new(largest_pixels),
+            view_kept: ViewKept::new(),
             zones: Zones::default(),
             sizes: Sizes::OPENING,
             sashes: [widgets::Sash::default(); Edge::ALL.len()],
@@ -4814,8 +4838,9 @@ impl App {
     /// Applies the commands waiting, then composes and presents one image.
     ///
     /// Cost: the boundary of the commands; the layer painted again when what it shows changed;
-    /// its copy into the image; the view, its bars and an open menu drawn over it; the
-    /// presentation. Nothing at rest: this runs only when an image is asked.
+    /// its copy into the image, whole only then (else under the readout alone); the view, drawn
+    /// on several cores, and its bars drawn over it; the presentation. Nothing at rest: this runs
+    /// only when an image is asked.
     fn draw(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let Some(running) = self.running.as_mut() else {
             return Ok(());
@@ -4882,11 +4907,12 @@ impl App {
         // image has a rate; one for the interface alone lays the view kept and shows the memory.
         let draws_view = running.view_kept.draws(key, (scene, moving));
         running.write_texts(now, counted && draws_view);
-        if running.layer_stale {
+        let repainted = running.layer_stale;
+        if repainted {
             running.paint_layer()?;
         }
         let painted = Instant::now();
-        running.frame.copy_from(&running.layer);
+        running.take_layer(repainted, scene.then_some(view));
         // The readout is written over each image, the header painted without it: a new figure
         // costs one line of text, never the layer painted again.
         shell::draw_readout(
@@ -4915,13 +4941,9 @@ impl App {
                 }
             })?;
         }
-        let area = (view.left, view.top, view.width, view.height);
-        if draws_view {
-            running.view_kept.image.copy_part(&running.frame, area);
-        } else if scene {
-            running
-                .frame
-                .paste(&running.view_kept.image, (view.left, view.top));
+        // The view drawn laid itself into the image; else the last one drawn is laid again.
+        if scene && !draws_view {
+            running.space.lay_kept(&mut running.frame);
         }
         let viewed = Instant::now();
         running.ui.begin_over();
@@ -7441,6 +7463,12 @@ impl ApplicationHandler<Wake> for App {
                 if let (Some(kind), Some(running)) = (self.options.window, self.running.as_mut()) {
                     running.call(Action::Window(kind, true), Source::Menu);
                 }
+                // `--full-screen`: the window in the full screen of the system at the opening.
+                if self.options.full_screen
+                    && let Some(running) = self.running.as_mut()
+                {
+                    running.call(Action::FullScreen(true), Source::Menu);
+                }
             }
             Err(message) => self.fail(event_loop, message),
         }
@@ -8314,7 +8342,7 @@ mod tests {
     fn a_click_on_the_interface_composes_an_image_with_no_rate_and_draws_no_view() {
         let start = Instant::now();
         let (mut readout, mut text) = readout_at(start);
-        let mut kept = ViewKept::new(0);
+        let mut kept = ViewKept::new();
         let mut camera = crate::session::Editor::new(crate::history::DEPTH).camera;
         let mut at = start;
         // The view drawn, then the camera turned: a rate.
@@ -8343,7 +8371,7 @@ mod tests {
         // images of the interface alone, as many milliseconds apart as his readout said.
         let start = Instant::now();
         let (mut readout, mut text) = readout_at(start);
-        let mut kept = ViewKept::new(0);
+        let mut kept = ViewKept::new();
         let key = view_key(crate::session::Editor::new(crate::history::DEPTH).camera);
         assert!(
             kept.draws(key, (true, false)),
@@ -8364,7 +8392,7 @@ mod tests {
     fn the_camera_dragged_shows_the_rate_image_by_image() {
         let start = Instant::now();
         let (mut readout, mut text) = readout_at(start);
-        let mut kept = ViewKept::new(0);
+        let mut kept = ViewKept::new();
         let mut camera = crate::session::Editor::new(crate::history::DEPTH).camera;
         let mut at = start;
         for (index, gap) in [8_u64, 20, 11].iter().cycle().take(30).enumerate() {

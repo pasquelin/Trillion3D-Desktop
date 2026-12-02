@@ -1,0 +1,325 @@
+//! The view in space drawn on several cores. Its rows are cut into bands, dealt in turn to the
+//! threads (the first band to the thread that composes the image, the next to the first worker, and
+//! so on, round again), so that the sky above and the floor below are shared alike. Each band has
+//! buffers of its own, the pixels and the depths of its rows, handed to the thread that draws it and
+//! back by channel, never shared: no lock, and each band the same pixels as the view drawn whole.
+//! The threads are started once, with the view, and woken at each image; the marks of the image are
+//! read by all of them through one shared, counted reference, which each lets go of before it hands
+//! a band back. The thread that composes the image draws its own bands and, between them and after,
+//! lays each band handed back into the image, while the others still draw. The bands keep the last
+//! image of the view: an image for the interface alone lays them again.
+
+use std::num::NonZeroUsize;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread::JoinHandle;
+
+use crate::canvas::{Canvas, Pixel};
+use crate::space::{Mark, Target, Viewport};
+use crate::theme;
+
+/// The marks of an image held in store at the start, before a first image says how many it takes.
+const MARKS_RESERVED: usize = 4096;
+
+/// The threads that draw the view, the one that composes the image among them: as many as the
+/// machine has cores, within the bound of the theme. Read once, when the view is made.
+pub(crate) fn threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, NonZeroUsize::get)
+        .clamp(1, theme::VIEW_THREADS_AT_MOST.max(1))
+}
+
+/// How the rows of a view are cut: `count` bands of `rows` rows each (the last ones shorter, or
+/// empty), the band `band` drawn by the thread `band % threads`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Split {
+    view: Viewport,
+    threads: usize,
+    count: usize,
+    rows: usize,
+}
+
+impl Split {
+    /// The split of `view` into `count` bands among `threads` threads.
+    fn of(view: Viewport, threads: usize, count: usize) -> Self {
+        let height = usize::try_from(view.height).unwrap_or(0);
+        Self {
+            view,
+            threads: threads.max(1),
+            count,
+            rows: height.div_ceil(count.max(1)).max(1),
+        }
+    }
+
+    /// The rows of the band `band`: the first, and the one past the end.
+    fn band(&self, band: usize) -> (i64, i64) {
+        let bottom = self.view.bottom();
+        let top = (self.view.top + (band * self.rows) as i64).min(bottom);
+        (top, (top + self.rows as i64).min(bottom))
+    }
+
+    /// The pixels the buffers of a band hold: its rows, as wide as the view.
+    fn pixels(&self) -> usize {
+        self.rows * usize::try_from(self.view.width).unwrap_or(0)
+    }
+
+    /// The number of the thread that draws the band `band`: 0 for the one that composes.
+    fn thread(&self, band: usize) -> usize {
+        band % self.threads
+    }
+}
+
+/// The buffers of a band: the pixels of its rows, and their depths.
+#[derive(Debug, Default)]
+struct Band {
+    pixels: Vec<Pixel>,
+    depth: Vec<f32>,
+}
+
+impl Band {
+    /// Buffers that hold `pixels` pixels. Off the images: it allocates.
+    fn with_capacity(pixels: usize) -> Self {
+        Self {
+            pixels: Vec::with_capacity(pixels),
+            depth: Vec::with_capacity(pixels),
+        }
+    }
+
+    /// Draws the band `band` of `split`: its ground, then each of `marks` that reaches it, in
+    /// their order. Its buffers made to hold it first: they allocate only past their storage.
+    fn draw(&mut self, marks: &[Mark], split: Split, band: usize) {
+        let pixels = split.pixels();
+        if self.pixels.len() < pixels {
+            self.pixels.resize(pixels, Pixel::default());
+            self.depth.resize(pixels, 0.0);
+        }
+        let rows = split.band(band);
+        let mut target = Target::band((&mut self.pixels, &mut self.depth), split.view, rows, 0);
+        target.ground();
+        let (top, bottom) = (rows.0 as f32, rows.1 as f32);
+        for mark in marks {
+            let (low, high) = mark.rows();
+            if high >= top && low < bottom {
+                mark.draw(&mut target);
+            }
+        }
+    }
+
+    /// Lays its rows, those of the band `band` of `split`, into `canvas`, within its clip.
+    fn lay(&self, canvas: &mut Canvas, split: Split, band: usize) {
+        let view = split.view;
+        let width = usize::try_from(view.width).unwrap_or(0);
+        let (top, bottom) = split.band(band);
+        for (row, at) in (top..bottom).zip((0..).map(|row: usize| row * width)) {
+            let Some((left, line)) = canvas.span_mut(row, view.left, view.width) else {
+                continue;
+            };
+            let skip = usize::try_from(left - view.left).unwrap_or(0) + at;
+            if let Some(source) = self.pixels.get(skip..skip + line.len()) {
+                line.copy_from_slice(source);
+            }
+        }
+    }
+}
+
+/// What a worker is given to draw: the marks of the image, the split of the view, the number of a
+/// band and its buffers.
+struct Job {
+    marks: Arc<Vec<Mark>>,
+    split: Split,
+    band: usize,
+    buffers: Band,
+}
+
+/// What a worker hands back: the number of the band and its buffers, drawn unless it failed.
+struct Done {
+    band: usize,
+    buffers: Band,
+    drawn: bool,
+}
+
+/// A thread that draws bands, and the channel that wakes it.
+struct Worker {
+    jobs: SyncSender<Job>,
+    thread: JoinHandle<()>,
+}
+
+/// The work of a thread that draws bands: each band it is given, drawn and handed back, until the
+/// view is gone.
+fn work(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
+    while let Ok(job) = jobs.recv() {
+        let Job {
+            marks,
+            split,
+            band,
+            mut buffers,
+        } = job;
+        let drawn = catch_unwind(AssertUnwindSafe(|| buffers.draw(&marks, split, band))).is_ok();
+        // The marks let go of before the band goes back: the thread that composes may then fill
+        // them again once every band is back.
+        drop(marks);
+        if done
+            .send(Done {
+                band,
+                buffers,
+                drawn,
+            })
+            .is_err()
+        {
+            return;
+        }
+    }
+}
+
+/// The view drawn in bands: the threads that draw beside the composing one, the bands, the marks of
+/// the image, and how the last image was split.
+pub(crate) struct Bands {
+    workers: Vec<Worker>,
+    done: Receiver<Done>,
+    /// A band by its number; none while a worker holds it.
+    bands: Vec<Option<Band>>,
+    marks: Arc<Vec<Mark>>,
+    /// How the last image drawn was split; none before one, or after a failed one.
+    split: Option<Split>,
+}
+
+impl Bands {
+    /// Bands for a view of at most `largest_pixels` pixels, drawn on `threads` threads, the
+    /// composing one among them: the others are started here. A thread the system refuses is
+    /// gone without: its bands are dealt to the others.
+    pub(crate) fn new(largest_pixels: usize, threads: usize) -> Self {
+        let threads = threads.max(1);
+        let per_thread = theme::VIEW_BANDS_PER_THREAD.max(1);
+        let (done_sender, done) = sync_channel(threads * per_thread);
+        let workers = (1..threads)
+            .filter_map(|number| {
+                let (jobs, given) = sync_channel(per_thread);
+                let done = done_sender.clone();
+                let thread = std::thread::Builder::new()
+                    .name(format!("view-band-{number}"))
+                    .spawn(move || work(&given, &done))
+                    .ok()?;
+                Some(Worker { jobs, thread })
+            })
+            .collect::<Vec<_>>();
+        // Only the workers hold a way back: were they all gone, a wait for them would end.
+        drop(done_sender);
+        let count = (workers.len() + 1) * per_thread;
+        // Each band at most its share of the largest view, and a row more.
+        let per_band = largest_pixels.div_ceil(count) + largest_pixels.isqrt() * 2;
+        Self {
+            workers,
+            done,
+            bands: (0..count)
+                .map(|_| Some(Band::with_capacity(per_band)))
+                .collect(),
+            marks: Arc::new(Vec::with_capacity(MARKS_RESERVED)),
+            split: None,
+        }
+    }
+
+    /// The marks of the next image, emptied, to be filled.
+    pub(crate) fn marks(&mut self) -> &mut Vec<Mark> {
+        // Every worker let go of them when it handed its bands back: no copy is made.
+        let marks = Arc::make_mut(&mut self.marks);
+        marks.clear();
+        marks
+    }
+
+    /// Draws the marks into the bands of `view` and lays them into `canvas`: the bands of the
+    /// workers sent to them, then those of this thread drawn here, each laid at once, and between
+    /// two, each band handed back laid; then the rest, as they come back. An error when a band
+    /// could not be drawn.
+    pub(crate) fn draw(&mut self, view: Viewport, canvas: &mut Canvas) -> Result<(), String> {
+        let split = Split::of(view, self.workers.len() + 1, self.bands.len());
+        self.split = None;
+        let mut out = 0;
+        let mut drawn = true;
+        for band in 0..split.count {
+            let Some(worker) = split
+                .thread(band)
+                .checked_sub(1)
+                .and_then(|index| self.workers.get(index))
+            else {
+                continue;
+            };
+            let Some(buffers) = self.bands.get_mut(band).and_then(Option::take) else {
+                drawn = false;
+                continue;
+            };
+            let job = Job {
+                marks: Arc::clone(&self.marks),
+                split,
+                band,
+                buffers,
+            };
+            match worker.jobs.send(job) {
+                Ok(()) => out += 1,
+                // A worker gone: its band is drawn here.
+                Err(refused) => {
+                    let mut job = refused.0;
+                    job.buffers.draw(&job.marks, split, band);
+                    job.buffers.lay(canvas, split, band);
+                    self.bands[band] = Some(job.buffers);
+                }
+            }
+        }
+        for band in (0..split.count).step_by(split.threads) {
+            if let Some(own) = self.bands.get_mut(band).and_then(Option::as_mut) {
+                own.draw(&self.marks, split, band);
+                own.lay(canvas, split, band);
+            }
+            while let Ok(done) = self.done.try_recv() {
+                out -= 1;
+                drawn &= self.take_back(done, canvas, split);
+            }
+        }
+        for _ in 0..out {
+            let Ok(done) = self.done.recv() else {
+                return Err("the threads that draw the view stopped".to_owned());
+            };
+            drawn &= self.take_back(done, canvas, split);
+        }
+        if !drawn {
+            return Err("a band of the view could not be drawn".to_owned());
+        }
+        self.split = Some(split);
+        Ok(())
+    }
+
+    /// Takes the band `done` back, laid into `canvas`; whether it was drawn.
+    fn take_back(&mut self, done: Done, canvas: &mut Canvas, split: Split) -> bool {
+        if done.drawn {
+            done.buffers.lay(canvas, split, done.band);
+        }
+        if let Some(slot) = self.bands.get_mut(done.band) {
+            *slot = Some(done.buffers);
+        }
+        done.drawn
+    }
+
+    /// Lays the bands of the last image drawn into `canvas` again, where the view was, within its
+    /// clip.
+    pub(crate) fn lay(&self, canvas: &mut Canvas) {
+        let Some(split) = self.split else {
+            return;
+        };
+        for (band, buffers) in self.bands.iter().enumerate().take(split.count) {
+            if let Some(buffers) = buffers {
+                buffers.lay(canvas, split, band);
+            }
+        }
+    }
+}
+
+impl Drop for Bands {
+    /// Each worker's channel closed, so that it ends, then waited for.
+    fn drop(&mut self) {
+        for Worker { jobs, thread } in self.workers.drain(..) {
+            drop(jobs);
+            // A worker that ended on a fault has nothing more to give back.
+            let _ended = thread.join();
+        }
+    }
+}

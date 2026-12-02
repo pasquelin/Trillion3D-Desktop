@@ -36,6 +36,12 @@ pub(crate) const FLOOR_AXIS_POINTS: f64 = 1.5;
 /// shrinks, and gone at the second, three of its thicknesses apart, well before the lines touch.
 pub(crate) const FLOOR_FADE: (f64, f64) = (10.0, 3.0);
 
+/// The view in space is drawn on as many threads as the machine has cores, at most this many (the
+/// thread that composes the image among them), each given this many bands of its rows, dealt in
+/// turn so that the sky and the floor are shared alike.
+pub(crate) const VIEW_THREADS_AT_MOST: usize = 8;
+pub(crate) const VIEW_BANDS_PER_THREAD: usize = 4;
+
 /// The size the handles that move the entity chosen prefer, the web editor's default: they stand
 /// that share of what a size of 1 stands, unless the entity is small enough to cap them.
 pub(crate) const HANDLE_SIZE: f64 = 0.75;

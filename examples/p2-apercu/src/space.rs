@@ -13,8 +13,12 @@
 //!
 //! What is behind the camera is cut at the near plane before anything is projected; what falls out
 //! of the view is cut at its edges: no line crosses the image, nothing is drawn outside the view,
-//! and a camera inside a cube sees none of its faces. Nothing is allocated per image: the buffer of
-//! depth is reserved once for the largest screen.
+//! and a camera inside a cube sees none of its faces. Nothing is allocated per image: the marks of
+//! an image and the bands it is drawn in keep their storage from one image to the next.
+//!
+//! An image is drawn in two steps: what the view shows is kept first as marks, in their order
+//! (projected, cut, ready to fill); then the rows of the view are drawn band by band on several
+//! cores, each band the same pixels as the view drawn whole ([`crate::bands`]).
 
 use std::f32::consts::TAU;
 
@@ -22,6 +26,7 @@ use t3dd_math::projection::perspective_infinite_reverse;
 use t3dd_math::transcendental::{pow_f32, sin_f32, tan_f32};
 use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4};
 
+use crate::bands::Bands;
 use crate::canvas::{Canvas, Pixel};
 use crate::swarm::Swarm;
 use crate::theme;
@@ -316,7 +321,7 @@ impl Viewport {
         self.left + self.width
     }
 
-    fn bottom(&self) -> i64 {
+    pub(crate) fn bottom(&self) -> i64 {
         self.top + self.height
     }
 
@@ -478,7 +483,7 @@ pub(crate) fn cut_to_viewport(
 }
 
 /// A run of pixels of a line: `count` pixels from the pixel `x`, `y`, across a row or down a
-/// column, at `depth`.
+/// column, at `depth`; and the middle of the whole run, in pixels, before any band cut it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Run {
     x: i64,
@@ -486,24 +491,23 @@ struct Run {
     count: i64,
     across: bool,
     depth: f32,
+    middle: (f32, f32),
 }
 
-impl Run {
-    /// The middle of the run, in pixels.
-    fn middle(&self) -> (f32, f32) {
-        let (x, y) = if self.across {
-            (
-                self.x as f32 + self.count as f32 * HALF,
-                self.y as f32 + HALF,
-            )
-        } else {
-            (
-                self.x as f32 + HALF,
-                self.y as f32 + self.count as f32 * HALF,
-            )
-        };
-        (x, y)
-    }
+/// The shares of the way, from 0 to 1, over which a value that goes evenly from `base` to
+/// `base + rise` is within `low` and `high`; none when it never is.
+fn shares_within(base: f32, rise: f32, (low, high): (f32, f32)) -> Option<(f32, f32)> {
+    let (from, to) = if rise > 0.0 {
+        ((low - base) / rise, (high - base) / rise)
+    } else if rise < 0.0 {
+        ((high - base) / rise, (low - base) / rise)
+    } else if (low..=high).contains(&base) {
+        (0.0, 1.0)
+    } else {
+        return None;
+    };
+    let (from, to) = (from.max(0.0), to.min(1.0));
+    (from <= to).then_some((from, to))
 }
 
 /// How a line of the floor fades on the screen, by the space between it and the next line of its
@@ -608,7 +612,7 @@ fn to_pixel(channels: [f32; 3]) -> Pixel {
 /// A line of the floor to draw: its two ends on the screen, its ink, its thickness in pixels, and
 /// how it fades; none when it is whole all along.
 #[derive(Debug, Clone, Copy)]
-struct FloorStroke {
+pub(crate) struct FloorStroke {
     ends: (ScreenPoint, ScreenPoint),
     ink: Pixel,
     size: i64,
@@ -619,9 +623,12 @@ struct FloorStroke {
 /// `viewport`, each pixel in one run only: a segment that goes more across than down is a run down
 /// each column it crosses, as long as makes it `size` pixels thick across its own length; one that
 /// goes more down, a run across each row. It reaches half its thickness past each end, as a square
-/// of its thickness laid at each would; a segment of no length is that square.
+/// of its thickness laid at each would; a segment of no length is that square. Only the pixels of
+/// the rows from `rows.0` to `rows.1` (past the end) are given: the runs are those of the whole
+/// segment, cut to those rows, so that a segment drawn band by band is the same as drawn whole.
 fn line_runs(
     viewport: Viewport,
+    rows: (i64, i64),
     (from, to): (ScreenPoint, ScreenPoint),
     size: i64,
     mut each: impl FnMut(Run),
@@ -645,23 +652,17 @@ fn line_runs(
     } else {
         size
     };
+    let (top, bottom) = (viewport.top.max(rows.0), viewport.bottom().min(rows.1));
+    if top >= bottom {
+        return;
+    }
     let (first_along, last_along, first_aside, last_aside) = if across {
-        (
-            viewport.left,
-            viewport.right(),
-            viewport.top,
-            viewport.bottom(),
-        )
+        (viewport.left, viewport.right(), top, bottom)
     } else {
-        (
-            viewport.top,
-            viewport.bottom(),
-            viewport.left,
-            viewport.right(),
-        )
+        (top, bottom, viewport.left, viewport.right())
     };
-    let first = (along(start).floor() as i64 - size / 2).max(first_along);
-    let last = (along(end).floor() as i64 + size - size / 2 - 1).min(last_along - 1);
+    let mut first = (along(start).floor() as i64 - size / 2).max(first_along);
+    let mut last = (along(end).floor() as i64 + size - size / 2 - 1).min(last_along - 1);
     // The share of the way per pixel along, and where the runs start, a share of the way.
     let per_pixel = if span > 0.0 { 1.0 / span } else { 0.0 };
     let (offset, base, rise, deepen) = (
@@ -670,6 +671,24 @@ fn line_runs(
         aside(end) - aside(start),
         end.depth - start.depth,
     );
+    // A run down each column: only the columns whose run can reach the rows drawn are walked,
+    // found a pixel wide of where it reaches them (each run is cut to them exactly below).
+    if across && per_pixel > 0.0 {
+        let reach = (thick + 1) as f32;
+        let Some((low, high)) = shares_within(
+            base,
+            rise,
+            (first_aside as f32 - reach, last_aside as f32 + reach),
+        ) else {
+            return;
+        };
+        if low > 0.0 {
+            first = first.max((low / per_pixel - offset).floor() as i64 - 1);
+        }
+        if high < 1.0 {
+            last = last.min((high / per_pixel - offset).ceil() as i64 + 1);
+        }
+    }
     for at in first..=last {
         let share = ((at as f32 + offset) * per_pixel).clamp(0.0, 1.0);
         let middle = (base + rise * share).floor() as i64 - thick / 2;
@@ -678,12 +697,14 @@ fn line_runs(
             continue;
         }
         let (x, y) = if across { (at, low) } else { (low, at) };
+        let centre = (at as f32 + HALF, middle as f32 + thick as f32 * HALF);
         each(Run {
             x,
             y,
             count: high - low,
             across: !across,
             depth: start.depth + deepen * share,
+            middle: if across { centre } else { (centre.1, centre.0) },
         });
     }
 }
@@ -772,12 +793,27 @@ fn shaded(color: Pixel, factor: f32) -> Pixel {
     [scale(blue), scale(green), scale(red), alpha]
 }
 
-/// Writes the pixels of `run` into `pixels` (rows `stride` pixels apart) in `color`, and their
-/// depth into `depths` (those of `viewport`): where nothing nearer is drawn already when `tested`,
-/// else whatever is there.
+/// Where a pixel of the image is kept in a buffer: rows `stride` apart, the pixel `left`, `top` of
+/// the image first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Layout {
+    stride: usize,
+    left: i64,
+    top: i64,
+}
+
+impl Layout {
+    /// The place in the buffer of the pixel `x`, `y` of the image (one the buffer keeps).
+    fn at(&self, x: i64, y: i64) -> usize {
+        (y - self.top) as usize * self.stride + (x - self.left) as usize
+    }
+}
+
+/// Writes the pixels of `run` into `pixels` in `color`, and their depth into `depths`, each kept
+/// as its layout says: where nothing nearer is drawn already when `tested`, else whatever is there.
 fn write_run(
     (pixels, depths): (&mut [Pixel], &mut [f32]),
-    (stride, viewport): (usize, Viewport),
+    (pixel_at, depth_at): (Layout, Layout),
     run: Run,
     tested: bool,
     color: Pixel,
@@ -786,33 +822,43 @@ fn write_run(
     let (step, depth_step) = if run.across {
         (1, 1)
     } else {
-        (stride, viewport.width as usize)
+        (pixel_at.stride, depth_at.stride)
     };
-    let mut at = run.y as usize * stride + run.x as usize;
-    let mut depth_at = ((run.y - viewport.top) * viewport.width + run.x - viewport.left) as usize;
+    let mut at = pixel_at.at(run.x, run.y);
+    let mut depth_index = depth_at.at(run.x, run.y);
     for _ in 0..run.count {
-        if let (Some(pixel), Some(depth)) = (pixels.get_mut(at), depths.get_mut(depth_at))
+        if let (Some(pixel), Some(depth)) = (pixels.get_mut(at), depths.get_mut(depth_index))
             && (!tested || run.depth >= *depth)
         {
             *depth = run.depth;
             *pixel = color;
         }
         at += step;
-        depth_at += depth_step;
+        depth_index += depth_step;
     }
 }
 
-/// What the view draws into: the image, and the depth of each pixel of the view.
+/// What the view draws into: the pixels of the image and the depth of each pixel of the view, or
+/// those of a band of its rows alone.
 pub(crate) struct Target<'a> {
-    canvas: &'a mut Canvas,
-    /// The depth of each pixel of the viewport, rows packed top to bottom.
+    pixels: &'a mut [Pixel],
     depth: &'a mut [f32],
+    /// The whole view, in the image.
     viewport: Viewport,
+    /// The part of the view an image can be drawn on (the view within the clip of the image): a
+    /// line is cut to it whatever band is drawn.
+    within: Viewport,
+    /// The rows drawn, from the first to the one past the end: all those of `within`, or a band.
+    rows: (i64, i64),
+    pixel_at: Layout,
+    depth_at: Layout,
 }
 
 impl<'a> Target<'a> {
     /// A target of the `viewport` of `canvas`; `depth` holds a value per pixel of the viewport,
-    /// set to [`FAR`] here. `None` when the viewport is empty or not wholly in the image.
+    /// set to [`FAR`] here. `None` when the viewport is empty, not wholly in the image or wholly
+    /// out of its clip. For the tests, which draw without the bands.
+    #[cfg(test)]
     pub(crate) fn new(
         canvas: &'a mut Canvas,
         depth: &'a mut [f32],
@@ -826,31 +872,95 @@ impl<'a> Target<'a> {
         if viewport.is_empty() || !inside || depth.len() < pixels {
             return None;
         }
+        let area = (viewport.left, viewport.top, viewport.width, viewport.height);
+        let (left, top, width, height) = canvas.clip_of(area)?;
         let depth = &mut depth[..pixels];
         depth.fill(FAR);
+        let (pixels, stride) = canvas.pixels_mut();
         Some(Self {
-            canvas,
+            pixels,
             depth,
             viewport,
+            within: Viewport {
+                left,
+                top,
+                width,
+                height,
+            },
+            rows: (top, top + height),
+            pixel_at: Layout {
+                stride,
+                left: 0,
+                top: 0,
+            },
+            depth_at: Layout {
+                stride: viewport.width as usize,
+                left: viewport.left,
+                top: viewport.top,
+            },
         })
+    }
+
+    /// A target of the rows `band` of `viewport` alone, from the first to the one past the end,
+    /// whose pixels and depths are kept in `pixels` and `depth`, rows as wide as the view, the
+    /// first of the band at the row `first` there.
+    pub(crate) fn band(
+        (pixels, depth): (&'a mut [Pixel], &'a mut [f32]),
+        viewport: Viewport,
+        band: (i64, i64),
+        first: usize,
+    ) -> Self {
+        let layout = Layout {
+            stride: viewport.width as usize,
+            left: viewport.left,
+            top: band.0 - first as i64,
+        };
+        Self {
+            pixels,
+            depth,
+            viewport,
+            within: viewport,
+            rows: band,
+            pixel_at: layout,
+            depth_at: layout,
+        }
+    }
+
+    /// Paints the ground of the rows drawn, the sky of the view, with nothing in front of it.
+    pub(crate) fn ground(&mut self) {
+        let sky = Sky::of(self.viewport);
+        let (within, width) = (self.within, self.within.width as usize);
+        for row in self.rows.0..self.rows.1 {
+            let ground = to_pixel(sky.at(row as f32 + HALF));
+            let at = self.pixel_at.at(within.left, row);
+            if let Some(pixels) = self.pixels.get_mut(at..at + width) {
+                pixels.fill(ground);
+            }
+            let at = self.depth_at.at(within.left, row);
+            if let Some(depths) = self.depth.get_mut(at..at + width) {
+                depths.fill(FAR);
+            }
+        }
     }
 
     /// A square of `size` pixels around the pixel `x`, `y`, at `depth`, where nothing nearer is
     /// drawn already.
     fn plot(&mut self, x: i64, y: i64, depth: f32, color: Pixel, size: i64) {
-        let viewport = self.viewport;
+        let within = self.within;
         let (left, top) = (x - size / 2, y - size / 2);
-        let first = left.max(viewport.left);
-        let width = (left + size).min(viewport.right()) - first;
-        for row in top.max(viewport.top)..(top + size).min(viewport.bottom()) {
-            let Some((start, pixels)) = self.canvas.span_mut(row, first, width) else {
-                continue;
-            };
-            let depth_row = ((row - viewport.top) * viewport.width) as usize;
-            for (column, pixel) in (start..).zip(pixels.iter_mut()) {
-                let at = depth_row + (column - viewport.left) as usize;
-                if depth >= self.depth[at] {
-                    self.depth[at] = depth;
+        let (first, end) = (left.max(within.left), (left + size).min(within.right()));
+        if first >= end {
+            return;
+        }
+        for row in top.max(self.rows.0)..(top + size).min(self.rows.1) {
+            let (at, depth_at) = (self.pixel_at.at(first, row), self.depth_at.at(first, row));
+            for k in 0..(end - first) as usize {
+                if let (Some(pixel), Some(stored)) = (
+                    self.pixels.get_mut(at + k),
+                    self.depth.get_mut(depth_at + k),
+                ) && depth >= *stored
+                {
+                    *stored = depth;
                     *pixel = color;
                 }
             }
@@ -886,26 +996,15 @@ impl<'a> Target<'a> {
         tested: bool,
         fade: Option<&Fade>,
     ) {
-        let viewport = self.viewport;
-        let area = (viewport.left, viewport.top, viewport.width, viewport.height);
-        let Some((left, top, width, height)) = self.canvas.clip_of(area) else {
-            return;
-        };
-        let within = Viewport {
-            left,
-            top,
-            width,
-            height,
-        };
-        let (pixels, stride) = self.canvas.pixels_mut();
-        let depths = &mut *self.depth;
-        let sky = Sky::of(viewport);
+        let layouts = (self.pixel_at, self.depth_at);
+        let (pixels, depths) = (&mut *self.pixels, &mut *self.depth);
+        let sky = Sky::of(self.viewport);
         let ink = [color[0], color[1], color[2]].map(f32::from);
-        line_runs(within, ends, size, |run| {
+        line_runs(self.within, self.rows, ends, size, |run| {
             let painted = match fade {
                 None => color,
                 Some(fade) => {
-                    let middle = run.middle();
+                    let middle = run.middle;
                     let opacity = fade.opacity(middle);
                     if opacity >= 1.0 {
                         color
@@ -923,7 +1022,7 @@ impl<'a> Target<'a> {
                     }
                 }
             };
-            write_run((pixels, depths), (stride, viewport), run, tested, painted);
+            write_run((pixels, depths), layouts, run, tested, painted);
         });
     }
 
@@ -950,11 +1049,11 @@ impl<'a> Target<'a> {
             ((b.depth - a.depth) * (c.y - a.y) - (c.depth - a.depth) * (b.y - a.y)) / area;
         let depth_down =
             ((c.depth - a.depth) * (b.x - a.x) - (b.depth - a.depth) * (c.x - a.x)) / area;
-        let viewport = self.viewport;
+        let within = self.within;
         let lowest = a.y.min(b.y).min(c.y);
         let highest = a.y.max(b.y).max(c.y);
-        let first_row = ((lowest - HALF).ceil() as i64).max(viewport.top);
-        let last_row = ((highest - HALF).floor() as i64).min(viewport.bottom() - 1);
+        let first_row = ((lowest - HALF).ceil() as i64).max(self.rows.0);
+        let last_row = ((highest - HALF).floor() as i64).min(self.rows.1 - 1);
         let edges = [(a, b), (b, c), (c, a)];
         for row in first_row..=last_row {
             let centre_y = row as f32 + HALF;
@@ -975,27 +1074,139 @@ impl<'a> Target<'a> {
             if empty {
                 continue;
             }
-            let first = ((from - HALF).ceil() as i64).max(viewport.left);
-            let last = ((to - HALF).floor() as i64).min(viewport.right() - 1);
+            let first = ((from - HALF).ceil() as i64).max(within.left);
+            let last = ((to - HALF).floor() as i64).min(within.right() - 1);
             if first > last {
                 continue;
             }
-            let Some(pixels) = self.canvas.row_mut(row) else {
+            let count = (last - first + 1) as usize;
+            let (at, depth_at) = (self.pixel_at.at(first, row), self.depth_at.at(first, row));
+            let (Some(pixels), Some(depths)) = (
+                self.pixels.get_mut(at..at + count),
+                self.depth.get_mut(depth_at..depth_at + count),
+            ) else {
                 continue;
             };
-            let depth_row = ((row - viewport.top) * viewport.width) as usize;
             let mut depth = a.depth
                 + depth_across * (first as f32 + HALF - a.x)
                 + depth_down * (centre_y - a.y);
-            for column in first..=last {
-                let at = depth_row + (column - viewport.left) as usize;
-                if depth > self.depth[at] {
-                    self.depth[at] = depth;
-                    pixels[column as usize] = color;
+            for (pixel, stored) in pixels.iter_mut().zip(depths.iter_mut()) {
+                if depth > *stored {
+                    *stored = depth;
+                    *pixel = color;
                 }
                 depth += depth_across;
             }
         }
+    }
+}
+
+/// What the scene draws into: a target, which draws at once, or the marks of an image, which keep
+/// each drawing in its order, to be drawn band by band.
+pub(crate) trait Draw {
+    /// The segment from `from` to `to`, `size` pixels thick, where nothing nearer is drawn.
+    fn line(&mut self, from: ScreenPoint, to: ScreenPoint, color: Pixel, size: i64);
+    /// A line of the floor, laid over whatever is drawn.
+    fn floor_line(&mut self, stroke: &FloorStroke);
+    /// The triangle `a`, `b`, `c`, where nothing nearer is drawn.
+    fn fill_triangle(&mut self, a: ScreenPoint, b: ScreenPoint, c: ScreenPoint, color: Pixel);
+    /// A square of `size` pixels around the pixel `x`, `y`, where nothing nearer is drawn.
+    fn plot(&mut self, x: i64, y: i64, depth: f32, color: Pixel, size: i64);
+}
+
+impl Draw for Target<'_> {
+    fn line(&mut self, from: ScreenPoint, to: ScreenPoint, color: Pixel, size: i64) {
+        Target::line(self, from, to, color, size);
+    }
+
+    fn floor_line(&mut self, stroke: &FloorStroke) {
+        Target::floor_line(self, stroke);
+    }
+
+    fn fill_triangle(&mut self, a: ScreenPoint, b: ScreenPoint, c: ScreenPoint, color: Pixel) {
+        Target::fill_triangle(self, a, b, c, color);
+    }
+
+    fn plot(&mut self, x: i64, y: i64, depth: f32, color: Pixel, size: i64) {
+        Target::plot(self, x, y, depth, color, size);
+    }
+}
+
+/// One drawing of an image of the view, kept to be drawn band by band.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Mark {
+    Line {
+        ends: (ScreenPoint, ScreenPoint),
+        color: Pixel,
+        size: i64,
+    },
+    Floor(FloorStroke),
+    Triangle([ScreenPoint; 3], Pixel),
+    Dot {
+        at: (i64, i64),
+        depth: f32,
+        color: Pixel,
+        size: i64,
+    },
+}
+
+impl Mark {
+    /// The rows it can reach, the first and the last, in pixels: wide of them, never short.
+    pub(crate) fn rows(&self) -> (f32, f32) {
+        let line = |(from, to): (ScreenPoint, ScreenPoint), size: i64| {
+            // A line is at most its thickness times the square root of two thick down a column,
+            // and reaches half its thickness past its ends.
+            let reach = (2 * size + 1) as f32;
+            (from.y.min(to.y) - reach, from.y.max(to.y) + reach)
+        };
+        match self {
+            Self::Line { ends, size, .. } => line(*ends, *size),
+            Self::Floor(stroke) => line(stroke.ends, stroke.size),
+            Self::Triangle([a, b, c], _) => (a.y.min(b.y).min(c.y) - 1.0, a.y.max(b.y).max(c.y)),
+            Self::Dot { at, size, .. } => ((at.1 - size) as f32, (at.1 + size) as f32),
+        }
+    }
+
+    /// Draws it into `target`.
+    pub(crate) fn draw(&self, target: &mut Target<'_>) {
+        match *self {
+            Self::Line { ends, color, size } => target.line(ends.0, ends.1, color, size),
+            Self::Floor(stroke) => target.floor_line(&stroke),
+            Self::Triangle([a, b, c], color) => target.fill_triangle(a, b, c, color),
+            Self::Dot {
+                at,
+                depth,
+                color,
+                size,
+            } => target.plot(at.0, at.1, depth, color, size),
+        }
+    }
+}
+
+impl Draw for Vec<Mark> {
+    fn line(&mut self, from: ScreenPoint, to: ScreenPoint, color: Pixel, size: i64) {
+        self.push(Mark::Line {
+            ends: (from, to),
+            color,
+            size,
+        });
+    }
+
+    fn floor_line(&mut self, stroke: &FloorStroke) {
+        self.push(Mark::Floor(*stroke));
+    }
+
+    fn fill_triangle(&mut self, a: ScreenPoint, b: ScreenPoint, c: ScreenPoint, color: Pixel) {
+        self.push(Mark::Triangle([a, b, c], color));
+    }
+
+    fn plot(&mut self, x: i64, y: i64, depth: f32, color: Pixel, size: i64) {
+        self.push(Mark::Dot {
+            at: (x, y),
+            depth,
+            color,
+            size,
+        });
     }
 }
 
@@ -1056,7 +1267,7 @@ impl Scene {
     /// projected, cut at the edges of the view; over everything when `on_top`.
     fn segment(
         &self,
-        target: &mut Target<'_>,
+        target: &mut impl Draw,
         ends: (Vec3, Vec3),
         color: Pixel,
         size: i64,
@@ -1195,7 +1406,7 @@ impl Scene {
     }
 
     /// The outline of the cube of the entity chosen, at `at`, over everything.
-    fn chosen(&self, target: &mut Target<'_>, (at, half): (Vec3, Vec3), scale: f64) {
+    fn chosen(&self, target: &mut impl Draw, (at, half): (Vec3, Vec3), scale: f64) {
         let size = to_pixels(CHOSEN_POINTS, scale);
         for corner in 0..CORNERS {
             for bit in [1, 2, 4] {
@@ -1256,7 +1467,7 @@ impl Scene {
     /// the web editor's: on each axis a thin shaft from its centre to the base of a tip, the
     /// tip, and a tip alone on the other side; the axis `lit` (under the pointer or dragged) in
     /// yellow.
-    fn handles(&self, target: &mut Target<'_>, (at, half): (Vec3, Vec3), lit: Option<usize>) {
+    fn handles(&self, target: &mut impl Draw, (at, half): (Vec3, Vec3), lit: Option<usize>) {
         let length = self.handle_length((at, half));
         let (_, per_metre) = self.height_at(at);
         let shaft = ((2.0 * HANDLE_SHAFT_RADIUS * length * per_metre).round() as i64).max(1);
@@ -1278,7 +1489,7 @@ impl Scene {
 
     /// The tip of a handle from its base `from` to its point `to`, `radius` pixels wide at its
     /// base, over everything: the cone seen from the side, a triangle.
-    fn tip(&self, target: &mut Target<'_>, (from, to): (Vec3, Vec3), radius: f32, ink: Pixel) {
+    fn tip(&self, target: &mut impl Draw, (from, to): (Vec3, Vec3), radius: f32, ink: Pixel) {
         let (Some(base), Some(point)) = (self.screen_of(from), self.screen_of(to)) else {
             return;
         };
@@ -1320,7 +1531,7 @@ impl Scene {
 
     /// The cube of an entity at `at`, of colour `tint`: its faces turned to the eye, lit, cut at
     /// the near plane. Nothing when the eye is inside it.
-    pub(crate) fn cube(&self, target: &mut Target<'_>, (at, half): (Vec3, Vec3), tint: Pixel) {
+    pub(crate) fn cube(&self, target: &mut impl Draw, (at, half): (Vec3, Vec3), tint: Pixel) {
         let centre = self.in_view(at);
         let near = near_plane();
         let reach = half.length();
@@ -1375,7 +1586,7 @@ impl Scene {
     }
 
     /// The dot of an entity at `at`, of colour `tint`, `size` pixels.
-    fn dot(&self, target: &mut Target<'_>, at: Vec3, tint: Pixel, size: i64) {
+    fn dot(&self, target: &mut impl Draw, at: Vec3, tint: Pixel, size: i64) {
         let centre = self.in_view(at);
         if near_plane().signed_distance(centre) < 0.0 {
             return;
@@ -1508,23 +1719,73 @@ pub(crate) fn axes_seen(camera: &Camera) -> [[f32; 3]; 3] {
     })
 }
 
-/// The view in space: the buffer of depth, reserved once for the largest screen.
+/// Draws what the view of `scene` shows into `target`, `scale` pixels to the point, after its
+/// ground: the grid, the axes, every entity of `swarm` shown that has a shape as a box (a dot past
+/// [`CUBES_AT_MOST`]), the entity chosen of `shot` outlined with its axes.
+fn sketch(
+    target: &mut impl Draw,
+    scene: &Scene,
+    (scale, swarm, shot): (f64, &mut Swarm, &Shot<'_>),
+) -> Result<(), String> {
+    scene.floor(scale, |stroke| target.floor_line(stroke));
+    let extent = GRID_LINES as f32 * GRID_STEP;
+    let lift = Vec3::new(0.0, AXIS_LIFT * 2.0, 0.0);
+    let size = to_pixels(AXIS_POINTS, scale);
+    for (axis, ink) in FLOOR_AXES {
+        scene.segment(
+            target,
+            (lift - axis * extent, lift + axis * extent),
+            ink,
+            size,
+            false,
+        );
+    }
+    let as_dots = swarm.entities() > CUBES_AT_MOST;
+    let dot = to_pixels(DOT_ENTITY_POINTS, scale);
+    swarm.visit(|_, seen| {
+        if !seen.shown || !seen.kind.has_shape() {
+            return;
+        }
+        if as_dots {
+            scene.dot(target, seen.at, seen.tint.pixel(), dot);
+        } else {
+            scene.cube(target, (seen.at, seen.half), seen.tint.pixel());
+        }
+    })?;
+    if let Some(chosen) = shot.chosen {
+        scene.chosen(target, chosen, scale);
+        if shot.handles {
+            scene.handles(target, chosen, shot.lit);
+        }
+    }
+    Ok(())
+}
+
+/// The view in space: what it draws is kept as marks, then drawn on several cores, a band of its
+/// rows to each ([`Bands`]); the last image drawn is kept there, to be laid again.
 pub(crate) struct Space {
-    depth: Vec<f32>,
+    bands: Bands,
 }
 
 impl Space {
-    /// A view whose buffer of depth holds `largest_pixels` pixels. Off the image.
+    /// A view of at most `largest_pixels` pixels (the largest screen), drawn on as many threads
+    /// as the machine has cores, within the bound of the theme. Off the images: it allocates and
+    /// starts the threads.
     pub(crate) fn new(largest_pixels: usize) -> Self {
+        Self::with_threads(largest_pixels, crate::bands::threads())
+    }
+
+    /// The same, drawn on `threads` threads (the one that draws among them).
+    pub(crate) fn with_threads(largest_pixels: usize, threads: usize) -> Self {
         Self {
-            depth: Vec::with_capacity(largest_pixels),
+            bands: Bands::new(largest_pixels, threads),
         }
     }
 
     /// Draws the world of `swarm` into the `viewport` of `canvas`, `scale` pixels to the point:
     /// the sky, the grid, the axes, every entity shown that has a shape as a box (a dot past
-    /// [`CUBES_AT_MOST`]), the entity chosen outlined with its axes, the tripod of the axes and
-    /// the readout of the camera. No allocation: the buffer of depth is within its storage.
+    /// [`CUBES_AT_MOST`]), the entity chosen outlined with its axes. No allocation once the marks
+    /// of a first image and the bands of the largest view are reserved.
     pub(crate) fn draw(
         &mut self,
         canvas: &mut Canvas,
@@ -1533,57 +1794,22 @@ impl Space {
         swarm: &mut Swarm,
         shot: &Shot<'_>,
     ) -> Result<(), String> {
-        let pixels = usize::try_from(viewport.width.max(0) * viewport.height.max(0)).unwrap_or(0);
-        // Within the storage reserved for the largest screen: no allocation.
-        if self.depth.len() < pixels {
-            self.depth.resize(pixels, FAR);
-        }
-        sky(canvas, viewport);
-        let scene = Scene::new(shot.camera, viewport, shot.towards_light);
-        let Some(mut target) = Target::new(canvas, &mut self.depth, viewport) else {
+        let inside = viewport.left >= 0
+            && viewport.top >= 0
+            && viewport.right() <= i64::from(canvas.width())
+            && viewport.bottom() <= i64::from(canvas.height());
+        if viewport.is_empty() || !inside {
             return Ok(());
-        };
-        scene.floor(scale, |stroke| target.floor_line(stroke));
-        let extent = GRID_LINES as f32 * GRID_STEP;
-        let lift = Vec3::new(0.0, AXIS_LIFT * 2.0, 0.0);
-        let size = to_pixels(AXIS_POINTS, scale);
-        for (axis, ink) in FLOOR_AXES {
-            scene.segment(
-                &mut target,
-                (lift - axis * extent, lift + axis * extent),
-                ink,
-                size,
-                false,
-            );
         }
-        let as_dots = swarm.entities() > CUBES_AT_MOST;
-        let dot = to_pixels(DOT_ENTITY_POINTS, scale);
-        swarm.visit(|_, seen| {
-            if !seen.shown || !seen.kind.has_shape() {
-                return;
-            }
-            if as_dots {
-                scene.dot(&mut target, seen.at, seen.tint.pixel(), dot);
-            } else {
-                scene.cube(&mut target, (seen.at, seen.half), seen.tint.pixel());
-            }
-        })?;
-        if let Some(chosen) = shot.chosen {
-            scene.chosen(&mut target, chosen, scale);
-            if shot.handles {
-                scene.handles(&mut target, chosen, shot.lit);
-            }
-        }
-        Ok(())
+        let scene = Scene::new(shot.camera, viewport, shot.towards_light);
+        sketch(self.bands.marks(), &scene, (scale, swarm, shot))?;
+        self.bands.draw(viewport, canvas)
     }
-}
 
-/// Paints the sky of the view: a gradient from its top to its horizon, row by row.
-fn sky(canvas: &mut Canvas, viewport: Viewport) {
-    let sky = Sky::of(viewport);
-    for row in viewport.top..viewport.bottom() {
-        let ground = to_pixel(sky.at(row as f32 + HALF));
-        canvas.fill(viewport.left, row, viewport.width, 1, ground);
+    /// Lays the last image of the view drawn into `canvas` again, where it was drawn: an image for
+    /// the interface alone draws no view.
+    pub(crate) fn lay_kept(&self, canvas: &mut Canvas) {
+        self.bands.lay(canvas);
     }
 }
 
@@ -2151,7 +2377,7 @@ mod tests {
     fn writes(view: Viewport, strokes: &[((ScreenPoint, ScreenPoint), i64)]) -> Vec<u32> {
         let mut writes = vec![0_u32; (view.width * view.height) as usize];
         for (ends, size) in strokes {
-            line_runs(view, *ends, *size, |run| {
+            line_runs(view, (view.top, view.bottom()), *ends, *size, |run| {
                 for k in 0..run.count {
                     let (x, y) = if run.across {
                         (run.x + k, run.y)
@@ -2182,7 +2408,7 @@ mod tests {
             // Every column (or row) it crosses holds a run as thick as the line across its
             // length: the size times its length over its run along.
             let mut runs = 0;
-            line_runs(VIEW, ends, size, |run| {
+            line_runs(VIEW, (VIEW.top, VIEW.bottom()), ends, size, |run| {
                 runs += 1;
                 let edge = if run.across {
                     run.x == VIEW.left || run.x + run.count == VIEW.right()
@@ -2272,7 +2498,10 @@ mod tests {
         let blank = || {
             let mut image = Canvas::with_capacity(pixels);
             image.resize(view.width as u32, view.height as u32);
-            sky(&mut image, view);
+            let mut depth = vec![FAR; pixels];
+            if let Some(mut target) = Target::new(&mut image, &mut depth, view) {
+                target.ground();
+            }
             image
         };
         let (mut floor, ground) = (blank(), blank());
@@ -2392,6 +2621,64 @@ mod tests {
             }
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
+    }
+
+    #[test]
+    fn the_view_drawn_in_bands_on_several_threads_is_the_view_drawn_whole_pixel_for_pixel() {
+        // A view whose height is no multiple of its bands, off the corner of its image.
+        let view = Viewport {
+            left: 7,
+            top: 5,
+            width: 300,
+            height: 211,
+        };
+        let (width, height) = (320_u32, 230_u32);
+        let pixels = (width * height) as usize;
+        let mut swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(message) => panic!("{message}"),
+        };
+        let mut low = Camera::START;
+        low.turn(0.3, -0.33);
+        let mut above = Camera::START;
+        above.turn(-0.8, 0.5);
+        let mut spaces = [2, 3, 5].map(|threads| Space::with_threads(pixels, threads));
+        for camera in [Camera::START, low, above] {
+            let shot = Shot {
+                camera: &camera,
+                chosen: Some((TARGET, Vec3::splat(CUBE_HALF))),
+                towards_light: None,
+                handles: true,
+                lit: Some(2),
+            };
+            let blank = || {
+                let mut image = Canvas::with_capacity(pixels);
+                image.resize(width, height);
+                image
+            };
+            // Drawn whole, at once, on this thread.
+            let mut whole = blank();
+            let mut depth = vec![FAR; pixels];
+            let Some(mut target) = Target::new(&mut whole, &mut depth, view) else {
+                panic!("the view is within the image");
+            };
+            target.ground();
+            let scene = Scene::new(&camera, view, None);
+            if let Err(message) = sketch(&mut target, &scene, (2.0, &mut swarm, &shot)) {
+                panic!("{message}");
+            }
+            for space in &mut spaces {
+                let mut banded = blank();
+                if let Err(message) = space.draw(&mut banded, view, 2.0, &mut swarm, &shot) {
+                    panic!("{message}");
+                }
+                assert!(banded.bytes() == whole.bytes(), "{camera:?}");
+                // Laid again, the same.
+                let mut again = blank();
+                space.lay_kept(&mut again);
+                assert!(again.bytes() == whole.bytes(), "{camera:?}: laid again");
+            }
+        }
     }
 
     #[test]

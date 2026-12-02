@@ -1290,6 +1290,8 @@ pub(crate) enum Action {
     Sort(bool),
     /// The window of settings opened, or closed.
     Settings(bool),
+    /// The window in the full screen of the system, or out of it.
+    FullScreen(bool),
     /// A window of the editor opened, or closed.
     Window(WindowKind, bool),
     /// A module of the engine, by its place, switched on or off.
@@ -1397,6 +1399,7 @@ impl Action {
             Self::Sort(on) => ("preview.sort.set", switch(on)),
             Self::Settings(true) => ("preview.settings.open", none()),
             Self::Settings(false) => ("preview.settings.close", none()),
+            Self::FullScreen(on) => ("preview.fullscreen.set", switch(on)),
             Self::Window(kind, open) => (
                 "preview.window.set",
                 Box::new(WindowArgs {
@@ -1446,6 +1449,7 @@ impl Action {
             Self::Folder(_) | Self::FolderBranch(..) => Label::ChooseFolder,
             Self::Sort(_) => Label::SortFolders,
             Self::Settings(_) => Label::SetTitle,
+            Self::FullScreen(_) => Label::FullScreen,
             Self::Window(kind, _) => window_row(kind),
             Self::Module(..) => Label::ModulesTitle,
             Self::LogFilter(..) => Label::LogFilterHelp,
