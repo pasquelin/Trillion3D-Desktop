@@ -192,6 +192,51 @@ fn typing_a_number_then_enter_gives_it() {
 }
 
 #[test]
+fn a_field_required_left_empty_shows_no_refusal_until_the_person_typed_in_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(10, 10, 200, look.control);
+    let inside = (40.0, 20.0);
+    let drawn = |field: &mut TextField| {
+        let mut window = canvas(240, 60);
+        field.draw(&mut window, &text, &look, rect, "");
+        window
+    };
+    let play = |field: &mut TextField, events: &[Event<'_>]| {
+        for event in events {
+            let _ = field.event(*event, rect, &look, &text);
+        }
+    };
+    let focus = [Event::Down(inside, NONE), Event::Up(inside, NONE)];
+    let typed = [Event::Text("a"), Event::Key(Key::Backspace, NONE)];
+    // Never touched, with the focus or without: drawn as an ordinary field.
+    for events in [&[][..], &focus[..]] {
+        let (mut plain, mut required) = (
+            TextField::new(FieldKind::Text, "", 64),
+            TextField::new(FieldKind::Text, "", 64),
+        );
+        required.alert = true;
+        play(&mut plain, events);
+        play(&mut required, events);
+        assert!(
+            drawn(&mut required).bytes() == drawn(&mut plain).bytes(),
+            "untouched, focused: {}",
+            !events.is_empty()
+        );
+    }
+    // Typed in, then left empty: refused.
+    let (mut plain, mut required) = (
+        TextField::new(FieldKind::Text, "", 64),
+        TextField::new(FieldKind::Text, "", 64),
+    );
+    required.alert = true;
+    for field in [&mut plain, &mut required] {
+        play(field, &focus);
+        play(field, &typed);
+    }
+    assert!(drawn(&mut required).bytes() != drawn(&mut plain).bytes());
+}
+
+#[test]
 fn a_field_given_the_focus_back_selects_all_its_text_and_typing_replaces_it() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = Rect::new(10, 10, 200, look.control);

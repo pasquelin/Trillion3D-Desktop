@@ -1513,10 +1513,18 @@ fn a_form_bounds_its_numbers_takes_the_default_for_a_value_of_another_kind_and_s
             FormIntent::None
         );
     }
-    // The name required is empty: its field shows it.
+    // The name required is empty: its field says nothing while the person has not typed in it,
+    // and shows it once typed in and left empty.
+    let name = form_line(&look, 2).control;
     let mut drawn = canvas(400, 200);
     form.draw(&mut drawn, (&text, &look), rect, &fields);
-    let name = form_line(&look, 2).control;
+    assert_ne!(drawn.pixel(name.x + name.w / 2, name.y), Some(look.danger));
+    let typed = [Event::Text("a"), Event::Key(Key::Backspace, NONE)];
+    for event in click(center(name)).into_iter().chain(typed) {
+        let _ = form.event_form(event, (&text, &look), rect, &fields);
+    }
+    let _ = form.event_form(Event::FocusLost, (&text, &look), rect, &fields);
+    form.draw(&mut drawn, (&text, &look), rect, &fields);
     assert_eq!(drawn.pixel(name.x + name.w / 2, name.y), Some(look.danger));
 }
 
