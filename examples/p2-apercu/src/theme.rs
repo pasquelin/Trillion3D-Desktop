@@ -105,6 +105,15 @@ pub(crate) const STATUS_SPACES: (f64, f64, f64, f64) = (14.0, 6.0, 12.0, 6.0);
 /// scene, and between a glyph and its words (the glyph of the scene, the mark of a scene not
 /// saved).
 pub(crate) const HEADER_SPACES: (f64, f64) = (12.0, 4.0);
+/// The readout of the header: the share of the budget of the screen (its period) the work of an
+/// image takes from which the readout is written in the colour of a warning, and past which (the
+/// screen waits for the image) in the colour of a refusal.
+pub(crate) const READOUT_NEAR_BUDGET: f64 = 0.8;
+pub(crate) const READOUT_OVER_BUDGET: f64 = 1.0;
+/// An image presented more than this many periods of the screen after the one before is late
+/// (the screen showed the one before again), in the status bar.
+pub(crate) const READOUT_LATE_PERIODS: f64 = 1.5;
+
 /// The space inside a panel, and at the sides of a bar.
 pub(crate) const INSET: f64 = 8.0;
 /// The room the title of a window other than the main one keeps clear at each end of its bar, in

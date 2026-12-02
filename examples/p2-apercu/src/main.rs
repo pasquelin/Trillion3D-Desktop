@@ -69,6 +69,9 @@ mod panes;
 mod picker;
 #[cfg(target_os = "macos")]
 mod presenter;
+// The readout of the engine: the power left, in the header and the status bar.
+#[cfg(target_os = "macos")]
+mod readout;
 #[cfg(target_os = "macos")]
 mod sample_data;
 // The menu of a right click on a row of the tree of the scene.
