@@ -1063,6 +1063,32 @@ fn a_sink_that_panics_as_it_opens_is_not_said_active() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// An active sink of the hint panics as it closes, the setting turned off: the session is said
+/// absent, as the setting asks, never left active; the worker of service survives.
+#[test]
+fn a_sink_that_panics_as_the_setting_closes_it_is_not_said_active() {
+    within(|| {
+        let mut config = with_hint(0, 1);
+        let (scheduler, bodies) = counted(&config)?;
+        let opened = Arc::new(AtomicBool::new(false));
+        scheduler.set_perf_hint(FaultySink::new(&opened, false, true));
+        assert!(
+            until(|| scheduler.status().perf_hint == PerfHintState::Active),
+            "the sink never opened"
+        );
+        config.perf_hint = false;
+        scheduler.apply(&config, &one_level(8))?;
+        assert!(
+            until(|| scheduler.status().perf_hint == PerfHintState::Absent),
+            "a sink that panicked as the setting closed it is said {:?}",
+            scheduler.status().perf_hint
+        );
+        assert!(bodies.none_ended(), "the worker of service ended");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
 /// What a wait asked from the code of the application on the worker of service answered.
 type Answer = Arc<Mutex<Option<TaskError>>>;
 

@@ -208,8 +208,13 @@ fn serve_session(shared: &Shared, session: &mut PerfHintSession) {
                 state = session.sink.open(&threads, period);
             }
         } else if !wanted && state == PerfHintState::Active {
-            session.sink.close();
+            // Said absent before the sink is called, as the setting asks: a panic of its
+            // `close` never leaves the session said active.
             state = PerfHintState::Absent;
+            shared
+                .perf_hint_state
+                .store(state.to_u8(), Ordering::Release);
+            session.sink.close();
         }
         shared
             .perf_hint_state
