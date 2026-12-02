@@ -209,9 +209,6 @@ pub(crate) enum Gesture {
     ResetShortcut(Action),
     /// Drags across the square of the picker of a colour open in its window.
     DragPicker,
-    /// Walks down the list open of the field of a file of this place to its foot with the arrow,
-    /// and takes it with Enter: « Parcourir… ».
-    BrowseAsset(u8),
     /// Presses this key in the window of the picker of a colour open.
     PickerKey(Key),
     /// The button of the system that closes the window of the picker of a colour.
@@ -1003,7 +1000,7 @@ impl SelfTest {
                 Expect::Panel(PanelId::Quality, true),
             ),
             // A list of a panel opens in a window of its own; a line chosen in it is written by
-            // the command of the settings; the files of the sky of the scene, the same.
+            // the command of the settings.
             step(
                 Gesture::ClickPiece(Hit::List(1)),
                 Expect::Surface(Some(Owner::List(1))),
@@ -1012,8 +1009,7 @@ impl SelfTest {
                 Gesture::ChooseInSurface(2),
                 Expect::Played("preview.setting.set"),
             ),
-            // The list gives the keys back at Escape; then nothing chosen: the details of the
-            // scene show its sky.
+            // The list gives the keys back at Escape; then nothing chosen.
             step(key(KeyCode::Escape), Expect::Surface(None)),
             step(
                 key(KeyCode::Escape),
@@ -1024,53 +1020,49 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::Properties, true)),
                 Expect::Panel(PanelId::Quality, false),
             ),
-            step(
-                Gesture::ClickPiece(Hit::Asset(0)),
-                Expect::Surface(Some(Owner::Asset(0))),
-            ),
-            step(key(KeyCode::Escape), Expect::Surface(None)),
-            // « Parcourir… » at the foot of its list asks the system's box of files; the file
-            // chosen, the engine does not take yet: the log says so.
-            step(
-                Gesture::ClickPiece(Hit::Asset(0)),
-                Expect::Surface(Some(Owner::Asset(0))),
-            ),
-            step(Gesture::BrowseAsset(0), Expect::Picking(true)),
-            step(Gesture::FileBox(Some("Skies/dawn.hdr")), Expect::Refused),
+            // The game mode applies nothing yet: its lines are greyed, played by nothing.
             step(
                 Gesture::Click(Action::Panel(PanelId::GameMode, true)),
                 Expect::Panel(PanelId::GameMode, true),
             ),
-            // The view of the game: its list opens, a line chosen in it is kept.
             step(
                 Gesture::ClickPiece(Hit::List(GAME_VIEW)),
-                Expect::Surface(Some(Owner::List(GAME_VIEW))),
+                Expect::Surface(None),
             ),
-            step(Gesture::ChooseInSurface(1), Expect::List(GAME_VIEW, 1)),
-            // Closed with the focus, Down and Up change its value without opening it.
-            step(key(KeyCode::ArrowDown), Expect::List(GAME_VIEW, 2)),
-            step(key(KeyCode::ArrowUp), Expect::List(GAME_VIEW, 1)),
-            // A list open is closed by a press away in the view, and when the application passes
-            // to the background.
-            step(
-                Gesture::ClickPiece(Hit::List(GAME_VIEW)),
-                Expect::Surface(Some(Owner::List(GAME_VIEW))),
-            ),
-            step(
-                Gesture::Point(Target::Away),
-                Expect::Surface(Some(Owner::List(GAME_VIEW))),
-            ),
-            step(Gesture::Press, Expect::Surface(None)),
-            step(Gesture::Release, Expect::Surface(None)),
-            step(
-                Gesture::ClickPiece(Hit::List(GAME_VIEW)),
-                Expect::Surface(Some(Owner::List(GAME_VIEW))),
-            ),
-            step(Gesture::Leave, Expect::Surface(None)),
             step(
                 Gesture::Click(Action::Panel(PanelId::Properties, true)),
                 Expect::Panel(PanelId::GameMode, false),
             ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Generation, true)),
+                Expect::Panel(PanelId::Generation, true),
+            ),
+            // The family of the generation: its list opens, a line chosen in it is kept.
+            step(
+                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Expect::Surface(Some(Owner::List(GEN_FAMILY))),
+            ),
+            step(Gesture::ChooseInSurface(1), Expect::List(GEN_FAMILY, 1)),
+            // Closed with the focus, Down and Up change its value without opening it.
+            step(key(KeyCode::ArrowDown), Expect::List(GEN_FAMILY, 2)),
+            step(key(KeyCode::ArrowUp), Expect::List(GEN_FAMILY, 1)),
+            // A list open is closed by a press away in the view, and when the application passes
+            // to the background.
+            step(
+                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Expect::Surface(Some(Owner::List(GEN_FAMILY))),
+            ),
+            step(
+                Gesture::Point(Target::Away),
+                Expect::Surface(Some(Owner::List(GEN_FAMILY))),
+            ),
+            step(Gesture::Press, Expect::Surface(None)),
+            step(Gesture::Release, Expect::Surface(None)),
+            step(
+                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Expect::Surface(Some(Owner::List(GEN_FAMILY))),
+            ),
+            step(Gesture::Leave, Expect::Surface(None)),
             // The order of the tree, in the menu of the bar of the tree: one chosen is kept;
             // Escape closes the menu.
             step(
@@ -1224,17 +1216,17 @@ impl SelfTest {
             step(command(KeyCode::KeyZ), Expect::Played("preview.edit.undo")),
             // A list open closes at a press on its own field, and does not open again; a press
             // elsewhere closes it and acts there (the drawer of the content browser). The list of
-            // the view of the game, its panel shown for it, then the details again.
+            // the family of the generation, its panel shown for it, then the things to place again.
             step(
-                Gesture::Click(Action::Panel(PanelId::GameMode, true)),
-                Expect::Panel(PanelId::GameMode, true),
+                Gesture::Click(Action::Panel(PanelId::Generation, true)),
+                Expect::Panel(PanelId::Generation, true),
             ),
             step(
-                Gesture::ClickPiece(Hit::List(GAME_VIEW)),
-                Expect::Surface(Some(Owner::List(GAME_VIEW))),
+                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Expect::Surface(Some(Owner::List(GEN_FAMILY))),
             ),
             step(
-                Gesture::ClickPiece(Hit::List(GAME_VIEW)),
+                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
                 Expect::Surface(None),
             ),
             step(
@@ -1243,8 +1235,8 @@ impl SelfTest {
             ),
             step(Gesture::ClickPiece(Hit::Project), Expect::Surface(None)),
             step(
-                Gesture::ClickPiece(Hit::List(GAME_VIEW)),
-                Expect::Surface(Some(Owner::List(GAME_VIEW))),
+                Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
+                Expect::Surface(Some(Owner::List(GEN_FAMILY))),
             ),
             step(
                 Gesture::Click(Action::Panel(PanelId::Files, false)),
@@ -1256,8 +1248,8 @@ impl SelfTest {
                 Expect::Panel(PanelId::Files, true),
             ),
             step(
-                Gesture::Click(Action::Panel(PanelId::Properties, true)),
-                Expect::Panel(PanelId::GameMode, false),
+                Gesture::Click(Action::Panel(PanelId::Palette, true)),
+                Expect::Panel(PanelId::Palette, true),
             ),
             // The faces of the status bar: the generations and the activity open their flyout
             // over the bar, in a window of its own; Escape closes it; a press on the face again

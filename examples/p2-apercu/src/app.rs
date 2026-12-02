@@ -4615,7 +4615,7 @@ impl Running {
                 .lists
                 .get(usize::from(place))
                 .map_or(Cursor::Default, widgets::Select::cursor),
-            Hit::Inert(_) | Hit::Refused(_) => Cursor::NotAllowed,
+            Hit::Inert(_) | Hit::Unbuilt(..) | Hit::Refused(_) => Cursor::NotAllowed,
             // A name read: the arrow, as the column of names of the web.
             Hit::Name(_) | Hit::Scene | Hit::Head(_) => Cursor::Default,
             Hit::Act(_)
@@ -6744,21 +6744,6 @@ impl App {
                 }
                 Ok(())
             }
-            Gesture::BrowseAsset(place) => {
-                let running = self.running.as_mut().ok_or("no window")?;
-                if running.focus != Some(Hit::Asset(place)) {
-                    return Err("the field of a file has not the focus".to_owned());
-                }
-                let files = crate::sample_data::ASSET_FILES
-                    .get(usize::from(place))
-                    .map_or(0, |files| files.len());
-                let mods = widgets::Mods::NONE;
-                for _ in 0..=files {
-                    running.give_focused(widgets::Event::Key(widgets::Key::Down, mods));
-                }
-                running.give_focused(widgets::Event::Key(widgets::Key::Enter, mods));
-                Ok(())
-            }
             Gesture::PickerKey(key) => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 if running.picker.is_none() {
@@ -7610,6 +7595,8 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
         Hit::Project => (Label::ProjectSwitchHint, None, None),
         Hit::Act(action) => (action.label(), command::shortcut(action), None),
         Hit::Inert(_) => (Label::NotYet, None, None),
+        // A line greyed: why first, then what the setting does.
+        Hit::Unbuilt(_, help) => (Label::NotYet, None, help),
         // Its word follows what a click does; what folds or opens, as the panel says.
         Hit::FoldAll(panel, folding) => (
             if folding {
@@ -7674,6 +7661,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Home
         | Hit::Status(_)
         | Hit::Inert(_)
+        | Hit::Unbuilt(..)
         | Hit::Refused(_)
         | Hit::Scene
         | Hit::Head(_)

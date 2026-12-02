@@ -460,16 +460,29 @@ impl Form {
             }
             if field.unbuilt {
                 // Greyed as what cannot be played, its control and its end: its name stays read.
-                let end = line.actions.right();
-                let span = Rect::new(
-                    line.control.x,
-                    line.control.y,
-                    end - line.control.x,
-                    line.control.h,
-                );
-                paint::grey(canvas, look, span, look.panel);
+                line.grey(canvas, look, look.panel);
             }
         }
         canvas.restore(before);
+    }
+
+    /// The lines in view of the form at `rect` scrolled by `offset` of `fields`, whole (from the
+    /// name to the end of the actions), each cut to `rect`: the field's index and its line.
+    pub(crate) fn lines_seen<'s>(
+        &'s self,
+        look: &'s Look,
+        (rect, offset): (Rect, i64),
+        fields: &'s [FormField<'_>],
+    ) -> impl Iterator<Item = (usize, Rect)> + 's {
+        let rows = self.rows(look, (rect, offset), fields);
+        rows.seen().map(move |index| {
+            let whole = Self::line(look, &rows, index).whole();
+            let top = whole.y.max(rect.y);
+            let bottom = whole.bottom().min(rect.bottom());
+            (
+                index,
+                Rect::new(whole.x, top, whole.w, (bottom - top).max(0)),
+            )
+        })
     }
 }

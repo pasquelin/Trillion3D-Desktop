@@ -175,6 +175,10 @@ pub(crate) enum Hit {
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
+    /// A whole line of property the preview cannot apply yet (`unbuilt`): greyed, played by
+    /// nothing; its tooltip says so first, then what the setting does, when the line has words for
+    /// it. Its number tells it from the others.
+    Unbuilt(u32, Option<Label>),
     /// The name of a line of property cut in its column: it does nothing; its tooltip is its
     /// whole name.
     Name(Label),
@@ -343,9 +347,14 @@ impl Ui {
     pub(crate) fn first_inert(&self) -> Option<Rect> {
         self.under
             .iter()
-            .filter(|(_, hit)| matches!(hit, Hit::Inert(_)))
+            .filter(|(_, hit)| matches!(hit, Hit::Inert(_) | Hit::Unbuilt(..)))
             .map(|(rect, _)| *rect)
-            .find(|rect| matches!(self.at(rect.middle()), Some(Hit::Inert(_))))
+            .find(|rect| {
+                matches!(
+                    self.at(rect.middle()),
+                    Some(Hit::Inert(_) | Hit::Unbuilt(..))
+                )
+            })
     }
 
     /// How the piece `hit` looks now.
@@ -583,6 +592,13 @@ impl Paint<'_> {
     pub(crate) fn note_inert(&mut self, rect: Rect) {
         let number = u32::try_from((rect.x << 16) ^ rect.y).unwrap_or_default();
         self.note(rect, Hit::Inert(number));
+    }
+
+    /// Notes the whole line at `rect` as one the preview cannot apply yet (`unbuilt`), `help` what
+    /// the setting does: greyed by its caller, it still takes the pointer for its tooltip.
+    pub(crate) fn note_unbuilt(&mut self, rect: Rect, help: Option<Label>) {
+        let number = u32::try_from((rect.x << 16) ^ rect.y).unwrap_or_default();
+        self.note(rect, Hit::Unbuilt(number, help));
     }
 
     /// The ground of the frame at `rect` (a bar, a rail): the component of a ground.

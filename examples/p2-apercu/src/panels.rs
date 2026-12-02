@@ -545,6 +545,7 @@ pub(crate) fn quality(
         filter: "",
         title_holds: true,
         headed: false,
+        section: QUALITY_SECTIONS[0],
         columns: false,
     };
     for (section, title) in (0..).zip(QUALITY_SECTIONS) {
@@ -998,32 +999,113 @@ fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
     })
 }
 
-/// The lines drawn outside a form that the preview cannot apply yet (`unbuilt`): their panel,
-/// their section, their name. Drawn greyed at their place, their tooltip saying so.
-const UNBUILT_LINES: [(PanelId, Label, Label); 6] = [
-    (PanelId::Properties, Label::SectionScene, Label::FieldFile),
+/// A line drawn outside a form that the preview cannot apply yet (`unbuilt`): its panel, its
+/// section, its name, and what the setting does, when the line has words for it.
+type UnbuiltLine = (PanelId, Label, Label, Option<Label>);
+
+/// The lines drawn outside a form that the preview cannot apply yet (`unbuilt`): a setting is
+/// applied only when changing it has an effect in the preview today. A line of a list, a file or
+/// a colour here is drawn greyed at its place and played by nothing, its tooltip saying so first,
+/// then what the setting does; the others are greyed by their own control.
+const UNBUILT_LINES: [UnbuiltLine; 18] = [
+    (
+        PanelId::Properties,
+        Label::SectionScene,
+        Label::FieldFile,
+        None,
+    ),
+    (
+        PanelId::Properties,
+        Label::SectionBackground,
+        Label::FieldBackground,
+        None,
+    ),
+    (
+        PanelId::Properties,
+        Label::SectionBackground,
+        Label::FieldSky,
+        None,
+    ),
+    (
+        PanelId::Properties,
+        Label::SectionBackground,
+        Label::FieldBackgroundColour,
+        None,
+    ),
     (
         PanelId::Properties,
         Label::SectionTransform,
         Label::FieldRotation,
+        None,
     ),
     (
         PanelId::Properties,
         Label::SectionTransform,
         Label::FieldScale,
+        None,
     ),
     (
         PanelId::Properties,
         Label::SectionMotion,
         Label::FieldVelocity,
+        None,
+    ),
+    (
+        PanelId::Quality,
+        Label::RowQualityPreset,
+        Label::QualityScope,
+        None,
     ),
     (
         PanelId::Quality,
         Label::RowQualityPreset,
         Label::QualityBenchmark,
+        None,
     ),
-    (PanelId::GameMode, Label::GmProject, Label::GmSave),
+    (
+        PanelId::Quality,
+        Label::QualityResolution,
+        Label::QualityMode,
+        None,
+    ),
+    (
+        PanelId::GameMode,
+        Label::GmProject,
+        Label::GmStartScene,
+        None,
+    ),
+    (PanelId::GameMode, Label::GmProject, Label::GmAvatar, None),
+    (PanelId::GameMode, Label::GmProject, Label::GmView, None),
+    (
+        PanelId::GameMode,
+        Label::GmProject,
+        Label::GmInterface,
+        None,
+    ),
+    (
+        PanelId::GameMode,
+        Label::GmProject,
+        Label::GmControls,
+        Some(Label::GameControlsHelp),
+    ),
+    (PanelId::GameMode, Label::GmProject, Label::GmSave, None),
+    (PanelId::GameMode, Label::GmThisScene, Label::GmView, None),
+    (
+        PanelId::GameMode,
+        Label::GmThisScene,
+        Label::GmInterface,
+        None,
+    ),
 ];
+
+/// Whether the line `name` of the section `section` of `panel` is one the preview cannot apply
+/// yet (`unbuilt`), and then what the setting does, when the line has words for it.
+fn unbuilt_line(panel: PanelId, section: Label, name: Label) -> Option<Option<Label>> {
+    UNBUILT_LINES
+        .iter()
+        .find(|(at, within, named, _)| *at == panel && *within == section && *named == name)
+        .map(|(.., help)| *help)
+}
 
 /// Every field the preview shows but cannot apply yet (`unbuilt`), in `language`: its panel, its
 /// section, its name; the lines of the forms first, then the others.
@@ -1036,9 +1118,9 @@ pub(crate) fn unbuilt_fields(
             section.map(|(panel, title, _)| (panel, title.text(language), name.text(language)))
         })
     });
-    let lines = UNBUILT_LINES
-        .iter()
-        .map(move |(panel, section, name)| (*panel, section.text(language), name.text(language)));
+    let lines = UNBUILT_LINES.iter().map(move |(panel, section, name, _)| {
+        (*panel, section.text(language), name.text(language))
+    });
     forms.chain(lines)
 }
 
@@ -1079,24 +1161,38 @@ fn form_height(paint: &Paint<'_>, place: u8) -> i64 {
 /// Draws the form of place `place` in `block`, its lines scrolled up by `offset` (those above the
 /// block are not drawn); the block takes the pointer and the keys.
 fn form(paint: &mut Paint<'_>, block: Rect, place: u8, offset: i64) {
-    // A form the preview cannot apply yet (`unbuilt`) takes nothing: its tooltip says so.
-    if form_section(place).is_some_and(|(_, _, unbuilt)| unbuilt) {
-        paint.note_inert(block);
-    } else {
-        paint.note(block, Hit::Form(place));
-    }
     let (fields, count) = form_fields(place, paint.language);
+    let fields = &fields[..count];
     let look = paint.inputs.look;
     if let Some(kept) = paint.inputs.form_offsets.get_mut(usize::from(place)) {
         *kept = offset;
     }
-    if let Some(form) = paint.inputs.forms.get_mut(usize::from(place)) {
-        form.draw(
-            paint.canvas,
-            (paint.text, &look),
-            (block.control(), offset),
-            &fields[..count],
-        );
+    let Some(form) = paint.inputs.forms.get_mut(usize::from(place)) else {
+        return;
+    };
+    form.draw(
+        paint.canvas,
+        (paint.text, &look),
+        (block.control(), offset),
+        fields,
+    );
+    // A form the preview cannot apply yet (`unbuilt`) takes nothing: each of its lines says so in
+    // its own tooltip.
+    if !form_section(place).is_some_and(|(_, _, unbuilt)| unbuilt) {
+        paint.note(block, Hit::Form(place));
+        return;
+    }
+    let mut seen = [Rect::default(); FORM_FIELDS_MOST];
+    let mut count = 0;
+    for ((_, line), slot) in form
+        .lines_seen(&look, (block.control(), offset), fields)
+        .zip(seen.iter_mut())
+    {
+        *slot = Rect::new(line.x, line.y, line.w, line.h);
+        count += 1;
+    }
+    for line in &seen[..count] {
+        paint.note_unbuilt(*line, None);
     }
 }
 
@@ -1144,6 +1240,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
         filter: "",
         title_holds: true,
         headed: false,
+        section: GENERATION_SECTIONS[0],
         columns: false,
     };
     for (section, title) in (0..).zip(GENERATION_SECTIONS) {
@@ -1250,6 +1347,7 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
         filter: "",
         title_holds: true,
         headed: false,
+        section: Label::GmProject,
         // Its project holds files: the scene it starts on, the avatar, the interface, the keys.
         columns: true,
     };
@@ -1978,6 +2076,7 @@ pub(crate) fn details(
         filter: &session.editor.filters[2],
         title_holds: false,
         headed: false,
+        section: Label::SectionScene,
         columns: false,
     };
     let chosen = session
@@ -2169,6 +2268,8 @@ struct Lines<'f> {
     title_holds: bool,
     /// Whether a head of a section was laid already (a rule goes above the next).
     headed: bool,
+    /// The title of the section laid last.
+    section: Label,
     /// Whether a line of the panel holds a file: every chooser then keeps the columns of its glyph
     /// and of its tools ([`crate::widgets::ChooserColumns`]).
     columns: bool,
@@ -2188,6 +2289,7 @@ impl Lines<'_> {
             return false;
         }
         self.title_holds = holds(paint.word(title), self.filter);
+        self.section = title;
         let first = !self.headed;
         self.headed = true;
         // A head scrolled above the top of the panel is passed, not drawn.
@@ -2300,12 +2402,34 @@ impl Lines<'_> {
                 &spec,
             );
         }
+        self.grey_unbuilt(paint, row, name);
+    }
+
+    /// Greys the line of control `row` named `name` when the preview cannot apply it yet
+    /// (`unbuilt`): its control and its end under the grey, the whole line noted over what it
+    /// drew, so that nothing of it plays and its tooltip says why, then what the setting does.
+    fn grey_unbuilt(&self, paint: &mut Paint<'_>, row: Rect, name: Label) {
+        let Some(help) = unbuilt_line(self.panel, self.section, name) else {
+            return;
+        };
+        let look = paint.inputs.look;
+        let whole = Rect::new(
+            self.area.x + self.inset,
+            row.y,
+            self.area.width - 2 * self.inset,
+            row.height,
+        );
+        let line = crate::widgets::PropertyLine::at(&look, whole.control());
+        line.grey(paint.canvas, &look, look.panel);
+        let whole = line.whole();
+        paint.note_unbuilt(Rect::new(whole.x, whole.y, whole.w, whole.h), help);
     }
 
     /// A line whose value is the list of place `place` of [`crate::ui::Inputs::lists`].
     fn list(&mut self, paint: &mut Paint<'_>, name: Label, place: u8, value: &str) {
         if let Some(row) = self.next(paint, name) {
             self.chooser(paint, row, place, value);
+            self.grey_unbuilt(paint, row, name);
         }
     }
 
@@ -2410,6 +2534,7 @@ impl Lines<'_> {
         let shown = words[..count].get(chosen).copied().unwrap_or("");
         if let Some(row) = self.next(paint, name) {
             self.chooser(paint, row, place, shown);
+            self.grey_unbuilt(paint, row, name);
         }
     }
 
@@ -2419,6 +2544,7 @@ impl Lines<'_> {
         let shown = words[..count].get(chosen).copied().unwrap_or("");
         if let Some(row) = self.next(paint, name) {
             self.chooser(paint, row, place, shown);
+            self.grey_unbuilt(paint, row, name);
         }
     }
 
@@ -2439,6 +2565,7 @@ impl Lines<'_> {
             // The button that puts back the default, at the end of the line: played only when
             // the colour is not its default.
             paint.reset(line, colour != theme::VIEWPORT && place == 1);
+            self.grey_unbuilt(paint, row, name);
         }
     }
 
@@ -4316,6 +4443,50 @@ mod tests {
         let mut bench = FoldBench::new();
         bench.paint(PanelId::Quality);
         assert_eq!(bench.ui.rect_of(Hit::Form(FORM_RESOLUTION)), None);
+    }
+
+    /// A list, a file or a colour that has no effect in the preview today is greyed whole and
+    /// played by nothing: what lies over its middle is the line not developed yet, its tooltip the
+    /// reason then what the setting does; a list that writes a setting still opens. Each line of a
+    /// form not developed yet has its own tooltip.
+    #[test]
+    fn a_line_not_developed_yet_is_covered_whole_and_a_live_one_still_plays() {
+        let mut bench = FoldBench::new();
+        let over = |bench: &FoldBench, hit: Hit| {
+            let Some(rect) = bench.ui.rect_of(hit) else {
+                panic!("{hit:?} drawn");
+            };
+            bench.ui.at(rect.middle())
+        };
+        let unbuilt = |at: Option<Hit>| matches!(at, Some(Hit::Unbuilt(..)));
+        bench.paint(PanelId::Properties);
+        assert!(unbuilt(over(&bench, Hit::List(LIST_BACKGROUND))));
+        assert!(unbuilt(over(&bench, Hit::Asset(ASSET_SKY))));
+        bench.paint(PanelId::GameMode);
+        assert!(unbuilt(over(&bench, Hit::List(LIST_GAME_VIEW))));
+        assert!(unbuilt(over(&bench, Hit::Asset(ASSET_GAME_FIRST))));
+        assert!(matches!(
+            over(&bench, Hit::Asset(ASSET_GAME_FIRST + 3)),
+            Some(Hit::Unbuilt(_, Some(Label::GameControlsHelp)))
+        ));
+        bench.paint(PanelId::Quality);
+        let preset = Hit::List(LIST_QUALITY_FIRST);
+        assert_eq!(over(&bench, preset), Some(preset));
+        assert!(unbuilt(over(&bench, Hit::List(LIST_QUALITY_SCOPE))));
+        assert!(unbuilt(over(&bench, Hit::List(LIST_QUALITY_MODE))));
+        // Down the middle of the panel, a line not developed yet each: where the setting is
+        // written, the mode, then each line of the form of the resolution.
+        let mut lines: Vec<Hit> = Vec::new();
+        let middle = f64::from(BENCH.0) / 2.0;
+        for y in 0..BENCH.1 {
+            if let Some(hit @ Hit::Unbuilt(..)) = bench.ui.at((middle, f64::from(y)))
+                && lines.last() != Some(&hit)
+            {
+                lines.push(hit);
+            }
+        }
+        let resolution = crate::sample_data::RESOLUTION_FIELDS.len();
+        assert_eq!(lines.len(), 2 + resolution, "{lines:?}");
     }
 
     #[test]

@@ -78,6 +78,28 @@ impl PropertyLine {
         )
     }
 
+    /// Greys the line as what cannot be played (a setting not developed yet): its control and its
+    /// end under the grey of `ground`, its name still read.
+    pub(crate) fn grey(&self, canvas: &mut Canvas, look: &Look, ground: Pixel) {
+        let span = Rect::new(
+            self.control.x,
+            self.control.y,
+            self.actions.right() - self.control.x,
+            self.control.h,
+        );
+        paint::grey(canvas, look, span, ground);
+    }
+
+    /// The whole line, from its name to the end of its column of actions.
+    pub(crate) fn whole(&self) -> Rect {
+        Rect::new(
+            self.label.x,
+            self.label.y,
+            self.actions.right() - self.label.x,
+            self.label.h,
+        )
+    }
+
     /// The same line moved down by `rows` lines of its height, a gap between two: the line of an
     /// axis under a line unfolded.
     pub(crate) fn below(&self, look: &Look, rows: i64) -> Self {
