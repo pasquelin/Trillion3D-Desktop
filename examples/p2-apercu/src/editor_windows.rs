@@ -369,6 +369,25 @@ impl Content {
         }
     }
 
+    /// Its words in `language`: its captions, the answers of its question, its version, and the
+    /// modules its search finds in the words of that language. Off the images.
+    fn set_language(&mut self, language: Language) {
+        match self {
+            Self::Modules {
+                captions: kept,
+                search,
+                shown,
+                ..
+            } => {
+                *kept = captions(language);
+                find_modules(shown, search.text(), language);
+            }
+            Self::NewDocument { scene, .. } => scene.words = linked_words(language),
+            Self::About { version, .. } => *version = version_line(language),
+            Self::Licences { .. } => {}
+        }
+    }
+
     /// Its field that held the keys keeps them, all its text selected.
     fn focus_back(&mut self) {
         match self {
@@ -781,12 +800,7 @@ impl EditorWindow {
         }
         self.language = language;
         self.pane.window.set_title(title(self.kind).text(language));
-        match &mut self.content {
-            Content::Modules { captions: kept, .. } => *kept = captions(language),
-            Content::NewDocument { scene, .. } => scene.words = linked_words(language),
-            Content::About { version, .. } => *version = version_line(language),
-            Content::Licences { .. } => {}
-        }
+        self.content.set_language(language);
         self.pane.stale = true;
     }
 
@@ -1047,13 +1061,7 @@ impl EditorWindow {
                 ..
             } => {
                 if search.event(event, layout.field, look, text) == Intent::Edited {
-                    let query = search.text().to_lowercase();
-                    shown.clear();
-                    shown.extend(MODULES.iter().enumerate().filter_map(|(place, module)| {
-                        let found = module.name.text(language).to_lowercase().contains(&query)
-                            || module.about.text(language).to_lowercase().contains(&query);
-                        found.then_some(place)
-                    }));
+                    find_modules(shown, search.text(), language);
                     *offset = 0;
                 }
                 let content: i64 = shown.iter().map(|place| heights[*place]).sum();
@@ -1588,6 +1596,17 @@ impl EditorWindow {
     }
 }
 
+/// Puts in `shown` the places of the modules whose name or words in `language` hold `searched`,
+/// letters of any case alike.
+fn find_modules(shown: &mut Vec<usize>, searched: &str, language: Language) {
+    shown.clear();
+    shown.extend(MODULES.iter().enumerate().filter_map(|(place, module)| {
+        let found = crate::panels::holds(module.name.text(language), searched)
+            || crate::panels::holds(module.about.text(language), searched);
+        found.then_some(place)
+    }));
+}
+
 /// Sorts the rows of the licences `order` by `sort` (a column and its way; none, their own order),
 /// the line `chosen` (a rank in `order`) staying on the licence it was on.
 fn sort_licences(order: &mut [usize], chosen: &mut Option<usize>, sort: Option<(usize, Order)>) {
@@ -1898,6 +1917,34 @@ mod tests {
         let mut none = None;
         sort_licences(&mut order, &mut none, Some((0, Order::Up)));
         assert_eq!(none, None);
+    }
+
+    /// The modules found by a search are those of the language of the window: changed, the list
+    /// follows at once, the search and the list saying the same thing.
+    #[test]
+    fn the_modules_found_follow_the_language_of_the_window() {
+        use super::{Content, FieldKind, ScrollBar, TextField, Toggle, find_modules};
+        let mut shown = Vec::new();
+        find_modules(&mut shown, "paysage", Language::French);
+        assert!(!shown.is_empty(), "found in French");
+        let mut search = TextField::new(FieldKind::Search, "", 64);
+        search.set("paysage");
+        let mut content = Content::Modules {
+            search,
+            shown,
+            switches: vec![Toggle::default(); 1],
+            captions: Vec::new(),
+            offset: 0,
+            bar: ScrollBar::default(),
+        };
+        content.set_language(Language::English);
+        let Content::Modules { shown, .. } = &content else {
+            panic!("the modules")
+        };
+        let mut english = Vec::new();
+        find_modules(&mut english, "paysage", Language::English);
+        assert_eq!(*shown, english, "found in English");
+        assert!(shown.is_empty());
     }
 
     #[test]
