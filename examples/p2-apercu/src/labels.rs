@@ -1177,6 +1177,8 @@ pub(crate) enum Label {
     HlodMedium,
     HlodFar,
     HlodForever,
+    // What the far end of the last stage reads while « At any distance » is on.
+    HlodInfinite,
     HlodFrom,
     HlodTo,
     // What each line of the HLOD does, after « Not developed yet » in its tooltip
@@ -2082,6 +2084,7 @@ impl Label {
             L::HlodMedium => ["HLOD moyen", "HLOD medium", "HLOD mittel", "HLOD medio", "मध्यम HLOD", "HLOD sedang", "HLOD medio", "中距離HLOD", "중거리 HLOD", "HLOD médio", "HLOD средний", "Orta HLOD", "HLOD trung bình", "中距离 HLOD", "HLOD متوسط"],
             L::HlodFar => ["HLOD loin", "HLOD far", "HLOD fern", "HLOD lejano", "दूर HLOD", "HLOD jauh", "HLOD lontano", "遠距離HLOD", "원거리 HLOD", "HLOD distante", "HLOD вдали", "Uzak HLOD", "HLOD xa", "远处 HLOD", "HLOD بعيد"],
             L::HlodForever => ["À l’infini", "At any distance", "In jeder Entfernung", "A cualquier distancia", "किसी भी दूरी पर", "Pada jarak berapa pun", "A qualsiasi distanza", "無限遠", "무한 거리", "Em qualquer distância", "На любом расстоянии", "Sonsuz mesafede", "Ở mọi khoảng cách", "无限距离", "على أي مسافة"],
+            L::HlodInfinite => ["infinie", "infinite", "unendlich", "infinita", "अनंत", "tak terhingga", "infinita", "無限", "무한", "infinita", "бесконечность", "sonsuz", "vô hạn", "无限", "لا نهائي"],
             L::HlodFrom => ["de", "from", "von", "de", "से", "dari", "da", "から", "부터", "de", "от", "Başlangıç", "từ", "从", "من"],
             L::HlodTo => ["à", "to", "bis", "a", "तक", "sampai", "a", "まで", "까지", "a", "до", "Bitiş", "tới", "至", "إلى"],
             L::HlodExpertHelp => [

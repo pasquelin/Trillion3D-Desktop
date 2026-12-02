@@ -1122,6 +1122,10 @@ const FORM_SKY_LIGHT: u8 = 18;
 const FORM_FOG: u8 = 19;
 const FORM_CLOUDS: u8 = 20;
 const FORM_HLOD: u8 = 21;
+/// The fields of the HLOD: its switch « At any distance », and its last stage, whose far end that
+/// switch opens.
+const HLOD_FOREVER: usize = 6;
+const HLOD_LAST_STAGE: usize = 5;
 
 /// The fields of the form of example of place `place`, as its schema would declare them.
 pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
@@ -1382,6 +1386,9 @@ fn form(paint: &mut Paint<'_>, block: Rect, place: u8, offset: i64) {
     let Some(form) = paint.inputs.forms.get_mut(usize::from(place)) else {
         return;
     };
+    // « At any distance » on, the last stage of the HLOD reaches « infinite ».
+    let infinite = Label::HlodInfinite.text(paint.language);
+    form.set_open_end((place == FORM_HLOD).then_some((HLOD_FOREVER, HLOD_LAST_STAGE, infinite)));
     form.draw(
         paint.canvas,
         (paint.text, &look),
@@ -4951,6 +4958,15 @@ mod tests {
             field.x,
             "a list of the modes keeps its own"
         );
+    }
+
+    /// The switch « At any distance » opens the far end of the last stage of the HLOD, farthest.
+    #[test]
+    fn at_any_distance_opens_the_last_stage_of_the_hlod() {
+        let fields = &crate::sample_data::HLOD_FIELDS;
+        let name = |index: usize| fields.get(index).map(|field| field.0);
+        assert_eq!(name(HLOD_FOREVER), Some(Label::HlodForever));
+        assert_eq!(name(HLOD_LAST_STAGE), Some(Label::HlodFar));
     }
 
     /// Every field not developed yet is listed by its panel and its section, and a form of them

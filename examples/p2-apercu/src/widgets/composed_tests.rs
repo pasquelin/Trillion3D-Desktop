@@ -1799,6 +1799,58 @@ fn a_bounded_number_is_one_box_filled_to_its_share_typed_at_a_click_and_stepped_
     assert_eq!(form.value(1), Some(FormValue::Number(9.0)));
 }
 
+/// The far end of a span a switch opens (the last stage of the HLOD with « At any distance »):
+/// while the switch is on, it reads its word, « infinite », and is typed nowhere; off, its number.
+#[test]
+fn a_span_opened_by_its_switch_reads_its_word_at_its_far_end_and_takes_nothing_there() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let fields = [
+        FormField {
+            name: "À l’infini",
+            kind: FormKind::Switch,
+            required: false,
+            default: FormValue::On(false),
+            unbuilt: false,
+            tool: None,
+        },
+        FormField {
+            name: "HLOD loin",
+            kind: FormKind::Span(
+                NumberSpec::new(1.0, 0).within(0.0, 20_000.0),
+                ["de", "à", "m"],
+            ),
+            required: false,
+            default: FormValue::Span(2048.0, 4096.0),
+            unbuilt: false,
+            tool: None,
+        },
+    ];
+    let rect = (Rect::new(0, 0, 400, 200), 0);
+    let mut form = Form::new(&fields, &[], &look);
+    form.set_open_end(Some((0, 1, "infinie")));
+    let span = form_line(&look, 1).control;
+    let far = ((span.x + span.w * 3 / 4) as f32, center(span).1);
+    let far_half = Rect::new(span.x + span.w / 2, span.y, span.w / 2, span.h);
+    let cursor = |form: &Form| form.cursor_at((&text, &look), rect, (&fields, far));
+    let drawn = |form: &mut Form| {
+        let mut drawn = canvas(400, 200);
+        form.draw(&mut drawn, (&text, &look), rect, (&fields, ""));
+        drawn
+    };
+    assert_eq!(cursor(&form), Cursor::ResizeHorizontal, "off: its number");
+    let off = drawn(&mut form);
+    let switch = Toggle::at_end(&look, form_line(&look, 0).control, 0);
+    for event in click(center(switch)) {
+        form.event_form(event, (&text, &look), rect, &fields);
+    }
+    assert_eq!(form.value(0), Some(FormValue::On(true)));
+    assert_eq!(cursor(&form), Cursor::Default, "on: typed nowhere");
+    let on = drawn(&mut form);
+    let changed = (far_half.x..far_half.right())
+        .any(|x| (far_half.y..far_half.bottom()).any(|y| on.pixel(x, y) != off.pixel(x, y)));
+    assert!(changed, "its word in place of its number");
+}
+
 #[test]
 fn a_form_gives_back_the_end_of_the_field_left_and_escape_as_a_cancel() {
     let (look, text) = (Look::chart(1.0), text(1.0));

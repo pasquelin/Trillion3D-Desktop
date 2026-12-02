@@ -121,6 +121,9 @@ pub(crate) struct Form {
     /// The lines in view as an event found them, kept for the next: room for every field, made
     /// with the form.
     seen_lines: Vec<(usize, PropertyLine)>,
+    /// The span whose far end a switch opens: the switch's index, the span's, and the word its far
+    /// end reads while the switch is on (the last stage of the HLOD « infinite » at any distance).
+    open_end: Option<(usize, usize, &'static str)>,
 }
 
 /// Where the lines of a form lie in its view: each field a control high, a gap after it, and
@@ -262,7 +265,22 @@ impl Form {
             focus: None,
             tried: false,
             seen_lines: Vec::with_capacity(fields.len()),
+            open_end: None,
         }
+    }
+
+    /// Says which span's far end the switch at `switch` opens, and the word it then reads (in the
+    /// language of the window: given again when it changes); none for no such span.
+    pub(crate) fn set_open_end(&mut self, end: Option<(usize, usize, &'static str)>) {
+        self.open_end = end;
+    }
+
+    /// The word the far end of the span at `index` reads instead of its number, while the switch
+    /// that opens it is on.
+    fn open_word(&self, index: usize) -> Option<&'static str> {
+        let (switch, span, word) = self.open_end?;
+        let on = matches!(self.controls.get(switch), Some(Control::Switch(_, true)));
+        (on && span == index).then_some(word)
     }
 
     /// Tries to send the form of `fields`: whether no field is refused. From now on each refused
@@ -417,6 +435,8 @@ impl Form {
             return Cursor::hand(self.value(index) == Some(field.default_value()));
         }
         let control = line.control;
+        // A far end opened by its switch is a word, typed nowhere.
+        let played = 2 - usize::from(self.open_word(index).is_some());
         match self.controls.get(index) {
             Some(Control::Switch(toggle, _))
                 if Toggle::at_end(look, control, 0).contains(point) =>
@@ -430,6 +450,7 @@ impl Form {
                 FormKind::Span(_, words) => span_halves((text, look), control, words)
                     .iter()
                     .zip(ends.iter())
+                    .take(played)
                     .find(|((_, number, _), _)| number.contains(point))
                     .map_or(Cursor::Default, |(_, end)| end.cursor()),
                 _ => Cursor::Default,
@@ -533,6 +554,7 @@ impl Form {
             self.set(index, default);
             return FormIntent::Committed(index);
         }
+        let open = self.open_word(index).is_some();
         let Some(control) = self.controls.get_mut(index) else {
             return FormIntent::None;
         };
@@ -570,7 +592,9 @@ impl Form {
             (Control::Span(ends), FormKind::Span(spec, words)) => {
                 let halves = span_halves((text, look), rect, words);
                 let mut intent = Intent::None;
-                for (end, (_, number, _)) in ends.iter_mut().zip(halves) {
+                // A far end opened by its switch is a word, typed nowhere.
+                let played = if open { 1 } else { ends.len() };
+                for (end, (_, number, _)) in ends.iter_mut().zip(halves).take(played) {
                     let meant = end.event(event, number, &spec, look, text);
                     if meant != Intent::None {
                         intent = meant;
@@ -666,6 +690,7 @@ impl Form {
             );
         }
         let rect = line.control;
+        let open_word = self.open_word(index);
         match (&mut self.controls[index], field.kind) {
             (Control::Switch(toggle, on), _) => {
                 toggle.draw(canvas, look, Toggle::at_end(look, rect, 0), *on);
@@ -681,7 +706,33 @@ impl Form {
             (Control::Span(ends), FormKind::Span(spec, words)) => {
                 let top = text.centred(look.field_style, rect.y, rect.h);
                 let halves = span_halves((text, look), rect, words);
-                for ((end, (start, number, unit)), word) in ends.iter_mut().zip(halves).zip(words) {
+                let open = open_word.map(|word| (word, halves[1].0));
+                let shown = if open.is_some() { 1 } else { ends.len() };
+                if let Some((word, start)) = open {
+                    // Its far end reads the word, muted, after the word before it.
+                    let room = (rect.right() - start).max(0);
+                    let before = text.width(look.field_style, words[1]) + look.gap;
+                    text.draw_within(
+                        canvas,
+                        (start, top),
+                        look.field_style,
+                        look.muted,
+                        words[1],
+                        room,
+                        crate::text::Cut::End,
+                    );
+                    text.draw_within(
+                        canvas,
+                        (start + before, top),
+                        look.field_style,
+                        look.text,
+                        word,
+                        (room - before).max(0),
+                        crate::text::Cut::End,
+                    );
+                }
+                let ends = ends.iter_mut().zip(halves).zip(words).take(shown);
+                for ((end, (start, number, unit)), word) in ends {
                     // The word and the unit muted, around the number, as the web editor's span.
                     let muted = |canvas: &mut Canvas, x: i64, words: &str, room: i64| {
                         text.draw_within(
