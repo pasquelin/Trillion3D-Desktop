@@ -388,6 +388,7 @@ pub(crate) struct EditorWindow {
     /// The modules on as it last showed them.
     modules: [bool; MODULE_COUNT],
     content: Content,
+    laid: Laid,
 }
 
 /// The title of the window `kind`.
@@ -553,6 +554,39 @@ struct Layout {
     buttons: [Rect; 3],
 }
 
+/// What the places of the parts of a window follow: its size, its language, its zoom and its page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LaidFor {
+    size: (i64, i64),
+    language: Language,
+    scale: f64,
+    page: usize,
+}
+
+/// The places of the parts of a window and the heights of the lines of the modules, kept for
+/// what they were laid out for.
+#[derive(Debug, Default)]
+struct Laid(std::cell::Cell<Option<(LaidFor, Layout, [i64; MODULE_COUNT])>>);
+
+impl Laid {
+    /// Those laid out for `key`: the ones kept, or those `lay` works out when they were laid out
+    /// for something else.
+    fn get(
+        &self,
+        key: LaidFor,
+        lay: impl FnOnce() -> (Layout, [i64; MODULE_COUNT]),
+    ) -> (Layout, [i64; MODULE_COUNT]) {
+        if let Some((kept, layout, heights)) = self.0.get()
+            && kept == key
+        {
+            return (layout, heights);
+        }
+        let (layout, heights) = lay();
+        self.0.set(Some((key, layout, heights)));
+        (layout, heights)
+    }
+}
+
 /// The places of the buttons of the foot of a new document that it reads: a new folder, cancel.
 const NEW_FOLDER: usize = 0;
 const CANCEL: usize = 1;
@@ -698,6 +732,7 @@ impl EditorWindow {
             language,
             modules: MODULES.map(|module| module.on),
             content,
+            laid: Laid::default(),
         })
     }
 
@@ -712,7 +747,7 @@ impl EditorWindow {
         };
         let (x, y) = self.pane.cursor?;
         let point = (x as f32, y as f32);
-        let layout = self.layout(text, look);
+        let (layout, _) = self.laid(text, look);
         let rect = waiting_at(*kind, (&layout.buttons, buttons), point)?;
         let tip = widgets::Tip {
             name: Label::NotYet.text(self.language),
@@ -755,7 +790,30 @@ impl EditorWindow {
         self.pane.stale = true;
     }
 
-    /// The places of its parts in its window.
+    /// The places of its parts in its window, and the height of the line of each module (none
+    /// but in the modules'): laid out again only when what they follow changed (its size, its
+    /// language, its zoom, its page), never at an event or an image otherwise.
+    fn laid(&self, text: &Text, look: &Look) -> (Layout, [i64; MODULE_COUNT]) {
+        let bounds = self.pane.bounds();
+        let page = match &self.content {
+            Content::NewDocument { kind, .. } => *kind,
+            _ => 0,
+        };
+        let key = LaidFor {
+            size: (bounds.w, bounds.h),
+            language: self.language,
+            scale: look.scale,
+            page,
+        };
+        self.laid.get(key, || {
+            let layout = self.layout(text, look);
+            let width = layout.list.w;
+            let heights = std::array::from_fn(|place| self.module_height(text, look, place, width));
+            (layout, heights)
+        })
+    }
+
+    /// The places of its parts in its window, worked out.
     fn layout(&self, text: &Text, look: &Look) -> Layout {
         let language = self.language;
         let bounds = self.pane.bounds();
@@ -970,10 +1028,8 @@ impl EditorWindow {
         if matches!(event, Event::Key(Key::Escape, _)) {
             return Some(Asked::Call(Action::Window(self.kind, false)));
         }
-        let layout = self.layout(text, look);
+        let (layout, heights) = self.laid(text, look);
         let tile_side = theme::px(theme::TEMPLATE_TILE, look.scale);
-        let heights: [i64; MODULE_COUNT] =
-            std::array::from_fn(|place| self.module_height(text, look, place, layout.list.w));
         let language = self.language;
         let kinds = self.kinds();
         let columns = self.columns(look);
@@ -1168,9 +1224,8 @@ impl EditorWindow {
         let Part::Switch(place) = part else {
             return;
         };
-        let view = self.layout(text, look).list;
-        let heights: [i64; MODULE_COUNT] =
-            std::array::from_fn(|one| self.module_height(text, look, one, view.w));
+        let (layout, heights) = self.laid(text, look);
+        let view = layout.list;
         if let Content::Modules { shown, offset, .. } = &mut self.content {
             let mut top = 0;
             for one in shown.iter().copied() {
@@ -1191,13 +1246,13 @@ impl EditorWindow {
 
     /// The middle of `part`, in the pixels of its window: where the self-test presses it.
     pub(crate) fn middle_of(&self, (text, look): (&Text, &Look), part: Part) -> Option<(f32, f32)> {
-        let layout = self.layout(text, look);
+        let (layout, heights) = self.laid(text, look);
         let rect = match (part, &self.content) {
             (Part::Switch(place), Content::Modules { shown, offset, .. }) => {
                 let mut y = layout.list.y - offset;
                 let mut found = None;
                 for one in shown.iter().copied() {
-                    let height = self.module_height(text, look, one, layout.list.w);
+                    let height = heights[one];
                     let row = Rect::new(layout.list.x, y, layout.list.w, height);
                     if one == place {
                         found = Some(Toggle::at_end(look, row, look.scroll_room));
@@ -1231,7 +1286,7 @@ impl EditorWindow {
     /// What the pointer looks like over `point`, in the pixels of its window: what the control
     /// under it says, the arrow elsewhere.
     pub(crate) fn cursor_at(&self, (text, look): (&Text, &Look), point: (f32, f32)) -> Cursor {
-        let layout = self.layout(text, look);
+        let (layout, heights) = self.laid(text, look);
         match &self.content {
             Content::Modules {
                 search,
@@ -1248,8 +1303,7 @@ impl EditorWindow {
                 }
                 let mut y = layout.list.y - offset;
                 for place in shown.iter().copied() {
-                    let height = self.module_height(text, look, place, layout.list.w);
-                    let row = Rect::new(layout.list.x, y, layout.list.w, height);
+                    let row = Rect::new(layout.list.x, y, layout.list.w, heights[place]);
                     y = row.bottom();
                     if Toggle::at_end(look, row, look.scroll_room).contains(point) {
                         return switches.get(place).map_or(Cursor::Default, Toggle::cursor);
@@ -1344,11 +1398,9 @@ impl EditorWindow {
         main: MainThreadMarker,
     ) -> Result<(), String> {
         self.pane.begin(gpu, main)?;
-        let layout = self.layout(text, look);
+        let (layout, heights) = self.laid(text, look);
         let bounds = self.pane.bounds();
         let tile_side = theme::px(theme::TEMPLATE_TILE, look.scale);
-        let heights: [i64; MODULE_COUNT] =
-            std::array::from_fn(|place| self.module_height(text, look, place, layout.list.w));
         let language = self.language;
         let kinds = self.kinds();
         let columns = self.columns(look);
@@ -1788,6 +1840,39 @@ mod tests {
         let face = content.face();
         let pressed = Event::Down((10.0, 10.0), Mods::NONE);
         assert!(draws_again(pressed, face, face), "a press draws again");
+    }
+
+    /// A window lays its parts out again only when what they follow changed: the same size,
+    /// language, zoom and page give back what was laid out, without measuring a word.
+    #[test]
+    fn a_window_lays_out_again_only_when_what_it_follows_changed() {
+        use super::{Laid, LaidFor, Layout, MODULE_COUNT};
+        let laid = Laid::default();
+        let key = LaidFor {
+            size: (800, 600),
+            language: Language::French,
+            scale: 2.0,
+            page: 0,
+        };
+        let mut works = 0;
+        let mut lay = |height| {
+            works += 1;
+            (Layout::default(), [height; MODULE_COUNT])
+        };
+        assert_eq!(laid.get(key, || lay(10)).1[0], 10);
+        assert_eq!(laid.get(key, || lay(20)).1[0], 10, "kept");
+        let wider = LaidFor {
+            size: (900, 600),
+            ..key
+        };
+        let english = LaidFor {
+            language: Language::English,
+            ..wider
+        };
+        assert_eq!(laid.get(wider, || lay(30)).1[0], 30);
+        assert_eq!(laid.get(english, || lay(40)).1[0], 40);
+        assert_eq!(laid.get(english, || lay(50)).1[0], 40, "kept");
+        assert_eq!(works, 3);
     }
 
     #[test]
