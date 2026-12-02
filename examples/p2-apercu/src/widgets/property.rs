@@ -47,6 +47,18 @@ impl PropertyLine {
         }
     }
 
+    /// The parts of a line whose name stands on `name` and whose control (several lines) lies a
+    /// `gap` under it, `height` high and as wide as the name's row: no column of the name, no
+    /// column of actions (the web editor's stacked `PropertyRow`).
+    pub(crate) fn stacked(name: Rect, (gap, height): (i64, i64)) -> Self {
+        let control = Rect::new(name.x, name.bottom() + gap, name.w, height);
+        Self {
+            label: name,
+            control,
+            actions: Rect::new(control.right(), control.y, 0, height),
+        }
+    }
+
     /// How far the column of the actions reaches past the end of a row, in pixels.
     pub(crate) fn bleed(look: &Look) -> i64 {
         (look.control - look.glyph_row) / 2
@@ -90,13 +102,14 @@ impl PropertyLine {
         paint::grey(canvas, look, span, ground);
     }
 
-    /// The whole line, from its name to the end of its column of actions.
+    /// The whole line, from its name to the end of its column of actions, down to the bottom of
+    /// its control (under its name when it stands above it).
     pub(crate) fn whole(&self) -> Rect {
         Rect::new(
             self.label.x,
             self.label.y,
             self.actions.right() - self.label.x,
-            self.label.h,
+            self.label.bottom().max(self.control.bottom()) - self.label.y,
         )
     }
 
