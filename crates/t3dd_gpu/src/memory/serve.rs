@@ -80,6 +80,9 @@ impl ObjectService {
     ) {
         device.drain_every_queue();
         let report = device.serve_objects();
+        if report.waiting != 0 && report.released.saturating_add(report.nulled) == 0 {
+            device.arm_service_on_submitted();
+        }
         device.reread_every_queue();
         device.serve_kept_forms();
         if let Some(budget) = report.budget.budget_bytes {

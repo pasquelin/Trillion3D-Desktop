@@ -1,14 +1,45 @@
 //! The settings a realization reads at the opening of a device for the parts of the layer that
-//! watch the card: the table of the rings of reading back. Each default and each bound is
-//! written once, here; `WatchOptions::max_rings` is the one place that applies them.
+//! watch the card: the table of the rings of reading back, and the deadline of the thread that
+//! watches the counters. Each default and each bound is written once, here;
+//! `WatchOptions::max_rings` and `WatchOptions::hang_ms` are the places that apply them.
 
 use core::num::NonZeroU32;
 
-use t3dd_reflect::Reflect;
-use t3dd_settings::Settings;
+use t3dd_reflect::{Reflect, value_as};
+use t3dd_settings::{SettingSetValue, Settings};
 
+use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::settings::memory::{setting_key, within};
+
+/// Setting bound (gpu.watch.hang_ms): `reasoning:` a tenth of a second, under which a sound
+/// card under a heavy image would be called hung.
+pub(crate) const HANG_MS_LOWEST: u32 = 100;
+/// Setting bound (gpu.watch.hang_ms): `reasoning:` a minute, past which no tool waits for one
+/// value.
+pub(crate) const HANG_MS_HIGHEST: u32 = 60_000;
+
+/// The setting `gpu.watch.hang_ms`.
+#[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
+#[reflect(name = "gpu.watch_settings", version = 1, default)]
+#[settings(domain = "gpu.watch", group = none)]
+pub struct GpuWatchSettings {
+    /// How long the thread that watches the card waits for a value armed before its deadline
+    /// passes: the deadline of a hang (§3.11).
+    #[reflect(range(HANG_MS_LOWEST..=HANG_MS_HIGHEST), unit = "ms")]
+    #[setting(default = 2_000, machine = none,
+              origin = "standard: the default delay of the detection of a hung GPU under Windows, two seconds; past it the system resets the driver, and one value for every platform keeps one behaviour",
+              sources = "project, platform, user, session", writer = author)]
+    pub hang_ms: u32,
+}
+
+/// Carries a change of `gpu.watch.hang_ms` to the open `device`: at the service point of the
+/// module, once per change; the next wait of its watcher reads it.
+pub(crate) fn carry_watch_setting(device: &GpuDevice, values: &dyn SettingSetValue) {
+    if let Some(watch) = value_as::<GpuWatchSettings>(values) {
+        device.watch.set_hang_ms(watch.hang_ms);
+    }
+}
 
 /// Setting bound (gpu.readback.max_rings): `reasoning:` one ring at least, the one of the
 /// opening.
@@ -38,9 +69,25 @@ pub struct GpuReadbackSettings {
 pub struct WatchOptions {
     /// `gpu.readback.*`.
     pub readback: GpuReadbackSettings,
+    /// `gpu.watch.*`.
+    pub watch: GpuWatchSettings,
 }
 
 impl WatchOptions {
+    /// The deadline of a hang, `gpu.watch.hang_ms`, checked against its range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration: only a
+    /// code that fills these options by hand, without the registry, can give one.
+    pub fn hang_ms(&self) -> Result<u32, GpuError> {
+        within(
+            GpuWatchSettings::HANG_MS,
+            GpuWatchSettings::HANG_MS_RANGE,
+            self.watch.hang_ms,
+        )
+    }
+
     /// The places of the table of the rings of reading back, `gpu.readback.max_rings`, checked
     /// against its range.
     ///
@@ -73,10 +120,27 @@ mod tests {
         assert_eq!(options.max_rings().map(NonZeroU32::get), Ok(64));
         let outside = WatchOptions {
             readback: GpuReadbackSettings { max_rings: 0 },
+            ..WatchOptions::default()
         };
         assert!(matches!(
             outside.max_rings(),
             Err(GpuError::SettingOutOfRange { value: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn the_deadline_of_a_hang_is_checked_against_its_range() {
+        let options = WatchOptions::default();
+        assert_eq!(options.hang_ms(), Ok(2_000));
+        let outside = WatchOptions {
+            watch: GpuWatchSettings {
+                hang_ms: HANG_MS_LOWEST - 1,
+            },
+            ..WatchOptions::default()
+        };
+        assert!(matches!(
+            outside.hang_ms(),
+            Err(GpuError::SettingOutOfRange { .. })
         ));
     }
 }

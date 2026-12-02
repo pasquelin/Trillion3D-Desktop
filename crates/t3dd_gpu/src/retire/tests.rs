@@ -105,9 +105,9 @@ pub(crate) const SYSTEM_ENDED: &str = "system";
 
 /// What a test reads of the ends of the devices of a `Probe` and of the `Probe` itself, the
 /// backend its system holds: what dropped, in its order; and the service point of a device that
-/// panics when the test asks it.
+/// panics when the test asks it. Each end notes the thread it dropped on.
 pub(crate) struct EndLog {
-    ended: Mutex<Vec<&'static str>>,
+    ended: Mutex<Vec<(&'static str, std::thread::ThreadId)>>,
     panic_at_service: AtomicBool,
 }
 
@@ -120,9 +120,17 @@ impl EndLog {
         }
     }
 
+    /// What dropped since the last call, in its order, with the thread it dropped on.
+    pub(crate) fn taken_with_threads(&self) -> Vec<(&'static str, std::thread::ThreadId)> {
+        core::mem::take(&mut *self.ended.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// What dropped since the last call, in its order.
     pub(crate) fn taken(&self) -> Vec<&'static str> {
-        core::mem::take(&mut *self.ended.lock().unwrap_or_else(PoisonError::into_inner))
+        self.taken_with_threads()
+            .into_iter()
+            .map(|(what, _)| what)
+            .collect()
     }
 
     /// The next service point of a device panics.
@@ -143,7 +151,7 @@ impl Drop for EndNote {
             .ended
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(self.what);
+            .push((self.what, std::thread::current().id()));
     }
 }
 

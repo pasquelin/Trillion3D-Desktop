@@ -2,6 +2,8 @@
 //! with its own realization and its own capabilities.
 
 use core::any::Any;
+use core::num::NonZeroUsize;
+use std::sync::Arc;
 
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::encode::ImageWork;
@@ -9,9 +11,10 @@ use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::DriverIdentity;
-use crate::retire::DeviceObjects;
+use crate::retire::{DeviceObjects, widen};
 use crate::submit::BackgroundWork;
 use crate::tape::chunk_pool::Tapes;
+use crate::watch::DeviceWatch;
 
 /// A device opened on one adapter by `GpuSystem::open`. Its fields drop in the order they are
 /// declared: the realization (`backend`) stays last, so that the parts of the layer drop
@@ -30,7 +33,12 @@ pub struct GpuDevice {
     /// The deposits behind a held token, one queue per native queue: their batches discarded
     /// by the realization as they drop, so dropped before it.
     pub(crate) background: BackgroundWork,
-    backend: Box<dyn DeviceBackend>,
+    /// Its watcher, which calls the realization from its thread: stopped, and waited for, as
+    /// it drops, so that the realization drops after its last call, here.
+    pub(crate) watch: DeviceWatch,
+    /// The realization, shared with the watcher alone, which gives its share back before the
+    /// watch above ends.
+    pub(crate) backend: Arc<dyn DeviceBackend>,
 }
 
 impl GpuDevice {
@@ -54,6 +62,11 @@ impl GpuDevice {
             options.tapes.max_per_queue()?.get(),
             options.objects.flight.images_in_flight_capacity,
         );
+        // A handle armed per native queue and per image in flight: the rhythm of the images.
+        let wakes = NonZeroUsize::new(
+            widen(natives).saturating_mul(widen(options.objects.flight.images_in_flight_capacity)),
+        )
+        .unwrap_or(NonZeroUsize::MIN);
         Ok(Self {
             adapter,
             identity,
@@ -64,8 +77,9 @@ impl GpuDevice {
             )?,
             image: ImageWork::new(&options.tapes, natives)?,
             background,
+            watch: DeviceWatch::new(natives, wakes, options.watch.hang_ms()?),
             capabilities,
-            backend,
+            backend: Arc::from(backend),
         })
     }
 

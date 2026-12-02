@@ -1834,8 +1834,10 @@ fn a_memory_setting_changed_while_running_reaches_the_device() -> Outcome {
 /// asks, and those a service point asks for what it left, on a device of the reference backend
 /// the test reaches through the state of the module.
 mod objects_served {
-    use core::sync::atomic::AtomicU64;
+    use core::sync::atomic::{AtomicBool, AtomicU64};
     use std::sync::Weak;
+
+    use crate::queue::timeline::TimelinePoint;
 
     use t3dd_base::{Rate, RateAnchor};
     use t3dd_command::{EVENT_PAYLOAD_WORDS, EventSorter, SourceId, TopicId};
@@ -2372,6 +2374,128 @@ mod objects_served {
 
     static ENDING: GpuModule = GpuModule::new(&[realization(ends_noted)], None);
     static P_ENDING: PresentModule = present(&ENDING);
+
+    /// What the ends of the devices of `watched_ends_noted` and of their systems say.
+    static WATCHED_ENDS: EndLog = EndLog::new();
+
+    /// A card whose device and system note their ends, and the threads they end on, in
+    /// `WATCHED_ENDS`.
+    fn watched_ends_noted(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ends_noted_in(&WATCHED_ENDS)))
+    }
+
+    static WATCHED_ENDING: GpuModule = GpuModule::new(&[realization(watched_ends_noted)], None);
+    static P_WATCHED_ENDING: PresentModule = present(&WATCHED_ENDING);
+
+    #[test]
+    fn device_parts_are_dropped_before_the_backend() -> Outcome {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        let mut host = host_of(
+            &P_WATCHED_ENDING,
+            &Start::on(Vec::new()),
+            &scheduler,
+            &commands,
+        )?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        // The watcher of the device holds its share of the realization until the device stops
+        // it: the realization ends after it, on the thread that drops the device, here.
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        let here = std::thread::current().id();
+        assert_eq!(
+            WATCHED_ENDS.taken_with_threads(),
+            [(DEVICE_ENDED, here), (SYSTEM_ENDED, here)]
+        );
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// Fixed (test): how long a test waits for the watcher to ask the service, far past what a
+    /// wake of a thread takes, so that only a service never asked fails it.
+    const ASK_BOUND: Duration = Duration::from_secs(5);
+
+    /// Fixed (test): the pause between two readings of whether the service is asked.
+    const ASK_PAUSE: Duration = Duration::from_millis(1);
+
+    /// Whether a lot of service is asked before `ASK_BOUND` passes.
+    fn asked_in_time(running: &ServingHost) -> bool {
+        let deadline = Instant::now() + ASK_BOUND;
+        while Instant::now() < deadline {
+            if running.asked() {
+                return true;
+            }
+            std::thread::sleep(ASK_PAUSE);
+        }
+        running.asked()
+    }
+
+    #[test]
+    fn a_retire_waiting_on_the_card_is_served_once_reached() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let buffer = device.create_buffer(&buffer_desc(256), None)?;
+        let realization = reference(&device);
+        let main = device.queues().native(QueueRole::Main);
+        let submitted = realization.simulate_submission(main);
+        // Submitted as an image submits: the watcher watches the value.
+        device.arm_submitted(main, submitted);
+        device.destroy(DeviceObject::Buffer(buffer))?;
+        // The lot the destruction asked finds the buffer waiting for the card: it asks nothing
+        // more, and arms the value on the watcher.
+        assert_eq!(running.lot(), 1);
+        assert!(!running.asked());
+        assert!(device.resource(DeviceObject::Buffer(buffer)).is_some());
+        // The card reaches it: the watcher asks the service, and nobody else does.
+        realization.simulate_progress(main, submitted);
+        assert!(asked_in_time(&running));
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn an_armed_wake_comes_once_its_point_is_reached() -> Outcome {
+        let running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let realization = reference(&device);
+        let main = device.queues().native(QueueRole::Main);
+        let value = realization.simulate_submission(main);
+        device.arm_submitted(main, value);
+        let woken = Arc::new(AtomicBool::new(false));
+        let (handle_out, handle_in) = std::sync::mpsc::channel();
+        let sleeper = {
+            let woken = Arc::clone(&woken);
+            std::thread::spawn(move || {
+                let sent = handle_out.send(t3dd_frame::conductor::WakeHandle::of_current_thread());
+                std::thread::park();
+                woken.store(sent.is_ok(), Ordering::SeqCst);
+            })
+        };
+        let handle = handle_in.recv()?;
+        let point = TimelinePoint {
+            role: QueueRole::Main,
+            value,
+        };
+        assert!(!device.reached(point));
+        device.arm_wake(point, &handle);
+        // Not reached: nobody wakes the thread.
+        std::thread::sleep(ASK_PAUSE.saturating_mul(10));
+        assert!(!woken.load(Ordering::SeqCst));
+        // Reached: the watcher wakes it.
+        realization.simulate_progress(main, value);
+        let deadline = Instant::now() + ASK_BOUND;
+        while !woken.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(ASK_PAUSE);
+        }
+        assert!(woken.load(Ordering::SeqCst));
+        sleeper.join().map_err(|_| "the sleeper ends")?;
+        drop(device);
+        running.stop();
+        Ok(())
+    }
 
     /// The device of the module, as the state in `world` reaches it.
     fn device_of(world: &World) -> Outcome<Arc<GpuDevice>> {

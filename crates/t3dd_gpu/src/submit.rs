@@ -313,6 +313,7 @@ impl GpuDevice {
                 Ok(value) => {
                     submitted = true;
                     self.seal_image_region(queue, region, value);
+                    self.arm_submitted(queue, value);
                 }
                 // The token held: the batches wait behind it, never thrown.
                 Err(GpuError::QueueBusy) => {
@@ -531,6 +532,7 @@ impl GpuDevice {
             Err(GpuError::QueueBusy) => return false,
             Ok(value) => {
                 self.seal_image_region(queue, index, value);
+                self.arm_submitted(queue, value);
                 value
             }
             // The realization discarded the list.

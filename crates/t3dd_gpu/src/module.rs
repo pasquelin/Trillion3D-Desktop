@@ -45,7 +45,9 @@ use crate::settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
     TapeOptions, carry_tape_setting,
 };
-use crate::settings::watch::{GpuReadbackSettings, WatchOptions};
+use crate::settings::watch::{
+    GpuReadbackSettings, GpuWatchSettings, WatchOptions, carry_watch_setting,
+};
 use crate::system::{AdapterChoice, GpuSystem};
 
 /// Fixed (format): the journal channel of the module.
@@ -81,6 +83,7 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuPushSettings::DECL,
     GpuPoolSettings::DECL,
     GpuReadbackSettings::DECL,
+    GpuWatchSettings::DECL,
 ];
 
 /// The module `gpu`: the realizations the binary holds for its platform, and the reference
@@ -459,6 +462,7 @@ impl Values {
             },
             watch: WatchOptions {
                 readback: copy_of(context, GpuReadbackSettings::DECL),
+                watch: copy_of(context, GpuWatchSettings::DECL),
             },
         }
     }
@@ -576,6 +580,13 @@ impl ModuleDefinition for GpuModule {
                 // What may fail is done on `Opened` whole: dropped, its device goes before its
                 // system.
                 let objects = ObjectService::new(context, &mut opened.device)?;
+                let opener = context.opener();
+                opened
+                    .device
+                    .start_watch(0, |spec, index, body| {
+                        opener.spawn_dedicated_indexed(spec, index, body)
+                    })
+                    .map_err(|error| refusal(&error))?;
                 let allow_software = values.adapter.allow_software;
                 let adapter_count = facts::publish_device(
                     context.facts_out(),
@@ -713,6 +724,7 @@ impl RunningModule for Running {
         if let Some(live) = &self.live {
             carry_memory_setting(&live.device, values);
             carry_tape_setting(&live.device, values);
+            carry_watch_setting(&live.device, values);
         }
     }
 
