@@ -113,6 +113,54 @@ pub(crate) struct GpuStatus {
     pub(crate) os_version: String,
     /// The retirement of the objects of the device, read on it at the call.
     pub(crate) retire: RetireStatus,
+    /// The encoding of the images of the device, read on it at the call.
+    pub(crate) encode: EncodeStatus,
+}
+
+/// The encoding of the images of the device, as `gpu.status` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.encode_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct EncodeStatus {
+    /// The commands the images skipped at their encoding since the opening, by reason; those
+    /// skipped for a resource not resident yet are counted with the residency.
+    pub(crate) skipped: SkippedCommands,
+}
+
+/// The commands skipped at their encoding since the opening, by reason; 0 without a device.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.skipped_commands", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SkippedCommands {
+    /// Naming an object whose handle is gone (`gpu.stale_handle`).
+    pub(crate) stale_handle: u64,
+    /// Naming an object destroyed (`gpu.use_after_destroy`).
+    pub(crate) use_after_destroy: u64,
+    /// At fault, each refused by its own code, said in the journal (channel `gpu`); an image
+    /// tape that names a background region counts here.
+    pub(crate) faulty: u64,
+    /// Asking an operation the realization does not encode (`gpu.path_blocked`).
+    pub(crate) path_blocked: u64,
+}
+
+/// What `encode` of `gpu.status` says of `device` now.
+pub(crate) fn encode_status_of(device: &GpuDevice) -> EncodeStatus {
+    // In the order of `SkipReason::ALL`.
+    let [
+        stale_handle,
+        use_after_destroy,
+        _not_resident,
+        faulty,
+        path_blocked,
+    ] = device.image.skipped();
+    EncodeStatus {
+        skipped: SkippedCommands {
+            stale_handle,
+            use_after_destroy,
+            faulty,
+            path_blocked,
+        },
+    }
 }
 
 /// The retirement of the objects of the device, as `gpu.status` says it.
@@ -351,6 +399,7 @@ impl GpuState {
                 }),
                 os_version: os_version_text(opened.os_version),
                 retire: RetireStatus::default(),
+                encode: EncodeStatus::default(),
             },
             adapters: AdapterList {
                 adapters: adapter_entries(system, device),
@@ -386,6 +435,7 @@ impl GpuState {
             Ok(device) => {
                 let mut status = self.status.clone();
                 status.retire.waiting_on_views = device.waiting_on_views();
+                status.encode = encode_status_of(&device);
                 status
             }
             Err(NoDevice::Closed) if self.status.state == STATE_OPEN => GpuStatus {

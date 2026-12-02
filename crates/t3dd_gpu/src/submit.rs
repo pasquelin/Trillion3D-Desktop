@@ -276,6 +276,7 @@ impl GpuDevice {
             work.refuse(error.code());
         }
         say_skipped(&report);
+        work.count_skipped(&report.skipped);
         let Some(tapes) = work.lent_mut() else {
             for list in lists.iter_mut().flatten() {
                 work.discard_list(self, list);
@@ -789,6 +790,28 @@ mod tests {
         let image = submitted_value(&device, 0);
         assert!(own.is_ok_and(|own| own > image), "it went behind the image");
         assert_eq!(words(&device, copied), [1, 2], "its copy read the image");
+    }
+
+    #[test]
+    fn the_status_says_the_skipped_commands() {
+        use crate::commands::status::encode_status_of;
+        use crate::memory::kinds::DeviceObject;
+
+        let (device, mut images) = opened();
+        let (last, each) = (buffer(&device, 1), buffer(&device, 2));
+        assert_eq!(device.claim_image_cases(0), Ok(()));
+        lend_ranked(&device, 2, last, each);
+        // Destroyed after the recording: its two fills are skipped at the encoding.
+        assert_eq!(device.destroy(DeviceObject::Buffer(each)), Ok(()));
+        images.run();
+        assert!(device.take_back_image_tapes().is_some());
+        assert_eq!(words(&device, last), [2], "the other commands ran");
+        let skipped = encode_status_of(&device).skipped;
+        assert_eq!(skipped.use_after_destroy, 2);
+        assert_eq!(
+            (skipped.stale_handle, skipped.faulty, skipped.path_blocked),
+            (0, 0, 0)
+        );
     }
 
     /// Gives the token of `queue` back by a call of the layer, which rereads.

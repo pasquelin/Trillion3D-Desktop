@@ -23,7 +23,7 @@ use t3dd_journal::journal;
 use t3dd_tasks::{BlockOutput, FrameTask, PlanInput, TaskContext, TaskFault, WorkPlan};
 
 use crate::backend::objects::{NativeQueue, NativeWait};
-use crate::backend::submit::{BatchKind, BatchList, EncodeReport, NativeBatch};
+use crate::backend::submit::{BatchKind, BatchList, EncodeReport, NativeBatch, SkipReason};
 use crate::device::GpuDevice;
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
@@ -221,6 +221,9 @@ pub(crate) struct ImageWork {
     /// checks passed and read by the submission for its case of image, the order of the graph
     /// giving the before and after.
     pub(crate) region: AtomicU32,
+    /// The commands the images skipped at their encoding since the opening, by reason, in the
+    /// order of `SkipReason::ALL`: `encode.skipped` of `gpu.status`.
+    skipped: [AtomicU64; SkipReason::COUNT],
 }
 
 impl core::fmt::Debug for ImageWork {
@@ -264,6 +267,7 @@ impl ImageWork {
             starts: (0..=natives).map(|_| AtomicU32::new(0)).collect(),
             min_block_words: AtomicU32::new(options.encode.min_block_words),
             region: AtomicU32::new(0),
+            skipped: core::array::from_fn(|_| AtomicU64::new(0)),
         })
     }
 
@@ -297,6 +301,28 @@ impl ImageWork {
             code,
             count
         );
+    }
+
+    /// Adds the commands an image skipped, by reason, to the counts since the opening: one
+    /// atomic addition per reason that skipped any.
+    pub(crate) fn count_skipped(&self, skipped: &[u32; SkipReason::COUNT]) {
+        for (count, more) in self.skipped.iter().zip(skipped) {
+            if *more > 0 {
+                // Relaxed: a count shown, never a proof.
+                count.fetch_add(u64::from(*more), Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The commands the images skipped at their encoding since the opening, by reason, in the
+    /// order of `SkipReason::ALL`.
+    pub(crate) fn skipped(&self) -> [u64; SkipReason::COUNT] {
+        // Relaxed: a count shown, never a proof.
+        core::array::from_fn(|reason| {
+            self.skipped
+                .get(reason)
+                .map_or(0, |count| count.load(Ordering::Relaxed))
+        })
     }
 
     /// Counts an image whose deposited batches the submission refused by `code`, and says it
