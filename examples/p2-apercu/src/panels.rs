@@ -1568,6 +1568,18 @@ fn form_help(place: u8, name: Label) -> Option<Label> {
         (FORM_FOG, Label::SkyBaseHeight) => Label::SkyBaseHeightHelp,
         (FORM_FOG, Label::SkyMaxOpacity) => Label::SkyMaxOpacityHelp,
         (FORM_FOG, Label::SkyFogStart) => Label::SkyFogStartHelp,
+        (FORM_CLOUDS, Label::SkyCoverage) => Label::SkyCoverageHelp,
+        (FORM_CLOUDS, Label::SkyDensity) => Label::SkyCloudDensityHelp,
+        (FORM_CLOUDS, Label::SkyAltitude) => Label::SkyAltitudeHelp,
+        (FORM_CLOUDS, Label::SkyThickness) => Label::SkyThicknessHelp,
+        (FORM_CLOUDS, Label::SkyPatternSize) => Label::SkyPatternSizeHelp,
+        (
+            FORM_CLOUDS,
+            Label::SkyWindX | Label::SkyWindZ | Label::SkyWindUp | Label::SkyWindSpeed,
+        ) => Label::SkyWindHelp,
+        (FORM_CLOUDS, Label::SkyColour) => Label::SkyCloudColourHelp,
+        (FORM_CLOUDS, Label::SkyCloudSkyLight) => Label::SkyCloudSkyLightHelp,
+        (FORM_CLOUDS, Label::SkyStorm) => Label::SkyStormHelp,
         (FORM_HLOD, Label::HlodExpert) => Label::HlodExpertHelp,
         (FORM_HLOD, Label::HlodObject) => Label::HlodObjectHelp,
         (FORM_HLOD, Label::HlodGrouped) => Label::HlodGroupedHelp,
@@ -5598,7 +5610,13 @@ mod tests {
     /// in every language: none is left without its words.
     #[test]
     fn each_line_of_the_sky_says_what_it_does_in_every_language() {
-        for place in [FORM_ATMOSPHERE, FORM_SUN, FORM_SKY_LIGHT, FORM_FOG] {
+        for place in [
+            FORM_ATMOSPHERE,
+            FORM_SUN,
+            FORM_SKY_LIGHT,
+            FORM_FOG,
+            FORM_CLOUDS,
+        ] {
             for (name, ..) in form_rows(place) {
                 let help = form_help(place, *name);
                 assert!(help.is_some(), "{place} {name:?}");
