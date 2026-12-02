@@ -9,7 +9,9 @@
 //! `tools/check.sh` give (`--ignored`: the tests of allocation only, else only the others) and
 //! those of a run by hand (a filter of names, `--exact`, `--include-ignored`, `--list`;
 //! `--nocapture`, `--test-threads` and `--quiet` taken without effect), and the flags a binary
-//! declares of its own; any other argument is refused by its name.
+//! declares of its own; any other argument is refused by its name. An own flag written with one
+//! dash is a default of the system and its value (`-name value`), which the system reads itself
+//! from the arguments of the process: the runner steps over its value.
 //!
 //! Each binary keeps what is its own: its list of tests, its context (what each test receives) and
 //! its helpers.
@@ -36,13 +38,13 @@ pub(crate) struct Test<B> {
 }
 
 /// Which tests a run takes, and which of the binary's own flags were given.
-struct Choice<const N: usize> {
+pub(crate) struct Choice<const N: usize> {
     ignored: bool,
     include_ignored: bool,
     exact: bool,
     list: bool,
-    filter: Option<String>,
-    own: [bool; N],
+    pub(crate) filter: Option<String>,
+    pub(crate) own: [bool; N],
 }
 
 impl<const N: usize> Choice<N> {
@@ -58,7 +60,7 @@ impl<const N: usize> Choice<N> {
 }
 
 /// The arguments, `own_flags` being the binary's; or the one refused.
-fn choice<const N: usize>(
+pub(crate) fn choice<const N: usize>(
     mut arguments: impl Iterator<Item = String>,
     own_flags: [&str; N],
 ) -> Result<Choice<N>, String> {
@@ -84,6 +86,9 @@ fn choice<const N: usize>(
             other if own_flags.contains(&other) => {
                 for (given, flag) in choice.own.iter_mut().zip(own_flags) {
                     *given |= flag == other;
+                }
+                if !other.starts_with("--") {
+                    arguments.next();
                 }
             }
             other if other.starts_with('-') => return Err(other.to_owned()),

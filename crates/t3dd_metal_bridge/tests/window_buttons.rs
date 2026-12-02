@@ -11,7 +11,10 @@
 //!
 //! The runner the binaries without the harness share (`tests/main_thread_runner.rs`) chooses, runs
 //! and reports the tests; each test prints its notes (what AppKit did). It has no test of
-//! allocation: under `--ignored` it runs nothing. Its own flag is `--shown`. The context of a test
+//! allocation: under `--ignored` it runs nothing. Its own flags are `--shown`, and the two defaults
+//! of the system that simulate a language written from right to left without changing the session
+//! (`-AppleTextDirection YES -NSForceRightToLeftWritingDirection YES`), which AppKit reads itself
+//! from the arguments of the process (`docs/design/presentation.md` 15.9). The context of a test
 //! is the session (the loop of events of winit and the marker of the main thread); without a
 //! screen, there is none, and every test says "skipped".
 //!
@@ -126,11 +129,24 @@ mod apple {
     /// The reason every test is skipped on a machine where the system sees no screen.
     const NO_SCREEN: &str = "the system sees no screen";
 
+    /// The own flags of the binary: `--shown`, then the two defaults of the system that simulate a
+    /// language written from right to left, each followed by its value, left to AppKit.
+    const OWN_FLAGS: [&str; 3] = [
+        "--shown",
+        "-AppleTextDirection",
+        "-NSForceRightToLeftWritingDirection",
+    ];
+
     /// The body of a test of this binary: it receives the session.
     type Body = fn(&mut Session) -> Ran;
 
     /// Every test of the binary; none is a test of allocation.
-    const TESTS: [Test<Body>; 14] = [
+    const TESTS: [Test<Body>; 15] = [
+        Test {
+            name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
+            allocation: false,
+            body: own_flags_leave_the_defaults_of_the_system_to_appkit,
+        },
         Test {
             name: "system_buttons_follow_the_row",
             allocation: false,
@@ -1168,6 +1184,49 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
+    /// The choice of the runner on `arguments`, with `own_flags`.
+    fn chosen<const N: usize>(
+        arguments: &[&str],
+        own_flags: [&str; N],
+    ) -> Result<main_thread_runner::Choice<N>, String> {
+        main_thread_runner::choice(
+            arguments.iter().map(|&argument| argument.to_owned()),
+            own_flags,
+        )
+    }
+
+    /// The two defaults of the system that simulate a language written from right to left are taken
+    /// with their values and left to AppKit, the filter after them kept; every other argument
+    /// unknown stays refused, and a binary that does not declare them refuses them. Fails if the
+    /// value of a default is taken as the filter (the run would then refuse the second value), or
+    /// if an argument of one dash that the binary does not declare passes.
+    fn own_flags_leave_the_defaults_of_the_system_to_appkit(_session: &mut Session) -> Ran {
+        let right_to_left = [
+            "-AppleTextDirection",
+            "YES",
+            "-NSForceRightToLeftWritingDirection",
+            "YES",
+            "system_buttons_follow",
+        ];
+        let choice = chosen(&right_to_left, OWN_FLAGS)
+            .map_err(|refused| format!("`{refused}` refused with the right-to-left defaults"))?;
+        check(
+            choice.filter.as_deref() == Some("system_buttons_follow"),
+            || format!("the filter read is {:?}", choice.filter),
+        )?;
+        check(choice.own == [false, true, true], || {
+            format!("the own flags read are {:?}", choice.own)
+        })?;
+        check(
+            chosen(&["-AppleLanguages", "(he)"], OWN_FLAGS).is_err(),
+            || "a default of the system the binary does not declare passed".to_owned(),
+        )?;
+        check(chosen(&right_to_left, []).is_err(), || {
+            "a binary that declares no default of the system took one".to_owned()
+        })?;
+        Ok(Outcome::Passed)
+    }
+
     /// The session of a run, made once a test is to run: none if the system sees no screen (every
     /// test is then skipped). Hidden windows (the default): an application of the background,
     /// never brought to the front, with no icon in the dock and no menu bar of its own.
@@ -1199,8 +1258,8 @@ mod apple {
         main_thread_runner::run(
             "the tests of the buttons of a window",
             &TESTS,
-            ["--shown"],
-            |main, [shown]| session(main, shown),
+            OWN_FLAGS,
+            |main, [shown, _, _]| session(main, shown),
             |session, body| match session {
                 Some(session) => body(session),
                 None => Ok(Outcome::Skipped(NO_SCREEN)),
