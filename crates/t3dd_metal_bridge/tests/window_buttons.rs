@@ -56,9 +56,13 @@ mod apple {
     use objc2_foundation::{NSPoint, NSRect};
     use t3dd_metal_bridge::{
         BarState, BridgeError, ButtonRow, ButtonsPlacement, FullScreenHead, HeadAnswer,
-        HeadGivenBack, MainThreadMarker, TitleBarPlace, hold_full_screen_head,
-        place_system_buttons, read_menu_band, release_full_screen_head, restore_system_buttons,
-        show_full_screen_signs,
+        HeadGivenBack, MainThreadMarker, PlaceNumbers, TitleBarPlace, TitleBarPlan, TitleBarRead,
+        TitleBarStep, TitleBarWrite, hold_full_screen_head, place_system_buttons, read_menu_band,
+        release_full_screen_head, restore_system_buttons, show_full_screen_signs,
+    };
+    use t3dd_platform::{
+        ButtonsOnRow, PlaceBack, PlaceKept, SystemButtonsRow, TitleBarDecision, TitleBarReading,
+        TitleBarWriting, button_group,
     };
     use winit::application::ApplicationHandler;
     use winit::dpi::LogicalSize;
@@ -158,7 +162,7 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 28] = [
+    const TESTS: [Test<Body>; 29] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
@@ -299,7 +303,105 @@ mod apple {
             allocation: true,
             body: Body::WithSession(full_screen_head_signs_allocate_nothing),
         },
+        Test {
+            name: "title_bar_guard_round_trip_exact",
+            allocation: false,
+            body: Body::WithSession(title_bar_guard_round_trip_exact),
+        },
     ];
+
+    /// The plan the tests drive the bridge with: the real one, of `t3dd_platform`, its fields
+    /// copied from one type to the other and back, nothing computed (presentation.md 16.16 (c)).
+    enum RealPlan {
+        /// A placement in a row.
+        Row(ButtonsOnRow),
+        /// A putting back of a place kept.
+        Back(PlaceBack),
+    }
+
+    impl RealPlan {
+        /// The placement in `row`, at its tolerance.
+        fn on(row: &ButtonRow) -> Self {
+            let line = SystemButtonsRow {
+                top_pt: row.top_pt,
+                height_pt: row.height_pt,
+                left_pt: row.left_pt,
+            };
+            RealPlan::Row(ButtonsOnRow::new(line, row.tolerance_pt))
+        }
+    }
+
+    fn reading(read: &TitleBarRead) -> TitleBarReading {
+        TitleBarReading {
+            window_pt: read.window_pt,
+            container_pt: read.container_pt,
+            container_in_frame_pt: read.container_in_frame_pt,
+            buttons_pt: read.buttons_pt,
+        }
+    }
+
+    fn writing(write: TitleBarWriting) -> TitleBarWrite {
+        TitleBarWrite {
+            container_pt: write.container_pt,
+            origins_pt: write.origins_pt,
+        }
+    }
+
+    impl TitleBarPlan for RealPlan {
+        fn judge_alone(&mut self) -> bool {
+            match self {
+                RealPlan::Row(plan) => plan.judge_alone(),
+                RealPlan::Back(plan) => plan.judge_alone(),
+            }
+        }
+
+        fn first(&mut self, read: &TitleBarRead, kept: Option<&PlaceNumbers>) -> TitleBarStep {
+            let read = reading(read);
+            let kept = kept.map(|kept| PlaceKept {
+                height_pt: kept.height_pt,
+                from_right: kept.from_right,
+                offsets_pt: kept.offsets_pt,
+            });
+            let decision = match self {
+                RealPlan::Row(plan) => plan.first(&read),
+                RealPlan::Back(plan) => plan.first(&read, kept.as_ref()),
+            };
+            match decision {
+                TitleBarDecision::Refused => TitleBarStep::Refused,
+                TitleBarDecision::OtherForm => TitleBarStep::OtherForm,
+                TitleBarDecision::Keep => TitleBarStep::Keep,
+                TitleBarDecision::Write { write, before } => TitleBarStep::Write {
+                    write: writing(write),
+                    before: PlaceNumbers {
+                        height_pt: before.height_pt,
+                        from_right: before.from_right,
+                        offsets_pt: before.offsets_pt,
+                    },
+                },
+            }
+        }
+
+        fn holds(&mut self, back: &TitleBarRead) -> bool {
+            match self {
+                RealPlan::Row(plan) => plan.holds(&reading(back)),
+                RealPlan::Back(plan) => plan.holds(&reading(back)),
+            }
+        }
+
+        fn put_back(&mut self, now: &TitleBarRead) -> TitleBarWrite {
+            writing(match self {
+                RealPlan::Row(plan) => plan.put_back(&reading(now)),
+                RealPlan::Back(plan) => plan.put_back(&reading(now)),
+            })
+        }
+
+        fn as_before(&mut self, back: &TitleBarRead) -> bool {
+            match self {
+                RealPlan::Row(plan) => plan.as_before(&reading(back)),
+                RealPlan::Back(plan) => plan.as_before(&reading(back)),
+            }
+        }
+    }
 
     /// The windows the loop of events makes, the changes of focus it saw, the windows it saw
     /// destroyed, and the count of the events at which a caller asks for the buttons again
@@ -507,19 +609,19 @@ mod apple {
             }
         }
 
-        /// The placement of `row` on the window, by the function.
+        /// The placement of `row` on the window, by the function, with the real plan.
         fn place(&self, made: &Made, row: &ButtonRow) -> Result<ButtonsPlacement, String> {
-            place_system_buttons(&handle_of(&made.window)?, self.main, row)
+            place_system_buttons(&handle_of(&made.window)?, self.main, &mut RealPlan::on(row))
                 .map_err(|error| format!("place_system_buttons refused: {error}"))
         }
 
-        /// The putting back of `place` on the window, by the function.
+        /// The putting back of `place` on the window, by the function, with the real plan.
         fn restore(&self, made: &Made, place: &TitleBarPlace) -> Result<ButtonsPlacement, String> {
             restore_system_buttons(
                 &handle_of(&made.window)?,
                 self.main,
                 place,
-                ROW.tolerance_pt,
+                &mut RealPlan::Back(PlaceBack::new(ROW.tolerance_pt)),
             )
             .map_err(|error| format!("restore_system_buttons refused: {error}"))
         }
@@ -877,14 +979,15 @@ mod apple {
         Ok(())
     }
 
-    /// The parts of a placement: the group, whether it wrote, the place before; or the failure.
+    /// The parts of a placement: the group of the frames answered (the rectangle of the plan),
+    /// whether it wrote, the place before; or the failure.
     fn placed(answer: ButtonsPlacement) -> Result<([f64; 4], bool, Option<TitleBarPlace>), String> {
         match answer {
             ButtonsPlacement::Placed {
-                group_pt,
+                buttons_pt,
                 moved,
                 before,
-            } => Ok((group_pt, moved, before)),
+            } => Ok((button_group(&buttons_pt), moved, before)),
             other => Err(format!("{other:?} where Placed was due")),
         }
     }
@@ -987,7 +1090,7 @@ mod apple {
         ];
         let handle = handle_of(&made.window)?;
         for row in rows {
-            let answer = place_system_buttons(&handle, session.main, &row);
+            let answer = place_system_buttons(&handle, session.main, &mut RealPlan::on(&row));
             check(matches!(answer, Err(BridgeError::ButtonRowInvalid)), || {
                 format!("{row:?} answered {answer:?}")
             })?;
@@ -1005,14 +1108,15 @@ mod apple {
     /// buttons are not the children of one view of it; a valid row, which would write, answers
     /// `Unplaced { as_before: true }` (the parent checked before the first write).
     ///
-    /// Close taken out of the bar: the container is not found; a row lower than a button is
-    /// refused all the same, the refusal coming with the reading of the buttons, before the
-    /// container is looked for (presentation.md 15.3 (4)); a valid row answers `Unplaced`.
+    /// Close taken out of the bar: the container is not found; a valid row and a row lower than a
+    /// button both answer `Unplaced { as_before: true }`, the plan judging the row on the reading,
+    /// after the search of the container (presentation.md 16.16 (a), the differences of order).
+    /// Minimize in the content: the container is found, and the low row is refused by the plan
+    /// before the parent of the buttons is checked.
     ///
     /// Red if a valid row answers anything but `Unplaced { as_before: true }`, if the low row
-    /// answers anything but the refusal (a refusal made after the search of the container answers
-    /// `Unplaced`), or if a frame moved: the container's (found by the test through minimize when
-    /// close is out) and the three buttons'.
+    /// answers otherwise than said, or if a frame moved: the container's (found by the test
+    /// through minimize when close is out) and the three buttons'.
     fn button_row_invalid_is_refused_on_a_bar_built_otherwise(session: &mut Session) -> Ran {
         /// How the bar is built otherwise.
         enum Otherwise {
@@ -1047,8 +1151,20 @@ mod apple {
                 height_pt: otherwise.buttons[taken].height - 1.0,
                 ..ROW
             };
-            let answer = place_system_buttons(&handle_of(&made.window)?, session.main, &low);
-            check(matches!(answer, Err(BridgeError::ButtonRowInvalid)), || {
+            let answer = place_system_buttons(
+                &handle_of(&made.window)?,
+                session.main,
+                &mut RealPlan::on(&low),
+            );
+            let due = match how {
+                Otherwise::MinimizeInTheContent => {
+                    matches!(answer, Err(BridgeError::ButtonRowInvalid))
+                }
+                Otherwise::CloseTakenOut => {
+                    matches!(answer, Ok(ButtonsPlacement::Unplaced { as_before: true }))
+                }
+            };
+            check(due, || {
                 format!("{out} out of the bar: {low:?} answered {answer:?}")
             })?;
             check(seen(&made.appkit)?.same(&otherwise), || {
@@ -1445,6 +1561,61 @@ mod apple {
     }
 
     /// The parts of a head held: the group, the bar, whether the call wrote; or the failure.
+    /// A window of a size that is not a whole number of points.
+    const UNEVEN: LogicalSize<f64> = LogicalSize::new(800.5, 499.5);
+
+    /// The real plan of a placement, read back off the target, whose putting back is not finite:
+    /// the guard of the bridge writes back the frames it read.
+    struct PutBackNotFinite(RealPlan);
+
+    impl TitleBarPlan for PutBackNotFinite {
+        fn judge_alone(&mut self) -> bool {
+            self.0.judge_alone()
+        }
+
+        fn first(&mut self, read: &TitleBarRead, kept: Option<&PlaceNumbers>) -> TitleBarStep {
+            self.0.first(read, kept)
+        }
+
+        fn holds(&mut self, _back: &TitleBarRead) -> bool {
+            false
+        }
+
+        fn put_back(&mut self, now: &TitleBarRead) -> TitleBarWrite {
+            let mut put = self.0.put_back(now);
+            put.container_pt[3] = f64::NAN;
+            put
+        }
+
+        fn as_before(&mut self, _back: &TitleBarRead) -> bool {
+            false
+        }
+    }
+
+    /// `title_bar_guard_round_trip_exact` (presentation.md 16.16 (f)): on a window of a size that
+    /// is not a whole number of points, a placement whose putting back is not finite; the guard
+    /// writes back the frames read before the first write, through the change of coordinates of
+    /// every write, and the bridge compares the frames read back to them, to the bit. Red if the
+    /// answer is not `Unplaced { as_before: true }` (the round trip not exact), or if a frame
+    /// moved.
+    fn title_bar_guard_round_trip_exact(session: &mut Session) -> Ran {
+        let made = session.editor_window(UNEVEN)?;
+        let system = seen(&made.appkit)?;
+        let answer = place_system_buttons(
+            &handle_of(&made.window)?,
+            session.main,
+            &mut PutBackNotFinite(RealPlan::on(&ROW)),
+        );
+        check(
+            matches!(answer, Ok(ButtonsPlacement::Unplaced { as_before: true })),
+            || format!("the guard answered {answer:?}"),
+        )?;
+        check(seen(&made.appkit)?.same(&system), || {
+            "a frame moved".to_owned()
+        })?;
+        Ok(Outcome::Passed)
+    }
+
     fn held(answer: HeadAnswer) -> Result<([f64; 4], BarState, bool), String> {
         match answer {
             HeadAnswer::Held {

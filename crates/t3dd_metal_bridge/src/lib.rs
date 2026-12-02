@@ -103,7 +103,8 @@ pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
 pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
 pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice, upload_slice_alignment};
 pub use window_buttons::{
-    ButtonRow, ButtonsPlacement, TitleBarPlace, place_system_buttons, restore_system_buttons,
+    ButtonRow, ButtonsPlacement, PlaceNumbers, RectPt, TitleBarPlace, TitleBarPlan, TitleBarRead,
+    TitleBarStep, TitleBarWrite, place_system_buttons, restore_system_buttons,
 };
 
 /// Keeps a native object until the end of the process: a count of it is taken and never
