@@ -1447,14 +1447,16 @@ pub(crate) mod tests {
         let before = device.last_submitted(main);
         images.run();
         assert_eq!(refused_images(&device), 0);
-        assert_eq!(words(&device, y), [1], "the form ran between the two fills");
-        assert_eq!(words(&device, x), [2]);
-        assert_eq!(device.image.kept_reencoded(), 0, "resubmitted");
+        // The count first: a form sent apart, before or after its neighbours, is one
+        // submission too many even when the order holds.
         assert_eq!(
             device.last_submitted(main),
             before + 1,
             "one submission on the queue"
         );
+        assert_eq!(words(&device, y), [1], "the form ran between the two fills");
+        assert_eq!(words(&device, x), [2]);
+        assert_eq!(device.image.kept_reencoded(), 0, "resubmitted");
         drop(taken_back(&device));
     }
 
