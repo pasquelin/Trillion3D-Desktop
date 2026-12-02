@@ -671,6 +671,9 @@ struct Running {
     /// for that event, and the view is out of its reach.
     detached: Vec<Detached>,
     apart: Option<PanelId>,
+    /// The panel whose window of its own had the last press or key, if one did: a list or a
+    /// menu its controls open hangs from that window.
+    surface_from: Option<PanelId>,
     /// The journal of the events, and the windows over the content it last told.
     events: EventsLog,
     floating: Floating,
@@ -680,6 +683,20 @@ struct Running {
 }
 
 impl Running {
+    /// Trades the places drawn and the pointer of the main window with those of the window of
+    /// its own at `index`; twice, each has its own again.
+    fn trade_places(&mut self, index: usize) {
+        if let Some(detached) = self.detached.get_mut(index) {
+            std::mem::swap(&mut self.ui, &mut detached.ui);
+            std::mem::swap(&mut self.cursor, &mut detached.pane.cursor);
+        }
+    }
+
+    /// The window the event being given came from: a panel's own, or the main one.
+    fn events_window(&self) -> WindowId {
+        window_apart(&self.detached, self.apart).map_or_else(|| self.window.id(), Window::id)
+    }
+
     /// Which window of the editor the window `id` is, if it is one shown.
     fn route(&self, id: WindowId) -> Route {
         if let Some(detached) = self.detached.iter().find(|one| one.pane.id() == id) {
@@ -814,6 +831,7 @@ impl Running {
     /// Calls the command of `action`, played by `source`: applied at the next boundary; an image
     /// is asked for it. A call refused at once is written in the log at once.
     fn call(&mut self, action: Action, source: Source) {
+        let action = action.now(&self.session.editor);
         let (name, args) = action.request(self.session.swarm.paused());
         self.log.called(source);
         match self.host.call(name, args) {
@@ -908,7 +926,7 @@ impl Running {
                 )
             }
             Edge::Low => {
-                let band = match (zones.low_start, zones.low_end) {
+                let band = match (zones.low_start_whole(), zones.low_end_whole()) {
                     (Some(low), Some(log)) => {
                         Rect::new(low.x, low.y, log.right() - low.x, low.height)
                     }
@@ -926,13 +944,30 @@ impl Running {
             }
             // The gutter between the files and the log, the problems or the history.
             Edge::LowSplit => {
-                let (low, log) = (zones.low_start?, zones.low_end?);
+                let (low, log) = (zones.low_start_whole()?, zones.low_end_whole()?);
                 place(
                     Rect::new(low.right(), low.y, gutter, low.height),
                     SashAxis::Columns,
                     (low.x, log.right()),
                     (column, gutter + column),
                     low.right(),
+                )
+            }
+            // The gutter between the two halves of an end of the low band.
+            Edge::LowStartSplit | Edge::LowEndSplit => {
+                let (first, second) = if edge == Edge::LowStartSplit {
+                    (zones.low_start?, zones.low_start_second?)
+                } else {
+                    (zones.low_end?, zones.low_end_second?)
+                };
+                let whole = (second.right() - first.x - gutter) as f64;
+                let least = (whole * editor::SPLIT_RANGE.0) as i64;
+                place(
+                    Rect::new(first.right(), first.y, gutter, first.height),
+                    SashAxis::Columns,
+                    (first.x, second.right()),
+                    (least, gutter + least),
+                    first.right(),
                 )
             }
         }
@@ -1064,8 +1099,20 @@ impl Running {
             }
             Edge::Low => sizes.low = points(zones.status.y as f64 - now - gutter),
             Edge::LowSplit => {
-                if let (Some(first), Some(second)) = (zones.low_start, zones.low_end) {
+                if let (Some(first), Some(second)) =
+                    (zones.low_start_whole(), zones.low_end_whole())
+                {
                     sizes.low_split = share(first, second, true);
+                }
+            }
+            Edge::LowStartSplit => {
+                if let (Some(first), Some(second)) = (zones.low_start, zones.low_start_second) {
+                    sizes.start_split = share(first, second, true);
+                }
+            }
+            Edge::LowEndSplit => {
+                if let (Some(first), Some(second)) = (zones.low_end, zones.low_end_second) {
+                    sizes.end_split = share(first, second, true);
                 }
             }
         }
@@ -1761,11 +1808,27 @@ impl Running {
     /// a change of a control is followed at once.
     fn follow_surfaces(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let main = main_marker()?;
+        // A control of a panel in a window of its own opens its list from that window, where it
+        // lies: its places stand in the main window's while the list is asked.
+        let from = self
+            .surface_from
+            .and_then(|panel| self.detached.iter().position(|one| one.panel == panel));
+        if let Some(index) = from {
+            self.trade_places(index);
+        }
         let asked = self.surface_asked();
+        if let Some(index) = from {
+            self.trade_places(index);
+        }
         let from_settings = matches!(asked, Some((_, _, true)));
         let asked = asked.map(|(owner, surface, _)| (owner, surface));
         let floating = self.inputs.look.floating;
-        let opener = opener_of(&self.window, self.settings_pane.as_ref(), from_settings);
+        let apart = asked
+            .is_some_and(|(owner, _)| owner.in_panel())
+            .then_some(self.surface_from)
+            .flatten();
+        let opener = window_apart(&self.detached, apart)
+            .unwrap_or_else(|| opener_of(&self.window, self.settings_pane.as_ref(), from_settings));
         self.surface.follow(
             (event_loop, &mut self.gpu, main),
             (opener, &floating),
@@ -1774,13 +1837,20 @@ impl Running {
         self.surface.request();
         // The submenu open from a line of the list, from the same window, at the right of the
         // list where it was placed.
+        if let Some(index) = from {
+            self.trade_places(index);
+        }
         let sub = match (self.surface.owner(), self.surface.placed()) {
             (Some(owner), Some(list)) => {
                 self.sub_asked(owner, list).map(|surface| (owner, surface))
             }
             _ => None,
         };
-        let opener = opener_of(&self.window, self.settings_pane.as_ref(), from_settings);
+        if let Some(index) = from {
+            self.trade_places(index);
+        }
+        let opener = window_apart(&self.detached, apart)
+            .unwrap_or_else(|| opener_of(&self.window, self.settings_pane.as_ref(), from_settings));
         self.sub_surface
             .follow((event_loop, &mut self.gpu, main), (opener, &floating), sub)?;
         self.sub_surface.request();
@@ -1816,6 +1886,15 @@ impl Running {
             self.tip_surface.request();
             return Ok(());
         }
+        // The pointer over the window of its own of a panel: the bubble of its control there,
+        // beside it, its places standing in the main window's for that time.
+        let over = self
+            .detached
+            .iter()
+            .position(|one| one.pane.cursor.is_some());
+        if let Some(index) = over {
+            self.trade_places(index);
+        }
         let asked = match self.surface.owner() {
             None => tip_asked(self.tip_sources()),
             Some(Owner::SceneMenu) => self.scene_menu_tip(),
@@ -1831,8 +1910,13 @@ impl Running {
             Some(((Owner::Tip, surface), in_settings))
         });
         self.tooltip = tooltip;
+        if let Some(index) = over {
+            self.trade_places(index);
+        }
         let in_settings = shown.is_some_and(|(_, in_settings)| in_settings);
-        let opener = opener_of(&self.window, self.settings_pane.as_ref(), in_settings);
+        let opener = over
+            .map(|index| &self.detached[index].pane.window)
+            .unwrap_or_else(|| opener_of(&self.window, self.settings_pane.as_ref(), in_settings));
         self.tip_surface.follow(
             (event_loop, &mut self.gpu, main),
             (opener, &floating),
@@ -3191,13 +3275,17 @@ impl Running {
                         Pane::open((event_loop, &mut self.gpu), kind, place, size, main)
                     });
                     match opened {
-                        Ok(pane) => self.detached.push(Detached {
-                            panel,
-                            pane,
-                            ui: Ui::new(),
-                            frame,
-                            items: String::new(),
-                        }),
+                        Ok(pane) => {
+                            // Opened by its outer corner: its content brought to the place kept.
+                            place_content(&pane.window, frame);
+                            self.detached.push(Detached {
+                                panel,
+                                pane,
+                                ui: Ui::new(),
+                                frame,
+                                items: String::new(),
+                            });
+                        }
                         Err(message) => {
                             eprintln!("p2-apercu: {message}");
                             self.session.editor.set_open(panel, false);
@@ -3215,8 +3303,7 @@ impl Running {
                     if frame != detached.frame {
                         detached.frame = frame;
                         let window = &detached.pane.window;
-                        window
-                            .set_outer_position(winit::dpi::LogicalPosition::new(frame.x, frame.y));
+                        place_content(window, frame);
                         let _ = window.request_inner_size(winit::dpi::LogicalSize::new(
                             frame.width,
                             frame.height,
@@ -5281,6 +5368,7 @@ impl App {
             windows: Vec::with_capacity(WindowKind::ALL.len()),
             detached: Vec::with_capacity(crate::session::PANEL_COUNT),
             apart: None,
+            surface_from: None,
             events: std::mem::take(&mut self.events),
             floating: Floating::default(),
             gpu,
@@ -5571,6 +5659,8 @@ impl App {
                             running.session.editor.layout.sizes.split,
                             running.session.editor.layout.sizes.low_split,
                             running.session.editor.layout.sizes.left_split,
+                            running.session.editor.layout.sizes.start_split,
+                            running.session.editor.layout.sizes.end_split,
                         ],
                         page: running.config.as_ref().and_then(Config::page_id),
                         picker: running.picker.as_ref().map(|picker| picker.owner.seen()),
@@ -5595,6 +5685,9 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        if to == KeysTo::Main {
+            running.surface_from = running.apart;
+        }
         if to == KeysTo::Settings && running.config.is_some() {
             let mods = mods_of(running.modifiers);
             match control_key(logical, mods) {
@@ -5938,9 +6031,10 @@ impl App {
             return;
         };
         running.woken = true;
+        running.surface_from = running.apart;
         // What the surface open hangs from: a press away from it that closes the surface is not
         // swallowed, it acts on what lies under it.
-        let anchor = running.surface.anchor_in(running.window.id());
+        let anchor = running.surface.anchor_in(running.events_window());
         let away = |at: (f64, f64)| {
             anchor.is_some_and(|anchor| !anchor.contains((at.0 as f32, at.1 as f32)))
         };
@@ -6098,6 +6192,7 @@ impl App {
             return;
         };
         running.woken = true;
+        running.surface_from = running.apart;
         let point = (at.0 as f32, at.1 as f32);
         let mods = mods_of(running.modifiers);
         let under = running.ui.at(at);
@@ -7592,7 +7687,8 @@ impl App {
         // The layout kept for the next session, where the person's preferences lie.
         if let Some(path) = self.layout_file() {
             let editor = &running.session.editor;
-            let words = crate::layout::written(&editor.layout, &editor.panels, editor.readout);
+            let open = editor.panels_kept();
+            let words = crate::layout::written(&editor.layout, &open, editor.readout);
             let kept = path
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
@@ -8939,6 +9035,36 @@ fn opener_of<'w>(
         Some(pane) if from_settings => &pane.window,
         _ => window,
     }
+}
+
+/// Moves `window` for its content to lie at the corner of `frame`, in points of the screens: the
+/// system places a window by its outer corner, which may stand above its content by its bar of
+/// title; read off the window itself, the move never slides by that bar.
+fn place_content(window: &Window, frame: crate::layout::Frame) {
+    let scale = window.scale_factor();
+    let corners = window
+        .inner_position()
+        .ok()
+        .zip(window.outer_position().ok());
+    let Some((inner, outer)) = corners else {
+        window.set_outer_position(winit::dpi::LogicalPosition::new(frame.x, frame.y));
+        return;
+    };
+    let (inner, outer) = (
+        inner.to_logical::<f64>(scale),
+        outer.to_logical::<f64>(scale),
+    );
+    if (inner.x, inner.y) != (frame.x, frame.y) {
+        let (x, y) = frame.outer_corner((inner.x, inner.y), (outer.x, outer.y));
+        window.set_outer_position(winit::dpi::LogicalPosition::new(x, y));
+    }
+}
+
+/// The window of its own of `panel`, among those `detached`, if it shows in one.
+fn window_apart(detached: &[Detached], panel: Option<PanelId>) -> Option<&Window> {
+    let panel = panel?;
+    let one = detached.iter().find(|one| one.panel == panel)?;
+    Some(&one.pane.window)
 }
 
 fn millis(duration: Duration) -> f64 {
