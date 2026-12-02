@@ -22,9 +22,28 @@ use crate::shell::{Line, MENUS, Row};
 /// the engine plays none of their rows, so that they reach the field that has the keyboard.
 const FIELD_KEYS: [&str; 4] = ["Meta+KeyX", "Meta+KeyC", "Meta+KeyV", "Meta+KeyA"];
 
-/// A row of the bar that ticks: the row of the table it is, its item, and whether its words say
-/// its panel is in a window of its own.
-type Tick = (&'static Line, CheckMenuItem, bool);
+/// A row of the bar that ticks: the row of the table it is, its item, and what it shows.
+type Tick = (&'static Line, CheckMenuItem, Shown);
+
+/// What a row that ticks shows: its tick as last written (none when not known: the system ticks
+/// a row by itself when it is clicked), and whether its words say its panel is in a window of its
+/// own. The item is written only when the editor stands otherwise: never asked, never written
+/// again at each image.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Shown {
+    tick: Option<bool>,
+    apart: bool,
+}
+
+impl Shown {
+    /// The tick to write for a row the editor ticks `on`, if it is not the one shown; then shown.
+    fn tick_to_write(&mut self, on: bool) -> Option<bool> {
+        (self.tick != Some(on)).then(|| {
+            self.tick = Some(on);
+            on
+        })
+    }
+}
 
 /// The bar of menus of the system, and its rows that tick.
 pub(crate) struct SystemMenu {
@@ -128,7 +147,11 @@ fn item_of(
         _ => match line.row.ticked(editor) {
             Some(on) => {
                 let check = CheckMenuItem::with_id(id, words, true, on, accelerator(line));
-                ticks.push((line, check.clone(), apart(line, editor)));
+                let shown = Shown {
+                    tick: Some(on),
+                    apart: apart(line, editor),
+                };
+                ticks.push((line, check.clone(), shown));
                 Box::new(check)
             }
             None => Box::new(MenuItem::with_id(id, words, true, accelerator(line))),
@@ -160,19 +183,37 @@ impl SystemMenu {
     }
 
     /// Ticks the rows as `editor` stands, and words anew the row of a panel that went into a
-    /// window of its own or came back.
+    /// window of its own or came back: only the rows that show otherwise are written, none asked
+    /// to the system.
     pub(crate) fn follow(&mut self, editor: &Editor) {
-        for (line, check, shown_apart) in &mut self.ticks {
-            if let Some(on) = line.row.ticked(editor)
-                && check.is_checked() != on
-            {
+        for (line, check, shown) in &mut self.ticks {
+            let ticked = line.row.ticked(editor);
+            if let Some(on) = ticked.and_then(|on| shown.tick_to_write(on)) {
                 check.set_checked(on);
             }
             let now = apart(line, editor);
-            if now != *shown_apart {
-                *shown_apart = now;
+            if now != shown.apart {
+                shown.apart = now;
                 check.set_text(line.text_now(self.language, editor));
             }
+        }
+    }
+
+    /// The row of `event` was clicked: the system ticked or unticked it by itself, so its tick is
+    /// no longer known, and the next [`Self::follow`] writes it as the editor stands.
+    pub(crate) fn clicked(&mut self, event: &MenuEvent) {
+        if let Some(clicked) = line_of(event) {
+            let ticks = self.ticks.iter_mut();
+            forget_clicked(ticks.map(|(line, _, shown)| (line.row, shown)), clicked.row);
+        }
+    }
+}
+
+/// Forgets the tick shown of each of `ticks` (its row, what it shows) that is the row `clicked`.
+fn forget_clicked<'s>(ticks: impl Iterator<Item = (Row, &'s mut Shown)>, clicked: Row) {
+    for (row, shown) in ticks {
+        if row == clicked {
+            shown.tick = None;
         }
     }
 }
@@ -509,5 +550,31 @@ mod tests {
             line_of(&hung).map(|line| line.words),
             Some(Label::SceneRoot)
         );
+    }
+
+    /// A row that ticks is written only when the editor stands otherwise than it shows, never at
+    /// each image of a drag; once clicked (the system ticks it by itself), it is written again.
+    #[test]
+    fn a_row_that_ticks_is_written_only_when_the_editor_stands_otherwise() {
+        let mut shown = Shown {
+            tick: Some(true),
+            apart: false,
+        };
+        for _ in 0..10 {
+            assert_eq!(shown.tick_to_write(true), None, "shown already");
+        }
+        assert_eq!(shown.tick_to_write(false), Some(false));
+        assert_eq!(shown.tick_to_write(false), None);
+        // Clicked: the tick the system set is not known; written as the editor stands. Another
+        // row clicked leaves it known.
+        let panel = Row::Panel(crate::session::PanelId::History);
+        let other = Row::Panel(crate::session::PanelId::Log);
+        let Some(clicked) = event_of(panel).and_then(|event| line_of(&event)) else {
+            panic!("the row of the panel is in the menus");
+        };
+        forget_clicked(std::iter::once((other, &mut shown)), clicked.row);
+        assert_eq!(shown.tick_to_write(false), None, "another row clicked");
+        forget_clicked(std::iter::once((panel, &mut shown)), clicked.row);
+        assert_eq!(shown.tick_to_write(false), Some(false), "its row clicked");
     }
 }

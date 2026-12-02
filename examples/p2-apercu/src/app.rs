@@ -3550,6 +3550,7 @@ impl Running {
 
     /// A row of a menu of the system was clicked: its command plays.
     fn menu_event(&mut self, event: &muda::MenuEvent) {
+        self.system_menu.clicked(event);
         let row = sysmenu::line_of(event).map(|line| line.row);
         // The page of the shortcuts: chosen in the window open, or the one it opens on.
         if row == Some(shell::Row::Shortcuts) {
