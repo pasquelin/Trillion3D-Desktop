@@ -593,10 +593,15 @@ fn move_to<F: BarFrames>(
     }
 }
 
-/// The placement of `row` (presentation.md 15.3, steps 6 to 10), on frames already found.
+/// The placement of `row` (presentation.md 15.3, steps 6 to 10), on frames already found. The
+/// target keeps the container's top at the window's, its height counted from there (step 6): a
+/// container that starts lower is a bar of another form, `Unplaced`, nothing written.
 #[cfg(target_os = "macos")]
 fn place_on<F: BarFrames>(frames: &mut F, row: &ButtonRow) -> Answer<F::Bar> {
     let bar = frames.bar_as_found();
+    if !near(bar.top, 0.0, row.tolerance_pt) {
+        return Answer::Unplaced { as_before: true };
+    }
     let buttons = frames.buttons();
     let side = side_of(&buttons);
     let target = target_place(
@@ -1230,6 +1235,34 @@ mod tests {
                 "the answer says the buttons are not as before"
             );
             assert!(double.writes.is_empty(), "a putting back wrote on it");
+        }
+
+        /// A container whose top is not the window's (2 points lower): the height of the target
+        /// counts from the window's top, so its bottom would pass the row by 2 points, under the
+        /// header. A placement answers `Unplaced { as_before: true }`, nothing written, on both
+        /// sides. Red if anything is written on such a bar, or if the answer is another. (A putting
+        /// back follows rule R, the top read again: `system_buttons_restore_keeps_the_current_width`.)
+        #[test]
+        fn bar_below_the_window_top_is_never_placed() {
+            let lower = Rect {
+                top: 2.0,
+                ..SYSTEM_BAR
+            };
+            for side in [Side::Left, Side::Right] {
+                let mut double = Double::new(side);
+                double.bar = lower;
+                double.buttons = system_buttons(&lower, side);
+                let (bar, buttons) = (double.bar, double.buttons);
+                assert!(
+                    unplaced(place_on(double.search(), &ROW)),
+                    "{side:?}: the answer says the buttons are not as before"
+                );
+                assert!(
+                    double.writes.is_empty(),
+                    "{side:?}: a placement wrote on it"
+                );
+                assert_eq!((double.bar, double.buttons), (bar, buttons));
+            }
         }
 
         /// A row lower than one of the buttons read is refused (step 4, checked by the search of the
