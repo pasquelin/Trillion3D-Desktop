@@ -145,6 +145,12 @@ const SQRT_3: f32 = 1.732_050_8;
 /// Fixed (format): the vertices of a polygon of four once cut by one plane, at most.
 const CUT_MAX: usize = 5;
 
+/// Fixed (format): the planes that bound what the view sees (near, right, left, top, bottom); the
+/// corners of the floor; the corners of the part of it seen, at most (each plane adds one).
+const FIELD_PLANES: usize = 5;
+const FLOOR_CORNERS: usize = 4;
+const FLOOR_SEEN_MAX: usize = FLOOR_CORNERS + FIELD_PLANES;
+
 /// Fixed (format): the corners and the faces of a cube.
 const CORNERS: usize = 8;
 const FACES: usize = 6;
@@ -261,9 +267,14 @@ impl Camera {
         self.target + self.rotation().rotate(Vec3::Z * self.distance)
     }
 
+    /// The transform from its view to the world: where it stands, turned as it is.
+    fn placed(&self) -> Affine {
+        Affine::from_scale_rotation_translation(Vec3::ONE, self.rotation(), self.eye())
+    }
+
     /// The transform from the world to its view: it looks along minus z, y up.
     pub(crate) fn view(&self) -> Affine {
-        Affine::from_scale_rotation_translation(Vec3::ONE, self.rotation(), self.eye()).inverse()
+        self.placed().inverse()
     }
 }
 
@@ -347,6 +358,22 @@ fn near_plane() -> Plane {
     Plane::new(Vec3::new(0.0, 0.0, -1.0), -NEAR)
 }
 
+/// The planes that bound what the view sees, in the view: the near plane, then its sides, right,
+/// left, top and bottom, for a view `aspect` times as wide as it is tall. A point of the view is
+/// seen when it is on the inner side of all five.
+fn field_planes(aspect: f32) -> [Plane; FIELD_PLANES] {
+    let up = tan_f32(FIELD_OF_VIEW * HALF);
+    let across = up * aspect;
+    let side = |normal: Vec3| Plane::new(normal.normalize(), 0.0);
+    [
+        near_plane(),
+        side(Vec3::new(-1.0, 0.0, -across)),
+        side(Vec3::new(1.0, 0.0, -across)),
+        side(Vec3::new(0.0, -1.0, -up)),
+        side(Vec3::new(0.0, 1.0, -up)),
+    ]
+}
+
 /// The point `point` of the view through `projection`, onto `viewport`: `None` when it is not in
 /// front of the eye. `t3dd_math` gives the product of two matrices: the point is the first column
 /// of the second.
@@ -370,8 +397,9 @@ pub(crate) fn project(projection: &Mat4, viewport: Viewport, point: Vec3) -> Opt
 }
 
 /// The part of the convex `polygon` on the inner side of `plane`, into `out`: its count of
-/// vertices, 0 when nothing is left. A polygon of four at most.
-pub(crate) fn cut(plane: &Plane, polygon: &[Vec3], out: &mut [Vec3; CUT_MAX]) -> usize {
+/// vertices, 0 when nothing is left. One cut adds one vertex at most: `out` holds one more than
+/// `polygon`.
+pub(crate) fn cut(plane: &Plane, polygon: &[Vec3], out: &mut [Vec3]) -> usize {
     let mut count = 0;
     let mut push = |point: Vec3| {
         if let Some(slot) = out.get_mut(count) {
@@ -442,6 +470,167 @@ pub(crate) fn cut_to_viewport(
     Some((from.towards(to, enter), from.towards(to, leave)))
 }
 
+/// A run of pixels of a line: `count` pixels from the pixel `x`, `y`, across a row or down a
+/// column, at `depth`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Run {
+    x: i64,
+    y: i64,
+    count: i64,
+    across: bool,
+    depth: f32,
+}
+
+/// The runs of pixels the segment from `from` to `to`, `size` pixels thick, covers inside
+/// `viewport`, each pixel in one run only: a segment that goes more across than down is a run down
+/// each column it crosses, as long as makes it `size` pixels thick across its own length; one that
+/// goes more down, a run across each row. It reaches half its thickness past each end, as a square
+/// of its thickness laid at each would; a segment of no length is that square.
+fn line_runs(
+    viewport: Viewport,
+    (from, to): (ScreenPoint, ScreenPoint),
+    size: i64,
+    mut each: impl FnMut(Run),
+) {
+    let Some((from, to)) = cut_to_viewport(viewport, from, to) else {
+        return;
+    };
+    let across = (to.x - from.x).abs() >= (to.y - from.y).abs();
+    // The axis the runs follow one after the other, and the one they lie on.
+    let along = |point: ScreenPoint| if across { point.x } else { point.y };
+    let aside = |point: ScreenPoint| if across { point.y } else { point.x };
+    let (start, end) = if along(from) <= along(to) {
+        (from, to)
+    } else {
+        (to, from)
+    };
+    let span = along(end) - along(start);
+    let length = (to.x - from.x).hypot(to.y - from.y);
+    let thick = if span > 0.0 {
+        ((size as f32 * length / span).round() as i64).max(1)
+    } else {
+        size
+    };
+    let (first_along, last_along, first_aside, last_aside) = if across {
+        (
+            viewport.left,
+            viewport.right(),
+            viewport.top,
+            viewport.bottom(),
+        )
+    } else {
+        (
+            viewport.top,
+            viewport.bottom(),
+            viewport.left,
+            viewport.right(),
+        )
+    };
+    let first = (along(start).floor() as i64 - size / 2).max(first_along);
+    let last = (along(end).floor() as i64 + size - size / 2 - 1).min(last_along - 1);
+    // The share of the way per pixel along, and where the runs start, a share of the way.
+    let per_pixel = if span > 0.0 { 1.0 / span } else { 0.0 };
+    let (offset, base, rise, deepen) = (
+        HALF - along(start),
+        aside(start),
+        aside(end) - aside(start),
+        end.depth - start.depth,
+    );
+    for at in first..=last {
+        let share = ((at as f32 + offset) * per_pixel).clamp(0.0, 1.0);
+        let middle = (base + rise * share).floor() as i64 - thick / 2;
+        let (low, high) = (middle.max(first_aside), (middle + thick).min(last_aside));
+        if low >= high {
+            continue;
+        }
+        let (x, y) = if across { (at, low) } else { (low, at) };
+        each(Run {
+            x,
+            y,
+            count: high - low,
+            across: !across,
+            depth: start.depth + deepen * share,
+        });
+    }
+}
+
+/// One family of the lines of the floor: those across `across`, each running along `along`, over
+/// the part of the floor seen (the corners of its polygon, in the world).
+struct Family<'a> {
+    seen: &'a [Vec3],
+    across: Vec3,
+    along: Vec3,
+}
+
+impl Family<'_> {
+    /// The first and the last of its lines that cross the part of the floor seen, by their
+    /// number from the origin; none past the edges of the floor.
+    fn lines(&self) -> (i32, i32) {
+        let (low, high) =
+            self.seen
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), corner| {
+                    let at = corner.dot(self.across);
+                    (low.min(at), high.max(at))
+                });
+        (
+            ((low / GRID_STEP).ceil() as i32).max(-GRID_LINES),
+            ((high / GRID_STEP).floor() as i32).min(GRID_LINES),
+        )
+    }
+
+    /// Where the line of the family at `at` metres enters and leaves the part of the floor seen,
+    /// in metres along it; none when it misses it.
+    fn reach(&self, at: f32) -> Option<(f32, f32)> {
+        let mut reach: Option<(f32, f32)> = None;
+        for (index, &from) in self.seen.iter().enumerate() {
+            let to = self.seen[(index + 1) % self.seen.len()];
+            let (from_side, to_side) = (from.dot(self.across) - at, to.dot(self.across) - at);
+            if (from_side > 0.0) == (to_side > 0.0) && from_side != 0.0 {
+                continue;
+            }
+            let share = if from_side == to_side {
+                0.0
+            } else {
+                from_side / (from_side - to_side)
+            };
+            let along = from.lerp(to, share).dot(self.along);
+            reach = Some(reach.map_or((along, along), |(low, high)| {
+                (low.min(along), high.max(along))
+            }));
+        }
+        reach
+    }
+}
+
+/// The distance on the screen, in pixels, from `point` to the line through `line` (to its point,
+/// when it has no length).
+fn distance_to_line(point: (f64, f64), line: ((f64, f64), (f64, f64))) -> f32 {
+    let (origin, end) = line;
+    let (across, down) = (end.0 - origin.0, end.1 - origin.1);
+    let (x, y) = (point.0 - origin.0, point.1 - origin.1);
+    let length = across.hypot(down);
+    let distance = if length > f64::from(f32::EPSILON) {
+        (across * y - down * x).abs() / length
+    } else {
+        x.hypot(y)
+    };
+    distance as f32
+}
+
+/// The shares of the way from one end of a line to the other between which a distance, `from`
+/// at one end and `to` at the other and going evenly between, is at least `apart`; none when it
+/// is less all the way.
+fn shares_apart(from: f32, to: f32, apart: f32) -> Option<(f32, f32)> {
+    let crossing = || ((apart - from) / (to - from)).clamp(0.0, 1.0);
+    match (from >= apart, to >= apart) {
+        (true, true) => Some((0.0, 1.0)),
+        (false, false) => None,
+        (true, false) => Some((0.0, crossing())),
+        (false, true) => Some((crossing(), 1.0)),
+    }
+}
+
 /// `color`, its light scaled by `factor`.
 fn shaded(color: Pixel, factor: f32) -> Pixel {
     let [blue, green, red, alpha] = color;
@@ -504,27 +693,56 @@ impl<'a> Target<'a> {
         }
     }
 
-    /// The segment from `from` to `to`, `size` pixels thick, cut at the edges of the view.
+    /// The segment from `from` to `to`, `size` pixels thick, cut at the edges of the view: each of
+    /// its pixels written once, where nothing nearer is drawn already.
     fn line(&mut self, from: ScreenPoint, to: ScreenPoint, color: Pixel, size: i64) {
-        let Some((from, to)) = cut_to_viewport(self.viewport, from, to) else {
+        self.trace((from, to), color, size, true);
+    }
+
+    /// A line of the floor, as [`Self::line`] draws a segment but over whatever is drawn: the
+    /// floor is drawn first, on a depth where nothing is yet, and its lines lie in one plane.
+    fn floor_line(&mut self, from: ScreenPoint, to: ScreenPoint, color: Pixel, size: i64) {
+        self.trace((from, to), color, size, false);
+    }
+
+    /// The segment `ends`, `size` pixels thick, cut at the edges of the view and to the clip, each
+    /// of its pixels written once with its depth: where nothing nearer is drawn already when
+    /// `tested`, else whatever is there.
+    fn trace(&mut self, ends: (ScreenPoint, ScreenPoint), color: Pixel, size: i64, tested: bool) {
+        let viewport = self.viewport;
+        let area = (viewport.left, viewport.top, viewport.width, viewport.height);
+        let Some((left, top, width, height)) = self.canvas.clip_of(area) else {
             return;
         };
-        let steps = (to.x - from.x)
-            .abs()
-            .max((to.y - from.y).abs())
-            .ceil()
-            .max(1.0);
-        let count = steps as i64;
-        for step in 0..=count {
-            let point = from.towards(to, step as f32 / steps);
-            self.plot(
-                point.x.floor() as i64,
-                point.y.floor() as i64,
-                point.depth,
-                color,
-                size,
-            );
-        }
+        let within = Viewport {
+            left,
+            top,
+            width,
+            height,
+        };
+        let (pixels, stride) = self.canvas.pixels_mut();
+        let depths = &mut *self.depth;
+        line_runs(within, ends, size, |run| {
+            // From one pixel of the run to the next: a pixel across, or a row down.
+            let (step, depth_step) = if run.across {
+                (1, 1)
+            } else {
+                (stride, viewport.width as usize)
+            };
+            let mut at = run.y as usize * stride + run.x as usize;
+            let mut depth_at =
+                ((run.y - viewport.top) * viewport.width + run.x - viewport.left) as usize;
+            for _ in 0..run.count {
+                if let (Some(pixel), Some(depth)) = (pixels.get_mut(at), depths.get_mut(depth_at))
+                    && (!tested || run.depth >= *depth)
+                {
+                    *depth = run.depth;
+                    *pixel = color;
+                }
+                at += step;
+                depth_at += depth_step;
+            }
+        });
     }
 
     /// Fills the triangle `a`, `b`, `c`, where nothing nearer is drawn already: the pixels whose
@@ -604,6 +822,10 @@ impl<'a> Target<'a> {
 pub(crate) struct Scene {
     projection: Mat4,
     view: Affine,
+    /// The transform from the view back to the world.
+    placed: Affine,
+    /// The planes that bound what the view sees, in the view.
+    field: [Plane; FIELD_PLANES],
     eye: Vec3,
     viewport: Viewport,
     /// The axes of the world, in the view: a corner of a box is its centre plus each, times
@@ -617,11 +839,14 @@ impl Scene {
     /// The scene of `camera` on `viewport`.
     pub(crate) fn new(camera: &Camera, viewport: Viewport, towards_light: Option<Vec3>) -> Self {
         let aspect = viewport.width.max(1) as f32 / viewport.height.max(1) as f32;
-        let view = camera.view();
+        let placed = camera.placed();
+        let view = placed.inverse();
         let light = towards_light.unwrap_or(LIGHT_TOWARDS.normalize());
         Self {
             projection: perspective_infinite_reverse(FIELD_OF_VIEW, aspect, NEAR),
             view,
+            placed,
+            field: field_planes(aspect),
             eye: camera.eye(),
             viewport,
             basis: [Vec3::X, Vec3::Y, Vec3::Z]
@@ -635,30 +860,161 @@ impl Scene {
         self.view.transform_point(point.to_aligned()).store()
     }
 
+    /// The segment of the world from `from` to `to` on the screen: cut at the near plane,
+    /// projected; none when nothing of it is in front of the eye.
+    fn on_screen(&self, (from, to): (Vec3, Vec3)) -> Option<(ScreenPoint, ScreenPoint)> {
+        let (from, to) = cut_segment(&near_plane(), self.in_view(from), self.in_view(to))?;
+        Some((
+            project(&self.projection, self.viewport, from)?,
+            project(&self.projection, self.viewport, to)?,
+        ))
+    }
+
     /// The segment of the world from `from` to `to`, `size` pixels thick: cut at the near plane,
     /// projected, cut at the edges of the view; over everything when `on_top`.
     fn segment(
         &self,
         target: &mut Target<'_>,
-        (from, to): (Vec3, Vec3),
+        ends: (Vec3, Vec3),
         color: Pixel,
         size: i64,
         on_top: bool,
     ) {
-        let Some((from, to)) = cut_segment(&near_plane(), self.in_view(from), self.in_view(to))
-        else {
-            return;
-        };
-        if let (Some(mut from), Some(mut to)) = (
-            project(&self.projection, self.viewport, from),
-            project(&self.projection, self.viewport, to),
-        ) {
+        if let Some((mut from, mut to)) = self.on_screen(ends) {
             if on_top {
                 from.depth = ON_TOP;
                 to.depth = ON_TOP;
             }
             target.line(from, to, color, size);
         }
+    }
+
+    /// The part of the floor the view sees, its lines [`AXIS_LIFT`] above the ground, `extent`
+    /// metres each way: the corners of the polygon the field of view cuts out of it, in the world,
+    /// into `out`; their count, 0 when the view sees none of it.
+    fn floor_seen(&self, extent: f32, out: &mut [Vec3; FLOOR_SEEN_MAX]) -> usize {
+        let mut polygon = [Vec3::ZERO; FLOOR_SEEN_MAX];
+        let mut kept = [Vec3::ZERO; FLOOR_SEEN_MAX];
+        for (slot, (x, z)) in polygon.iter_mut().zip([
+            (-extent, -extent),
+            (extent, -extent),
+            (extent, extent),
+            (-extent, extent),
+        ]) {
+            *slot = self.in_view(Vec3::new(x, AXIS_LIFT, z));
+        }
+        let mut count = FLOOR_CORNERS;
+        for plane in &self.field {
+            count = cut(plane, &polygon[..count], &mut kept);
+            if count == 0 {
+                return 0;
+            }
+            std::mem::swap(&mut polygon, &mut kept);
+        }
+        for (slot, corner) in out.iter_mut().zip(&polygon[..count]) {
+            *slot = self.placed.transform_point(corner.to_aligned()).store();
+        }
+        count
+    }
+
+    /// The lines of the floor the view sees, each given to `stroke` as its two ends on the screen,
+    /// its ink and its thickness in pixels at `scale`. A line out of the view is never projected;
+    /// a line seen is cut to the part of the floor seen. Far away, where the lines of a family come
+    /// closer on the screen than half their thickness and would only cover each other, every other
+    /// one stops, then every other one of those, and so on: where it is drawn, a line stands at
+    /// least half its thickness from the next one drawn of its family, and less than its
+    /// thickness, so that the floor is as covered as if all were drawn. Where the lines of the
+    /// first family drawn already cover the floor that way, those of the second are not drawn.
+    /// Its pixels are written about once. A brighter line is always drawn whole.
+    fn floor(&self, scale: f64, mut stroke: impl FnMut((ScreenPoint, ScreenPoint), Pixel, i64)) {
+        let mut corners = [Vec3::ZERO; FLOOR_SEEN_MAX];
+        let count = self.floor_seen(GRID_LINES as f32 * GRID_STEP, &mut corners);
+        let seen = &corners[..count];
+        if seen.is_empty() {
+            return;
+        }
+        let size = to_pixels(GRID_POINTS, scale);
+        let families = [(Vec3::X, Vec3::Z), (Vec3::Z, Vec3::X)].map(|(across, along)| Family {
+            seen,
+            across,
+            along,
+        });
+        for (index, family) in families.iter().enumerate() {
+            let before = index.checked_sub(1).and_then(|before| families.get(before));
+            let (first, last) = family.lines();
+            // The line through the origin is the axes' own.
+            for line in (first..=last).filter(|line| *line != 0) {
+                let Some((ends, seen)) = self.floor_line(family, line) else {
+                    continue;
+                };
+                let major = line % GRID_MAJOR == 0;
+                let shares = if major {
+                    Some((0.0, 1.0))
+                } else {
+                    self.floor_shares((family, before), line, (ends, seen), size)
+                };
+                if let Some((from, to)) = shares.filter(|(from, to)| from < to) {
+                    stroke(
+                        (seen.0.towards(seen.1, from), seen.0.towards(seen.1, to)),
+                        if major { GRID_MAJOR_INK } else { GRID_INK },
+                        size,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The line `line` of `family` over the part of the floor seen: its ends in the world and on
+    /// the screen; none when it misses that part.
+    fn floor_line(
+        &self,
+        family: &Family<'_>,
+        line: i32,
+    ) -> Option<((Vec3, Vec3), (ScreenPoint, ScreenPoint))> {
+        let at = line as f32 * GRID_STEP;
+        let (from, to) = family.reach(at)?;
+        let base = Vec3::new(0.0, AXIS_LIFT, 0.0) + family.across * at;
+        let ends = (base + family.along * from, base + family.along * to);
+        Some((ends, self.on_screen(ends)?))
+    }
+
+    /// The shares of the way along the line `line` of `family` (its ends `ends` in the world and
+    /// on the screen, `size` pixels thick) where it is drawn, as [`Self::floor`] says: where it
+    /// stands far enough from the next line of its family for one in so many, and where the family
+    /// drawn `before` it does not cover the floor alone.
+    fn floor_shares(
+        &self,
+        (family, before): (&Family<'_>, Option<&Family<'_>>),
+        line: i32,
+        ((from, to), seen): ((Vec3, Vec3), (ScreenPoint, ScreenPoint)),
+        size: i64,
+    ) -> Option<(f32, f32)> {
+        let place = |point: ScreenPoint| (f64::from(point.x), f64::from(point.y));
+        let (start, end) = (place(seen.0), place(seen.1));
+        // Every so many lines, this one is the one left where the lines come close.
+        let every = (1_u32 << line.unsigned_abs().trailing_zeros()) as f32;
+        let next = family.across * GRID_STEP;
+        let mut shares = match (self.screen_of(from + next), self.screen_of(to + next)) {
+            (Some(next_from), Some(next_to)) => shares_apart(
+                distance_to_line(start, (next_from, next_to)),
+                distance_to_line(end, (next_from, next_to)),
+                size as f32 * HALF / every,
+            )?,
+            _ => (0.0, 1.0),
+        };
+        if let Some(before) = before {
+            // How far apart the lines of the family before are, on the screen, at `point`.
+            let spacing = |point: Vec3, at: (f64, f64)| {
+                let along = self.screen_of(point + before.along * GRID_STEP)?;
+                let next = self.screen_of(point + before.across * GRID_STEP)?;
+                Some(distance_to_line(next, (at, along)))
+            };
+            if let (Some(at_from), Some(at_to)) = (spacing(from, start), spacing(to, end)) {
+                let open = shares_apart(at_from, at_to, size as f32)?;
+                shares = (shares.0.max(open.0), shares.1.min(open.1));
+            }
+        }
+        Some(shares)
     }
 
     /// The outline of the cube of the entity chosen, at `at`, over everything.
@@ -1010,29 +1366,10 @@ impl Space {
         let Some(mut target) = Target::new(canvas, &mut self.depth, viewport) else {
             return Ok(());
         };
+        scene.floor(scale, |(from, to), ink, size| {
+            target.floor_line(from, to, ink, size);
+        });
         let extent = GRID_LINES as f32 * GRID_STEP;
-        let size = to_pixels(GRID_POINTS, scale);
-        // The line through the origin is the axes' own.
-        for line in (-GRID_LINES..=GRID_LINES).filter(|line| *line != 0) {
-            let along = line as f32 * GRID_STEP;
-            let ink = if line % GRID_MAJOR == 0 {
-                GRID_MAJOR_INK
-            } else {
-                GRID_INK
-            };
-            for edge in [
-                (
-                    Vec3::new(along, AXIS_LIFT, -extent),
-                    Vec3::new(along, AXIS_LIFT, extent),
-                ),
-                (
-                    Vec3::new(-extent, AXIS_LIFT, along),
-                    Vec3::new(extent, AXIS_LIFT, along),
-                ),
-            ] {
-                scene.segment(&mut target, edge, ink, size, false);
-            }
-        }
         let lift = Vec3::new(0.0, AXIS_LIFT * 2.0, 0.0);
         let size = to_pixels(AXIS_POINTS, scale);
         for (axis, ink) in FLOOR_AXES {
@@ -1634,6 +1971,153 @@ mod tests {
         for (point, ink) in far {
             assert!(ink_near(&image, ink, point, 1), "{point:?}");
         }
+    }
+
+    /// How many times each pixel of `view` the runs of `strokes` write, rows packed top to bottom.
+    fn writes(view: Viewport, strokes: &[((ScreenPoint, ScreenPoint), i64)]) -> Vec<u32> {
+        let mut writes = vec![0_u32; (view.width * view.height) as usize];
+        for (ends, size) in strokes {
+            line_runs(view, *ends, *size, |run| {
+                for k in 0..run.count {
+                    let (x, y) = if run.across {
+                        (run.x + k, run.y)
+                    } else {
+                        (run.x, run.y + k)
+                    };
+                    assert!(view.contains((x as f64, y as f64)), "{x}, {y}");
+                    writes[((y - view.top) * view.width + x - view.left) as usize] += 1;
+                }
+            });
+        }
+        writes
+    }
+
+    #[test]
+    fn a_line_writes_each_of_its_pixels_once_as_thick_across_its_length_as_asked() {
+        let point = |x: f32, y: f32| ScreenPoint { x, y, depth: 0.5 };
+        for (ends, size, thick) in [
+            ((point(20.0, 50.5), point(180.0, 50.5)), 2, 2),
+            ((point(100.5, 25.0), point(100.5, 115.0)), 3, 3),
+            ((point(20.0, 30.0), point(100.0, 110.0)), 2, 3),
+            ((point(15.0, 60.0), point(205.0, 75.0)), 2, 2),
+            ((point(60.0, 100.0), point(65.0, 30.0)), 1, 1),
+            ((point(-500.0, 70.0), point(900.0, 90.0)), 2, 2),
+        ] {
+            let counted = writes(VIEW, &[(ends, size)]);
+            assert!(counted.iter().all(|count| *count <= 1), "{ends:?}: once");
+            // Every column (or row) it crosses holds a run as thick as the line across its
+            // length: the size times its length over its run along.
+            let mut runs = 0;
+            line_runs(VIEW, ends, size, |run| {
+                runs += 1;
+                let edge = if run.across {
+                    run.x == VIEW.left || run.x + run.count == VIEW.right()
+                } else {
+                    run.y == VIEW.top || run.y + run.count == VIEW.bottom()
+                };
+                assert!(run.count == thick || edge, "{ends:?}: {run:?}");
+            });
+            assert!(runs > 0, "{ends:?}");
+        }
+        // A point is a square of its size.
+        let counted = writes(VIEW, &[((point(50.0, 50.0), point(50.0, 50.0)), 3)]);
+        assert_eq!(counted.iter().sum::<u32>(), 9);
+    }
+
+    /// The strokes of the floor seen by `camera` on `view` at `scale`, in the order drawn.
+    fn floor_strokes(
+        camera: &Camera,
+        view: Viewport,
+        scale: f64,
+    ) -> Vec<((ScreenPoint, ScreenPoint), i64)> {
+        let mut strokes = Vec::new();
+        Scene::new(camera, view, None).floor(scale, |ends, _, size| strokes.push((ends, size)));
+        strokes
+    }
+
+    #[test]
+    fn the_floor_walks_only_the_part_the_view_sees_and_writes_a_pixel_about_once() {
+        let view = Viewport {
+            left: 0,
+            top: 0,
+            width: 1200,
+            height: 800,
+        };
+        let mut low = Camera::START;
+        low.turn(0.3, -0.33);
+        let mut corner = Camera::START;
+        corner.frame(Vec3::new(45.0, 0.0, 45.0), Vec3::splat(1.0));
+        let mut grazing = Camera::START;
+        grazing.turn(0.0, -0.36);
+        grazing.approach(-6.0);
+        for (camera, name) in [
+            (Camera::START, "start"),
+            (low, "low"),
+            (corner, "corner"),
+            (grazing, "grazing"),
+        ] {
+            let scene = Scene::new(&camera, view, None);
+            // The part of the floor walked is the part seen: each of its corners in the view.
+            let mut seen = [Vec3::ZERO; FLOOR_SEEN_MAX];
+            let count = scene.floor_seen(GRID_LINES as f32 * GRID_STEP, &mut seen);
+            assert!(count >= 3, "{name}: some of the floor is seen");
+            for corner in &seen[..count] {
+                let Some(place) = scene.screen_of(*corner) else {
+                    panic!("{name}: {corner:?} in front");
+                };
+                let inside = place.0 > -1.0
+                    && place.1 > -1.0
+                    && place.0 < view.width as f64 + 1.0
+                    && place.1 < view.height as f64 + 1.0;
+                assert!(inside, "{name}: {corner:?} at {place:?}");
+            }
+            let strokes = floor_strokes(&camera, view, 2.0);
+            let counted = writes(view, &strokes);
+            let total: u32 = counted.iter().sum();
+            let distinct = counted.iter().filter(|count| **count > 0).count() as u32;
+            let most = counted.iter().copied().max().unwrap_or(0);
+            assert!(distinct > 0, "{name}: the floor shows");
+            // A pixel is written again where two lines cross, and, far away, where lines of a
+            // family stand closer than their thickness: never more than a few times. With every
+            // line drawn whole, the far floor of these views is written some two and a half
+            // times over, some of its pixels ten times and more.
+            assert!(
+                total * 10 <= distinct * 17,
+                "{name}: {total} written for {distinct}"
+            );
+            assert!(most <= 6, "{name}: a pixel written {most} times");
+        }
+    }
+
+    #[test]
+    fn the_view_is_drawn_again_with_no_allocation() {
+        let mut swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(message) => panic!("{message}"),
+        };
+        let mut space = Space::new(240 * 140);
+        let mut image = canvas();
+        let mut camera = Camera::START;
+        let mut draw = |camera: &Camera, image: &mut Canvas| {
+            let shot = Shot {
+                camera,
+                chosen: Some((TARGET, Vec3::splat(CUBE_HALF))),
+                towards_light: None,
+                handles: true,
+                lit: Some(1),
+            };
+            if let Err(message) = space.draw(image, VIEW, 2.0, &mut swarm, &shot) {
+                panic!("{message}");
+            }
+        };
+        draw(&camera, &mut image);
+        let counted = allocation_counter::measure(|| {
+            for _ in 0..8 {
+                camera.turn(0.4, 0.05);
+                draw(&camera, &mut image);
+            }
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
     }
 
     #[test]

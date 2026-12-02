@@ -219,6 +219,25 @@ impl Canvas {
         ))
     }
 
+    /// The part inside the clip of the rectangle of corner `x`, `y` and of size `width` by
+    /// `height`, the same way; none when nothing of it is.
+    pub(crate) fn clip_of(
+        &self,
+        (x, y, width, height): (i64, i64, i64, i64),
+    ) -> Option<(i64, i64, i64, i64)> {
+        let clip = self.clip;
+        let (left, top) = (x.max(clip.left), y.max(clip.top));
+        let right = x.saturating_add(width).min(clip.right);
+        let bottom = y.saturating_add(height).min(clip.bottom);
+        (left < right && top < bottom).then_some((left, top, right - left, bottom - top))
+    }
+
+    /// Its pixels, rows packed top to bottom, and the pixels of a row: for a drawing that keeps
+    /// within [`Self::clip_of`] itself, one pixel after another with no bound to check again.
+    pub(crate) fn pixels_mut(&mut self) -> (&mut [Pixel], usize) {
+        (&mut self.pixels, self.width as usize)
+    }
+
     /// Fills the rectangle of corner `x`, `y` and of size `width` by `height`, its part inside
     /// the clip.
     pub(crate) fn fill(&mut self, x: i64, y: i64, width: i64, height: i64, color: Pixel) {
