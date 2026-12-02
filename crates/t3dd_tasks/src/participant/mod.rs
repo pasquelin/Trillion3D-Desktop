@@ -303,6 +303,15 @@ impl SlotState {
     pub(crate) fn decide_to_leave(&self) -> bool {
         decide_to_leave_in::<Hardware>(&self.departure)
     }
+
+    /// The band of the task it runs, its mark `running` read with `order`: none when it runs
+    /// none.
+    #[inline]
+    pub(crate) fn running_band(&self, order: Ordering) -> Option<Band> {
+        usize::from(self.running.load(order))
+            .checked_sub(1)
+            .and_then(|band| Band::ALL.get(band).copied())
+    }
 }
 
 /// A domain that is not known.
@@ -717,11 +726,9 @@ impl Shared {
             return true;
         }
         self.slots.iter().any(|slot| {
-            let running = slot.state.running.load(Ordering::Acquire);
-            running != 0
-                && Band::ALL
-                    .get(usize::from(running - 1))
-                    .is_some_and(|band| band.is_frame())
+            slot.state
+                .running_band(Ordering::Acquire)
+                .is_some_and(Band::is_frame)
         })
     }
 

@@ -109,15 +109,14 @@ pub fn calling_thread() -> CallingThread {
 }
 
 /// Whether the participant of `place` runs a task of a band of the image: its mark `running`,
-/// the band of its task plus one, written by this thread only around each task it runs, so
-/// that a relaxed read sees its own write.
+/// written by this thread only around each task it runs, so that a relaxed read sees its own
+/// write.
 fn runs_band_of_image(shared: &Shared, place: usize) -> bool {
-    shared.slots.get(place).is_some_and(|slot| {
-        usize::from(slot.state.running.load(Ordering::Relaxed))
-            .checked_sub(1)
-            .and_then(|band| Band::ALL.get(band))
-            .is_some_and(|band| band.is_frame())
-    })
+    shared
+        .slots
+        .get(place)
+        .and_then(|slot| slot.state.running_band(Ordering::Relaxed))
+        .is_some_and(Band::is_frame)
 }
 
 /// The worker a thread is, for `calling_thread`: its family, its scheduler and its place.
