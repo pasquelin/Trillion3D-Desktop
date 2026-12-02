@@ -62,11 +62,11 @@ impl CallingThread {
 /// worker of the frame family; a thread attached as the conductor; a thread that runs a task of
 /// a band of the image; anything else. Reads only: the plain mark of a worker, and for a worker
 /// one borrow of what it is and one atomic read of the band its place runs; for another thread,
-/// the plain count of its attachments, and for a thread that attached, one borrow of its
-/// attachments and, per attachment, one comparison and at most one atomic read. No write, no
-/// lock, no allocation, no call to the system once the thread touched its marks. The marks
-/// with a destructor are read only on a thread that wrote them: a thread that is neither a
-/// worker nor ever attached registers no destructor by reading.
+/// the plain count of the attachments it ever made, and for a thread that attached, one borrow
+/// of its attachments and, per attachment, one comparison and at most one atomic read. No
+/// write, no lock, no allocation, no call to the system once the thread touched its marks. The
+/// marks with a destructor are read only on a thread that wrote them: a thread that is neither
+/// a worker nor ever attached registers no destructor by reading.
 pub fn calling_thread() -> CallingThread {
     if WORKER.try_with(Cell::get).unwrap_or(WorkerMark::None) != WorkerMark::None {
         // A worker is never attached (`attach` refuses it): its answer is whole.

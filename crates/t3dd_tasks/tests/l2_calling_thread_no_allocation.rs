@@ -13,8 +13,8 @@ use std::time::Instant;
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, CallingThread, Choice, CoreOccupancy, Count, Scheduler,
-    SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, calling_thread,
+    AttachedRole, Band, CallingThread, Choice, CoreOccupancy, Count, Scheduler, SchedulerConfig,
+    TaskContext, TaskError, TaskKind, TaskPayload, calling_thread,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
@@ -45,9 +45,9 @@ const EXPECTED: [CallingThread; 3] = [
 
 /// Per place: the runs of its reading task done, the readings of its last run that told what
 /// was expected, and the bytes the process allocated during them.
-static DONE: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
-static TOLD: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
-static ALLOCATED: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+static DONE: [AtomicU64; EXPECTED.len()] = [const { AtomicU64::new(0) }; EXPECTED.len()];
+static TOLD: [AtomicU64; EXPECTED.len()] = [const { AtomicU64::new(0) }; EXPECTED.len()];
+static ALLOCATED: [AtomicUsize; EXPECTED.len()] = [const { AtomicUsize::new(0) }; EXPECTED.len()];
 
 /// What the readings of one thread gave.
 #[derive(Clone, Copy, Debug)]
@@ -134,13 +134,7 @@ fn run() -> Result<[(&'static str, Readings); 4], TaskError> {
     config.frame_workers = Count::Set(1);
     config.service_helps_frame = Choice::Off;
     let scheduler = Scheduler::start(&config, &machine()?)?;
-    for run in 1..=RUNS {
-        scheduler.spawn_fixed(&READ_IN_TASK, payload_of(ON_FRAME_WORKER), Band::Frame)?;
-        // The thread of the test spins, allocating nothing, while the worker reads.
-        wait_for(started, || {
-            DONE[ON_FRAME_WORKER].load(Ordering::Acquire) >= run
-        })?;
-    }
+    read_on_a_worker(&scheduler, ON_FRAME_WORKER, started)?;
     drop(scheduler);
     // No frame worker: the worker of service runs the frame bands.
     let mut config = quiet_config();
@@ -148,12 +142,7 @@ fn run() -> Result<[(&'static str, Readings); 4], TaskError> {
     config.service_workers = Count::Set(1);
     config.service_helps_frame = Choice::On;
     let scheduler = Scheduler::start(&config, &machine()?)?;
-    for run in 1..=RUNS {
-        scheduler.spawn_fixed(&READ_IN_TASK, payload_of(ON_HELPING_SERVICE), Band::Frame)?;
-        wait_for(started, || {
-            DONE[ON_HELPING_SERVICE].load(Ordering::Acquire) >= run
-        })?;
-    }
+    read_on_a_worker(&scheduler, ON_HELPING_SERVICE, started)?;
     // A task of the frame bound to this thread, attached as a participant, run at its pump.
     let mut me = scheduler
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
@@ -165,7 +154,10 @@ fn run() -> Result<[(&'static str, Readings); 4], TaskError> {
             payload_of(ON_ATTACHED_PARTICIPANT),
             Band::Frame,
         )?;
-        pump_until(&mut me, started, run)?;
+        wait_for(started, || {
+            me.pump(PUMP_BUDGET);
+            DONE[ON_ATTACHED_PARTICIPANT].load(Ordering::Acquire) >= run
+        })?;
     }
     drop(me);
     let conductor =
@@ -187,18 +179,19 @@ fn run() -> Result<[(&'static str, Readings); 4], TaskError> {
     ])
 }
 
-/// Pumps `me` until the reading task bound to it ran `run` times.
-fn pump_until(me: &mut AttachedThread, started: Instant, run: u64) -> Result<(), TaskError> {
-    while DONE[ON_ATTACHED_PARTICIPANT].load(Ordering::Acquire) < run {
-        if started.elapsed() > LIMIT {
-            return Err(TaskError::Stopping);
-        }
-        me.pump(PUMP_BUDGET);
+/// Runs the reading task of place `at` `RUNS` times on a worker of `scheduler`, one after the
+/// other.
+fn read_on_a_worker(scheduler: &Scheduler, at: usize, started: Instant) -> Result<(), TaskError> {
+    for run in 1..=RUNS {
+        scheduler.spawn_fixed(&READ_IN_TASK, payload_of(at), Band::Frame)?;
+        // The thread of the test spins, allocating nothing, while the worker reads.
+        wait_for(started, || DONE[at].load(Ordering::Acquire) >= run)?;
     }
     Ok(())
 }
 
-/// Spins until `done`, within the bound of the test.
+/// Spins until `done` — which may run a turn of work itself, as a pump — within the bound of
+/// the test.
 fn wait_for(started: Instant, mut done: impl FnMut() -> bool) -> Result<(), TaskError> {
     while !done() {
         if started.elapsed() > LIMIT {

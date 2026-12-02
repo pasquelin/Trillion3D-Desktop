@@ -184,7 +184,7 @@ fn other_threads_read_as_other() {
         // A thread of the standard library.
         let on_plain = std::thread::spawn(calling_thread)
             .join()
-            .unwrap_or_else(|_| panic!("the plain thread panicked"));
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
         readings.push(("a plain thread", on_plain));
         // The main thread attached, outside a task.
         let main = scheduler.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
