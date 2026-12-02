@@ -32,14 +32,15 @@ pub(crate) const FLOOR_MAJOR: i32 = 10;
 pub(crate) const FLOOR_SIZES: u32 = 5;
 pub(crate) const FLOOR_LINE_POINTS: f64 = 1.0;
 pub(crate) const FLOOR_AXIS_POINTS: f64 = 1.5;
-/// How a line of the floor fades, by the space on the screen between it and the next line of its
-/// size or larger, in points: drawn whole while that space is at least the first, faded smoothly
-/// towards the ground under it as the space shrinks, and gone at the second, eight of its
+/// How a size of cells of the floor fades, by the space on the screen between two of its lines, in
+/// points, read at each pixel by the larger way of the floor a pixel spans there (both ways of
+/// lines at once, never one way alone): whole while that space is at least the first, faded
+/// smoothly towards the ground under it as the space shrinks, and gone at the second, eight of its
 /// thicknesses apart, well before the lines touch: past it, the larger cells (ten times as wide)
 /// are never wider than some ninety points, and the view is not drawn over by faint lines.
 pub(crate) const FLOOR_FADE: (f64, f64) = (16.0, 8.0);
-/// A line of the floor fainter than this opacity is not drawn: it would change no pixel to the
-/// eye (less than one step of a channel), and costs as much as a whole one.
+/// The lines of the floor on a pixel fainter than this opacity, all of them, are not laid: they
+/// would change no pixel to the eye (less than one step of a channel).
 pub(crate) const FLOOR_FAINTEST: f64 = 0.03;
 /// How the floor fades towards the horizon, by the distance ahead of the camera, in heights of the
 /// camera above the floor (never less than the last, in metres): whole up to the first, gone at the
