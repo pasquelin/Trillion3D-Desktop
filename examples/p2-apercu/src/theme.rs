@@ -55,6 +55,9 @@ pub(crate) const FLOOR_INK_SHARE: f64 = 0.7;
 /// turn so that the sky and the floor are shared alike.
 pub(crate) const VIEW_THREADS_AT_MOST: usize = 8;
 pub(crate) const VIEW_BANDS_PER_THREAD: usize = 4;
+/// The longest the thread that composes sleeps at once while it waits for a band, in
+/// milliseconds: a thread that hands one back wakes it before.
+pub(crate) const VIEW_BAND_WAIT_MS: u64 = 2;
 
 /// The size the handles that move the entity chosen prefer, the web editor's default: they stand
 /// that share of what a size of 1 stands, unless the entity is small enough to cap them.
@@ -105,6 +108,15 @@ pub(crate) const STATUS_SPACES: (f64, f64, f64, f64) = (14.0, 6.0, 12.0, 6.0);
 /// scene, and between a glyph and its words (the glyph of the scene, the mark of a scene not
 /// saved).
 pub(crate) const HEADER_SPACES: (f64, f64) = (12.0, 4.0);
+/// The readout of the header: the share of the budget of the screen (its period) the work of an
+/// image takes from which the readout is written in the colour of a warning, and past which (the
+/// screen waits for the image) in the colour of a refusal.
+pub(crate) const READOUT_NEAR_BUDGET: f64 = 0.8;
+pub(crate) const READOUT_OVER_BUDGET: f64 = 1.0;
+/// An image presented more than this many periods of the screen after the one before is late
+/// (the screen showed the one before again), in the status bar.
+pub(crate) const READOUT_LATE_PERIODS: f64 = 1.5;
+
 /// The space inside a panel, and at the sides of a bar.
 pub(crate) const INSET: f64 = 8.0;
 /// The room the title of a window other than the main one keeps clear at each end of its bar, in

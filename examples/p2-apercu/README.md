@@ -51,19 +51,20 @@ Without the option nothing is written and nothing allocated.
 
 ## What it shows
 
-- **The header** (`src/shell.rs`): the mark, and at its end the readout of the engine, as the web
-  editor's (« 96 FPS · RAM 180 Mio »: the rate of each image of the view in space, written on that
-  image (an image for the interface alone, a hover or a click, draws no view, lays the last one
-  kept, and shows the memory alone), one second
-  over the time between it and the image before it, never an average; then the memory the program
-  holds, read again once a period while images are drawn, 200 ms by default,
-  `--readout-period`. After a period without an
-  image, the editor drawing nothing at rest, and for an image whose image before it is older than
-  a period (a pause, not the time of an image), the rate is not shown at all, the memory alone
-  (« RAM 180 Mio »; the web editor shows « – FPS »); the readout ends where it always ends, so
-  that its width changes without moving what is beside it; the memory of the graphics card is not read
-  yet), written over each image without painting the header again, the project,
-  the scene and the settings. The menus are never drawn in the window: they are the menus of the
+- **The header** (`src/shell.rs`, `src/readout.rs`): the mark, and at its end the readout of the
+  engine, what a developer needs to know of the power left (« 417 FPS possibles · 2,4 ms · 29 % ·
+  RAM 180 Mio »): the images a second the program could make, one second over the work of an image
+  of the view (the wait for the screen left out: not bounded by the screen), the time of that work
+  and its share of the budget of the screen (its period), in the colour of a warning from 80 % and
+  of a refusal past 100 %; then the memory the program holds. Its bubble says where the time goes
+  (the view, the interface, the copy of the layer, the presentation) and the budget of the screen;
+  the status bar says the images shown a second against the rate of the screen, and those late
+  (presented more than one period and a half after the one before). Every figure is smoothed over
+  a window of 200 ms (`--readout-period`), the memory read once a window; an image of the interface
+  alone (a hover, a click) draws no view and tells nothing of the power left. The words are
+  written again only when a figure as written changes, over the image, without painting the
+  header or the status bar again; at rest nothing is drawn; the memory of the graphics card is
+  not read yet. Then the project, the scene and the settings. The menus are never drawn in the window: they are the menus of the
   system on every system (`muda`, `src/sysmenu.rs`; on macOS the bar of menus of the system),
   built from one table (`shell::MENUS`), each row a command of the registry. What the window of the
   system offers (full screen, minimize, close, quit) is not drawn again either: the full screen is

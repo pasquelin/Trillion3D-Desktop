@@ -184,6 +184,9 @@ pub(crate) enum Hit {
     Name(Label),
     /// The scene open, named in the header: it does nothing; its tooltip says its file.
     Scene,
+    /// The readout of the engine in the header: it does nothing; its tooltip says where the time
+    /// of an image goes.
+    Readout,
     /// A control that cannot be played now, though the engine has it (nothing to clear): it does
     /// nothing; its tooltip says why.
     Refused(Label),

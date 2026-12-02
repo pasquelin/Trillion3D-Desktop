@@ -42,6 +42,7 @@ use crate::panels::{self, DetailTexts, Folds, Project, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Gpu, Presenter, Shown};
+use crate::readout::{self, Readout};
 use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
 use crate::session::{Host, PanelId, PanelZone, Session, WindowKind};
@@ -63,56 +64,6 @@ const TITLE: Label = Label::Brand;
 
 /// The layer of the main window: opaque, it fills its window.
 const MAIN_LAYER: t3dd_metal_bridge::LayerDesc = crate::presenter::layer(true);
-
-/// The images a second of the last image: one over the time between it and the image before it;
-/// none without that time (the editor draws only when something changed). No average.
-fn rate_of(gap: Option<Duration>) -> Option<f64> {
-    let seconds = gap?.as_secs_f64();
-    (seconds > 0.0).then(|| 1.0 / seconds)
-}
-
-/// Fixed (unit): the bytes of a kibibyte, and each unit of a size so many of the one before.
-const KIBI: f64 = 1024.0;
-
-/// Writes `bytes` into `out` as the web editor writes a size in `language`: in the largest unit
-/// up to the gibibyte under which it is one at least, one decimal below ten, none above, the
-/// unit after a space that does not break.
-fn write_bytes(out: &mut String, bytes: u64, language: Language) {
-    let units = [
-        Label::UnitByte,
-        Label::UnitKibibyte,
-        Label::UnitMebibyte,
-        Label::UnitGibibyte,
-    ];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while unit + 1 < units.len() && value >= KIBI {
-        value /= KIBI;
-        unit += 1;
-    }
-    let digits = usize::from(value < 10.0 && unit > 0);
-    let _ = widgets::write_number(out, value, digits, labels::decimal_sign());
-    let _ = write!(out, "\u{a0}{}", units[unit].text(language));
-}
-
-/// Writes the readout of the header in `language` into `out`: the images a second of the last
-/// image, nothing of it without one (no dash, unlike the web editor: at rest there is no rate to
-/// show); then the memory the program holds, when the system says it. No allocation once its room
-/// is made.
-fn write_readout(out: &mut String, rate: Option<f64>, memory: Option<u64>, language: Language) {
-    out.clear();
-    if let Some(rate) = rate {
-        let _ = widgets::write_number(out, rate, 0, labels::decimal_sign());
-        let _ = write!(out, " {}", Label::PerSecond.text(language));
-    }
-    if let Some(bytes) = memory {
-        if !out.is_empty() {
-            out.push_str(" · ");
-        }
-        let _ = write!(out, "{} ", Label::ReadoutMemory.text(language));
-        write_bytes(out, bytes, language);
-    }
-}
 
 /// The period of the screen assumed until the screen gives its own (60 images a second), in
 /// milliseconds: what the line written at the end says of it.
@@ -138,6 +89,27 @@ const PICKER_DRAG: ((f32, f32), (f32, f32)) = ((0.3, 0.15), (0.7, 0.3));
 
 /// The room of a text of the frame, in bytes.
 const TEXT_BYTES: usize = 128;
+
+/// Fixed: the most decimal digits of a count of 64 bits.
+const COUNT_DIGITS: usize = 20;
+
+/// Writes `count` in decimal digits into `room`, on the stack; the digits written.
+fn write_count(room: &mut [u8; COUNT_DIGITS], mut count: u64) -> &str {
+    let mut at = COUNT_DIGITS;
+    loop {
+        at -= 1;
+        room[at] = b'0' + (count % 10) as u8;
+        count /= 10;
+        if count == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&room[at..]).unwrap_or_default()
+}
+
+/// The room of each of the words of the readout, in bytes: its bubble, the longest, says four
+/// parts and the budget in any of the languages.
+const READOUT_BYTES: usize = 4 * TEXT_BYTES;
 
 /// Fixed (unit): millihertz in a hertz, and milliseconds in a second.
 const MILLI: f32 = 1000.0;
@@ -456,7 +428,8 @@ type Making = (
 
 /// The texts of the frame, written in their rooms when what they say changes.
 struct Texts {
-    readout: String,
+    /// The readout of the engine: in the header, its bubble, in the status bar.
+    readout: readout::Words,
     counts: String,
     camera: String,
     items: String,
@@ -526,102 +499,6 @@ impl ViewKept {
     /// The world was made again: what was kept shows another.
     fn forget(&mut self) {
         self.key = None;
-    }
-}
-
-/// The readout of the header, written at each image: the rate of that image (one over the time
-/// since the image before it), never an average; no rate at all for an image after a pause longer
-/// than a period, nor one period after the last image, the memory alone. The memory is read once a
-/// period while images are drawn.
-#[derive(Debug)]
-struct Readout {
-    /// The longest time between two images that is still the time of an image, not a pause; and
-    /// how often the memory is read (`--readout-period`).
-    period: Duration,
-    /// When the memory was last read, if it was.
-    memory_read: Option<Instant>,
-    /// The memory the program held then, if the system said it.
-    memory: Option<u64>,
-    /// When the last image counted was composed.
-    last: Option<Instant>,
-    /// Whether it shows a rate: then it is written again one period after the last image, an
-    /// image asked for that alone, and shows none.
-    rate_shown: bool,
-    /// The next image is asked only to write it again: it is not counted.
-    refresh: bool,
-    /// Where it is written over each image.
-    place: shell::ReadoutPlace,
-    /// The facts of the machine its memory is read with.
-    facts: t3dd_alloc::MachineMemoryFacts,
-}
-
-impl Readout {
-    fn new(period: Duration) -> Self {
-        Self {
-            period,
-            memory_read: None,
-            memory: None,
-            last: None,
-            rate_shown: false,
-            refresh: false,
-            place: shell::ReadoutPlace::default(),
-            facts: t3dd_alloc::read_machine_memory_facts(
-                t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES,
-            ),
-        }
-    }
-
-    /// When it must be written again though nothing else asks an image: one period after the last
-    /// image, while it shows a rate; never at rest, once it shows none.
-    fn wake_at(&self) -> Option<Instant> {
-        self.last
-            .filter(|_| self.rate_shown)
-            .map(|last| last + self.period)
-    }
-
-    /// The rate of an image composed at `now`, and it kept as the last one when `counted` (not
-    /// asked only to write the readout again): none after a pause longer than a period.
-    fn rate_at(&mut self, now: Instant, counted: bool) -> Option<f64> {
-        if !counted {
-            return None;
-        }
-        let gap = self
-            .last
-            .replace(now)
-            .map(|last| now.saturating_duration_since(last))
-            .filter(|gap| *gap <= self.period);
-        rate_of(gap)
-    }
-
-    /// Reads the memory the program holds when a period has passed since it was last read (one
-    /// call into the kernel); whether it read it.
-    fn read_memory(&mut self, now: Instant) -> bool {
-        if self
-            .memory_read
-            .is_some_and(|read| now.saturating_duration_since(read) < self.period)
-        {
-            return false;
-        }
-        self.memory_read = Some(now);
-        self.memory = t3dd_alloc::memory_status(&self.facts).resident_bytes;
-        true
-    }
-
-    /// Before an image composed at `now` (`counted` unless asked only to write it again): writes
-    /// it into `out`, in `language`, the rate of that image and the memory; whether the memory was
-    /// read again (once a period).
-    fn follow(
-        &mut self,
-        out: &mut String,
-        now: Instant,
-        counted: bool,
-        language: Language,
-    ) -> bool {
-        let rate = self.rate_at(now, counted);
-        self.rate_shown = rate.is_some();
-        let read = self.read_memory(now);
-        write_readout(out, rate, self.memory, language);
-        read
     }
 }
 
@@ -3146,6 +3023,7 @@ impl Running {
             log: self.log_tip(),
             bar: self.bar_tip(),
             scene: &self.texts.scene_tip,
+            readout: &self.texts.readout.bubble,
             recent: self
                 .inputs
                 .documents
@@ -3376,6 +3254,16 @@ impl Running {
         ui.begin_under();
         let bounds = pane.bounds();
         widgets::Ground::window(&mut pane.canvas, &self.inputs.look, bounds);
+        // Under the system's bar, the head of every window other than the main one: the title of
+        // the panel centred on the line of the buttons, the rule under the bar.
+        if bar > 0 {
+            widgets::WindowHead::WINDOW.draw(
+                &mut pane.canvas,
+                (&self.text, &self.inputs.look),
+                bounds.w,
+                crate::command::panel_title(panel).text(self.language),
+            );
+        }
         let rect = Rect::new(bounds.x, bounds.y + bar, bounds.w, (bounds.h - bar).max(0));
         let mut paint = Paint {
             canvas: &mut pane.canvas,
@@ -4839,7 +4727,7 @@ impl Running {
                 .map_or(Cursor::Default, widgets::Select::cursor),
             Hit::Inert(_) | Hit::Unbuilt(..) | Hit::Refused(_) => Cursor::NotAllowed,
             // A name read: the arrow, as the column of names of the web.
-            Hit::Name(_) | Hit::Scene | Hit::Head(_) => Cursor::Default,
+            Hit::Name(_) | Hit::Scene | Hit::Readout | Hit::Head(_) => Cursor::Default,
             Hit::Act(_)
             | Hit::Rail(_)
             | Hit::Fold(_)
@@ -4852,10 +4740,10 @@ impl Running {
         }
     }
 
-    /// Writes the readout of the header, the counts of the status bar, the readout of the
-    /// camera and the values of the bar of the view, in their rooms, before the image composed at
-    /// `now` (`counted` unless it is asked only to write the readout again).
-    fn write_texts(&mut self, now: Instant, counted: bool) {
+    /// Writes the readout of the engine (once its window of time ended), the counts of the status
+    /// bar, the readout of the camera and the values of the bar of the view, in their rooms, before
+    /// the image composed at `now`.
+    fn write_texts(&mut self, now: Instant) {
         let language = self.language;
         let texts = &mut self.texts;
         // The bubble of the scene of the header: its file; written again only once the language
@@ -4869,12 +4757,14 @@ impl Running {
         }
         if self
             .readout
-            .follow(&mut texts.readout, now, counted, language)
+            .follow(&mut texts.readout, now, self.period_ms, language)
         {
             self.period_ms = screen_period_ms(&self.window);
         }
         texts.counts.clear();
-        let entities = self.session.swarm.entities().to_string();
+        // The count of the entities written in a room on the stack: nothing allocated per image.
+        let mut digits = [0_u8; COUNT_DIGITS];
+        let entities = write_count(&mut digits, self.session.swarm.entities());
         let chosen = if self.session.editor.chosen.is_some() {
             "1"
         } else {
@@ -4883,7 +4773,7 @@ impl Running {
         labels::fill(
             &mut texts.counts,
             Label::ActorsSelected.text(language),
-            &[&entities, chosen],
+            &[entities, chosen],
         );
         let camera = &self.session.editor.camera;
         let eye = camera.eye();
@@ -4927,22 +4817,28 @@ impl Running {
 
     /// Takes the layer into the image composed, but the rectangle `hole` the view lays its own
     /// pixels on: whole once the layer was `repainted`, the hole moved or the image changed size;
-    /// else only under the readout, the one thing drawn over the layer outside the view, which the
-    /// image keeps from one image to the next. Cost: a copy of the window once, then of a band of
-    /// the header.
+    /// else only under the readout (in the header and the status bar), the one thing drawn over
+    /// the layer outside the view, which the image keeps from one image to the next, and only once
+    /// its words changed. Cost: a copy of the window once, then of two bands when the words of the
+    /// readout changed, else none.
     fn take_layer(&mut self, repainted: bool, hole: Option<space::Viewport>) {
         let size = (self.layer.width(), self.layer.height());
         let holds = !repainted
             && self.frame_holds == Some(hole)
             && (self.frame.width(), self.frame.height()) == size;
-        let rows = if holds {
-            let at = self.readout.place;
-            (at.y, at.y + at.height)
-        } else {
-            (0, i64::from(size.1))
-        };
         let area = hole.map(|view| (view.left, view.top, view.width, view.height));
-        self.frame.copy_rows_around(&self.layer, rows, area);
+        if !holds {
+            self.frame
+                .copy_rows_around(&self.layer, (0, i64::from(size.1)), area);
+            // Its words written again over the whole layer taken.
+            self.readout.changed = true;
+        } else if self.readout.changed {
+            // Only the bands of the readout whose words changed; else the image keeps them.
+            for at in [self.readout.place, self.readout.status_place] {
+                self.frame
+                    .copy_rows_around(&self.layer, (at.y, at.y + at.height), area);
+            }
+        }
         self.frame_holds = Some(hole);
     }
 
@@ -4961,7 +4857,7 @@ impl Running {
         let texts = std::mem::replace(
             &mut self.texts,
             Texts {
-                readout: String::new(),
+                readout: readout::Words::default(),
                 counts: String::new(),
                 camera: String::new(),
                 items: String::new(),
@@ -5001,7 +4897,7 @@ impl Running {
             &self.session.editor,
             carried,
         );
-        shell::status(&mut paint, zones.status, &state);
+        self.readout.status_place = shell::status(&mut paint, zones.status, &state);
         crate::documents::paint(&mut paint, (zones.document, zones.view));
         // Each zone shown draws the panel open in it, wherever the layout put it.
         let editor = &self.session.editor;
@@ -5306,7 +5202,7 @@ impl App {
             game_scroll: panels::Scroll::default(),
             quality_scroll: panels::Scroll::default(),
             texts: Texts {
-                readout: text_bytes(),
+                readout: readout::Words::with_room(READOUT_BYTES),
                 counts: text_bytes(),
                 camera: text_bytes(),
                 items: text_bytes(),
@@ -5426,21 +5322,25 @@ impl App {
         // The view is drawn again only when what it shows changed or the world moves: only such an
         // image has a rate; one for the interface alone lays the view kept and shows the memory.
         let draws_view = running.view_kept.draws(key, (scene, moving));
-        running.write_texts(now, counted && draws_view);
+        running.write_texts(now);
         let repainted = running.layer_stale;
         if repainted {
             running.paint_layer()?;
         }
         let painted = Instant::now();
         running.take_layer(repainted, scene.then_some(view));
-        // The readout is written over each image, the header painted without it: a new figure
-        // costs one line of text, never the layer painted again.
-        shell::draw_readout(
-            &mut running.frame,
-            &running.text,
-            running.readout.place,
-            &running.texts.readout,
-        );
+        // The readout is written over the image, the header and the status bar painted without
+        // it: a new figure costs two lines of text, never the layer painted again; none while its
+        // figures stay, the image keeping them.
+        if std::mem::take(&mut running.readout.changed) {
+            let ink = running.readout.ink(&running.inputs.look);
+            running.readout.start = shell::draw_readout(
+                &mut running.frame,
+                &running.text,
+                (running.readout.place, running.readout.status_place),
+                (&running.texts.readout, ink),
+            );
+        }
         let copied = Instant::now();
         let shot = Shot {
             camera: &camera,
@@ -5467,6 +5367,8 @@ impl App {
         }
         let viewed = Instant::now();
         running.ui.begin_over();
+        // Its bubble says where the time of an image goes.
+        running.ui.note_over(running.readout.rect(), Hit::Readout);
         // The bars of tools over the view, each the component of a bar; what they hold, here.
         if scene {
             widgets::AxisMark::draw(
@@ -5496,6 +5398,7 @@ impl App {
         }
         running.composed += 1;
         self.cadence.composed(on_screen);
+        let barred = Instant::now();
         let fingerprint = self
             .self_test
             .is_some()
@@ -5524,6 +5427,22 @@ impl App {
             *part += time;
         }
         running.parts_count += 1;
+        // The readout measures the work of the image, the wait for the screen left out (the loop
+        // waits for it between two images): an image asked only to write the readout again is
+        // not measured.
+        if counted {
+            let parts = [
+                viewed - copied,
+                (painted - began) + (barred - viewed),
+                copied - painted,
+                presented - barred,
+            ];
+            let was_shown = matches!(shown, Some(Shown::Presented));
+            let period_ms = running.period_ms;
+            running
+                .readout
+                .measure(presented, parts, (draws_view, was_shown), period_ms);
+        }
         if let Some(test) = self.self_test.as_mut() {
             match shown {
                 // Presented, or composed while the window is covered: checked all the same.
@@ -7772,6 +7691,8 @@ struct TipSources<'a> {
     bar: Option<(widgets::Rect, u8)>,
     /// What the bubble of the scene of the header says.
     scene: &'a str,
+    /// What the bubble of the readout of the engine says: where the time of an image goes.
+    readout: &'a str,
     /// The tile of the recent document of the welcome under the pointer, and the name of its kind.
     recent: Option<(widgets::Rect, &'static str)>,
     /// The list of the categories of the things to place, if under the pointer.
@@ -7842,6 +7763,21 @@ fn tip_asked(
             explains: sources.scene,
         };
         return Some((anchor.control(), widgets::Placement::Bottom, tip, false));
+    }
+    // The readout of the engine: where the time of an image goes, and the budget of the screen;
+    // nothing until an image drew the view.
+    if hit == Hit::Readout {
+        let tip = widgets::Tip {
+            name: "",
+            shortcut: "",
+            explains: sources.readout,
+        };
+        return (!sources.readout.is_empty()).then_some((
+            anchor.control(),
+            widgets::Placement::Bottom,
+            tip,
+            false,
+        ));
     }
     // The list of the categories of the things to place: what it keeps, in the web editor's words.
     if let (Hit::Shelves, Some(list)) = (hit, sources.categories) {
@@ -8037,6 +7973,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Unbuilt(..)
         | Hit::Refused(_)
         | Hit::Scene
+        | Hit::Readout
         | Hit::Head(_)
         | Hit::Name(_) => {}
         Hit::LogShowAll => running.show_all_log(),
@@ -8421,9 +8358,10 @@ impl ApplicationHandler<Wake> for App {
         }
         if let Some(running) = self.running.as_mut() {
             running.tell_floating();
-            // The readout shows a rate: one period after the last image it is written again, one
-            // image asked for that alone when none other is drawn, and shows no rate.
-            // A window that shows nothing draws no image to write it in: no wake for it then.
+            // The readout's window of time under way ends: its figures are written, one image
+            // asked for that alone when none other is drawn; at rest, once a window without an
+            // image is written, nothing wakes. A window that shows nothing draws no image to
+            // write it in: no wake for it then.
             if readout_wants_image(
                 running
                     .readout
@@ -8733,8 +8671,8 @@ fn route_of(
     }
 }
 
-/// Whether an image is asked only to write the readout again: its period ended at `now`
-/// (`due`, while it shows a rate or counts images) and no image is drawn anyway (`drawing`).
+/// Whether an image is asked only to write the readout again: its window of time ended at `now`
+/// (`due`, while it counts images) and no image is drawn anyway (`drawing`).
 fn readout_wants_image(due: Option<Instant>, now: Instant, drawing: bool) -> bool {
     !drawing && due.is_some_and(|due| now >= due)
 }
@@ -9128,23 +9066,6 @@ mod tests {
         assert!(!hidden_until_ready(Window::default_attributes()).visible);
     }
 
-    /// A readout of the default period, its first image composed at `start`.
-    fn readout_at(start: Instant) -> (Readout, String) {
-        let Ok(Parsed::Run(options)) = args::parse(std::iter::empty()) else {
-            panic!("the default options");
-        };
-        let period = Duration::from_secs_f64(options.readout_period_ms / f64::from(MILLI));
-        let mut readout = Readout::new(period);
-        let mut text = String::new();
-        readout.follow(&mut text, start, true, Language::French);
-        (readout, text)
-    }
-
-    /// The figure of images a second the readout `text` shows, if one.
-    fn figure(text: &str) -> Option<u32> {
-        text.split(' ').next()?.parse().ok()
-    }
-
     /// The view of the opening, at 1440 by 900 at 2 pixels a point, the world still: what an
     /// image shows of it, the camera `camera`.
     fn view_key(camera: space::Camera) -> ViewKey {
@@ -9162,126 +9083,51 @@ mod tests {
         }
     }
 
-    /// One image as `draw` composes it: whether it draws the view, and the readout written for it
-    /// at `at`.
-    fn image(
-        (kept, readout, text): (&mut ViewKept, &mut Readout, &mut String),
-        key: ViewKey,
-        at: Instant,
-    ) -> bool {
-        let draws = kept.draws(key, (true, false));
-        readout.follow(text, at, draws, Language::French);
-        draws
-    }
-
     #[test]
-    fn a_click_on_the_interface_composes_an_image_with_no_rate_and_draws_no_view() {
-        let start = Instant::now();
-        let (mut readout, mut text) = readout_at(start);
+    fn a_click_on_the_interface_draws_no_view_and_a_turn_of_the_camera_draws_it() {
         let mut kept = ViewKept::new();
         let mut camera = crate::session::Editor::new(crate::history::DEPTH).camera;
-        let mut at = start;
-        // The view drawn, then the camera turned: a rate.
-        for _ in 0..2 {
-            camera.turn(0.01, 0.0);
-            at += Duration::from_millis(8);
-            assert!(image(
-                (&mut kept, &mut readout, &mut text),
-                view_key(camera),
-                at
-            ));
-        }
-        assert_eq!(figure(&text), Some(125), "{text}");
-        // A click on a button of a panel, 8 ms later: an image of the interface alone.
-        let drawn = kept.drawn;
-        at += Duration::from_millis(8);
-        let key = view_key(camera);
-        assert!(!image((&mut kept, &mut readout, &mut text), key, at));
-        assert_eq!(kept.drawn, drawn, "the view is not drawn again");
-        assert!(no_rate(&text), "{text}");
-    }
-
-    #[test]
-    fn hovers_and_clicks_in_the_panels_never_show_a_rate() {
-        // The maintainer's sixteen images, the scene still, the mouse over a button of a panel:
-        // images of the interface alone, as many milliseconds apart as his readout said.
-        let start = Instant::now();
-        let (mut readout, mut text) = readout_at(start);
-        let mut kept = ViewKept::new();
-        let key = view_key(crate::session::Editor::new(crate::history::DEPTH).camera);
         assert!(
-            kept.draws(key, (true, false)),
-            "the first image draws the view"
+            kept.draws(view_key(camera), (true, false)),
+            "the first image"
         );
-        let mut at = start;
-        for rate in [
-            60_u64, 62, 59, 30, 78, 38, 99, 100, 100, 67, 62, 100, 100, 62, 39,
-        ] {
-            at += Duration::from_millis(1000 / rate);
-            assert!(!image((&mut kept, &mut readout, &mut text), key, at));
-            assert!(no_rate(&text), "{text}");
+        // Hovers and clicks in a panel, the scene still: images of the interface alone.
+        for _ in 0..15 {
+            assert!(!kept.draws(view_key(camera), (true, false)));
         }
         assert_eq!(kept.drawn, 1);
+        camera.turn(0.01, 0.0);
+        assert!(
+            kept.draws(view_key(camera), (true, false)),
+            "the camera turned"
+        );
+        assert_eq!(kept.drawn, 2);
     }
 
     #[test]
-    fn the_camera_dragged_shows_the_rate_image_by_image() {
-        let start = Instant::now();
-        let (mut readout, mut text) = readout_at(start);
-        let mut kept = ViewKept::new();
-        let mut camera = crate::session::Editor::new(crate::history::DEPTH).camera;
-        let mut at = start;
-        for (index, gap) in [8_u64, 20, 11].iter().cycle().take(30).enumerate() {
-            camera.turn(0.02, 0.01);
+    fn the_readout_is_written_once_a_window_of_time_and_its_memory_read_as_often() {
+        // The camera dragged, images 8, 20 and 11 ms apart in turn for 3.1 seconds: the figures
+        // and the memory once a window of 200 ms, not at each of the 240 images.
+        let Ok(Parsed::Run(options)) = args::parse(std::iter::empty()) else {
+            panic!("the default options");
+        };
+        let period = Duration::from_secs_f64(options.readout_period_ms / f64::from(MILLI));
+        assert_eq!(period, Duration::from_millis(200));
+        let mut readout = Readout::new(period);
+        let mut words = readout::Words::with_room(READOUT_BYTES);
+        let (mut at, mut reads) = (Instant::now(), 0);
+        let parts = [Duration::from_millis(2); 4];
+        for gap in [8_u64, 20, 11].iter().cycle().take(240) {
+            reads += usize::from(readout.follow(&mut words, at, 8.3, Language::French));
+            readout.measure(at, parts, (true, true), 8.3);
             at += Duration::from_millis(*gap);
-            assert!(image(
-                (&mut kept, &mut readout, &mut text),
-                view_key(camera),
-                at
-            ));
-            if index > 0 {
-                let expected = (1000.0 / *gap as f64).round() as u32;
-                assert_eq!(figure(&text), Some(expected), "{text}");
-            }
         }
-        assert_eq!(kept.drawn, 30);
-    }
-
-    #[test]
-    fn the_readout_writes_the_rate_of_each_image_without_waiting_a_period() {
-        // The maintainer's case: the camera dragged, nothing else moving (no reason of its own
-        // to draw), each image asked by a move of the mouse, the images 8, 20 and 11 ms apart in
-        // turn: each image writes its own rate, 125, then 50, then 91 a second, one after the
-        // other; never the average of a period (77), never the figure of an image before.
-        let start = Instant::now();
-        let (mut readout, mut text) = readout_at(start);
-        assert_eq!(readout.period, Duration::from_millis(200));
-        let gaps = [8_u64, 20, 11];
-        let mut at = start;
-        let mut reads = 0;
-        // Its room made once, the text is written in it at each image: never grown nor moved.
-        text.reserve(64);
-        let room = (text.as_ptr(), text.capacity());
-        for gap in gaps.iter().cycle().take(240) {
-            at += Duration::from_millis(*gap);
-            reads += usize::from(readout.follow(&mut text, at, true, Language::French));
-            let expected = (1000.0 / *gap as f64).round() as u32;
-            assert_eq!(figure(&text), Some(expected), "{text}");
-            assert_eq!((text.as_ptr(), text.capacity()), room, "no allocation");
-        }
-        // The memory alone is read once a period of 200 ms: fifteen times in the 3.1 seconds of
-        // the drag, not at each of its 240 images.
         assert!((14..=16).contains(&reads), "{reads}");
         assert!(
-            text.ends_with("FPS · RAM") || text.contains(" · RAM "),
-            "{text}"
+            words.header.starts_with("125 FPS possibles"),
+            "{}",
+            words.header
         );
-    }
-
-    /// Whether the readout `text` shows no rate at all: neither a figure, nor a dash, nor the
-    /// word of the rate, nor a separator before the memory.
-    fn no_rate(text: &str) -> bool {
-        !text.contains("FPS") && !text.contains('–') && !text.contains('·')
     }
 
     #[test]
@@ -9349,68 +9195,25 @@ mod tests {
     }
 
     #[test]
-    fn the_rate_leaves_one_period_after_the_last_image_and_then_nothing_wakes() {
+    fn the_end_of_a_window_of_the_readout_wakes_the_loop_unless_an_image_is_drawn_anyway() {
         let start = Instant::now();
-        let (mut readout, mut text) = readout_at(start);
-        // At rest from the start: no rate, the memory alone, and no wake for it.
-        assert!(no_rate(&text), "{text}");
-        assert!(text.is_empty() || text.starts_with("RAM "), "{text}");
-        assert_eq!(readout.wake_at(), None);
-        // A few images, 10 ms apart, then none: the last one writes its rate.
-        let mut at = start;
-        for _ in 0..10 {
-            at += Duration::from_millis(10);
-            readout.follow(&mut text, at, true, Language::French);
-        }
-        assert_eq!(figure(&text), Some(100));
-        // One period after the last image, the loop wakes, though nothing else asks an image.
+        let mut readout = Readout::new(Duration::from_millis(200));
+        let mut words = readout::Words::with_room(READOUT_BYTES);
+        readout.follow(&mut words, start, 8.3, Language::French);
+        assert_eq!(readout.wake_at(), None, "at rest from the start");
+        readout.measure(start, [Duration::from_millis(1); 4], (true, true), 8.3);
         let due = readout.wake_at().unwrap_or(start);
-        assert_eq!(due, at + readout.period);
+        assert_eq!(due, start + readout.period);
         assert!(readout_wants_image(Some(due), due, false));
         assert!(!readout_wants_image(Some(due), due, true), "drawn anyway");
-        // That image, asked only for the readout and not counted, writes no rate; nothing wakes
-        // any more.
-        readout.follow(&mut text, due, false, Language::French);
-        assert!(no_rate(&text), "{text}");
-        assert_eq!(readout.wake_at(), None);
-        // One image alone after the rest (a click): its time since the image before it is the
-        // rest, not the time of an image: no rate, never a false figure, and no wake for it.
-        let alone = due + readout.period * 10;
-        readout.follow(&mut text, alone, true, Language::French);
-        assert!(no_rate(&text), "{text}");
-        assert_eq!(readout.wake_at(), None);
-        // The image after it, 20 ms later, writes its rate at once.
-        readout.follow(
-            &mut text,
-            alone + Duration::from_millis(20),
-            true,
-            Language::French,
-        );
-        assert_eq!(figure(&text), Some(50));
     }
 
     #[test]
-    fn the_readout_writes_the_rate_before_the_memory_and_the_memory_alone_without_one() {
-        let mut out = String::new();
-        write_readout(&mut out, Some(120.0), Some(237 << 20), Language::French);
-        assert_eq!(out, "120 FPS · RAM 237\u{a0}Mio");
-        write_readout(&mut out, None, Some(237 << 20), Language::French);
-        assert_eq!(out, "RAM 237\u{a0}Mio");
-        write_readout(&mut out, None, None, Language::French);
-        assert_eq!(out, "");
-    }
-
-    #[test]
-    fn a_size_is_written_as_the_web_editor_writes_one() {
-        let mut out = String::new();
-        write_bytes(&mut out, 222 * 1024 * 1024, Language::French);
-        assert_eq!(out, "222\u{a0}Mio");
-        out.clear();
-        write_bytes(&mut out, 2_254_857_830, Language::English);
-        assert!(out.ends_with("\u{a0}GiB") && out.starts_with('2'), "{out}");
-        out.clear();
-        write_bytes(&mut out, 512, Language::French);
-        assert_eq!(out, "512\u{a0}o");
+    fn a_count_is_written_on_the_stack_as_its_digits() {
+        let mut room = [0_u8; COUNT_DIGITS];
+        assert_eq!(write_count(&mut room, 0), "0");
+        assert_eq!(write_count(&mut room, 1_204), "1204");
+        assert_eq!(write_count(&mut room, u64::MAX), u64::MAX.to_string());
     }
 
     #[test]

@@ -578,21 +578,30 @@ pub(crate) struct ReadoutPlace {
     pub(crate) height: i64,
 }
 
-/// Writes the readout `words` at its place `at` of `canvas`, over the header painted without it.
-/// Cost: one line of text, its glyphs already drawn once; no allocation.
+/// Writes the readout of the engine in `ink` at its places of `canvas`, over the header and the
+/// status bar painted without it: `words.header` ending at `header`, `words.status` (muted) ending
+/// at `status`; where the words of the header start. Cost: two lines of text, their glyphs already
+/// drawn once; no allocation.
 pub(crate) fn draw_readout(
     canvas: &mut crate::canvas::Canvas,
     text: &crate::text::Text,
-    at: ReadoutPlace,
-    words: &str,
-) {
+    (header, status): (ReadoutPlace, ReadoutPlace),
+    (words, ink): (&crate::readout::Words, crate::canvas::Pixel),
+) -> i64 {
     crate::widgets::Words::write_right(
         canvas,
         text,
-        (at.right, at.y, at.height),
-        (READOUT_STYLE, theme::TEXT),
-        words,
+        (status.right, status.y, status.height),
+        (Style::Figures, theme::MUTED),
+        &words.status,
     );
+    crate::widgets::Words::write_right(
+        canvas,
+        text,
+        (header.right, header.y, header.height),
+        (READOUT_STYLE, ink),
+        &words.header,
+    )
 }
 
 /// The readout of the engine in the header: 13 points, its digits at one width, as the web
@@ -987,8 +996,10 @@ impl RailLay {
 const BRIDGE_GLYPH: Icon = Icon::Bot;
 
 /// Paints the status bar at `rect` (§1.3): on its left, the buttons of the low zone and where
-/// the browser is; on its right, the counts, the bridge of the agents, the history.
-pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) {
+/// the browser is; on its right, the counts, the bridge of the agents, the history; gives where
+/// the images shown are written, before the counts, over each image as they change
+/// ([`draw_readout`]).
+pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) -> ReadoutPlace {
     paint.ground(rect);
     let (sides, under, between, glyph_gap) = theme::STATUS_SPACES;
     let (sides, between, glyph_gap) = (paint.p(sides), paint.p(between), paint.p(glyph_gap));
@@ -1102,6 +1113,11 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         theme::MUTED,
         state.counts,
     );
+    ReadoutPlace {
+        right: right - paint.width(Style::Figures, state.counts) - between,
+        y: line.y,
+        height: line.height,
+    }
 }
 
 /// What the status bar says after its buttons, in `language`, as the web editor's: where the

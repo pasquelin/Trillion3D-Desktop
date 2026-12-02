@@ -436,6 +436,15 @@ pub(crate) enum Label {
     // The readout of the engine in the header, and the units of a size (`units` of `common.json`).
     PerSecond,
     ReadoutMemory,
+    // The readout: the images a second the program could make, the parts of the time of an
+    // image (its bubble), the budget of the screen, the images late (the status bar).
+    ReadoutPossible,
+    PartView,
+    PartInterface,
+    PartCopy,
+    PartPresent,
+    ReadoutBudget,
+    ReadoutLate,
     UnitByte,
     UnitKibibyte,
     UnitMebibyte,
@@ -1303,6 +1312,13 @@ impl Label {
             // The memory the program holds: the word the maintainer asked, the same in every
             // language, as the web writes « GPU » and « JS » in all of them.
             L::ReadoutMemory => ["RAM"; 15],
+            L::ReadoutPossible => ["possibles", "possible", "möglich", "posibles", "संभव", "mungkin", "possibili", "可能", "가능", "possíveis", "возможно", "mümkün", "khả dụng", "可达", "ممكنة"],
+            L::PartView => ["Vue 3D", "3D view", "3D-Ansicht", "Vista 3D", "3D दृश्य", "Tampilan 3D", "Vista 3D", "3D ビュー", "3D 뷰", "Vista 3D", "3D-вид", "3B görünüm", "Khung nhìn 3D", "3D 视图", "العرض ثلاثي الأبعاد"],
+            L::PartInterface => ["Interface", "Interface", "Oberfläche", "Interfaz", "इंटरफ़ेस", "Antarmuka", "Interfaccia", "インターフェース", "인터페이스", "Interface", "Интерфейс", "Arayüz", "Giao diện", "界面", "الواجهة"],
+            L::PartCopy => ["Copie", "Copy", "Kopie", "Copia", "प्रति", "Salinan", "Copia", "コピー", "복사", "Cópia", "Копия", "Kopya", "Sao chép", "复制", "النسخ"],
+            L::PartPresent => ["Présentation", "Presentation", "Darstellung", "Presentación", "प्रस्तुति", "Penyajian", "Presentazione", "表示", "표시", "Apresentação", "Вывод", "Sunum", "Trình chiếu", "呈现", "العرض"],
+            L::ReadoutBudget => ["Budget de l'écran", "Screen budget", "Budget des Bildschirms", "Presupuesto de la pantalla", "स्क्रीन बजट", "Anggaran layar", "Budget dello schermo", "画面の予算", "화면 예산", "Orçamento da tela", "Бюджет экрана", "Ekran bütçesi", "Ngân sách màn hình", "屏幕预算", "ميزانية الشاشة"],
+            L::ReadoutLate => ["en retard", "late", "verspätet", "con retraso", "देर से", "terlambat", "in ritardo", "遅延", "지연", "atrasadas", "с опозданием", "gecikmeli", "trễ", "延迟", "متأخرة"],
             L::UnitByte => ["o", "B", "B", "B", "B", "B", "B", "B", "B", "B", "Б", "B", "B", "B", "بايت"],
             L::UnitKibibyte => ["Kio", "KiB", "KiB", "KiB", "KiB", "KiB", "KiB", "KiB", "KiB", "KiB", "КиБ", "KiB", "KiB", "KiB", "كيبي بايت"],
             L::UnitMebibyte => ["Mio", "MiB", "MiB", "MiB", "MiB", "MiB", "MiB", "MiB", "MiB", "MiB", "МиБ", "MiB", "MiB", "MiB", "ميبي بايت"],
