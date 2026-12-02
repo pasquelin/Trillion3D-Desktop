@@ -57,7 +57,7 @@ pub(crate) const ZOOM: usize = 2;
 
 /// Fixed (structure): the kinds of the three buttons, in their ranks.
 #[cfg(target_os = "macos")]
-pub(crate) const KINDS: [NSWindowButton; BUTTONS] = [
+const KINDS: [NSWindowButton; BUTTONS] = [
     NSWindowButton::CloseButton,
     NSWindowButton::MiniaturizeButton,
     NSWindowButton::ZoomButton,
@@ -338,15 +338,22 @@ pub(crate) fn window_rect_of(window_height: f64, rect: &Rect) -> NSRect {
     )
 }
 
-/// The three standard buttons of `window`, in their ranks; `None` if one is missing.
+/// The button `button_of` gives for each of the three kinds, in their ranks; `None` if it gives
+/// none for one.
 #[cfg(target_os = "macos")]
-pub(crate) fn standard_buttons(window: &NSWindow) -> Option<[Retained<NSButton>; BUTTONS]> {
-    let [Some(close), Some(minimize), Some(zoom)] =
-        KINDS.map(|kind| window.standardWindowButton(kind))
-    else {
+pub(crate) fn three_buttons(
+    button_of: impl FnMut(NSWindowButton) -> Option<Retained<NSButton>>,
+) -> Option<[Retained<NSButton>; BUTTONS]> {
+    let [Some(close), Some(minimize), Some(zoom)] = KINDS.map(button_of) else {
         return None;
     };
     Some([close, minimize, zoom])
+}
+
+/// The three standard buttons of `window`, in their ranks; `None` if one is missing.
+#[cfg(target_os = "macos")]
+pub(crate) fn standard_buttons(window: &NSWindow) -> Option<[Retained<NSButton>; BUTTONS]> {
+    three_buttons(|kind| window.standardWindowButton(kind))
 }
 
 /// The top of a button `height` high, centred in `row`, from the window's top.

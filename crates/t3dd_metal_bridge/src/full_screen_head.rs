@@ -47,8 +47,8 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use crate::surface::{appkit_view, view_of};
 #[cfg(target_os = "macos")]
 use crate::window_buttons::{
-    BUTTONS, CLOSE, HALF, KINDS, MINIMIZE, Rect, Side, ZOOM, check_fits, group_of, near, side_of,
-    standard_buttons, top_in_row, top_left_of, window_rect_of,
+    BUTTONS, CLOSE, HALF, MINIMIZE, Rect, Side, ZOOM, check_fits, group_of, near, side_of,
+    standard_buttons, three_buttons, top_in_row, top_left_of, window_rect_of,
 };
 
 /// What the band of the menu bar is made of, read; nothing is written. Points, except
@@ -799,12 +799,9 @@ impl HeadSide for AppKitHead {
     }
 
     fn make_buttons(&mut self) -> Option<[Retained<NSButton>; BUTTONS]> {
-        let [Some(close), Some(minimize), Some(zoom)] = KINDS
-            .map(|kind| NSWindow::standardWindowButton_forStyleMask(kind, self.style, self.main))
-        else {
-            return None;
-        };
-        Some([close, minimize, zoom])
+        three_buttons(|kind| {
+            NSWindow::standardWindowButton_forStyleMask(kind, self.style, self.main)
+        })
     }
 
     fn frame(&self, button: &Retained<NSButton>) -> Rect {
