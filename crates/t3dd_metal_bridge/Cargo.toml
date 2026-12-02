@@ -38,8 +38,10 @@ crossbeam-utils = { workspace = true }
 # (`exec_async` boxes its closure; `main` and `exec_async` are under no other feature).
 dispatch2 = { workspace = true, features = ["alloc"] }
 # The files of Foundation the surface names: the geometry of a view, the main run loop and its
-# modes (docs/design/gpu.md §3.20).
-objc2-foundation = { workspace = true, features = ["NSGeometry", "NSRunLoop", "NSString", "objc2-core-foundation"] }
+# modes (docs/design/gpu.md §3.20); the list of the children of a view and its walk, which the
+# buttons of a window read (`NSArray`, `NSEnumerator`; F35, P210), declared here because the code
+# uses them, even where another crate pulls them too.
+objc2-foundation = { workspace = true, features = ["NSArray", "NSEnumerator", "NSGeometry", "NSRunLoop", "NSString", "objc2-core-foundation"] }
 # The times of a presentation (`CFTimeInterval`, F21 `present`, P158).
 objc2-metal = { workspace = true, features = ["objc2-core-foundation"] }
 # The color space of the layer (`setColorspace`).
@@ -51,9 +53,7 @@ raw-window-handle = { workspace = true }
 # The views of AppKit, in safe Rust (docs/design/gpu.md §10): the child view
 # that hosts the layer, the weak reference to the view received, the constants of the resizing and
 # of the order of the subviews; the color spaces of the layer (P191); the window of the view, its
-# style and its three standard buttons (F35, P210). The list of the children of a view and its walk
-# (`NSArray`, `NSEnumerator` of `objc2-foundation`) are already pulled by `NSView` and
-# `objc2-metal`.
+# style and its three standard buttons (F35, P210).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { workspace = true, features = [
     "std",
