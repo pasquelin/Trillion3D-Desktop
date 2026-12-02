@@ -167,7 +167,7 @@ mod tests {
     /// greyed row ends with `(grey)`, and the keys follow in brackets.
     const WEB: [&[&str]; MENU_COUNT] = [
         &[
-            "À propos de Trillion3D Editor",
+            "À propos de Trillion3D",
             "—",
             "Raccourcis clavier",
             "—",
@@ -354,7 +354,7 @@ mod tests {
 
     /// The titles of the bar, in the order of the editor of the style.
     const TITLES: [&str; MENU_COUNT] = [
-        "Trillion3D Editor",
+        "Trillion3D",
         "Fichier",
         "Édition",
         "Acteur",
