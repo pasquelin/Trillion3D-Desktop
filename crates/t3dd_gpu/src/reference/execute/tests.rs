@@ -2,14 +2,16 @@ use std::sync::Arc;
 
 use super::*;
 use crate::backend::DeviceOptions;
+use crate::backend::objects::{NativePlacement, ObjectBackend};
+use crate::binding::{ViewDesc, ViewResource};
 use crate::device::GpuDevice;
 use crate::encode::ImageTape;
 use crate::encode::tests::Images;
 use crate::memory::kinds::{BufferDesc, DeviceObject, MemoryKind, TextureDesc};
-use crate::model::handles::{BufferId, TextureId};
+use crate::model::handles::{BindIndex, BufferId, TextureId};
 use crate::queue::QueueRole;
 use crate::readback::{ReadOutcome, ReadSource};
-use crate::retire::tests::{buffer_desc, device, reference, texture_desc};
+use crate::retire::tests::{buffer_desc, device, heap_desc, reference, texture_desc};
 use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
 use crate::tape::format::{
     BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, IndirectBatch,
@@ -1134,10 +1136,74 @@ fn wrong_device_is_refused() {
         !every_word_is(&content(&one, target), 7_u32.to_le_bytes()),
         "the copy never ran"
     );
-    // A native object of the one, retired on the other: refused, nothing marked.
-    let slot = slot_of(&one, HandleWord::of(HandleKind::Buffer, source.raw()));
-    assert!(reference(&other).objects.retire(slot).is_err());
     assert!(reference(&one).verify_kept(main, &form).is_ok());
+    // A native object of the one, retired on the other: refused by its name, nothing marked;
+    // the object of the other at the same rank and generation stays live.
+    let slot = slot_of(&one, HandleWord::of(HandleKind::Buffer, source.raw()));
+    let twin_buffer = buffer(&other, 16);
+    let twin = slot_of(
+        &other,
+        HandleWord::of(HandleKind::Buffer, twin_buffer.raw()),
+    );
+    assert_eq!(
+        (twin.rank(), twin.generation()),
+        (slot.rank(), slot.generation())
+    );
+    let objects = &reference(&other).objects;
+    let wrong = |object| GpuError::WrongDevice { object };
+    assert_eq!(objects.retire(slot), Err(wrong("native object")));
+    assert_eq!(
+        reference(&other).retire(form.slot()),
+        Err(wrong("kept form")),
+        "a kept form of the one, retired on the other"
+    );
+    // Its release touches nothing and says it gone: the twin keeps its shape and is written.
+    assert_eq!(reference(&other).release(slot), Ok(Released::Gone));
+    run(
+        &other,
+        &[&tape(&other, |pass| {
+            pass.fill_buffer(whole(twin_buffer, 16), 5)
+        })],
+    );
+    assert!(
+        every_word_is(&content(&other, twin_buffer), 5_u32.to_le_bytes()),
+        "the twin is written after the release of the slot of the one"
+    );
+    // A placement in a heap of the one, and a view of a buffer of the one, asked of the
+    // other: refused by name, nothing made.
+    let heap = reference(&one)
+        .objects
+        .create(&CreateRequest::Heap(&heap_desc(4096)))
+        .unwrap_or_else(|error| panic!("a heap: {error}"));
+    let placed = buffer_desc(16);
+    assert_eq!(
+        objects.create(&CreateRequest::Buffer {
+            desc: &placed,
+            at: Some(NativePlacement { heap, offset: 0 }),
+            upload_ring: false,
+        }),
+        Err(wrong("heap"))
+    );
+    let view = ViewDesc {
+        resource: ViewResource::Buffer(source),
+        writable: false,
+    };
+    assert_eq!(
+        objects.create(&CreateRequest::View {
+            desc: &view,
+            resource: slot,
+            case: BindIndex(0),
+        }),
+        Err(wrong("resource"))
+    );
+    // Nothing taken: the next object of the other takes the rank after its twin.
+    let next = slot_of(
+        &other,
+        HandleWord::of(HandleKind::Buffer, buffer(&other, 16).raw()),
+    );
+    assert_eq!(next.rank(), twin.rank() + 1, "no rank taken by a refusal");
+    // The twin was never marked: it retires now.
+    assert_eq!(objects.retire(twin), Ok(()));
 }
 
 #[test]

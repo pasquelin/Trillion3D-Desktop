@@ -193,9 +193,9 @@ pub trait ObjectBackend: Send + Sync {
     ///
     /// # Errors
     ///
-    /// `gpu.stale_handle` for a slot of another generation or another device,
-    /// `gpu.already_retiring` for a slot already retiring: nothing is marked and nothing
-    /// noted.
+    /// `gpu.wrong_device` for a slot of another device; `gpu.stale_handle` for one of another
+    /// generation; `gpu.already_retiring` for a slot already retiring: nothing is marked and
+    /// nothing noted.
     fn retire(&self, slot: NativeSlot) -> Result<(), GpuError>;
 
     /// Releases `slot`, retired, once every queue reached the value `retire` noted on it and
@@ -203,7 +203,7 @@ pub trait ObjectBackend: Send + Sync {
     /// first writes the neutral value into its case and gives `Released::Nulled`, a later one
     /// destroys the object and gives `Released::Gone`. Every other object is destroyed in one
     /// call, `Released::Gone`. At the service point, in the order of the retirements. A slot of
-    /// another generation, released already, gives `Released::Gone` and nothing is done.
+    /// another device or of another generation gives `Released::Gone` and nothing is done.
     ///
     /// # Errors
     ///

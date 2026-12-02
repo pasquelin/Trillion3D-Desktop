@@ -53,6 +53,17 @@ enum SlotState {
     Nulled,
 }
 
+/// What a slot names in the table of a device.
+#[derive(Clone, Copy, Debug)]
+enum Found {
+    /// Of this device and of its generation, not free: its rank and its word.
+    Here(usize, Word),
+    /// Of another device: never read here.
+    OtherDevice,
+    /// Of this device and of another generation, or free: released already.
+    Gone,
+}
+
 /// The kind of a native object.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum NativeKind {
@@ -232,24 +243,32 @@ impl ReferenceObjects {
         }
     }
 
-    /// The rank of `slot` and its word, when the slot is of this device and of its
-    /// generation.
-    fn find(&self, slot: NativeSlot) -> Option<(usize, Word)> {
+    /// What `slot` names in this table: its rank and its word when it is of this device and
+    /// of its generation; another device's; or gone.
+    fn find(&self, slot: NativeSlot) -> Found {
         if slot.device() != self.device {
-            return None;
+            return Found::OtherDevice;
         }
         let rank = widen(slot.rank());
-        let word = Word::unpack(self.words.get(rank)?.load(Ordering::SeqCst));
-        (word.generation == slot.generation() && word.state != SlotState::Free)
-            .then_some((rank, word))
+        let Some(cell) = self.words.get(rank) else {
+            return Found::Gone;
+        };
+        let word = Word::unpack(cell.load(Ordering::SeqCst));
+        if word.generation == slot.generation() && word.state != SlotState::Free {
+            Found::Here(rank, word)
+        } else {
+            Found::Gone
+        }
     }
 
-    /// The live object `slot` and its word, or `gpu.stale_handle`.
+    /// The live object `slot` and its word, or `gpu.wrong_device` for an object of another
+    /// device, `gpu.stale_handle` for one of another generation.
     fn live(&self, slot: NativeSlot, object: &'static str) -> Result<(usize, Word), GpuError> {
         match self.find(slot) {
-            Some((rank, word)) if word.state == SlotState::Live => Ok((rank, word)),
-            Some(_) => Err(GpuError::UseAfterDestroy { object }),
-            None => Err(GpuError::StaleHandle { object }),
+            Found::Here(rank, word) if word.state == SlotState::Live => Ok((rank, word)),
+            Found::Here(..) => Err(GpuError::UseAfterDestroy { object }),
+            Found::OtherDevice => Err(GpuError::WrongDevice { object }),
+            Found::Gone => Err(GpuError::StaleHandle { object }),
         }
     }
 
@@ -451,10 +470,11 @@ impl ReferenceObjects {
 
     /// Marks `slot` retiring, then reads the values each queue submitted.
     pub(super) fn retire(&self, slot: NativeSlot) -> Result<(), GpuError> {
-        let Some((rank, word)) = self.find(slot) else {
-            return Err(GpuError::StaleHandle {
-                object: "native object",
-            });
+        const OBJECT: &str = "native object";
+        let (rank, word) = match self.find(slot) {
+            Found::Here(rank, word) => (rank, word),
+            Found::OtherDevice => return Err(GpuError::WrongDevice { object: OBJECT }),
+            Found::Gone => return Err(GpuError::StaleHandle { object: OBJECT }),
         };
         if word.state != SlotState::Live {
             return Err(GpuError::AlreadyRetiring);
@@ -499,10 +519,13 @@ impl ReferenceObjects {
         })
     }
 
-    /// Releases `slot` when the counters and its dependants let it: what it did.
+    /// Releases `slot` when the counters and its dependants let it: what it did. A slot of
+    /// another device is never touched and gives `Released::Gone`, as one of another
+    /// generation does; the layer never asks it, its `retire` being refused first.
     pub(super) fn release(&self, slot: NativeSlot) -> Result<Released, NotYet> {
-        let Some((rank, word)) = self.find(slot) else {
-            // Of another generation: released already, the rank taken again; nothing to do.
+        let Found::Here(rank, word) = self.find(slot) else {
+            // Of another device, or of another generation (released already, the rank taken
+            // again): nothing to do.
             return Ok(Released::Gone);
         };
         match word.state {

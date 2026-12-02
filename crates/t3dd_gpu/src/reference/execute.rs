@@ -434,6 +434,10 @@ pub(super) struct ReferenceExecution {
     cut: AtomicBool,
     /// What tells the batches of two devices apart.
     device: u32,
+    /// The device every native object of these shapes carries, noted at each creation (0
+    /// before the first, a value no device takes): a slot of another device never touches
+    /// a shape.
+    objects_device: AtomicU32,
     shapes: Box<[ShapeCell]>,
     contents: Box<[Mutex<Content>]>,
     cases: Box<[Mutex<BatchCase>]>,
@@ -568,6 +572,7 @@ impl ReferenceExecution {
             waiter: BoundedQueue::new(core::num::NonZeroUsize::MIN),
             cut: AtomicBool::new(false),
             device: NEXT_EXECUTION.fetch_add(1, Ordering::Relaxed),
+            objects_device: AtomicU32::new(0),
             shapes: (0..ranks).map(|_| ShapeCell::default()).collect(),
             contents: (0..ranks).map(|_| Mutex::default()).collect(),
             cases: (0..cases)
@@ -611,6 +616,7 @@ impl ReferenceExecution {
 
     /// Notes the shape of `slot`, which `request` made: a buffer or a texture.
     pub(super) fn note_shape(&self, slot: NativeSlot, request: &CreateRequest<'_>) {
+        self.objects_device.store(slot.device(), Ordering::Relaxed);
         let Some(cell) = self.shapes.get(widen(slot.rank())) else {
             return;
         };
@@ -654,7 +660,11 @@ impl ReferenceExecution {
 
     /// Forgets the shape of `slot` once released: a command that names it is skipped.
     fn note_released(&self, slot: NativeSlot, released: Released) {
-        if released != Released::Gone {
+        // A slot of another device is never touched here: its rank names an object of this
+        // one, whose shape stays.
+        if released != Released::Gone
+            || slot.device() != self.objects_device.load(Ordering::Relaxed)
+        {
             return;
         }
         if let Some(cell) = self.shapes.get(widen(slot.rank())) {
@@ -725,8 +735,13 @@ impl ReferenceExecution {
         let stale = GpuError::StaleHandle {
             object: "kept form",
         };
+        if slot.device() != self.device {
+            return Err(GpuError::WrongDevice {
+                object: "kept form",
+            });
+        }
         let mut held = self.kept_case(case).ok_or(stale)?;
-        if slot.device() != self.device || held.generation != slot.generation() {
+        if held.generation != slot.generation() {
             return Err(stale);
         }
         match held.state {
