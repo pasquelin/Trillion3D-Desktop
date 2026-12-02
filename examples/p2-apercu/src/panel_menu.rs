@@ -1,10 +1,12 @@
 //! The menu of a panel, at a right click on its icon of a rail or on its head: « Move To » and
-//! the places a panel takes (the one it stands in ticked), « Hide » (the panel closes, its icon
-//! stays), « Remove from Rail » (its icon leaves the rail; the menu Window finds it again). Each
-//! line plays a command.
+//! the places a panel takes (the one it stands in ticked), « Detach to Window » (the panel moves
+//! to a window of the system of its own; « Attach » moves it back to its place), « Hide » (the
+//! panel closes, its icon stays), « Remove from Rail » (its icon leaves the rail; the menu Window
+//! finds it again). Each line plays a command: detaching and attaching are moves of the panel.
 
 use crate::command::{Action, panel_title};
 use crate::labels::{Label, Language};
+use crate::layout::Frame;
 use crate::session::{Editor, PanelId, PanelZone, ZONE_COUNT};
 use crate::widgets::{MenuEntry, MenuItem};
 
@@ -18,24 +20,31 @@ const PLACES: [Label; ZONE_COUNT] = [
     Label::ZoneLowEnd,
 ];
 
-/// The count of the lines: « Move To », a rule, « Hide », « Remove from Rail ».
-pub(crate) const LINE_COUNT: usize = 4;
+/// The count of the lines: « Move To », a rule, « Detach to Window » (« Attach » for a panel in a
+/// window of its own), « Hide », « Remove from Rail ».
+pub(crate) const LINE_COUNT: usize = 5;
 
 /// The place of each line.
 const MOVE_LINE: usize = 0;
-const HIDE_LINE: usize = 2;
-const UNRAIL_LINE: usize = 3;
+const DETACH_LINE: usize = 2;
+const HIDE_LINE: usize = 3;
+const UNRAIL_LINE: usize = 4;
 
-/// The places `panel` may move to, the one it stands in ticked: the lines of « Move To ».
+/// The places `panel` may move to, the one it stands in ticked (none for a panel in a window of
+/// its own): the lines of « Move To ».
 pub(crate) fn places(
     language: Language,
     editor: &Editor,
     panel: PanelId,
 ) -> [MenuEntry<'static>; ZONE_COUNT] {
-    let here = editor.layout.zone(panel);
+    let here = editor
+        .layout
+        .window(panel)
+        .is_none()
+        .then(|| editor.layout.zone(panel));
     std::array::from_fn(|index| {
         MenuEntry::Item(MenuItem {
-            tick: Some(PanelZone::ALL[index] == here),
+            tick: Some(Some(PanelZone::ALL[index]) == here),
             ..MenuItem::new(PLACES[index].text(language))
         })
     })
@@ -60,6 +69,17 @@ pub(crate) fn lines<'a>(
         ),
         MenuEntry::Separator,
         MenuEntry::Item(MenuItem {
+            tip,
+            ..MenuItem::new(
+                if editor.layout.window(panel).is_some() {
+                    Label::PanelAttach
+                } else {
+                    Label::PanelDetach
+                }
+                .text(language),
+            )
+        }),
+        MenuEntry::Item(MenuItem {
             disabled: !editor.open(panel),
             tip,
             ..MenuItem::new(Label::PanelHide.text(language))
@@ -72,14 +92,26 @@ pub(crate) fn lines<'a>(
 }
 
 /// What a line chosen plays for `panel`: `line` of the menu, and `place` of its submenu if the
-/// choice is there.
-pub(crate) fn ask(panel: PanelId, line: usize, place: Option<usize>) -> Option<Action> {
+/// choice is there; detached, it moves to a window at `frame`; attached, back to its place on
+/// its rail.
+pub(crate) fn ask(
+    (editor, panel): (&Editor, PanelId),
+    line: usize,
+    place: Option<usize>,
+    frame: Frame,
+) -> Option<Action> {
     match (line, place) {
         (MOVE_LINE, Some(place)) => {
             let zone = *PanelZone::ALL.get(place)?;
             // Last among the icons of its new place.
             Some(Action::PanelMove(panel, zone, u32::MAX))
         }
+        (DETACH_LINE, None) if editor.layout.window(panel).is_some() => {
+            let (zone, rank) = crate::shell::rail_origin(&editor.layout, panel);
+            let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+            Some(Action::PanelMove(panel, zone, rank))
+        }
+        (DETACH_LINE, None) => Some(Action::PanelDetach(panel, frame)),
         (HIDE_LINE, None) => Some(Action::Panel(panel, false)),
         (UNRAIL_LINE, None) => Some(Action::PanelRail(panel, false)),
         _ => None,
@@ -111,15 +143,29 @@ mod tests {
         let written: Vec<String> = lines.iter().map(words).collect();
         assert_eq!(
             written,
-            ["Déplacer vers", "—", "Masquer", "Retirer du rail"]
+            [
+                "Déplacer vers",
+                "—",
+                "Détacher dans une fenêtre",
+                "Masquer",
+                "Retirer du rail"
+            ]
         );
         // Closed, « Hide » is greyed; open, it plays.
         assert!(matches!(lines[HIDE_LINE], MenuEntry::Item(item) if item.disabled));
         editor.set_open(PanelId::Quality, true);
         let lines = super::lines(Language::French, &editor, PanelId::Quality, &places);
         assert!(matches!(lines[HIDE_LINE], MenuEntry::Item(item) if !item.disabled));
+        let frame = Frame {
+            x: 100.0,
+            y: 80.0,
+            width: 360.0,
+            height: 400.0,
+        };
+        let ask =
+            |editor: &Editor, line, place| ask((editor, PanelId::Quality), line, place, frame);
         assert_eq!(
-            ask(PanelId::Quality, MOVE_LINE, Some(2)),
+            ask(&editor, MOVE_LINE, Some(2)),
             Some(Action::PanelMove(
                 PanelId::Quality,
                 PanelZone::LowStart,
@@ -127,17 +173,36 @@ mod tests {
             ))
         );
         assert_eq!(
-            ask(PanelId::Quality, HIDE_LINE, None),
+            ask(&editor, DETACH_LINE, None),
+            Some(Action::PanelDetach(PanelId::Quality, frame))
+        );
+        assert_eq!(
+            ask(&editor, HIDE_LINE, None),
             Some(Action::Panel(PanelId::Quality, false))
         );
         assert_eq!(
-            ask(PanelId::Quality, UNRAIL_LINE, None),
+            ask(&editor, UNRAIL_LINE, None),
             Some(Action::PanelRail(PanelId::Quality, false))
         );
+        assert_eq!(ask(&editor, MOVE_LINE, None), None, "the submenu alone");
+        // In a window of its own: no place ticked; « Attach » moves it back where its icon
+        // stands, the second of the right column's second half.
+        editor.layout.detach(PanelId::Quality, frame);
+        let places = super::places(Language::French, &editor, PanelId::Quality);
+        assert!(
+            places
+                .iter()
+                .all(|entry| matches!(entry, MenuEntry::Item(item) if item.tick == Some(false)))
+        );
+        let lines = super::lines(Language::French, &editor, PanelId::Quality, &places);
+        assert_eq!(words(&lines[DETACH_LINE]), "Rattacher");
         assert_eq!(
-            ask(PanelId::Quality, MOVE_LINE, None),
-            None,
-            "the submenu alone"
+            ask(&editor, DETACH_LINE, None),
+            Some(Action::PanelMove(
+                PanelId::Quality,
+                PanelZone::RightBottom,
+                1
+            ))
         );
     }
 }
