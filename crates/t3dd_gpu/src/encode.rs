@@ -1405,6 +1405,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_queue_says_what_was_submitted() {
+        use crate::commands::memory::queue_list_of;
+
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let main = device.queues().native(QueueRole::Main);
+        let said = |device: &GpuDevice| {
+            queue_list_of(device)
+                .queues
+                .iter()
+                .find(|line| line.role == QueueRole::Main.as_str())
+                .map(|line| line.submitted)
+        };
+        assert_eq!(said(&device), Some(0), "nothing submitted yet");
+        let x = buffer(&device, 1);
+        lend_all(&device, vec![ImageTape::Recorded(fill_word(&device, x, 1))]);
+        let mut images = Images::new(&device, 1);
+        images.run();
+        assert_eq!(refused_images(&device), 0);
+        let submitted = device.last_submitted(main);
+        assert_ne!(submitted, 0);
+        assert_eq!(said(&device), Some(submitted), "the value of the image");
+        drop(taken_back(&device));
+    }
+
+    #[test]
     fn a_kept_form_keeps_its_place_in_its_queue() {
         let device = Arc::new(device(&DeviceOptions::default()));
         let main = device.queues().native(QueueRole::Main);

@@ -704,6 +704,8 @@ pub(crate) struct QueueLine {
     pub(crate) priority: String,
     /// The value the GPU reached on it.
     pub(crate) completed: u64,
+    /// The highest value submitted on its native queue since the opening; 0 for none.
+    pub(crate) submitted: u64,
 }
 
 /// What `gpu.queue.list` answers.
@@ -933,7 +935,7 @@ pub(crate) fn memory_status_of(
 }
 
 /// What `gpu.queue.list` answers of `device`.
-fn queue_list_of(device: &GpuDevice) -> QueueListResult {
+pub(crate) fn queue_list_of(device: &GpuDevice) -> QueueListResult {
     QueueListResult {
         queues: device
             .queue_report()
@@ -948,6 +950,7 @@ fn queue_list_of(device: &GpuDevice) -> QueueListResult {
                     native: entry.native.0,
                     priority: entry.priority.as_str().to_owned(),
                     completed: entry.completed,
+                    submitted: entry.submitted,
                 }
             })
             .collect(),
@@ -1091,11 +1094,11 @@ mod set {
         observe_device(ctx, |device| Ok(memory_status_of(device, args.by)))
     }
 
-    /// The logical queues: native or folded, priority, value reached.
+    /// The logical queues: native or folded, priority, values reached and submitted.
     ///
     /// Each logical queue in the order of its rank: how it is served (`native`, `folded` into
-    /// another, or `off`), the rank of the native queue under it, its priority, and the value
-    /// the GPU reached on it.
+    /// another, or `off`), the rank of the native queue under it, its priority, the value the
+    /// GPU reached on it, and the highest value submitted on its native queue.
     #[command(
         name = "gpu.queue.list",
         effect = observe,
