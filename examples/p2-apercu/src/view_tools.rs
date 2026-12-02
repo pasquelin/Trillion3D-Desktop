@@ -180,7 +180,9 @@ const SURFACE: usize = 5;
 const ENDING: usize = 3;
 /// The list of the speed of the camera in the bar.
 pub(crate) const SPEED: usize = NUMBERS[0];
-/// Among the lists of numbers, the one of the step of the grid (see [`numbers`]).
+/// Among the lists of numbers, the one of the field of view and the one of the step of the grid
+/// (see [`numbers`]).
+const FIELD_LIST: usize = 1;
 const GRID_LIST: usize = 2;
 
 /// The lists of numbers of the bar: the speed of the camera, the field of view, the steps of the
@@ -243,7 +245,7 @@ enum Unit {
 fn numbers(list: usize) -> (&'static [f64], Unit, f64) {
     match list {
         0 => (&theme::CAMERA_SPEEDS, Unit::Speed, theme::CAMERA_SPEED),
-        1 => (
+        FIELD_LIST => (
             &theme::FIELDS_OF_VIEW,
             Unit::Degrees,
             theme::FIELD_OF_VIEW_DEGREES,
@@ -967,6 +969,12 @@ impl ViewTools {
     pub(crate) fn grid_step(&self) -> f64 {
         self.value(GRID_LIST)
     }
+
+    /// The field of view chosen in the bar, from the top of the view to its bottom, in radians:
+    /// what the camera sees through.
+    pub(crate) fn field_of_view(&self) -> f32 {
+        self.value(FIELD_LIST).to_radians() as f32
+    }
 }
 
 #[cfg(test)]
@@ -1155,6 +1163,18 @@ mod tests {
             let chose = ToolIntent::Chosen(NUMBERS[GRID_LIST], line);
             assert_eq!(tools.chose(Bar::Row, chose, BARE), ToolAsk::None);
             assert_eq!(tools.grid_step(), *step, "line {line}");
+        }
+    }
+
+    #[test]
+    fn the_field_of_view_chosen_in_the_bar_is_the_one_the_camera_sees_through() {
+        let mut tools = ViewTools::new();
+        let degrees = |tools: &ViewTools| f64::from(tools.field_of_view()).to_degrees();
+        assert!((degrees(&tools) - theme::FIELD_OF_VIEW_DEGREES).abs() < 1e-3);
+        for (line, field) in theme::FIELDS_OF_VIEW.iter().enumerate() {
+            let chose = ToolIntent::Chosen(NUMBERS[FIELD_LIST], line);
+            assert_eq!(tools.chose(Bar::Row, chose, BARE), ToolAsk::None);
+            assert!((degrees(&tools) - field).abs() < 1e-3, "line {line}");
         }
     }
 

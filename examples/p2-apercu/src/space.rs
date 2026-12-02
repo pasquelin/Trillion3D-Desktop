@@ -23,7 +23,7 @@
 use std::f32::consts::TAU;
 
 use t3dd_math::projection::perspective_infinite_reverse;
-use t3dd_math::transcendental::{pow_f32, sin_f32, tan_f32};
+use t3dd_math::transcendental::{atan_f32, pow_f32, sin_f32, tan_f32};
 use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4};
 
 use crate::bands::Bands;
@@ -540,20 +540,39 @@ pub(crate) struct Camera {
     distance: f32,
     /// The point it turns around and looks at, in metres: [`TARGET`] at the start.
     target: Vec3,
+    /// What it sees through: its field of view from the top of the view to its bottom, in
+    /// radians (that chosen in the bar of the view), and the width of the view over its height.
+    lens: (f32, f32),
 }
 
 impl Camera {
-    /// The camera at the start.
+    /// The camera at the start, its field of view the default of the bar, on a square view.
     pub(crate) const START: Self = Self {
         yaw: START_YAW,
         pitch: START_PITCH,
         distance: START_DISTANCE,
         target: TARGET,
+        lens: (FIELD_OF_VIEW, 1.0),
     };
+
+    /// Sees through a field of view of `field` radians from top to bottom, on a view `aspect`
+    /// times as wide as high; whether that changed.
+    pub(crate) fn set_lens(&mut self, field: f32, aspect: f32) -> bool {
+        let lens = (field, aspect);
+        let changed = lens != self.lens;
+        self.lens = lens;
+        changed
+    }
+
+    /// Its field of view from the top of the view to its bottom, in radians.
+    pub(crate) fn field(&self) -> f32 {
+        self.lens.0
+    }
 
     /// Frames the box of middle `middle` and half sides `half` (an entity's; none for one with no
     /// shape, framed on where it stands): looking at its middle from the side it looked from, as
-    /// near as the whole box stays in its field of view, within its bounds.
+    /// near as the whole box stays in its field of view, the narrower of the field up and down and
+    /// of the field across, within its bounds.
     pub(crate) fn frame(&mut self, middle: Vec3, half: Vec3) {
         let half = if half.length_squared() > 0.0 {
             half
@@ -561,8 +580,11 @@ impl Camera {
             Vec3::splat(SHAPELESS_FRAME)
         };
         let radius = half.length();
+        let (field, aspect) = self.lens;
+        let down = field * HALF;
+        let across = atan_f32(tan_f32(down) * aspect);
         self.target = middle;
-        self.distance = (radius / sin_f32(FIELD_OF_VIEW * HALF)).clamp(MIN_DISTANCE, MAX_DISTANCE);
+        self.distance = (radius / sin_f32(down.min(across))).clamp(MIN_DISTANCE, MAX_DISTANCE);
     }
 
     /// The point it looks at (read by the tests).
@@ -1562,20 +1584,23 @@ pub(crate) struct Scene {
     /// The planes of the sides of the field of view, through the eye, in the view: the outward
     /// normal of each, of length one (right, left, top, bottom).
     sides: [Vec3; 4],
+    /// The tangent of half the field of view from top to bottom.
+    reach: f32,
 }
 
 impl Scene {
-    /// The scene of `camera` on `viewport`.
+    /// The scene of `camera` on `viewport`, through its field of view.
     pub(crate) fn new(camera: &Camera, viewport: Viewport, towards_light: Option<Vec3>) -> Self {
         let aspect = viewport.width.max(1) as f32 / viewport.height.max(1) as f32;
         let view = camera.view();
         let light = towards_light.unwrap_or(LIGHT_TOWARDS.normalize());
         // The eye looks down -z: a point is past a side when it is further across than its
         // distance ahead times the tangent of half the field that way.
-        let down = tan_f32(FIELD_OF_VIEW * HALF);
+        let down = tan_f32(camera.field() * HALF);
         let across = down * aspect;
         Self {
-            projection: perspective_infinite_reverse(FIELD_OF_VIEW, aspect, NEAR),
+            projection: perspective_infinite_reverse(camera.field(), aspect, NEAR),
+            reach: down,
             view,
             eye: camera.eye(),
             viewport,
@@ -1704,7 +1729,7 @@ impl Scene {
     /// there.
     fn height_at(&self, at: Vec3) -> (f32, f32) {
         let depth = (-self.in_view(at).z).max(NEAR);
-        let height = 2.0 * depth * tan_f32(FIELD_OF_VIEW * HALF);
+        let height = 2.0 * depth * self.reach;
         (height, self.viewport.height.max(1) as f32 / height)
     }
 
@@ -1890,12 +1915,12 @@ fn to_pixels(points: f64, scale: f64) -> i64 {
 }
 
 /// The ray from the eye of `camera` through the point `point` of `viewport`, in pixels, into the
-/// world: what a click there points at.
+/// world, through its field of view: what a click there points at.
 pub(crate) fn ray_through(camera: &Camera, viewport: Viewport, (x, y): (f64, f64)) -> Ray {
     let (width, height) = (viewport.width.max(1) as f64, viewport.height.max(1) as f64);
     let across = ((x - viewport.left as f64) / width * 2.0 - 1.0) as f32;
     let up = (1.0 - (y - viewport.top as f64) / height * 2.0) as f32;
-    let reach = tan_f32(FIELD_OF_VIEW * HALF);
+    let reach = tan_f32(camera.field() * HALF);
     let aspect = (width / height) as f32;
     let direction = camera
         .rotation()
@@ -2361,6 +2386,48 @@ mod tests {
         // A box larger than the world: as far as the camera goes.
         camera.frame(Vec3::ZERO, Vec3::splat(1000.0));
         assert_eq!(camera.distance, MAX_DISTANCE);
+    }
+
+    /// A box framed in a view higher than wide is whole across it too: framed by the narrower of
+    /// the two fields; and the camera sees through the field it is given, the image as a click.
+    #[test]
+    fn a_box_framed_in_a_tall_view_is_whole_across_it_and_the_field_given_is_the_one_seen() {
+        let tall = Viewport {
+            left: 0,
+            top: 0,
+            width: 60,
+            height: 200,
+        };
+        let aspect = tall.width as f32 / tall.height as f32;
+        let middle = Vec3::new(2.0, 1.0, -1.0);
+        let half = Vec3::new(1.0, 1.0, 1.0);
+        for field in [30.0_f32, 50.0, 90.0].map(f32::to_radians) {
+            let mut camera = Camera::START;
+            camera.turn(0.3, 0.1);
+            assert!(camera.set_lens(field, aspect));
+            assert!(!camera.set_lens(field, aspect), "unchanged");
+            camera.frame(middle, half);
+            let scene = Scene::new(&camera, tall, None);
+            for corner in 0..CORNERS {
+                let at = middle + corner_offset(corner) * half;
+                let Some(seen) = project(&scene.projection, tall, scene.in_view(at)) else {
+                    panic!("in front");
+                };
+                assert!(
+                    (0.0..=60.0).contains(&seen.x) && (0.0..=200.0).contains(&seen.y),
+                    "{field}: the corner {corner} at {seen:?}"
+                );
+            }
+            // A click at the top of the view points half the field above the middle.
+            let ray = ray_through(&camera, tall, (30.0, 0.0));
+            let ahead = ray_through(&camera, tall, (30.0, 100.0));
+            let angle = ray
+                .direction()
+                .normalize()
+                .dot(ahead.direction().normalize())
+                .acos();
+            assert!(near(angle, field * HALF), "{angle} for {field}");
+        }
     }
 
     /// What a scene lays, counted.
@@ -2945,7 +3012,7 @@ mod tests {
             yaw,
             pitch,
             distance,
-            target: TARGET,
+            ..Camera::START
         };
         [
             (at(0.82, 0.2, 0.6), "near the ground"),
@@ -3084,7 +3151,7 @@ mod tests {
                 yaw,
                 pitch,
                 distance,
-                target: TARGET,
+                ..Camera::START
             };
             let (floor, ground) = floor_and_ground_stepped(&camera, view, (scale, step));
             let height = (camera.eye().y - AXIS_LIFT).abs();
@@ -3479,7 +3546,7 @@ mod tests {
             yaw: 0.82,
             pitch: 0.5,
             distance: MAX_DISTANCE,
-            target: TARGET,
+            ..Camera::START
         };
         // All the ink the floor lays over its ground, summed over the view.
         let ink = |camera: &Camera| {

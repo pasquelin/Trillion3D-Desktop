@@ -5514,6 +5514,11 @@ impl App {
             .filter(|values| EntityKind::of(values.kind).has_shape())
             .map(|values| (values.position.at, values.extent.half));
         let towards_light = running.session.swarm.towards_sun();
+        // The camera sees through the field of view chosen in the bar, on the shape of the view:
+        // the image, a click and a frame all read it.
+        let aspect = view.width.max(1) as f32 / view.height.max(1) as f32;
+        let field = running.tools.field_of_view();
+        running.session.editor.camera.set_lens(field, aspect);
         let camera = running.session.editor.camera;
         // The handles show with the tool that moves; the one dragged is lit, else the one under
         // the pointer.
