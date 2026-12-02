@@ -114,17 +114,64 @@ fn size_shown(bytes: u64) -> (usize, u64) {
 
 /// Writes a size as written (see [`size_shown`]) into `out` as the web editor writes one in
 /// `language`: in the largest unit up to the gibibyte under which it is one at least, one decimal
-/// below ten, none above, the unit after a space that does not break.
-fn write_size(out: &mut String, (unit, tenths): (usize, u64), language: Language) {
+/// below ten, none above, the unit after a space that does not break. Where its number lies.
+fn write_size(out: &mut String, (unit, tenths): (usize, u64), language: Language) -> Number {
     let digits = usize::from(tenths < 100 && unit > 0);
+    let start = out.len();
     let _ = widgets::write_number(out, tenths as f64 / TENTHS, digits, labels::decimal_sign());
+    let end = out.len();
     let _ = write!(out, "\u{a0}{}", UNITS[unit].text(language));
+    (start, end)
 }
 
-/// Writes a time of `tenths` of a millisecond, one decimal, and its unit.
-fn write_millis(out: &mut String, tenths: u32) {
+/// Writes a time of `tenths` of a millisecond, one decimal, then `unit`. Where its number lies.
+fn write_millis(out: &mut String, tenths: u32, unit: &str) -> Number {
+    let start = out.len();
     let _ = widgets::write_number(out, f64::from(tenths) / TENTHS, 1, labels::decimal_sign());
-    out.push_str("\u{a0}ms");
+    let end = out.len();
+    out.push_str(unit);
+    (start, end)
+}
+
+/// Fixed (format): the unit of a time after its number; in the header, the time of an image is
+/// written in brackets after the images a second, between these two.
+const MILLIS_UNIT: &str = "\u{a0}ms";
+pub(crate) const WORK_OPEN: &str = " (";
+pub(crate) const WORK_CLOSE: &str = "\u{a0}ms)";
+
+/// Where a number lies in its words: its first byte and the byte after its last.
+pub(crate) type Number = (usize, usize);
+
+/// The room of a number of the header, as its widest value: so many digits before the decimal
+/// sign, so many after it (none: no sign). Its digits having one width, a number written in it,
+/// set at its end, never moves the words around it.
+pub(crate) type Cell = (u32, usize);
+
+/// Fixed (format): the digits the images a second have room for at least, whatever the rate of
+/// the screen (three: a hundred and more a second).
+const RATE_DIGITS_LEAST: u32 = 3;
+
+/// Fixed (format): the longest time of an image the header writes, in tenths of a millisecond
+/// (999,9 ms; a longer one is written so, in the colour of a refusal).
+const MOST_TENTHS: u32 = 9_999;
+
+/// The digits of `value`, one at least.
+fn digits(value: u64) -> u32 {
+    value.checked_ilog10().map_or(1, |log| log + 1)
+}
+
+/// Writes into `out` the widest value of `cell`, nines, the decimal sign of the system between:
+/// its width is that of the room of the number.
+pub(crate) fn write_widest(out: &mut widgets::Small, (whole, decimals): Cell) {
+    for _ in 0..whole {
+        let _ = out.write_char('9');
+    }
+    if decimals > 0 {
+        let _ = out.write_char(labels::decimal_sign());
+        for _ in 0..decimals {
+            let _ = out.write_char('9');
+        }
+    }
 }
 
 /// The time of `work` in tenths of a millisecond and its share of the screen's period of
@@ -176,6 +223,11 @@ pub(crate) struct Words {
     pub(crate) rate: String,
     pub(crate) work: String,
     pub(crate) memory: String,
+    /// Where the number of each of `rate`, `work` and `memory` lies in it, and the room each
+    /// number has in the header: its widest value, from the bounds (the rate of the screen, the
+    /// longest time written, the largest size before the next unit).
+    pub(crate) numbers: [Number; 3],
+    pub(crate) cells: [Cell; 3],
     pub(crate) bubble: String,
     pub(crate) status: String,
 }
@@ -187,6 +239,8 @@ impl Words {
             rate: String::with_capacity(bytes),
             work: String::with_capacity(bytes),
             memory: String::with_capacity(bytes),
+            numbers: [(0, 0); 3],
+            cells: [(0, 0); 3],
             bubble: String::with_capacity(bytes),
             status: String::with_capacity(bytes),
         }
@@ -198,6 +252,8 @@ impl Words {
             rate,
             work,
             memory,
+            numbers,
+            cells,
             bubble,
             status,
         } = self;
@@ -210,15 +266,27 @@ impl Words {
         ] {
             words.clear();
         }
+        *numbers = [(0, 0); 3];
+        // The room of each number: the rate of the screen (three digits at least), the longest
+        // time written, the largest size before the next unit.
+        *cells = [
+            (
+                digits(u64::from(figures.screen.1)).max(RATE_DIGITS_LEAST),
+                0,
+            ),
+            (digits(u64::from(MOST_TENTHS) / TENTHS as u64), 1),
+            (digits(KIBI as u64 - 1), 0),
+        ];
         let per_second = Label::PerSecond.text(language);
         // At rest no rate at all, neither a dash nor its unit: the memory alone. The time of an
         // image goes with the rate, in brackets right after it.
         if let Some((images, _)) = figures.rate {
-            let _ = write!(rate, "{images} {per_second}");
+            let _ = write!(rate, "{images}");
+            numbers[0] = (0, rate.len());
+            let _ = write!(rate, " {per_second}");
             if let Some((tenths, _)) = figures.work {
-                work.push_str(" (");
-                write_millis(work, tenths);
-                work.push(')');
+                work.push_str(WORK_OPEN);
+                numbers[1] = write_millis(work, tenths.min(MOST_TENTHS), WORK_CLOSE);
             }
         }
         if let Some(size) = figures.memory {
@@ -226,7 +294,7 @@ impl Words {
                 memory.push_str(SEPARATOR);
             }
             let _ = write!(memory, "{} ", Label::ReadoutMemory.text(language));
-            write_size(memory, size, language);
+            numbers[2] = write_size(memory, size, language);
         }
         // The bubble, a sentence a figure in everyday words: the images a second and what a click
         // does; the time of an image against the time the screen leaves (read on the screen);
@@ -265,7 +333,7 @@ impl Words {
             for (index, (label, part)) in PARTS.iter().zip(figures.parts).enumerate() {
                 bubble.push_str(if index == 0 { " " } else { SEPARATOR });
                 let _ = write!(bubble, "{} ", label.text(language));
-                write_millis(bubble, part);
+                write_millis(bubble, part, MILLIS_UNIT);
             }
         }
         bubble.push(' ');
