@@ -582,14 +582,15 @@ pub(crate) struct ReadoutPlace {
 
 /// Writes the readout of the engine at its places of `canvas`, over the header and the status bar
 /// painted without it: in the header, the button of a header (the component) that writes
-/// `words.header` in `ink` after `glyph` (the mark of its way of counting), ending at `header`,
-/// raised as `shown` says (under the pointer, held); `words.status` (muted) ending at `status`.
-/// Where the button lies. Cost: two lines of text and a glyph, drawn once already; no allocation.
+/// `words.rate` in the first of `inks` after `glyph` (the mark of its way of counting), then
+/// `words.figures` in the second, ending at `header`, raised as `shown` says (under the pointer,
+/// held); `words.status` (muted) ending at `status`. Where the button lies. Cost: three lines of
+/// text and a glyph, drawn once already; no allocation.
 pub(crate) fn draw_readout(
     canvas: &mut crate::canvas::Canvas,
     (text, look): (&crate::text::Text, &crate::widgets::Look),
     (header, status): (ReadoutPlace, ReadoutPlace),
-    (words, ink, glyph): (&crate::readout::Words, Pixel, Icon),
+    (words, inks, glyph): (&crate::readout::Words, (Pixel, Pixel), Icon),
     shown: crate::ui::Look,
 ) -> Rect {
     crate::widgets::Words::write_right(
@@ -599,11 +600,12 @@ pub(crate) fn draw_readout(
         (Style::Figures, theme::MUTED),
         &words.status,
     );
-    let width = crate::widgets::ToolButton::labelled_width(
+    let lead = crate::widgets::ToolButton::labelled_width(
         text,
         look,
-        (READOUT_STYLE, words.header.as_str()),
+        (READOUT_STYLE, words.rate.as_str()),
     );
+    let width = lead + text.width(READOUT_STYLE, &words.figures);
     let rect = Rect::new(header.right - width, header.y, width, header.height);
     // The pointer over it, as the component reads it: a move to its middle.
     let mut state = crate::widgets::ButtonState::default();
@@ -621,9 +623,20 @@ pub(crate) fn draw_readout(
         canvas,
         (text, look),
         (glyph, rect.control()),
-        (READOUT_STYLE, &words.header),
+        (READOUT_STYLE, &words.rate),
         &state,
-        (shown == crate::ui::Look::Pressed, Some(ink)),
+        (shown == crate::ui::Look::Pressed, Some(inks.0)),
+    );
+    // The other figures right after the images a second, inside the button's room at its end.
+    let room = look.labelled_tool.0;
+    let after = rect.x + lead - room;
+    crate::widgets::Words::write(
+        canvas,
+        text,
+        (after, header.y, header.height),
+        (READOUT_STYLE, inks.1),
+        &words.figures,
+        (rect.right() - room - after).max(0),
     );
     rect
 }

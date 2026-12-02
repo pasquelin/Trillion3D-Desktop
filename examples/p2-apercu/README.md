@@ -55,11 +55,12 @@ Without the option nothing is written and nothing allocated.
   engine, a button of the header after a glyph (« 118 FPS · 6,6 ms · 79 % · RAM 412 Mio »): the
   images shown a second (never more than the screen shows), the time of the work of an image of
   the view and its share of the time the screen leaves between two images, in the colour of a
-  warning from 80 % and of a refusal past 100 %; then the memory the program holds. By default each
-  figure is the last image's (its images a second one over the time since the image shown before
-  it, or since it was asked after a rest: no average, the glyph a gauge); a click switches to
-  figures smoothed over a window of 200 ms (`--readout-period`, the glyph a clock) and back, by the
-  command `preview.readout.set`, the choice kept with the layout. A period after the last image of
+  warning from 80 % and of a refusal past 100 %; then the memory the program holds. By default the
+  images a second are the last image's (one over the time since the image shown before it, or
+  since it was asked after a rest: no average, the glyph a gauge), in the colour of that image's
+  own work; a click switches them to a mean over a window of 200 ms (`--readout-period`, the glyph
+  a clock) and back, by the command `preview.readout.set`, the choice kept with the layout. The
+  time, its share and the memory are means over that window either way, tinted by their mean. A period after the last image of
   the view, a dash (« – FPS · RAM 412 Mio »), the loop woken once for it, never again at rest. Its
   bubble says the way of counting, what a click does, where the time goes (the view, the
   interface, the copy of the layer, the presentation) and the budget of the screen; the status bar

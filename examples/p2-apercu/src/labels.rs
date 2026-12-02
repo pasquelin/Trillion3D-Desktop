@@ -440,6 +440,7 @@ pub(crate) enum Label {
     // of the time of an image, the budget of the screen, the images late (the status bar).
     ReadoutPerImage,
     ReadoutPerPeriod,
+    ReadoutMeans,
     ReadoutSwitch,
     PartView,
     PartInterface,
@@ -1330,8 +1331,9 @@ impl Label {
             // The memory the program holds: the word the maintainer asked, the same in every
             // language, as the web writes « GPU » and « JS » in all of them.
             L::ReadoutMemory => ["RAM"; 15],
-            L::ReadoutPerImage => ["Par image : chaque chiffre est celui de la dernière image montrée", "Per image: each figure is the last image shown", "Pro Bild: jede Zahl ist die des zuletzt gezeigten Bildes", "Por imagen: cada cifra es la de la última imagen mostrada", "प्रति छवि: हर अंक अंतिम दिखाई गई छवि का है", "Per gambar: setiap angka milik gambar terakhir yang ditampilkan", "Per immagine: ogni cifra è quella dell'ultima immagine mostrata", "画像ごと：各数値は最後に表示された画像のもの", "이미지별: 각 수치는 마지막으로 표시된 이미지의 값", "Por imagem: cada número é o da última imagem mostrada", "По кадру: каждое число — последнего показанного кадра", "Görüntü başına: her sayı gösterilen son görüntüye ait", "Theo từng ảnh: mỗi số là của ảnh vừa hiển thị", "逐帧：每个数字都是最后显示的那一帧的", "لكل صورة: كل رقم هو رقم آخر صورة معروضة"],
-            L::ReadoutPerPeriod => ["Moyenne sur", "Mean over", "Mittel über", "Media de", "औसत, अवधि", "Rata-rata selama", "Media su", "平均の期間", "평균 구간", "Média de", "Среднее за", "Ortalama süresi", "Trung bình trong", "平均时长", "المتوسط خلال"],
+            L::ReadoutPerImage => ["FPS : calculé à chaque image", "FPS: counted at each image", "FPS: bei jedem Bild berechnet", "FPS: calculado en cada imagen", "FPS: हर छवि पर गिना गया", "FPS: dihitung di setiap gambar", "FPS: calcolato a ogni immagine", "FPS：画像ごとに計算", "FPS: 이미지마다 계산", "FPS: calculado a cada imagem", "FPS: считается на каждом кадре", "FPS: her görüntüde hesaplanır", "FPS: tính ở mỗi ảnh", "FPS：每帧计算", "FPS: يُحسب عند كل صورة"],
+            L::ReadoutPerPeriod => ["FPS : moyenne sur", "FPS: mean over", "FPS: Mittel über", "FPS: media de", "FPS: औसत, अवधि", "FPS: rata-rata selama", "FPS: media su", "FPS：平均の期間", "FPS: 평균 구간", "FPS: média de", "FPS: среднее за", "FPS: ortalama süresi", "FPS: trung bình trong", "FPS：平均时长", "FPS: المتوسط خلال"],
+            L::ReadoutMeans => ["temps, part et mémoire : moyennes sur", "time, share and memory: means over", "Zeit, Anteil und Speicher: Mittel über", "tiempo, parte y memoria: medias de", "समय, हिस्सा और मेमोरी: औसत, अवधि", "waktu, porsi dan memori: rata-rata selama", "tempo, quota e memoria: medie su", "時間・割合・メモリ：平均の期間", "시간, 비율, 메모리: 평균 구간", "tempo, parte e memória: médias de", "время, доля и память: среднее за", "süre, pay ve bellek: ortalama süresi", "thời gian, tỷ lệ và bộ nhớ: trung bình trong", "时间、占比和内存：平均时长", "الوقت والحصة والذاكرة: المتوسط خلال"],
             L::ReadoutSwitch => ["un clic pour changer", "click to switch", "Klick zum Wechseln", "un clic para cambiar", "बदलने के लिए क्लिक करें", "klik untuk beralih", "un clic per cambiare", "クリックで切り替え", "클릭하여 전환", "um clique para mudar", "щелчок — переключить", "değiştirmek için tıklayın", "nhấp để chuyển", "点击切换", "انقر للتبديل"],
             L::PartView => ["Vue 3D", "3D view", "3D-Ansicht", "Vista 3D", "3D दृश्य", "Tampilan 3D", "Vista 3D", "3D ビュー", "3D 뷰", "Vista 3D", "3D-вид", "3B görünüm", "Khung nhìn 3D", "3D 视图", "العرض ثلاثي الأبعاد"],
             L::PartInterface => ["Interface", "Interface", "Oberfläche", "Interfaz", "इंटरफ़ेस", "Antarmuka", "Interfaccia", "インターフェース", "인터페이스", "Interface", "Интерфейс", "Arayüz", "Giao diện", "界面", "الواجهة"],

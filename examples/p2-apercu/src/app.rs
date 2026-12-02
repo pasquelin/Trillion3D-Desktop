@@ -5336,13 +5336,13 @@ impl App {
         // figures stay, the image keeping them.
         if std::mem::take(&mut running.readout.changed) {
             let look = &running.inputs.look;
-            let ink = running.readout.ink(look);
+            let inks = running.readout.inks(look);
             let glyph = running.session.editor.readout.glyph();
             running.readout.button = shell::draw_readout(
                 &mut running.frame,
                 (&running.text, look),
                 (running.readout.place, running.readout.status_place),
-                (&running.texts.readout, ink, glyph),
+                (&running.texts.readout, inks, glyph),
                 running.ui.look(Hit::Readout),
             );
         }
@@ -9153,7 +9153,7 @@ mod tests {
         for gap in [8_u64, 20, 11].iter().cycle().take(240) {
             reads += usize::from(readout.follow(&mut words, at, (8.3, mode), Language::French));
             readout.measure(at, parts, (true, true), 8.3);
-            rates.extend(words.header.split(' ').next().map(str::to_owned));
+            rates.extend(words.rate.split(' ').next().map(str::to_owned));
             at += Duration::from_millis(*gap);
         }
         assert!((14..=16).contains(&reads), "{reads}");
