@@ -451,12 +451,13 @@ struct Floating {
     windows: [bool; WindowKind::ALL.len()],
 }
 
-/// What the view in space shows: the camera, the rectangle of the view and its density, the entity
-/// chosen (its centre and half size), the light, and the edits made to the world. An image for the
-/// interface alone changes none of them.
+/// What the view in space shows: the camera, the step of the grid chosen in its bar, the rectangle
+/// of the view and its density, the entity chosen (its centre and half size), the light, and the
+/// edits made to the world. An image for the interface alone changes none of them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ViewKey {
     camera: space::Camera,
+    grid_step: f64,
     view: space::Viewport,
     scale: f64,
     chosen: Option<(Vec3, Vec3)>,
@@ -5520,8 +5521,10 @@ impl App {
             Some(Drag::Axis { axis, .. }) => Some(axis),
             _ => running.axis_lit,
         };
+        let grid_step = running.tools.grid_step();
         let key = ViewKey {
             camera,
+            grid_step,
             view,
             scale,
             chosen,
@@ -5558,6 +5561,7 @@ impl App {
         let copied = Instant::now();
         let shot = Shot {
             camera: &camera,
+            grid_step,
             chosen,
             towards_light,
             handles,
@@ -9382,6 +9386,7 @@ mod tests {
             crate::editor::arrange((2880, 1800), 2.0, &editor, crate::editor::Sizes::OPENING);
         ViewKey {
             camera,
+            grid_step: crate::theme::GRID_STEP,
             view: zones.viewport(),
             scale: 2.0,
             chosen: None,
@@ -9410,6 +9415,13 @@ mod tests {
             "the camera turned"
         );
         assert_eq!(kept.drawn, 2);
+        // Another step of the grid chosen in the bar of the view: the floor changes.
+        let stepped = ViewKey {
+            grid_step: crate::theme::GRID_STEP * 2.0,
+            ..view_key(camera)
+        };
+        assert!(kept.draws(stepped, (true, false)), "the step of the grid");
+        assert_eq!(kept.drawn, 3);
     }
 
     #[test]

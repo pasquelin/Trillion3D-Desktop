@@ -23,11 +23,11 @@ pub(crate) const VIEWPORT_LINE: Pixel = rgb(0x45, 0x48, 0x4e);
 /// Every tenth line of the grid, a step lighter.
 pub(crate) const VIEWPORT_LINE_MAJOR: Pixel = rgb(0x5c, 0x60, 0x68);
 
-/// The floor of the view: its lines in several sizes of cells at once, the smallest this many
-/// metres apart, each size so many times the one before (every so many lines of a size, one of the
-/// next, brighter while the smaller lines around it show), this many sizes; the lines and the axes
-/// x and z this thick, in points, as the web editor's.
-pub(crate) const FLOOR_FINEST: f64 = 0.01;
+/// The floor of the view: its lines in several sizes of cells at once, the smallest the step of the
+/// grid chosen in the bar of the view ([`GRID_STEP`] at the start; never finer), each size so many
+/// times the one before (every so many lines of a size, one of the next, brighter while the smaller
+/// lines around it show), this many sizes; the lines and the axes x and z this thick, in points, as
+/// the web editor's.
 pub(crate) const FLOOR_MAJOR: i32 = 10;
 pub(crate) const FLOOR_SIZES: u32 = 5;
 pub(crate) const FLOOR_LINE_POINTS: f64 = 1.0;

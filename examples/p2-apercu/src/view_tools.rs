@@ -180,6 +180,8 @@ const SURFACE: usize = 5;
 const ENDING: usize = 3;
 /// The list of the speed of the camera in the bar.
 pub(crate) const SPEED: usize = NUMBERS[0];
+/// Among the lists of numbers, the one of the step of the grid (see [`numbers`]).
+const GRID_LIST: usize = 2;
 
 /// The lists of numbers of the bar: the speed of the camera, the field of view, the steps of the
 /// grid, of an angle, of a scale.
@@ -246,7 +248,7 @@ fn numbers(list: usize) -> (&'static [f64], Unit, f64) {
             Unit::Degrees,
             theme::FIELD_OF_VIEW_DEGREES,
         ),
-        2 => (&theme::GRID_STEPS, Unit::Metres, theme::GRID_STEP),
+        GRID_LIST => (&theme::GRID_STEPS, Unit::Metres, theme::GRID_STEP),
         3 => (&theme::ANGLE_STEPS, Unit::Degrees, theme::ANGLE_STEP),
         _ => (&theme::SCALE_STEPS, Unit::Times, theme::SCALE_STEP),
     }
@@ -885,6 +887,20 @@ impl ViewTools {
         let list = NUMBERS.iter().position(|at| *at == item)?;
         Some(self.chosen.numbers[list])
     }
+
+    /// The value chosen in the list of numbers `list` (see [`numbers`]).
+    fn value(&self, list: usize) -> f64 {
+        let (values, _, start) = numbers(list);
+        values
+            .get(self.chosen.numbers[list])
+            .copied()
+            .unwrap_or(start)
+    }
+
+    /// The step of the grid chosen in the bar, in metres: the finest cells the floor draws.
+    pub(crate) fn grid_step(&self) -> f64 {
+        self.value(GRID_LIST)
+    }
 }
 
 #[cfg(test)]
@@ -1063,6 +1079,17 @@ mod tests {
                 Label::PlaceCameraCrane
             )
         );
+    }
+
+    #[test]
+    fn the_step_of_the_grid_chosen_in_the_bar_is_the_one_the_view_draws() {
+        let mut tools = ViewTools::new();
+        assert_eq!(tools.grid_step(), theme::GRID_STEP);
+        for (line, step) in theme::GRID_STEPS.iter().enumerate() {
+            let chose = ToolIntent::Chosen(NUMBERS[GRID_LIST], line);
+            assert_eq!(tools.chose(Bar::Row, chose, BARE), ToolAsk::None);
+            assert_eq!(tools.grid_step(), *step, "line {line}");
+        }
     }
 
     #[test]
