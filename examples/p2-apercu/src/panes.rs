@@ -51,14 +51,17 @@ impl PaneKind {
 }
 
 /// A window other than the main one: headed by the system's bar of title, its buttons where the
-/// system puts them and its title centred by it, dark; where the system draws one, the bar lets
-/// the content under it show, so that the bar and the body are the one ground of the editor
-/// (`WindowHead` lays it, its height the bar's, read by [`window_bar`]).
+/// system puts them, dark; where the system draws one, the bar lets the content under it show, so
+/// that the bar and the body are the one ground of the editor, and the system's title is hidden
+/// (kept for its list of windows and its reader of the screen): `WindowHead` lays the ground,
+/// its height the bar's (read by [`window_bar`]), and draws the title centred on the line of the
+/// buttons, the same in every such window.
 fn head_of_the_system(attributes: WindowAttributes) -> WindowAttributes {
     let under = widgets::SYSTEM_BUTTONS;
     attributes
         .with_theme(Some(Theme::Dark))
         .with_titlebar_transparent(under)
+        .with_title_hidden(under)
         .with_fullsize_content_view(under)
 }
 

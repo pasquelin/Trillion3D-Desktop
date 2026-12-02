@@ -637,10 +637,7 @@ fn the_head_of_a_window_says_what_lies_under_a_point() {
     let size = (800, 600);
     let part = |point: (f32, f32)| head.part_at(&look, (size, true), point);
     assert_eq!(part((400.0, 300.0)), WindowPart::Content);
-    let title = (
-        (look.window_start + 20) as f32,
-        (head.height(&look) / 2) as f32,
-    );
+    let title = ((size.0 / 2) as f32, (head.height(&look) / 2) as f32);
     assert_eq!(part(title), WindowPart::Drag);
     let side = (2.0, 300.0);
     let close = ((size.0 - look.gap / 2 - look.control / 2) as f32, title.1);

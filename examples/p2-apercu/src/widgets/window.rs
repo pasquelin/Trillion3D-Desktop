@@ -1,8 +1,9 @@
 //! The head of every window of the editor, each a window of the system. The main window's bar of
 //! title is not drawn by the system: its head is the editor's, the buttons of the system moved onto
 //! its line. Any other window is headed by the system's own bar of title, its buttons where the
-//! system puts them and its title centred by it, over the ground the head lays under that bar;
-//! where the system draws no buttons, the head draws them and the title. Its parts say what lies
+//! system puts them, over the ground the head lays under that bar: the head draws its title,
+//! centred on the width and on the line of the buttons, and a fine rule under the bar, one writing
+//! for every such window; where the system draws no buttons, the head draws them too. Its parts say what lies
 //! under a point (what the window holds, the head that moves it, a button, an edge that resizes
 //! it), which the host gives to the system. Nothing here moves or resizes a window by hand: the
 //! system does.
@@ -102,16 +103,15 @@ impl WindowHead {
         ..Self::WINDOW
     };
 
-    /// Whether it draws the title and the buttons of the window: where the system draws no bar of
-    /// title over it.
-    const fn draws_title(&self) -> bool {
+    /// Whether it draws the buttons of the window: where the system draws no bar of title over it.
+    const fn draws_buttons(&self) -> bool {
         !SYSTEM_BUTTONS
     }
 
     /// Its height: the editor's band over the main window, and over any other the bar of title of
     /// the system where it draws one (read from the system), the editor's band elsewhere.
     pub(crate) fn height(&self, look: &Look) -> i64 {
-        if self.main || self.draws_title() {
+        if self.main || self.draws_buttons() {
             look.title_bar
         } else {
             look.window_bar
@@ -120,7 +120,7 @@ impl WindowHead {
 
     /// The button `index` of [`BUTTONS`] of a head `width` wide, where the system draws none.
     fn button_rect(&self, look: &Look, width: i64, index: usize) -> Option<Rect> {
-        if !self.draws_title() || index >= self.count {
+        if !self.draws_buttons() || index >= self.count {
             return None;
         }
         let (side, _) = ToolButton::sizes(look, ToolHost::Header);
@@ -141,7 +141,7 @@ impl WindowHead {
         point: (f32, f32),
     ) -> WindowPart {
         let (x, y) = (point.0 as i64, point.1 as i64);
-        if resizable && self.draws_title() {
+        if resizable && self.draws_buttons() {
             let grab = look.window_grip;
             let (west, east) = (x < grab, x >= size.0 - grab);
             let (north, south) = (y < grab, y >= size.1 - grab);
@@ -194,8 +194,10 @@ impl WindowHead {
         pressed
     }
 
-    /// Draws the head of a window `width` wide from the top of `canvas`: its ground and, where the
-    /// system draws no bar of title, `title` and the buttons of the window.
+    /// Draws the head of a window `width` wide from the top of `canvas`: its ground and, over a
+    /// window other than the main one, `title` centred on the width and on the line of the buttons,
+    /// cut with an ellipsis clear of the buttons at either end, the rule under the bar, and the
+    /// buttons of the window where the system draws none.
     pub(crate) fn draw(
         &self,
         canvas: &mut Canvas,
@@ -205,26 +207,23 @@ impl WindowHead {
     ) {
         let height = self.height(look);
         canvas.fill(0, 0, width, height, look.chassis);
-        if !self.draws_title() {
-            return;
+        if !self.main && height > 0 {
+            canvas.fill(0, height - look.edge, width, look.edge, look.border);
+            // The room at each end: the buttons of the system, or those the head draws, whichever
+            // is wider, so that the title stays centred on the whole width.
+            let drawn = (0..self.count)
+                .filter_map(|index| self.button_rect(look, width, index))
+                .map(|rect| width - rect.x + look.gap)
+                .max()
+                .unwrap_or_default();
+            let room = look.window_title_room.max(drawn);
+            let fitted = text.fit_cut(Style::Title, title, (width - 2 * room).max(0), Cut::End);
+            let at = (
+                (width - fitted.width()) / 2,
+                text.centred(Style::Title, 0, height),
+            );
+            text.draw_fitted(canvas, at, Style::Title, look.text, fitted);
         }
-        let start = look.window_start;
-        let end = (0..self.count)
-            .filter_map(|index| self.button_rect(look, width, index))
-            .map(|rect| rect.x)
-            .min()
-            .unwrap_or(width)
-            - look.gap;
-        let top = text.centred(Style::Title, 0, height);
-        text.draw_within(
-            canvas,
-            (start, top),
-            Style::Title,
-            look.text,
-            title,
-            (end - start).max(0),
-            Cut::End,
-        );
         for (index, (state, (_, icon))) in self.buttons.iter().zip(BUTTONS).enumerate() {
             if let Some(rect) = self.button_rect(look, width, index) {
                 let host = (ToolHost::Header, icon);
