@@ -531,41 +531,69 @@ impl Readout {
         (drew_view, presented): (bool, bool),
         period_ms: f32,
     ) {
-        self.window.get_or_insert(at);
-        self.last_image = Some(at);
-        self.resting = false;
-        let mut rate = None;
+        self.image_at(at, drew_view);
         if presented {
-            self.presented += 1;
-            let before = self.last_presented.replace(at);
             let asked = self.asked.take();
-            let from = before.max(asked);
-            // From the image before, a pause past is no time of this one; from its own ask, even
-            // a slow image shows its rate.
-            rate = from
-                .map(|from| at.saturating_duration_since(from))
-                .filter(|gap| from == asked || *gap <= self.period)
-                .and_then(|gap| rate_shown(1.0, gap.as_secs_f64(), period_ms));
-            let late = f64::from(period_ms) * theme::READOUT_LATE_PERIODS / MILLI;
-            if let Some(gap) = before
-                .map(|last| at.saturating_duration_since(last))
-                .filter(|gap| *gap <= self.period)
-                && gap.as_secs_f64() > late
-            {
-                self.late += 1;
-            }
+            self.count_presented(at, asked, drew_view, period_ms);
         }
         if drew_view {
             self.measured += 1;
-            self.viewed += u32::from(presented);
             for (sum, part) in self.parts.iter_mut().zip(parts) {
                 *sum += part;
             }
-            // An image not presented tells no rate: the one shown stays.
-            if presented {
-                self.latest = Some(rate);
-            }
+        }
+    }
+
+    /// An image measured before, which the screen did not take then, presented at `at`: counted
+    /// as shown (see [`Self::measure`]), its images a second those of the image that drew the view
+    /// if it did (`drew_view`). No allocation.
+    pub(crate) fn presented_later(&mut self, at: Instant, drew_view: bool, period_ms: f32) {
+        self.image_at(at, drew_view);
+        let asked = self.asked.take();
+        self.count_presented(at, asked, drew_view, period_ms);
+    }
+
+    /// An image, which drew the view if `drew_view`, ended at `at`.
+    fn image_at(&mut self, at: Instant, drew_view: bool) {
+        self.window.get_or_insert(at);
+        self.last_image = Some(at);
+        self.resting = false;
+        if drew_view {
             self.last_view = Some(at);
+        }
+    }
+
+    /// An image presented at `at`, the loop having asked it at `asked` after the last presented:
+    /// counted as shown, late if the screen waited for it, and, if it drew the view (`drew_view`),
+    /// its images a second the ones shown. An image not presented tells no rate: the one shown
+    /// stays.
+    fn count_presented(
+        &mut self,
+        at: Instant,
+        asked: Option<Instant>,
+        drew_view: bool,
+        period_ms: f32,
+    ) {
+        self.presented += 1;
+        let before = self.last_presented.replace(at);
+        let from = before.max(asked);
+        // From the image before, a pause past is no time of this one; from its own ask, even a
+        // slow image shows its rate.
+        let rate = from
+            .map(|from| at.saturating_duration_since(from))
+            .filter(|gap| from == asked || *gap <= self.period)
+            .and_then(|gap| rate_shown(1.0, gap.as_secs_f64(), period_ms));
+        let late = f64::from(period_ms) * theme::READOUT_LATE_PERIODS / MILLI;
+        if let Some(gap) = before
+            .map(|last| at.saturating_duration_since(last))
+            .filter(|gap| *gap <= self.period)
+            && gap.as_secs_f64() > late
+        {
+            self.late += 1;
+        }
+        if drew_view {
+            self.viewed += 1;
+            self.latest = Some(rate);
         }
     }
 
@@ -924,6 +952,29 @@ mod tests {
         readout.measure(slow, [ms(3_000), ms(0), ms(0), ms(0)], drawn, SCREEN_MS);
         readout.follow(&mut words, slow, image, french);
         assert_eq!(rate(&words), Some(3), "{}", line(&words));
+    }
+
+    /// An image the screen did not take, presented later as it was, counts once as shown, then:
+    /// its rate is that of its presentation.
+    #[test]
+    fn an_image_the_screen_took_later_counts_as_shown_when_presented() {
+        let mut readout = Readout::new(Duration::from_millis(200));
+        let mut words = Words::with_room(512);
+        let mode = ReadoutMode::Image;
+        let gap = Duration::from_micros(8_333);
+        let at = images(
+            (&mut readout, &mut words, mode),
+            (Instant::now(), gap, 30),
+            [ms(20), ms(0), ms(0), ms(0)],
+        );
+        let presented_before = readout.presented;
+        // Composed a period after the last, not taken; taken 2 ms later: 10,3 ms, 97 a second.
+        readout.measure(at, [ms(20), ms(0), ms(0), ms(0)], (true, false), SCREEN_MS);
+        let taken = at + Duration::from_millis(2);
+        readout.presented_later(taken, true, SCREEN_MS);
+        readout.follow(&mut words, taken, (SCREEN_MS, mode), Language::French);
+        assert_eq!(rate(&words), Some(97), "{}", line(&words));
+        assert_eq!(readout.presented, presented_before + 1, "shown once");
     }
 
     /// The rate alone changing rewrites the header, never the bubble, which does not say it.

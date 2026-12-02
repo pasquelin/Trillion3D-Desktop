@@ -625,6 +625,9 @@ struct Running {
     system_menu: SystemMenu,
     /// Whether an image is asked: an event came, a command plays, the window changed.
     woken: bool,
+    /// The image composed that the screen did not take, if one: its pixels stay in `frame`, and it
+    /// is presented again as it is, never composed again for that.
+    unshown: Option<Unshown>,
     /// Images composed since the opening.
     composed: u64,
     drag: Option<Drag>,
@@ -5426,6 +5429,7 @@ impl App {
             zoom: self.options.zoom,
             system_menu,
             woken: true,
+            unshown: None,
             composed: 0,
             drag: None,
             arrival: None,
@@ -5475,11 +5479,36 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return Ok(());
         };
-        let cause = match (std::mem::take(&mut running.woken), running.live_reason()) {
+        let woken = std::mem::take(&mut running.woken);
+        let cause = match (woken, running.live_reason()) {
             (true, _) => "asked",
             (false, Some(reason)) => reason,
             (false, None) => "the system",
         };
+        // An image the screen did not take, nothing asking a new one: presented again as it is.
+        let live = running.live_reason().is_some() || self.self_test.is_some();
+        if let Some(kept) = running
+            .unshown
+            .filter(|_| running.showing() && presents_kept(woken, live, running.layer_stale))
+        {
+            let shown = running
+                .presenter
+                .present(&mut running.gpu, running.frame.bytes())?;
+            let now = Instant::now();
+            running.unshown = Unshown::after(Some(shown), now, running.period_ms, kept.counted);
+            if shown == Shown::Presented
+                && let Some(drew_view) = kept.counted
+            {
+                running
+                    .readout
+                    .presented_later(now, drew_view, running.period_ms);
+            }
+            running.events.fact(format_args!(
+                "main: the image kept presented again, {shown:?}"
+            ));
+            self.stats.count(shown, now);
+            return Ok(());
+        }
         // An image asked only to write the readout again is not one the readout counts.
         let counted = !std::mem::take(&mut running.readout.refresh);
         let began = Instant::now();
@@ -5642,9 +5671,14 @@ impl App {
             "main: image by {cause}, {:.1} ms, {shown:?}",
             millis(presented - began)
         ));
-        // An image the screen did not take is asked again: the screen never keeps an older state
-        // until the next event.
-        running.woken |= asked_again(shown);
+        // An image the screen did not take is kept and presented again a moment later, never
+        // composed again for that: the screen never keeps an older state until the next event.
+        running.unshown = Unshown::after(
+            shown,
+            presented,
+            running.period_ms,
+            counted.then_some(draws_view),
+        );
         for (part, time) in running.parts.iter_mut().zip([
             painted - began,
             copied - painted,
@@ -8676,7 +8710,12 @@ impl ApplicationHandler<Wake> for App {
             .readout
             .wake_at()
             .filter(|_| running.composes(testing));
-        let wake = [wake, running.tip_due(), readout_due]
+        // An image the screen did not take is presented again when due, not at once.
+        let again = running
+            .unshown
+            .map(|kept| kept.due)
+            .filter(|_| running.composes(testing));
+        let wake = [wake, running.tip_due(), readout_due, again]
             .into_iter()
             .flatten()
             .min();
@@ -8691,7 +8730,8 @@ impl ApplicationHandler<Wake> for App {
             detached.pane.window.request_redraw();
         }
         let live = running.live_reason().is_some() || testing;
-        if wants_image(running.woken, live, running.composes(testing)) {
+        let again_now = again.is_some_and(|due| due <= now);
+        if wants_image(running.woken || again_now, live, running.composes(testing)) {
             event_loop.set_control_flow(ControlFlow::Poll);
             if running.showing() {
                 running.window.request_redraw();
@@ -8868,11 +8908,41 @@ fn control_key(logical: &Key, mods: widgets::Mods) -> Option<widgets::Key> {
     })
 }
 
-/// Whether an image composed and `shown` so must be asked again: the screen did not take it (the
-/// GPU still read its region, or the surface gave no image). One presented, or composed for a
-/// window that shows nothing (the system gives it no image), is not.
-fn asked_again(shown: Option<Shown>) -> bool {
-    matches!(shown, Some(Shown::InFlight | Shown::NoImage))
+/// An image composed that the screen did not take (the GPU still read the place it goes through,
+/// or the surface gave no image): when it is presented again, its pixels kept; and, if the readout
+/// measured it, whether it drew the view (counted as shown once presented).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Unshown {
+    due: Instant,
+    counted: Option<bool>,
+}
+
+impl Unshown {
+    /// What an image `shown` so at `now` leaves, the screen's period `period_ms`, `counted` what
+    /// the readout measured of it: none when presented, or composed for a window that shows nothing
+    /// (the system gives it no image); else it is presented again
+    /// [`theme::PRESENT_AGAIN_PERIODS`] of a period later.
+    fn after(
+        shown: Option<Shown>,
+        now: Instant,
+        period_ms: f32,
+        counted: Option<bool>,
+    ) -> Option<Self> {
+        matches!(shown, Some(Shown::InFlight | Shown::NoImage)).then(|| {
+            let wait = f64::from(period_ms) * theme::PRESENT_AGAIN_PERIODS / f64::from(MILLI);
+            Self {
+                due: now + Duration::from_secs_f64(wait.max(0.0)),
+                counted,
+            }
+        })
+    }
+}
+
+/// Whether an image asked presents again the one the screen did not take, as it is, rather than
+/// composing one: nothing asks a new one, neither an event (`woken`), nor a world that moves or a
+/// self-test (`live`), nor a layer to paint again (`stale`).
+fn presents_kept(woken: bool, live: bool, stale: bool) -> bool {
+    !(woken || live || stale)
 }
 
 /// Whether the loop asks an image now (EX-2, EX-3): when an event asked one, or something asks
@@ -9844,16 +9914,35 @@ mod tests {
         assert!(!wants_image(true, true, false), "never for a window hidden");
     }
 
-    /// An image the screen did not take is asked again at the next turn of the loop: a click at
-    /// rest whose one image fell on a region the GPU still read shows all the same.
+    /// An image the screen did not take is kept and presented again a moment later, as it is: a
+    /// click at rest whose one image fell on a region the GPU still read shows all the same, and
+    /// no image is composed again for it, nor at once.
     #[test]
-    fn an_image_the_screen_did_not_take_is_asked_again() {
-        assert!(asked_again(Some(Shown::InFlight)), "the GPU still read it");
-        assert!(asked_again(Some(Shown::NoImage)), "no image of the surface");
-        assert!(!asked_again(Some(Shown::Presented)), "shown");
-        assert!(!asked_again(None), "a window that shows nothing");
-        // Asked again, the loop asks an image at once.
-        assert!(wants_image(asked_again(Some(Shown::InFlight)), false, true));
+    fn an_image_the_screen_did_not_take_is_presented_again_later_never_composed_again() {
+        let now = Instant::now();
+        let period_ms = 1000.0 / 120.0;
+        let period = Duration::from_secs_f64(f64::from(period_ms) / 1000.0);
+        for shown in [Shown::InFlight, Shown::NoImage] {
+            let Some(kept) = Unshown::after(Some(shown), now, period_ms, Some(true)) else {
+                panic!("{shown:?}: not presented again");
+            };
+            assert!(kept.due > now, "{shown:?}: not at once");
+            assert!(kept.due < now + period, "{shown:?}: within a period");
+            assert_eq!(kept.counted, Some(true), "{shown:?}: its count kept");
+        }
+        let presented = Unshown::after(Some(Shown::Presented), now, period_ms, None);
+        assert_eq!(presented, None, "shown");
+        assert_eq!(Unshown::after(None, now, period_ms, None), None, "none");
+        // When due, with nothing else asked, the image kept is presented: none composed.
+        assert!(presents_kept(false, false, false));
+        // An event, a world that moves, a layer to paint: a new image is composed.
+        for (woken, live, stale) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            assert!(!presents_kept(woken, live, stale), "{woken} {live} {stale}");
+        }
     }
 
     #[test]
