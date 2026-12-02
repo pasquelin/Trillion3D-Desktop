@@ -137,6 +137,9 @@ struct Done {
     band: usize,
     buffers: Band,
     drawn: bool,
+    /// For the tests: the allocations the worker made while it drew the band.
+    #[cfg(test)]
+    allocations: u64,
 }
 
 /// A thread that draws bands, and the channel that wakes it.
@@ -155,7 +158,18 @@ fn work(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
             band,
             mut buffers,
         } = job;
-        let drawn = catch_unwind(AssertUnwindSafe(|| buffers.draw(&marks, split, band))).is_ok();
+        let mut draw =
+            || catch_unwind(AssertUnwindSafe(|| buffers.draw(&marks, split, band))).is_ok();
+        #[cfg(not(test))]
+        let drawn = draw();
+        // The tests count what the worker allocates while it draws, which the thread that composes
+        // cannot see.
+        #[cfg(test)]
+        let (drawn, allocations) = {
+            let mut drawn = false;
+            let counted = allocation_counter::measure(|| drawn = draw());
+            (drawn, counted.count_total)
+        };
         // The marks let go of before the band goes back: the thread that composes may then fill
         // them again once every band is back.
         drop(marks);
@@ -164,6 +178,8 @@ fn work(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
                 band,
                 buffers,
                 drawn,
+                #[cfg(test)]
+                allocations,
             })
             .is_err()
         {
@@ -182,6 +198,9 @@ pub(crate) struct Bands {
     marks: Arc<Vec<Mark>>,
     /// How the last image drawn was split; none before one, or after a failed one.
     split: Option<Split>,
+    /// For the tests: the allocations the workers made while they drew, all bands handed back.
+    #[cfg(test)]
+    pub(crate) worker_allocations: u64,
 }
 
 impl Bands {
@@ -216,6 +235,8 @@ impl Bands {
                 .collect(),
             marks: Arc::new(Vec::with_capacity(MARKS_RESERVED)),
             split: None,
+            #[cfg(test)]
+            worker_allocations: 0,
         }
     }
 
@@ -290,6 +311,10 @@ impl Bands {
 
     /// Takes the band `done` back, laid into `canvas`; whether it was drawn.
     fn take_back(&mut self, done: Done, canvas: &mut Canvas, split: Split) -> bool {
+        #[cfg(test)]
+        {
+            self.worker_allocations += done.allocations;
+        }
         if done.drawn {
             done.buffers.lay(canvas, split, done.band);
         }

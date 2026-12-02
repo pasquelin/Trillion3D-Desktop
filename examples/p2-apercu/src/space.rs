@@ -2598,10 +2598,11 @@ mod tests {
             Ok(swarm) => swarm,
             Err(message) => panic!("{message}"),
         };
-        let mut space = Space::new(240 * 140);
+        // Drawn on three threads: the workers count what they allocate themselves.
+        let mut space = Space::with_threads(240 * 140, 3);
         let mut image = canvas();
         let mut camera = Camera::START;
-        let mut draw = |camera: &Camera, image: &mut Canvas| {
+        let mut draw = |space: &mut Space, camera: &Camera, image: &mut Canvas| {
             let shot = Shot {
                 camera,
                 chosen: Some((TARGET, Vec3::splat(CUBE_HALF))),
@@ -2613,14 +2614,19 @@ mod tests {
                 panic!("{message}");
             }
         };
-        draw(&camera, &mut image);
+        draw(&mut space, &camera, &mut image);
+        let before = space.bands.worker_allocations;
         let counted = allocation_counter::measure(|| {
             for _ in 0..8 {
                 camera.turn(0.4, 0.05);
-                draw(&camera, &mut image);
+                draw(&mut space, &camera, &mut image);
             }
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(
+            space.bands.worker_allocations, before,
+            "the threads of the bands allocated"
+        );
     }
 
     #[test]
