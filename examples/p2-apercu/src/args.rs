@@ -112,8 +112,8 @@ Options:
                      without, press that control of the main window: view.add, view.light,
                      view.views, view.mode, view.speed, view.field, view.surface, view.grid, view.angle,
                      view.scale, palette.category, browser.order, project, details.background, quality.<rank>, quality.scope, quality.mode, outliner.order,
-                     generation.family, generation.operation, game.view, scene.view,
-                     scene.interface; status.jobs, status.activity (the flyout of that face of
+                     generation.family, generation.operation, game.view,
+                     scene.view; status.jobs, status.activity (the flyout of that face of
                      the status bar); colour (the box nearest the eye chosen, the picker of its
                      colour opened: when the details show it whole); welcome (the tab of the
                      scene closed) or document.<place> (that recent document opened from the

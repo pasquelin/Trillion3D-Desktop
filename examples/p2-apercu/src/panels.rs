@@ -748,20 +748,18 @@ const LIST_QUALITY_FIRST: u8 = 1;
 const LIST_QUALITY_END: u8 = 10;
 /// The places of the lists the engine does not hold yet, whose choice the list keeps: the order
 /// of the tree of the scene (chosen in the bar of the tree, [`BAR_SCENE`]), the family and the
-/// operation of a generation, the view of the game of the project, then the view and the
-/// interface of the scene.
+/// operation of a generation, the view of the game of the project, then the view of the scene.
 pub(crate) const LIST_SCENE_ORDER: u8 = 10;
 pub(crate) const LIST_GEN_FAMILY: u8 = 11;
 pub(crate) const LIST_GEN_OPERATION: u8 = 12;
 pub(crate) const LIST_GAME_VIEW: u8 = 13;
 const LIST_SCENE_VIEW: u8 = 14;
-const LIST_SCENE_INTERFACE: u8 = 15;
 /// The places of the lists of the quality of the rendering the engine does not hold yet: where
 /// its settings are written, the mode of its resolution.
-const LIST_QUALITY_SCOPE: u8 = 16;
-const LIST_QUALITY_MODE: u8 = 17;
+const LIST_QUALITY_SCOPE: u8 = 15;
+const LIST_QUALITY_MODE: u8 = 16;
 /// The place of the list of the curve of display of the grading of the scene.
-const LIST_TONE_MAPPING: u8 = 18;
+const LIST_TONE_MAPPING: u8 = 17;
 
 /// The names of the fields of a colour of the details, by their places in
 /// [`crate::ui::Inputs::colours`]: the colour of the actor chosen, the colour of the background of
@@ -774,7 +772,7 @@ const COLOUR_DEFAULTS: [Option<Pixel>; 2] = [None, Some(theme::VIEWPORT)];
 
 /// The count of the lists of the panels: the background, the preset and the eight groups of the
 /// quality, then the lists the engine does not hold yet.
-pub(crate) const LISTS: usize = 19;
+pub(crate) const LISTS: usize = LIST_TONE_MAPPING as usize + 1;
 
 /// The most choices a list of a panel offers.
 pub(crate) const LIST_CHOICES_MOST: usize = 8;
@@ -903,7 +901,7 @@ fn mode_glyph(place: u8, chosen: usize) -> Option<Icon> {
 
 /// The place of the list of a panel named `name` (`--open`): details.background,
 /// quality.<rank>, quality.scope, quality.mode, generation.family, generation.operation,
-/// game.view, scene.view or scene.interface.
+/// game.view or scene.view.
 pub(crate) fn list_named(name: &str) -> Option<u8> {
     Some(match name {
         "details.background" => LIST_BACKGROUND,
@@ -911,7 +909,6 @@ pub(crate) fn list_named(name: &str) -> Option<u8> {
         "generation.operation" => LIST_GEN_OPERATION,
         "game.view" => LIST_GAME_VIEW,
         "scene.view" => LIST_SCENE_VIEW,
-        "scene.interface" => LIST_SCENE_INTERFACE,
         "quality.scope" => LIST_QUALITY_SCOPE,
         "quality.mode" => LIST_QUALITY_MODE,
         _ => {
@@ -956,7 +953,6 @@ pub(crate) fn kept_choices(
         LIST_GEN_OPERATION => (None, family.1),
         LIST_GAME_VIEW => (None, &GAME_VIEWS),
         LIST_SCENE_VIEW => (Some(Label::GmFromProject), &GAME_VIEWS),
-        LIST_SCENE_INTERFACE => (Some(Label::GmFromProject), &[Label::NoneChosen]),
         LIST_QUALITY_SCOPE => (None, &QUALITY_SCOPES),
         LIST_QUALITY_MODE => (None, &RESOLUTION_MODES),
         LIST_TONE_MAPPING => (None, &TONE_MAPPINGS),
@@ -1071,17 +1067,25 @@ const ASSET_KINDS: [AssetKind; crate::sample_data::ASSET_FIELDS] = [
         None,
         None,
     ),
+    // This scene shows its project's interface until it names its own, as the web editor's file.
+    (
+        (Icon::Square, theme::TINT_CONTROLS),
+        Label::NoneChosen,
+        None,
+        None,
+    ),
 ];
 
 /// The place of the field of the sky of the scene, then those of the game mode: the scene the game
 /// starts on, the avatar, the interface, the keys, the scene the editor opens, the sequence the
-/// game starts with, the avatar and the keys of this scene.
+/// game starts with, the avatar, the keys and the interface of this scene.
 const ASSET_SKY: u8 = 0;
 const ASSET_GAME_FIRST: u8 = 1;
 const ASSET_EDITOR_START: u8 = 5;
 const ASSET_START_SEQUENCE: u8 = 6;
 const ASSET_SCENE_AVATAR: u8 = 7;
 const ASSET_SCENE_CONTROLS: u8 = 8;
+const ASSET_SCENE_INTERFACE: u8 = 9;
 
 /// What the field of a file of place `place` shows in `language`, `chosen` the file of example it
 /// was given (none: the one of the opening).
@@ -1808,7 +1812,7 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
             return;
         }
         lines.close_groups(paint);
-        lines.choice(paint, Label::GmInterface, LIST_SCENE_INTERFACE);
+        lines.asset(paint, Label::GmInterface, ASSET_SCENE_INTERFACE);
         lines.asset(paint, Label::GmControls, ASSET_SCENE_CONTROLS);
     }
     scroll.end_seen = true;
@@ -4403,7 +4407,7 @@ mod tests {
             top(head(1)),
             top(Hit::List(LIST_SCENE_VIEW)),
             top(Hit::Asset(ASSET_SCENE_AVATAR)),
-            top(Hit::List(LIST_SCENE_INTERFACE)),
+            top(Hit::Asset(ASSET_SCENE_INTERFACE)),
             top(Hit::Asset(ASSET_SCENE_CONTROLS)),
         ];
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
