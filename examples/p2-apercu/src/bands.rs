@@ -12,8 +12,9 @@
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::thread::JoinHandle;
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::thread::{JoinHandle, Thread};
+use std::time::Duration;
 
 use crate::canvas::{Canvas, Pixel};
 use crate::space::{Mark, Target, Viewport};
@@ -148,9 +149,27 @@ struct Worker {
     thread: JoinHandle<()>,
 }
 
-/// The work of a thread that draws bands: each band it is given, drawn and handed back, until the
-/// view is gone.
-fn work(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
+/// Waits on `from` for what a thread hands back, then takes it; none once every thread that hands
+/// back is gone. It never waits in the channel's own wait, whose first use on a thread (the first
+/// time a band is late, as on a machine under load) makes that thread's context of waiting and a
+/// place in the channel's list of those who wait, three small allocations in an image: it takes
+/// what is there, else sleeps until the thread that hands back wakes it (`unpark`), or a short
+/// while ([`theme::VIEW_BAND_WAIT_MS`]) in case it was made on another thread. No allocation.
+fn wait_for<T>(from: &Receiver<T>) -> Option<T> {
+    loop {
+        match from.try_recv() {
+            Ok(back) => return Some(back),
+            Err(TryRecvError::Empty) => {
+                std::thread::park_timeout(Duration::from_millis(theme::VIEW_BAND_WAIT_MS))
+            }
+            Err(TryRecvError::Disconnected) => return None,
+        }
+    }
+}
+
+/// The work of a thread that draws bands: each band it is given, drawn and handed back to the
+/// thread that composes (`composer`, woken), until the view is gone.
+fn work(jobs: &Receiver<Job>, done: &SyncSender<Done>, composer: &Thread) {
     while let Ok(job) = jobs.recv() {
         let Job {
             marks,
@@ -185,6 +204,7 @@ fn work(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
         {
             return;
         }
+        composer.unpark();
     }
 }
 
@@ -211,13 +231,16 @@ impl Bands {
         let threads = threads.max(1);
         let per_thread = theme::VIEW_BANDS_PER_THREAD.max(1);
         let (done_sender, done) = sync_channel(threads * per_thread);
+        // The thread that composes, the one that makes the bands: the workers wake it.
+        let composer = std::thread::current();
         let workers = (1..threads)
             .filter_map(|number| {
                 let (jobs, given) = sync_channel(per_thread);
                 let done = done_sender.clone();
+                let composer = composer.clone();
                 let thread = std::thread::Builder::new()
                     .name(format!("view-band-{number}"))
-                    .spawn(move || work(&given, &done))
+                    .spawn(move || work(&given, &done, &composer))
                     .ok()?;
                 Some(Worker { jobs, thread })
             })
@@ -297,7 +320,7 @@ impl Bands {
             }
         }
         for _ in 0..out {
-            let Ok(done) = self.done.recv() else {
+            let Some(done) = wait_for(&self.done) else {
                 return Err("the threads that draw the view stopped".to_owned());
             };
             drawn &= self.take_back(done, canvas, split);
@@ -346,5 +369,42 @@ impl Drop for Bands {
             // A worker that ended on a fault has nothing more to give back.
             let _ended = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::sync_channel;
+    use std::time::Duration;
+
+    use super::wait_for;
+
+    #[test]
+    fn a_wait_for_a_band_handed_back_late_allocates_nothing_even_the_first_of_a_thread() {
+        // A thread of its own, which never waited on a channel: as the thread that composes the
+        // first time a band comes back late, on a machine under load.
+        let waited = std::thread::spawn(|| {
+            let composer = std::thread::current();
+            let (back, from) = sync_channel::<u32>(1);
+            let late = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                let _ = back.send(7);
+                composer.unpark();
+            });
+            let mut got = None;
+            let counted = allocation_counter::measure(|| got = wait_for(&from));
+            let _ = late.join();
+            (got, counted.count_total, wait_for(&from))
+        })
+        .join();
+        let Ok((got, allocations, after)) = waited else {
+            panic!("the thread that waits");
+        };
+        assert_eq!(got, Some(7));
+        assert_eq!(allocations, 0, "the wait allocated");
+        assert_eq!(
+            after, None,
+            "none once every thread that hands back is gone"
+        );
     }
 }
