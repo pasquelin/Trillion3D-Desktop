@@ -117,11 +117,15 @@ pub(crate) const READOUT_OVER_BUDGET: f64 = 1.0;
 /// An image presented more than this many periods of the screen after the one before is late
 /// (the screen showed the one before again), in the status bar.
 pub(crate) const READOUT_LATE_PERIODS: f64 = 1.5;
-/// The rooms of the two numbers of the readout before the memory, each as wide as its widest value
-/// written in the font (digits of one width), its number set at its end, against its unit: the
-/// images a second, three digits at least (more if the screen shows more); the time of an image,
-/// up to 999,9 ms (in tenths of a millisecond; a longer one is written so).
+/// The rooms of the numbers of the readout, in whole digits, each as wide as so many digits
+/// written in the font (digits of one width), its number set at its end, against its unit, a
+/// number wider than its room widening it: the images a second, three (more if the screen shows
+/// more); the time of an image, two and a tenth (99,9 ms); the memory, three (999 Mio).
 pub(crate) const READOUT_RATE_DIGITS: u32 = 3;
+pub(crate) const READOUT_WORK_DIGITS: u32 = 2;
+pub(crate) const READOUT_MEMORY_DIGITS: u32 = 3;
+/// The longest time of an image the readout writes, in tenths of a millisecond (999,9 ms; a
+/// longer one is written so, in the colour of a refusal).
 pub(crate) const READOUT_MOST_TENTHS: u32 = 9_999;
 
 /// The space inside a panel, and at the sides of a bar.

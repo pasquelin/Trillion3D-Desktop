@@ -5364,12 +5364,12 @@ impl App {
         // figures stay, the image keeping them.
         if std::mem::take(&mut running.readout.changed) {
             let look = &running.inputs.look;
-            let inks = running.readout.inks(look);
+            let ink = running.readout.ink(look);
             running.readout.button = shell::draw_readout(
                 &mut running.frame,
                 (&running.text, look),
                 (running.readout.place, running.readout.status_place),
-                (&running.texts.readout, inks),
+                (&running.texts.readout, ink),
                 running.ui.look(Hit::Readout),
             );
         }

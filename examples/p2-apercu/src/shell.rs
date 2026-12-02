@@ -581,8 +581,8 @@ pub(crate) struct ReadoutPlace {
 }
 
 /// A piece of the readout of the header: its words, the room it takes, whether it is a number
-/// (set at the end of its room, the room the widest value of its number takes), and which of the
-/// three inks it wears (the images a second, the time of an image, the memory).
+/// (set at the end of its room, the room the widest value of its number takes), and which figure
+/// it belongs to (the images a second, the time of an image, the memory).
 type ReadoutPiece<'w> = (&'w str, i64, bool, usize);
 
 /// The pieces of the readout of the header `words` writes, in their order, and its width: each
@@ -629,16 +629,16 @@ fn readout_pieces<'w>(
 
 /// Writes the readout of the engine at its places of `canvas`, over the header and the status bar
 /// painted without it: in the header, the button of a header (the component) that writes
-/// `words.rate` in the first of `inks`, no glyph before it, then `words.work` (the time of an
-/// image) in the second, then `words.memory` in the colour of text, each number in a
-/// room of its widest value ([`readout_pieces`]), ending at `header`, raised as `shown` says
+/// `words.rate` then `words.work` (the time of an image) in `ink`, one for both, no glyph before
+/// them, then `words.memory` in the colour of text, each number in a room of its usual widest
+/// value ([`readout_pieces`]), its digits of one width, ending at `header`, raised as `shown` says
 /// (under the pointer, held); `words.status` (muted) ending at `status`. Where the button lies.
 /// Cost: a few lines of text, drawn once already; no allocation.
 pub(crate) fn draw_readout(
     canvas: &mut crate::canvas::Canvas,
     (text, look): (&crate::text::Text, &crate::widgets::Look),
     (header, status): (ReadoutPlace, ReadoutPlace),
-    (words, inks): (&crate::readout::Words, (Pixel, Pixel)),
+    (words, ink): (&crate::readout::Words, Pixel),
     shown: crate::ui::Look,
 ) -> Rect {
     crate::widgets::Words::write_right(
@@ -671,10 +671,10 @@ pub(crate) fn draw_readout(
         (None, rect.control()),
         (READOUT_STYLE, ""),
         &state,
-        (shown == crate::ui::Look::Pressed, Some(inks.0)),
+        (shown == crate::ui::Look::Pressed, Some(ink)),
     );
     // Each piece in its room, a number at the end of its own, inside the button's margins.
-    let ink = [inks.0, inks.1, look.text];
+    let ink = [ink, ink, look.text];
     let mut at = rect.x + room;
     for (words, wide, number, which) in pieces {
         let start = if number {
@@ -1932,9 +1932,13 @@ mod tests {
         words
     }
 
-    /// A number of the readout gaining or losing digits never moves its words: « 9 FPS · 7,0 ms »,
-    /// « 99 FPS · 120,0 ms » and « 120 FPS · 8,3 ms » take the same width, « FPS », « ms », the
-    /// separators and « RAM » at the same places, no bracket.
+    /// A number of the readout gaining or losing digits never moves its words while it fits in its
+    /// room: « 9 FPS · 7,0 ms », « 99 FPS · 99,9 ms », « 120 FPS · 8,6 ms » and « 120 FPS · 8,0 ms »
+    /// (a tenth always written) take the same width, « FPS », « ms », the separators and « RAM » at
+    /// the same places, no bracket, the digits of one width. Each room is the
+    /// width of the usual size of its number (three digits, 99,9, three digits), no wider: no hole
+    /// before a short time; a longer time, 120,0 ms, widens its own room and moves only what
+    /// follows it.
     #[test]
     fn the_words_of_the_readout_never_move_as_its_numbers_change_their_digits() {
         let text = crate::widgets::test_kit::text(2.0);
@@ -1942,8 +1946,10 @@ mod tests {
             |words: &crate::readout::Words| format!("{}{}{}", words.rate, words.work, words.memory);
         let shown = [
             (111_111, 7_000, "9 FPS · 7,0\u{a0}ms · RAM "),
-            (10_101, 120_000, "99 FPS · 120,0\u{a0}ms · RAM "),
-            (8_333, 8_300, "120 FPS · 8,3\u{a0}ms · RAM "),
+            (10_101, 99_900, "99 FPS · 99,9\u{a0}ms · RAM "),
+            (8_333, 8_600, "120 FPS · 8,6\u{a0}ms · RAM "),
+            (8_333, 8_000, "120 FPS · 8,0\u{a0}ms · RAM "),
+            (8_333, 120_000, "120 FPS · 120,0\u{a0}ms · RAM "),
         ]
         .map(|(gap, work, said)| {
             let words = readout_after(
@@ -1953,20 +1959,33 @@ mod tests {
             assert!(line(&words).starts_with(said), "{}", line(&words));
             words
         });
-        let (pieces, fast_width) = readout_pieces(&text, &shown[2]);
+        let (pieces, usual_width) = readout_pieces(&text, &shown[2]);
+        let wide = |words: &str| text.width(READOUT_STYLE, words);
+        // Digits of one width: a « 1 » as wide as an « 8 ».
+        assert_eq!(wide("111"), wide("888"), "digits of one width");
+        assert_eq!(wide("1,1"), wide("8,8"), "digits of one width");
+        assert_eq!(pieces[1].1, wide("999"), "the room of the images a second");
+        assert_eq!(pieces[4].1, wide("99,9"), "the room of the time: no hole");
+        assert_eq!(
+            pieces[7].1,
+            wide("999").max(wide(pieces[7].0)),
+            "the room of the memory"
+        );
         // The place of each piece from the start of the readout.
         let from_start = |pieces: &[ReadoutPiece<'_>; 9], index: usize| {
             pieces[..index].iter().map(|piece| piece.1).sum::<i64>()
         };
-        for words in &shown {
+        for (at, words) in shown.iter().enumerate() {
             let (other, width) = readout_pieces(&text, words);
-            assert_eq!(width, fast_width, "the same width: {}", line(words));
+            let longer = at == 4;
+            assert_eq!(width == usual_width, !longer, "{}", line(words));
             for (index, said) in [(2, " FPS"), (3, " · "), (5, "\u{a0}ms"), (6, " · RAM ")] {
                 assert_eq!(other[index].0, said);
+                let moved = longer && index > 4;
                 assert_eq!(
-                    from_start(&other, index),
-                    from_start(&pieces, index),
-                    "{said:?} stays in place: {}",
+                    from_start(&other, index) != from_start(&pieces, index),
+                    moved,
+                    "{said:?} moves only past a longer number: {}",
                     line(words)
                 );
             }
@@ -1983,7 +2002,7 @@ mod tests {
         );
         assert_eq!(
             readout_pieces(&text, &first).1,
-            fast_width,
+            usual_width,
             "no move a moment later"
         );
     }
@@ -2019,7 +2038,7 @@ mod tests {
                 &mut canvas,
                 (&text, &look),
                 (place, place),
-                (&words, (theme::DANGER, theme::DANGER)),
+                (&words, theme::DANGER),
                 crate::ui::Look::Resting,
             );
             let words_wide = [rate, work, memory]
