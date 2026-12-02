@@ -1400,7 +1400,7 @@ const UNBUILT_LINES: [UnbuiltLine; 24] = [
         PanelId::GameMode,
         Label::GmStartSequence,
         Label::SeqThen,
-        None,
+        Some(Label::SeqThenHelp),
     ),
     (PanelId::GameMode, Label::GmThisScene, Label::GmPlayer, None),
     (PanelId::GameMode, Label::GmThisScene, Label::GmAvatar, None),
@@ -1629,6 +1629,14 @@ fn form_help(place: u8, name: Label) -> Option<Label> {
         (FORM_HLOD, Label::HlodMedium) => Label::HlodMediumHelp,
         (FORM_HLOD, Label::HlodFar) => Label::HlodFarHelp,
         (FORM_HLOD, Label::HlodForever) => Label::HlodForeverHelp,
+        (FORM_PLAYBACK, Label::SeqLoop) => Label::SeqLoopHelp,
+        (FORM_PLAYBACK, Label::SeqPlayRate) => Label::SeqPlayRateHelp,
+        (FORM_PLAYBACK, Label::SeqHoldLast) => Label::SeqHoldLastHelp,
+        (FORM_WHILE_PLAYING, Label::SeqLockControls) => Label::SeqLockControlsHelp,
+        (FORM_WHILE_PLAYING, Label::SeqHidePlayer) => Label::SeqHidePlayerHelp,
+        (FORM_WHILE_PLAYING, Label::SeqHideHud) => Label::SeqHideHudHelp,
+        (FORM_WHILE_PLAYING, Label::SeqCarryOver) => Label::SeqCarryOverHelp,
+        (FORM_WHILE_PLAYING, Label::SeqSkipKey) => Label::SeqSkipKeyHelp,
         _ => return None,
     })
 }
@@ -5561,6 +5569,23 @@ mod tests {
             for name in names {
                 assert!(!name.text(language).is_empty(), "{name:?} in {language:?}");
             }
+            // Each setting, and what follows the end, says what it does in its own words.
+            let then = unbuilt_line(PanelId::GameMode, Label::GmStartSequence, Label::SeqThen);
+            let mut helps: Vec<_> = [FORM_PLAYBACK, FORM_WHILE_PLAYING]
+                .into_iter()
+                .flat_map(|place| form_rows(place).iter().map(move |field| (place, field.0)))
+                .map(|(place, name)| form_help(place, name))
+                .chain(then)
+                .map(|help| match help {
+                    Some(help) => help.text(language),
+                    None => panic!("a setting of the sequence says nothing"),
+                })
+                .collect();
+            let count = helps.len();
+            assert!(helps.iter().all(|help| !help.is_empty()), "{language:?}");
+            helps.sort_unstable();
+            helps.dedup();
+            assert_eq!((helps.len(), count), (9, 9), "{language:?}");
         }
     }
 
