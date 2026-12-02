@@ -264,6 +264,9 @@ pub(crate) const ZONE_VEIL_SHARE: u8 = 26;
 pub(crate) const RAIL_GHOST_SHARE: u8 = 90;
 /// The share of the low band its start (the files) takes when its end (the log) is open too.
 pub(crate) const LOW_SPLIT: f64 = 0.5;
+/// The share of each end of the low band its first (left) half takes when its second holds a
+/// panel too.
+pub(crate) const LOW_HALF_SPLIT: f64 = 0.5;
 /// The band of the tabs of documents: the tab and its air above and below.
 pub(crate) const TAB: f64 = 40.0;
 /// The button that closes a tab of a document: its side, and the room after it before the

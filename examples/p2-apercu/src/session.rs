@@ -195,23 +195,32 @@ pub(crate) enum PanelZone {
     LeftBottom,
     RightTop,
     RightBottom,
+    /// The first half of the start of the low band (under the left column), nearest its left
+    /// edge.
     LowStart,
+    /// The second half of the start of the low band, to the right of its first.
+    LowStartSecond,
+    /// The first half of the end of the low band (its right part), nearest its left edge.
     LowEnd,
+    /// The second half of the end of the low band, to the right of its first.
+    LowEndSecond,
 }
 
 /// The count of the zones.
-pub(crate) const ZONE_COUNT: usize = 6;
+pub(crate) const ZONE_COUNT: usize = 8;
 
 impl PanelZone {
     /// Every zone: those the left rail carries (its column, then the start of the low band at
-    /// its foot), then those of the right rail.
+    /// its foot), then those of the right rail; the first half of each before its second.
     pub(crate) const ALL: [Self; ZONE_COUNT] = [
         Self::Left,
         Self::LeftBottom,
         Self::LowStart,
+        Self::LowStartSecond,
         Self::RightTop,
         Self::RightBottom,
         Self::LowEnd,
+        Self::LowEndSecond,
     ];
 
     /// The names of the zones in the file of the layout, in the order of [`Self::ALL`].
@@ -219,9 +228,11 @@ impl PanelZone {
         "left-top",
         "left-bottom",
         "low-start",
+        "low-start-second",
         "right-top",
         "right-bottom",
         "low-end",
+        "low-end-second",
     ];
 
     /// The zone named `name`.
@@ -238,28 +249,46 @@ impl PanelZone {
         match self {
             Self::Left | Self::LeftBottom => 0,
             Self::RightTop | Self::RightBottom => 1,
-            Self::LowStart | Self::LowEnd => 2,
+            Self::LowStart | Self::LowStartSecond | Self::LowEnd | Self::LowEndSecond => 2,
         }
     }
 
     /// Whether the right rail carries its icons (else the left one).
     pub(crate) const fn on_right(self) -> bool {
-        matches!(self, Self::RightTop | Self::RightBottom | Self::LowEnd)
+        matches!(
+            self,
+            Self::RightTop | Self::RightBottom | Self::LowEnd | Self::LowEndSecond
+        )
     }
 
     /// Whether its icons lie at the foot of their rail (the low band), else at its top.
     pub(crate) const fn at_foot(self) -> bool {
-        matches!(self, Self::LowStart | Self::LowEnd)
+        matches!(
+            self,
+            Self::LowStart | Self::LowStartSecond | Self::LowEnd | Self::LowEndSecond
+        )
     }
 
-    /// The other half of its column, if it has one (the low band's two zones are each whole).
-    pub(crate) const fn other_half(self) -> Option<Self> {
+    /// Whether it is the second half of its zone (below in a column, to the right in the low
+    /// band).
+    pub(crate) const fn second(self) -> bool {
+        matches!(
+            self,
+            Self::LeftBottom | Self::RightBottom | Self::LowStartSecond | Self::LowEndSecond
+        )
+    }
+
+    /// The other half of its zone: the two halves of a column, and of each end of the low band.
+    pub(crate) const fn other_half(self) -> Self {
         match self {
-            Self::Left => Some(Self::LeftBottom),
-            Self::LeftBottom => Some(Self::Left),
-            Self::RightTop => Some(Self::RightBottom),
-            Self::RightBottom => Some(Self::RightTop),
-            Self::LowStart | Self::LowEnd => None,
+            Self::Left => Self::LeftBottom,
+            Self::LeftBottom => Self::Left,
+            Self::RightTop => Self::RightBottom,
+            Self::RightBottom => Self::RightTop,
+            Self::LowStart => Self::LowStartSecond,
+            Self::LowStartSecond => Self::LowStart,
+            Self::LowEnd => Self::LowEndSecond,
+            Self::LowEndSecond => Self::LowEnd,
         }
     }
 

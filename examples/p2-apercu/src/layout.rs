@@ -209,8 +209,15 @@ pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT], readout: Read
     let sizes = layout.sizes;
     let _ = writeln!(
         out,
-        "sizes {} {} {} {} {} {}",
-        sizes.left, sizes.right, sizes.low, sizes.split, sizes.low_split, sizes.left_split
+        "sizes {} {} {} {} {} {} {} {}",
+        sizes.left,
+        sizes.right,
+        sizes.low,
+        sizes.split,
+        sizes.low_split,
+        sizes.left_split,
+        sizes.start_split,
+        sizes.end_split
     );
     for panel in PanelId::ALL {
         if let Some(frame) = layout.window(panel) {
@@ -270,21 +277,36 @@ pub(crate) fn read(text: &str) -> Result<Kept, String> {
                 open[panel.index()] = flag(words.next())?;
             }
             Some("sizes") => {
-                let mut number = || -> Result<f64, String> {
-                    words
-                        .next()
-                        .and_then(|word| word.parse::<f64>().ok())
+                let number = |word: Option<&str>| -> Result<f64, String> {
+                    word.and_then(|word| word.parse::<f64>().ok())
                         .filter(|value| value.is_finite() && *value > 0.0)
                         .ok_or_else(|| "a size is no number above zero".to_owned())
                 };
                 let sizes = &mut layout.sizes;
-                (sizes.left, sizes.right, sizes.low) = (number()?, number()?, number()?);
-                (sizes.split, sizes.low_split, sizes.left_split) =
-                    (number()?, number()?, number()?);
-                if [sizes.split, sizes.low_split, sizes.left_split]
-                    .iter()
-                    .any(|share| *share >= 1.0)
-                {
+                for size in [
+                    &mut sizes.left,
+                    &mut sizes.right,
+                    &mut sizes.low,
+                    &mut sizes.split,
+                    &mut sizes.low_split,
+                    &mut sizes.left_split,
+                ] {
+                    *size = number(words.next())?;
+                }
+                // The halves of the ends of the low band came later: a file without their two
+                // shares keeps the opening's.
+                if let Some(start) = words.next() {
+                    sizes.start_split = number(Some(start))?;
+                    sizes.end_split = number(words.next())?;
+                }
+                let shares = [
+                    sizes.split,
+                    sizes.low_split,
+                    sizes.left_split,
+                    sizes.start_split,
+                    sizes.end_split,
+                ];
+                if shares.iter().any(|share| *share >= 1.0) {
                     return Err("a share of a zone is not under one".to_owned());
                 }
                 sized = true;
@@ -413,8 +435,11 @@ mod tests {
         layout.place(PanelId::Log, PanelZone::LeftBottom, 0);
         layout.place(PanelId::Quality, PanelZone::RightTop, 0);
         layout.set_railed(PanelId::History, false);
+        layout.place(PanelId::Problems, PanelZone::LowEndSecond, 0);
+        layout.place(PanelId::Library, PanelZone::LowStartSecond, 0);
         layout.sizes.left = 412.5;
         layout.sizes.left_split = 0.3;
+        layout.sizes.end_split = 0.25;
         // The details in a window of their own, the game mode open in their zone meanwhile.
         let frame = Frame {
             x: -1200.5,
@@ -432,6 +457,17 @@ mod tests {
             "{text}"
         );
         assert_eq!(read(&text), Ok((layout, open, ReadoutMode::Period)));
+        assert!(
+            text.contains("\npanel problems low-end-second 1 0\n"),
+            "{text}"
+        );
+        // A file written before the halves of the low band: their shares are the opening's; one
+        // share of the two alone is refused.
+        let before = text.replace(" 0.5 0.25\n", "\n");
+        let mut halves = layout;
+        halves.sizes.end_split = Sizes::OPENING.end_split;
+        assert_eq!(read(&before), Ok((halves, open, ReadoutMode::Period)));
+        assert!(read(&text.replace(" 0.5 0.25\n", " 0.5\n")).is_err());
         // The way of counting of the readout kept; a file without it says the default; one
         // unknown is refused.
         let without = text.replace("readout period\n", "");
@@ -467,7 +503,7 @@ mod tests {
             "a zone unknown"
         );
         assert!(
-            read(&text.replace(" 0.3\n", " 1.5\n")).is_err(),
+            read(&text.replace(" 0.3 0.5 0.25\n", " 1.5 0.5 0.25\n")).is_err(),
             "a share too large"
         );
         let both = text.replace(

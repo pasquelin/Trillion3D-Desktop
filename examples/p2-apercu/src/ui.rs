@@ -237,17 +237,22 @@ pub(crate) enum Edge {
     LowSplit,
     /// The edge between the two halves of the left column.
     LeftSplit,
+    /// The edge between the two halves of the start of the low band, and of its end.
+    LowStartSplit,
+    LowEndSplit,
 }
 
 impl Edge {
     /// Every edge, in the order of their ranks.
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Left,
         Self::Right,
         Self::Low,
         Self::Split,
         Self::LowSplit,
         Self::LeftSplit,
+        Self::LowStartSplit,
+        Self::LowEndSplit,
     ];
 
     /// Its rank among [`Self::ALL`].
@@ -259,6 +264,8 @@ impl Edge {
             Self::Split => 3,
             Self::LowSplit => 4,
             Self::LeftSplit => 5,
+            Self::LowStartSplit => 6,
+            Self::LowEndSplit => 7,
         }
     }
 }

@@ -908,7 +908,7 @@ impl Running {
                 )
             }
             Edge::Low => {
-                let band = match (zones.low_start, zones.low_end) {
+                let band = match (zones.low_start_whole(), zones.low_end_whole()) {
                     (Some(low), Some(log)) => {
                         Rect::new(low.x, low.y, log.right() - low.x, low.height)
                     }
@@ -926,13 +926,30 @@ impl Running {
             }
             // The gutter between the files and the log, the problems or the history.
             Edge::LowSplit => {
-                let (low, log) = (zones.low_start?, zones.low_end?);
+                let (low, log) = (zones.low_start_whole()?, zones.low_end_whole()?);
                 place(
                     Rect::new(low.right(), low.y, gutter, low.height),
                     SashAxis::Columns,
                     (low.x, log.right()),
                     (column, gutter + column),
                     low.right(),
+                )
+            }
+            // The gutter between the two halves of an end of the low band.
+            Edge::LowStartSplit | Edge::LowEndSplit => {
+                let (first, second) = if edge == Edge::LowStartSplit {
+                    (zones.low_start?, zones.low_start_second?)
+                } else {
+                    (zones.low_end?, zones.low_end_second?)
+                };
+                let whole = (second.right() - first.x - gutter) as f64;
+                let least = (whole * editor::SPLIT_RANGE.0) as i64;
+                place(
+                    Rect::new(first.right(), first.y, gutter, first.height),
+                    SashAxis::Columns,
+                    (first.x, second.right()),
+                    (least, gutter + least),
+                    first.right(),
                 )
             }
         }
@@ -1064,8 +1081,20 @@ impl Running {
             }
             Edge::Low => sizes.low = points(zones.status.y as f64 - now - gutter),
             Edge::LowSplit => {
-                if let (Some(first), Some(second)) = (zones.low_start, zones.low_end) {
+                if let (Some(first), Some(second)) =
+                    (zones.low_start_whole(), zones.low_end_whole())
+                {
                     sizes.low_split = share(first, second, true);
+                }
+            }
+            Edge::LowStartSplit => {
+                if let (Some(first), Some(second)) = (zones.low_start, zones.low_start_second) {
+                    sizes.start_split = share(first, second, true);
+                }
+            }
+            Edge::LowEndSplit => {
+                if let (Some(first), Some(second)) = (zones.low_end, zones.low_end_second) {
+                    sizes.end_split = share(first, second, true);
                 }
             }
         }
@@ -5571,6 +5600,8 @@ impl App {
                             running.session.editor.layout.sizes.split,
                             running.session.editor.layout.sizes.low_split,
                             running.session.editor.layout.sizes.left_split,
+                            running.session.editor.layout.sizes.start_split,
+                            running.session.editor.layout.sizes.end_split,
                         ],
                         page: running.config.as_ref().and_then(Config::page_id),
                         picker: running.picker.as_ref().map(|picker| picker.owner.seen()),

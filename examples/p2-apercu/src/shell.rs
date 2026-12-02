@@ -754,12 +754,11 @@ pub(crate) enum RailItem {
 const RAIL_ITEMS: usize = crate::session::PANEL_COUNT + 5;
 
 /// Whether `zone` is a place the icon of `panel` may land in: every zone but the second half of
-/// a column holding nothing else, which would be no place of its own.
+/// a column, or of an end of the low band, holding nothing else, which would be no place of its
+/// own.
 fn offered(layout: &Layout, zone: PanelZone, panel: PanelId) -> bool {
     let holds = |zone| layout.railed_in(zone, Some(panel)).next().is_some();
-    !matches!(zone, PanelZone::LeftBottom | PanelZone::RightBottom)
-        || holds(zone)
-        || zone.other_half().is_some_and(holds)
+    !zone.second() || holds(zone) || holds(zone.other_half())
 }
 
 /// A group of a rail, from its top: the column's at the top of the rail, the low band's at its
@@ -789,8 +788,8 @@ impl RailGroup {
 
     /// Adds the icons of `zone` (the icon carried as its ghost, the slot at the rank aimed at
     /// among the others), a rule before them when icons of the other half stand above. While an
-    /// icon is carried, a zone it may land in that holds none shows an empty place, unless icons
-    /// follow it in the group (`followed`): no icon moves unless a place is aimed at.
+    /// icon is carried, a zone it may land in that holds none shows an empty place, unless it
+    /// would push icons of the group (`followed`): no icon moves unless a place is aimed at.
     fn zone(&mut self, layout: &Layout, zone: PanelZone, carried: Option<Carried>, followed: bool) {
         let aimed = carried
             .and_then(|carried| carried.aim)
@@ -854,10 +853,14 @@ fn rail_groups(layout: &Layout, right: bool, carried: Option<Carried>) -> (RailG
     let mine = |zone: &PanelZone| zone.on_right() == right;
     for (rank, zone) in PanelZone::ALL.into_iter().enumerate() {
         if mine(&zone) {
-            let followed = PanelZone::ALL[rank + 1..]
+            // The icons an empty place of `zone` would push: those after it in a group laid from
+            // the top, those before it in a group laid from the foot.
+            let (before, after) = PanelZone::ALL.split_at(rank);
+            let pushed = if zone.at_foot() { before } else { &after[1..] };
+            let followed = pushed
                 .iter()
-                .filter(|later| mine(later) && later.at_foot() == zone.at_foot())
-                .any(|later| layout.railed_in(*later, None).next().is_some());
+                .filter(|other| mine(other) && other.at_foot() == zone.at_foot())
+                .any(|other| layout.railed_in(*other, None).next().is_some());
             let group = if zone.at_foot() { &mut foot } else { &mut top };
             group.zone(layout, zone, carried, followed);
         }
@@ -1490,7 +1493,7 @@ mod tests {
     }
 
     #[test]
-    fn each_of_the_six_places_empty_or_not_is_given_by_some_point_of_its_rail() {
+    fn each_of_the_eight_places_empty_or_not_is_given_by_some_point_of_its_rail() {
         // At one and at two pixels to the point.
         let rails = [
             (
@@ -1509,13 +1512,12 @@ mod tests {
             {
                 let zones = reachable(layout, rails, panel);
                 for zone in PanelZone::ALL {
-                    // A column holding nothing but the icon carried offers its first half alone;
-                    // a zone holding nothing but it is its own place, its ghost's: no aim.
+                    // A column, or an end of the low band, holding nothing but the icon carried
+                    // offers its first half alone; a zone holding nothing but it is its own
+                    // place, its ghost's: no aim.
                     let others = |zone| layout.railed_in(zone, Some(panel)).count();
                     let lone_second =
-                        matches!(zone, PanelZone::LeftBottom | PanelZone::RightBottom)
-                            && zone.other_half().is_some_and(|first| others(first) == 0)
-                            && others(zone) == 0;
+                        zone.second() && others(zone.other_half()) == 0 && others(zone) == 0;
                     let its_own = layout.zone(panel) == zone && others(zone) == 0;
                     assert!(
                         lone_second || its_own || zones.contains(&zone),
@@ -1528,7 +1530,7 @@ mod tests {
 
     /// The layout at the opening, where the left column's second half is empty; then every zone
     /// emptied in turn, the icons gathered in the right column's first half; then the first
-    /// half of each column emptied into its second.
+    /// half of each column and of each end of the low band emptied into its second.
     fn some_layouts() -> Vec<Layout> {
         let mut layouts = vec![Layout::OPENING];
         for kept in PanelZone::ALL {
@@ -1542,10 +1544,9 @@ mod tests {
         }
         let mut lowered = Layout::OPENING;
         for panel in PanelId::ALL {
-            match lowered.zone(panel) {
-                PanelZone::Left => lowered.place(panel, PanelZone::LeftBottom, usize::MAX),
-                PanelZone::RightTop => lowered.place(panel, PanelZone::RightBottom, usize::MAX),
-                _ => {}
+            let zone = lowered.zone(panel);
+            if !zone.second() {
+                lowered.place(panel, zone.other_half(), usize::MAX);
             }
         }
         layouts.push(lowered);
