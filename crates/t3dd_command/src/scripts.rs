@@ -11,7 +11,7 @@ use t3dd_reflect::{Reflect, value_as};
 
 use crate::codes;
 use crate::context::{JobCtx, ObserveCtx, PersistCtx};
-use crate::decl::{Applied, CommandDecl, Entry, HandlerResult, JobStep};
+use crate::decl::{Applied, CommandDecl, Effect, Entry, HandlerResult, JobStep};
 use crate::endpoint::Grants;
 use crate::envelope::Envelope;
 use crate::error::{CommandError, built};
@@ -197,9 +197,13 @@ struct ScriptJob {
 }
 
 /// The scopes of a replay: those of its caller, never more. Each call of the script, read as
-/// the gate will play it, is checked against them; a class under confirmation is granted only when a person
-/// confirmed the script, given whole at the gate (`confirmed`); a script read from a path
-/// was not seen by that person, so such a line refuses the run.
+/// the gate will play it, is checked against them; a class under confirmation is granted only
+/// when a person confirmed the script, given whole at the gate (`confirmed`); a script read
+/// from a path was not seen by that person, so such a line refuses the run. A line that waits
+/// gets the classes its check asks (`classes_asked`), or its class when it declares no check;
+/// the replay holds them all, for every line. A script that plays another read from a path, at
+/// any depth, gives each line that waits its class alone: the lines of that file, which nobody
+/// saw, get no class a check would have asked.
 fn replay_grants(
     registry: &Registry,
     script: &Script,
@@ -207,25 +211,90 @@ fn replay_grants(
     confirmed: bool,
 ) -> Result<Grants, CommandError> {
     let mut grants = caller.without_approve();
+    // Read once, at the first line that waits: nothing for a script where none does.
+    let mut from_path = None;
     for line in &script.lines {
         let ScriptLine::Call(call) = line else {
             continue;
         };
         let played = played_line(registry, call)?;
-        if line_waits(registry, &played, caller)? {
-            if !confirmed {
-                return Err(built(
-                    codes::PERMISSION_DENIED,
-                    format!(
-                        "line {}: {} waits for a person, who did not see a script read from a path; give the script whole to have it confirmed",
-                        played.line, played.decl.name
-                    ),
-                ));
-            }
+        if !line_waits(registry, &played, caller)? {
+            continue;
+        }
+        if !confirmed {
+            return Err(built(
+                codes::PERMISSION_DENIED,
+                format!(
+                    "line {}: {} waits for a person, who did not see a script read from a path; give the script whole to have it confirmed",
+                    played.line, played.decl.name
+                ),
+            ));
+        }
+        let plays_a_file = match from_path {
+            Some(plays_a_file) => plays_a_file,
+            None => *from_path.insert(plays_a_script_from_a_path(registry, script)?),
+        };
+        if plays_a_file || played.decl.gate_check.is_none() {
             grants = grants.grant(played.decl.effect());
+            continue;
+        }
+        let asked = classes_asked(caller.without_approve(), |grants| {
+            played.check(registry, grants).unwrap_or(Ok(true))
+        })
+        .map_err(|error| played.at_command(&error))?;
+        for effect in Effect::ALL {
+            if asked.grants(effect) {
+                grants = grants.grant(effect);
+            }
         }
     }
     Ok(grants)
+}
+
+/// The grants of a line whose check is `waits`, for `caller`: its classes under confirmation
+/// that the line asks, granted. Every class under confirmation is granted first, and a line
+/// that still waits is refused; then, from the strongest class to the weakest, each is put
+/// back under confirmation when the line does not wait without it. When several sets of
+/// classes content the line, it gets the weakest.
+fn classes_asked(
+    caller: Grants,
+    waits: impl Fn(Grants) -> Result<bool, CommandError>,
+) -> Result<Grants, CommandError> {
+    let confirmed = Effect::ALL
+        .into_iter()
+        .filter(|effect| caller.confirms(*effect));
+    let mut asked = confirmed.clone().fold(caller, Grants::grant);
+    if waits(asked)? {
+        return Err(waits_whatever_granted());
+    }
+    for effect in confirmed.rev() {
+        let without = asked.under_confirmation(effect);
+        if !waits(without)? {
+            asked = without;
+        }
+    }
+    Ok(asked)
+}
+
+/// Whether `script` plays a script read from a path, at any depth: `script.run` with a path,
+/// on a line of its own or called by `command.call`, in this script or in a script given
+/// whole that one of its lines plays.
+fn plays_a_script_from_a_path(registry: &Registry, script: &Script) -> Result<bool, CommandError> {
+    for line in &script.lines {
+        let ScriptLine::Call(call) = line else {
+            continue;
+        };
+        let played = played_line(registry, call)?;
+        let Some(args) = played.args.as_deref().and_then(value_as::<ScriptRunArgs>) else {
+            continue;
+        };
+        if args.script.is_empty()
+            || plays_a_script_from_a_path(registry, &Script::parse(&args.script)?)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The check of the scopes of `script.run`: every call of a script given whole, against
@@ -646,4 +715,62 @@ fn write_text(
         .ok_or_else(|| built(codes::INVALID_ARGUMENTS, args.path.clone()))?;
     ctx.replace_file(&path, args.text.as_bytes())?;
     Ok(Applied::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A caller granted `observe`, with `classes` under confirmation.
+    fn confirming(classes: &[Effect]) -> Grants {
+        classes
+            .iter()
+            .fold(Grants::NONE.grant(Effect::Observe), |grants, class| {
+                grants.under_confirmation(*class)
+            })
+    }
+
+    /// The classes `grants` grants.
+    fn granted(grants: Grants) -> Vec<Effect> {
+        Effect::ALL
+            .into_iter()
+            .filter(|class| grants.grants(*class))
+            .collect()
+    }
+
+    #[test]
+    fn the_replay_grants_only_the_classes_a_line_asks() -> Result<(), CommandError> {
+        let caller = confirming(&[Effect::Persist, Effect::Destroy, Effect::External]);
+        let waits = |grants: Grants| {
+            Ok(!(grants.grants(Effect::Persist) && grants.grants(Effect::Destroy)))
+        };
+        let asked = classes_asked(caller, waits)?;
+        assert_eq!(
+            granted(asked),
+            [Effect::Observe, Effect::Persist, Effect::Destroy]
+        );
+        assert!(asked.confirms(Effect::External));
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_asking_one_class_of_two_gets_one() -> Result<(), CommandError> {
+        let caller = confirming(&[Effect::Edit, Effect::Persist]);
+        let waits =
+            |grants: Grants| Ok(!(grants.grants(Effect::Edit) || grants.grants(Effect::Persist)));
+        let asked = classes_asked(caller, waits)?;
+        assert_eq!(granted(asked), [Effect::Observe, Effect::Edit]);
+        assert!(!waits(asked)?, "the line waits no more with it");
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_waiting_whatever_is_granted_is_refused() {
+        let caller = confirming(&[Effect::Control, Effect::Persist]);
+        let refused = classes_asked(caller, |_| Ok(true));
+        assert_eq!(
+            refused.err().map(|error| error.code()),
+            Some(codes::PERMISSION_DENIED)
+        );
+    }
 }

@@ -832,6 +832,106 @@ fn a_confirmed_script_grants_the_class_of_a_command_called_by_name() -> Outcome 
 }
 
 #[test]
+fn a_confirmed_script_grants_the_classes_its_nested_script_asks() -> Outcome {
+    let mut host = host();
+    let mut caller = mcp();
+    let run = script(&[
+        ("setting.set", json!({"name": COUNT, "value": "7"})),
+        (
+            "script.run",
+            json!({"script": script_text(&[(
+                "setting.user.set",
+                json!({"name": COUNT, "value": "5"}),
+            )])}),
+        ),
+    ]);
+    let replayed = confirmed_run(&mut host, &mut caller, &run)?;
+    assert_eq!(report(&replayed)?.status, "done", "{replayed:?}");
+    assert_eq!(
+        host.commands.confirmations_time_left(),
+        None,
+        "no second person asked"
+    );
+    assert_eq!(held_in(&mut host, COUNT, "session")?.as_deref(), Some("7"));
+    assert_eq!(held_in(&mut host, COUNT, "user")?.as_deref(), Some("5"));
+    Ok(())
+}
+
+/// The number of the first replay a host draws: the source of its calls, which no endpoint
+/// serves, is the one a test stands in for to take a call of the replay a person approved.
+const FIRST_REPLAY_RUN: u32 = 1 << 31;
+
+#[test]
+fn a_confirmed_script_gives_no_unseen_class_to_a_file_it_runs() -> Outcome {
+    let mut host = host();
+    let before = held_in(&mut host, COUNT, "user")?;
+    let file = script_at_path(
+        &host,
+        &[("setting.user.set", json!({"name": COUNT, "value": "5"}))],
+    )?;
+    let run = script(&[
+        ("setting.set", json!({"name": COUNT, "value": "7"})),
+        ("script.run", serde_json::from_str(&file)?),
+    ]);
+    let mut caller = mcp();
+    // One person confirms the script; its replay plays the first line, then the reading of
+    // the file waits for a person.
+    let replayed = confirmed_run(&mut host, &mut caller, &run)?;
+    assert_eq!(
+        held_in(&mut host, COUNT, "user")?,
+        before,
+        "the line of the file never played"
+    );
+    assert_eq!(
+        report(&replayed)?.stopped,
+        codes::NEEDS_CONFIRMATION.as_str(),
+        "{replayed:?}"
+    );
+    assert_eq!(held_in(&mut host, COUNT, "session")?.as_deref(), Some("7"));
+    // The person confirms the reading too: the line of the file, which nobody saw, is refused.
+    let list = host.run("confirmation.list", "{}");
+    let list = json_of(&host, &list)?;
+    let token = list["result"]["confirmations"]
+        .as_array()
+        .and_then(|waiting| {
+            waiting
+                .iter()
+                .find(|entry| entry["command"] == "script.run")
+        })
+        .and_then(|entry| entry["token"].as_str())
+        .ok_or_else(|| format!("the reading waits: {list}"))?
+        .to_owned();
+    let approved = host.run(
+        "confirmation.approve",
+        &json!({ "token": token }).to_string(),
+    );
+    assert_eq!(approved.error_code(), None, "{approved:?}");
+    let mut replay = CallSource::replay(
+        FIRST_REPLAY_RUN,
+        t3dd_command::SourceId::live(0),
+        Grants::NONE,
+    );
+    host.service_waits(&mut replay);
+    host.settle();
+    let refused = host
+        .answers
+        .iter()
+        .find(|envelope| envelope.error_code() == Some(codes::PERMISSION_DENIED))
+        .ok_or_else(|| format!("the line of the file refused: {:?}", host.answers))?;
+    let text = json_of(&host, refused)?.to_string();
+    assert!(
+        text.contains("did not see a script read from a path"),
+        "{text}"
+    );
+    assert_eq!(
+        held_in(&mut host, COUNT, "user")?,
+        before,
+        "nothing written"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_confirmed_script_still_sets_an_ordinary_setting() -> Outcome {
     let mut host = host();
     let mut caller = mcp();
