@@ -1255,6 +1255,36 @@ fn the_end_of_a_replay_frees_its_places() -> Outcome {
 }
 
 #[test]
+fn a_cancelled_replay_refuses_a_late_approval() -> Outcome {
+    let mut host = host();
+    let mut resolutions = Resolutions::watch(&host)?;
+    let night = value(&mut host, "calls.night")?;
+    let run = reading_in_the_middle(title_file(&host)?);
+    let mut caller = mcp();
+    let (_, job) = paused_run(&mut host, &mut caller, &run)?;
+    let (token, _) = request_of(&mut host, &job)?;
+    // Cancelled, before its last step: it waits for no one, and an approval is refused.
+    let cancelled = on_job(&mut host, "job.cancel", &job)?;
+    assert_eq!(cancelled["result"]["stopped"], true, "{cancelled}");
+    assert_eq!(cancelled["result"]["waits_for_person"], "", "{cancelled}");
+    let late = decided(&mut host, "confirmation.approve", &token);
+    assert_eq!(late.error_code(), Some(codes::NOT_FOUND), "{late:?}");
+    assert_eq!(
+        resolutions.of(&host, &token)?,
+        [3],
+        "withdrawn, never approved"
+    );
+    // Its last step plays nothing, and says nothing more.
+    host.settle();
+    assert!(requests(&mut host)?.is_empty(), "the request withdrawn");
+    assert_eq!(resolutions.of(&host, &token)?, [3], "said once");
+    assert_eq!(value(&mut host, "calls.night")?, night, "never played");
+    let status = on_job(&mut host, "job.status", &job)?;
+    assert_eq!(status["result"]["state"], "cancelled", "{status}");
+    Ok(())
+}
+
+#[test]
 fn an_approval_serves_its_own_replay_only() -> Outcome {
     let mut host = host();
     let night = value(&mut host, "calls.night")?;

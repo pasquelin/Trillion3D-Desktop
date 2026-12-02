@@ -173,12 +173,13 @@ impl Registry {
 
     /// Takes the calls of the replay `source` out of the table of confirmations: a request
     /// that still waited for a person is said withdrawn (`confirmation.resolved`, outcome 3;
-    /// expired, 2, once past its time), and the endpoint woken to carry it.
-    pub(crate) fn withdraw_replay(&self, source: SourceId) {
+    /// expired, 2, once past its time), and the endpoint woken to carry it. The approved calls
+    /// taken out.
+    pub(crate) fn withdraw_replay(&self, source: SourceId) -> u32 {
         let mut withdrawn = Vec::new();
-        self.confirmations.withdraw(source, &mut withdrawn);
+        let approved = self.confirmations.withdraw(source, &mut withdrawn);
         if withdrawn.is_empty() {
-            return;
+            return approved;
         }
         let now = self.clock.now().0;
         for call in withdrawn {
@@ -191,6 +192,15 @@ impl Registry {
             );
         }
         self.wake();
+        approved
+    }
+
+    /// Whether a stop of the job of the replay of `script.run` whose source is `source` was
+    /// asked (`job.cancel`): it ends at its next step, which plays nothing more.
+    pub(crate) fn replay_cancel_asked(&self, source: SourceId) -> bool {
+        self.scripts
+            .of_run(source.run, |inbox| inbox.job)
+            .is_some_and(|job| self.job_cancel_asked(job))
     }
 
     /// The job of the replay of `script.run` whose source made the request `token`, and the

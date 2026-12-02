@@ -485,15 +485,16 @@ impl Confirmations {
     /// approved ones included: no one takes them again. Those that still waited for a person
     /// go in `withdrawn`, for `confirmation.resolved` to say it. The table is taken only when a
     /// call may be in it: first the word of the nearest expiry, then the count of the approved
-    /// calls of replays; an approval that wrote the first counted the second before.
-    pub(crate) fn withdraw(&self, source: SourceId, withdrawn: &mut Vec<Withdrawn>) {
+    /// calls of replays; an approval that wrote the first counted the second before. The
+    /// approved calls taken out.
+    pub(crate) fn withdraw(&self, source: SourceId, withdrawn: &mut Vec<Withdrawn>) -> u32 {
         if self.nearest_expiry.load(Ordering::Acquire) == NO_EXPIRY
             && self.replay_approved.load(Ordering::SeqCst) == 0
         {
-            return;
+            return 0;
         }
         let Ok(mut table) = self.table.lock() else {
-            return;
+            return 0;
         };
         let mut approved = 0;
         for place in &mut table.places {
@@ -512,6 +513,7 @@ impl Confirmations {
         }
         self.approved_gone(source, approved);
         self.set_nearest(&table);
+        approved
     }
 
     /// Takes the size of `confirmation.max_pending`: the calls past a smaller table are
@@ -1049,20 +1051,33 @@ impl Registry {
     /// approval wakes; the command approved joins what it may call.
     pub(crate) fn approve(&self, token: u64) -> Result<InvocationId, CommandError> {
         let now = self.clock.now().0;
+        let waits_no_more = || built(codes::NOT_FOUND, format!("no confirmation {token:x} waits"));
         let source = self
             .confirmations
             .approve(token, now)
-            .ok_or_else(|| built(codes::NOT_FOUND, format!("no confirmation {token:x} waits")))?;
+            .ok_or_else(waits_no_more)?;
+        // The stop of a replay wins over an approval that comes before its last step: the call
+        // taken back out, said withdrawn, refused as a request that waits no more. A call its
+        // replay already took again plays: the approval stands.
+        let withdrawn = self.replay_cancel_asked(source) && self.withdraw_replay(source) > 0;
+        let outcome = if withdrawn {
+            RESOLVED_WITHDRAWN
+        } else {
+            RESOLVED_APPROVED
+        };
         self.emit_core(
             crate::events::CoreTopic::ConfirmationResolved,
             MAIN_TRACK,
             TickIndex(0),
             InvocationId::NONE,
-            [token, RESOLVED_APPROVED, 0],
+            [token, outcome, 0],
         );
-        self.wake_replay(source);
         // The endpoint carries the event.
         self.wake();
+        if withdrawn {
+            return Err(waits_no_more());
+        }
+        self.wake_replay(source);
         Ok(InvocationId::NONE)
     }
 
