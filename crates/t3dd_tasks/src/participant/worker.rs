@@ -495,7 +495,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
     // The policy of the scheduler from its start: the one in force when it applied none.
     let (policy, arena_sequence) = shared.arena_words.read_whole();
-    let arena = WorkerArena::with_policy(shared.account, shared.arena_initial_bytes, policy);
+    let mut arena = WorkerArena::with_policy(shared.account, shared.arena_initial_bytes, policy);
     // What a test reads: the sequence its arena took.
     #[cfg(test)]
     shared.slots[place]
@@ -504,7 +504,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         .store(arena_sequence, Ordering::Release);
     let spins = shared.tunables.spins_before_yield.load(Ordering::Relaxed);
     take_spins_before_yield(spins);
-    let stage = Stage::now(shared);
+    let mut stage = Stage::now(shared);
     super::scheduler::worker_ready(shared, family);
     while !shared.gate_open.load(Ordering::Acquire) && !shared.stopping.load(Ordering::Acquire) {
         std::thread::park();
@@ -525,13 +525,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // Born, it plays the priming tasks published before its birth, before its first search: a
     // worker of service is back at work already (§3.11).
     crate::priming::play_born(shared, place, start.published);
+    let mut seeker = super::Seeker::new(place, slot.occupant());
     let mut turns = Turns {
-        arena,
-        stage,
-        seeker: super::Seeker::new(place, slot.occupant()),
         joined_epoch: 0,
-        searching: false,
-        left_keeper: false,
+        marks: Marks::NONE,
         pinned,
         placement_epoch,
         class_epoch,
@@ -550,7 +547,17 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     loop {
         let turned = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
             frontier.let_go();
-            run_turns(shared, slot, &start, &mut turns);
+            run_turns(
+                shared,
+                slot,
+                &start,
+                Held {
+                    arena: &mut arena,
+                    stage: &mut stage,
+                    seeker: &mut seeker,
+                },
+                &mut turns,
+            );
         }));
         let Err(payload) = turned else {
             break;
@@ -560,8 +567,16 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             // its place given back — the stop no longer waits for it —, then the panic goes on.
             // Its cache is said clean, and the retirement posted, as on its ordinary way out: the
             // last participant behind a replacement leaves no body waiting for the next one.
-            gives_back_and_leaves(shared, place, family, &mut turns, start.thread_place);
-            drop(turns);
+            gives_back_and_leaves(
+                shared,
+                place,
+                family,
+                &mut turns.marks,
+                &mut stage.graphs,
+                start.thread_place,
+            );
+            drop(arena);
+            drop(stage);
             std::panic::resume_unwind(payload);
         }
     }
@@ -571,24 +586,35 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     if family == Family::Service {
         rests(shared, slot);
     }
-    gives_back_and_leaves(shared, place, family, &mut turns, start.thread_place);
+    gives_back_and_leaves(
+        shared,
+        place,
+        family,
+        &mut turns.marks,
+        &mut stage.graphs,
+        start.thread_place,
+    );
+}
+
+/// What the loop of a worker lends to each task — its arena, its stage, how it searches —, each
+/// a local of its own in the body of the worker, outside its frontier: the loop addresses each
+/// where it lies on the stack, as a loop without a frontier would, never through a common base.
+struct Held<'a> {
+    /// Its arena, lent to each task.
+    arena: &'a mut WorkerArena,
+    /// The stage its arena was last reset at, and its cache of the graphs.
+    stage: &'a mut Stage,
+    /// How it searches.
+    seeker: &'a mut super::Seeker,
 }
 
 /// What the loop of a worker keeps from one turn to the next, held outside its frontier: a turn
 /// a panic cut short leaves it as its last write made it, and the loop starts again from it.
 struct Turns {
-    /// Its arena, lent to each task.
-    arena: WorkerArena,
-    /// The stage its arena was last reset at, and its cache of the graphs.
-    stage: Stage,
-    /// How it searches.
-    seeker: super::Seeker,
     /// The epoch of the measure it last took a place in.
     joined_epoch: u64,
-    /// Whether it counts as searching.
-    searching: bool,
-    /// It kept time in its last sleep and left the role when it woke.
-    left_keeper: bool,
+    /// Whether it counts as searching, and whether it left the role of keeper.
+    marks: Marks,
     /// Whether it is placed on units (`task.pin_workers`).
     pinned: bool,
     /// The epoch of the placement it took.
@@ -601,6 +627,59 @@ struct Turns {
     spins: u32,
 }
 
+/// The two marks the first task of a turn settles — whether the worker counts as searching, and
+/// whether it left the role of keeper of time when it woke —, kept in one byte: that task reads
+/// both with one load, and writes nothing when neither is posed, though they live outside the
+/// frontier, in memory.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Marks(u8);
+
+impl Marks {
+    /// Neither mark.
+    const NONE: Self = Self(0);
+    /// Fixed (structure): the bit of the mark « it counts as searching ».
+    const SEARCHING: u8 = 1;
+    /// Fixed (structure): the bit of the mark « it kept time in its last sleep and left the role
+    /// when it woke ».
+    const LEFT_KEEPER: u8 = 2;
+
+    /// Whether it counts as searching.
+    fn searching(self) -> bool {
+        self.0 & Self::SEARCHING != 0
+    }
+
+    /// Whether it left the role of keeper.
+    fn left_keeper(self) -> bool {
+        self.0 & Self::LEFT_KEEPER != 0
+    }
+
+    /// Poses or takes off the mark « it counts as searching ».
+    fn set_searching(&mut self, on: bool) {
+        self.set(Self::SEARCHING, on);
+    }
+
+    /// Poses or takes off the mark « it left the role of keeper ».
+    fn set_left_keeper(&mut self, on: bool) {
+        self.set(Self::LEFT_KEEPER, on);
+    }
+
+    /// Takes the mark « it left the role of keeper » off: whether it was posed.
+    fn take_left_keeper(&mut self) -> bool {
+        let was = self.left_keeper();
+        self.set(Self::LEFT_KEEPER, false);
+        was
+    }
+
+    /// Poses or takes off the mark of `bit`.
+    fn set(&mut self, bit: u8, on: bool) {
+        if on {
+            self.0 |= bit;
+        } else {
+            self.0 &= !bit;
+        }
+    }
+}
+
 /// The way out of a worker, ordinary or after a panic not taken up: its count of search given
 /// back, by the rule of a worker that leaves, its role of keeper of time handed over, its cache
 /// of the graphs said clean, then its place given back.
@@ -608,31 +687,30 @@ fn gives_back_and_leaves(
     shared: &Shared,
     place: usize,
     family: Family,
-    turns: &mut Turns,
+    marks: &mut Marks,
+    graphs: &mut crate::graph::GraphCache,
     thread_place: usize,
 ) {
     // Leaving while counted as searching: by the rule, the wake goes on if work waits. Not
     // counted, a worker of service may have posted again, without a wake, the token of a job
     // it would have taken itself (amendment 23 point 4): counted a moment, it leaves by the
     // same rule.
-    if !turns.searching && family == Family::Service {
+    if !marks.searching() && family == Family::Service {
         shared.sleep.begin_search(family);
-        turns.searching = true;
+        marks.set_searching(true);
     }
-    if turns.searching {
-        turns.searching = false;
+    if marks.searching() {
+        marks.set_searching(false);
         stop_searching(shared, family, place, StopSearch::Leaving);
     }
     // The keeper of time that leaves — a reduction — gave the role back when it woke,
     // counted as searching or not: the deadline left — one it posed itself without a wake
     // after what was due, as well — goes to a worker of service asleep (amendment 11 point 1,
     // amendment 22 point 1).
-    if core::mem::take(&mut turns.left_keeper) && family == Family::Service {
+    if marks.take_left_keeper() && family == Family::Service {
         keeper_leaves(shared, place);
     }
-    shared
-        .graphs
-        .at_rest(shared, place, &mut turns.stage.graphs, true);
+    shared.graphs.at_rest(shared, place, graphs, true);
     leave(shared, place, thread_place);
 }
 
@@ -778,21 +856,22 @@ fn runs_then_looks(
     shared: &Shared,
     slot: &super::ParticipantSlot,
     place: usize,
-    turns: &mut Turns,
+    held: &mut Held<'_>,
     found: Found,
 ) -> bool {
     // Its band, which `run_found` keeps across the task for its count already.
     let band = found.band;
-    run_found(shared, place, &mut turns.arena, &mut turns.stage, found);
+    run_found(shared, place, held.arena, held.stage, found);
     ends_turn(shared, slot, place, Some(band))
 }
 
-/// The loop of turns of a worker, until it must leave; `turns`, what it keeps from one turn to
-/// the next.
+/// The loop of turns of a worker, until it must leave; `held`, what it lends to each task, and
+/// `turns`, what it keeps from one turn to the next.
 fn run_turns(
     shared: &Shared,
     slot: &super::ParticipantSlot,
     start: &WorkerStart,
+    mut held: Held<'_>,
     turns: &mut Turns,
 ) {
     let place = start.place;
@@ -807,29 +886,28 @@ fn run_turns(
         if ends_turn(shared, slot, place, None) {
             break;
         }
-        if let Some(first) = turns.seeker.find(shared) {
+        if let Some(first) = held.seeker.find(shared) {
             // The keeper of time that takes work hands the role over now, when a deadline is
             // left that nobody keeps — one it posed itself without a wake, after what was due,
             // as well — and only if it is not counted as searching at this moment: counted,
             // the chain of wakes sees to it (amendment 10 point 3, amendment 22 point 1).
-            // Settled at the first task of the turn: the next ones read none of it.
-            let hands_over = core::mem::take(&mut turns.left_keeper)
-                && !turns.searching
-                && family == Family::Service;
-            if turns.searching {
-                turns.searching = false;
-                // The last searcher found work: it wakes the next, and the rise in load
-                // follows the work.
-                stop_searching(shared, family, place, StopSearch::Found);
+            // Settled at the first task of the turn: the next ones read none of it; with neither
+            // mark posed, one read and nothing written. Both are taken off before any call.
+            if turns.marks != Marks::NONE {
+                let marks = core::mem::replace(&mut turns.marks, Marks::NONE);
+                if marks.searching() {
+                    // The last searcher found work: it wakes the next, and the rise in load
+                    // follows the work.
+                    stop_searching(shared, family, place, StopSearch::Found);
+                } else if marks.left_keeper() && family == Family::Service {
+                    hand_over_time(shared, place, false);
+                }
             }
-            if hands_over {
-                hand_over_time(shared, place, false);
-            }
-            if runs_then_looks(shared, slot, place, turns, first) {
+            if runs_then_looks(shared, slot, place, &mut held, first) {
                 break 'turns;
             }
-            while let Some(found) = turns.seeker.find(shared) {
-                if runs_then_looks(shared, slot, place, turns, found) {
+            while let Some(found) = held.seeker.find(shared) {
+                if runs_then_looks(shared, slot, place, &mut held, found) {
                     break 'turns;
                 }
             }
@@ -862,7 +940,7 @@ fn run_turns(
             && let Some((policy, sequence)) = shared.arena_words.read()
         {
             turns.arena_sequence = sequence;
-            turns.arena.set_policy(policy);
+            held.arena.set_policy(policy);
             #[cfg(test)]
             shared.slots[place]
                 .state
@@ -884,8 +962,8 @@ fn run_turns(
             }
             // The keeper of time that came back hands the role over before the measure,
             // which lasts until its own deadline (amendment 24 point 3).
-            if core::mem::take(&mut turns.left_keeper) && family == Family::Service {
-                hand_over_time(shared, place, turns.searching);
+            if turns.marks.take_left_keeper() && family == Family::Service {
+                hand_over_time(shared, place, turns.marks.searching());
             }
             turns.joined_epoch = epoch;
             shared.throttle.join_measure(shared, epoch);
@@ -906,12 +984,12 @@ fn run_turns(
         }
         let spin_for =
             NanoDuration(shared.tunables.spin_ns[family.index()].load(Ordering::Relaxed));
-        let may_spin = turns.searching
+        let may_spin = turns.marks.searching()
             || shared.sleep.searching(family)
                 < shared.tunables.max_searching[family.index()].load(Ordering::Relaxed);
         if may_spin && spin_for.0 > 0 {
-            if !turns.searching {
-                turns.searching = true;
+            if !turns.marks.searching() {
+                turns.marks.set_searching(true);
                 shared.sleep.begin_search(family);
             }
             let occupant = slot.occupant();
@@ -926,8 +1004,8 @@ fn run_turns(
                 continue;
             }
         }
-        if turns.searching {
-            turns.searching = false;
+        if turns.marks.searching() {
+            turns.marks.set_searching(false);
             stop_searching(
                 shared,
                 family,
@@ -958,18 +1036,18 @@ fn run_turns(
         // point 8).
         shared
             .graphs
-            .at_rest(shared, place, &mut turns.stage.graphs, false);
-        turns.arena.end_stage(None);
-        let rest = sleep(shared, place, family, &turns.seeker, turns.joined_epoch);
-        turns.searching = rest.woken;
+            .at_rest(shared, place, &mut held.stage.graphs, false);
+        held.arena.end_stage(None);
+        let rest = sleep(shared, place, family, held.seeker, turns.joined_epoch);
+        turns.marks.set_searching(rest.woken);
         if rest.declined && !rest.woken {
             // It declined to sleep — work seen, a departure, the stop: it counts again as
             // searching, so that leaving from here passes the wake on.
             shared.sleep.begin_search(family);
-            turns.searching = true;
+            turns.marks.set_searching(true);
         }
         // It left the role of keeper; whether it hands it over is decided when it finds work.
-        turns.left_keeper = rest.kept_time;
+        turns.marks.set_left_keeper(rest.kept_time);
         // Woken, it goes back to work: a worker of service the stop did not wait for leaves
         // here, without running what was due nor anything else.
         if family == Family::Service && leaves_rest_into_stop(shared, slot) {
@@ -981,10 +1059,10 @@ fn run_turns(
             // taken off as its guard falls, a panic of the timer included.
             shared.sleep.mark_returning_keeper(Some(place));
             let returning = ReturningKeeper(&shared.sleep);
-            run_due(shared, place, &turns.arena, kind, payload);
+            run_due(shared, place, held.arena, kind, payload);
             drop(returning);
             // What the timers wrote in the arena goes, frame or not (amendment 24 point 1).
-            turns.arena.end_stage(None);
+            held.arena.end_stage(None);
         }
     }
 }
@@ -1011,29 +1089,28 @@ fn ends_turn(
         return false;
     }
     let off_image = after.is_some_and(|band| !band.is_frame());
-    (word != super::PRIMING_ASKED || off_image)
-        && asked_at_turn(shared, slot, place, word, off_image)
+    (word != super::PRIMING_ASKED || off_image) && asked_at_turn(shared, place, word, off_image)
 }
 
 /// The word of departure of the worker of `place`, read non-zero at its look. Asked to leave, it
 /// decides here; kept by a growth meanwhile, it stays. A request of priming is played now when
 /// the task it just ran was of no band of an image (`off_image`) — a step of the background, a
 /// task of service — and otherwise at its rest, which reads the bit: never between two tasks of
-/// an image. Whether it leaves.
+/// an image. Whether it leaves. The slot of `place` is found here, not handed by the loop: one
+/// argument less to set at each of its calls.
 #[cold]
 #[inline(never)]
-fn asked_at_turn(
-    shared: &Shared,
-    slot: &super::ParticipantSlot,
-    place: usize,
-    word: u32,
-    off_image: bool,
-) -> bool {
+fn asked_at_turn(shared: &Shared, place: usize, word: u32, off_image: bool) -> bool {
     #[cfg(test)]
     if super::priming_asked(word) {
         shared.priming.asked_calls.fetch_add(1, Ordering::Relaxed);
     }
-    if super::departure_of(word) != super::STAYING && slot.state.decide_to_leave() {
+    if super::departure_of(word) != super::STAYING
+        && shared
+            .slots
+            .get(place)
+            .is_some_and(|slot| slot.state.decide_to_leave())
+    {
         return true;
     }
     if super::priming_asked(word) && off_image {
