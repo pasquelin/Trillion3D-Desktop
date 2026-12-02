@@ -207,7 +207,8 @@ pub(crate) const RAIL_SPACES: (f64, f64, f64, f64) = (6.0, 8.0, 4.0, 0.8);
 pub(crate) const LEFT_COLUMN: f64 = 320.0;
 pub(crate) const RIGHT_COLUMN: f64 = 460.0;
 pub(crate) const LOW_ZONE: f64 = 240.0;
-/// The room above and under the panels, between the header and the status bar.
+/// The room under the panels, over the status bar. Over them there is none: they start right
+/// under the band of the header, whose line has as much air under it as over it.
 pub(crate) const COLUMNS_PADDING: f64 = 6.0;
 /// The least a column or the low zone takes once resized.
 pub(crate) const COLUMN_LEAST: f64 = 140.0;
@@ -219,6 +220,24 @@ pub(crate) const SASH_STEP: f64 = 16.0;
 pub(crate) const SCROLL_THUMB: (f64, f64, f64, f64, u8) = (7.0, 11.0, 24.0, 2.0, 89);
 /// The share of the right column its top half takes.
 pub(crate) const RIGHT_SPLIT: f64 = 0.5;
+/// The share of the left column its top half takes when its bottom half holds a panel too.
+pub(crate) const LEFT_SPLIT: f64 = 0.5;
+/// How far the pointer goes, in points, with the icon of a rail held, before the icon follows it:
+/// short of that, the press is a click that opens or closes the panel.
+pub(crate) const RAIL_DRAG_START: f64 = 4.0;
+/// Where the icon of a rail carried would land: its dashes and their gaps, in points, and its
+/// ground, the accent at this share (14 %).
+pub(crate) const RAIL_SLOT: (f64, u8) = (3.0, 36);
+/// How near, in points, the pointer carrying an icon must be to a place of a rail for the icon to
+/// aim at it: two steps of an icon (a button and the space after it). Farther, nothing is aimed
+/// at and the icon let go goes back.
+pub(crate) const RAIL_AIM_REACH: f64 = 2.0 * (RAIL_BUTTON + RAIL_SPACES.1);
+/// An empty place a rail offers while an icon is carried: its dashes the colour of the borders,
+/// its ground the text at this share (about 5 %), fainter than the place aimed at.
+pub(crate) const RAIL_EMPTY_SHARE: u8 = 12;
+/// The zone of the window where the panel of the icon carried would open: its edge dashed in the
+/// accent, its veil the accent at this share (about 10 %).
+pub(crate) const ZONE_VEIL_SHARE: u8 = 26;
 /// The share of the low band its start (the files) takes when its end (the log) is open too.
 pub(crate) const LOW_SPLIT: f64 = 0.5;
 /// The band of the tabs of documents: the tab and its air above and below.

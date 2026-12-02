@@ -97,7 +97,7 @@ impl PanelId {
     ];
 
     /// The names of the panels on the command line, in the order of [`Self::ALL`].
-    const NAMES: [&'static str; PANEL_COUNT] = [
+    pub(crate) const NAMES: [&'static str; PANEL_COUNT] = [
         "palette",
         "outliner",
         "details",
@@ -119,9 +119,10 @@ impl PanelId {
             .map(|place| Self::ALL[place])
     }
 
-    /// The zone it takes, which the panels of one zone take in turn: the left column, the top
-    /// and the bottom of the right column, the start and the end of the low band.
-    pub(crate) fn zone(self) -> PanelZone {
+    /// The zone it takes at the opening, which the panels of one zone take in turn: the top of
+    /// the left column, the top and the bottom of the right column, the start and the end of the
+    /// low band. Where it lies now is the layout's ([`crate::layout::Layout::zone`]).
+    pub(crate) const fn home(self) -> PanelZone {
         match self {
             Self::Palette | Self::Generation => PanelZone::Left,
             Self::SceneTree => PanelZone::RightTop,
@@ -185,25 +186,94 @@ impl WindowKind {
     }
 }
 
-/// A zone of the frame the panels take in turn.
+/// A zone of the frame the panels take in turn: a half of a column, or of the low band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PanelZone {
+    /// The top of the left column.
     Left,
+    /// The bottom of the left column.
+    LeftBottom,
     RightTop,
     RightBottom,
     LowStart,
     LowEnd,
 }
 
+/// The count of the zones.
+pub(crate) const ZONE_COUNT: usize = 6;
+
 impl PanelZone {
+    /// Every zone: those the left rail carries (its column, then the start of the low band at
+    /// its foot), then those of the right rail.
+    pub(crate) const ALL: [Self; ZONE_COUNT] = [
+        Self::Left,
+        Self::LeftBottom,
+        Self::LowStart,
+        Self::RightTop,
+        Self::RightBottom,
+        Self::LowEnd,
+    ];
+
+    /// The names of the zones in the file of the layout, in the order of [`Self::ALL`].
+    pub(crate) const NAMES: [&'static str; ZONE_COUNT] = [
+        "left-top",
+        "left-bottom",
+        "low-start",
+        "right-top",
+        "right-bottom",
+        "low-end",
+    ];
+
+    /// The zone named `name`.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Self::NAMES
+            .iter()
+            .position(|known| *known == name)
+            .map(|place| Self::ALL[place])
+    }
+
     /// The part of the frame it lies in, that takes the focus as one: the left column, the right
     /// column, the low band.
     pub(crate) const fn part(self) -> u8 {
         match self {
-            Self::Left => 0,
+            Self::Left | Self::LeftBottom => 0,
             Self::RightTop | Self::RightBottom => 1,
             Self::LowStart | Self::LowEnd => 2,
         }
+    }
+
+    /// Whether the right rail carries its icons (else the left one).
+    pub(crate) const fn on_right(self) -> bool {
+        matches!(self, Self::RightTop | Self::RightBottom | Self::LowEnd)
+    }
+
+    /// Whether its icons lie at the foot of their rail (the low band), else at its top.
+    pub(crate) const fn at_foot(self) -> bool {
+        matches!(self, Self::LowStart | Self::LowEnd)
+    }
+
+    /// The other half of its column, if it has one (the low band's two zones are each whole).
+    pub(crate) const fn other_half(self) -> Option<Self> {
+        match self {
+            Self::Left => Some(Self::LeftBottom),
+            Self::LeftBottom => Some(Self::Left),
+            Self::RightTop => Some(Self::RightBottom),
+            Self::RightBottom => Some(Self::RightTop),
+            Self::LowStart | Self::LowEnd => None,
+        }
+    }
+
+    /// Its place in [`Self::ALL`].
+    pub(crate) fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|zone| *zone == self)
+            .unwrap_or_default()
+    }
+
+    /// The zone of place `index`.
+    pub(crate) fn of(index: u32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(index).ok()?).copied()
     }
 }
 
@@ -223,6 +293,8 @@ pub(crate) struct Editor {
     pub(crate) made: u32,
     /// The panels open, by [`PanelId::index`].
     pub(crate) panels: [bool; PANEL_COUNT],
+    /// Where each panel lies, and the sizes of the zones.
+    pub(crate) layout: crate::layout::Layout,
     /// The part of the frame that has the focus ([`PanelZone::part`]), if one: a panel opened
     /// gives it its part, a press in a panel too, a press in the document takes it away. The
     /// buttons of the rails of its panels open show in the accent.
@@ -269,7 +341,7 @@ pub(crate) struct Editor {
 
 /// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
 /// and the files; not the log.
-const OPENING_PANELS: [bool; PANEL_COUNT] = [
+pub(crate) const OPENING_PANELS: [bool; PANEL_COUNT] = [
     true, true, true, true, false, false, false, false, false, false, false,
 ];
 
@@ -289,6 +361,7 @@ impl Editor {
             history: History::new(depth),
             made: 0,
             panels: OPENING_PANELS,
+            layout: crate::layout::Layout::OPENING,
             focused: None,
             tree_first: 0,
             scene_open: true,
@@ -321,14 +394,38 @@ impl Editor {
 
     /// Whether `panel` is open in the part of the frame that has the focus.
     pub(crate) fn focused_open(&self, panel: PanelId) -> bool {
-        self.open(panel) && self.focused == Some(panel.zone().part())
+        self.open(panel) && self.focused == Some(self.layout.zone(panel).part())
     }
 
     /// The panel open in `zone`, if one is.
     pub(crate) fn open_in(&self, zone: PanelZone) -> Option<PanelId> {
         PanelId::ALL
             .into_iter()
-            .find(|panel| panel.zone() == zone && self.open(*panel))
+            .find(|panel| self.layout.zone(*panel) == zone && self.open(*panel))
+    }
+
+    /// Opens `panel` in its zone, or closes it: the panels of one zone take it in turn, one
+    /// opened closes the others; a panel opened takes the focus, the last of a part closed lets
+    /// it go.
+    pub(crate) fn set_open(&mut self, panel: PanelId, open: bool) {
+        let zone = self.layout.zone(panel);
+        if open {
+            for other in PanelId::ALL {
+                if self.layout.zone(other) == zone {
+                    self.panels[other.index()] = false;
+                }
+            }
+        }
+        self.panels[panel.index()] = open;
+        let part = zone.part();
+        if open {
+            self.focused = Some(part);
+        } else if !PanelId::ALL
+            .into_iter()
+            .any(|other| self.layout.zone(other).part() == part && self.open(other))
+        {
+            self.focused = self.focused.filter(|focused| *focused != part);
+        }
     }
 }
 

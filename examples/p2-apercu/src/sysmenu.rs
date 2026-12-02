@@ -325,7 +325,7 @@ mod tests {
             "  Aller au signet 0 (grey) [Digit0]",
             "  Effacer les signets (grey)",
             "—",
-            "Réinitialiser la disposition (grey)",
+            "Réinitialiser la disposition",
         ],
         &[
             "Jouer (grey) [Meta+Enter]",

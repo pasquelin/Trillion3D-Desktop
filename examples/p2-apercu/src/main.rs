@@ -21,6 +21,9 @@ mod bands;
 mod bundle;
 #[cfg(target_os = "macos")]
 mod canvas;
+// The icon of a panel held on its rail: a click, carried, landed, or sent back.
+#[cfg(target_os = "macos")]
+mod carry;
 #[cfg(target_os = "macos")]
 mod command;
 #[cfg(target_os = "macos")]
@@ -52,6 +55,10 @@ mod icons;
 mod input;
 #[cfg(target_os = "macos")]
 mod labels;
+#[cfg(target_os = "macos")]
+mod layout;
+#[cfg(target_os = "macos")]
+mod panel_menu;
 #[cfg(target_os = "macos")]
 mod panels;
 // The windows of the system the editor opens over its main window.

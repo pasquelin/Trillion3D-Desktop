@@ -33,7 +33,7 @@ use crate::asks::{self, Pending, Question};
 use crate::canvas::{Canvas, pixel_count};
 use crate::command::{self, Action, Log, LogLevel, LogTopic, Source};
 use crate::config::{Config, ConfigIntent};
-use crate::editor::{self, Sizes, Zones};
+use crate::editor::{self, Zones};
 use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::events_log::EventsLog;
 use crate::input;
@@ -421,6 +421,8 @@ enum Drag {
     },
     /// The handle of the edge of a zone moves: which.
     Edge(Edge),
+    /// The icon of a panel on its rail is held.
+    Rail(PanelId, crate::carry::Held),
 }
 
 /// What the properties show of the actor chosen: its position, its colour, whether it shows.
@@ -650,7 +652,6 @@ struct Running {
     /// What the last image of the view in space shows.
     view_kept: ViewKept,
     zones: Zones,
-    sizes: Sizes,
     /// The handles between the zones, by the rank of their edge.
     sashes: [widgets::Sash; Edge::ALL.len()],
     ui: Ui,
@@ -748,6 +749,9 @@ struct Running {
     /// Images composed since the opening.
     composed: u64,
     drag: Option<Drag>,
+    /// The zone of the window where the panel of the icon carried would open, veiled while it
+    /// is aimed there.
+    arrival: Option<crate::ui::Rect>,
     pressed_at: Option<(f64, f64)>,
     /// The world being made on a thread of its own, if one is: its boxes, the handles of the
     /// entities it carries over, and where it comes.
@@ -967,22 +971,35 @@ impl Running {
         };
         match edge {
             Edge::Left => {
-                let palette = zones.palette?;
-                let span = (palette.x, zones.document.right());
+                let side = zones.left.or(zones.left_bottom)?;
+                let bottom = zones.left_bottom.unwrap_or(side).bottom();
+                let span = (side.x, zones.document.right());
                 place(
-                    Rect::new(palette.right(), palette.y, gutter, palette.height),
+                    Rect::new(side.right(), side.y, gutter, bottom - side.y),
                     SashAxis::Columns,
                     span,
                     (column, gutter + document),
-                    palette.right(),
+                    side.right(),
+                )
+            }
+            Edge::LeftSplit => {
+                let (first, second) = (zones.left?, zones.left_bottom?);
+                let whole = (second.bottom() - first.y - gutter) as f64;
+                let least = (whole * editor::SPLIT_RANGE.0) as i64;
+                place(
+                    Rect::new(first.x, first.bottom(), first.width, gutter),
+                    SashAxis::Rows,
+                    (first.y, second.bottom()),
+                    (least, gutter + least),
+                    first.bottom(),
                 )
             }
             Edge::Right => {
-                let side = zones.tree.or(zones.properties)?;
+                let side = zones.right_top.or(zones.right_bottom)?;
                 let start = zones.document.x;
                 // As high as the right column: down to the bottom, or to the low band when it
                 // takes the whole width.
-                let bottom = zones.properties.unwrap_or(side).bottom();
+                let bottom = zones.right_bottom.unwrap_or(side).bottom();
                 place(
                     Rect::new(side.x - gutter, side.y, gutter, bottom - side.y),
                     SashAxis::Columns,
@@ -992,7 +1009,7 @@ impl Running {
                 )
             }
             Edge::Split => {
-                let (tree, properties) = (zones.tree?, zones.properties?);
+                let (tree, properties) = (zones.right_top?, zones.right_bottom?);
                 let whole = (properties.bottom() - tree.y - gutter) as f64;
                 let least = (whole * editor::SPLIT_RANGE.0) as i64;
                 place(
@@ -1004,7 +1021,7 @@ impl Running {
                 )
             }
             Edge::Low => {
-                let band = match (zones.low, zones.log) {
+                let band = match (zones.low_start, zones.low_end) {
                     (Some(low), Some(log)) => {
                         Rect::new(low.x, low.y, log.right() - low.x, low.height)
                     }
@@ -1022,7 +1039,7 @@ impl Running {
             }
             // The gutter between the files and the log, the problems or the history.
             Edge::LowSplit => {
-                let (low, log) = (zones.low?, zones.log?);
+                let (low, log) = (zones.low_start?, zones.low_end?);
                 place(
                     Rect::new(low.right(), low.y, gutter, low.height),
                     SashAxis::Columns,
@@ -1032,6 +1049,59 @@ impl Running {
                 )
             }
         }
+    }
+
+    /// The pointer moved to `at` with the icon of a rail held: past a few points from the press,
+    /// the icon follows it (the press is no click any more) and aims at the place of the rails
+    /// nearest it, or at its own place off the rails. Only the layer is drawn again.
+    fn carry_rail(&mut self, at: (f64, f64)) {
+        let Some(Drag::Rail(panel, mut held)) = self.drag else {
+            return;
+        };
+        let start = theme::px(theme::RAIL_DRAG_START, self.scale()) as f64;
+        let editor = &self.session.editor;
+        let rails = (self.zones.left_rail, self.zones.right_rail);
+        let aimed = shell::rail_aim(&editor.layout, (rails, self.scale()), panel, at);
+        match held.moved(at, start, aimed) {
+            crate::carry::Step::Still => return,
+            // Aimed anew: the zone it would open in, worked out once for that place.
+            crate::carry::Step::Aims => {
+                let size = (self.frame.width(), self.frame.height());
+                self.arrival = held.aim.and_then(|(zone, _)| {
+                    editor::arrival((size, self.scale()), editor, panel, zone)
+                });
+            }
+            _ => {}
+        }
+        // Carried, the release lands it: it plays no click.
+        self.ui.pressed = None;
+        self.drag = Some(Drag::Rail(panel, held));
+        self.layer_stale = true;
+        self.woken = true;
+    }
+
+    /// The icon of `panel` held is let go: carried, its panel moves where it is aimed by its
+    /// command, unless that is where it stands; short of the start, the click plays.
+    fn drop_rail(&mut self, panel: PanelId, held: crate::carry::Held) {
+        self.arrival = None;
+        let origin = shell::rail_origin(&self.session.editor.layout, panel);
+        match held.released(origin) {
+            crate::carry::Step::Land((zone, rank)) => {
+                let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+                self.call(Action::PanelMove(panel, zone, rank), Source::Mouse);
+            }
+            crate::carry::Step::Click => {
+                if let Some(hit) = self.ui.release() {
+                    play(self, hit);
+                }
+            }
+            crate::carry::Step::Back
+            | crate::carry::Step::Still
+            | crate::carry::Step::Follows
+            | crate::carry::Step::Aims => {}
+        }
+        self.layer_stale = true;
+        self.woken = true;
     }
 
     /// Gives `event` to the handle of `edge`; the sizes of the zones follow the boundary it moves.
@@ -1046,39 +1116,52 @@ impl Running {
         let (Intent::Changed(now) | Intent::Committed(now)) = intent else {
             return;
         };
-        let points = |pixels: f64| pixels / self.scale();
-        let gutter = theme::px(theme::GUTTER, self.scale()) as f64;
+        let scale = self.scale();
+        let points = |pixels: f64| pixels / scale;
+        let gutter = theme::px(theme::GUTTER, scale) as f64;
         let zones = self.zones;
+        // The share of two halves `first` and `second` the boundary at `now` gives the first.
+        let share = |first: Rect, second: Rect, across: bool| {
+            let (start, end) = if across {
+                (first.x, second.right())
+            } else {
+                (first.y, second.bottom())
+            };
+            ((now - start as f64) / ((end - start) as f64 - gutter).max(1.0))
+                .clamp(editor::SPLIT_RANGE.0, editor::SPLIT_RANGE.1)
+        };
+        let sizes = &mut self.session.editor.layout.sizes;
         match edge {
             Edge::Left => {
-                if let Some(palette) = zones.palette {
-                    self.sizes.left = points(now - palette.x as f64);
+                if let Some(side) = zones.left.or(zones.left_bottom) {
+                    sizes.left = points(now - side.x as f64);
                 }
             }
             Edge::Right => {
-                if let Some(side) = zones.tree.or(zones.properties) {
-                    self.sizes.right = points(side.right() as f64 - now - gutter);
+                if let Some(side) = zones.right_top.or(zones.right_bottom) {
+                    sizes.right = points(side.right() as f64 - now - gutter);
                 }
             }
             Edge::Split => {
-                if let (Some(tree), Some(properties)) = (zones.tree, zones.properties) {
-                    let whole = (properties.bottom() - tree.y) as f64 - gutter;
-                    self.sizes.split = ((now - tree.y as f64) / whole.max(1.0))
-                        .clamp(editor::SPLIT_RANGE.0, editor::SPLIT_RANGE.1);
+                if let (Some(first), Some(second)) = (zones.right_top, zones.right_bottom) {
+                    sizes.split = share(first, second, false);
                 }
             }
-            Edge::Low => self.sizes.low = points(zones.status.y as f64 - now - gutter),
+            Edge::LeftSplit => {
+                if let (Some(first), Some(second)) = (zones.left, zones.left_bottom) {
+                    sizes.left_split = share(first, second, false);
+                }
+            }
+            Edge::Low => sizes.low = points(zones.status.y as f64 - now - gutter),
             Edge::LowSplit => {
-                if let (Some(low), Some(log)) = (zones.low, zones.log) {
-                    let whole = (log.right() - low.x) as f64 - gutter;
-                    self.sizes.low_split = ((now - low.x as f64) / whole.max(1.0))
-                        .clamp(editor::SPLIT_RANGE.0, editor::SPLIT_RANGE.1);
+                if let (Some(first), Some(second)) = (zones.low_start, zones.low_end) {
+                    sizes.low_split = share(first, second, true);
                 }
             }
         }
-        self.sizes.left = self.sizes.left.max(theme::COLUMN_LEAST);
-        self.sizes.right = self.sizes.right.max(theme::COLUMN_LEAST);
-        self.sizes.low = self.sizes.low.max(theme::COLUMN_LEAST);
+        sizes.left = sizes.left.max(theme::COLUMN_LEAST);
+        sizes.right = sizes.right.max(theme::COLUMN_LEAST);
+        sizes.low = sizes.low.max(theme::COLUMN_LEAST);
         // The zones follow at once: the next event of the handle reads its boundary from them.
         self.place(self.frame.width(), self.frame.height());
     }
@@ -1595,6 +1678,12 @@ impl Running {
                 return Some((Owner::SceneMenu, surface, false));
             }
         }
+        if let Some((panel, places)) = self.panel_places() {
+            let lines = self.panel_lines(panel, &places);
+            if let Some(surface) = self.inputs.panel_menu.surface(setup, &lines) {
+                return Some((Owner::PanelMenu, surface, false));
+            }
+        }
         for (place, bar) in (0..).zip(&self.inputs.bars) {
             let Some(rect) = self.ui.rect_of(Hit::Bar(place)) else {
                 continue;
@@ -1865,12 +1954,17 @@ impl Running {
 
     /// What the list of `owner` lying at `list` (in the pixels of the window that opened it)
     /// opens from one of its lines, if a submenu is open: the lists that hold submenus are those
-    /// of the bars of tools over the view.
+    /// of the bars of tools over the view, and the menu of a panel (its places).
     fn sub_asked(&mut self, owner: Owner, list: widgets::Rect) -> Option<widgets::Surface> {
+        let setup = (&self.text, &self.inputs.look);
+        if owner == Owner::PanelMenu {
+            let (panel, places) = self.panel_places()?;
+            let lines = self.panel_lines(panel, &places);
+            return self.inputs.panel_menu.sub_surface(setup, &lines, list);
+        }
         let Owner::Tools(bar) = owner else {
             return None;
         };
-        let setup = (&self.text, &self.inputs.look);
         let state = (view_tools::Held::of(&self.session.editor), self.language);
         self.tools
             .surface(bar, (widgets::Level::Sub, list), setup, state)
@@ -1981,6 +2075,18 @@ impl Running {
                         .scene_menu
                         .event_surface((level, event), &look, &lines, size);
                 self.take_scene_menu(intent);
+            }
+            Some(Owner::PanelMenu) => {
+                let Some((panel, places)) = self.panel_places() else {
+                    return;
+                };
+                let lines = self.panel_lines(panel, &places);
+                let look = self.inputs.look;
+                let intent =
+                    self.inputs
+                        .panel_menu
+                        .event_surface((level, event), &look, &lines, size);
+                self.take_panel_menu(intent);
             }
             Some(Owner::Bar(place)) => {
                 let rect = self
@@ -2138,6 +2244,13 @@ impl Running {
                 let lines = self.scene_lines();
                 self.inputs.scene_menu.cursor_at((level, &look), &lines, at)
             }
+            Some(Owner::PanelMenu) => match self.panel_places() {
+                Some((panel, places)) => {
+                    let lines = self.panel_lines(panel, &places);
+                    self.inputs.panel_menu.cursor_at((level, &look), &lines, at)
+                }
+                None => widgets::Cursor::Default,
+            },
             Some(Owner::Bar(place)) => {
                 let rect = self
                     .ui
@@ -2255,6 +2368,19 @@ impl Running {
             Some(Owner::SceneMenu) => {
                 let lines = self.scene_lines();
                 let menu = &self.inputs.scene_menu;
+                host_of(level, &mut self.surface, &mut self.sub_surface).draw(
+                    (&mut self.gpu, main, &look),
+                    |canvas, size| {
+                        menu.draw_surface((level, canvas), setup, &lines, size);
+                    },
+                )
+            }
+            Some(Owner::PanelMenu) => {
+                let Some((panel, places)) = self.panel_places() else {
+                    return Ok(());
+                };
+                let lines = self.panel_lines(panel, &places);
+                let menu = &self.inputs.panel_menu;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
                     (&mut self.gpu, main, &look),
                     |canvas, size| {
@@ -2509,6 +2635,57 @@ impl Running {
         }
         self.inputs.scene_menu_for = Some(entity);
         self.inputs.scene_menu.open_at(point);
+        self.woken = true;
+    }
+
+    /// The panel whose menu is open, and the places its « Move To » lists.
+    fn panel_places(
+        &self,
+    ) -> Option<(
+        PanelId,
+        [widgets::MenuEntry<'static>; crate::session::ZONE_COUNT],
+    )> {
+        let panel = self
+            .inputs
+            .panel_menu_for
+            .filter(|_| self.inputs.panel_menu.is_open())?;
+        let places = crate::panel_menu::places(self.language, &self.session.editor, panel);
+        Some((panel, places))
+    }
+
+    /// The lines of the menu of `panel`, « Move To » holding `places`.
+    fn panel_lines<'a>(
+        &self,
+        panel: PanelId,
+        places: &'a [widgets::MenuEntry<'static>; crate::session::ZONE_COUNT],
+    ) -> [widgets::MenuEntry<'a>; crate::panel_menu::LINE_COUNT] {
+        crate::panel_menu::lines(self.language, &self.session.editor, panel, places)
+    }
+
+    /// Opens the menu of `panel` under the point `at` of a right click.
+    fn open_panel_menu(&mut self, panel: PanelId, at: (f64, f64)) {
+        self.inputs.panel_menu_for = Some(panel);
+        self.inputs.panel_menu.open_at((at.0 as i64, at.1 as i64));
+        self.woken = true;
+    }
+
+    /// What the menu of a panel meant: a line chosen plays its command.
+    fn take_panel_menu(&mut self, intent: Intent) {
+        let panel = self.inputs.panel_menu_for;
+        if !self.inputs.panel_menu.is_open() {
+            self.inputs.panel_menu_for = None;
+        }
+        let asked = match (intent, panel) {
+            (Intent::Chosen(line), Some(panel)) => crate::panel_menu::ask(panel, line, None),
+            (Intent::ChosenIn(line, place), Some(panel)) => {
+                crate::panel_menu::ask(panel, line, Some(place))
+            }
+            _ => None,
+        };
+        if let Some(action) = asked {
+            self.call(action, Source::Menu);
+        }
+        self.layer_stale = true;
         self.woken = true;
     }
 
@@ -2854,7 +3031,8 @@ impl Running {
             Some(Drag::Axis { entity, from, .. }) => {
                 self.call(Action::Place(entity, from), Source::Mouse);
             }
-            Some(Drag::Camera(_)) | None => {}
+            // An icon of a rail carried goes back where it was.
+            Some(Drag::Camera(_) | Drag::Rail(..)) | None => {}
         }
         self.pressed_at = None;
         if std::mem::take(&mut self.button_down) && self.focus.is_some() {
@@ -3082,7 +3260,7 @@ impl Running {
             Some(shell::Row::SaveAs) => self.file_asked = Some(FileAsk::SaveAs),
             _ => {}
         }
-        let action = row.and_then(|row| row.action(&self.session.editor));
+        let action = row.and_then(shell::Row::action);
         if let Some(action) = action {
             self.call(action, Source::Menu);
         }
@@ -4406,8 +4584,9 @@ impl Running {
                 .map_or(Cursor::Default, widgets::Select::cursor),
             Hit::Inert(_) | Hit::Refused(_) => Cursor::NotAllowed,
             // A name read: the arrow, as the column of names of the web.
-            Hit::Name(_) | Hit::Scene => Cursor::Default,
+            Hit::Name(_) | Hit::Scene | Hit::Head(_) => Cursor::Default,
             Hit::Act(_)
+            | Hit::Rail(_)
             | Hit::Fold(_)
             | Hit::FoldAll(..)
             | Hit::LibraryKinds(_)
@@ -4479,7 +4658,12 @@ impl Running {
     fn place(&mut self, width: u32, height: u32) {
         let scale = self.scale();
         self.text.prepare(scale);
-        let zones = editor::arrange((width, height), scale, &self.session.editor, self.sizes);
+        let zones = editor::arrange(
+            (width, height),
+            scale,
+            &self.session.editor,
+            self.session.editor.layout.sizes,
+        );
         if zones != self.zones {
             self.zones = zones;
             self.layer_stale = true;
@@ -4549,59 +4733,49 @@ impl Running {
             inputs: &mut self.inputs,
         };
         self.readout.place = shell::header(&mut paint, zones.header, &state);
+        let carried = match self.drag {
+            Some(Drag::Rail(panel, held)) if held.carried => Some(shell::Carried {
+                panel,
+                aim: held.aim,
+            }),
+            _ => None,
+        };
         shell::rails(
             &mut paint,
             (zones.left_rail, zones.right_rail),
             &self.session.editor,
+            carried,
         );
         shell::status(&mut paint, zones.status, &state);
         crate::documents::paint(&mut paint, (zones.document, zones.view));
+        // Each zone shown draws the panel open in it, wherever the layout put it.
         let editor = &self.session.editor;
-        let (left, under, start, end) = (
-            editor.open_in(PanelZone::Left),
-            editor.open_in(PanelZone::RightBottom),
-            editor.open_in(PanelZone::LowStart),
-            editor.open_in(PanelZone::LowEnd),
-        );
-        if let Some(rect) = zones.palette {
-            if left == Some(PanelId::Generation) {
-                panels::generation(&mut paint, rect, &self.folds);
-            } else {
-                panels::palette(&mut paint, rect);
-            }
-        }
+        let shown = PanelZone::ALL.map(|zone| Some((zones.of(zone)?, editor.open_in(zone)?)));
         let mut items = texts.items;
-        if let Some(rect) = zones.low {
-            if start == Some(PanelId::Library) {
-                panels::library(&mut paint, rect, &self.session);
-            } else {
-                let project = (&self.project, &mut self.file_rows);
-                panels::files(&mut paint, rect, project, &self.session, &mut items);
-            }
-        }
-        if let Some(rect) = zones.log {
-            match end {
-                Some(PanelId::Problems) => panels::empty_panel(
+        let mut result = Ok(());
+        for (rect, panel) in shown.into_iter().flatten() {
+            match panel {
+                PanelId::Palette => panels::palette(&mut paint, rect),
+                PanelId::Generation => panels::generation(&mut paint, rect, &self.folds),
+                PanelId::Library => panels::library(&mut paint, rect, &self.session),
+                PanelId::Files => {
+                    let project = (&self.project, &mut self.file_rows);
+                    panels::files(&mut paint, rect, project, &self.session, &mut items);
+                }
+                PanelId::Problems => panels::empty_panel(
                     &mut paint,
                     rect,
                     (PanelId::Problems, Label::PanelProblems),
                     (crate::icons::Icon::Alert, Label::ProblemsEmpty),
                 ),
-                Some(PanelId::History) => {
+                PanelId::History => {
                     panels::history(&mut paint, rect, &self.session.editor.history);
                 }
-                _ => panels::log(&mut paint, rect, &self.log, &self.session.editor),
-            }
-        }
-        let mut result = Ok(());
-        if let Some(rect) = zones.tree {
-            result = panels::tree(&mut paint, rect, &mut self.session, &mut self.tree_rows);
-        }
-        // The bottom of the right column: the details, or the quality or the game mode in their
-        // place.
-        if let Some(rect) = zones.properties {
-            match under {
-                Some(PanelId::Quality) => {
+                PanelId::Log => panels::log(&mut paint, rect, &self.log, &self.session.editor),
+                PanelId::SceneTree => {
+                    result = panels::tree(&mut paint, rect, &mut self.session, &mut self.tree_rows);
+                }
+                PanelId::Quality => {
                     // The view is drawn at its whole size, its pixels each worked out.
                     let drawn = paint
                         .inputs
@@ -4615,10 +4789,10 @@ impl Running {
                         drawn,
                     );
                 }
-                Some(PanelId::GameMode) => {
+                PanelId::GameMode => {
                     panels::game_mode(&mut paint, rect, &self.folds, &mut self.game_scroll);
                 }
-                _ => panels::details(
+                PanelId::Properties => panels::details(
                     &mut paint,
                     rect,
                     &mut self.session,
@@ -4634,6 +4808,14 @@ impl Running {
                 paint.note(Rect::new(rect.x, rect.y, rect.w, rect.h), Hit::Edge(edge));
                 self.sashes[edge.rank()].draw(paint.canvas, &look, rect);
             }
+        }
+        // The zone where the panel carried would open, veiled; the icon carried, over
+        // everything, at the pointer.
+        if let (Some(_), Some(zone)) = (carried, self.arrival) {
+            widgets::RailDrag::draw_zone(paint.canvas, &look, zone.control());
+        }
+        if let (Some(carried), Some(at)) = (carried, self.cursor) {
+            shell::carried_icon(&mut paint, carried.panel, at);
         }
         self.texts = Texts { items, ..texts };
         self.layer_stale = false;
@@ -4749,11 +4931,17 @@ impl App {
             .and_then(|monitor| monitor.refresh_rate_millihertz())
             .map(|millihertz| (millihertz as f32 / MILLI).round() as u32);
         let swarm = Swarm::new(self.options.swarm, rate_hz)?;
-        let (host, session) = Host::open(
+        let (host, mut session) = Host::open(
             swarm,
             rate_hz.filter(|hz| *hz > 0).unwrap_or(ASSUMED_RATE_HZ),
             self.options.history,
         )?;
+        // The layout the person left, unless the self-test or a snapshot wants the opening's.
+        let mut log = Log::new();
+        if let Some(path) = self.layout_file() {
+            let log = (&mut log, language);
+            restore_layout(&path, &mut session.editor, log, &mut self.events);
+        }
         let system_menu = SystemMenu::install(language, &session.editor)?;
         let text_bytes = || String::with_capacity(TEXT_BYTES);
         // The buttons of the system on the line of the header from the start.
@@ -4775,7 +4963,6 @@ impl App {
             space: Space::new(largest_pixels),
             view_kept: ViewKept::new(),
             zones: Zones::default(),
-            sizes: Sizes::OPENING,
             sashes: [widgets::Sash::default(); Edge::ALL.len()],
             ui: Ui::new(),
             inputs: Inputs::new(),
@@ -4824,7 +5011,7 @@ impl App {
                 scene_tip: text_bytes(),
             },
             project: Project::read(&self.options.project),
-            log: Log::new(),
+            log,
             language,
             opening_language: language,
             zoom: self.options.zoom,
@@ -4832,6 +5019,7 @@ impl App {
             woken: true,
             composed: 0,
             drag: None,
+            arrival: None,
             pressed_at: None,
             making: None,
             rate_hz,
@@ -5042,8 +5230,10 @@ impl App {
                         .and_then(|action| look_in(&running.ui, &running.frame, action));
                     let mut panels = [false; crate::session::PANEL_COUNT];
                     for panel in PanelId::ALL {
+                        let editor = &running.session.editor;
                         panels[panel.index()] =
-                            running.zones.of(panel).is_some() && running.session.editor.open(panel);
+                            running.zones.of(editor.layout.zone(panel)).is_some()
+                                && editor.open(panel);
                     }
                     test.composed(&Seen {
                         composed: PhysicalSize::new(running.frame.width(), running.frame.height()),
@@ -5114,11 +5304,12 @@ impl App {
                             .watched_capture()
                             .and_then(|action| running.config.as_ref()?.capture_seen(action)),
                         zone_sizes: [
-                            running.sizes.left,
-                            running.sizes.right,
-                            running.sizes.low,
-                            running.sizes.split,
-                            running.sizes.low_split,
+                            running.session.editor.layout.sizes.left,
+                            running.session.editor.layout.sizes.right,
+                            running.session.editor.layout.sizes.low,
+                            running.session.editor.layout.sizes.split,
+                            running.session.editor.layout.sizes.low_split,
+                            running.session.editor.layout.sizes.left_split,
                         ],
                         page: running.config.as_ref().and_then(Config::page_id),
                         picker: running.picker.as_ref().map(|picker| picker.owner.seen()),
@@ -5159,6 +5350,27 @@ impl App {
                     }
                 }
             }
+            return;
+        }
+        // The menu of a panel open takes the keys: the arrows, Enter, Escape.
+        if running.inputs.panel_menu.is_open()
+            && let Some(key) = control_key(logical, mods_of(running.modifiers))
+            && let Some((panel, places)) = running.panel_places()
+        {
+            let lines = running.panel_lines(panel, &places);
+            let event = widgets::Event::Key(key, mods_of(running.modifiers));
+            let intent = running.inputs.panel_menu.event_opener(event, &lines);
+            running.take_panel_menu(intent);
+            return;
+        }
+        // Escape lets an icon of a rail carried go back where it was.
+        if matches!(logical, Key::Named(winit::keyboard::NamedKey::Escape))
+            && let Some(Drag::Rail(_, held)) = running.drag
+            && held.escape() == crate::carry::Step::Back
+        {
+            running.drag = None;
+            running.arrival = None;
+            running.layer_stale = true;
             return;
         }
         if running.focus.is_some() {
@@ -5222,6 +5434,7 @@ impl App {
                     running.call(Action::Place(entity, point), Source::Mouse);
                 }
             }
+            (Some(Drag::Rail { .. }), Some(at)) => running.carry_rail(at),
             (Some(Drag::Edge(edge)), Some(at)) => {
                 let mods = mods_of(running.modifiers);
                 running.give_sash(edge, widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
@@ -5395,7 +5608,7 @@ impl App {
             zone.is_some_and(|rect| rect.contains(cursor.0, cursor.1))
         };
         let under = running.session.editor.open_in(PanelZone::RightBottom);
-        if over(running.zones.properties) {
+        if over(running.zones.right_bottom) {
             // The properties, the game mode or the quality scroll, no further down than their end.
             let scroll = match under {
                 Some(PanelId::GameMode) => &mut running.game_scroll,
@@ -5463,6 +5676,11 @@ impl App {
                     return;
                 };
                 running.button_down = true;
+                // A press away closes the menu of a panel.
+                if running.inputs.panel_menu.is_open() {
+                    let _ = running.inputs.panel_menu.close();
+                    running.inputs.panel_menu_for = None;
+                }
                 if let Some(part) = pressed_part(&running.zones, at)
                     && running.session.editor.focused != part
                 {
@@ -5519,6 +5737,13 @@ impl App {
                     running.drag = Some(Drag::Edge(edge));
                     return;
                 }
+                // The icon of a rail held: a click, unless the pointer carries it away.
+                if let Some(Hit::Rail(panel)) = under {
+                    running.ui.press(at);
+                    running.drag = Some(Drag::Rail(panel, crate::carry::Held::new(at)));
+                    running.layer_stale = true;
+                    return;
+                }
                 if running.ui.press(at).is_some() {
                     running.layer_stale = true;
                     return;
@@ -5536,6 +5761,11 @@ impl App {
                     running.give_focused(widgets::Event::Up((at.0 as f32, at.1 as f32), mods));
                 }
                 let drag = running.drag.take();
+                // The icon held is let go: a click, or carried, it lands where it is aimed.
+                if let Some(Drag::Rail(panel, held)) = drag {
+                    running.drop_rail(panel, held);
+                    return;
+                }
                 if let Some(Drag::Edge(edge)) = drag {
                     // Let go wherever the pointer is, then put out: the handle is lit only under
                     // the pointer and while it is dragged.
@@ -5600,9 +5830,18 @@ impl App {
             running.give_focused(widgets::Event::FocusLost);
             running.focus = None;
         }
-        if under == Some(Hit::Tree) {
-            running.focus = Some(Hit::Tree);
-            running.give_tree(widgets::Event::Secondary(point, mods));
+        if running.inputs.panel_menu.is_open() {
+            let _ = running.inputs.panel_menu.close();
+            running.inputs.panel_menu_for = None;
+        }
+        match under {
+            Some(Hit::Tree) => {
+                running.focus = Some(Hit::Tree);
+                running.give_tree(widgets::Event::Secondary(point, mods));
+            }
+            // The icon of a panel on its rail, or its head: the menu of the panel.
+            Some(Hit::Rail(panel) | Hit::Head(panel)) => running.open_panel_menu(panel, at),
+            _ => {}
         }
     }
 
@@ -6996,6 +7235,21 @@ impl App {
             return;
         };
         running.events.fact(format_args!("the editor closes"));
+        // The layout kept for the next session, where the person's preferences lie.
+        if let Some(path) = self.layout_file() {
+            let editor = &running.session.editor;
+            let words = crate::layout::written(&editor.layout, &editor.panels);
+            let kept = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&path, words));
+            match kept {
+                Ok(()) => running
+                    .events
+                    .fact(format_args!("the layout kept in {}", path.display())),
+                Err(error) => eprintln!("p2-apercu: the layout not kept: {error}"),
+            }
+        }
         running.events.close();
         if self.self_test.is_some() && !self.self_test_passed && self.failure.is_none() {
             let message = "self-test: ended before its last step".to_owned();
@@ -7277,14 +7531,7 @@ fn pressed_part(zones: &Zones, at: (f64, f64)) -> Option<Option<u8>> {
     if zones.document.contains(at.0, at.1) {
         return Some(None);
     }
-    PanelId::ALL
-        .into_iter()
-        .find(|panel| {
-            zones
-                .of(*panel)
-                .is_some_and(|zone| zone.contains(at.0, at.1))
-        })
-        .map(|panel| Some(panel.zone().part()))
+    zones.zone_at(at).map(|zone| Some(zone.part()))
 }
 
 /// The shape of the pointer over the piece at `piece` when the status bar decides it: a piece of
@@ -7353,6 +7600,11 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
 fn play(running: &mut Running, hit: Hit) {
     match hit {
         Hit::Act(action) => running.call(action, Source::Button),
+        // A click on the icon of a rail opens its panel, or closes it.
+        Hit::Rail(panel) => {
+            let open = running.session.editor.open(panel);
+            running.call(Action::Panel(panel, !open), Source::Button);
+        }
         Hit::Edge(_)
         | Hit::Vector(_)
         | Hit::Search(_)
@@ -7379,6 +7631,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Inert(_)
         | Hit::Refused(_)
         | Hit::Scene
+        | Hit::Head(_)
         | Hit::Name(_) => {}
         Hit::LogShowAll => running.show_all_log(),
         Hit::Fold(fold) => {
@@ -8104,6 +8357,57 @@ fn bring_front(window: &Window, quiet: bool) {
     }
 }
 
+impl App {
+    /// The file the layout is kept in from one session to the next, in the folder of the
+    /// program's own files of the person (`~/Library/Application Support/<program>/`); none while
+    /// the self-test runs or a snapshot is asked, which want the layout of the opening.
+    fn layout_file(&self) -> Option<std::path::PathBuf> {
+        if self.options.self_test || self.options.snapshot.is_some() {
+            return None;
+        }
+        let home = std::env::var_os("HOME")?;
+        let mut path = std::path::PathBuf::from(home);
+        path.push(crate::layout::PREFERENCES_FOLDER);
+        path.push(crate::labels::PROGRAM_NAME);
+        path.push(crate::layout::FILE_NAME);
+        Some(path)
+    }
+}
+
+/// Reads the layout kept at `path` into `editor`. No file: the layout of the opening. A file that
+/// cannot be read, of another version or wrong: the layout of the opening too, and the log says
+/// it (the events log says why).
+fn restore_layout(
+    path: &std::path::Path,
+    editor: &mut crate::session::Editor,
+    (log, language): (&mut Log, Language),
+    events: &mut EventsLog,
+) {
+    let read = match std::fs::read_to_string(path) {
+        Ok(text) => crate::layout::read(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => Err(error.to_string()),
+    };
+    match read {
+        Ok((layout, open)) => {
+            editor.layout = layout;
+            editor.panels = open;
+            events.fact(format_args!("the layout read from {}", path.display()));
+        }
+        Err(why) => {
+            events.fact(format_args!(
+                "the layout of {} unread: {why}",
+                path.display()
+            ));
+            let shown = path.display().to_string();
+            log.noted(
+                [Label::LayoutUnread.text(language), &why, &shown],
+                (command::LogLevel::Warning, command::LogTopic::Shell),
+            );
+        }
+    }
+}
+
 /// The path of the snapshot of another window beside `path`: `-` and `what` after its name.
 fn beside(path: &std::path::Path, what: &str) -> std::path::PathBuf {
     let stem = path
@@ -8185,6 +8489,52 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_layout_kept_is_taken_back_and_one_unreadable_leaves_the_opening_s_and_says_so() {
+        let folder = std::env::temp_dir().join(format!("p2-apercu-layout-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&folder);
+        let path = folder.join(crate::layout::FILE_NAME);
+        let mut events = EventsLog::default();
+        let mut moved = crate::session::Editor::new(crate::history::DEPTH);
+        moved
+            .layout
+            .place(PanelId::Log, crate::session::PanelZone::RightTop, 0);
+        let words = crate::layout::written(&moved.layout, &moved.panels);
+        let written = std::fs::write(&path, &words);
+        assert!(written.is_ok(), "{written:?}");
+        let mut log = Log::new();
+        let mut editor = crate::session::Editor::new(crate::history::DEPTH);
+        restore_layout(
+            &path,
+            &mut editor,
+            (&mut log, Language::French),
+            &mut events,
+        );
+        assert_eq!(editor.layout, moved.layout, "taken back");
+        let quiet = log.version;
+        // Unreadable: the opening's, and a line of the log.
+        let written = std::fs::write(&path, words.replacen("layout 1", "layout 9", 1));
+        assert!(written.is_ok(), "{written:?}");
+        let mut editor = crate::session::Editor::new(crate::history::DEPTH);
+        restore_layout(
+            &path,
+            &mut editor,
+            (&mut log, Language::French),
+            &mut events,
+        );
+        assert_eq!(editor.layout, crate::layout::Layout::OPENING);
+        assert_eq!(log.version, quiet + 1, "the log says it");
+        // No file: the opening's, said nowhere.
+        let _ = std::fs::remove_dir_all(&folder);
+        restore_layout(
+            &path,
+            &mut editor,
+            (&mut log, Language::French),
+            &mut events,
+        );
+        assert_eq!(log.version, quiet + 1);
+    }
 
     #[test]
     fn the_list_of_the_categories_to_place_has_its_bubble_in_the_web_editors_words() {
@@ -8806,12 +9156,12 @@ mod tests {
                 (rect.y + rect.height / 2) as f64,
             )
         };
-        let Some(tree) = zones.tree else {
+        let Some(tree) = zones.right_top else {
             panic!("the tree at the opening");
         };
         assert_eq!(
             pressed_part(&zones, middle(tree)),
-            Some(Some(PanelId::SceneTree.zone().part()))
+            Some(Some(PanelId::SceneTree.home().part()))
         );
         assert_eq!(pressed_part(&zones, middle(zones.view)), Some(None));
         assert_eq!(pressed_part(&zones, middle(zones.right_rail)), None);

@@ -121,6 +121,10 @@ pub(crate) enum Hit {
     Crumbs,
     /// Drags the edge of a zone to resize it.
     Edge(Edge),
+    /// The icon of a panel on its rail: a click opens or closes the panel, a drag moves it.
+    Rail(PanelId),
+    /// The head of a panel, under its buttons: a right click opens the menu of the panel.
+    Head(PanelId),
     /// A line of a vector of the actor chosen, by its place in [`Inputs::vectors`]: its name that
     /// unfolds it, its values, its buttons, and the lines of its axes once unfolded.
     Vector(u8),
@@ -224,16 +228,19 @@ pub(crate) enum Edge {
     Split,
     /// The edge between the two halves of the low band, when it runs the whole width.
     LowSplit,
+    /// The edge between the two halves of the left column.
+    LeftSplit,
 }
 
 impl Edge {
     /// Every edge, in the order of their ranks.
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Left,
         Self::Right,
         Self::Low,
         Self::Split,
         Self::LowSplit,
+        Self::LeftSplit,
     ];
 
     /// Its rank among [`Self::ALL`].
@@ -244,6 +251,7 @@ impl Edge {
             Self::Low => 2,
             Self::Split => 3,
             Self::LowSplit => 4,
+            Self::LeftSplit => 5,
         }
     }
 }
@@ -406,6 +414,9 @@ pub(crate) struct Inputs {
     /// The menu of a right click on a row of the tree, and the entity of its row.
     pub(crate) scene_menu: widgets::Menu,
     pub(crate) scene_menu_for: Option<EntityHandle>,
+    /// The menu of a right click on a panel's icon or head, and the panel.
+    pub(crate) panel_menu: widgets::Menu,
+    pub(crate) panel_menu_for: Option<PanelId>,
     /// The trail of folders at the foot of the content browser.
     pub(crate) crumbs: widgets::Crumbs,
     /// The fields of a file of the panels (the sky of the scene, the files of the game mode), by
@@ -497,6 +508,8 @@ impl Inputs {
             rename: widgets::NameEdit::new(crate::swarm::NAME_BYTES),
             scene_menu: widgets::Menu::default(),
             scene_menu_for: None,
+            panel_menu: widgets::Menu::default(),
+            panel_menu_for: None,
             crumbs: widgets::Crumbs::default(),
             bars: std::array::from_fn(|_| widgets::BrowserBar::new(SEARCH_BYTES)),
             files_grid: false,
@@ -768,6 +781,8 @@ impl Paint<'_> {
         (tools, hits): (&[widgets::Tool<'_>], &[Hit]),
     ) -> (i64, i64) {
         let look = self.inputs.look;
+        // Under its buttons, noted before them: a right click there opens the menu of the panel.
+        self.note(head, Hit::Head(panel));
         let (places, close) = widgets::PanelHead::buttons(&look, head.control(), tools.len());
         let mut lit = None;
         let mut first = None;

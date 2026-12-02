@@ -43,6 +43,8 @@ pub(crate) enum Owner {
     Project,
     /// The menu of a right click on a row of the tree of the scene.
     SceneMenu,
+    /// The menu of a right click on the icon of a panel on its rail, or on its head.
+    PanelMenu,
     /// The menu of the tabs of the documents that do not fit in their band.
     Tabs,
     /// The flyout of a face of the status bar, by its place.
