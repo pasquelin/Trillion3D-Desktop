@@ -2478,6 +2478,107 @@ mod objects_served {
             "{took:?}"
         );
         assert!(weak.upgrade().is_none());
+        closed_with_work_in_flight(&scheduler, &commands)?;
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// Fixed (test): the deadline of a hang of a device with work in flight, the longest.
+    const IN_FLIGHT_HANG_MS: u32 = 60_000;
+    /// Fixed (test): the closing wait of that device.
+    const IN_FLIGHT_CLOSE_WAIT_MS: u32 = 2_000;
+    /// Fixed (test): the pause of its stop between its cut and the letting go of its share of
+    /// the realization: a watcher that closed without waiting for it would leave the end of the
+    /// realization to the stop.
+    const STOP_PAUSE_MS: u64 = 100;
+
+    /// The end of `the_watcher_closes_the_device`: a value in flight the card never reaches, the
+    /// deadline of a hang a minute; the stop cuts the wait of the watcher, which closes the device
+    /// on its thread within the closing wait, the realization ending there, never on the stop's.
+    fn closed_with_work_in_flight(scheduler: &Scheduler, commands: &Arc<Registry>) -> Outcome {
+        let watch = GpuWatchSettings {
+            hang_ms: IN_FLIGHT_HANG_MS,
+            ..GpuWatchSettings::default()
+        };
+        let closing = GpuDeviceSettings {
+            close_wait_ms: IN_FLIGHT_CLOSE_WAIT_MS,
+        };
+        let start = Start::on(vec![Box::new(watch), Box::new(closing)]);
+        let mut host = host_of(&P_CLOSED, &start, scheduler, commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let device = device_of(ctx.world)?;
+        device.pause_stop_after_cut(STOP_PAUSE_MS);
+        let deadline = Instant::now() + Duration::from_millis(u64::from(IN_FLIGHT_CLOSE_WAIT_MS));
+        in_flight(&device, deadline)?;
+        let weak = Arc::downgrade(&device);
+        drop(device);
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        let mut ends = CLOSED_ENDS.taken_with_threads();
+        while ends.len() < 2 && Instant::now() < deadline {
+            std::thread::sleep(END_PAUSE);
+            ends.extend(CLOSED_ENDS.taken_with_threads());
+        }
+        let on = ends.first().map(|(_, thread)| *thread);
+        let on = on.ok_or("the device closed within the closing wait")?;
+        assert_ne!(
+            on,
+            std::thread::current().id(),
+            "not on the node of the stop"
+        );
+        assert_eq!(ends, [(DEVICE_ENDED, on), (SYSTEM_ENDED, on)]);
+        assert!(weak.upgrade().is_none());
+        Ok(())
+    }
+
+    /// Submits on the main queue of `device`, a device of the reference, a value its card never
+    /// reaches, armed on the watcher; returns once the watcher sleeps on it, by `deadline`.
+    fn in_flight(device: &GpuDevice, deadline: Instant) -> Outcome {
+        let main = device.queues().native(crate::queue::QueueRole::Main);
+        let reference: &ReferenceDevice = device
+            .realization()
+            .downcast_ref()
+            .ok_or("a device of the reference")?;
+        reference.hold_queue(main, true);
+        let mut list = crate::backend::submit::BatchList::with_places(0, 0);
+        let value = device.backend_ref().submit(main, &mut list, &[])?;
+        device.arm_submitted(main, value);
+        while !reference.is_waiting() {
+            if Instant::now() >= deadline {
+                return Err("the watcher waits for the value in flight".into());
+            }
+            std::thread::yield_now();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_drop_of_the_watch_cuts_its_wait() -> Outcome {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        let watch = GpuWatchSettings {
+            hang_ms: IN_FLIGHT_HANG_MS,
+            ..GpuWatchSettings::default()
+        };
+        let mut host = host_of(
+            &P_OPENS,
+            &Start::on(vec![Box::new(watch)]),
+            &scheduler,
+            &commands,
+        )?;
+        let mut world = new_world(&host)?;
+        installed(&mut host, &mut world)?;
+        let within = Duration::from_millis(u64::from(IN_FLIGHT_CLOSE_WAIT_MS));
+        let device = device_of(&world)?;
+        in_flight(&device, Instant::now() + within)?;
+        let weak = Arc::downgrade(&device);
+        drop(device);
+        // The host dropped without a stop: the device drops here, its part that watches cuts the
+        // wait of the watcher, never held until the deadline of the hang.
+        let dropped = Instant::now();
+        drop(host);
+        assert!(dropped.elapsed() < within, "{:?}", dropped.elapsed());
+        assert!(weak.upgrade().is_none());
         scheduler.stop();
         Ok(())
     }

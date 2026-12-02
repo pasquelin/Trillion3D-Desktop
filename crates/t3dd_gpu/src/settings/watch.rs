@@ -44,9 +44,10 @@ pub struct GpuWatchSettings {
     pub thread_class: DedicatedClass,
 }
 
-/// Setting bound (gpu.device.close_wait_ms): `reasoning:` no wait at all, the native objects of
-/// a device closed with work in flight kept until the end of the process.
-pub(crate) const CLOSE_WAIT_MS_LOWEST: u32 = 0;
+/// Setting bound (gpu.device.close_wait_ms): `reasoning:` a millisecond: some APIs count the wait
+/// of the card in whole milliseconds, where a wait of 0 ms returns at once and a watcher waiting
+/// by slices would spin without sleeping.
+pub(crate) const CLOSE_WAIT_MS_LOWEST: u32 = 1;
 /// Setting bound (gpu.device.close_wait_ms): `reasoning:` ten minutes, past which no stop of a
 /// module is held.
 pub(crate) const CLOSE_WAIT_MS_HIGHEST: u32 = 600_000;
@@ -58,10 +59,11 @@ pub(crate) const CLOSE_WAIT_MS_HIGHEST: u32 = 600_000;
 pub struct GpuDeviceSettings {
     /// How long the closing of a device, off the image, waits once for each queue to reach the
     /// last value submitted on it; past it, the card is held hung and the native objects are kept
-    /// until the end of the process, never given back under it.
+    /// until the end of the process, never given back under it. Counted from the instant the stop
+    /// cut the wait of the watcher, from the start of the closing otherwise.
     #[reflect(range(CLOSE_WAIT_MS_LOWEST..=CLOSE_WAIT_MS_HIGHEST), unit = "ms")]
     #[setting(default = derived(close_wait_rule, reads = ["gpu.watch.hang_ms"]),
-              origin = "reasoning: the closing waits once for the work in flight as long as a sound card may take, the deadline of a hang",
+              origin = "reasoning: the closing waits once for the work in flight as long as a sound card may take, the deadline of a hang; counted from the instant the stop cut the wait of the watcher, from the start of the closing otherwise",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "given to the realization with the options of the opening: a change holds for the device opened next"))]
     pub close_wait_ms: u32,
@@ -213,6 +215,19 @@ mod tests {
         assert!(matches!(
             outside.hang_ms(),
             Err(GpuError::SettingOutOfRange { .. })
+        ));
+    }
+
+    #[test]
+    fn a_closing_wait_takes_a_millisecond_at_least() {
+        let at = |close_wait_ms| WatchOptions {
+            device: GpuDeviceSettings { close_wait_ms },
+            ..WatchOptions::default()
+        };
+        assert_eq!(at(1).close_wait_ms(), Ok(1));
+        assert!(matches!(
+            at(0).close_wait_ms(),
+            Err(GpuError::SettingOutOfRange { value: 0, .. })
         ));
     }
 }

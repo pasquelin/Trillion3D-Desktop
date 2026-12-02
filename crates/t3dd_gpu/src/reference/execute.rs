@@ -430,6 +430,8 @@ pub(super) struct ReferenceExecution {
     /// The thread asleep in `wait_any`, if one is: a box of one place, the watcher thread
     /// being the only one that waits.
     waiter: BoundedQueue<Thread>,
+    /// The wait was cut (`cut_wait`): every wait returns at once, for good.
+    cut: AtomicBool,
     /// What tells the batches of two devices apart.
     device: u32,
     shapes: Box<[ShapeCell]>,
@@ -561,6 +563,7 @@ impl ReferenceExecution {
         }
         Self {
             waiter: BoundedQueue::new(core::num::NonZeroUsize::MIN),
+            cut: AtomicBool::new(false),
             device: NEXT_EXECUTION.fetch_add(1, Ordering::Relaxed),
             shapes: (0..ranks).map(|_| ShapeCell::default()).collect(),
             contents: (0..ranks).map(|_| Mutex::default()).collect(),
@@ -1024,6 +1027,12 @@ impl ReferenceDevice {
         if let Some(flag) = self.execution.held_tokens.get(widen(queue.0)) {
             flag.store(held, Ordering::SeqCst);
         }
+    }
+
+    /// For the tests: whether a thread sleeps in `wait_any` now.
+    #[cfg(test)]
+    pub(crate) fn is_waiting(&self) -> bool {
+        !self.execution.waiter.is_empty()
     }
 
     /// The waits of the last submission on `queue`, written into `out` in their order: their
@@ -2045,7 +2054,11 @@ impl SubmitBackend for ReferenceDevice {
     fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome {
         // Computed once, on the monotonic clock; past what the clock holds, no deadline.
         let deadline = Instant::now().checked_add(Duration::from_nanos(timeout.0));
+        let cut = || self.execution.cut.load(Ordering::SeqCst);
         loop {
+            if cut() {
+                return WaitOutcome::Cut;
+            }
             if self.any_reached(armed) {
                 return WaitOutcome::Reached;
             }
@@ -2056,8 +2069,16 @@ impl SubmitBackend for ReferenceDevice {
                 },
                 None => None,
             };
-            self.execution.sleep(left, || self.any_reached(armed));
+            self.execution
+                .sleep(left, || cut() || self.any_reached(armed));
         }
+    }
+
+    fn cut_wait(&self) {
+        // SeqCst, then the wake and its fence: a wait that put its thread in the box before
+        // reads the cut after its own fence, so one of the two sees the other.
+        self.execution.cut.store(true, Ordering::SeqCst);
+        self.execution.wake();
     }
 
     fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {

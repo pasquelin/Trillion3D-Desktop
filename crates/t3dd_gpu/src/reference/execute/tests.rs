@@ -164,6 +164,50 @@ fn a_value_reached_wakes_the_wait() {
     assert!(started.elapsed() < PATIENCE, "woken by the value reached");
 }
 
+/// Fixed (test): the deadline of a wait a cut ends.
+const CUT_DEADLINE: Duration = Duration::from_secs(60);
+/// Fixed (test): the time within which a cut ends a wait.
+const CUT_WITHIN: Duration = Duration::from_secs(1);
+
+#[test]
+fn a_cut_wait_returns_at_once() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    // A value never reached, a deadline of a minute, cut from another thread once the waiter
+    // is in the box.
+    let never = reference.simulate_submission(MAIN);
+    let armed = [NativeWait {
+        queue: MAIN,
+        value: never,
+    }];
+    let timeout = NanoDuration(u64::try_from(CUT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let started = Instant::now();
+    let outcome = thread::scope(|scope| {
+        let waiting = scope.spawn(|| reference.wait_any(&armed, timeout));
+        while reference.execution.waiter.is_empty() {
+            thread::yield_now();
+        }
+        reference.cut_wait();
+        waiting.join()
+    });
+    assert!(matches!(outcome, Ok(WaitOutcome::Cut)), "{outcome:?}");
+    assert!(started.elapsed() < CUT_WITHIN, "{:?}", started.elapsed());
+    // A cut made with no wait in progress: the next wait, and each one after, returns at once.
+    let device = self::device(&DeviceOptions::default());
+    let reference = self::reference(&device);
+    let never = reference.simulate_submission(MAIN);
+    let armed = [NativeWait {
+        queue: MAIN,
+        value: never,
+    }];
+    reference.cut_wait();
+    let started = Instant::now();
+    for _ in 0..2 {
+        assert_eq!(reference.wait_any(&armed, timeout), WaitOutcome::Cut);
+    }
+    assert!(started.elapsed() < CUT_WITHIN, "{:?}", started.elapsed());
+}
+
 #[test]
 fn a_buffer_fill_writes_every_word() {
     let device = device(&DeviceOptions::default());

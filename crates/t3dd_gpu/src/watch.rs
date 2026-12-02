@@ -9,6 +9,13 @@
 //! watcher closes it on its own thread (the realization waits there for the work in flight, at
 //! most `gpu.device.close_wait_ms`), then ends, its share of the realization given back last.
 //! On the watcher's own thread, the part that watches never waits for its own end.
+//!
+//! **The cut.** The stop never waits for the deadline of a hang: it takes a share of the
+//! realization before it gives the device, sets the stop, cuts the wait of the watcher
+//! (`SubmitBackend::cut_wait`), lets its share go, then says it to the watcher, which waits for
+//! that word before it closes the device, so that its own share stays the last. The part that
+//! watches holds a share of the realization from the start of the watcher: dropped on another
+//! thread than the watcher's, it cuts through it, and lets it go after the end of the watcher.
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
@@ -70,6 +77,13 @@ struct WatchShared {
     /// The last share of the device and its system, given by the stop of the module for the
     /// watcher to close: one place.
     closing: BoundedQueue<Closing>,
+    /// The stop let its share of the realization go, after it cut the wait: the watcher closes
+    /// the device it was given only then.
+    let_go: AtomicBool,
+    /// For the tests: how long the stop pauses between its cut and the letting go of its share
+    /// of the realization, in milliseconds.
+    #[cfg(test)]
+    pause_after_cut: AtomicU64,
 }
 
 /// A device given to its watcher to close, and the system that made it: dropped in this order,
@@ -109,8 +123,24 @@ impl WatchShared {
     /// whoever closes drops after the last share of the realization.
     fn close_given(&self) -> Option<GpuSystem> {
         let Closing { device, system } = self.closing.pop()?;
+        // SeqCst: the watcher noted its thread before; the stop sets `let_go` before it reads
+        // that thread to wake it, so one of the two sees the other. A wait of a few
+        // instructions of the stop, off the image, on the watcher's thread.
+        fence(Ordering::SeqCst);
+        while !self.let_go.load(Ordering::SeqCst) {
+            thread::park();
+        }
         drop(device);
         Some(system)
+    }
+
+    /// For the tests: the pause of the stop between its cut and the letting go of its share.
+    #[cfg(test)]
+    fn pause_after_cut(&self) {
+        let pause = self.pause_after_cut.load(Ordering::SeqCst);
+        if pause > 0 {
+            thread::sleep(core::time::Duration::from_millis(pause));
+        }
     }
 }
 
@@ -123,6 +153,9 @@ pub(crate) struct DeviceWatch {
     thread: OnceLock<DedicatedThread>,
     /// The class the watcher takes, `gpu.watch.thread_class`.
     class: ThreadClass,
+    /// A share of the realization, taken as the watcher starts: the drop cuts the wait of the
+    /// watcher through it, and lets it go after the end of the watcher.
+    backend: OnceLock<Arc<dyn DeviceBackend>>,
 }
 
 impl DeviceWatch {
@@ -148,9 +181,13 @@ impl DeviceWatch {
                 watcher: OnceLock::new(),
                 closer: OnceLock::new(),
                 closing: BoundedQueue::new(NonZeroUsize::MIN),
+                let_go: AtomicBool::new(false),
+                #[cfg(test)]
+                pause_after_cut: AtomicU64::new(0),
             }),
             thread: OnceLock::new(),
             class,
+            backend: OnceLock::new(),
         }
     }
 
@@ -176,12 +213,17 @@ impl Drop for DeviceWatch {
         if let Some(watcher) = self.shared.watcher.get() {
             watcher.unpark();
         }
+        // After the stop: the watcher back from its wait finds it, and ends.
+        if let Some(backend) = self.backend.get() {
+            backend.cut_wait();
+        }
         // Only the device drops it, once.
         let _ = self.shared.closer.set(thread::current());
         // SeqCst: `closer` set before `done` is read; the watcher writes `done` before it reads
         // `closer`: one of the two sees the other, so the end is never missed.
         fence(Ordering::SeqCst);
-        // Bounded: the watcher returns from its wait at the latest at `gpu.watch.hang_ms`.
+        // Bounded: the watcher returns from its wait once cut, at the latest at
+        // `gpu.watch.hang_ms` on a realization that cannot cut.
         while !self.shared.done.load(Ordering::SeqCst) {
             thread::park();
         }
@@ -251,14 +293,17 @@ impl GpuDevice {
         )?;
         // Never taken: checked above, and only the module starts it, once.
         let _ = self.watch.thread.set(thread);
+        let _ = self.watch.backend.set(Arc::clone(&self.backend));
         self.watch.shared.started.store(true, Ordering::SeqCst);
         Ok(())
     }
 
     /// Gives the last share of the device and `system`, which made it, to its watcher, which
     /// closes the device on its own thread, drops the system after it, then ends: what the stop
-    /// of the module calls, so that the wait of the closing never holds the node of the stop. A
-    /// device whose watcher does not serve closes here, its system after it. Off the frame.
+    /// of the module calls, so that the wait of the closing never holds the node of the stop. The
+    /// stop sets the stop, cuts the wait of the watcher through a share of the realization taken
+    /// before, lets that share go, then says it to the watcher. A device whose watcher does not
+    /// serve closes here, its system after it. Off the frame.
     pub(crate) fn close_on_watcher(self: Arc<Self>, system: GpuSystem) {
         let shared = Arc::clone(&self.watch.shared);
         let Some(thread) = self.watch.thread.get().filter(|_| shared.served()) else {
@@ -266,17 +311,28 @@ impl GpuDevice {
             return drop(system);
         };
         thread.request_stop();
+        // Taken before the device is given: the watcher may close it at once.
+        let part = Arc::clone(&self.backend);
         let closing = Closing {
             device: self,
             system,
         };
         if let Err(Closing { device, system }) = shared.closing.push(closing) {
             // One place, and the stop gives the device once: never.
+            drop(part);
             drop(device);
             return drop(system);
         }
         // SeqCst: the device pushed before the stop the watcher reads, then takes it.
         shared.stop.store(true, Ordering::SeqCst);
+        // After the stop: the watcher back from its wait finds it, and ends.
+        part.cut_wait();
+        #[cfg(test)]
+        shared.pause_after_cut();
+        drop(part);
+        shared.let_go.store(true, Ordering::SeqCst);
+        // SeqCst: see `close_given`.
+        fence(Ordering::SeqCst);
         if let Some(watcher) = shared.watcher.get() {
             watcher.unpark();
         }
@@ -286,6 +342,16 @@ impl GpuDevice {
         if shared.done.load(Ordering::SeqCst) {
             drop(shared.close_given());
         }
+    }
+
+    /// For the tests: the stop pauses `millis` between its cut and the letting go of its share
+    /// of the realization.
+    #[cfg(test)]
+    pub(crate) fn pause_stop_after_cut(&self, millis: u64) {
+        self.watch
+            .shared
+            .pause_after_cut
+            .store(millis, Ordering::SeqCst);
     }
 
     /// Wakes `wake` once the GPU reached `point`: at once when it is reached already, or when
@@ -405,10 +471,15 @@ fn watch(
         let hang = u64::from(shared.hang_ms.load(Ordering::Relaxed));
         let timeout = NanoDuration(hang.saturating_mul(NANOS_PER_MS));
         // A deadline passed is a hang, which the diagnosis of the device reads (§3.21): the
-        // watcher looks again, and waits again.
-        if backend.wait_any(&armed, timeout) == WaitOutcome::Lost {
-            lost(shared, &mut wakes, requester);
-            return;
+        // watcher looks again, and waits again. A cut follows the stop and is final: the
+        // watcher ends.
+        match backend.wait_any(&armed, timeout) {
+            WaitOutcome::Lost => {
+                lost(shared, &mut wakes, requester);
+                return;
+            }
+            WaitOutcome::Cut => return,
+            WaitOutcome::Reached | WaitOutcome::TimedOut => {}
         }
     }
 }

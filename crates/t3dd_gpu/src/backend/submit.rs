@@ -328,6 +328,8 @@ pub enum WaitOutcome {
     TimedOut,
     /// The device is lost.
     Lost,
+    /// The wait was cut (`SubmitBackend::cut_wait`): never a deadline passed.
+    Cut,
 }
 
 /// A ring of reading back to the processor: its rank in the table of the realization
@@ -455,6 +457,13 @@ pub trait SubmitBackend: Send + Sync {
     /// never given before it; a wake without cause rereads the values and sleeps for what is
     /// left. The watcher thread only.
     fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome;
+
+    /// Cuts the wait of the watcher, from any thread, without a wait nor an allocation: the
+    /// `wait_any` in progress returns `WaitOutcome::Cut` at once, and so does every later one: a
+    /// cut is final, as the stop it follows. The realization notes its instant, from which the
+    /// wait of its closing counts. Called by the stop of the module and by the drop of the part
+    /// that watches, each after it set the stop (§3.11).
+    fn cut_wait(&self);
 
     /// Makes a ring of reading back of `slots` cases of `slot_bytes` bytes each: a native
     /// object of kind `Readback`, counted as a buffer. Off the frame.
