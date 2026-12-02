@@ -545,6 +545,7 @@ pub(crate) fn quality(
         filter: "",
         title_holds: true,
         headed: false,
+        columns: false,
     };
     for (section, title) in (0..).zip(QUALITY_SECTIONS) {
         let open = folds.open(panel, section);
@@ -1077,6 +1078,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
         filter: "",
         title_holds: true,
         headed: false,
+        columns: false,
     };
     for (section, title) in (0..).zip(GENERATION_SECTIONS) {
         let open = folds.open(panel, section);
@@ -1182,6 +1184,8 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
         filter: "",
         title_holds: true,
         headed: false,
+        // Its project holds files: the scene it starts on, the avatar, the interface, the keys.
+        columns: true,
     };
     if !lines.head(paint, (0, Label::GmProject, ""), folds.open(panel, 0), None) {
         return;
@@ -1908,6 +1912,7 @@ pub(crate) fn details(
         filter: &session.editor.filters[2],
         title_holds: false,
         headed: false,
+        columns: false,
     };
     let chosen = session
         .editor
@@ -1923,6 +1928,8 @@ pub(crate) fn details(
             text.clear();
             let _ = write!(text, "{count}");
         }
+        // The background holds a file, the sky.
+        lines.columns = true;
         for (section, (title, switch)) in (0..).zip(SCENE_SECTIONS) {
             let open = folds.open(PanelId::Properties, section);
             if !lines.head(paint, (section, title, ""), open, switch) {
@@ -2096,6 +2103,9 @@ struct Lines<'f> {
     title_holds: bool,
     /// Whether a head of a section was laid already (a rule goes above the next).
     headed: bool,
+    /// Whether a line of the panel holds a file: every chooser then keeps the columns of its glyph
+    /// and of its tools ([`crate::widgets::ChooserColumns`]).
+    columns: bool,
 }
 
 impl Lines<'_> {
@@ -2229,13 +2239,33 @@ impl Lines<'_> {
     /// A line whose value is the list of place `place` of [`crate::ui::Inputs::lists`].
     fn list(&mut self, paint: &mut Paint<'_>, name: Label, place: u8, value: &str) {
         if let Some(row) = self.next(paint, name) {
-            let width = (row.width * 2 / 3).max(paint.p(theme::CATEGORY_WIDTH));
-            paint.list(
-                Rect::new(row.x, row.y, width.min(row.width), row.height),
-                place,
-                value,
-            );
+            self.chooser(paint, row, place, value);
         }
+    }
+
+    /// The list of place `place` showing `value` in the control `row` of its line: the whole
+    /// control, or, in a panel where a line holds a file, the columns of a chooser, the neutral
+    /// glyph of a list in its box and the room of the tools kept, so that every list of the
+    /// panel starts and ends where its fields of a file do.
+    fn chooser(&self, paint: &mut Paint<'_>, row: Rect, place: u8, value: &str) {
+        if !self.columns {
+            paint.list(row, place, value);
+            return;
+        }
+        let look = paint.inputs.look;
+        let columns = crate::widgets::ChooserColumns::of(&look, row.control());
+        columns.draw_glyph(
+            paint.canvas,
+            (paint.text, &look),
+            Icon::ListView,
+            look.muted,
+        );
+        let control = columns.control;
+        paint.list(
+            Rect::new(control.x, control.y, control.w, control.h),
+            place,
+            value,
+        );
     }
 
     /// A line named `name` whose value is a button saying `words` that the engine cannot play
@@ -2313,15 +2343,16 @@ impl Lines<'_> {
         let (words, count, chosen) = list_choices(place, paint.language, (samples, chosen));
         let shown = words[..count].get(chosen).copied().unwrap_or("");
         if let Some(row) = self.next(paint, name) {
-            paint.list(row, place, shown);
+            self.chooser(paint, row, place, shown);
         }
     }
 
+    /// A line named `name` whose value is the list of place `place` the list keeps itself.
     fn choice(&mut self, paint: &mut Paint<'_>, name: Label, place: u8) {
         let (words, count, chosen) = kept_choices(place, paint.language, &paint.inputs.list_chosen);
         let shown = words[..count].get(chosen).copied().unwrap_or("");
         if let Some(row) = self.next(paint, name) {
-            paint.list(row, place, shown);
+            self.chooser(paint, row, place, shown);
         }
     }
 
@@ -4155,6 +4186,50 @@ mod tests {
         assert!(scroll.by(100));
         assert_eq!(scroll.offset, 0);
         assert!(!scroll.by(10));
+    }
+
+    /// In every panel with lists, each list starts and ends where the others do and, in a panel
+    /// where a line holds a file, where the field of each file does; there, every list shows a
+    /// glyph in the box the files show theirs in: no hole.
+    #[test]
+    fn every_chooser_of_a_panel_shares_its_edges_and_none_leaves_a_hole() {
+        use crate::widgets::{AssetField, ChooserColumns};
+        let panels = [
+            (PanelId::Properties, true),
+            (PanelId::GameMode, true),
+            (PanelId::Quality, false),
+            (PanelId::Generation, false),
+        ];
+        for (panel, files) in panels {
+            let mut bench = FoldBench::new();
+            bench.paint(panel);
+            let look = bench.inputs.look;
+            let lists: Vec<Rect> = (0..u8::try_from(LISTS).unwrap_or(u8::MAX))
+                .filter_map(|place| bench.ui.rect_of(Hit::List(place)))
+                .collect();
+            let fields: Vec<Rect> = (0..u8::try_from(crate::sample_data::ASSET_FIELDS)
+                .unwrap_or(u8::MAX))
+                .filter_map(|place| bench.ui.rect_of(Hit::Asset(place)))
+                .collect();
+            assert!(!lists.is_empty(), "{panel:?} shows lists");
+            assert_eq!(!fields.is_empty(), files, "{panel:?}");
+            let edges = |rect: Rect| (rect.x, rect.right());
+            let first = edges(lists[0]);
+            for list in &lists {
+                assert_eq!(edges(*list), first, "{panel:?}: a list of another width");
+            }
+            for row in &fields {
+                let field = AssetField::field_in(&look, row.control());
+                assert_eq!((field.x, field.right()), first, "{panel:?}: a file");
+                // Each list keeps the box of a glyph where the files show theirs, and draws one.
+                let span = Rect::new(row.x, lists[0].y, row.width, row.height);
+                let glyph = ChooserColumns::of(&look, span.control()).glyph;
+                let ground = bench.canvas.pixel(glyph.x, glyph.y);
+                let drawn = (glyph.y..glyph.bottom())
+                    .any(|y| (glyph.x..glyph.right()).any(|x| bench.canvas.pixel(x, y) != ground));
+                assert!(drawn, "{panel:?}: a hole where a glyph goes");
+            }
+        }
     }
 
     #[test]

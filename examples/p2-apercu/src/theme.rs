@@ -362,6 +362,21 @@ pub(crate) const EDGE: f64 = 1.0;
 pub(crate) const LABEL_SHARE: f64 = 0.3;
 pub(crate) const LABEL_MAX: f64 = 200.0;
 
+/// The five columns of a line of property, after the web editor's: the name (above), the box of
+/// the glyph of what a chooser holds (a control square), the control, the room of the tools of a
+/// chooser, and the end that keeps room for so many buttons a control square each. The glyph and
+/// the tools are open only in a panel where a line holds a file; each width is a value here, so
+/// that a change of the web is a change of a value.
+pub(crate) const FIELD_GLYPH: f64 = CONTROL;
+/// The space between the columns of a chooser and between its tools, in points.
+pub(crate) const FIELD_GAP: f64 = 4.0;
+/// The tools a chooser keeps room for (take from the browser, show in it, open it), and the side
+/// of the slot of each, in points.
+pub(crate) const FIELD_TOOLS: i64 = 3;
+pub(crate) const FIELD_TOOL: f64 = CONTROL;
+/// The buttons the end of a line keeps room for (padlock and reset).
+pub(crate) const LINE_ACTIONS: i64 = 2;
+
 /// The band of an axis at the start of a field, in points.
 pub(crate) const AXIS_BAND: f64 = 2.0;
 

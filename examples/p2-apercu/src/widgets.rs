@@ -177,8 +177,8 @@ pub(crate) use paint::floating;
 pub(crate) use panel_head::PanelHead;
 pub(crate) use progress::{draw_status_task, draw_task, status_task_width};
 pub(crate) use property::{
-    AlertLine, PropertyLine, ResetButton, draw_block, draw_field_name, draw_legend, draw_readout,
-    legend_height,
+    AlertLine, ChooserColumns, PropertyLine, ResetButton, draw_block, draw_field_name, draw_legend,
+    draw_readout, legend_height,
 };
 pub(crate) use rail_drag::RailDrag;
 pub(crate) use rename::{NameEdit, NameIntent};
@@ -679,6 +679,10 @@ pub(crate) struct Look {
     pub(crate) label_share: (i64, i64),
     /// The buttons the end of a line of property keeps room for.
     pub(crate) line_actions: i64,
+    /// The columns of a chooser in a panel where a line holds a file: the side of the box of its
+    /// glyph, the space between its columns and its tools, how many tools it keeps room for and
+    /// the side of the slot of each.
+    pub(crate) field_columns: (i64, i64, i64, i64),
     /// The space between the chevron or the glyph of the name of a line of property and the name.
     pub(crate) label_glyph_gap: i64,
     /// The width of a readout at the end of a line.
@@ -940,7 +944,13 @@ impl Look {
             indent: px(theme::INDENT),
             row_padding: px(4.0),
             label_share: ((theme::LABEL_SHARE * 1000.0) as i64, px(theme::LABEL_MAX)),
-            line_actions: 2,
+            line_actions: theme::LINE_ACTIONS,
+            field_columns: (
+                px(theme::FIELD_GLYPH),
+                px(theme::FIELD_GAP),
+                theme::FIELD_TOOLS,
+                px(theme::FIELD_TOOL),
+            ),
             label_glyph_gap: px(theme::LABEL_GLYPH_GAP),
             readout_width: px(56.0),
             swatch: (px(32.0), px(2.0)),

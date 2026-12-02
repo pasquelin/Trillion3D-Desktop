@@ -1465,13 +1465,12 @@ fn a_field_of_a_file_opens_its_list_searches_chooses_and_plays_its_buttons() {
     let play = |field: &mut AssetField, event| {
         field.event_field(event, (&text, &look), (rect, &ASSET), &ASSETS)
     };
-    // The three buttons at the end: the first cannot play, the second shows the file.
-    let side = look.control_inline;
+    // The three buttons in the room of the tools at the end: the first cannot play, the second
+    // shows the file.
+    let columns = super::ChooserColumns::of(&look, rect);
     let button = |index: i64| {
-        (
-            (rect.right() - (3 - index) * (side + look.gap / 2) + look.gap / 2 + side / 2) as f32,
-            (rect.y + rect.h / 2) as f32,
-        )
+        let slot = columns.tool(&look, index);
+        ((slot.x + slot.w / 2) as f32, (slot.y + slot.h / 2) as f32)
     };
     let [down, up] = click(button(0));
     play(&mut field, down);
@@ -1485,7 +1484,7 @@ fn a_field_of_a_file_opens_its_list_searches_chooses_and_plays_its_buttons() {
     assert_eq!(play(&mut field, up), AssetIntent::Show);
     // A click on the field opens the list; typing searches; the arrows and Enter choose among
     // what is found, given as its index among all the files.
-    let [down, up] = click((40.0, 20.0));
+    let [down, up] = click((60.0, 20.0));
     play(&mut field, down);
     assert_eq!(play(&mut field, up), AssetIntent::Opened);
     assert!(field.is_open());
@@ -1498,7 +1497,7 @@ fn a_field_of_a_file_opens_its_list_searches_chooses_and_plays_its_buttons() {
     );
     assert!(!field.is_open());
     // Escape closes the list without choosing.
-    let [down, up] = click((40.0, 20.0));
+    let [down, up] = click((60.0, 20.0));
     play(&mut field, down);
     play(&mut field, up);
     assert_eq!(
@@ -1544,27 +1543,24 @@ fn a_field_of_a_file_says_its_list_closed_when_made_unplayable_and_asks_its_menu
     let play = |field: &mut AssetField, event| {
         field.event_field(event, (&text, &look), (rect, &ASSET), &ASSETS)
     };
-    for event in click((40.0, 20.0)) {
+    for event in click((60.0, 20.0)) {
         play(&mut field, event);
     }
     assert!(field.is_open());
     field.disabled = true;
     assert_eq!(
-        play(&mut field, Event::Move((40.0, 20.0), NONE)),
+        play(&mut field, Event::Move((60.0, 20.0), NONE)),
         AssetIntent::Closed
     );
     assert!(!field.is_open());
     field.disabled = false;
     assert_eq!(
-        play(&mut field, Event::Secondary((40.0, 20.0), NONE)),
-        AssetIntent::Menu((40, 20))
+        play(&mut field, Event::Secondary((60.0, 20.0), NONE)),
+        AssetIntent::Menu((60, 20))
     );
     // Over the first button, which cannot take now: the tooltip names it and says why.
-    let side = look.control_inline;
-    let first = (
-        (rect.right() - 3 * (side + look.gap / 2) + look.gap / 2 + side / 2) as f32,
-        (rect.y + rect.h / 2) as f32,
-    );
+    let slot = super::ChooserColumns::of(&look, rect).tool(&look, 0);
+    let first = ((slot.x + slot.w / 2) as f32, (slot.y + slot.h / 2) as f32);
     play(&mut field, Event::Move(first, NONE));
     assert_eq!(field.button_over(), Some(0));
 }

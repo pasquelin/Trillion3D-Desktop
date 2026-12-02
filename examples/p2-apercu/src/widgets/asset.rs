@@ -15,7 +15,8 @@ use super::menu::{Lines, Menu, MenuEntry, MenuItem};
 use super::pointer::Pointer;
 use super::surface::Surface;
 use super::{
-    ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField, ToolButton, ToolHost, paint,
+    ButtonState, ChooserColumns, Event, FieldKind, Intent, Key, Look, Rect, TextField, ToolButton,
+    ToolHost, paint,
 };
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
@@ -187,25 +188,26 @@ impl AssetField {
         self.buttons.iter().position(ButtonState::over)
     }
 
-    /// The field and its three buttons in `rect`.
-    fn parts(look: &Look, rect: Rect) -> (Rect, [Rect; 3]) {
-        let side = look.control_inline;
-        let slot = |index: i64| {
+    /// The columns of the field in `rect` (the box of its glyph, the field, the room of its tools)
+    /// and its three buttons, each in the middle of the slot of its tool.
+    fn parts(look: &Look, rect: Rect) -> (ChooserColumns, [Rect; 3]) {
+        let columns = ChooserColumns::of(look, rect);
+        let (side, _) = ToolButton::sizes(look, ToolHost::Row);
+        let button = |index: i64| {
+            let slot = columns.tool(look, index);
             Rect::new(
-                rect.right() - (3 - index) * (side + look.gap / 2) + look.gap / 2,
-                rect.y + (rect.h - side) / 2,
+                slot.x + (slot.w - side) / 2,
+                slot.y + (slot.h - side) / 2,
                 side,
                 side,
             )
         };
-        let buttons = [slot(0), slot(1), slot(2)];
-        let field = Rect::new(
-            rect.x,
-            rect.y,
-            (buttons[0].x - look.gap - rect.x).max(0),
-            rect.h,
-        );
-        (field, buttons)
+        (columns, [button(0), button(1), button(2)])
+    }
+
+    /// The field itself in `rect`, between the box of its glyph and the room of its tools.
+    pub(crate) fn field_in(look: &Look, rect: Rect) -> Rect {
+        Self::parts(look, rect).0.control
     }
 
     /// The search under the field at `field`.
@@ -282,7 +284,7 @@ impl AssetField {
     ) -> Option<Surface> {
         let found = Footed::of(&self.finds, (files, self.search.text()), self.browse);
         let list = self.list.surface((text, look), &found)?;
-        let (field, _) = Self::parts(look, rect);
+        let field = Self::field_in(look, rect);
         let head = look.control + look.menu_gap;
         Some(Surface {
             anchor: field,
@@ -352,7 +354,8 @@ impl AssetField {
         (text, look): (&Text, &Look),
         (rect, spec): (Rect, &AssetSpec<'_>),
     ) -> AssetIntent {
-        let (field, buttons) = Self::parts(look, rect);
+        let (columns, buttons) = Self::parts(look, rect);
+        let field = columns.control;
         let search = Self::search_rect(look, field);
         if let Event::Secondary(point, _) = event
             && field.contains(point)
@@ -389,19 +392,18 @@ impl AssetField {
         spec: &AssetSpec<'_>,
     ) {
         let disabled = self.disabled;
-        let (field, buttons) = Self::parts(look, rect);
+        let (columns, buttons) = Self::parts(look, rect);
+        let field = columns.control;
         paint::field_frame(canvas, look, field, disabled, None);
-        let side = look.glyph_row;
-        let mut x = field.x + look.field_padding;
-        text.icon(
-            canvas,
-            spec.kind.0,
-            x,
-            field.y + (field.h - side) / 2,
-            side,
-            look.faded(spec.kind.1, disabled),
-        );
-        x += side + look.gap;
+        // The glyph of its kind in its box, tinted while a file is set, quiet when none: never a
+        // hole where the other choosers of the panel show a glyph.
+        let ink = if spec.name.is_some() {
+            spec.kind.1
+        } else {
+            look.muted
+        };
+        columns.draw_glyph(canvas, (text, look), spec.kind.0, look.faded(ink, disabled));
+        let x = field.x + look.field_padding;
         let chevron = look.glyph_small;
         let chevron_x = field.right() - look.field_padding - chevron;
         text.icon(

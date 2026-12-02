@@ -160,6 +160,78 @@ impl PropertyLine {
     }
 }
 
+/// The columns of a chooser (a list, a file) in a panel where a line holds a file, within the
+/// control of its line: the box of the glyph of what it holds, its control, the room of its tools
+/// (kept empty by a list), so that every chooser of the panel starts and ends at the same place
+/// and none leaves a hole where the others show a glyph. Every other kind of control fills the
+/// whole control of its line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChooserColumns {
+    /// The box of the glyph.
+    pub(crate) glyph: Rect,
+    /// The control.
+    pub(crate) control: Rect,
+    /// The room of the tools.
+    pub(crate) tools: Rect,
+}
+
+impl ChooserColumns {
+    /// The columns of the chooser whose line gives it `span`; on a line too narrow, the tools and
+    /// then the glyph shrink before the control is left nothing.
+    pub(crate) fn of(look: &Look, span: Rect) -> Self {
+        let (glyph_side, gap, count, tool) = look.field_columns;
+        let glyph_w = glyph_side.min(span.w);
+        let glyph = Rect::new(
+            span.x,
+            span.y + (span.h - glyph_side).max(0) / 2,
+            glyph_w,
+            glyph_side.min(span.h),
+        );
+        let room = (span.w - glyph_w - 2 * gap).max(0);
+        let tools_w = (count * tool + (count - 1).max(0) * gap).min(room);
+        let tools = Rect::new(span.right() - tools_w, span.y, tools_w, span.h);
+        let control_x = (glyph.right() + gap).min(tools.x);
+        let control = Rect::new(
+            control_x,
+            span.y,
+            (tools.x - gap - control_x).max(0),
+            span.h,
+        );
+        Self {
+            glyph,
+            control,
+            tools,
+        }
+    }
+
+    /// The slot of the tool `index` (0 the first) in the room of the tools: a control square each,
+    /// the last ending with the room.
+    pub(crate) fn tool(&self, look: &Look, index: i64) -> Rect {
+        let (_, gap, count, side) = look.field_columns;
+        let x = self.tools.right() - (count - index) * side - (count - 1 - index) * gap;
+        Rect::new(x, self.tools.y + (self.tools.h - side) / 2, side, side)
+    }
+
+    /// Draws `icon` in the box of the glyph in `ink`.
+    pub(crate) fn draw_glyph(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        icon: Icon,
+        ink: Pixel,
+    ) {
+        let side = look.glyph_row.min(self.glyph.w);
+        text.icon(
+            canvas,
+            icon,
+            self.glyph.x + (self.glyph.w - side) / 2,
+            self.glyph.y + (self.glyph.h - side) / 2,
+            side,
+            ink,
+        );
+    }
+}
+
 /// The button that puts back the default value of a line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ResetButton {

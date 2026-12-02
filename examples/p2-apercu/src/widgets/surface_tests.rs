@@ -709,9 +709,13 @@ fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
         "its search and its four files"
     );
     let placed = surface.place(WORK);
+    // Under the field itself, after the box of its glyph.
     assert_eq!(
         (placed.x, placed.y),
-        (rect.x, rect.bottom() + look.menu_gap)
+        (
+            AssetField::field_in(&look, rect).x,
+            rect.bottom() + look.menu_gap
+        )
     );
     let size = (placed.w, placed.h);
     // What is typed in its window searches; a line in its own pixels is chosen.
