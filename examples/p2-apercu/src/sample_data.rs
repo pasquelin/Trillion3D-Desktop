@@ -788,6 +788,9 @@ pub(crate) type SampleField = (
 /// The bytes a prompt holds.
 const PROMPT_BYTES: usize = 512;
 
+/// The lines the box of a prompt shows, as the web editor's (`LongText`, `rows={4}`).
+const PROMPT_ROWS: u8 = 4;
+
 /// The fields of the model of example in use, as its schema would declare them: the prompt, the
 /// size of the image, the steps, the seed.
 pub(crate) static GENERATION_FIELDS: [SampleField; 5] = {
@@ -796,7 +799,7 @@ pub(crate) static GENERATION_FIELDS: [SampleField; 5] = {
     [
         (
             Label::GenPrompt,
-            FormKind::Text(PROMPT_BYTES),
+            FormKind::Text(PROMPT_BYTES, PROMPT_ROWS),
             true,
             FormValue::Text(""),
         ),

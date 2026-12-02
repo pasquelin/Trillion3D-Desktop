@@ -1470,7 +1470,7 @@ const FIELDS: [FormField<'static>; 4] = [
     },
     FormField {
         name: "Nom",
-        kind: FormKind::Text(32),
+        kind: FormKind::Text(32, 1),
         required: true,
         default: FormValue::Text(""),
         unbuilt: false,
@@ -1505,6 +1505,80 @@ fn a_field_not_developed_yet_is_played_by_nothing() {
 fn form_line(look: &Look, index: i64) -> PropertyLine {
     let y = index * (look.control + look.gap);
     PropertyLine::at(look, Rect::new(0, y, 400, look.control))
+}
+
+/// The line of the prompt of the generation at the top of a form 400 wide: its name over its box
+/// of four lines.
+fn prompt_line(look: &Look, text: &Text) -> PropertyLine {
+    let name = text.line_height(look.form_style);
+    let area = 4 * text.line_height(look.field_style) + 2 * TextField::lines_rise(look);
+    PropertyLine::stacked(Rect::new(0, 0, 400, name), (look.gap, area))
+}
+
+/// The prompt of the generation, as the web editor's (`LongText`, a stacked `PropertyRow` over a
+/// `TextArea` of four rows): its name above its box, muted; its box the width of the line, four
+/// lines high, with no button that puts back its default; Enter breaks a line and sends nothing;
+/// the arrows up and down move from line to line; a click on a line puts the caret on it.
+#[test]
+fn the_prompt_stands_under_its_name_on_four_lines_and_enter_breaks_a_line() {
+    use crate::labels::Language;
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = (Rect::new(0, 0, 400, 600), 0);
+    let fields =
+        crate::sample_data::GENERATION_FIELDS.map(|(name, kind, required, default)| FormField {
+            name: name.text(Language::French),
+            kind,
+            required,
+            default,
+            unbuilt: false,
+            tool: None,
+        });
+    let line = prompt_line(&look, &text);
+    let prompt = line.control;
+    assert_eq!((prompt.x, prompt.w), (0, 400), "the width of the line");
+    let mut form = Form::new(&fields, &[], &look);
+    let mut drawn = canvas(400, 600);
+    form.draw(&mut drawn, (&text, &look), rect, (&fields, REFUSAL));
+    let (name, blank) = (line.label, canvas(400, 600));
+    let inked = (name.x..name.x + 60)
+        .any(|x| (name.y..name.bottom()).any(|y| drawn.pixel(x, y) != blank.pixel(x, y)));
+    assert!(inked, "its name above its box");
+    assert_eq!(
+        drawn.pixel(prompt.x + prompt.w / 2, prompt.bottom() - 1),
+        Some(look.field_edge),
+        "its box four lines high"
+    );
+    let end = ((prompt.right() - 2) as f32, center(prompt).1);
+    assert_eq!(
+        form.cursor_at((&text, &look), rect, (&fields, end)),
+        Cursor::Text
+    );
+    let play = |form: &mut Form, event| form.event_form(event, (&text, &look), rect, &fields);
+    for event in click(center(prompt)) {
+        play(&mut form, event);
+    }
+    play(&mut form, Event::Text("un"));
+    assert_eq!(
+        play(&mut form, Event::Key(Key::Enter, NONE)),
+        FormIntent::Changed(0),
+        "a line broken, nothing sent"
+    );
+    play(&mut form, Event::Text("chat noir"));
+    play(&mut form, Event::Key(Key::Up, NONE));
+    play(&mut form, Event::Text("e"));
+    assert_eq!(form.value(0), Some(FormValue::Text("une\nchat noir")));
+    play(&mut form, Event::Key(Key::Down, NONE));
+    play(&mut form, Event::Key(Key::End, NONE));
+    play(&mut form, Event::Text("!"));
+    assert_eq!(form.value(0), Some(FormValue::Text("une\nchat noir!")));
+    // A click at the start of the first line puts the caret there.
+    let inner_left = (prompt.x + look.input_padding) as f32;
+    let first = prompt.y + TextField::lines_rise(&look) + text.line_height(look.field_style) / 2;
+    for event in click((inner_left, first as f32)) {
+        play(&mut form, event);
+    }
+    play(&mut form, Event::Text(">"));
+    assert_eq!(form.value(0), Some(FormValue::Text(">une\nchat noir!")));
 }
 
 #[test]
@@ -1608,7 +1682,10 @@ fn the_prompt_of_the_generation_says_it_is_refused_under_it_only_once_a_sending_
             unbuilt: false,
             tool: None,
         });
-    let prompt = form_line(&look, 0).control;
+    let prompt_line = prompt_line(&look, &text);
+    let prompt = prompt_line.control;
+    // The lines under it lie lower by what its name and its box take past a control.
+    let lift = prompt_line.whole().h - look.control;
     assert!(fields[0].required && fields[0].default == FormValue::Text(""));
     let mut form = Form::new(&fields, &[], &look);
     let drawn = |form: &mut Form| {
@@ -1642,6 +1719,10 @@ fn the_prompt_of_the_generation_says_it_is_refused_under_it_only_once_a_sending_
     let under = text.line_height(look.menu_style) + look.gap;
     let alert = Rect::new(0, prompt.bottom() + look.gap, 200, under - look.gap);
     assert!(
+        !danger_within(&shown, &look, prompt),
+        "the alert under the box, not in it"
+    );
+    assert!(
         danger_within(&shown, &look, alert),
         "the line of alert under the prompt"
     );
@@ -1654,7 +1735,7 @@ fn the_prompt_of_the_generation_says_it_is_refused_under_it_only_once_a_sending_
     let second = form_line(&look, 1).control;
     let number = (
         (second.right() - 4) as f32,
-        (second.y + under + second.h / 2) as f32,
+        (second.y + lift + under + second.h / 2) as f32,
     );
     assert_eq!(
         form.cursor_at((&text, &look), rect, (&fields, number)),

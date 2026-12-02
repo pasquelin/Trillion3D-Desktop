@@ -29,8 +29,12 @@ pub(crate) enum FormKind {
     Switch,
     /// A number; the box of a slider when it is bounded and its steps are few enough.
     Number(NumberSpec),
-    /// A line of text, holding so many bytes.
-    Text(usize),
+    /// A text, holding so many bytes, its box so many lines high. One line: a line of text beside
+    /// its name, Enter asks for the form to be sent. More (a prompt): too wide for the column of
+    /// the names, its name stands above it and its box takes the width of the line, with no
+    /// button that puts back its default, Enter breaking a line (the web editor's `LongText`, a
+    /// stacked `PropertyRow`).
+    Text(usize, u8),
     /// A colour: its swatch, which opens its picker, and its value in hexadecimal.
     Colour,
     /// A span between two numbers of `spec` read as a sentence, « from [256] m to [512] m »: in
@@ -140,6 +144,37 @@ struct Lay {
     gap: i64,
     /// The room a line of alert takes under its line: a line of its words and a gap.
     under: i64,
+    /// Over a box of several lines: the height of its name, then the height of a line of its
+    /// text and the room around its lines inside its frame.
+    stacked: (i64, i64, i64),
+}
+
+impl Lay {
+    /// The name of a field of `kind` and its box, if it stands above it: their heights.
+    fn stacked(&self, kind: FormKind) -> Option<(i64, i64)> {
+        let FormKind::Text(_, rows) = kind else {
+            return None;
+        };
+        if !kind.stacks() {
+            return None;
+        }
+        let (name, line, rim) = self.stacked;
+        Some((name, i64::from(rows) * line + rim))
+    }
+
+    /// The height of the line of a field of `kind`: a control, or its name over its box.
+    fn height(&self, kind: FormKind) -> i64 {
+        self.stacked(kind)
+            .map_or(self.control, |(name, area)| name + self.gap + area)
+    }
+}
+
+impl FormKind {
+    /// Whether its name stands above its control, which takes the width of the line and has no
+    /// button that puts back its default.
+    fn stacks(self) -> bool {
+        matches!(self, Self::Text(_, rows) if rows > 1)
+    }
 }
 
 /// Whether `value` is of the kind of the field `kind`.
@@ -148,7 +183,7 @@ fn fits(kind: FormKind, value: FormValue<'_>) -> bool {
         (kind, value),
         (FormKind::Switch, FormValue::On(_))
             | (FormKind::Number(_), FormValue::Number(_))
-            | (FormKind::Text(_), FormValue::Text(_))
+            | (FormKind::Text(..), FormValue::Text(_))
             | (FormKind::Colour, FormValue::Colour(_))
             | (FormKind::Span(..), FormValue::Span(..))
     )
@@ -187,7 +222,7 @@ impl<'a> FormField<'a> {
             match self.kind {
                 FormKind::Switch => FormValue::On(false),
                 FormKind::Number(_) => FormValue::Number(0.0),
-                FormKind::Text(_) => FormValue::Text(""),
+                FormKind::Text(..) => FormValue::Text(""),
                 FormKind::Colour => FormValue::Colour(Pixel::default()),
                 FormKind::Span(..) => FormValue::Span(0.0, 0.0),
             }
@@ -242,8 +277,13 @@ impl Form {
                     (FormKind::Number(spec), FormValue::Number(number)) => {
                         Control::Number(NumberField::new(number), boxed(&spec, most))
                     }
-                    (FormKind::Text(capacity), FormValue::Text(typed)) => {
-                        Control::Text(TextField::new(FieldKind::Text, typed, capacity))
+                    (FormKind::Text(capacity, _), FormValue::Text(typed)) => {
+                        let kind = if field.kind.stacks() {
+                            FieldKind::Lines
+                        } else {
+                            FieldKind::Text
+                        };
+                        Control::Text(TextField::new(kind, typed, capacity))
                     }
                     // Its default is put back by the button of the line, not by one of its own.
                     (_, FormValue::Colour(colour)) => {
@@ -333,6 +373,11 @@ impl Form {
             control: look.control,
             gap: look.gap,
             under: text.line_height(look.menu_style) + look.gap,
+            stacked: (
+                text.line_height(look.form_style),
+                text.line_height(look.field_style),
+                2 * TextField::lines_rise(look),
+            ),
         }
     }
 
@@ -350,7 +395,7 @@ impl Form {
             } else {
                 0
             };
-            let height = lay.control + lay.gap + alert;
+            let height = lay.height(fields[index].kind) + lay.gap + alert;
             let at = *top;
             *top += height;
             Some((index, at, height))
@@ -367,7 +412,7 @@ impl Form {
         self.slots(lay, fields)
             .skip_while(move |(_, top, height)| top + height <= offset)
             .take_while(move |(_, top, _)| *top < offset + lay.view.h.max(0))
-            .map(move |(index, top, _)| (index, Self::line(look, lay, top)))
+            .map(move |(index, top, _)| (index, Self::line(look, lay, (top, fields[index].kind))))
     }
 
     /// The field under `point` and its line, if the point is in the view and a field is there.
@@ -383,7 +428,7 @@ impl Form {
         let down = f64::from(point.1) - lay.view.y as f64 + lay.offset as f64;
         self.slots(lay, fields)
             .find(|(_, top, height)| down >= *top as f64 && down < (top + height) as f64)
-            .map(|(index, top, _)| (index, Self::line(look, lay, top)))
+            .map(|(index, top, _)| (index, Self::line(look, lay, (top, fields[index].kind))))
     }
 
     /// The line of the field at `index`, if it has one.
@@ -395,13 +440,19 @@ impl Form {
     ) -> Option<PropertyLine> {
         self.slots(lay, fields)
             .find(|(at, ..)| *at == index)
-            .map(|(_, top, _)| Self::line(look, lay, top))
+            .map(|(_, top, _)| Self::line(look, lay, (top, fields[index].kind)))
     }
 
-    /// The line whose top lies `top` under the top of the first, its height a control.
-    fn line(look: &Look, lay: Lay, top: i64) -> PropertyLine {
+    /// The line of a field of `kind` whose top lies `top` under the top of the first: a control
+    /// high, or its name over its box.
+    fn line(look: &Look, lay: Lay, (top, kind): (i64, FormKind)) -> PropertyLine {
         let y = lay.view.y + top - lay.offset;
-        PropertyLine::at(look, Rect::new(lay.view.x, y, lay.view.w, lay.control))
+        match lay.stacked(kind) {
+            Some((name, area)) => {
+                PropertyLine::stacked(Rect::new(lay.view.x, y, lay.view.w, name), (lay.gap, area))
+            }
+            None => PropertyLine::at(look, Rect::new(lay.view.x, y, lay.view.w, lay.control)),
+        }
     }
 
     /// The height of the form of `fields`: its lines, each with its gap, and the lines of alert
@@ -431,7 +482,7 @@ impl Form {
         if field.unbuilt && point.0 >= line.control.x as f32 {
             return Cursor::NotAllowed;
         }
-        if line.action(look, 1).contains(point) {
+        if !field.kind.stacks() && line.action(look, 1).contains(point) {
             return Cursor::hand(self.value(index) == Some(field.default_value()));
         }
         let control = line.control;
@@ -548,6 +599,7 @@ impl Form {
         let default = field.default_value();
         let differs = self.value(index) != Some(default);
         if event.is_pointer()
+            && !field.kind.stacks()
             && let Some(reset) = self.resets.get_mut(index)
             && reset.event(event, line.action(look, 1), differs) == Intent::Pressed
         {
@@ -673,9 +725,15 @@ impl Form {
         } else {
             field.name
         };
-        line.draw_label(canvas, text, look, starred, None);
+        let stacked = field.kind.stacks();
+        if stacked {
+            let name = line.label;
+            super::draw_field_name(canvas, (text, look), ((name.x, name.y), name.w), starred);
+        } else {
+            line.draw_label(canvas, text, look, starred, None);
+        }
         let differs = self.value(index) != Some(field.default_value());
-        if let Some(reset) = self.resets.get(index) {
+        if let Some(reset) = self.resets.get(index).filter(|_| !stacked) {
             reset.draw_kept(canvas, (text, look), line.action(look, 1), differs);
         }
         if let Some(icon) = field.tool {
