@@ -1448,9 +1448,13 @@ mod declared {
             .confirmations
             .waiting(registry.clock.now().0)
             .into_iter()
-            .map(|parked| {
+            .filter_map(|parked| {
                 let replay = registry.replay_request(parked.source, parked.token);
-                ConfirmationEntry {
+                // A replay whose stop was asked waits for no one: its request is refused.
+                if replay.is_some_and(|(job, _)| registry.job_cancel_asked(job)) {
+                    return None;
+                }
+                Some(ConfirmationEntry {
                     token: format!("{:x}", parked.token),
                     command: parked
                         .command
@@ -1459,7 +1463,7 @@ mod declared {
                     plan: parked.plan,
                     job: replay.map_or_else(String::new, |(job, _)| job.to_string()),
                     line: replay.map_or(0, |(_, line)| u32::try_from(line).unwrap_or(u32::MAX)),
-                }
+                })
             })
             .collect();
         Ok(Applied::Done)

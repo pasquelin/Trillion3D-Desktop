@@ -1266,6 +1266,7 @@ fn a_cancelled_replay_refuses_a_late_approval() -> Outcome {
     let cancelled = on_job(&mut host, "job.cancel", &job)?;
     assert_eq!(cancelled["result"]["stopped"], true, "{cancelled}");
     assert_eq!(cancelled["result"]["waits_for_person"], "", "{cancelled}");
+    assert!(requests(&mut host)?.is_empty(), "no request listed");
     let late = decided(&mut host, "confirmation.approve", &token);
     assert_eq!(late.error_code(), Some(codes::NOT_FOUND), "{late:?}");
     assert_eq!(
