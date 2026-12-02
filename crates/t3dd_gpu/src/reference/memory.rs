@@ -386,7 +386,9 @@ impl ObjectBackend for ReferenceDevice {
     }
 
     fn release(&self, slot: NativeSlot) -> Result<Released, NotYet> {
-        self.objects.release(slot)
+        self.objects
+            .release(slot)
+            .inspect(|released| self.execution.note_released(slot, *released))
     }
 
     fn service(&self) {}

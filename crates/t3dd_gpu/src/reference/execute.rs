@@ -4,7 +4,7 @@
 //! **The shapes.** One entry per rank of native object, reserved at the opening: the
 //! generation, the sort, the bytes and, for a texture, its extent, levels, layers, samples,
 //! format and usage, in atomic words, written by the creation before the layer publishes the
-//! handle. The content of a buffer or
+//! handle, and its generation cleared when the object is released. The content of a buffer or
 //! a texture is born, at zero, at the first command executed that touches it, in the place of
 //! its rank, and set back to zero at the first command of a new generation: neither the
 //! creation nor the release of an object allocates.
@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use t3dd_base::NanoDuration;
 use t3dd_collections::BoundedQueue;
 
-use crate::backend::objects::{CreateRequest, NativeQueue, NativeSlot, NativeWait};
+use crate::backend::objects::{CreateRequest, NativeQueue, NativeSlot, NativeWait, Released};
 use crate::backend::submit::{
     BatchKind, BatchList, EncodeReport, KeptBatch, KeptStale, NativeBatch, ReadRingId, SkipReason,
     SlotRead, SubmitBackend, WaitOutcome,
@@ -458,6 +458,22 @@ impl ReferenceExecution {
         cell.usage.store(usage, Ordering::Relaxed);
         // Release: the words above are seen by whoever reads this generation (acquire).
         cell.generation.store(slot.generation(), Ordering::Release);
+    }
+
+    /// Forgets the shape of `slot` once released: a command that names it is skipped.
+    pub(super) fn note_released(&self, slot: NativeSlot, released: Released) {
+        if released != Released::Gone {
+            return;
+        }
+        if let Some(cell) = self.shapes.get(widen(slot.rank())) {
+            // Only the occupant released: a later one keeps its shape.
+            let _ = cell.generation.compare_exchange(
+                slot.generation(),
+                0,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            );
+        }
     }
 
     /// The shape of the rank `rank` while its occupant is of `generation`.

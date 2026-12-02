@@ -1,7 +1,7 @@
 use super::*;
 use crate::backend::DeviceOptions;
 use crate::device::GpuDevice;
-use crate::memory::kinds::{MemoryKind, TextureDesc};
+use crate::memory::kinds::{DeviceObject, MemoryKind, TextureDesc};
 use crate::model::handles::{BufferId, TextureId};
 use crate::queue::QueueRole;
 use crate::retire::tests::{buffer_desc, device, reference, texture_desc};
@@ -473,6 +473,42 @@ fn a_batch_of_another_generation_is_refused() {
     assert!(every_word_is(
         &content(&device, target),
         9_u32.to_le_bytes()
+    ));
+}
+
+#[test]
+fn an_object_released_after_encoding_is_skipped_at_submit() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    reference.hold_queue(MAIN, true);
+    let source = buffer(&device, 16);
+    let target = buffer(&device, 16);
+    let seed = tape(&device, |pass| {
+        pass.fill_buffer(whole(source, 16), 5);
+        pass.fill_buffer(whole(target, 16), 3);
+    });
+    run(&device, &[&seed]);
+    let value = reference.objects.completed(MAIN);
+    let copy = tape(&device, |pass| {
+        pass.copy_buffer(&BufferCopy {
+            from: whole(source, 16),
+            to: target,
+            to_offset: 0,
+        });
+    });
+    let (batch, report) = encoded(&device, &[&copy], BatchKind::Image);
+    assert_eq!(report.commands, 1);
+    // The source destroyed, then given back at a service point.
+    assert!(device.destroy(DeviceObject::Buffer(source)).is_ok());
+    let submitted_value = reference.simulate_submission(MAIN);
+    reference.simulate_progress(MAIN, submitted_value);
+    device.serve_objects();
+    assert!(reference.objects.completed(MAIN) > value);
+    assert!(submitted(&device, batch).is_ok());
+    assert_eq!(reference.skipped_at_submit(), 1);
+    assert!(every_word_is(
+        &content(&device, target),
+        3_u32.to_le_bytes()
     ));
 }
 
