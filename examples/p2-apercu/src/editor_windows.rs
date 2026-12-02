@@ -1186,24 +1186,7 @@ impl EditorWindow {
                 }
                 if let TableIntent::Sort(sort) = intent {
                     table.head.sort = sort;
-                    order.sort_by(|a, b| match sort {
-                        Some((column, way)) => {
-                            let read = |place: &usize| {
-                                LICENCES
-                                    .get(*place)
-                                    .and_then(|line| line.get(column))
-                                    .copied()
-                                    .unwrap_or_default()
-                            };
-                            let ordering = read(a).cmp(read(b));
-                            if way == Order::Down {
-                                ordering.reverse()
-                            } else {
-                                ordering
-                            }
-                        }
-                        None => a.cmp(b),
-                    });
+                    sort_licences(order, &mut table.chosen, sort);
                 }
                 if let Event::Wheel(point, down) = event
                     && view.contains(point)
@@ -1605,6 +1588,31 @@ impl EditorWindow {
     }
 }
 
+/// Sorts the rows of the licences `order` by `sort` (a column and its way; none, their own order),
+/// the line `chosen` (a rank in `order`) staying on the licence it was on.
+fn sort_licences(order: &mut [usize], chosen: &mut Option<usize>, sort: Option<(usize, Order)>) {
+    let licence = chosen.and_then(|rank| order.get(rank).copied());
+    order.sort_by(|a, b| match sort {
+        Some((column, way)) => {
+            let read = |place: &usize| {
+                LICENCES
+                    .get(*place)
+                    .and_then(|line| line.get(column))
+                    .copied()
+                    .unwrap_or_default()
+            };
+            let ordering = read(a).cmp(read(b));
+            if way == Order::Down {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        }
+        None => a.cmp(b),
+    });
+    *chosen = licence.and_then(|licence| order.iter().position(|place| *place == licence));
+}
+
 /// Whether `event`, from the pointer, is inside `rect`.
 fn pointer_in(event: Event<'_>, rect: Rect) -> bool {
     match event {
@@ -1873,6 +1881,23 @@ mod tests {
         assert_eq!(laid.get(english, || lay(40)).1[0], 40);
         assert_eq!(laid.get(english, || lay(50)).1[0], 40, "kept");
         assert_eq!(works, 3);
+    }
+
+    /// Sorting the licences keeps the line chosen on the licence it was on, wherever it goes.
+    #[test]
+    fn a_licence_chosen_stays_chosen_when_the_table_is_sorted() {
+        use super::{LICENCES, Order, sort_licences};
+        let mut order: Vec<usize> = (0..LICENCES.len()).collect();
+        assert!(order.len() > 2);
+        let mut chosen = Some(1);
+        let licence = order[1];
+        for sort in [Some((0, Order::Down)), Some((2, Order::Up)), None] {
+            sort_licences(&mut order, &mut chosen, sort);
+            assert_eq!(chosen.map(|rank| order[rank]), Some(licence), "{sort:?}");
+        }
+        let mut none = None;
+        sort_licences(&mut order, &mut none, Some((0, Order::Up)));
+        assert_eq!(none, None);
     }
 
     #[test]
