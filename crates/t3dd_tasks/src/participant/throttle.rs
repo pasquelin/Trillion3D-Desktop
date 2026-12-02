@@ -197,6 +197,14 @@ const SIGN_NO: u8 = 1;
 /// Fixed (structure): the sign of the main thread says yes.
 const SIGN_YES: u8 = 2;
 
+/// Fixed (structure): the loop of the probe, in its byte: no calibration waits for a worker.
+const LENGTH_SETTLED: u8 = 0;
+/// Fixed (structure): a start that did not wait left the calibration of the loop to a worker
+/// of frame at rest.
+const LENGTH_ASKED: u8 = 1;
+/// Fixed (structure): a worker of frame calibrates the loop now.
+const LENGTH_TAKEN: u8 = 2;
+
 /// Fixed (structure): no measure runs, in the word of the epoch that runs.
 pub(crate) const NO_MEASURE: u64 = 0;
 /// The measure that ran is being read by the one that closed it.
@@ -333,6 +341,9 @@ pub(crate) struct Throttle {
     /// The probes judged slower than the factor, since the start: what an author reads to
     /// see the false alerts of a margin too low (§3.25 point 3, TM-3).
     probes_slow: AtomicU64,
+    /// Whether the calibration of the loop waits for a worker of frame at rest
+    /// (`LENGTH_SETTLED`, `LENGTH_ASKED`, `LENGTH_TAKEN`).
+    length: AtomicU8,
     pub(crate) level: LevelMeasure,
 }
 
@@ -360,6 +371,7 @@ impl Throttle {
             main_sign: AtomicU8::new(SIGN_UNKNOWN),
             main_rereads: AtomicU64::new(0),
             probes_slow: AtomicU64::new(0),
+            length: AtomicU8::new(LENGTH_SETTLED),
             level: LevelMeasure {
                 places: (0..participants.max(1))
                     .map(|_| AtomicRefCell::new(Vec::new()))
@@ -478,8 +490,9 @@ impl Throttle {
         }
     }
 
-    /// Calibrates the length of the loop, off the frame: at start on the starting thread, or
-    /// when the probe is turned on.
+    /// Calibrates the length of the loop, off the frame: at start on the starting thread — on a
+    /// worker of frame at rest, for a start that did not wait (`settle_length`) —, or when the
+    /// probe is turned on.
     pub(crate) fn calibrate_length(&self, shared: &Shared) {
         if !self.on.load(Ordering::Relaxed) {
             return;
@@ -499,6 +512,35 @@ impl Throttle {
         }
     }
 
+    /// A start that did not wait leaves the calibration of the loop to a worker of frame at
+    /// rest (`settle_length`), never with the calibration of the spinning.
+    pub(crate) fn ask_length(&self) {
+        self.length.store(LENGTH_ASKED, Ordering::Release);
+    }
+
+    /// A worker of frame at rest calibrates the loop a start that did not wait left, once the
+    /// calibration of the spinning ended: one worker, once, the places of the measure reserved
+    /// after it. Off the frame.
+    fn settle_length(&self, shared: &Shared) {
+        if shared.calibration_roles.load(Ordering::Acquire) != 0
+            || self
+                .length
+                .compare_exchange(
+                    LENGTH_ASKED,
+                    LENGTH_TAKEN,
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                )
+                .is_err()
+        {
+            return;
+        }
+        self.calibrate_length(shared);
+        self.reserve_places();
+        self.refresh_factor(shared);
+        self.length.store(LENGTH_SETTLED, Ordering::Release);
+    }
+
     /// The best duration of the loop seen: the reference.
     fn reference(&self) -> Option<ProbeLength> {
         let reference = lock(&self.state).reference?;
@@ -514,6 +556,12 @@ impl Throttle {
     /// meanwhile is never lost.
     pub(crate) fn maybe_probe(&self, shared: &Shared, place: usize) {
         if !self.on.load(Ordering::Relaxed) {
+            return;
+        }
+        // The loop a start that did not wait left is calibrated first; until then, no probe:
+        // it has no reference.
+        if self.length.load(Ordering::Acquire) != LENGTH_SETTLED {
+            self.settle_length(shared);
             return;
         }
         let now = shared.clock.now();
@@ -896,8 +944,11 @@ impl Throttle {
         if !level.pending.load(Ordering::Acquire) {
             return;
         }
-        // The calibration of the spinning first, then the measure, never together.
-        if shared.calibration_roles.load(Ordering::Acquire) != 0 {
+        // The calibration of the spinning first, then the loop the measure plays, then the
+        // measure, never together.
+        if shared.calibration_roles.load(Ordering::Acquire) != 0
+            || self.length.load(Ordering::Acquire) != LENGTH_SETTLED
+        {
             return;
         }
         let now = shared.clock.now();
@@ -1563,6 +1614,47 @@ mod measure_tests {
         assert!(
             until(|| lock(&level.report).launched > 0),
             "the measure never launched"
+        );
+        Ok(())
+    }
+
+    /// A start that did not wait leaves the loop of the probe to a worker of frame at rest,
+    /// once the calibration of the spinning between its two workers of frame ended: it returns
+    /// with the loop not calibrated; held between the calibration and the clearing of its
+    /// roles, the pinger keeps it so — a worker at rest that finds it asked does not calibrate
+    /// it —; let go, the loop is calibrated.
+    #[test]
+    fn the_loop_of_a_start_that_did_not_wait_is_never_calibrated_with_the_spinning()
+    -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let go = Arc::new(AtomicBool::new(false));
+        let provider = HeldThreads {
+            go: Arc::clone(&go),
+            caller_may_block: false,
+        };
+        let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        let level = &throttle.level;
+        let calibrated_at_start = throttle.reference().is_some();
+        level.hold_calibration.store(true, Ordering::Release);
+        go.store(true, Ordering::Release);
+        let held = until(|| level.held_calibration.load(Ordering::Acquire));
+        throttle.maybe_probe(shared, 0);
+        let calibrated_held = throttle.reference().is_some();
+        level.hold_calibration.store(false, Ordering::Release);
+        assert!(
+            !calibrated_at_start,
+            "the start calibrated the loop with the spinning"
+        );
+        assert!(held, "the pinger never came to its point");
+        assert!(
+            !calibrated_held,
+            "the loop was calibrated with the spinning"
+        );
+        assert!(
+            until(|| throttle.reference().is_some()),
+            "the loop was never calibrated"
         );
         Ok(())
     }

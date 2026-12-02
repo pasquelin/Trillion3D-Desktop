@@ -112,8 +112,9 @@ either. A stop asked there returns at once: it writes the stop, wakes every work
 what the stop drops, but waits for no worker — its report counts the workers still in place,
 the calling one included — and each worker leaves at its next turn; the journal says it once
 (level `info`). A start asked there returns as soon as its workers are made: the calibration
-of the spinning finishes among them, and the ratio of the levels is measured later, at the
-first rest of a worker of frame (`task.topology.get` shows it pending until then). The host
+of the spinning finishes among them, and the loop of the speed probe is calibrated and the
+ratio of the levels measured later, after it, at the first rest of a worker of frame
+(`task.topology.get` shows the measure pending until then). The host
 stops its scheduler from its own thread (`Scheduler::stop_here`), and that stop waits as
 always for the tasks under way and the workers of frame, whatever other handles still live.
 

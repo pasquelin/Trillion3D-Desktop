@@ -801,7 +801,8 @@ impl Scheduler {
 
     /// Opens the gate of the workers, calibrates the spinning on two of them, then — after
     /// it, never with it — calibrates the loop of the probe and measures the ratio of the
-    /// levels with every worker and this thread.
+    /// levels with every worker and this thread. A start that may not wait leaves the loop and
+    /// the measure to its workers of frame at rest, after the spinning.
     fn calibrate_at_start(&self) {
         let shared = &self.shared;
         // The workers of frame only: they calibrate the spinning. A worker of service joins
@@ -842,14 +843,21 @@ impl Scheduler {
         if calibrating && may_wait {
             park_until(|| shared.calibration_roles.load(Ordering::Acquire) == 0);
         }
-        shared.throttle.calibrate_length(shared);
+        if may_wait || frame.is_empty() {
+            shared.throttle.calibrate_length(shared);
+        } else {
+            // Not waited for, the spinning may be calibrated now between two workers of frame:
+            // the loop of the probe is calibrated after it, by one of them at rest, never with
+            // it, nor on this thread.
+            shared.throttle.ask_length();
+        }
         shared.throttle.refresh_factor(shared);
         shared.throttle.reserve_places();
         if refused {
             t3dd_journal::journal!(
                 info,
                 "task",
-                "the scheduler starts from a task or on a worker: it waits for none of its workers; the spinning is calibrated and the ratio of the levels measured later, at rest"
+                "the scheduler starts from a task or on a worker: it waits for none of its workers; the spinning and the loop of the probe are calibrated and the ratio of the levels measured later, at rest"
             );
         }
         if workers.is_empty() {
