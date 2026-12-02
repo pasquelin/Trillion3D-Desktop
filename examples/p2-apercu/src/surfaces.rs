@@ -243,11 +243,17 @@ impl SurfaceHost {
                     main,
                 )?;
                 self.pane = Some((pane, kind));
-                self.drawn = None;
             }
         }
-        self.shown = Some(shown);
+        self.show(shown);
         Ok(())
+    }
+
+    /// Shows `shown` in its window: the size the surface before was drawn at is its own, never
+    /// the one an event over this one is read at before it is drawn.
+    fn show(&mut self, shown: Shown) {
+        self.shown = Some(shown);
+        self.drawn = None;
     }
 
     /// Hides the window: nothing is open.
@@ -421,9 +427,27 @@ pub(crate) fn work_area(window: &Window, origin: PhysicalPosition<i32>) -> widge
 mod tests {
     use std::cell::Cell;
 
-    use super::{Focus, Frame, Owner, move_to, show_over};
+    use super::{Focus, Frame, Owner, Shown, SurfaceHost, move_to, show_over};
 
     use crate::widgets::Rect;
+
+    /// A kept window given another surface reads its events at that surface's size until it is
+    /// drawn, never at the size the one before was drawn at.
+    #[test]
+    fn a_kept_window_reads_another_surface_at_its_own_size_before_it_is_drawn() {
+        let mut host = SurfaceHost::default();
+        let shown = |placed: Rect| Shown {
+            owner: Owner::List(0),
+            opener: winit::window::WindowId::from(1),
+            placed,
+            within: Rect::new(0, 0, 800, 600),
+            anchor: Rect::new(0, 0, 10, 10),
+        };
+        host.show(shown(Rect::new(0, 0, 200, 400)));
+        host.drawn = Some((200, 400));
+        host.show(shown(Rect::new(0, 0, 120, 90)));
+        assert_eq!(host.size(), (120, 90));
+    }
 
     #[test]
     fn the_lists_and_menus_of_the_controls_of_a_panel_hang_from_its_window_and_no_other() {
