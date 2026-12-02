@@ -1311,20 +1311,29 @@ pub(crate) fn form_fields(
                 required: false,
                 default: FormValue::On(false),
                 unbuilt: false,
+                tool: None,
             },
             |(name, kind, required, default)| FormField {
                 name: name.text(language),
-                // A span says where it starts and where it ends in the language of the window.
+                // A span says where it starts, where it ends and its unit in the language of the
+                // window.
                 kind: match *kind {
                     FormKind::Span(spec, _) => FormKind::Span(
                         spec,
-                        [Label::HlodFrom.text(language), Label::HlodTo.text(language)],
+                        [
+                            Label::HlodFrom.text(language),
+                            Label::HlodTo.text(language),
+                            Label::Metres.text(language),
+                        ],
                     ),
                     other => other,
                 },
                 required: *required,
                 default: *default,
                 unbuilt: form_section(place).is_some_and(|(_, _, unbuilt)| unbuilt),
+                // Each stage of the HLOD has its eye, which shows it at any distance.
+                tool: (place == FORM_HLOD && matches!(kind, FormKind::Span(..)))
+                    .then_some(Icon::Eye),
             },
         )
     });
@@ -1369,18 +1378,42 @@ fn form(paint: &mut Paint<'_>, block: Rect, place: u8, offset: i64) {
         paint.note(block, Hit::Form(place));
         return;
     }
-    let mut seen = [Rect::default(); FORM_FIELDS_MOST];
+    let mut seen = [(0, Rect::default()); FORM_FIELDS_MOST];
     let mut count = 0;
-    for ((_, line), slot) in form
+    for (line, slot) in form
         .lines_seen((paint.text, &look), (block.control(), offset), fields)
         .zip(seen.iter_mut())
     {
-        *slot = Rect::new(line.x, line.y, line.w, line.h);
+        let (index, line) = line;
+        *slot = (index, Rect::new(line.x, line.y, line.w, line.h));
         count += 1;
     }
-    for line in &seen[..count] {
-        paint.note_unbuilt(*line, None);
+    let rows = form_rows(place);
+    for (index, line) in &seen[..count] {
+        // After « Not developed yet », what the setting does, when the web editor says it.
+        let help = rows
+            .get(*index)
+            .and_then(|(name, ..)| form_help(place, *name));
+        paint.note_unbuilt(*line, help);
     }
+}
+
+/// What the field `name` of the form of place `place` does, as the web editor's tooltip of its
+/// line says it, when it is written here.
+fn form_help(place: u8, name: Label) -> Option<Label> {
+    if place != FORM_HLOD {
+        return None;
+    }
+    Some(match name {
+        Label::HlodExpert => Label::HlodExpertHelp,
+        Label::HlodObject => Label::HlodObjectHelp,
+        Label::HlodGrouped => Label::HlodGroupedHelp,
+        Label::HlodNear => Label::HlodNearHelp,
+        Label::HlodMedium => Label::HlodMediumHelp,
+        Label::HlodFar => Label::HlodFarHelp,
+        Label::HlodForever => Label::HlodForeverHelp,
+        _ => return None,
+    })
 }
 
 /// Paints the panel of generation at `rect` (§7.6bis « Génération par IA cloud »), as the
@@ -4957,6 +4990,56 @@ mod tests {
         let hlod = &FoldBench::new().inputs.forms[usize::from(FORM_HLOD)];
         assert_eq!(hlod.value(1), Some(FormValue::Span(0.0, 256.0)));
         assert_eq!(hlod.value(5), Some(FormValue::Span(2048.0, 4096.0)));
+    }
+
+    /// Each line of the HLOD, as the web editor's: its tooltip says what it does after « Not
+    /// developed yet »; each stage reads « from [..] m to [..] m » and has its eye at its end.
+    #[test]
+    fn the_lines_of_the_hlod_say_what_they_do_and_each_stage_has_its_unit_and_its_eye() {
+        let panel = PanelId::Properties;
+        let mut bench = FoldBench::new();
+        for fold in [0, 1, 7] {
+            bench.folds.toggle(Fold {
+                panel,
+                section: fold,
+            });
+        }
+        bench.paint(panel);
+        let middle = f64::from(BENCH.0) / 2.0;
+        let mut helps = Vec::new();
+        for y in 0..i64::from(BENCH.1) {
+            if let Some(Hit::Unbuilt(_, help)) = bench.ui.at((middle, y as f64))
+                && helps.last() != Some(&help)
+            {
+                helps.push(help);
+            }
+        }
+        let wanted = [
+            Label::HlodExpertHelp,
+            Label::HlodObjectHelp,
+            Label::HlodGroupedHelp,
+            Label::HlodNearHelp,
+            Label::HlodMediumHelp,
+            Label::HlodFarHelp,
+            Label::HlodForeverHelp,
+        ];
+        assert!(
+            helps.windows(wanted.len()).any(|run| run
+                .iter()
+                .zip(wanted)
+                .all(|(help, label)| *help == Some(label))),
+            "{helps:?}"
+        );
+        let (fields, count) = form_fields(FORM_HLOD, Language::French);
+        for field in &fields[..count] {
+            match field.kind {
+                FormKind::Span(_, words) => {
+                    assert_eq!(words, ["de", "à", "m"]);
+                    assert_eq!(field.tool, Some(Icon::Eye));
+                }
+                _ => assert_eq!(field.tool, None, "{}", field.name),
+            }
+        }
     }
 
     /// The colour of an actor is its own, with no default: its line has no button that puts one

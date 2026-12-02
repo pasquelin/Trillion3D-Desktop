@@ -18,6 +18,7 @@ use super::{
     ResetButton, Slider, SliderSpec, Small, TextField, Toggle,
 };
 use crate::canvas::{Canvas, Pixel};
+use crate::icons::Icon;
 use crate::text::Text;
 
 /// The kind of a field of a schema, and what its control needs.
@@ -31,9 +32,9 @@ pub(crate) enum FormKind {
     Text(usize),
     /// A colour: its swatch, which opens its picker, and its value in hexadecimal.
     Colour,
-    /// A span between two numbers of `spec`, each written after its word (« from », « to »): the
-    /// two halves of the control.
-    Span(NumberSpec, [&'static str; 2]),
+    /// A span between two numbers of `spec` read as a sentence, « from [256] m to [512] m »: in
+    /// each half of the control its word (« from », « to »), its number, its unit (the third word).
+    Span(NumberSpec, [&'static str; 3]),
 }
 
 /// A value of a field.
@@ -65,6 +66,9 @@ pub(crate) struct FormField<'a> {
     /// Whether the preview cannot apply it yet (`unbuilt`): shown at its place, greyed, played
     /// by nothing; its tooltip says so.
     pub(crate) unbuilt: bool,
+    /// The glyph of a tool of the line, in the first place of its end, before the button of the
+    /// default (the eye that shows a stage of the HLOD), if it has one.
+    pub(crate) tool: Option<Icon>,
 }
 
 /// What a form means.
@@ -146,12 +150,25 @@ fn fits(kind: FormKind, value: FormValue<'_>) -> bool {
     )
 }
 
-/// The two halves of the control `control` of a span, a gap between them.
-fn span_halves(look: &Look, control: Rect) -> [Rect; 2] {
+/// The two halves of the control `control` of a span of `words` (from, to, unit), a gap between
+/// them: in each, where its word starts, its number, where its unit starts. The word a gap before
+/// its number, the unit half a gap after it, as the web editor's span.
+fn span_halves(
+    (text, look): (&Text, &Look),
+    control: Rect,
+    words: [&str; 3],
+) -> [(i64, Rect, i64); 2] {
     let half = ((control.w - look.gap) / 2).max(0);
+    let unit = text.width(look.field_style, words[2]);
+    let lay = |x: i64, word: &str| {
+        let start = x + text.width(look.field_style, word) + look.gap;
+        let end = x + half - unit - look.gap / 2;
+        let number = Rect::new(start, control.y, (end - start).max(0), control.h);
+        (x, number, number.right() + look.gap / 2)
+    };
     [
-        Rect::new(control.x, control.y, half, control.h),
-        Rect::new(control.right() - half, control.y, half, control.h),
+        lay(control.x, words[0]),
+        lay(control.right() - half, words[1]),
     ]
 }
 
@@ -440,11 +457,14 @@ impl Form {
             }
             Some(Control::Text(text)) if control.contains(point) => text.cursor(),
             Some(Control::Colour(colour)) if control.contains(point) => colour.cursor(),
-            Some(Control::Span(ends)) => span_halves(look, control)
-                .iter()
-                .zip(ends.iter())
-                .find(|(half, _)| half.contains(point))
-                .map_or(Cursor::Default, |(_, end)| end.cursor()),
+            Some(Control::Span(ends)) => match field.kind {
+                FormKind::Span(_, words) => span_halves((text, look), control, words)
+                    .iter()
+                    .zip(ends.iter())
+                    .find(|((_, number, _), _)| number.contains(point))
+                    .map_or(Cursor::Default, |(_, end)| end.cursor()),
+                _ => Cursor::Default,
+            },
             _ => Cursor::Default,
         }
     }
@@ -588,11 +608,11 @@ impl Form {
                 super::ColorIntent::Cancelled(_) => Intent::Cancelled(0.0),
                 _ => Intent::None,
             },
-            (Control::Span(ends), FormKind::Span(spec, _)) => {
-                let halves = span_halves(look, rect);
+            (Control::Span(ends), FormKind::Span(spec, words)) => {
+                let halves = span_halves((text, look), rect, words);
                 let mut intent = Intent::None;
-                for (end, half) in ends.iter_mut().zip(halves) {
-                    let meant = end.event(event, half, &spec, look, text);
+                for (end, (_, number, _)) in ends.iter_mut().zip(halves) {
+                    let meant = end.event(event, number, &spec, look, text);
                     if meant != Intent::None {
                         intent = meant;
                     }
@@ -675,6 +695,17 @@ impl Form {
         if let Some(reset) = self.resets.get(index) {
             reset.draw_kept(canvas, (text, look), line.action(look, 1), differs);
         }
+        if let Some(icon) = field.tool {
+            let at = line.action(look, 0);
+            super::ToolButton::draw_kept(
+                canvas,
+                (text, look),
+                (super::ToolHost::Header, icon),
+                (at.x, at.y),
+                &super::ButtonState::default(),
+                (false, false, None),
+            );
+        }
         let rect = line.control;
         match (&mut self.controls[index], field.kind) {
             (Control::Switch(toggle, on), _) => {
@@ -691,8 +722,24 @@ impl Form {
             (Control::Text(field), _) => field.draw(canvas, text, look, rect, ""),
             (Control::Colour(field), _) => field.draw(canvas, text, look, rect),
             (Control::Span(ends), FormKind::Span(spec, words)) => {
-                for ((end, half), word) in ends.iter_mut().zip(span_halves(look, rect)).zip(words) {
-                    end.draw(canvas, text, look, &spec.letter(word), half);
+                let top = text.centred(look.field_style, rect.y, rect.h);
+                let halves = span_halves((text, look), rect, words);
+                for ((end, (start, number, unit)), word) in ends.iter_mut().zip(halves).zip(words) {
+                    // The word and the unit muted, around the number, as the web editor's span.
+                    let muted = |canvas: &mut Canvas, x: i64, words: &str, room: i64| {
+                        text.draw_within(
+                            canvas,
+                            (x, top),
+                            look.field_style,
+                            look.muted,
+                            words,
+                            room,
+                            crate::text::Cut::End,
+                        );
+                    };
+                    muted(canvas, start, word, (number.x - start).max(0));
+                    end.draw(canvas, text, look, &spec, number);
+                    muted(canvas, unit, words[2], (rect.right() - unit).max(0));
                 }
             }
             _ => {}

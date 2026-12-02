@@ -1450,6 +1450,7 @@ const FIELDS: [FormField<'static>; 4] = [
         required: false,
         default: FormValue::On(true),
         unbuilt: false,
+        tool: None,
     },
     FormField {
         name: "Intensité",
@@ -1457,6 +1458,7 @@ const FIELDS: [FormField<'static>; 4] = [
         required: false,
         default: FormValue::Number(1.0),
         unbuilt: false,
+        tool: None,
     },
     FormField {
         name: "Graine",
@@ -1464,6 +1466,7 @@ const FIELDS: [FormField<'static>; 4] = [
         required: false,
         default: FormValue::Number(0.0),
         unbuilt: false,
+        tool: None,
     },
     FormField {
         name: "Nom",
@@ -1471,6 +1474,7 @@ const FIELDS: [FormField<'static>; 4] = [
         required: true,
         default: FormValue::Text(""),
         unbuilt: false,
+        tool: None,
     },
 ];
 
@@ -1602,6 +1606,7 @@ fn the_prompt_of_the_generation_says_it_is_refused_under_it_only_once_a_sending_
             required,
             default,
             unbuilt: false,
+            tool: None,
         });
     let prompt = form_line(&look, 0).control;
     assert!(fields[0].required && fields[0].default == FormValue::Text(""));

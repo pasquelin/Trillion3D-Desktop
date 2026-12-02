@@ -1006,18 +1006,24 @@ pub(crate) static CLOUD_FIELDS: [SampleField; 12] = [
     number_field(Label::SkyStorm, free(0.05, 2), 0.0),
 ];
 
-/// The distance in metres the objects of the scene are drawn themselves to, by default: each
-/// stage after them reaches twice as far as the one before.
+/// The distance in metres the objects of the scene are drawn themselves to, by default: the range
+/// of the first grid of the web editor (`GRID_LOADING_RANGE`, `features/compile/hlodModel.ts`);
+/// the stages of the engine's chain after them reach 512 m, then twice as far each
+/// (`LOADING_RANGE · 2^level`, the same file), as the web editor reads them (`hlodStages.ts`).
 const HLOD_REACH: f64 = 256.0;
 
-/// A stage of the HLOD named `name`, from `from` to `to` times the reach of the objects; its
-/// words are its language's ([`crate::panels::form_fields`]).
+/// The farthest an end of a stage reaches, in metres (`MAX_LOADING_RANGE`,
+/// `features/compile/loadingDistances.ts`); the nearest, the camera, where the objects start.
+const HLOD_FARTHEST: f64 = 20_000.0;
+
+/// A stage of the HLOD named `name`, from `from` to `to` times the reach of the objects, in whole
+/// metres; its words are its language's ([`crate::panels::form_fields`]).
 const fn hlod_stage(name: Label, (from, to): (f64, f64)) -> SampleField {
     (
         name,
         crate::widgets::FormKind::Span(
-            crate::widgets::NumberSpec::new(1.0, 0).within(0.0, f64::INFINITY),
-            ["", ""],
+            crate::widgets::NumberSpec::new(1.0, 0).within(0.0, HLOD_FARTHEST),
+            ["", "", ""],
         ),
         false,
         crate::widgets::FormValue::Span(from * HLOD_REACH, to * HLOD_REACH),
