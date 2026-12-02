@@ -46,7 +46,7 @@ use crate::settings::tape::{
     TapeOptions, carry_tape_setting,
 };
 use crate::settings::watch::{
-    GpuReadbackSettings, GpuWatchSettings, WatchOptions, carry_watch_setting,
+    GpuDeviceSettings, GpuReadbackSettings, GpuWatchSettings, WatchOptions, carry_watch_setting,
 };
 use crate::system::{AdapterChoice, GpuSystem};
 
@@ -84,7 +84,12 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuPoolSettings::DECL,
     GpuReadbackSettings::DECL,
     GpuWatchSettings::DECL,
+    GpuDeviceSettings::DECL,
 ];
+
+/// Fixed (format): the setting that bounds how long the threads of the module take to end after
+/// its stop: the watcher closes the device, waiting once for the work in flight.
+const STOP_WAIT: &str = "gpu.device.close_wait_ms";
 
 /// The module `gpu`: the realizations the binary holds for its platform, and the reference
 /// backend when the build takes it. Its crate of module writes the one value
@@ -463,6 +468,7 @@ impl Values {
             watch: WatchOptions {
                 readback: copy_of(context, GpuReadbackSettings::DECL),
                 watch: copy_of(context, GpuWatchSettings::DECL),
+                device: copy_of(context, GpuDeviceSettings::DECL),
             },
         }
     }
@@ -555,6 +561,7 @@ impl ModuleDefinition for GpuModule {
         declared.commands(&commands::SET);
         declared.commands(&commands::memory::SET);
         declared.resources(&GPU_RESOURCES);
+        declared.stop_wait(STOP_WAIT);
         Ok(declared)
     }
 
@@ -629,8 +636,10 @@ impl ModuleDefinition for GpuModule {
 
 /// A device open, and what its service needs: the outbox of the facts and what the count of
 /// the adapters was published as. The module alone owns the device, the state of its commands
-/// holding only a weak reference; declared first, it drops before the system that made it, on
-/// every end (a stop, a panic, the host dropped without a stop).
+/// holding only a weak reference. It drops before the system that made it on every end: at a
+/// stop, both are given to its watcher, which closes the device on its own thread, then drops the
+/// system; on any other end (a panic, the host dropped without a stop), declared first, it drops
+/// first.
 struct Live {
     device: Arc<GpuDevice>,
     system: GpuSystem,
@@ -746,9 +755,13 @@ impl RunningModule for Running {
 
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
         context.remove_resource(STATE_RESOURCE);
-        // No work is ever in flight on the device before submissions exist: it is given back
-        // here, before its system, without waiting.
-        drop(self);
+        // The device closes on its watcher, which waits for the work in flight at most
+        // `gpu.device.close_wait_ms`, then drops its system after it, and ends: the stop never
+        // waits.
+        let Self { live } = *self;
+        if let Some(Live { device, system, .. }) = live {
+            device.close_on_watcher(system);
+        }
     }
 }
 

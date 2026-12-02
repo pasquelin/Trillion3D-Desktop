@@ -1,12 +1,15 @@
 //! The settings a realization reads at the opening of a device for the parts of the layer that
-//! watch the card: the table of the rings of reading back, and the deadline of the thread that
-//! watches the counters. Each default and each bound is written once, here;
-//! `WatchOptions::max_rings` and `WatchOptions::hang_ms` are the places that apply them.
+//! watch the card: the table of the rings of reading back, the deadline and the class of the
+//! thread that watches the counters, and the wait of the closing of the device. Each default and
+//! each bound is written once, here; the methods of `WatchOptions` are the places that apply
+//! them.
 
 use core::num::NonZeroU32;
 
 use t3dd_reflect::{Reflect, value_as};
-use t3dd_settings::{SettingSetValue, Settings};
+use t3dd_settings::{FactView, SettingSetValue, SettingValue, Settings};
+use t3dd_tasks::DedicatedClass;
+use t3dd_topology::ThreadClass;
 
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
@@ -19,7 +22,7 @@ pub(crate) const HANG_MS_LOWEST: u32 = 100;
 /// value.
 pub(crate) const HANG_MS_HIGHEST: u32 = 60_000;
 
-/// The setting `gpu.watch.hang_ms`.
+/// The settings `gpu.watch.*`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
 #[reflect(name = "gpu.watch_settings", version = 1, default)]
 #[settings(domain = "gpu.watch", group = none)]
@@ -31,7 +34,52 @@ pub struct GpuWatchSettings {
               origin = "standard: the default delay of the detection of a hung GPU under Windows, two seconds; past it the system resets the driver, and one value for every platform keeps one behaviour",
               sources = "project, platform, user, session", writer = author)]
     pub hang_ms: u32,
+
+    /// The class of the thread that watches the card, among those of the scheduler: its wake
+    /// gives back a place of an image in flight.
+    #[setting(default = DedicatedClass::Prompt, machine = none,
+              origin = "reasoning: the wake serves the bound of the images in flight",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the watcher takes its class once, when the device opens"))]
+    pub thread_class: DedicatedClass,
 }
+
+/// Setting bound (gpu.device.close_wait_ms): `reasoning:` no wait at all, the native objects of
+/// a device closed with work in flight kept until the end of the process.
+pub(crate) const CLOSE_WAIT_MS_LOWEST: u32 = 0;
+/// Setting bound (gpu.device.close_wait_ms): `reasoning:` ten minutes, past which no stop of a
+/// module is held.
+pub(crate) const CLOSE_WAIT_MS_HIGHEST: u32 = 600_000;
+
+/// The setting `gpu.device.close_wait_ms`.
+#[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
+#[reflect(name = "gpu.device_settings", version = 1, default)]
+#[settings(domain = "gpu.device", group = none)]
+pub struct GpuDeviceSettings {
+    /// How long the closing of a device, off the image, waits once for each queue to reach the
+    /// last value submitted on it; past it, the card is held hung and the native objects are kept
+    /// until the end of the process, never given back under it.
+    #[reflect(range(CLOSE_WAIT_MS_LOWEST..=CLOSE_WAIT_MS_HIGHEST), unit = "ms")]
+    #[setting(default = derived(close_wait_rule, reads = ["gpu.watch.hang_ms"]),
+              origin = "reasoning: the closing waits once for the work in flight as long as a sound card may take, the deadline of a hang",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "given to the realization with the options of the opening: a change holds for the device opened next"))]
+    pub close_wait_ms: u32,
+}
+
+/// `gpu.device.close_wait_ms`: the value of `gpu.watch.hang_ms`, its default while the view
+/// does not read it.
+fn close_wait_rule(view: &FactView<'_>) -> SettingValue {
+    let hang_ms = view
+        .setting(HANG_MS_SETTING)
+        .and_then(SettingValue::as_unsigned)
+        .unwrap_or(u64::from(GpuWatchSettings::HANG_MS_DEFAULT));
+    SettingValue::Unsigned(hang_ms)
+}
+
+/// Fixed (format): the key of the deadline of a hang, which the rule of the wait of a closing
+/// reads.
+const HANG_MS_SETTING: &str = "gpu.watch.hang_ms";
 
 /// Carries a change of `gpu.watch.hang_ms` to the open `device`: at the service point of the
 /// module, once per change; the next wait of its watcher reads it.
@@ -71,6 +119,8 @@ pub struct WatchOptions {
     pub readback: GpuReadbackSettings,
     /// `gpu.watch.*`.
     pub watch: GpuWatchSettings,
+    /// `gpu.device.*`.
+    pub device: GpuDeviceSettings,
 }
 
 impl WatchOptions {
@@ -86,6 +136,27 @@ impl WatchOptions {
             GpuWatchSettings::HANG_MS_RANGE,
             self.watch.hang_ms,
         )
+    }
+
+    /// How long the closing of the device waits for the work in flight,
+    /// `gpu.device.close_wait_ms`, checked against its range: what a realization reads at the
+    /// opening for its destruction.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration: only a
+    /// code that fills these options by hand, without the registry, can give one.
+    pub fn close_wait_ms(&self) -> Result<u32, GpuError> {
+        within(
+            GpuDeviceSettings::CLOSE_WAIT_MS,
+            GpuDeviceSettings::CLOSE_WAIT_MS_RANGE,
+            self.device.close_wait_ms,
+        )
+    }
+
+    /// The class of the thread that watches the card, `gpu.watch.thread_class`.
+    pub(crate) fn thread_class(&self) -> ThreadClass {
+        self.watch.thread_class.class()
     }
 
     /// The places of the table of the rings of reading back, `gpu.readback.max_rings`, checked
@@ -135,6 +206,7 @@ mod tests {
         let outside = WatchOptions {
             watch: GpuWatchSettings {
                 hang_ms: HANG_MS_LOWEST - 1,
+                ..GpuWatchSettings::default()
             },
             ..WatchOptions::default()
         };

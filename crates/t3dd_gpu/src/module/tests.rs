@@ -2399,14 +2399,112 @@ mod objects_served {
         )?;
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
-        // The watcher of the device holds its share of the realization until the device stops
-        // it: the realization ends after it, on the thread that drops the device, here.
+        // The watcher of the device holds its share of the realization until it ends: the
+        // realization ends after the device, on the thread that drops it, the watcher's, then
+        // the system.
         host.stop_all(&mut ctx, ChangeCause::HostStop);
+        let ends = ends_in_time(&WATCHED_ENDS, 2);
+        let on = ends.first().map(|(_, thread)| *thread);
+        let on = on.ok_or("the device ended")?;
+        assert_eq!(ends, [(DEVICE_ENDED, on), (SYSTEM_ENDED, on)]);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// Fixed (test): the pause between two readings of an end not noted yet.
+    const END_PAUSE: Duration = Duration::from_millis(1);
+
+    /// The ends `log` notes, `count` of them, read until the closing wait of a device of the
+    /// default settings passed: what a watcher that closes a device notes after the stop.
+    fn ends_in_time(log: &EndLog, count: usize) -> Vec<(&'static str, std::thread::ThreadId)> {
+        let wait = WatchOptions::default()
+            .close_wait_ms()
+            .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
+        let deadline = Instant::now() + wait;
+        let mut ends = log.taken_with_threads();
+        while ends.len() < count && Instant::now() < deadline {
+            std::thread::sleep(END_PAUSE);
+            ends.extend(log.taken_with_threads());
+        }
+        ends
+    }
+
+    /// Whether the device `weak` names is closed before the closing wait of a device of the
+    /// default settings passed, read without ever holding it.
+    fn closed_in_time(weak: &Weak<GpuDevice>) -> bool {
+        let wait = WatchOptions::default()
+            .close_wait_ms()
+            .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
+        let deadline = Instant::now() + wait;
+        while weak.strong_count() > 0 && Instant::now() < deadline {
+            std::thread::sleep(END_PAUSE);
+        }
+        weak.strong_count() == 0
+    }
+
+    /// What the ends of the devices of `closed_ends_noted` and of their systems say.
+    static CLOSED_ENDS: EndLog = EndLog::new();
+
+    /// A card whose device and system note their ends in `CLOSED_ENDS`.
+    fn closed_ends_noted(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ends_noted_in(&CLOSED_ENDS)))
+    }
+
+    static CLOSED: GpuModule = GpuModule::new(&[realization(closed_ends_noted)], None);
+    static P_CLOSED: PresentModule = present(&CLOSED);
+
+    #[test]
+    fn the_watcher_closes_the_device() -> Outcome {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        let mut host = host_of(&P_CLOSED, &Start::on(Vec::new()), &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let weak = weak_device(ctx.world)?;
+        let close_wait = WatchOptions::default().close_wait_ms()?;
+        // The stop gives the device to its watcher, which closes it on its own thread, drops the
+        // system after it, and ends, within the closing wait.
+        let stopped = Instant::now();
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        let ends = ends_in_time(&CLOSED_ENDS, 2);
+        let took = stopped.elapsed();
         let here = std::thread::current().id();
-        assert_eq!(
-            WATCHED_ENDS.taken_with_threads(),
-            [(DEVICE_ENDED, here), (SYSTEM_ENDED, here)]
+        let on = ends.first().map(|(_, thread)| *thread);
+        let on = on.ok_or("the device closed within the closing wait")?;
+        assert_ne!(on, here, "not on the node of the stop");
+        assert_eq!(ends, [(DEVICE_ENDED, on), (SYSTEM_ENDED, on)]);
+        assert!(
+            took <= Duration::from_millis(u64::from(close_wait)),
+            "{took:?}"
         );
+        assert!(weak.upgrade().is_none());
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn the_watch_thread_takes_its_class() -> Outcome {
+        use t3dd_tasks::DedicatedClass;
+        use t3dd_topology::ThreadClass;
+
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        // A class no role of service takes by default.
+        let watch = GpuWatchSettings {
+            thread_class: DedicatedClass::Critical,
+            ..GpuWatchSettings::default()
+        };
+        let start = Start::on(vec![Box::new(watch)]);
+        let mut host = host_of(&P_OPENS, &start, &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let watcher = scheduler
+            .thread_list()
+            .into_iter()
+            .find(|thread| thread.name.starts_with("t3dd-gpu-watch"))
+            .ok_or("the watcher is a thread of the scheduler")?;
+        assert_eq!(watcher.requested, ThreadClass::Critical);
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
         scheduler.stop();
         Ok(())
     }
@@ -2532,7 +2630,11 @@ mod objects_served {
         let mut ctx = installed(&mut host, &mut world)?;
         let weak = weak_device(ctx.world)?;
         host.stop_all(&mut ctx, ChangeCause::HostStop);
-        assert_eq!(ENDS.taken(), ended, "at the stop");
+        let at_stop: Vec<&str> = ends_in_time(&ENDS, ended.len())
+            .into_iter()
+            .map(|(what, _)| what)
+            .collect();
+        assert_eq!(at_stop, ended, "at the stop");
         assert!(weak.upgrade().is_none());
         // A panic at the service point: the module dropped, then its state taken out.
         let mut host = host_of(&P_ENDING, &Start::on(Vec::new()), &scheduler, &commands)?;
@@ -2871,7 +2973,7 @@ mod objects_served {
         assert_eq!(got.views, vec![view.raw().index()]);
         assert!(alone(&weak), "after {GET}");
         host.stop_all(&mut ctx, ChangeCause::HostStop);
-        assert!(weak.upgrade().is_none());
+        assert!(closed_in_time(&weak), "closed by its watcher");
         scheduler.stop();
         Ok(())
     }

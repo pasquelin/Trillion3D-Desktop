@@ -4,6 +4,11 @@
 //! service point armed it, and wakes each handle `arm_wake` armed on it. It is the one part of
 //! the device that calls the realization from another thread: the device stops it, and waits
 //! for its end, before the realization drops.
+//!
+//! **The closing.** The stop of the module gives the watcher the last share of the device: the
+//! watcher closes it on its own thread (the realization waits there for the work in flight, at
+//! most `gpu.device.close_wait_ms`), then ends, its share of the realization given back last.
+//! On the watcher's own thread, the part that watches never waits for its own end.
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
@@ -17,6 +22,7 @@ use t3dd_module::ServiceRequester;
 use t3dd_tasks::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, TaskError,
 };
+use t3dd_topology::ThreadClass;
 
 use crate::backend::DeviceBackend;
 use crate::backend::objects::{NativeQueue, NativeWait};
@@ -24,6 +30,7 @@ use crate::backend::submit::WaitOutcome;
 use crate::device::GpuDevice;
 use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
+use crate::system::GpuSystem;
 
 /// Fixed (format): the name of the thread that watches a device, `t3dd-gpu-watch-<n>`.
 const WATCH_THREAD: &str = "t3dd-gpu-watch";
@@ -60,6 +67,16 @@ struct WatchShared {
     watcher: OnceLock<Thread>,
     /// The thread that drops the device and waits for the end of the watcher.
     closer: OnceLock<Thread>,
+    /// The last share of the device and its system, given by the stop of the module for the
+    /// watcher to close: one place.
+    closing: BoundedQueue<Closing>,
+}
+
+/// A device given to its watcher to close, and the system that made it: dropped in this order,
+/// the device first.
+struct Closing {
+    device: Arc<GpuDevice>,
+    system: GpuSystem,
 }
 
 impl WatchShared {
@@ -79,6 +96,22 @@ impl WatchShared {
     fn served(&self) -> bool {
         self.started.load(Ordering::SeqCst) && !self.done.load(Ordering::SeqCst)
     }
+
+    /// Whether the current thread is the watcher, whose identity its body notes as it starts.
+    fn on_watcher(&self) -> bool {
+        self.watcher
+            .get()
+            .is_some_and(|watcher| watcher.id() == thread::current().id())
+    }
+
+    /// Closes the device the stop of the module gave, if one waits: on the watcher's thread, as
+    /// it ends; or on the stop's, when the watcher ended before it took it. Its system, which
+    /// whoever closes drops after the last share of the realization.
+    fn close_given(&self) -> Option<GpuSystem> {
+        let Closing { device, system } = self.closing.pop()?;
+        drop(device);
+        Some(system)
+    }
 }
 
 /// The part of a device that watches its counters. Declared above the realization in the
@@ -88,12 +121,15 @@ pub(crate) struct DeviceWatch {
     shared: Arc<WatchShared>,
     /// The watcher, once the module started it; none for a device opened outside a module.
     thread: OnceLock<DedicatedThread>,
+    /// The class the watcher takes, `gpu.watch.thread_class`.
+    class: ThreadClass,
 }
 
 impl DeviceWatch {
     /// The part of a device of `natives` native queues, whose box takes `wakes` handles armed
-    /// at once, its watcher waiting at most `hang_ms` each time. Everything is reserved here.
-    pub(crate) fn new(natives: u32, wakes: NonZeroUsize, hang_ms: u32) -> Self {
+    /// at once, its watcher of class `class` waiting at most `hang_ms` each time. Everything is
+    /// reserved here.
+    pub(crate) fn new(natives: u32, wakes: NonZeroUsize, hang_ms: u32, class: ThreadClass) -> Self {
         let atomics = || {
             (0..natives)
                 .map(|_| AtomicU64::new(0))
@@ -111,8 +147,10 @@ impl DeviceWatch {
                 done: AtomicBool::new(false),
                 watcher: OnceLock::new(),
                 closer: OnceLock::new(),
+                closing: BoundedQueue::new(NonZeroUsize::MIN),
             }),
             thread: OnceLock::new(),
+            class,
         }
     }
 
@@ -130,6 +168,11 @@ impl Drop for DeviceWatch {
         };
         self.shared.stop.store(true, Ordering::SeqCst);
         thread.request_stop();
+        if self.shared.on_watcher() {
+            // The watcher closes the device: it ends once this drop returns, never waiting for
+            // itself.
+            return;
+        }
         if let Some(watcher) = self.shared.watcher.get() {
             watcher.unpark();
         }
@@ -145,8 +188,9 @@ impl Drop for DeviceWatch {
     }
 }
 
-/// What ends the watcher, even by a panic: its share of the realization given back first, then
-/// its end told to the thread that waits for it.
+/// What ends the watcher, even by a panic: the device the stop gave closed first, then its share
+/// of the realization given back, the last one, then the system of the device, then its end told
+/// to the thread that waits for it.
 struct Ending {
     backend: Option<Arc<dyn DeviceBackend>>,
     shared: Arc<WatchShared>,
@@ -154,7 +198,9 @@ struct Ending {
 
 impl Drop for Ending {
     fn drop(&mut self) {
+        let system = self.shared.close_given();
         drop(self.backend.take());
+        drop(system);
         self.shared.done.store(true, Ordering::SeqCst);
         // SeqCst: see the drop of `DeviceWatch`.
         fence(Ordering::SeqCst);
@@ -166,8 +212,9 @@ impl Drop for Ending {
 
 impl GpuDevice {
     /// Starts the watcher of the device by `spawn` (the opener of the module, or a scheduler in
-    /// the tests), as the dedicated thread `t3dd-gpu-watch-<index>`, of role `Service`, asleep
-    /// most of the time. Once only; a second call does nothing. Off the frame.
+    /// the tests), as the dedicated thread `t3dd-gpu-watch-<index>`, of role `Service` and of the
+    /// class `gpu.watch.thread_class`, asleep most of the time. Once only; a second call does
+    /// nothing. Off the frame.
     ///
     /// # Errors
     ///
@@ -187,7 +234,7 @@ impl GpuDevice {
         let spec = DedicatedSpec {
             name: WATCH_THREAD,
             role: DedicatedRole::Service,
-            class: None,
+            class: Some(self.watch.class),
             stack_bytes: None,
             occupancy: CoreOccupancy::Sleeping,
         };
@@ -206,6 +253,39 @@ impl GpuDevice {
         let _ = self.watch.thread.set(thread);
         self.watch.shared.started.store(true, Ordering::SeqCst);
         Ok(())
+    }
+
+    /// Gives the last share of the device and `system`, which made it, to its watcher, which
+    /// closes the device on its own thread, drops the system after it, then ends: what the stop
+    /// of the module calls, so that the wait of the closing never holds the node of the stop. A
+    /// device whose watcher does not serve closes here, its system after it. Off the frame.
+    pub(crate) fn close_on_watcher(self: Arc<Self>, system: GpuSystem) {
+        let shared = Arc::clone(&self.watch.shared);
+        let Some(thread) = self.watch.thread.get().filter(|_| shared.served()) else {
+            drop(self);
+            return drop(system);
+        };
+        thread.request_stop();
+        let closing = Closing {
+            device: self,
+            system,
+        };
+        if let Err(Closing { device, system }) = shared.closing.push(closing) {
+            // One place, and the stop gives the device once: never.
+            drop(device);
+            return drop(system);
+        }
+        // SeqCst: the device pushed before the stop the watcher reads, then takes it.
+        shared.stop.store(true, Ordering::SeqCst);
+        if let Some(watcher) = shared.watcher.get() {
+            watcher.unpark();
+        }
+        // SeqCst: the watcher writes `done` after it took what waits; read after the push, one
+        // of the two sees the other, and a watcher ended before it took the device leaves it here.
+        fence(Ordering::SeqCst);
+        if shared.done.load(Ordering::SeqCst) {
+            drop(shared.close_given());
+        }
     }
 
     /// Wakes `wake` once the GPU reached `point`: at once when it is reached already, or when

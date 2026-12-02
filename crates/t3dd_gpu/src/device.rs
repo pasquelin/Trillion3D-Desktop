@@ -78,7 +78,12 @@ impl GpuDevice {
             )?,
             image: ImageWork::new(&options.tapes, natives)?,
             background,
-            watch: DeviceWatch::new(natives, wakes, options.watch.hang_ms()?),
+            watch: DeviceWatch::new(
+                natives,
+                wakes,
+                options.watch.hang_ms()?,
+                options.watch.thread_class(),
+            ),
             capabilities,
             backend: Arc::from(backend),
         })
