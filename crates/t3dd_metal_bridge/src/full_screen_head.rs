@@ -177,6 +177,15 @@ struct BarValues {
     ignores_mouse: bool,
 }
 
+#[cfg(target_os = "macos")]
+impl BarValues {
+    /// A bar hidden, ignoring the mouse: as a call leaves it.
+    const HIDDEN: BarValues = BarValues {
+        hidden: true,
+        ignores_mouse: true,
+    };
+}
+
 /// Reads what the band of the menu bar of `window` is made of; writes nothing.
 ///
 /// A view without a window, a window without a screen, and a view of UIKit give zeros. Refused: a
@@ -586,7 +595,7 @@ fn hold_on<S: HeadSide>(
     // The bar found to hide (all but the bar held, already hidden), with its values from before;
     // the bar to keep once the call holds (all but the bar held).
     let to_hide = read
-        .filter(|read| held_bar != HeldBar::Same || !(read.hidden && read.ignores_mouse))
+        .filter(|read| held_bar != HeldBar::Same || *read != BarValues::HIDDEN)
         .map(|read| before_of(read, held_bar));
     let to_keep = to_hide.filter(|_| held_bar != HeldBar::Same);
 
@@ -957,12 +966,6 @@ mod tests {
         ignores_mouse: false,
     };
 
-    /// A bar hidden, ignoring the mouse: as a call leaves it.
-    const HIDDEN: BarValues = BarValues {
-        hidden: true,
-        ignores_mouse: true,
-    };
-
     /// The bar the head holds, rebuilt by AppKit (window and content view new), shown before the
     /// head hid it.
     const REBUILT: HeldBar = HeldBar::Other {
@@ -1111,7 +1114,7 @@ mod tests {
 
         fn hide_bar(&mut self) {
             self.steps.push(Step::BarHidden);
-            self.set_read(HIDDEN);
+            self.set_read(BarValues::HIDDEN);
         }
 
         fn unhide_bar(&mut self, before: BarValues) {
@@ -1334,7 +1337,7 @@ mod tests {
                 same_content: false,
                 before: SHOWN,
             },
-            HIDDEN,
+            BarValues::HIDDEN,
             BarValues {
                 hidden: true,
                 ignores_mouse: false,
@@ -1348,7 +1351,7 @@ mod tests {
                 same_content: true,
                 before: SHOWN,
             },
-            HIDDEN,
+            BarValues::HIDDEN,
             BarValues {
                 hidden: false,
                 ignores_mouse: true,

@@ -1993,10 +1993,10 @@ mod apple {
         let buttons = made_buttons(&made.appkit, side)?;
         let (_, bar, _) = held(answer)?;
         let hidden = bar == BarState::Hidden;
-        let swapped = match (&before, replaced && hidden) {
-            (Some((window, content)), true) => Some(ContentReplaced::new(window, content, session)),
-            _ => None,
-        };
+        let swapped = before
+            .as_ref()
+            .filter(|_| replaced && hidden)
+            .map(|(window, content)| ContentReplaced::new(window, content, session));
         if let Some(swapped) = &swapped {
             let (_, again, wrote) = held(session.hold(made, &mut head)?)?;
             check(again == BarState::Hidden && wrote, || {
