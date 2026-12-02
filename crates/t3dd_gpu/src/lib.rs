@@ -28,6 +28,8 @@
 mod backend;
 mod binding;
 mod commands;
+#[cfg(feature = "conformance")]
+pub mod conformance;
 mod device;
 mod encode;
 mod facts;

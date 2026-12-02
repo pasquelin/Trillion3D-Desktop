@@ -27,6 +27,11 @@ public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect",
 # integration on a machine without a graphics card; a shipped game never takes it, and without
 # this option its code is not compiled.
 reference-backend = []
+# The conformance suite (`t3dd_gpu::conformance`): the same tapes played on a realization and on
+# the reference backend, their results compared by footprint. Only the tests of the
+# realizations turn it on; it takes the reference backend, its point of comparison, and a
+# shipped game never has it, so that it weighs nothing in its binary.
+conformance = ["reference-backend"]
 
 [dependencies]
 # The handles, the codes of the refusals, the profile of the host.
