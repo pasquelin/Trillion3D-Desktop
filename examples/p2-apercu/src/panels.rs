@@ -21,7 +21,7 @@ use crate::session::{PanelId, Session};
 use crate::swarm::{self, EntityKind, Seen};
 use crate::text::Style;
 use crate::theme;
-use crate::ui::{Fold, Hit, LibraryPlace, Paint, Rect, Tool};
+use crate::ui::{Fold, Hit, LibraryPlace, LibraryView, Paint, Rect, Tool};
 use crate::widgets::{
     Answer, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar, Button, ButtonKind,
     ButtonState, Catalog, Column, ColumnHead, FACETS, Facet, FoldShown, FormField, FormKind,
@@ -1943,13 +1943,10 @@ pub(crate) fn library_templates(
     searched: &str,
     language: Language,
 ) -> ([TileSpec<'static>; NEW_TILES_MOST], usize) {
+    let templates = library_found(kind, searched, language);
     let kind = &NEW_KINDS[kind.min(LIBRARY_KIND_COUNT - 1)];
     let (icon, tint) = (kind.icon, kind.tint);
-    let mut found = kind
-        .templates
-        .iter()
-        .map(|label| label.text(language))
-        .filter(|name| holds(name, searched));
+    let mut found = templates.map(|(_, name)| name);
     let mut count = 0;
     let specs = std::array::from_fn(|_| {
         let title = found.next().inspect(|_| count += 1).unwrap_or("");
@@ -1962,6 +1959,44 @@ pub(crate) fn library_templates(
     (specs, count)
 }
 
+/// The templates of the kind `kind` whose name holds `searched`, in the order of their tiles: each
+/// its rank among the templates of its kind, and its name in `language`.
+fn library_found(
+    kind: usize,
+    searched: &str,
+    language: Language,
+) -> impl Iterator<Item = (usize, &'static str)> + '_ {
+    NEW_KINDS[kind.min(LIBRARY_KIND_COUNT - 1)]
+        .templates
+        .iter()
+        .map(move |label| label.text(language))
+        .enumerate()
+        .filter(move |(_, name)| holds(name, searched))
+}
+
+/// The tile of the template `view` has chosen among those `searched` shows, if it shows it: what
+/// its tiles mark, and what a click on them starts from.
+pub(crate) fn library_tile(
+    view: &LibraryView,
+    searched: &str,
+    language: Language,
+) -> Option<usize> {
+    let template = view.template?;
+    library_found(view.kind, searched, language).position(|(rank, _)| rank == template)
+}
+
+/// The template of the tile `tile` among those `searched` shows of the kind `view` looks at: the
+/// one a click on the tiles chose.
+pub(crate) fn library_template(
+    view: &LibraryView,
+    tile: Option<usize>,
+    (searched, language): (&str, Language),
+) -> Option<usize> {
+    library_found(view.kind, searched, language)
+        .nth(tile?)
+        .map(|(rank, _)| rank)
+}
+
 /// What the search of `panel` holds, as `editor` keeps it: nothing for a panel without one.
 pub(crate) fn searched(editor: &crate::session::Editor, panel: PanelId) -> &str {
     crate::ui::search_of(panel)
@@ -1969,9 +2004,12 @@ pub(crate) fn searched(editor: &crate::session::Editor, panel: PanelId) -> &str 
         .map_or("", String::as_str)
 }
 
-/// What the search of the library of the band holds.
-pub(crate) fn library_searched(session: &Session) -> &str {
-    searched(&session.editor, PanelId::Library)
+/// What the search of the library at `place` holds: the band's, its search; the welcome's has none.
+pub(crate) fn library_searched(session: &Session, place: LibraryPlace) -> &str {
+    match place {
+        LibraryPlace::Band => searched(&session.editor, PanelId::Library),
+        LibraryPlace::Start => "",
+    }
 }
 
 /// Paints the library at `rect` (§7.4): in its head, its title, the search of the templates, the
@@ -1989,7 +2027,8 @@ pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
         paint.search(Rect::new(x, y, search, control), place);
     }
     let area = Rect::new(body.x, body.y, body.width, body.height - inset);
-    library_browser(paint, area, (LibraryPlace::Band, library_searched(session)));
+    let place = LibraryPlace::Band;
+    library_browser(paint, area, (place, library_searched(session, place)));
 }
 
 /// Paints the library shown at `place` in `area`, its templates those whose name holds `searched`:
@@ -2056,6 +2095,8 @@ pub(crate) fn library_browser(
         );
     } else {
         paint.note(tiles, Hit::LibraryTiles(place));
+        let view = paint.inputs.library_at_mut(place);
+        view.tiles.chosen = library_tile(view, searched, language);
         paint.inputs.library_at(place).tiles.draw(
             paint.canvas,
             (paint.text, &look),
@@ -2064,11 +2105,7 @@ pub(crate) fn library_browser(
             None,
         );
     }
-    let chosen = paint
-        .inputs
-        .library_at(place)
-        .tiles
-        .chosen
+    let chosen = library_tile(paint.inputs.library_at(place), searched, language)
         .and_then(|index| specs[..count].get(index));
     if !shows_preview {
         return;
@@ -6179,6 +6216,35 @@ mod tests {
         assert_eq!(bench.rows.count(), 2, "the name given alone holds « et »");
         bench.paint(panel);
         assert_eq!(bench.session.swarm.visits, again);
+    }
+
+    /// The template chosen in a library stays the one chosen whatever its search shows: its tile
+    /// is where the search puts it, none when the search hides it, and a click on a tile chooses
+    /// the template of that tile.
+    #[test]
+    fn a_search_of_the_library_never_makes_another_template_chosen() {
+        let language = Language::French;
+        let kind = (0..LIBRARY_KIND_COUNT)
+            .find(|kind| NEW_KINDS[*kind].templates.len() > 2)
+            .unwrap_or(0);
+        let templates = &NEW_KINDS[kind].templates;
+        assert!(templates.len() > 2, "a kind with three templates");
+        let view = LibraryView {
+            kind,
+            template: Some(2),
+            ..LibraryView::default()
+        };
+        assert_eq!(library_tile(&view, "", language), Some(2));
+        let name = templates[2].text(language);
+        let alone = library_found(kind, name, language).count();
+        let tile = library_tile(&view, name, language);
+        let shown = tile.is_some_and(|tile| tile < alone);
+        assert!(shown, "shown, where the search puts it");
+        assert_eq!(library_template(&view, tile, (name, language)), Some(2));
+        assert_eq!(library_tile(&view, "zzzz", language), None, "hidden");
+        let first = templates[0].text(language);
+        let shown = library_tile(&view, first, language);
+        assert!(shown.is_none() || library_template(&view, shown, (first, language)) == Some(2));
     }
 
     #[test]

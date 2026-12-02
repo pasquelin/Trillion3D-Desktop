@@ -386,12 +386,15 @@ pub(crate) enum LibraryPlace {
 }
 
 /// What a library shown looks at: its list of kinds, the kind chosen (by its place in the kinds of
-/// a new document), its tiles of templates and the one chosen.
+/// a new document), its tiles of templates, and the template chosen by its rank among those of its
+/// kind: a search that shows other tiles never makes another chosen. The tiles mark the tile of
+/// that template when it is shown ([`crate::panels::library_tile`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct LibraryView {
     pub(crate) kinds: widgets::NavList,
     pub(crate) kind: usize,
     pub(crate) tiles: widgets::Tiles,
+    pub(crate) template: Option<usize>,
 }
 
 impl LibraryView {
@@ -399,7 +402,9 @@ impl LibraryView {
     /// from already chosen, as what a project with nothing open most often wants.
     pub(crate) fn scenes() -> Self {
         let mut view = Self::default();
-        view.tiles.chosen = Some(crate::sample_data::NEW_KINDS[view.kind].first);
+        let first = crate::sample_data::NEW_KINDS[view.kind].first;
+        view.template = Some(first);
+        view.tiles.chosen = Some(first);
         view
     }
 }

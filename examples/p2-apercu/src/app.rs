@@ -3203,11 +3203,8 @@ impl Running {
     /// The count of the templates the library at `place` shows: those of its kind chosen, whose
     /// name holds its search (the centre's has none).
     fn library_count(&self, place: crate::ui::LibraryPlace) -> usize {
-        let searched = match place {
-            crate::ui::LibraryPlace::Band => panels::library_searched(&self.session),
-            crate::ui::LibraryPlace::Start => "",
-        };
         let kind = self.inputs.library_at(place).kind;
+        let searched = panels::library_searched(&self.session, place);
         panels::library_templates(kind, searched, self.language).1
     }
 
@@ -4481,6 +4478,7 @@ impl Running {
                 {
                     // Another kind: its templates, none chosen.
                     view.kind = index;
+                    view.template = None;
                     view.tiles.chosen = None;
                 }
                 self.layer_stale = true;
@@ -4491,12 +4489,19 @@ impl Running {
                 let count = self.library_count(place);
                 let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
                 let look = self.inputs.look;
-                let _ = self.inputs.library_at_mut(place).tiles.event(
+                let found = (
+                    panels::library_searched(&self.session, place),
+                    self.language,
+                );
+                let view = self.inputs.library_at_mut(place);
+                view.tiles.chosen = panels::library_tile(view, found.0, found.1);
+                let _ = view.tiles.event(
                     event,
                     (&self.text, &look),
                     (rect, 0),
                     (widgets::TileLay::Grid(side), count),
                 );
+                view.template = panels::library_template(view, view.tiles.chosen, found);
                 self.layer_stale = true;
                 self.woken = true;
                 return true;
