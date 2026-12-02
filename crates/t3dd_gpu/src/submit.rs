@@ -2109,9 +2109,14 @@ pub(crate) mod tests {
 
     /// A tape of the main queue that fills the two words of `to` with `value`.
     fn fill_tape(device: &GpuDevice, to: BufferId, value: u32) -> CommandTape {
+        fill_tape_on(device, QueueRole::Main, to, value)
+    }
+
+    /// A tape of the queue of `role` that fills the two words of `to` with `value`.
+    fn fill_tape_on(device: &GpuDevice, role: QueueRole, to: BufferId, value: u32) -> CommandTape {
         let header = PassHeader {
             pass: 1,
-            queue: QueueRole::Main,
+            queue: role,
             region: PassRegion::without(),
             accesses: &[],
         };
@@ -2284,6 +2289,63 @@ pub(crate) mod tests {
         );
         assert_eq!(words(&device, to), [0, 0], "its batch discarded");
         assert_eq!(device.background_pending(QueueRole::Main), 0);
+    }
+
+    /// A background batch in flight on another queue than that of the images is held by no
+    /// case of theirs: deposited on the copy queue under its token held, it waits while, image
+    /// after image, every image case of that queue is taken at once and given back, as the
+    /// pools of an image are reset, and an image runs on the main queue; the token given back,
+    /// it runs its own words.
+    #[test]
+    fn background_batch_survives_frame_pool_reset() {
+        let options = DeviceOptions::default();
+        let images_in_flight = options.objects.flight.images_in_flight_capacity;
+        let image_cases = images_in_flight.saturating_mul(options.tapes.pools.max_per_queue);
+        let (device, mut images) = opened();
+        let copy = device.queues().native(QueueRole::Copy);
+        assert_ne!(
+            copy,
+            main_of(&device),
+            "the copies have a queue of their own"
+        );
+        let (last, each) = (buffer(&device, 1), buffer(&device, 2));
+        let (to, passing) = (buffer(&device, 2), buffer(&device, 2));
+        let fill = fill_tape_on(&device, QueueRole::Copy, to, 9);
+        reference(&device).hold_token(copy, true);
+        let queued = device
+            .submit_background(QueueRole::Copy, &[&fill], &[], None)
+            .unwrap_or_else(|error| panic!("a background submission: {error}"));
+        assert_eq!(state_of(&device, queued), Ok(BackgroundState::Pending));
+        let transit = fill_tape_on(&device, QueueRole::Copy, passing, 1);
+        for region in 0..images_in_flight {
+            let mut taken = BatchList::with_capacity(widen(image_cases));
+            for _ in 0..image_cases {
+                let mut batch = NativeBatch::empty(BatchKind::Image, copy);
+                let report =
+                    reference(&device).encode(&[&transit], &device.handles(), 0, &mut batch);
+                assert_eq!(
+                    report.refused, None,
+                    "every image case of the copy queue is free"
+                );
+                assert!(taken.push(batch).is_ok());
+            }
+            assert_eq!(reference(&device).discard(&mut taken), Ok(()));
+            run_image(&device, &mut images, region, 1, (last, each));
+        }
+        assert_eq!(state_of(&device, queued), Ok(BackgroundState::Pending));
+        assert_eq!(words(&device, to), [0, 0], "still in flight");
+        reference(&device).hold_token(copy, false);
+        service_point(&device);
+        let Ok(BackgroundState::Submitted(point)) = state_of(&device, queued) else {
+            panic!("submitted at the service point");
+        };
+        assert_eq!(point.role, QueueRole::Copy);
+        assert_eq!(words(&device, to), [9, 9], "it ran its own words");
+        assert_eq!(
+            words(&device, passing),
+            [0, 0],
+            "no image batch of the copy queue ran"
+        );
     }
 
     #[test]
