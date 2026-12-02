@@ -215,6 +215,29 @@ impl FloorMap {
         }
     }
 
+    /// The space on the screen at each end of a line of the floor across `across` and along
+    /// `along` (as [`Self::spaces`]) to the nearer line of its cell, of either way: the smaller of
+    /// the space to its neighbours across and of the space to the lines that cross it `step`
+    /// metres along. A cell reads as one only as wide as its narrower side: a size whose lines
+    /// stand apart one way while they crowd the other shows neither way, never as a hatching.
+    fn cell_spaces(
+        &self,
+        (across, along): (Vec3, Vec3),
+        (at, step): (f32, f32),
+        ends: (Vec3, Vec3),
+        seen: (ScreenPoint, ScreenPoint),
+    ) -> Option<(f32, f32)> {
+        let own = self.spaces(across, (at, step), ends, seen)?;
+        let crossing = |end: Vec3, point: ScreenPoint, own: f32| {
+            self.spaces(along, (along.dot(end), step), (end, end), (point, point))
+                .map_or(own, |spaces| spaces.0.min(own))
+        };
+        Some((
+            crossing(ends.0, seen.0, own.0),
+            crossing(ends.1, seen.1, own.1),
+        ))
+    }
+
     /// The space on the screen at each end of the line of [`Self::spaces`] to the line `next`
     /// metres across from it; none when that one is not before the eye there.
     fn space_to(
@@ -1717,9 +1740,10 @@ impl Scene {
         // Where it has faded to the faintest drawn: near the start of its smooth step, whose
         // opacity there is three times the square of the share.
         let faint = limits.1 + (GRID_FAINTEST / SMOOTH_STEP.0).sqrt() * (limits.0 - limits.1);
+        let ways = (family.across, family.along);
         let spaced = look
             .spaced
-            .then(|| map.spaces(family.across, (at, step), ends, seen))
+            .then(|| map.cell_spaces(ways, (at, step), ends, seen))
             .flatten();
         let (shares, spaces) = match spaced {
             Some(spaces) => (shares_apart(spaces.0, spaces.1, faint)?, spaces),
@@ -1744,7 +1768,7 @@ impl Scene {
         };
         let brighter = if look.finer {
             let finer = (at, step / GRID_MAJOR as f32);
-            map.spaces(family.across, finer, ends, seen)
+            map.cell_spaces(ways, finer, ends, seen)
                 .map_or(Fade::WHOLE, fade_of)
         } else {
             Fade::GONE
@@ -3060,6 +3084,118 @@ mod tests {
                 }
             }
             assert!(rows > 0, "{name}: some rows of the floor are near");
+        }
+    }
+
+    /// How much of a square of `side` pixels at `x`, `y` of the floor `floor` over `ground` is
+    /// inked, and the share of the edges of its ink that run another way than most (more than
+    /// [`OTHER_WAY`] from the main way, read from the tensor of their structure): near none for
+    /// lines all parallel (a hatching), much for lines of two ways crossing.
+    fn hatching(floor: &Canvas, ground: &Canvas, (x, y, side): (i64, i64, i64)) -> (f32, f32) {
+        let ink = |x: i64, y: i64| -> f32 {
+            match (floor.pixel(x, y), ground.pixel(x, y)) {
+                (Some(drawn), Some(under)) => (0..3)
+                    .map(|k| f32::from(drawn[k]) - f32::from(under[k]))
+                    .sum::<f32>()
+                    .abs(),
+                _ => 0.0,
+            }
+        };
+        let (mut inked, mut xx, mut yy, mut xy) = (0, 0.0_f32, 0.0_f32, 0.0_f32);
+        let mut ways = Vec::new();
+        for row in y..y + side {
+            for column in x..x + side {
+                inked += usize::from(inked_at(floor, ground, column, row));
+                // Each edge of ink counted once whatever its contrast: a faint line weighs as
+                // much as a bright one.
+                let gx = ink(column + 1, row) - ink(column - 1, row);
+                let gy = ink(column, row + 1) - ink(column, row - 1);
+                let length = gx.hypot(gy);
+                if length > 0.0 {
+                    let (gx, gy) = (gx / length, gy / length);
+                    (xx, yy, xy) = (xx + gx * gx, yy + gy * gy, xy + gx * gy);
+                    ways.push(gy.atan2(gx));
+                }
+            }
+        }
+        let main = (2.0 * xy).atan2(xx - yy) * HALF;
+        let apart = |way: f32| {
+            let turn = (way - main).rem_euclid(std::f32::consts::PI);
+            turn.min(std::f32::consts::PI - turn)
+        };
+        let other = ways.iter().filter(|way| apart(**way) > OTHER_WAY).count();
+        (
+            inked as f32 / (side * side) as f32,
+            other as f32 / ways.len().max(1) as f32,
+        )
+    }
+
+    /// An edge of ink turned more than this from the main way of a square runs another way.
+    const OTHER_WAY: f32 = std::f32::consts::PI / 6.0;
+
+    fn inked_at(floor: &Canvas, ground: &Canvas, x: i64, y: i64) -> bool {
+        inked(floor.pixel(x, y), ground.pixel(x, y))
+    }
+
+    #[test]
+    fn a_size_of_cells_shows_only_when_its_cells_read_as_cells_both_ways_never_as_a_hatching() {
+        // The maintainer's view: the camera high over the floor, looking down aslant, the near
+        // floor at the bottom of the view; there a smaller size of cells came in one way only,
+        // its lines across crowded on the screen while those along stood apart: a hatching.
+        let view = Viewport {
+            left: 0,
+            top: 0,
+            width: 2160,
+            height: 1720,
+        };
+        let scale = 2.0;
+        let cameras = [
+            (5.6, 0.84, 12.7),
+            (0.82, 0.6, 6.0),
+            (2.4, 0.45, 9.0),
+            (4.0, 1.0, 3.0),
+        ];
+        let side = (FLOOR_FADE.0 * scale) as i64 * 2;
+        for (yaw, pitch, distance) in cameras {
+            let camera = Camera {
+                yaw,
+                pitch,
+                distance,
+                target: TARGET,
+            };
+            let (floor, ground) = floor_and_ground(&camera, view, scale);
+            let height = (camera.eye().y - AXIS_LIFT).abs();
+            let reach = tan_f32(FIELD_OF_VIEW * HALF);
+            let mut dense = 0;
+            for y in (view.top + 1..view.bottom() - side - 1).step_by(side as usize) {
+                // Only where the floor is seen well from above (no farther ahead than half the
+                // reach of the other tests), not towards the horizon, where its cells flatten
+                // into slivers whose lines across stand closer than those along by nature.
+                let up = 1.0 - (y as f32 + HALF) / view.height as f32 * 2.0;
+                let ray = camera.rotation().rotate(Vec3::new(0.0, up * reach, -1.0));
+                let ahead = (AXIS_LIFT - camera.eye().y) / ray.y;
+                if !(ahead > 0.0 && ahead < height * SEEN_FROM_ABOVE * HALF) {
+                    continue;
+                }
+                for x in (view.left + 1..view.right() - side - 1).step_by(side as usize) {
+                    let (inked, other) = hatching(&floor, &ground, (x, y, side));
+                    // A square of lines one cell of the smallest size shown apart at most is
+                    // inked by a sixth at least; its lines must cross: a good share of its
+                    // edges run the other way.
+                    if inked >= 1.0 / 6.0 {
+                        dense += 1;
+                        assert!(
+                            other >= 0.3,
+                            "{yaw}, {pitch}, {distance}: a hatching at {x}, {y} ({inked}, \
+                             {other})"
+                        );
+                    }
+                }
+            }
+            assert!(
+                dense > 0,
+                "{yaw}, {pitch}, {distance}: some squares are dense"
+            );
         }
     }
 
