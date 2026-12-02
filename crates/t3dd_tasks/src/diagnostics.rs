@@ -244,9 +244,8 @@ impl TaskSignals {
     /// `give_back_worker_stacks` once written. None while another pump writes the ones it
     /// took: they wait for the next call.
     pub(crate) fn take_worker_stacks(&self) -> Option<Vec<WorkerStack>> {
-        let mut taken = lock(&self.spare_worker_stacks).take()?;
-        core::mem::swap(&mut taken, &mut *lock(&self.worker_stacks));
-        Some(taken)
+        let spare = lock(&self.spare_worker_stacks).take()?;
+        Some(core::mem::replace(&mut *lock(&self.worker_stacks), spare))
     }
 
     /// The list `take_worker_stacks` gave, written: emptied, it is the spare list again.

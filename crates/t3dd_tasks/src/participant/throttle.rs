@@ -432,12 +432,15 @@ impl Throttle {
     pub(crate) fn configure(&self, shared: &Shared, config: ThrottleConfig) {
         *lock(&self.settings) = config;
         self.set_rhythm(&config);
-        let uncalibrated = {
+        // Asked or taken, the loop is left to the worker that will take it or takes it. The word
+        // is read first: a worker that settles it stored its reference before, so a settled word
+        // read here shows that reference too, and the loop is never calibrated twice.
+        let settled = self.length.load(Ordering::Acquire) == LENGTH_SETTLED;
+        let uncalibrated = settled && {
             let state = lock(&self.state);
             state.reference.is_none() && state.blocked != Some(ProbeBlocked::ClockTooCoarse)
         };
-        // Asked or taken, the loop is left to the worker that will take it or takes it.
-        if uncalibrated && self.length.load(Ordering::Acquire) == LENGTH_SETTLED {
+        if uncalibrated {
             if shared.calibration_roles.load(Ordering::Acquire) == 0 {
                 self.calibrate_length(shared);
                 self.reserve_places();
