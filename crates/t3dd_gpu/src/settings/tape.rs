@@ -4,12 +4,15 @@
 //! default and each bound is written once, here; `TapeOptions::sizes` is the one place that
 //! applies them, at the opening.
 
+use core::num::NonZeroU32;
+use core::ops::RangeInclusive;
+
 use t3dd_base::{BuildSetting, build_setting};
 use t3dd_reflect::Reflect;
-use t3dd_settings::{FactView, SettingValue, Settings};
+use t3dd_settings::{FactView, SettingRef, SettingValue, Settings};
 
 use crate::model::error::GpuError;
-use crate::settings::memory::{GpuFlightSettings, PERMILLE, within};
+use crate::settings::memory::{GpuFlightSettings, PERMILLE, setting_key, within};
 use crate::tape::format::TYPICAL_COMMAND_WORDS;
 
 /// Fixed (format): the bytes of one word of a tape.
@@ -47,6 +50,22 @@ pub(crate) const MIN_BLOCK_HIGHEST: u32 = 16_777_216;
 pub(crate) const KEPT_TAPES_LOWEST: u32 = 0;
 /// Setting bound (gpu.kept.max_tapes): the most tapes kept.
 pub(crate) const KEPT_TAPES_HIGHEST: u32 = 65_536;
+/// Setting bound (gpu.pools.spare): one spare reserve a family at least.
+pub(crate) const POOL_SPARE_LOWEST: u32 = 1;
+/// Setting bound (gpu.pools.spare): the most spare reserves of a family.
+pub(crate) const POOL_SPARE_HIGHEST: u32 = 65_536;
+/// Setting bound (gpu.pools.background): one background reserve a family at least.
+pub(crate) const POOL_BACKGROUND_LOWEST: u32 = 1;
+/// Setting bound (gpu.pools.background): the most background reserves of a family.
+pub(crate) const POOL_BACKGROUND_HIGHEST: u32 = 65_536;
+/// Setting bound (gpu.pools.max_growth_factor): no growth.
+pub(crate) const POOL_GROWTH_LOWEST: u32 = 1;
+/// Setting bound (gpu.pools.max_growth_factor): the most times a reservoir grows.
+pub(crate) const POOL_GROWTH_HIGHEST: u32 = 64;
+/// Setting bound (gpu.pools.max_per_queue): one batch a submission at least.
+pub(crate) const PER_QUEUE_LOWEST: u32 = 1;
+/// Setting bound (gpu.pools.max_per_queue): the most reserves a queue holds alive.
+pub(crate) const PER_QUEUE_HIGHEST: u32 = 1_048_576;
 /// Setting bound (gpu.push_data_bytes): `standard:` the least push constants Vulkan
 /// guarantees.
 pub(crate) const PUSH_DATA_LOWEST: u64 = 128;
@@ -70,6 +89,18 @@ const TAPES: &str = "gpu.tape.tapes_per_image";
 const IMAGES: &str = "gpu.images_in_flight_capacity";
 /// The tapes kept.
 const KEPT_TAPES: &str = "gpu.kept.max_tapes";
+/// The frame workers of the scheduler.
+const FRAME_WORKERS: &str = "task.frame_workers";
+/// The service workers of the scheduler.
+const SERVICE_WORKERS: &str = "task.service_workers";
+/// The participants of the scheduler, for the life of the process.
+const MAX_PARTICIPANTS: &str = "task.max_participants";
+/// The spare reserves of a family of queues.
+const POOL_SPARE: &str = "gpu.pools.spare";
+/// The background reserves of a family of queues.
+const POOL_BACKGROUND: &str = "gpu.pools.background";
+/// The most times a reservoir of reserves grows.
+const POOL_GROWTH: &str = "gpu.pools.max_growth_factor";
 
 /// The value of the unsigned setting `name` the view reads.
 fn setting_unsigned(view: &FactView<'_>, name: &str) -> Option<u64> {
@@ -299,6 +330,190 @@ pub struct GpuKeptSettings {
     pub max_tapes: u32,
 }
 
+/// `count` brought within `range`.
+fn count_within(count: u64, range: RangeInclusive<u32>) -> u32 {
+    u32::try_from(count)
+        .unwrap_or(*range.end())
+        .clamp(*range.start(), *range.end())
+}
+
+/// `gpu.pools.spare`: one spare reserve per worker that may play a part of the encoding, the
+/// frame workers `frame` and the service workers `service` (an absent count is 0); with none,
+/// the caller alone, 1.
+pub(crate) fn pool_spare_of(frame: Option<u32>, service: Option<u32>) -> u32 {
+    let workers = u64::from(frame.unwrap_or(0)).saturating_add(u64::from(service.unwrap_or(0)));
+    count_within(workers, POOL_SPARE_LOWEST..=POOL_SPARE_HIGHEST)
+}
+
+/// `gpu.pools.background`: one background batch per service worker `service` and per image of
+/// delay `images`; no service worker, or none read, the lowest bound.
+pub(crate) fn pool_background_of(service: Option<u32>, images: u32) -> u32 {
+    let batches = service.map_or(0, |service| {
+        u64::from(service).saturating_mul(u64::from(images))
+    });
+    count_within(batches, POOL_BACKGROUND_LOWEST..=POOL_BACKGROUND_HIGHEST)
+}
+
+/// `gpu.pools.max_per_queue`: one reserve per participant, plus the bounds of the two
+/// reservoirs of the family, (`spare` + `background`) × `growth`, within the bounds.
+pub(crate) fn pool_max_per_queue_of(
+    participants: u32,
+    spare: u32,
+    background: u32,
+    growth: u32,
+) -> u32 {
+    let reservoirs = u64::from(spare)
+        .saturating_add(u64::from(background))
+        .saturating_mul(u64::from(growth));
+    let reserves = u64::from(participants).saturating_add(reservoirs);
+    count_within(reserves, PER_QUEUE_LOWEST..=PER_QUEUE_HIGHEST)
+}
+
+/// The unsigned setting `name` the view reads, when it fits.
+fn setting_u32(view: &FactView<'_>, name: &str) -> Option<u32> {
+    setting_unsigned(view, name).and_then(|value| u32::try_from(value).ok())
+}
+
+/// `gpu.pools.spare` on the settings the view reads.
+fn pool_spare_rule(view: &FactView<'_>) -> u32 {
+    pool_spare_of(
+        setting_u32(view, FRAME_WORKERS),
+        setting_u32(view, SERVICE_WORKERS),
+    )
+}
+
+/// `gpu.pools.background` on the settings the view reads; the images in flight absent, their
+/// declared default.
+fn pool_background_rule(view: &FactView<'_>) -> u32 {
+    pool_background_of(
+        setting_u32(view, SERVICE_WORKERS),
+        setting_or(
+            view,
+            IMAGES,
+            GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
+        ),
+    )
+}
+
+/// `gpu.pools.max_per_queue` on the settings the view reads: an absent `task.max_participants`
+/// takes the lowest bound of its declaration; an absent `gpu.pools.*`, its own rule on the
+/// same view, or its default for the growth.
+fn pool_max_per_queue_rule(view: &FactView<'_>) -> u32 {
+    pool_max_per_queue_of(
+        setting_or(
+            view,
+            MAX_PARTICIPANTS,
+            *t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start(),
+        ),
+        setting_u32(view, POOL_SPARE).unwrap_or_else(|| pool_spare_rule(view)),
+        setting_u32(view, POOL_BACKGROUND).unwrap_or_else(|| pool_background_rule(view)),
+        setting_or(
+            view,
+            POOL_GROWTH,
+            GpuPoolSettings::MAX_GROWTH_FACTOR_DEFAULT,
+        ),
+    )
+}
+
+/// `gpu.pools.spare` as a default derived from the settings it reads.
+fn pool_spare_setting_rule(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(u64::from(pool_spare_rule(view)))
+}
+
+/// `gpu.pools.background` as a default derived from the settings it reads.
+fn pool_background_setting_rule(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(u64::from(pool_background_rule(view)))
+}
+
+/// `gpu.pools.max_per_queue` as a default derived from the settings it reads.
+fn pool_max_per_queue_setting_rule(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(u64::from(pool_max_per_queue_rule(view)))
+}
+
+/// The settings `gpu.pools.*`: the reservoirs of native reserves of each family of queues,
+/// and the most reserves a queue holds alive.
+#[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
+#[reflect(name = "gpu.pool_settings", version = 1, default)]
+#[settings(domain = "gpu.pools", group = none)]
+pub struct GpuPoolSettings {
+    /// The background reserves of a family of queues: one background batch per service worker
+    /// and per image of delay, `task.service_workers` × `gpu.images_in_flight_capacity`. A
+    /// reserve serves only its family, so each family has its reservoir, of this size.
+    #[reflect(range(POOL_BACKGROUND_LOWEST..=POOL_BACKGROUND_HIGHEST), unit = "count(reserves)")]
+    #[setting(default = derived(pool_background_setting_rule,
+                                reads = ["task.service_workers", "gpu.images_in_flight_capacity"]),
+              machine = none,
+              origin = "reasoning: one background batch per service worker and per image of delay",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the reservoirs are reserved at the opening"))]
+    pub background: u32,
+
+    /// The spare reserves of a family of queues: one per worker whose reserve is still busy,
+    /// `task.frame_workers` + `task.service_workers` (the service workers that help the frame
+    /// play parts of the encoding too); at least 1, the caller alone.
+    #[reflect(range(POOL_SPARE_LOWEST..=POOL_SPARE_HIGHEST), unit = "count(reserves)")]
+    #[setting(default = derived(pool_spare_setting_rule,
+                                reads = ["task.frame_workers", "task.service_workers"]),
+              machine = none,
+              origin = "reasoning: one spare reserve per worker whose reserve is still busy",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the reservoirs are reserved at the opening"))]
+    pub spare: u32,
+
+    /// The most times a reservoir of reserves grows: a reservoir that had to grow fourfold no
+    /// longer answers a peak but a card that no longer moves on; past it, the growth stops
+    /// and the refusal stays said.
+    #[reflect(range(POOL_GROWTH_LOWEST..=POOL_GROWTH_HIGHEST), unit = "count(times)")]
+    #[setting(default = 4, machine = none,
+              origin = "reasoning: a reservoir that had to grow fourfold no longer answers a peak but a card that no longer moves on",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the queue of each reservoir is reserved at its creation at this bound, and a full queue would lose a reserve"))]
+    pub max_growth_factor: u32,
+
+    /// The most reserves a queue holds alive, so the most batches one submission carries:
+    /// `task.max_participants` + (`gpu.pools.spare` + `gpu.pools.background`) ×
+    /// `gpu.pools.max_growth_factor`. A value under `spare` + `background` refuses the
+    /// preparation of the module.
+    #[reflect(range(PER_QUEUE_LOWEST..=PER_QUEUE_HIGHEST), unit = "count(reserves)")]
+    #[setting(default = derived(pool_max_per_queue_setting_rule,
+                                reads = ["task.max_participants", "gpu.pools.spare", "gpu.pools.background",
+                                         "gpu.pools.max_growth_factor", "task.frame_workers",
+                                         "task.service_workers", "gpu.images_in_flight_capacity"]),
+              machine = none,
+              origin = "reasoning: one reserve per participant plus the bounds of the two reservoirs of the family",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the array of each queue is reserved at the opening and never grows"))]
+    pub max_per_queue: u32,
+}
+
+/// The counts of the reservoirs of reserves of a device, each checked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PoolCounts {
+    /// `gpu.pools.spare`.
+    pub spare: NonZeroU32,
+    /// `gpu.pools.background`.
+    pub background: NonZeroU32,
+    /// `gpu.pools.max_growth_factor`.
+    pub max_growth_factor: NonZeroU32,
+    /// `gpu.pools.max_per_queue`.
+    pub max_per_queue: NonZeroU32,
+}
+
+/// `value`, checked within its range, as a count that is never zero.
+fn nonzero_within(
+    setting: SettingRef,
+    range: RangeInclusive<u32>,
+    value: u32,
+) -> Result<NonZeroU32, GpuError> {
+    let value = within(setting, range.clone(), value)?;
+    NonZeroU32::new(value).ok_or(GpuError::SettingOutOfRange {
+        key: setting_key(setting),
+        value: 0,
+        lowest: u64::from(*range.start()),
+        highest: u64::from(*range.end()),
+    })
+}
+
 /// Setting default (gpu.push_data_bytes): `standard:` the least push constants Vulkan
 /// guarantees.
 pub const PUSH_DATA_DEFAULT: u64 = 128;
@@ -339,6 +554,8 @@ pub struct TapeOptions {
     pub encode: GpuEncodeSettings,
     /// `gpu.kept.max_tapes`.
     pub kept: GpuKeptSettings,
+    /// `gpu.pools.*`.
+    pub pools: GpuPoolSettings,
 }
 
 /// The sizes the tapes of a device open with.
@@ -382,6 +599,63 @@ impl TapeOptions {
             chunks,
             growth_factor,
             push_words: PUSH_DATA_BYTES.div_ceil(WORD_BYTES),
+        })
+    }
+
+    /// The most reserves a queue holds alive, `gpu.pools.max_per_queue`, checked against its
+    /// range only: what a realization without reservoirs reads at its opening.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration.
+    pub fn max_per_queue(&self) -> Result<NonZeroU32, GpuError> {
+        nonzero_within(
+            GpuPoolSettings::MAX_PER_QUEUE,
+            GpuPoolSettings::MAX_PER_QUEUE_RANGE,
+            self.pools.max_per_queue,
+        )
+    }
+
+    /// The counts of the reservoirs of reserves, each checked against its range, then
+    /// `gpu.pools.max_per_queue` against the starting sizes of the two reservoirs of a family,
+    /// `spare` + `background`: what the preparation of the module reads, and a realization with
+    /// reservoirs.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value outside its range, or for a
+    /// `gpu.pools.max_per_queue` under `spare` + `background`, that sum said as its lowest.
+    pub fn pool_counts(&self) -> Result<PoolCounts, GpuError> {
+        let spare = nonzero_within(
+            GpuPoolSettings::SPARE,
+            GpuPoolSettings::SPARE_RANGE,
+            self.pools.spare,
+        )?;
+        let background = nonzero_within(
+            GpuPoolSettings::BACKGROUND,
+            GpuPoolSettings::BACKGROUND_RANGE,
+            self.pools.background,
+        )?;
+        let max_growth_factor = nonzero_within(
+            GpuPoolSettings::MAX_GROWTH_FACTOR,
+            GpuPoolSettings::MAX_GROWTH_FACTOR_RANGE,
+            self.pools.max_growth_factor,
+        )?;
+        let max_per_queue = self.max_per_queue()?;
+        let starting = u64::from(spare.get()) + u64::from(background.get());
+        if u64::from(max_per_queue.get()) < starting {
+            return Err(GpuError::SettingOutOfRange {
+                key: setting_key(GpuPoolSettings::MAX_PER_QUEUE),
+                value: u64::from(max_per_queue.get()),
+                lowest: starting,
+                highest: u64::from(*GpuPoolSettings::MAX_PER_QUEUE_RANGE.end()),
+            });
+        }
+        Ok(PoolCounts {
+            spare,
+            background,
+            max_growth_factor,
+            max_per_queue,
         })
     }
 }
@@ -474,5 +748,136 @@ mod tests {
             .unwrap_or_else(|error| panic!("the defaults are inside their ranges: {error}"));
         assert_eq!(sizes.chunk_words, CHUNK_BYTES_LOWEST / WORD_BYTES);
         assert_eq!(sizes.push_words, PUSH_DATA_BYTES / WORD_BYTES);
+    }
+
+    /// The registry of the scheduler's sets and of the sets the pools read, frozen with
+    /// `task.frame_workers`, `task.service_workers` and `task.max_participants` set on the
+    /// command line to `frame`, `service` and `participants`.
+    fn pools_registry(
+        frame: u64,
+        service: u64,
+        participants: u64,
+    ) -> t3dd_settings::SettingsRegistry {
+        use t3dd_base::{HostKind, HostProfile, ModuleName};
+        use t3dd_settings::{CommandLineSetting, EntryValue, SettingsBuilder};
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        t3dd_tasks::declare_sets(&mut builder).unwrap_or_else(|error| panic!("{error}"));
+        for set in [GpuFlightSettings::DECL, GpuPoolSettings::DECL] {
+            builder
+                .add_set(ModuleName("gpu"), set)
+                .unwrap_or_else(|error| panic!("{error}"));
+        }
+        let given = [
+            (FRAME_WORKERS, frame),
+            (SERVICE_WORKERS, service),
+            (MAX_PARTICIPANTS, participants),
+        ];
+        let lines: Vec<CommandLineSetting> = given
+            .iter()
+            .zip(0..)
+            .map(|(&(name, value), argument)| CommandLineSetting {
+                target: Box::from(name),
+                value: EntryValue::Value(SettingValue::Unsigned(value)),
+                argument,
+            })
+            .collect();
+        builder.add_command_line(&lines);
+        builder
+            .freeze()
+            .unwrap_or_else(|error| panic!("the registry freezes: {error}"))
+            .0
+    }
+
+    /// The effective common value of `name` in `registry`.
+    fn effective(registry: &t3dd_settings::SettingsRegistry, name: &str) -> Option<u64> {
+        let t3dd_settings::Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
+            panic!("{name} is declared");
+        };
+        registry
+            .effective(key, t3dd_settings::Address::Common)
+            .and_then(SettingValue::as_unsigned)
+    }
+
+    #[test]
+    fn pool_rules_follow_the_scheduler_settings() {
+        // 6 frame workers, 2 of service, 8 participants, 3 images in flight.
+        let registry = pools_registry(6, 2, 8);
+        assert_eq!(effective(&registry, IMAGES), Some(3));
+        assert_eq!(effective(&registry, POOL_SPARE), Some(8));
+        assert_eq!(effective(&registry, POOL_BACKGROUND), Some(6));
+        assert_eq!(effective(&registry, POOL_GROWTH), Some(4));
+        // 8 + (8 + 6) × 4.
+        assert_eq!(effective(&registry, "gpu.pools.max_per_queue"), Some(64));
+        // No frame worker: the service workers alone.
+        let registry = pools_registry(0, 2, 8);
+        assert_eq!(effective(&registry, POOL_SPARE), Some(2));
+        // 8 + (2 + 6) × 4.
+        assert_eq!(effective(&registry, "gpu.pools.max_per_queue"), Some(40));
+    }
+
+    #[test]
+    fn a_pool_rule_without_its_reads_takes_its_lowest_bound() {
+        let facts = FactSet::new();
+        let view = |reads: &'static [&'static str]| FactView::of_facts(&facts, reads);
+        let spare = view(&["task.frame_workers", "task.service_workers"]);
+        assert_eq!(pool_spare_rule(&spare), 1);
+        let background = view(&["task.service_workers", "gpu.images_in_flight_capacity"]);
+        assert_eq!(pool_background_rule(&background), 1);
+        let per_queue = view(&[
+            "task.max_participants",
+            "gpu.pools.spare",
+            "gpu.pools.background",
+            "gpu.pools.max_growth_factor",
+            "task.frame_workers",
+            "task.service_workers",
+            "gpu.images_in_flight_capacity",
+        ]);
+        // 2 + (1 + 1) × 4: the lowest participants of the scheduler, never zero.
+        assert_eq!(pool_max_per_queue_rule(&per_queue), 10);
+        // The default of the set is each rule on a view that reads nothing.
+        let default = GpuPoolSettings::default();
+        assert_eq!(
+            (
+                default.spare,
+                default.background,
+                default.max_growth_factor,
+                default.max_per_queue
+            ),
+            (1, 1, 4, 10)
+        );
+    }
+
+    #[test]
+    fn a_pool_bound_under_the_starting_reservoirs_is_refused() {
+        let with = |max_per_queue| TapeOptions {
+            pools: GpuPoolSettings {
+                spare: 4,
+                background: 3,
+                max_growth_factor: 4,
+                max_per_queue,
+            },
+            ..TapeOptions::default()
+        };
+        assert!(matches!(
+            with(6).pool_counts(),
+            Err(GpuError::SettingOutOfRange {
+                key: "gpu.pools.max_per_queue",
+                value: 6,
+                lowest: 7,
+                highest: 1_048_576,
+            })
+        ));
+        let counts = with(7)
+            .pool_counts()
+            .unwrap_or_else(|error| panic!("7 holds the two reservoirs: {error}"));
+        assert_eq!(counts.max_per_queue.get(), 7);
+        assert_eq!(counts.spare.get(), 4);
+        assert_eq!(counts.background.get(), 3);
+        // The bound of the setting alone admits 1, which the reservoirs refuse.
+        let one = with(1);
+        assert_eq!(one.max_per_queue().map(NonZeroU32::get), Ok(1));
+        assert!(one.pool_counts().is_err());
+        // Out of its range: refused by both.
+        assert!(with(0).max_per_queue().is_err());
     }
 }

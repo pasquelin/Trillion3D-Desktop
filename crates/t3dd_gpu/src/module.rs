@@ -42,7 +42,8 @@ use crate::settings::memory::{
     GpuRetireSettings, GpuTableSettings, GpuUploadSettings, ObjectOptions, carry_memory_setting,
 };
 use crate::settings::tape::{
-    GpuEncodeSettings, GpuKeptSettings, GpuPushSettings, GpuTapeSettings, TapeOptions,
+    GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
+    TapeOptions,
 };
 use crate::system::{AdapterChoice, GpuSystem};
 
@@ -77,6 +78,7 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuEncodeSettings::DECL,
     GpuKeptSettings::DECL,
     GpuPushSettings::DECL,
+    GpuPoolSettings::DECL,
 ];
 
 /// The module `gpu`: the realizations the binary holds for its platform, and the reference
@@ -450,6 +452,7 @@ impl Values {
                 tape: copy_of(context, GpuTapeSettings::DECL),
                 encode: copy_of(context, GpuEncodeSettings::DECL),
                 kept: copy_of(context, GpuKeptSettings::DECL),
+                pools: copy_of(context, GpuPoolSettings::DECL),
             },
         }
     }
@@ -479,6 +482,7 @@ impl Values {
             capability,
             reason: BlockReason::ForcedNotCarried.text(),
         })?;
+        self.tapes.pool_counts()?;
         Ok(DeviceOptions {
             paths,
             metal_api: self.metal.api,

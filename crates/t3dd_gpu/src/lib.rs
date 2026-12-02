@@ -122,8 +122,8 @@ pub use settings::memory::{
     GpuTableSettings, GpuUploadSettings, OBJECTS_PIPELINES_AND_ACCELS, ObjectOptions, ObjectSizes,
 };
 pub use settings::tape::{
-    GpuEncodeSettings, GpuKeptSettings, GpuPushSettings, GpuTapeSettings, PUSH_DATA_BYTES,
-    PUSH_DATA_DEFAULT, TapeOptions, TapeSizes,
+    GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
+    PUSH_DATA_BYTES, PUSH_DATA_DEFAULT, PoolCounts, TapeOptions, TapeSizes,
 };
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
 pub use tape::cut::{AccessMask, Layout, StageMask, SubresourceRange, SyncCut, read_cuts};

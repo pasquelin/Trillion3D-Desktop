@@ -867,6 +867,61 @@ static REFERENCE_ONLY: GpuModule = GpuModule::new(&[], Some(REFERENCE_REALIZATIO
 static P_REFERENCE_ONLY: PresentModule = present(&REFERENCE_ONLY);
 
 #[test]
+fn a_pool_bound_under_its_reservoirs_refuses_the_preparation() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let reference = || -> Box<dyn SettingSetValue> {
+        Box::new(GpuSettings {
+            backend: BackendChoice::Reference,
+            ..GpuSettings::default()
+        })
+    };
+    // One reserve a queue, under the two reservoirs of a family (1 + 1): refused before any
+    // realization opens, by the name of the setting and its lowest admitted value.
+    let start = Start::on(vec![
+        reference(),
+        choosing("auto"),
+        Box::new(GpuPoolSettings {
+            max_per_queue: 1,
+            ..GpuPoolSettings::default()
+        }),
+    ]);
+    let Err(error) = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands) else {
+        panic!("a bound under the reservoirs refuses the preparation");
+    };
+    let said = error.to_string();
+    assert!(said.contains("gpu.setting_out_of_range"), "{said}");
+    // The refusal the preparation gives names the setting and the lowest value admitted.
+    let values = Values {
+        tapes: TapeOptions {
+            pools: GpuPoolSettings {
+                max_per_queue: 1,
+                ..GpuPoolSettings::default()
+            },
+            ..TapeOptions::default()
+        },
+        ..Values::default()
+    };
+    assert!(matches!(
+        values.device_options(),
+        Err(GpuError::SettingOutOfRange {
+            key: "gpu.pools.max_per_queue",
+            value: 1,
+            lowest: 2,
+            ..
+        })
+    ));
+    // The defaults prepare the module on the reference.
+    let start = Start::on(vec![reference(), choosing("auto")]);
+    let mut host = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+#[test]
 fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
