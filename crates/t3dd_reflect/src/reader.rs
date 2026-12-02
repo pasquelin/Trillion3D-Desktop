@@ -741,9 +741,21 @@ pub struct ReflectReader<'a> {
     /// The 64-bit integers in the one form of the schema of the commands (JSON): a decimal
     /// text past ±2⁵³, a number within. Off: both forms are read (the text form of a file).
     one_integer_form: bool,
+    /// The most items a list that grows holds, whatever its field admits; none without a cap.
+    list_cap: Option<u32>,
 }
 
 impl<'a> ReflectReader<'a> {
+    /// Refuses a list that grows at its first item past `max_items`, while it is read, as
+    /// one past the length of its field: `TooLong`, what is admitted then being a length up
+    /// to `max_items`, and the list put back whole. What a caller bounds every list of a value
+    /// by, whatever its fields admit (the settings, by `setting.max_list_items`): the reading
+    /// of a list too long stops there.
+    pub fn with_list_cap(mut self, max_items: u32) -> Self {
+        self.list_cap = Some(max_items);
+        self
+    }
+
     /// Reads every 64-bit integer in the one form of the schema of the commands, and refuses
     /// the other with `TypeMismatch` (docs/design/commandes.md §3.3.1): a decimal text when
     /// the ranges of its field pass ±2⁵³, a number when they keep within.
@@ -796,6 +808,7 @@ impl<'a> ReflectReader<'a> {
             stacks,
             progress: Progress::Waiting,
             one_integer_form: false,
+            list_cap: None,
         }
     }
 
@@ -1356,9 +1369,10 @@ impl<'a> ReflectReader<'a> {
                 let item = slot.desc.item().filter(|_| event == ValueEvent::ListStart);
                 let item = item.ok_or(mismatch)?;
                 let fixed = fixed.map(|count| usize::try_from(count).unwrap_or(usize::MAX));
-                // An array, or a list whose length is bounded, may be refused whole: a copy
-                // of it puts it back. Any other list costs no copy.
-                if (fixed.is_some() || slot.length().is_some())
+                // An array, or a list whose length is bounded (by its field, or by the cap of
+                // the reader), may be refused whole: a copy of it puts it back. Any other list
+                // costs no copy.
+                if (fixed.is_some() || slot.length().is_some() || self.list_cap.is_some())
                     && matches!(undo, Undo::Nothing)
                     && let Some(copy) = self.copy_at_path(slot.desc, slot.peel)
                 {
@@ -1979,22 +1993,30 @@ impl<'a> ReflectReader<'a> {
             return self.misplaced(top, event, span);
         }
         let past_fixed = fixed.is_some_and(|fixed| next >= fixed);
-        let past_length =
-            length.is_some_and(|length| usize::try_from(length.max).is_ok_and(|max| count >= max));
+        let past = |max: u32| usize::try_from(max).is_ok_and(|max| count >= max);
+        let past_length = length.is_some_and(|length| past(length.max));
+        // The cap of the reader bounds a list that grows, past what its field admits.
+        let cap = self.list_cap.filter(|&cap| fixed.is_none() && past(cap));
         if let Shape::Items {
             next, overflowed, ..
         } = &mut self.stacks.frames[top].shape
         {
             *next += 1;
-            *overflowed |= past_fixed || past_length;
+            *overflowed |= past_fixed || past_length || cap.is_some();
         }
-        if past_fixed || past_length {
+        if past_fixed || past_length || cap.is_some() {
             self.pass_over(event, span);
             if overflowed {
                 // One error for the items too many, not one each.
                 return Ok(());
             }
-            let admitted = length.map_or(Admitted::Nothing, Admitted::Length);
+            let admitted = match (past_length, cap) {
+                (false, Some(cap)) => Admitted::Length(LengthRange {
+                    min: length.map_or(0, |length| length.min),
+                    max: cap,
+                }),
+                _ => length.map_or(Admitted::Nothing, Admitted::Length),
+            };
             return Err(self.error(Refusal::new(ReflectError::TooLong, admitted), span));
         }
         let mut slot = Slot {
@@ -2646,5 +2668,67 @@ mod tests {
         assert!(taken.type_desc().same_type(list));
         assert!(stacks.spare_at(list).is_none());
         assert_eq!(MADE.load(Ordering::Relaxed), 2);
+    }
+
+    /// Reads `events` into `target` under the cap `cap`; the errors met.
+    fn read_capped(
+        target: &mut dyn Reflect,
+        cap: u32,
+        events: &[ValueEvent<'_>],
+    ) -> Vec<ReadError> {
+        let mut reader =
+            ReflectReader::new(target, UnknownFields::Refuse, NameRule::Intern).with_list_cap(cap);
+        let mut errors = Vec::new();
+        for (at, event) in events.iter().enumerate() {
+            let span = TextSpan {
+                start: at,
+                end: at + 1,
+            };
+            if let Err(error) = reader.push(*event, span) {
+                errors.push(error);
+            }
+        }
+        if let Err(error) = reader.finish() {
+            errors.push(error);
+        }
+        errors
+    }
+
+    #[test]
+    fn a_list_past_the_cap_is_refused_at_its_first_item_too_many_and_put_back() {
+        use ValueEvent as E;
+        let mut list = vec![9_u32];
+        let events = [
+            E::ListStart,
+            E::Int(1),
+            E::Int(2),
+            E::Int(3),
+            E::Int(4),
+            E::ListEnd,
+        ];
+        let errors = read_capped(&mut list, 2, &events);
+        // One error, at the first item too many, which admits a length up to the cap.
+        let refused: Vec<_> = errors
+            .iter()
+            .map(|error| (error.error, error.span.start, error.admitted))
+            .collect();
+        let up_to_cap = Admitted::Length(LengthRange { min: 0, max: 2 });
+        assert_eq!(refused, [(ReflectError::TooLong, 3, up_to_cap)]);
+        // The list refused whole is put back as it was.
+        assert_eq!(list, [9]);
+        // At the cap, the list is read whole.
+        let errors = read_capped(
+            &mut list,
+            2,
+            &[E::ListStart, E::Int(1), E::Int(2), E::ListEnd],
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(list, [1, 2]);
+        // An array is bounded by its own count, never by the cap.
+        let mut array = [0_u8; 3];
+        let events = [E::ListStart, E::Int(1), E::Int(2), E::Int(3), E::ListEnd];
+        let errors = read_capped(&mut array, 2, &events);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(array, [1, 2, 3]);
     }
 }

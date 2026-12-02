@@ -433,7 +433,10 @@ impl Reading<'_, '_> {
             emit: &emit,
         };
         let mut errors = Vec::new();
-        match self.values.read(setting, &syntax, &mut errors) {
+        match self
+            .values
+            .read(setting, &syntax, &mut errors, self.own.max_list_items)
+        {
             Some(entry) => {
                 parsed.values.push(FileEntry {
                     key: setting,

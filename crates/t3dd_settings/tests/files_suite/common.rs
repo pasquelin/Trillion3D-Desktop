@@ -139,6 +139,50 @@ pub struct AccessSettings {
     pub text_scale: f32,
 }
 
+/// A choice without a starting value, as the scopes of the link are.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, SettingChoice, Reflect)]
+#[reflect(name = "pick.choice")]
+pub enum PickChoice {
+    /// The first.
+    Alpha,
+    /// The second.
+    Beta,
+    /// The third.
+    Gamma,
+}
+
+/// Lists of choices and of texts, which every file writes by name.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "pick.settings", version = 1, default)]
+#[settings(domain = "pick", group = none)]
+pub struct PickSettings {
+    /// The choices taken, in order.
+    #[reflect(length(0..=8))]
+    #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub choices: SettingList<PickChoice>,
+
+    /// Known color spaces, by their names.
+    #[reflect(length(0..=8))]
+    #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub spaces: SettingList<ColorSpace>,
+
+    /// Notes, a list without a length of its own: `setting.max_list_items` bounds it alone.
+    #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub notes: SettingList<String>,
+}
+
+/// The index of the three sets and of the lists of choices.
+pub fn index_with_choices() -> DeclIndex {
+    let mut builder = builder();
+    if let Err(error) = builder.add_set(ModuleName("pick"), PickSettings::DECL) {
+        panic!("the set {} is taken: {error}", PickSettings::DECL.type_name);
+    }
+    builder.decl_index().clone()
+}
+
 /// The modules a project may take: `water` is known, never taken here.
 pub static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("water"),

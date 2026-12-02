@@ -279,7 +279,9 @@ impl AuthorReading<'_, '_> {
             emit: &emit,
         };
         let mut errors = Vec::new();
-        let read = self.values.read(key, &syntax, &mut errors);
+        let read = self
+            .values
+            .read(key, &syntax, &mut errors, self.own.max_list_items);
         for error in errors {
             self.entry_error(key, error.code, error.span, error.message);
         }

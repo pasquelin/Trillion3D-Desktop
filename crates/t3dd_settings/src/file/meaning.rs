@@ -10,8 +10,8 @@ use core::fmt::Write as _;
 use t3dd_base::ErrorCode;
 use t3dd_collections::FastMap;
 use t3dd_reflect::{
-    FieldDesc, NameRule, ReadError, Reflect, ReflectError, ReflectReader, TextSpan, TypeDesc,
-    UnknownFields, ValueEvent,
+    Admitted, FieldDesc, NameRule, ReadError, Reflect, ReflectError, ReflectReader, TextSpan,
+    TypeDesc, UnknownFields, ValueEvent,
 };
 
 use crate::codes;
@@ -134,14 +134,14 @@ impl<'i> ValueReader<'i> {
 
     /// The refusal of the value just read at `slot` for the setting per key `key`, declared by
     /// `decl` in `set` and holding `kind`, when it lies out of the bounds of its list, at
-    /// `span`; `None` within them. Only the value read is checked, against the bounds the list
-    /// gives each of its items: a key refused before never refuses this one, and reading N keys
-    /// costs N checks.
+    /// `span` (read under the cap `max_list_items`); `None` within them. Only the value read is
+    /// checked, against the bounds the list gives each of its items: a key refused before never
+    /// refuses this one, and reading N keys costs N checks.
     fn keyed_bounds(
         &mut self,
         (set, key, decl): (&'static SettingSetDecl, SettingKey, &'static SettingDecl),
         (slot, kind): (usize, Option<SettingKind>),
-        span: TextSpan,
+        (span, max_list_items): (TextSpan, u32),
         item: &'static TypeDesc,
     ) -> Option<ValueError> {
         let field = self.field_desc(key)?;
@@ -156,10 +156,11 @@ impl<'i> ValueReader<'i> {
                 error,
                 path: t3dd_reflect::FieldPath::EMPTY,
                 span,
-                admitted: t3dd_reflect::Admitted::Range(range),
+                admitted: Admitted::Range(range),
             },
             item,
             kind,
+            max_list_items,
         ))
     }
 
@@ -193,12 +194,15 @@ impl<'i> ValueReader<'i> {
         }
     }
 
-    /// Reads the value of `key` from `syntax`: the entry, or its errors, each at its place.
+    /// Reads the value of `key` from `syntax`: the entry, or its errors, each at its place. A
+    /// list of the value is refused at its first item past `max_list_items`
+    /// (`setting.max_list_items`), while it is read.
     pub(crate) fn read(
         &mut self,
         key: SettingKey,
         syntax: &ValueSyntax<'_>,
         errors: &mut Vec<ValueError>,
+        max_list_items: u32,
     ) -> Option<EntryValue> {
         let (set, field, decl) = self.locate(key)?;
         if syntax.is_auto && decl.default.is_derived() {
@@ -233,11 +237,12 @@ impl<'i> ValueReader<'i> {
                     (item, item_desc, &[])
                 }
             };
-        let mut reader = ReflectReader::new(reflected, UnknownFields::Refuse, NameRule::Intern);
+        let mut reader = ReflectReader::new(reflected, UnknownFields::Refuse, NameRule::Intern)
+            .with_list_cap(max_list_items);
         let span = syntax.span;
         let mut feed = |event: ValueEvent<'_>, at: TextSpan| {
             if let Err(error) = reader.push(event, at) {
-                errors.push(value_error(&error, root_desc, kind));
+                errors.push(value_error(&error, root_desc, kind, max_list_items));
             }
         };
         let mut desc = root_desc;
@@ -260,9 +265,9 @@ impl<'i> ValueReader<'i> {
             feed(ValueEvent::TableEnd, span);
         }
         drop(feed);
-        drain(&mut reader, errors, root_desc, kind);
+        drain(&mut reader, errors, root_desc, kind, max_list_items);
         if let Err(error) = reader.finish() {
-            let mut error = value_error(&error, root_desc, kind);
+            let mut error = value_error(&error, root_desc, kind, max_list_items);
             // A value left incomplete has no place of its own: the place of the value.
             if error.span == TextSpan::NONE {
                 error.span = span;
@@ -290,8 +295,12 @@ impl<'i> ValueReader<'i> {
         // alone: the value read is checked against them, and put back to its default when
         // refused, so that nothing of it stays in the set of the reading.
         if let Some(at) = slot
-            && let Some(error) =
-                self.keyed_bounds((set, key, decl), (as_index(at), kind), span, root_desc)
+            && let Some(error) = self.keyed_bounds(
+                (set, key, decl),
+                (as_index(at), kind),
+                (span, max_list_items),
+                root_desc,
+            )
         {
             errors.push(error);
             self.start_from_default(set, field, slot);
@@ -359,17 +368,20 @@ fn drain(
     errors: &mut Vec<ValueError>,
     root: &'static TypeDesc,
     kind: Option<SettingKind>,
+    max_list_items: u32,
 ) {
     while let Some(error) = reader.next_error() {
-        errors.push(value_error(&error, root, kind));
+        errors.push(value_error(&error, root, kind, max_list_items));
     }
 }
 
-/// An error of the reader, in the codes of the domain `setting`.
+/// An error of the reader, in the codes of the domain `setting`. A list refused at
+/// `max_list_items` names the setting that caps it.
 fn value_error(
     error: &ReadError,
     root: &'static TypeDesc,
     kind: Option<SettingKind>,
+    max_list_items: u32,
 ) -> ValueError {
     let choice = kind.is_some_and(|kind| {
         matches!(
@@ -394,6 +406,16 @@ fn value_error(
         // Writing into a `String` cannot fail; the plain form stays.
         message.clear();
         let _ = write!(message, "{error}");
+    }
+    // A list past the cap of every list says which setting to raise, as a command refusing
+    // it does.
+    if code == codes::LIST_TOO_LONG
+        && matches!(error.admitted, Admitted::Length(length) if length.max == max_list_items)
+    {
+        let _ = write!(
+            message,
+            "; a list past {max_list_items} items (setting.max_list_items)"
+        );
     }
     // A text that is no key says the form of a key (amendment 19, point 45 (b)).
     if code == codes::WRONG_TYPE && kind.is_some_and(|kind| kind.scalar == ScalarKind::NameKey) {
@@ -438,8 +460,9 @@ mod tests {
             emit: &emit,
         };
         let mut errors = Vec::new();
+        let max_list_items = crate::own::RegistrySettings::default().max_list_items;
         assert_eq!(
-            reader.read(key, &syntax, &mut errors),
+            reader.read(key, &syntax, &mut errors, max_list_items),
             Some(EntryValue::Value(SettingValue::Unsigned(100)))
         );
         // The next reading of the field starts from the default of this host, 4096.

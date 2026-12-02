@@ -26,7 +26,7 @@ use t3dd_settings::commands::{
 };
 use t3dd_settings::file::UserFilePlace;
 use t3dd_settings::{
-    CombinationError, DeclaredKey, FactView, KeyedSetting, SettingDecl, SettingList,
+    CombinationError, DeclaredKey, FactView, KeyedSetting, SettingChoice, SettingDecl, SettingList,
     SettingSetDecl, SettingSetValue, SettingValue, Settings, SettingsBuilder,
 };
 
@@ -357,6 +357,44 @@ fn trusted_folder(view: &FactView<'_>) -> SettingValue {
     ))
 }
 
+/// A choice without a starting value, as the scopes of the link are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "pick.choice")]
+pub enum PickChoice {
+    /// The first.
+    Alpha,
+    /// The second.
+    Beta,
+    /// The third.
+    Gamma,
+}
+
+/// The module of the lists of choices.
+pub const PICK_MODULE: ModuleName = ModuleName("pick");
+
+/// Lists of choices and a choice that may be absent, which every path writes by name.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "pick.settings", version = 1, default)]
+#[settings(domain = "pick", group = none)]
+pub struct PickSettings {
+    /// The choices taken, in order.
+    #[reflect(length(0..=8))]
+    #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub choices: SettingList<PickChoice>,
+
+    /// Known color spaces, by their names.
+    #[reflect(length(0..=8))]
+    #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub spaces: SettingList<t3dd_base::ColorSpace>,
+
+    /// One choice, or none.
+    #[setting(default = None, machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub first: Option<PickChoice>,
+}
+
 /// The file of the project.
 #[cfg(feature = "author-files")]
 pub const PROJECT_FILE: &str = "settings/project.toml";
@@ -578,6 +616,8 @@ pub struct Start {
     /// Whether the host declares the settings marked `admin` of the tests of the writes that
     /// wait for a person.
     pub marked: bool,
+    /// Whether the host declares the lists of choices (`PickSettings`).
+    pub choices: bool,
 }
 
 /// Where the profiles of the engine of the tests are read from.
@@ -608,6 +648,9 @@ impl Host {
         }
         if start.marked {
             builder.add_set(GATE_MODULE, GateSettings::DECL)?;
+        }
+        if start.choices {
+            builder.add_set(PICK_MODULE, PickSettings::DECL)?;
         }
         // The files of the author, read as the facade reads them at the start; a build
         // without them has none.

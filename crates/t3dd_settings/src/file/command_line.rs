@@ -282,7 +282,7 @@ fn read_set(
         emit: &emit,
     };
     let mut errors = Vec::new();
-    match values.read(key, &syntax, &mut errors) {
+    match values.read(key, &syntax, &mut errors, own.max_list_items) {
         Some(value) => Ok(CommandLineSetting {
             target: Box::from(target),
             value,
