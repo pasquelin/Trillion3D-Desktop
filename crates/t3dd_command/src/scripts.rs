@@ -73,13 +73,19 @@ impl ScriptInboxes {
         Some(run)
     }
 
+    /// What `read` gives of the open inbox of the replay `run`: `None`, without the lock, for a
+    /// number no replay of `script.run` draws, or when none runs.
+    fn of_run<R>(&self, run: u32, read: impl FnOnce(&mut ScriptInbox) -> R) -> Option<R> {
+        if run < SCRIPT_RUN_BASE || self.active.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let mut inboxes = self.inboxes.lock().ok()?;
+        inboxes.iter_mut().find(|inbox| inbox.run == run).map(read)
+    }
+
     /// Writes the line the replay `run` waits a person for, when it changed.
     fn publish_wait(&self, run: u32, wait: Option<(u64, usize)>) {
-        if let Ok(mut inboxes) = self.inboxes.lock()
-            && let Some(inbox) = inboxes.iter_mut().find(|inbox| inbox.run == run)
-        {
-            inbox.waits_for_person = wait;
-        }
+        self.of_run(run, |inbox| inbox.waits_for_person = wait);
     }
 
     /// The inboxes open.
@@ -151,16 +157,7 @@ impl Registry {
     /// its calls, which it takes again at its next step. Nothing for a live source, or when no
     /// replay runs.
     pub(crate) fn wake_replay(&self, source: SourceId) {
-        if source.run < SCRIPT_RUN_BASE || self.scripts.active.load(Ordering::Acquire) == 0 {
-            return;
-        }
-        let job = self.scripts.inboxes.lock().ok().and_then(|inboxes| {
-            inboxes
-                .iter()
-                .find(|inbox| inbox.run == source.run)
-                .map(|inbox| inbox.job)
-        });
-        if let Some(job) = job {
+        if let Some(job) = self.scripts.of_run(source.run, |inbox| inbox.job) {
             self.wake_job(job);
         }
     }
@@ -200,16 +197,13 @@ impl Registry {
     /// line of the script that waits for it (0 when the replay has not said it yet): what
     /// `confirmation.list` gives of a request. `None` for another source.
     pub(crate) fn replay_request(&self, source: SourceId, token: u64) -> Option<(JobId, usize)> {
-        if source.run < SCRIPT_RUN_BASE || self.scripts.active.load(Ordering::Acquire) == 0 {
-            return None;
-        }
-        let inboxes = self.scripts.inboxes.lock().ok()?;
-        let inbox = inboxes.iter().find(|inbox| inbox.run == source.run)?;
-        let line = inbox
-            .waits_for_person
-            .filter(|(waited, _)| *waited == token)
-            .map_or(0, |(_, line)| line);
-        Some((inbox.job, line))
+        self.scripts.of_run(source.run, |inbox| {
+            let line = inbox
+                .waits_for_person
+                .filter(|(waited, _)| *waited == token)
+                .map_or(0, |(_, line)| line);
+            (inbox.job, line)
+        })
     }
 
     /// The token of the request the replay of `script.run` of the job `job` waits a person

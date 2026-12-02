@@ -408,15 +408,14 @@ impl Confirmations {
         taken
     }
 
-    /// Marks the call of `token` approved: its source takes it again. Its command and its
-    /// source.
-    fn approve(&self, token: u64, now_ns: u64) -> Option<(Option<CommandId>, SourceId)> {
+    /// Marks the call of `token` approved: its source takes it again. Its source.
+    fn approve(&self, token: u64, now_ns: u64) -> Option<SourceId> {
         let mut table = self.table.lock().ok()?;
         let parked = table.places.iter_mut().flatten().find(|parked| {
             parked.token == token && !parked.approved && parked.expires_ns > now_ns
         })?;
         parked.approved = true;
-        let (command, source) = (parked.call.command, parked.call.invocation.source);
+        let source = parked.call.invocation.source;
         // Before the wake of the endpoint that follows: an endpoint that read no approved call
         // reads its wake flag after, and sees the wake (`Registry::approved_calls_to_take`).
         // Before the word of the nearest expiry too: the end of a replay that reads that word
@@ -424,7 +423,7 @@ impl Confirmations {
         self.approved_word(source).fetch_add(1, Ordering::SeqCst);
         // Approved, it expires no more.
         self.set_nearest(&table);
-        Some((command, source))
+        Some(source)
     }
 
     /// The calls of `source` a person approved, and those past their time.
@@ -1050,7 +1049,7 @@ impl Registry {
     /// approval wakes; the command approved joins what it may call.
     pub(crate) fn approve(&self, token: u64) -> Result<InvocationId, CommandError> {
         let now = self.clock.now().0;
-        let (_, source) = self
+        let source = self
             .confirmations
             .approve(token, now)
             .ok_or_else(|| built(codes::NOT_FOUND, format!("no confirmation {token:x} waits")))?;

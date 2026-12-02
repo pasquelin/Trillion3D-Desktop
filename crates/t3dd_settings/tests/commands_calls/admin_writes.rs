@@ -639,9 +639,13 @@ fn script_at_path(host: &Host, calls: &[(&str, Value)]) -> Result<String, Failur
     Ok(json!({ "path": path.to_text() }).to_string())
 }
 
-/// `script.run` of `run` asked of a person by `caller`, approved, played and settled: its
-/// final answer.
-fn confirmed_run(host: &mut Host, caller: &mut CallSource, run: &str) -> Result<Envelope, Failure> {
+/// `script.run` of `run` asked of a person by `caller`, approved, taken again and settled: its
+/// invocation.
+fn approved_run(
+    host: &mut Host,
+    caller: &mut CallSource,
+    run: &str,
+) -> Result<InvocationId, Failure> {
     let asked = asked(host, caller, "script.run", run)?;
     let approved = host.run(
         "confirmation.approve",
@@ -650,7 +654,14 @@ fn confirmed_run(host: &mut Host, caller: &mut CallSource, run: &str) -> Result<
     assert_eq!(approved.error_code(), None, "{approved:?}");
     host.service_waits(caller);
     host.settle();
-    Ok(host.answer(asked.invocation))
+    Ok(asked.invocation)
+}
+
+/// `script.run` of `run` asked of a person by `caller`, approved, played and settled: its
+/// final answer.
+fn confirmed_run(host: &mut Host, caller: &mut CallSource, run: &str) -> Result<Envelope, Failure> {
+    let invocation = approved_run(host, caller, run)?;
+    Ok(host.answer(invocation))
 }
 
 #[test]
@@ -879,48 +890,45 @@ fn paused_run(
     caller: &mut CallSource,
     run: &str,
 ) -> Result<(InvocationId, String), Failure> {
-    let asked = asked(host, caller, "script.run", run)?;
-    let approved = host.run(
-        "confirmation.approve",
-        &json!({"token": asked.token}).to_string(),
-    );
-    assert_eq!(approved.error_code(), None, "{approved:?}");
-    host.service_waits(caller);
-    host.settle();
+    let invocation = approved_run(host, caller, run)?;
     let started = host
         .answers
         .iter()
-        .filter(|envelope| envelope.invocation == asked.invocation)
+        .filter(|envelope| envelope.invocation == invocation)
         .collect::<Vec<_>>();
     match started[..] {
         [pending] if pending.status == Status::Pending => Ok((
-            asked.invocation,
+            invocation,
             pending.job.map(|job| job.to_string()).ok_or("a job")?,
         )),
         _ => Err(format!("the replay paused, no final answer: {started:?}").into()),
     }
 }
 
+/// The entries `confirmation.list` gives.
+fn waiting_requests(host: &mut Host) -> Result<Vec<Value>, Failure> {
+    let list = host.run("confirmation.list", "{}");
+    let mut list = json_of(host, &list)?;
+    match list["result"]["confirmations"].take() {
+        Value::Array(entries) => Ok(entries),
+        _ => Err(format!("a list: {list}").into()),
+    }
+}
+
 /// The request `confirmation.list` gives for a line of the replay of `job`: its token and its
 /// entry.
 fn request_of(host: &mut Host, job: &str) -> Result<(String, Value), Failure> {
-    let list = host.run("confirmation.list", "{}");
-    let list = json_of(host, &list)?;
-    let entry = list["result"]["confirmations"]
-        .as_array()
-        .and_then(|waiting| waiting.iter().find(|entry| entry["job"] == job))
-        .ok_or_else(|| format!("a request of the job {job}: {list}"))?;
+    let entry = waiting_requests(host)?
+        .into_iter()
+        .find(|entry| entry["job"] == job)
+        .ok_or_else(|| format!("a request of the job {job}"))?;
     let token = entry["token"].as_str().ok_or("a token")?.to_owned();
-    Ok((token, entry.clone()))
+    Ok((token, entry))
 }
 
 /// The tokens `confirmation.list` gives.
 fn requests(host: &mut Host) -> Result<Vec<String>, Failure> {
-    let list = host.run("confirmation.list", "{}");
-    let list = json_of(host, &list)?;
-    Ok(list["result"]["confirmations"]
-        .as_array()
-        .ok_or_else(|| format!("a list: {list}"))?
+    Ok(waiting_requests(host)?
         .iter()
         .filter_map(|entry| entry["token"].as_str().map(str::to_owned))
         .collect())
