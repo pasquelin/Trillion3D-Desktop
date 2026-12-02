@@ -1,7 +1,8 @@
 //! A form drawn from a schema (the settings of the engine, the details of a thing the editor knows
 //! only by its description): one line of property per field, its name in the column of names
 //! (starred when the field is required), its control the one the editor draws for its kind (a
-//! switch, a number with its slider when its bounds hold few enough steps, a line of text), and
+//! switch, a number, drawn as the box of a slider when its bounds hold few enough steps, a line of
+//! text), and
 //! the button that puts back its default at the end of the line. Nothing of its own: every part
 //! is a control written elsewhere. Only the lines in view are played and drawn.
 //!
@@ -15,7 +16,7 @@ use super::paint;
 use super::property::draw_alert;
 use super::{
     ColorField, Event, FieldKind, Intent, Look, NumberField, NumberSpec, PropertyLine, Rect,
-    ResetButton, Slider, SliderSpec, Small, TextField, Toggle,
+    ResetButton, Small, TextField, Toggle,
 };
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
@@ -26,7 +27,7 @@ use crate::text::Text;
 pub(crate) enum FormKind {
     /// On or off.
     Switch,
-    /// A number; a slider beside it when it is bounded and its steps are few enough.
+    /// A number; the box of a slider when it is bounded and its steps are few enough.
     Number(NumberSpec),
     /// A line of text, holding so many bytes.
     Text(usize),
@@ -95,8 +96,8 @@ pub(crate) enum FormIntent {
 enum Control {
     /// A switch, and whether on.
     Switch(Toggle, bool),
-    /// A number, and its slider and what it moves over if it has one.
-    Number(NumberField, Option<(Slider, SliderSpec)>),
+    /// A number, and whether it is drawn as the box of a slider.
+    Number(NumberField, bool),
     /// A line of text.
     Text(TextField),
     /// A colour.
@@ -211,15 +212,11 @@ impl<'a> FormField<'a> {
     }
 }
 
-/// The slider of a number of `spec`, when it is bounded and its steps are at most `most`.
-fn slider_of(spec: &NumberSpec, most: f64) -> Option<SliderSpec> {
+/// Whether a number of `spec` is drawn as the box of a slider: bounded, its steps at most `most`.
+fn boxed(spec: &NumberSpec, most: f64) -> bool {
     let span = spec.max - spec.min;
     let bounded = span.is_finite() && span > 0.0 && spec.step > 0.0;
-    (bounded && span / spec.step <= most).then_some(SliderSpec {
-        min: spec.min,
-        max: spec.max,
-        step: spec.step,
-    })
+    bounded && span / spec.step <= most
 }
 
 impl Form {
@@ -240,11 +237,7 @@ impl Form {
                     .map_or_else(|| field.default_value(), |value| field.bounded(value));
                 match (field.kind, value) {
                     (FormKind::Number(spec), FormValue::Number(number)) => {
-                        let rail = slider_of(&spec, most);
-                        Control::Number(
-                            NumberField::new(number),
-                            rail.map(|rail| (Slider::default(), rail)),
-                        )
+                        Control::Number(NumberField::new(number), boxed(&spec, most))
                     }
                     (FormKind::Text(capacity), FormValue::Text(typed)) => {
                         Control::Text(TextField::new(FieldKind::Text, typed, capacity))
@@ -400,20 +393,6 @@ impl Form {
         self.slots(lay, fields).map(|(.., height)| height).sum()
     }
 
-    /// The slider and the number of a number with a slider, in `control`: the number at the end,
-    /// the width of a readout.
-    fn split(look: &Look, control: Rect) -> (Rect, Rect) {
-        let width = look.readout_width.min(control.w);
-        let number = Rect::new(control.right() - width, control.y, width, control.h);
-        let slider = Rect::new(
-            control.x,
-            control.y,
-            (number.x - look.gap - control.x).max(0),
-            control.h,
-        );
-        (slider, number)
-    }
-
     /// What the pointer looks like over `point` of the form at `rect` (scrolled by `offset`) of
     /// `fields`: over a control what it says (the double arrow over a number, the bar of text over
     /// a line of text, the hand over a switch, a slider), over the button of the default the hand
@@ -444,17 +423,7 @@ impl Form {
             {
                 toggle.cursor()
             }
-            Some(Control::Number(number, slider)) if control.contains(point) => {
-                let (rail, typed) = match slider {
-                    Some(_) => Self::split(look, control),
-                    None => (Rect::default(), control),
-                };
-                match slider {
-                    Some((slider, _)) if rail.contains(point) => slider.cursor(),
-                    _ if typed.contains(point) => number.cursor(),
-                    _ => Cursor::Default,
-                }
-            }
+            Some(Control::Number(number, _)) if control.contains(point) => number.cursor(),
             Some(Control::Text(text)) if control.contains(point) => text.cursor(),
             Some(Control::Colour(colour)) if control.contains(point) => colour.cursor(),
             Some(Control::Span(ends)) => match field.kind {
@@ -579,21 +548,11 @@ impl Form {
                     other => other,
                 }
             }
-            (Control::Number(number, slider), FormKind::Number(spec)) => {
-                let (rail, typed) = match slider {
-                    Some(_) => Self::split(look, rect),
-                    None => (Rect::default(), rect),
-                };
-                let mut intent = number.event(event, typed, &spec, look, text);
-                if let Some((slider, rail_spec)) = slider
-                    && intent == Intent::None
-                {
-                    intent = slider.event(event, rail, look, rail_spec, number.value());
-                    if let Intent::Changed(value) | Intent::Committed(value) = intent {
-                        number.set(value);
-                    }
-                }
-                intent
+            (Control::Number(number, true), FormKind::Number(spec)) => {
+                number.event_box(event, rect, &spec, look, text)
+            }
+            (Control::Number(number, false), FormKind::Number(spec)) => {
+                number.event(event, rect, &spec, look, text)
             }
             // Enter asks for the form to be sent (below).
             (Control::Text(field), _) => match field.event(event, rect, look, text) {
@@ -711,14 +670,12 @@ impl Form {
             (Control::Switch(toggle, on), _) => {
                 toggle.draw(canvas, look, Toggle::at_end(look, rect, 0), *on);
             }
-            (Control::Number(number, slider), FormKind::Number(spec)) => match slider {
-                Some((slider, rail_spec)) => {
-                    let (rail, typed) = Self::split(look, rect);
-                    slider.draw(canvas, look, rail, rail_spec, number.value());
-                    number.draw(canvas, text, look, &spec, typed);
-                }
-                None => number.draw(canvas, text, look, &spec, rect),
-            },
+            (Control::Number(number, true), FormKind::Number(spec)) => {
+                number.draw_box(canvas, (text, look), &spec, rect);
+            }
+            (Control::Number(number, false), FormKind::Number(spec)) => {
+                number.draw(canvas, text, look, &spec, rect);
+            }
             (Control::Text(field), _) => field.draw(canvas, text, look, rect, ""),
             (Control::Colour(field), _) => field.draw(canvas, text, look, rect),
             (Control::Span(ends), FormKind::Span(spec, words)) => {

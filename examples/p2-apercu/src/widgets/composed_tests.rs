@@ -1697,20 +1697,17 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
     let reset = switch.action(&look, 1);
     assert_eq!(clicked(&mut form, center(reset)), FormIntent::Committed(0));
     assert_eq!(form.value(0), Some(FormValue::On(true)));
-    // A bounded number has its slider: a press in its middle gives the middle.
+    // A bounded number is the box of a slider: dragged to its middle, the middle, given once at
+    // the release; nothing given while it moves.
     let intensity = form_line(&look, 1).control;
-    let rail = Rect::new(
-        intensity.x,
-        intensity.y,
-        intensity.w - look.readout_width - look.gap,
-        intensity.h,
+    let from = ((intensity.x + 2) as f32, center(intensity).1);
+    assert_eq!(play(&mut form, Event::Down(from, NONE)), FormIntent::None);
+    assert_eq!(
+        play(&mut form, Event::Move(center(intensity), NONE)),
+        FormIntent::None
     );
     assert_eq!(
-        play(&mut form, Event::Down(center(rail), NONE)),
-        FormIntent::Changed(1)
-    );
-    assert_eq!(
-        play(&mut form, Event::Up(center(rail), NONE)),
+        play(&mut form, Event::Up(center(intensity), NONE)),
         FormIntent::Committed(1)
     );
     let Some(FormValue::Number(value)) = form.value(1) else {
@@ -1736,6 +1733,70 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
         FormIntent::Sent
     );
     assert_eq!(form.value(3), Some(FormValue::Text("Sol")));
+}
+
+/// The box of a slider, as the web editor's (`SliderBox`, 04839057): one frame of a field, its
+/// value written at its start, behind it a lighter fill from its start edge to the share of the
+/// value, no rail and no thumb; a click without moving types it; a run of arrows is one gesture,
+/// given once by the next other event; Home and End its bounds, a page key ten steps.
+#[test]
+fn a_bounded_number_is_one_box_filled_to_its_share_typed_at_a_click_and_stepped_as_one_gesture() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = (Rect::new(0, 0, 400, 600), 0);
+    // Intensity at 2.5 of 0 to 10: a quarter filled.
+    let mut form = Form::new(
+        &FIELDS,
+        &[FormValue::On(true), FormValue::Number(2.5)],
+        &look,
+    );
+    let control = form_line(&look, 1).control;
+    let mut drawn = canvas(400, 600);
+    form.draw(&mut drawn, (&text, &look), rect, (&FIELDS, ""));
+    let quarter = control.x + control.w / 4;
+    let low = control.y + control.h - look.edge - 2;
+    assert_eq!(
+        drawn.pixel(quarter - 4, low),
+        Some(look.elevated),
+        "filled to its share"
+    );
+    assert_eq!(
+        drawn.pixel(quarter + 4, low),
+        Some(look.surface),
+        "the rest of the box"
+    );
+    assert_eq!(
+        drawn.pixel(control.x + control.w / 2, control.y),
+        Some(look.field_edge)
+    );
+    let play = |form: &mut Form, event| form.event_form(event, (&text, &look), rect, &FIELDS);
+    // A click without moving: the value typed.
+    for event in click(center(control)) {
+        assert_eq!(play(&mut form, event), FormIntent::None);
+    }
+    let over = form.cursor_at((&text, &look), rect, (&FIELDS, center(control)));
+    assert_eq!(over, Cursor::Text, "typed");
+    assert_eq!(
+        play(&mut form, Event::Key(Key::Escape, NONE)),
+        FormIntent::Cancelled(1)
+    );
+    // Three arrows held: shown as they come, one gesture given once.
+    for _ in 0..3 {
+        assert_eq!(
+            play(&mut form, Event::Key(Key::Right, NONE)),
+            FormIntent::Changed(1)
+        );
+    }
+    assert_eq!(form.value(1), Some(FormValue::Number(2.8)));
+    assert_eq!(play(&mut form, Event::FocusLost), FormIntent::Committed(1));
+    assert_eq!(
+        play(&mut form, Event::FocusLost),
+        FormIntent::None,
+        "given once"
+    );
+    play(&mut form, Event::Key(Key::End, NONE));
+    assert_eq!(form.value(1), Some(FormValue::Number(10.0)));
+    play(&mut form, Event::Key(Key::PageDown, NONE));
+    assert_eq!(form.value(1), Some(FormValue::Number(9.0)));
 }
 
 #[test]

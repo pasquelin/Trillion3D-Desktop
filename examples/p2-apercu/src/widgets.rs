@@ -623,7 +623,7 @@ pub(crate) struct Look {
     pub(crate) menu_grace: u64,
     /// The pixels the pointer moves before a press on a number becomes a drag.
     pub(crate) drag_threshold: f32,
-    /// How much Shift multiplies a step.
+    /// How much Shift multiplies a step, and the steps of a page key on the box of a slider.
     pub(crate) shift_factor: f64,
     /// The decimal sign of the regional format of the computer (a comma in France), shown and read
     /// by a field of a number; given by the host after [`Look::chart`], never taken from the
@@ -924,8 +924,8 @@ impl Look {
             scroll_linger: SCROLL_LINGER,
             submenu_delay: SUBMENU_DELAY,
             menu_grace: MENU_GRACE,
-            drag_threshold: (4.0 * scale) as f32,
-            shift_factor: 10.0,
+            drag_threshold: (theme::DRAG_SLACK * scale) as f32,
+            shift_factor: theme::FAST_STEPS,
             decimal: ',',
             tooltip_delay: theme::TOOLTIP_DELAY,
             tooltip_offset: px(theme::TOOLTIP.0),

@@ -433,6 +433,13 @@ pub(crate) const FIELD_FOLD_ROW: (f64, f64) = (419.0, 388.0);
 /// text beside the box of the glyph (the same rule of the web editor's).
 pub(crate) const FIELD_YIELD_ROW: (f64, f64) = (282.0, 268.0);
 
+/// How far the pointer moves, in points, before a press on a number or on the box of a slider
+/// becomes a drag (the web editor's `SCRUB_SLACK`).
+pub(crate) const DRAG_SLACK: f64 = 4.0;
+/// The steps a page key moves the box of a slider, and Shift an arrow (the web editor's
+/// `FAST_MULTIPLIER`).
+pub(crate) const FAST_STEPS: f64 = 10.0;
+
 /// The band of an axis at the start of a field, in points.
 pub(crate) const AXIS_BAND: f64 = 2.0;
 
