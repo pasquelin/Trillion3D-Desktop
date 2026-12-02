@@ -83,6 +83,9 @@ pub enum ConformanceCase {
     UseAfterDestroy,
     /// A kept form naming a buffer destroyed since its encoding: refused at its verification.
     KeptFormAfterDestroy,
+    /// A list holding the entry of a kept form given back since, whose place a new form took,
+    /// discarded: the new form is still received and runs.
+    DiscardedKeptEntry,
     /// A case of reading back is never lent before its writer is done, then once.
     ReadOnceWritten,
     /// A resource of an allocation of its own, named in the batch of its creation: executed,
@@ -92,7 +95,7 @@ pub enum ConformanceCase {
 
 impl ConformanceCase {
     /// Fixed (structure): every case, in the order the suite plays them.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::BufferCopy,
         Self::TextureCopy,
         Self::BufferFill,
@@ -105,6 +108,7 @@ impl ConformanceCase {
         Self::RetiredOutlivesItsQueue,
         Self::UseAfterDestroy,
         Self::KeptFormAfterDestroy,
+        Self::DiscardedKeptEntry,
         Self::ReadOnceWritten,
         Self::OwnAllocationInItsCreationImage,
     ];
@@ -124,6 +128,7 @@ impl ConformanceCase {
             Self::RetiredOutlivesItsQueue => "retired_resource_outlives_every_queue",
             Self::UseAfterDestroy => "use_after_destroy_is_skipped",
             Self::KeptFormAfterDestroy => "kept_tape_after_destroy_is_not_resubmitted",
+            Self::DiscardedKeptEntry => "a_discarded_kept_entry_touches_only_its_token",
             Self::ReadOnceWritten => "a_slot_is_read_once_its_writer_is_done",
             Self::OwnAllocationInItsCreationImage => "own_allocation_named_in_its_creation_image",
         }
@@ -151,6 +156,7 @@ impl ConformanceCase {
             Self::RetiredOutlivesItsQueue => retire::retired_outlives_its_queue(stage),
             Self::UseAfterDestroy => retire::use_after_destroy(stage),
             Self::KeptFormAfterDestroy => retire::kept_form_after_destroy(stage),
+            Self::DiscardedKeptEntry => retire::discarded_kept_entry(stage),
             Self::ReadOnceWritten => readback::read_once_written(stage),
             Self::OwnAllocationInItsCreationImage => residency::own_allocation(stage),
         }

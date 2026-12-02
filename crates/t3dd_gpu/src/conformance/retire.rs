@@ -1,18 +1,21 @@
 //! The cases of retirement: an object destroyed outlives every submission that names it, a
 //! command naming it is skipped, and a kept form naming it is refused.
 
-use crate::backend::objects::{NativeWait, NotYet, Released};
+use crate::backend::objects::{NativeSlot, NativeWait, NotYet, Released};
 use crate::backend::submit::{BatchList, KeptBatch, KeptStale, SkipReason};
 use crate::conformance::cuts::AFTER_COPY;
 use crate::conformance::{CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, whole};
 use crate::handle_table::Resolved;
 use crate::memory::kinds::DeviceObject;
+use crate::model::error::GpuError;
 use crate::model::handles::BufferId;
 use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
 use crate::readback::ReadSource;
+use crate::reference::ReferenceDevice;
 use crate::tape::cut::SyncCut;
 use crate::tape::format::{BufferCopy, BufferRef};
+use crate::tape::recorder::CommandTape;
 
 /// Fixed (format): the bytes of the buffers of the cases of retirement.
 const BUFFER_BYTES: u64 = 16;
@@ -187,10 +190,20 @@ pub(super) fn kept_form_after_destroy(stage: &mut Stage<'_>) -> Result<CaseOutco
     let kept = backend
         .encode_kept(&tape, &stage.device.handles(), queue)
         .map_err(|error| CaseFailure::refused("a kept form is made", error))?;
-    let slot = kept.slot();
     let played = run_then_refuse(stage, &kept, filled);
-    // The form given back whatever the case found: retired, then released once its last
-    // submission is passed.
+    // The form given back whatever the case found.
+    let given = give_back(stage, kept.slot());
+    let bytes = played?;
+    given?;
+    Ok(CaseOutcome::Played {
+        footprint: footprint(&bytes),
+    })
+}
+
+/// Gives the kept form `slot` back: retired, then released once its last submission is
+/// passed, never past the deadline.
+fn give_back(stage: &Stage<'_>, slot: NativeSlot) -> Result<(), CaseFailure> {
+    let backend = stage.device.backend_ref();
     let retired = backend
         .retire(slot)
         .map_err(|error| CaseFailure::refused("a kept form is retired", error));
@@ -199,15 +212,122 @@ pub(super) fn kept_form_after_destroy(stage: &mut Stage<'_>) -> Result<CaseOutco
         std::thread::yield_now();
         released = backend.release(slot);
     }
-    let bytes = played?;
     retired?;
     holds(
         released == Ok(Released::Gone),
         "a kept form is given back once its last submission is passed",
-    )?;
+    )
+}
+
+/// A kept form whose entry a list holds, given back once the kept reservoir is full, so that
+/// the next form made takes its place (on the reference, its case under a new generation); the
+/// list discarded, then the new form verified and submitted: it is received and runs its tape.
+/// A discard closes the epoch token of a kept entry, never the form nor its place, which may
+/// have another occupant already. The form given back is never verified, so that its release
+/// waits for no token: its entry names a generation given back, whose token is nothing.
+pub(super) fn discarded_kept_entry(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    let filled = stage.copy_buffer(BUFFER_BYTES)?;
+    let given = stage.copies(QueueRole::Main, |pass| {
+        pass.fill_buffer(whole(filled, BUFFER_BYTES), TARGET_WORD);
+        Ok(())
+    })?;
+    let taking = stage.copies(QueueRole::Main, |pass| {
+        pass.fill_buffer(whole(filled, BUFFER_BYTES), SOURCE_WORD);
+        Ok(())
+    })?;
+    let mut live = Vec::new();
+    let played = discard_then_run(stage, &given, &taking, filled, &mut live);
+    // Every form still live given back whatever the case found.
+    let given_back = live
+        .iter()
+        .map(|slot| give_back(stage, *slot))
+        .fold(Ok(()), Result::and);
+    let bytes = played?;
+    given_back?;
     Ok(CaseOutcome::Played {
         footprint: footprint(&bytes),
     })
+}
+
+/// Makes the form of `given`, puts its entry in a list, fills the kept reservoir with forms of
+/// `given`, gives the first form back, makes the form of `taking` in its place, discards the
+/// list, then verifies, submits and reads the form of `taking`: the bytes read of `filled`.
+/// Every form made and still live is noted in `live`.
+fn discard_then_run(
+    stage: &Stage<'_>,
+    given: &CommandTape,
+    taking: &CommandTape,
+    filled: BufferId,
+    live: &mut Vec<NativeSlot>,
+) -> Result<Vec<u8>, CaseFailure> {
+    let queue = stage.native(QueueRole::Main);
+    let backend = stage.device.backend_ref();
+    let handles = stage.device.handles();
+    let first = backend
+        .encode_kept(given, &handles, queue)
+        .map_err(|error| CaseFailure::refused("a kept form is made", error))?;
+    let mut list = BatchList::with_places(0, 1);
+    let pushed = list.push_kept(&first);
+    live.push(first.slot());
+    pushed.map_err(|error| CaseFailure::refused("a list holds a kept form", error))?;
+    // The reservoir filled: the form given back leaves the one free place.
+    loop {
+        match backend.encode_kept(given, &handles, queue) {
+            Ok(kept) => live.push(kept.slot()),
+            Err(GpuError::TableFull { .. } | GpuError::PoolExhausted { .. }) => break,
+            Err(error) => return Err(CaseFailure::refused("a kept form is made", error)),
+        }
+        if stage.late() {
+            return Err(CaseFailure::because("the kept reservoir fills"));
+        }
+    }
+    live.retain(|slot| *slot != first.slot());
+    give_back(stage, first.slot())?;
+    let kept = backend
+        .encode_kept(taking, &handles, queue)
+        .map_err(|error| CaseFailure::refused("a kept form is made", error))?;
+    live.push(kept.slot());
+    if stage
+        .device
+        .realization()
+        .downcast_ref::<ReferenceDevice>()
+        .is_some()
+    {
+        holds(
+            kept.slot().rank() == first.slot().rank(),
+            "the new form takes the case of the form given back",
+        )?;
+    }
+    backend
+        .discard(&mut list)
+        .map_err(|error| CaseFailure::refused("a list of a kept entry is discarded", error))?;
+    backend.verify_kept(queue, &kept).map_err(|_| {
+        CaseFailure::because("a discard of a kept entry never touches the form in its place")
+    })?;
+    list.push_kept(&kept)
+        .map_err(|error| CaseFailure::refused("a list holds a kept form", error))?;
+    let value = backend
+        .submit(queue, &mut list, &[])
+        .map_err(|error| CaseFailure::refused("a kept form is submitted", error))?;
+    stage.reach(QueueRole::Main, value)?;
+    let mut ticket = None;
+    let read = stage.copies(QueueRole::Main, |pass| {
+        pass.cuts(&[AFTER_COPY]);
+        ticket = Some(
+            pass.read_back(&stage.ring, ReadSource::Buffer(whole(filled, BUFFER_BYTES)))
+                .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
+        );
+        Ok(())
+    })?;
+    let value = stage.run(QueueRole::Main, &[&read])?;
+    stage.reach(QueueRole::Main, value)?;
+    let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
+    let bytes = stage.read(ticket, BUFFER_BYTES)?;
+    holds(
+        every_word_is(&bytes, SOURCE_WORD),
+        "the new form runs its tape",
+    )?;
+    Ok(bytes)
 }
 
 /// Verifies `kept`, the form of a fill of `filled`, submits it and reads `filled`; destroys
@@ -275,5 +395,10 @@ mod tests {
     #[test]
     fn kept_tape_after_destroy_is_not_resubmitted() {
         played_on_the_reference(ConformanceCase::KeptFormAfterDestroy);
+    }
+
+    #[test]
+    fn a_discarded_kept_entry_touches_only_its_token() {
+        played_on_the_reference(ConformanceCase::DiscardedKeptEntry);
     }
 }

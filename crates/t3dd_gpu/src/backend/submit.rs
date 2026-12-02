@@ -430,7 +430,8 @@ pub trait SubmitBackend: Send + Sync {
 
     /// Drains `batches`, each batch ended without being submitted: its native batch closed,
     /// its cases of reading back given back, its epoch closed, its pieces given back to their
-    /// pool; the epoch token of each kept entry given back. No wait, no allocation.
+    /// pool; the epoch token of each kept entry given back, and only it: never the form nor its
+    /// case, which may have another occupant already. No wait, no allocation.
     ///
     /// # Errors
     ///
