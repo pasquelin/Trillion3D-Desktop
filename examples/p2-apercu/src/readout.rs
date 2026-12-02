@@ -554,8 +554,10 @@ impl Readout {
         period_ms: f32,
     ) {
         self.image_at(at, drew_view);
+        // The ask is spent by the image composed for it, presented or not: one presented later
+        // counts from the image presented before, never from an ask long past.
+        let asked = self.asked.take();
         if presented {
-            let asked = self.asked.take();
             self.count_presented(at, asked, drew_view, period_ms);
         }
         if drew_view {
@@ -568,11 +570,11 @@ impl Readout {
 
     /// An image measured before, which the screen did not take then, presented at `at`: counted
     /// as shown (see [`Self::measure`]), its images a second those of the image that drew the view
-    /// if it did (`drew_view`). No allocation.
+    /// if it did (`drew_view`), from the image presented before it (its ask was spent when it was
+    /// composed). No allocation.
     pub(crate) fn presented_later(&mut self, at: Instant, drew_view: bool, period_ms: f32) {
         self.image_at(at, drew_view);
-        let asked = self.asked.take();
-        self.count_presented(at, asked, drew_view, period_ms);
+        self.count_presented(at, None, drew_view, period_ms);
     }
 
     /// An image, which drew the view if `drew_view`, ended at `at`.
@@ -990,6 +992,31 @@ mod tests {
         readout.follow(&mut words, rest, image, french);
         let said = "le budget d'une image montrée est de 8,3\u{a0}ms (à 120 images par seconde)";
         assert!(words.bubble.contains(said), "{}", words.bubble);
+    }
+
+    /// After a rest, an image the screen did not take and one presented long after it: no rate
+    /// counted from the ask long past (never « 1 FPS »), the ask spent by the image composed for
+    /// it.
+    #[test]
+    fn an_ask_is_spent_by_the_image_composed_for_it_presented_or_not() {
+        let mut readout = Readout::new(Duration::from_millis(200));
+        let mut words = Words::with_room(512);
+        let counted = (SCREEN_MS, ReadoutMode::Image);
+        let work = [ms(30), ms(0), ms(0), ms(0)];
+        let rested = images(
+            (&mut readout, &mut words, ReadoutMode::Image),
+            (Instant::now(), Duration::from_micros(8_333), 30),
+            work,
+        ) + Duration::from_secs(1);
+        readout.follow(&mut words, rested, counted, Language::French);
+        readout.ask(rested);
+        let refused = rested + Duration::from_millis(8);
+        readout.measure(refused, work, (true, false), SCREEN_MS);
+        // Presented 1,5 s after its ask, composed again.
+        let shown = rested + Duration::from_millis(1_500);
+        readout.measure(shown, work, (true, true), SCREEN_MS);
+        readout.follow(&mut words, shown, counted, Language::French);
+        assert_eq!(rate(&words), None, "{}", line(&words));
     }
 
     /// The language changed with the figures as they were: the bubble and the usual readings are
