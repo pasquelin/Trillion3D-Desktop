@@ -528,7 +528,7 @@ impl MenuButton {
 
     /// The width of the button of a glyph that writes `label` after it ([`Self::draw_labelled`]).
     pub(crate) fn labelled_width(text: &Text, look: &Look, label: &str) -> i64 {
-        ToolButton::labelled_width(text, look, (LABELLED_STYLE, label))
+        ToolButton::labelled_width(text, look, (LABELLED_STYLE, label), true)
     }
 
     /// Draws the button at `rect` as a button of a header that writes its words after its glyph
@@ -545,7 +545,7 @@ impl MenuButton {
         ToolButton::draw_labelled(
             canvas,
             (text, look),
-            (icon, rect),
+            (Some(icon), rect),
             (LABELLED_STYLE, label),
             &self.button,
             (active || self.menu.is_open(), None),

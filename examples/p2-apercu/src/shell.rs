@@ -580,17 +580,65 @@ pub(crate) struct ReadoutPlace {
     pub(crate) height: i64,
 }
 
+/// A piece of the readout of the header: its words, the room it takes, whether it is a number
+/// (set at the end of its room, the room the widest value of its number takes), and which of the
+/// three inks it wears (the images a second, the time of an image, the memory).
+type ReadoutPiece<'w> = (&'w str, i64, bool, usize);
+
+/// The pieces of the readout of the header `words` writes, in their order, and its width: each
+/// number in a room of its widest value, so that a number gaining or losing a digit never moves
+/// the words around it (« FPS », the brackets, « RAM », the units), image after image; while the
+/// images a second show without a time of an image yet, its room is kept, empty.
+fn readout_pieces<'w>(
+    text: &crate::text::Text,
+    words: &'w crate::readout::Words,
+) -> ([ReadoutPiece<'w>; 9], i64) {
+    let mut pieces = [("", 0, false, 0); 9];
+    for (index, line) in [&words.rate, &words.work, &words.memory]
+        .into_iter()
+        .enumerate()
+    {
+        let mut widest = crate::widgets::Small::new();
+        crate::readout::write_widest(&mut widest, words.cells[index]);
+        let (start, end) = words.numbers[index];
+        let number = line.get(start..end).unwrap_or_default();
+        let cell = text
+            .width(READOUT_STYLE, widest.as_str())
+            .max(text.width(READOUT_STYLE, number));
+        let at = 3 * index;
+        if line.is_empty() {
+            // The time of an image not known yet while the rate shows: its room kept.
+            if index == 1 && !words.rate.is_empty() {
+                let around = [crate::readout::WORK_OPEN, crate::readout::WORK_CLOSE];
+                let wide = around.iter().map(|part| text.width(READOUT_STYLE, part));
+                pieces[at].1 = cell + wide.sum::<i64>();
+            }
+            continue;
+        }
+        let (before, after) = (
+            line.get(..start).unwrap_or_default(),
+            line.get(end..).unwrap_or_default(),
+        );
+        pieces[at] = (before, text.width(READOUT_STYLE, before), false, index);
+        pieces[at + 1] = (number, cell, true, index);
+        pieces[at + 2] = (after, text.width(READOUT_STYLE, after), false, index);
+    }
+    let width = pieces.iter().map(|piece| piece.1).sum();
+    (pieces, width)
+}
+
 /// Writes the readout of the engine at its places of `canvas`, over the header and the status bar
 /// painted without it: in the header, the button of a header (the component) that writes
-/// `words.rate` in the first of `inks` after `glyph` (the mark of its way of counting), then
-/// `words.figures` in the second, ending at `header`, raised as `shown` says (under the pointer,
-/// held); `words.status` (muted) ending at `status`. Where the button lies. Cost: three lines of
-/// text and a glyph, drawn once already; no allocation.
+/// `words.rate` in the first of `inks`, no glyph before it, then `words.work` (the time of an
+/// image in brackets) in the second, then `words.memory` in the colour of text, each number in a
+/// room of its widest value ([`readout_pieces`]), ending at `header`, raised as `shown` says
+/// (under the pointer, held); `words.status` (muted) ending at `status`. Where the button lies.
+/// Cost: a few lines of text, drawn once already; no allocation.
 pub(crate) fn draw_readout(
     canvas: &mut crate::canvas::Canvas,
     (text, look): (&crate::text::Text, &crate::widgets::Look),
     (header, status): (ReadoutPlace, ReadoutPlace),
-    (words, inks, glyph): (&crate::readout::Words, (Pixel, Pixel), Icon),
+    (words, inks): (&crate::readout::Words, (Pixel, Pixel)),
     shown: crate::ui::Look,
 ) -> Rect {
     crate::widgets::Words::write_right(
@@ -600,12 +648,10 @@ pub(crate) fn draw_readout(
         (Style::Figures, theme::MUTED),
         &words.status,
     );
-    let lead = crate::widgets::ToolButton::labelled_width(
-        text,
-        look,
-        (READOUT_STYLE, words.rate.as_str()),
-    );
-    let width = lead + text.width(READOUT_STYLE, &words.figures);
+    let (pieces, wide) = readout_pieces(text, words);
+    let room = look.labelled_tool.0;
+    let width =
+        crate::widgets::ToolButton::labelled_width(text, look, (READOUT_STYLE, ""), false) + wide;
     let rect = Rect::new(header.right - width, header.y, width, header.height);
     // The pointer over it, as the component reads it: a move to its middle.
     let mut state = crate::widgets::ButtonState::default();
@@ -622,22 +668,30 @@ pub(crate) fn draw_readout(
     crate::widgets::ToolButton::draw_labelled(
         canvas,
         (text, look),
-        (glyph, rect.control()),
-        (READOUT_STYLE, &words.rate),
+        (None, rect.control()),
+        (READOUT_STYLE, ""),
         &state,
         (shown == crate::ui::Look::Pressed, Some(inks.0)),
     );
-    // The other figures right after the images a second, inside the button's room at its end.
-    let room = look.labelled_tool.0;
-    let after = rect.x + lead - room;
-    crate::widgets::Words::write(
-        canvas,
-        text,
-        (after, header.y, header.height),
-        (READOUT_STYLE, inks.1),
-        &words.figures,
-        (rect.right() - room - after).max(0),
-    );
+    // Each piece in its room, a number at the end of its own, inside the button's margins.
+    let ink = [inks.0, inks.1, look.text];
+    let mut at = rect.x + room;
+    for (words, wide, number, which) in pieces {
+        let start = if number {
+            at + wide - text.width(READOUT_STYLE, words)
+        } else {
+            at
+        };
+        crate::widgets::Words::write(
+            canvas,
+            text,
+            (start, header.y, header.height),
+            (READOUT_STYLE, ink[which]),
+            words,
+            (rect.right() - room - start).max(0),
+        );
+        at += wide;
+    }
     rect
 }
 
@@ -1840,5 +1894,149 @@ mod tests {
             played += 1;
         }
         assert!(played >= 10, "{played} rows played");
+    }
+
+    /// The words of the readout after images `gap` apart, each made in `work`, the screen at 120.
+    fn readout_after(gap: std::time::Duration, work: std::time::Duration) -> crate::readout::Words {
+        // Over a second and a half: windows of the time of an image ended.
+        readout_of((gap, (1.5 / gap.as_secs_f64()).ceil() as u32), work)
+    }
+
+    /// The words of the readout after `count` images `gap` apart, each made in `work`.
+    fn readout_of(
+        (gap, count): (std::time::Duration, u32),
+        work: std::time::Duration,
+    ) -> crate::readout::Words {
+        let period = std::time::Duration::from_millis(200);
+        let mut readout = crate::readout::Readout::new(period);
+        let mut words = crate::readout::Words::with_room(4096);
+        let screen = 1000.0 / 120.0;
+        let mode = (screen, crate::readout::ReadoutMode::Image);
+        let mut at = std::time::Instant::now();
+        for _ in 0..count {
+            readout.follow(&mut words, at, mode, crate::labels::Language::French);
+            readout.measure(
+                at,
+                [
+                    work,
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                ],
+                (true, true),
+                screen,
+            );
+            at += gap;
+        }
+        readout.follow(&mut words, at - gap, mode, crate::labels::Language::French);
+        words
+    }
+
+    /// A number of the readout gaining or losing digits never moves its words: « 8 FPS (120,0 ms) »
+    /// and « 120 FPS (8,3 ms) » take the same width, « FPS », « ( » and « RAM » at the same places.
+    #[test]
+    fn the_words_of_the_readout_never_move_as_its_numbers_change_their_digits() {
+        let text = crate::widgets::test_kit::text(2.0);
+        let slow = readout_after(
+            std::time::Duration::from_millis(125),
+            std::time::Duration::from_millis(120),
+        );
+        let fast = readout_after(
+            std::time::Duration::from_micros(8_333),
+            std::time::Duration::from_micros(8_300),
+        );
+        let line =
+            |words: &crate::readout::Words| format!("{}{}{}", words.rate, words.work, words.memory);
+        assert!(
+            line(&slow).starts_with("8 FPS (120,0\u{a0}ms)"),
+            "{}",
+            line(&slow)
+        );
+        assert!(
+            line(&fast).starts_with("120 FPS (8,3\u{a0}ms)"),
+            "{}",
+            line(&fast)
+        );
+        let (slow_pieces, slow_width) = readout_pieces(&text, &slow);
+        let (fast_pieces, fast_width) = readout_pieces(&text, &fast);
+        assert_eq!(slow_width, fast_width, "the same width");
+        // The first images of a move, their time not known yet: its room kept, the same width.
+        let first = readout_of(
+            (std::time::Duration::from_micros(8_333), 3),
+            std::time::Duration::from_micros(8_300),
+        );
+        assert!(
+            first.work.is_empty() && !first.rate.is_empty(),
+            "{}",
+            first.rate
+        );
+        assert_eq!(
+            readout_pieces(&text, &first).1,
+            fast_width,
+            "no move a moment later"
+        );
+        // The place of each piece from the end of the readout, which is set at the right.
+        let from_end = |pieces: &[ReadoutPiece<'_>; 9], width: i64, index: usize| {
+            width - pieces[..index].iter().map(|piece| piece.1).sum::<i64>()
+        };
+        for (index, said) in [(2, " FPS"), (3, " ("), (6, " · RAM ")] {
+            assert_eq!(slow_pieces[index].0, said);
+            assert_eq!(
+                from_end(&slow_pieces, slow_width, index),
+                from_end(&fast_pieces, fast_width, index),
+                "{said:?} stays in place"
+            );
+        }
+    }
+
+    /// The readout of the header starts with its figure, no glyph before it, whatever its way of
+    /// counting: the button is as wide as its words and its margins, its first ink a margin in.
+    #[test]
+    fn the_readout_starts_with_its_figure_and_no_glyph_before_it() {
+        let (look, text) = (
+            crate::widgets::Look::chart(1.0),
+            crate::widgets::test_kit::text(1.0),
+        );
+        let place = ReadoutPlace {
+            right: 380,
+            y: 4,
+            height: look.control,
+        };
+        let room = look.labelled_tool.0;
+        // Moving, then at rest (the memory alone): the same button, no room for a glyph.
+        for (rate, work, memory) in [
+            ("120 FPS", " (8,4\u{a0}ms)", " · RAM 235\u{a0}Mio"),
+            ("", "", "RAM 235\u{a0}Mio"),
+        ] {
+            let words = crate::readout::Words {
+                rate: rate.to_owned(),
+                work: work.to_owned(),
+                memory: memory.to_owned(),
+                ..Default::default()
+            };
+            let mut canvas = crate::canvas::Canvas::with_capacity(400 * 40);
+            canvas.resize(400, 40);
+            let button = draw_readout(
+                &mut canvas,
+                (&text, &look),
+                (place, place),
+                (&words, (theme::DANGER, theme::DANGER)),
+                crate::ui::Look::Resting,
+            );
+            let words_wide = [rate, work, memory]
+                .iter()
+                .map(|words| text.width(READOUT_STYLE, words))
+                .sum::<i64>();
+            assert_eq!(button.width, 2 * room + words_wide, "{rate:?}");
+            assert_eq!(button.right(), place.right);
+            let ground = canvas.pixel(0, 0);
+            let first = (button.x..button.right()).find(|x| {
+                (button.y..button.y + button.height).any(|y| canvas.pixel(*x, y) != ground)
+            });
+            assert!(
+                first.is_some_and(|x| x >= button.x + room),
+                "{rate:?}: nothing before the words, the first ink at {first:?}"
+            );
+        }
     }
 }

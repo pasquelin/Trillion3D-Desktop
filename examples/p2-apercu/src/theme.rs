@@ -214,6 +214,10 @@ pub(crate) const RAIL_BUTTON: f64 = 36.0;
 /// how far a place read may be from its target and still be at it, half a point, under a pixel at
 /// one pixel a point (`docs/design/presentation.md` 15.7).
 pub(crate) const SYSTEM_BUTTONS_TOLERANCE: f64 = 0.5;
+/// The band of the menu bar kept free at the top in the full screen of the system, painted black:
+/// as the band the system leaves on a screen with a housing of a camera
+/// (`docs/design/presentation.md` 16.7).
+pub(crate) const MENU_BAND: Pixel = rgb(0, 0, 0);
 pub(crate) const RAIL_ICON: f64 = 22.0;
 /// A rail: the room at its bottom (none at its top: its first button level with the top of the
 /// panels beside it), the space between two of its buttons, the room

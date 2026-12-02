@@ -134,6 +134,27 @@ impl Zones {
         }
         Ok(())
     }
+
+    /// The zones laid `top` pixels lower: under a band kept free at the top of the window (the
+    /// band of the menu bar in full screen).
+    pub(crate) fn below(self, top: i64) -> Self {
+        let down = |rect: Rect| Rect::new(rect.x, rect.y + top, rect.width, rect.height);
+        let down_some = |rect: Option<Rect>| rect.map(down);
+        Self {
+            header: down(self.header),
+            status: down(self.status),
+            left_rail: down(self.left_rail),
+            right_rail: down(self.right_rail),
+            left: down_some(self.left),
+            left_bottom: down_some(self.left_bottom),
+            right_top: down_some(self.right_top),
+            right_bottom: down_some(self.right_bottom),
+            low_start: down_some(self.low_start),
+            low_end: down_some(self.low_end),
+            document: down(self.document),
+            view: down(self.view),
+        }
+    }
 }
 
 /// Where the zones go in an image of `width` by `height` pixels at `scale` pixels to the point,

@@ -3,11 +3,12 @@
 //!
 //! - A worker of a frame holds a [`FramePool`]. At the start of each image,
 //!   [`crate::BridgeDevice::reserve_frame_pools`] looks at every one, without touching it: a pool
-//!   still busy (a batch open, its parts out, or its last value not reached) is exchanged for a
-//!   free pool of the **spare reservoir** (`gpu.pools.spare`), else of the **background
-//!   reservoir** (`gpu.pools.background`) of the same family, and goes to the way back of the
-//!   device; a take that fails undoes the exchanges made, in reverse order, and refuses the image
-//!   (`gpu.pool_exhausted`), the array as it was. No allocation, no lock, no wait.
+//!   still busy (a batch open, its parts out, or its parts not free to reopen: under Metal 4, the
+//!   feedback of their last commit not come; under Metal 3, their last value not reached) is
+//!   exchanged for a free pool of the **spare reservoir** (`gpu.pools.spare`), else of the
+//!   **background reservoir** (`gpu.pools.background`) of the same family, and goes to the way back
+//!   of the device; a take that fails undoes the exchanges made, in reverse order, and refuses the
+//!   image (`gpu.pool_exhausted`), the array as it was. No allocation, no lock, no wait.
 //! - A batch of loading or of background work takes a [`BackgroundPool`], never a spare one.
 //! - Under Metal, the family of a pool is the rank of its native queue: each queue has its two
 //!   reservoirs.
@@ -23,14 +24,14 @@
 
 use core::num::NonZeroUsize;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crossbeam_queue::ArrayQueue;
 
 use crate::BridgeError;
 use crate::device::BridgeDevice;
-use crate::encode::CommandPool;
+use crate::encode::{AwaitedParts, CommandPool};
 use crate::queue::NativeQueue;
 
 /// A reservoir of command pools.
@@ -88,6 +89,11 @@ pub struct PoolCounts {
     pub background_refused: u64,
     /// Pools added by the growth of a reservoir (`gpu.pools.grown`).
     pub grown: u64,
+    /// Sets of parts of batches let go in play while the GPU or Metal may still use them, held by
+    /// the guard of the parts awaiting their return of the device until a service point finds
+    /// them free and gives them back (`gpu.pool_dropped_in_flight`); what parts keep once the
+    /// destruction of the device began counts in [`crate::kept_at_close`].
+    pub dropped_in_flight: u64,
 }
 
 /// Where a pool goes back once let go or replaced.
@@ -137,6 +143,139 @@ pub(crate) struct PoolHome {
     spare_refused: AtomicU64,
     background_refused: AtomicU64,
     grown: AtomicU64,
+    /// The guard of the parts let go in flight, and its counts; shared with each set of parts,
+    /// not with the pools, so that no pool on the way back holds the home that holds it.
+    in_flight_parts: Arc<InFlightParts>,
+}
+
+/// What the parts of a device let go while the GPU or Metal may still use them become (§3.10, P4):
+/// in play, a fault, the **guard of the parts awaiting their return** holds them, their native
+/// objects with their place, until a service point finds them free and gives them back, and they
+/// are counted as sets (`gpu.pool_dropped_in_flight`, read by `gpu.status` while the device
+/// lives); once the destruction of the device began, never a fault, what is not free is kept until
+/// the end of the process, its native objects counted in the count of the process
+/// ([`crate::kept_at_close`]), which outlives the device. Shared, by one `Arc`, by the reservoirs
+/// and each set of parts; it holds neither a pool nor a home, so no cycle.
+#[derive(Debug)]
+pub(crate) struct InFlightParts {
+    /// The guard: parts let go in play before they were free. Reserved at the opening at the sum,
+    /// over the queues of the device, of `gpu.pools.max_per_queue`: under Metal 4, parts keep
+    /// their place, so it never holds more sets than there are places; under Metal 3, which has no
+    /// places, its size alone bounds the sets it holds. Full, on either path, a set is kept until
+    /// the end of the process, counted at close.
+    awaiting: ArrayQueue<AwaitedParts>,
+    /// The sets of parts let go in flight, in play.
+    sets: AtomicU64,
+    /// Raised by the destruction of the device, as it begins.
+    closing: AtomicBool,
+    /// A set the tests have [`InFlightParts::serve`] push into the guard between its reading of a
+    /// set not free and the push back of that set, as another thread would: the point the tests
+    /// fill the guard at, during a service (§12).
+    #[cfg(test)]
+    pushed_before_push_back: ArrayQueue<AwaitedParts>,
+    /// Raised by the destruction of the device just before its one wait, in the tests alone: the
+    /// fact a test lets the GPU go on, so that what the guard holds is not free before that wait.
+    #[cfg(test)]
+    wait_begun: AtomicBool,
+}
+
+impl InFlightParts {
+    /// The guard of a device of `places` places of command pools, empty. Off the image: it
+    /// allocates, once.
+    fn new(places: NonZeroUsize) -> Self {
+        Self {
+            awaiting: ArrayQueue::new(places.get()),
+            sets: AtomicU64::new(0),
+            closing: AtomicBool::new(false),
+            #[cfg(test)]
+            pushed_before_push_back: ArrayQueue::new(NonZeroUsize::MIN.get()),
+            #[cfg(test)]
+            wait_begun: AtomicBool::new(false),
+        }
+    }
+
+    /// Parts let go before they were free, from any thread: in play, into the guard, counted once
+    /// as a set (the guard full, under Metal 4 by defense, under Metal 3 past its size: kept until
+    /// the end of the process, their objects counted at close); once the destruction began, what is
+    /// not free kept until the end of the process and counted at close. One atomic read, one atomic
+    /// addition and one push on a queue without a lock; no wait, no allocation.
+    pub(crate) fn hold(&self, parts: AwaitedParts) {
+        // `Relaxed`: the flag publishes nothing; it only says where the parts go.
+        if self.closing.load(Ordering::Relaxed) {
+            crate::device::count_kept(parts.keep_what_is_busy());
+            return;
+        }
+        // Read by `gpu.status` alone: `Relaxed`.
+        self.sets.fetch_add(1, Ordering::Relaxed);
+        if let Err(refused) = self.awaiting.push(parts) {
+            crate::device::count_kept(refused.keep_what_is_busy());
+        }
+    }
+
+    /// At a service point: each set the guard holds now is read once; free, it is given back, its
+    /// place with it; else it goes back into the guard (full meanwhile, under Metal 4 by defense,
+    /// under Metal 3 past its size: kept until the end of the process, counted at close). An empty
+    /// guard costs the reading of its length; each set held, a pop, its reading (under Metal 4
+    /// three atomic reads, under Metal 3 one message) and a push while it awaits. No allocation of
+    /// its own.
+    pub(crate) fn serve(&self) {
+        for _ in 0..self.awaiting.len() {
+            let Some(parts) = self.awaiting.pop() else {
+                break;
+            };
+            if parts.free() {
+                parts.let_go();
+                continue;
+            }
+            #[cfg(test)]
+            self.push_before_push_back();
+            if let Err(refused) = self.awaiting.push(parts) {
+                crate::device::count_kept(refused.keep_what_is_busy());
+            }
+        }
+    }
+
+    /// For the tests: the set they gave, pushed into the guard as by another thread, as
+    /// [`InFlightParts::hold`] pushes it (the guard full: kept and counted).
+    #[cfg(test)]
+    fn push_before_push_back(&self) {
+        if let Some(parts) = self.pushed_before_push_back.pop()
+            && let Err(refused) = self.awaiting.push(parts)
+        {
+            crate::device::count_kept(refused.keep_what_is_busy());
+        }
+    }
+
+    /// The destruction of the device begins: from now, what parts let go keep is counted among the
+    /// objects kept at close. One store.
+    pub(crate) fn close(&self) {
+        self.closing.store(true, Ordering::Relaxed);
+    }
+
+    /// Empties the guard, after the one wait of the destruction of the device, by the rule of the
+    /// service point: what is free is given back, the rest kept until the end of the process. The
+    /// objects kept.
+    pub(crate) fn empty_at_close(&self) -> usize {
+        let mut kept = 0;
+        while let Some(parts) = self.awaiting.pop() {
+            kept += parts.keep_what_is_busy();
+        }
+        kept
+    }
+
+    /// The sets of parts let go in flight, in play.
+    pub(crate) fn sets(&self) -> u64 {
+        self.sets.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for InFlightParts {
+    /// The last count of the guard, with its device and every set of parts: what a set let go
+    /// after the destruction emptied the guard left in it is given back if free, else kept until
+    /// the end of the process and counted, never given back under the GPU or under Metal.
+    fn drop(&mut self) {
+        crate::device::count_kept(self.empty_at_close());
+    }
 }
 
 /// The sizes of the reservoirs, from the settings (`gpu.pools.spare`, `gpu.pools.background`,
@@ -169,9 +308,16 @@ impl PoolHome {
             .background
             .checked_mul(factor)
             .ok_or(BridgeError::InvalidDescription)?;
+        let queues_counted = NonZeroUsize::new(queues).ok_or(BridgeError::InvalidDescription)?;
         let returning = spare_bound
             .checked_add(background_bound.get())
-            .and_then(|bounds| bounds.checked_mul(NonZeroUsize::new(queues)?))
+            .and_then(|bounds| bounds.checked_mul(queues_counted))
+            .ok_or(BridgeError::InvalidDescription)?;
+        // The guard of the parts awaiting their return: a place for every pool the queues may
+        // have alive.
+        let places = sizes
+            .max_per_queue
+            .checked_mul(queues_counted)
             .ok_or(BridgeError::InvalidDescription)?;
         Ok(Arc::new(Self {
             families: (0..queues)
@@ -192,7 +338,38 @@ impl PoolHome {
             spare_refused: AtomicU64::new(0),
             background_refused: AtomicU64::new(0),
             grown: AtomicU64::new(0),
+            in_flight_parts: Arc::new(InFlightParts::new(places)),
         }))
+    }
+
+    /// A count of the guard of the parts let go in flight, for a set of parts: off the image.
+    pub(crate) fn in_flight_parts(&self) -> Arc<InFlightParts> {
+        Arc::clone(&self.in_flight_parts)
+    }
+
+    /// The destruction of the device begins ([`InFlightParts::close`]).
+    pub(crate) fn close(&self) {
+        self.in_flight_parts.close();
+    }
+
+    /// For the tests: the one wait of the destruction of the device begins.
+    #[cfg(test)]
+    pub(crate) fn wait_begins(&self) {
+        self.in_flight_parts
+            .wait_begun
+            .store(true, Ordering::SeqCst);
+    }
+
+    /// The parts the guard holds that are free given back ([`InFlightParts::serve`]): the first
+    /// step of the service of the reservoirs.
+    pub(crate) fn serve_guard(&self) {
+        self.in_flight_parts.serve();
+    }
+
+    /// The guard of the parts let go in flight emptied, after the one wait of the destruction of
+    /// the device ([`InFlightParts::empty_at_close`]). The objects kept.
+    pub(crate) fn empty_guard_at_close(&self) -> usize {
+        self.in_flight_parts.empty_at_close()
     }
 
     /// Fills the reservoirs of every family to their starting sizes, each pool with its parts
@@ -253,7 +430,7 @@ impl PoolHome {
 
     /// A pool goes back to its reservoir: its own one, or the spare one for a worker's pool, which
     /// then counts among the pools the spare reservoir made, so that its growth stops at its bound.
-    /// A reservoir full lets the pool go, its parts keeping what the GPU may still use (P38).
+    /// A reservoir full lets the pool go, its parts that are not free going to the guard (P38).
     fn put_back(&self, pool: CommandPool, origin: Origin) {
         if let Some(family) = self.family(pool.queue()) {
             let reservoir = match origin {
@@ -268,16 +445,18 @@ impl PoolHome {
 
     /// A pool replaced or let go, to the way back. The way back holds every pool the reservoirs
     /// may make, but not the own pools of the workers replaced: full, the pool is let go, its
-    /// parts keeping what the GPU may still use (P38).
+    /// parts that are not free going to the guard (P38).
     fn send_back(&self, pool: CommandPool, origin: Origin) {
         let _ = self.returning.push((pool, origin));
     }
 
-    /// At a service point (§3.10): every pool on the way back that is free goes back to its
+    /// At a service point (§3.10): the parts the guard holds that are free are given back
+    /// ([`InFlightParts::serve`]); every pool on the way back that is free goes back to its
     /// reservoir, the others wait for the next point; then each reservoir grows by its refusals
     /// since the last point, up to its bound. The growths allocate (off the image); the rest does
     /// not.
     pub(crate) fn serve(&self, device: &BridgeDevice) {
+        self.serve_guard();
         for _ in 0..self.returning.len() {
             let Some((mut pool, origin)) = self.returning.pop() else {
                 break;
@@ -322,6 +501,7 @@ impl PoolHome {
             spare_refused: self.spare_refused.load(Ordering::Relaxed),
             background_refused: self.background_refused.load(Ordering::Relaxed),
             grown: self.grown.load(Ordering::Relaxed),
+            dropped_in_flight: self.in_flight_parts.sets(),
         }
     }
 
@@ -398,7 +578,7 @@ impl DerefMut for BackgroundPool {
 
 impl Drop for FramePool {
     /// A pool of a reservoir goes back by the way back (a thread that dies unwinds here); the
-    /// worker's own pool is let go, its parts keeping what the GPU may still use (P38).
+    /// worker's own pool is let go, its parts that are not free going to the guard (P38).
     fn drop(&mut self) {
         if let Some((displaced, origin)) = self.displaced.take() {
             self.home.send_back(displaced, origin);
@@ -463,7 +643,8 @@ impl BridgeDevice {
     ///
     /// Cost per pool: one atomic read; for a pool whose parts came home by its box (a spent batch
     /// let go, not given back by `recycle`), the take from the box, two atomic reads, a
-    /// compare-and-swap and a store; for a pool whose parts are home, one message to its event;
+    /// compare-and-swap and a store; for a pool whose parts are home, under Metal 4 one atomic
+    /// read (and one message to its event for parts that presented), under Metal 3 one message;
     /// per exchange, a take and a push on queues without a lock, and no count of the reservoirs
     /// taken. No allocation, no wait.
     pub fn reserve_frame_pools(&self, pools: &mut [FramePool]) -> Result<(), PoolExhausted> {
@@ -559,7 +740,9 @@ mod tests {
     use crate::device::{OpenOptions, open};
     use crate::epoch::BatchKind;
     use crate::queue::ApiPath;
-    use crate::test_support::{Must, metal4_adapter};
+    use crate::test_support::{Must, metal4_adapter, wait_until};
+    use core::time::Duration;
+    use objc2_metal::MTLSharedEvent;
 
     /// `pools_are_reserved_without_allocation` (F15, P115): two workers whose
     /// pools are busy take, at the start of an image, a spare pool, then a pool of the background
@@ -653,7 +836,10 @@ mod tests {
                 let spent = spent.pop().must();
                 let parts = spent.parts_address();
                 let began = std::time::Instant::now();
-                while device.completed(queue) < value {
+                // The GPU done, and, under Metal 4, Metal too: the parts are then free once home.
+                while device.completed(queue) < value
+                    || !device.timelines().feedback_up_to(queue, value)
+                {
                     assert!(began.elapsed() < FAULT_DELAY, "{api:?}: never reached");
                     std::thread::yield_now();
                 }
@@ -808,6 +994,7 @@ mod tests {
                 spare_refused: 0,
                 background_refused: 1,
                 grown: 0,
+                dropped_in_flight: 0,
             },
             "the refusal counted, not served again"
         );
@@ -816,6 +1003,372 @@ mod tests {
             open(adapter, &bounded(1)).map(|_| ()).err(),
             Some(BridgeError::TableFull)
         );
+    }
+
+    /// `own_pool_let_go_by_a_full_way_back_keeps_nothing_past_its_feedback` (§3.10, P4, P209):
+    /// under Metal 4, a worker's own pool, busy with its parts home from a batch the GPU holds,
+    /// exchanged by the reservation while the way back is full, is let go: its parts go to the
+    /// guard of the device, counted once, nothing kept until the end of the process, their objects
+    /// alive and their place given to no new pool. The GPU let go and the feedback come, the next
+    /// service point gives them back: their objects go, and their place is taken again.
+    #[test]
+    fn own_pool_let_go_by_a_full_way_back_keeps_nothing_past_its_feedback() {
+        let Some(adapter) = metal4_adapter() else {
+            return;
+        };
+        let mut opened = open(adapter, &options(ApiPath::Metal4)).must();
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut frames = [device.create_frame_pool(queue).must()];
+        let place = frames[0].place_index().must();
+        let batch = device.open_batch(&mut frames[0], BatchKind::Frame).must();
+        let held = batch.hold_on_gpu(device);
+        let mut batches = vec![batch];
+        let mut spent = Vec::with_capacity(batches.len());
+        let value = device.submit(&mut batches, &[], &mut spent).must();
+        let spent = spent.pop().must();
+        let watched = spent.watch();
+        frames[0].recycle(spent).must();
+        let home = device.pool_home();
+        while !home.returning.is_full() {
+            home.send_back(device.create_pool(queue).must(), Origin::Spare);
+        }
+        let commands = crate::encode::commands_kept_on_this_thread();
+        device.reserve_frame_pools(&mut frames).must();
+        assert_ne!(frames[0].place_index(), Some(place), "exchanged");
+        assert_eq!(
+            (
+                device.pool_counts().dropped_in_flight,
+                crate::encode::commands_kept_on_this_thread() - commands
+            ),
+            (1, 0),
+            "held by the guard, counted once"
+        );
+        assert!(watched.iter().all(|object| object.load().is_some()));
+        let created = device.create_pool(queue).must();
+        assert_ne!(
+            created.place_index(),
+            Some(place),
+            "the place of parts alive given to another pool"
+        );
+        drop(created);
+        held.setSignaledValue(1);
+        wait_until("never done", || {
+            device.completed(queue) >= value && device.timelines().feedback_up_to(queue, value)
+        });
+        opened.service.service(&opened.device).must();
+        for object in &watched {
+            wait_until("kept past their feedback", || object.load().is_none());
+        }
+        assert_eq!(
+            opened.device.create_pool(queue).must().place_index(),
+            Some(place),
+            "the place given back with the parts"
+        );
+    }
+
+    /// A device of the tests of the guard, opened with `close_wait`, whose guard holds one set of
+    /// parts let go in flight: its guard, the event that holds the GPU on their batch, and their
+    /// objects.
+    struct LetGoInFlight {
+        opened: crate::device::OpenedDevice,
+        guard: Arc<InFlightParts>,
+        held: objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn MTLSharedEvent>>,
+        watched: Vec<objc2::rc::Weak<objc2::runtime::AnyObject>>,
+    }
+
+    /// A set of parts let go in flight by [`let_one_go`]: the event that holds the GPU on their
+    /// batch, their objects, and the value of their submission.
+    struct OneLetGo {
+        held: objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn MTLSharedEvent>>,
+        watched: Vec<objc2::rc::Weak<objc2::runtime::AnyObject>>,
+        value: u64,
+    }
+
+    /// Makes a pool of `queue`, sends a batch of it that the GPU holds, and lets the pool go with
+    /// its parts home: they die while the GPU runs, so they go to the guard of the device.
+    fn let_one_go(device: &BridgeDevice, queue: NativeQueue) -> OneLetGo {
+        let mut pool = device.create_pool(queue).must();
+        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let held = batch.hold_on_gpu(device);
+        let mut batches = vec![batch];
+        let mut spent = Vec::with_capacity(batches.len());
+        let value = device.submit(&mut batches, &[], &mut spent).must();
+        let spent = spent.pop().must();
+        let watched = spent.watch();
+        pool.recycle(spent).must();
+        drop(pool);
+        OneLetGo {
+            held,
+            watched,
+            value,
+        }
+    }
+
+    /// Opens a device on `api` with `close_wait` and lets one set of parts go in flight
+    /// ([`let_one_go`]): into the guard, counted once.
+    fn let_go_in_flight(adapter: u64, api: ApiPath, close_wait: Duration) -> LetGoInFlight {
+        let opened = open(
+            adapter,
+            &OpenOptions {
+                close_wait,
+                ..options(api)
+            },
+        )
+        .must();
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let guard = device.pool_home().in_flight_parts();
+        let OneLetGo { held, watched, .. } = let_one_go(device, queue);
+        assert_eq!(guard.sets(), 1, "{api:?}: let go in flight, into the guard");
+        LetGoInFlight {
+            opened,
+            guard,
+            held,
+            watched,
+        }
+    }
+
+    /// `guard_emptied_at_the_destruction` (§3.10, P4, P209): the destruction of a device empties
+    /// its guard of the parts awaiting their return after its one wait, and nothing of it twice.
+    /// The wait reached (the GPU let go by another thread only once the destruction raised, in the
+    /// tests alone, the fact that its one wait begins: the parts are so not free before that wait,
+    /// by construction): what the guard held is given back, nothing kept. The
+    /// deadline passed: what it held is kept until the end of the process, once, and the last
+    /// count of the guard keeps nothing more. A set pushed after the emptying (a push that read
+    /// the destruction not begun yet; the test puts one back by hand): the last count of the
+    /// guard keeps it. Each counted once in play as a set let go in flight, never at close. Each
+    /// wait for a fact, bounded only by the delay of a fault. On each path.
+    #[test]
+    fn guard_emptied_at_the_destruction() {
+        use crate::encode::commands_kept_on_this_thread;
+        for (adapter, api) in paths() {
+            // The wait reached.
+            let LetGoInFlight {
+                opened,
+                guard,
+                held,
+                watched,
+            } = let_go_in_flight(adapter, api, FAULT_DELAY);
+            let crate::device::OpenedDevice {
+                device,
+                watcher,
+                service,
+            } = opened;
+            let commands = commands_kept_on_this_thread();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    wait_until("the wait of the destruction never began", || {
+                        guard.wait_begun.load(Ordering::SeqCst)
+                    });
+                    held.setSignaledValue(1);
+                });
+                drop(device);
+            });
+            assert_eq!(
+                commands_kept_on_this_thread() - commands,
+                0,
+                "{api:?}: kept by a close whose wait was reached"
+            );
+            for object in &watched {
+                wait_until("held by the guard past the destruction", || {
+                    object.load().is_none()
+                });
+            }
+            assert_eq!(guard.sets(), 1, "{api:?}: a close counted as a fault");
+            drop((watcher, service, held));
+
+            // The deadline passed.
+            let LetGoInFlight {
+                opened,
+                guard,
+                held,
+                watched,
+            } = let_go_in_flight(adapter, api, Duration::ZERO);
+            let commands = commands_kept_on_this_thread();
+            drop(opened);
+            assert_eq!(
+                commands_kept_on_this_thread() - commands,
+                1,
+                "{api:?}: what the guard held, kept at close"
+            );
+            assert!(watched.iter().all(|object| object.load().is_some()));
+            assert_eq!(guard.sets(), 1, "{api:?}: a close counted as a fault");
+            assert_eq!(Arc::strong_count(&guard), 1, "the last count of the guard");
+            drop(guard);
+            assert_eq!(
+                commands_kept_on_this_thread() - commands,
+                1,
+                "{api:?}: kept twice"
+            );
+            held.setSignaledValue(1);
+            // Nothing written says a queue retains the event it waits on, and the device that
+            // would await it is gone: the event is kept.
+            let _kept = objc2::rc::Retained::into_raw(held);
+
+            // A set pushed after the emptying.
+            let LetGoInFlight {
+                opened,
+                guard,
+                held,
+                watched,
+            } = let_go_in_flight(adapter, api, Duration::ZERO);
+            let late = guard.awaiting.pop().must();
+            let commands = commands_kept_on_this_thread();
+            drop(opened);
+            assert_eq!(
+                commands_kept_on_this_thread() - commands,
+                0,
+                "{api:?}: the guard, emptied at close, held nothing"
+            );
+            assert!(guard.awaiting.push(late).is_ok());
+            assert_eq!(Arc::strong_count(&guard), 1, "the last count of the guard");
+            drop(guard);
+            assert_eq!(
+                commands_kept_on_this_thread() - commands,
+                1,
+                "{api:?}: the set pushed late, kept by the last count of the guard"
+            );
+            assert!(watched.iter().all(|object| object.load().is_some()));
+            held.setSignaledValue(1);
+            // As above: the event is kept.
+            let _kept = objc2::rc::Retained::into_raw(held);
+        }
+    }
+
+    /// Under Metal 3, a device of one queue opened with `gpu.pools.max_per_queue` at the low bound
+    /// of its declaration, one (the least its type holds): its guard holds one set. `None` on a
+    /// machine without an adapter at the floor, said by [`paths`].
+    fn one_set_guard() -> Option<crate::device::OpenedDevice> {
+        let (adapter, api) = paths()
+            .into_iter()
+            .find(|(_, api)| *api == ApiPath::Metal3)?;
+        let lowest = OpenOptions {
+            queues: NonZeroUsize::MIN,
+            pools: PoolSizes {
+                max_per_queue: NonZeroUsize::MIN,
+                ..options(api).pools
+            },
+            ..options(api)
+        };
+        Some(open(adapter, &lowest).must())
+    }
+
+    /// `full_guard_keeps_the_set_it_refuses` (§3.10, P4): under Metal 3, which has no places of
+    /// pools, a device of one queue opened with `gpu.pools.max_per_queue` at the low bound of its
+    /// declaration, one (the least its type holds), has a guard of one set. One pool more than the
+    /// guard holds, its size read on it, let go in flight: the guard takes the first sets; the
+    /// last, refused by the guard full, is kept until the end of the process, its commands counted;
+    /// every one is counted as a set let go in flight. The GPU let go, the next service point gives
+    /// the guarded sets back; the last stays kept. Metal 3 is the path of every adapter at the
+    /// floor; on a machine without one, said skipped.
+    #[test]
+    fn full_guard_keeps_the_set_it_refuses() {
+        let Some(mut opened) = one_set_guard() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let guard = device.pool_home().in_flight_parts();
+        // The pools let go in flight: one more than the guard holds.
+        let let_go = guard.awaiting.capacity() + 1;
+        let commands = crate::encode::commands_kept_on_this_thread();
+        let mut held = Vec::with_capacity(let_go);
+        let mut watched = Vec::with_capacity(let_go);
+        let mut last = 0;
+        for _ in 0..let_go {
+            let one = let_one_go(device, queue);
+            held.push(one.held);
+            watched.push(one.watched);
+            last = one.value;
+        }
+        assert_eq!(
+            (
+                guard.sets(),
+                crate::encode::commands_kept_on_this_thread() - commands
+            ),
+            (u64::try_from(let_go).must(), 1),
+            "each counted as let go in flight, the one the guard refused kept"
+        );
+        for event in &held {
+            event.setSignaledValue(1);
+        }
+        wait_until("the GPU never reached the last value", || {
+            device.completed(queue) >= last
+        });
+        opened.service.service(&opened.device).must();
+        let (guarded, refused) = watched.split_at(let_go - 1);
+        for object in guarded.iter().flatten() {
+            wait_until("held by the guard past the service point", || {
+                object.load().is_none()
+            });
+        }
+        assert!(
+            refused
+                .iter()
+                .flatten()
+                .all(|object| object.load().is_some()),
+            "the set the guard refused given back"
+        );
+        assert_eq!(
+            crate::encode::commands_kept_on_this_thread() - commands,
+            1,
+            "kept again"
+        );
+        drop(opened);
+        drop(held);
+    }
+
+    /// `push_back_refused_by_a_full_guard_keeps_the_set` (§3.10, P4): under Metal 3, a guard of one
+    /// set ([`one_set_guard`]); a set taken out of it by hand, a second let go into it; the
+    /// service point reads the second not free and, before it pushes it back, the test has the
+    /// first pushed in, as another thread would: the guard full, the push back is refused, and
+    /// the second set is kept until the end of the process, its commands counted, while the
+    /// first stays guarded. The GPU let go, the next service point gives the first back; the
+    /// second stays kept. One thread, no wait but for a fact.
+    #[test]
+    fn push_back_refused_by_a_full_guard_keeps_the_set() {
+        use crate::encode::commands_kept_on_this_thread;
+        let Some(mut opened) = one_set_guard() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let guard = device.pool_home().in_flight_parts();
+        let first = let_one_go(device, queue);
+        let taken = guard.awaiting.pop().must();
+        let second = let_one_go(device, queue);
+        assert!(guard.pushed_before_push_back.push(taken).is_ok());
+        let commands = commands_kept_on_this_thread();
+        opened.service.service(&opened.device).must();
+        assert_eq!(
+            (
+                commands_kept_on_this_thread() - commands,
+                guard.awaiting.len()
+            ),
+            (1, 1),
+            "the set whose push back the full guard refused, kept; the other, guarded"
+        );
+        for event in [&first.held, &second.held] {
+            event.setSignaledValue(1);
+        }
+        let device = &opened.device;
+        wait_until("the GPU never reached the last value", || {
+            device.completed(queue) >= second.value
+        });
+        opened.service.service(&opened.device).must();
+        for object in &first.watched {
+            wait_until("held by the guard past the service point", || {
+                object.load().is_none()
+            });
+        }
+        assert!(
+            second.watched.iter().all(|object| object.load().is_some()),
+            "the set whose push back was refused given back"
+        );
+        assert_eq!(commands_kept_on_this_thread() - commands, 1, "kept again");
+        drop(opened);
+        drop((first, second));
     }
 
     /// `pool_of_a_dead_thread_returns_to_its_reservoir` (§3.10): a thread that dies

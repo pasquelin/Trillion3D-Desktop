@@ -3,10 +3,22 @@
 //! system draws them and answers their clicks; the editor only says where their row is, and asks
 //! again whenever the system may have put them back at its own place. A call when they are in
 //! place only reads: nothing is asked at an image.
+//!
+//! In the full screen of the system (16.2, 16.6), the head of the window is held whole: the band of
+//! the menu bar kept free at the top (16.3 (c)), the header whole under it, the detached title bar
+//! of the system hidden and three buttons made by AppKit on the line of the header, close and zoom
+//! showing their signs while the pointer is over them. A move of the pointer costs a comparison;
+//! the bridge is called only when it crosses the edge of the group, or the top of the header while
+//! the detached bar is not hidden yet (at most twice, 16.6).
 
-use raw_window_handle::HasWindowHandle;
-use t3dd_metal_bridge::{ButtonRow, ButtonsPlacement, main_thread, place_system_buttons};
+use raw_window_handle::{HasWindowHandle, WindowHandle};
+use t3dd_metal_bridge::{
+    BarState, ButtonRow, ButtonsPlacement, FullScreenHead, HeadAnswer, MainThreadMarker, MenuBand,
+    hold_full_screen_head, main_thread, place_system_buttons, read_menu_band,
+    release_full_screen_head, show_full_screen_signs,
+};
 use winit::event::WindowEvent;
+use winit::platform::macos::MonitorHandleExtMacOS;
 use winit::window::Window;
 
 use crate::events_log::EventsLog;
@@ -47,45 +59,387 @@ pub(crate) fn asks_placement(event: &WindowEvent) -> bool {
     )
 }
 
-/// What a placement answered, as the journal tells it: told when it changes.
+/// What the band at the top of the window is painted with in full screen
+/// (`system_ui.full_screen.band_fill`, 16.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BandFill {
+    /// Black, as the band the system leaves on a screen with a housing of a camera.
+    Black,
+    /// The ground of the header.
+    Header,
+}
+
+impl BandFill {
+    /// Each fill, and its name on the command line.
+    pub(crate) const NAMED: [(Self, &'static str); 2] =
+        [(Self::Black, "black"), (Self::Header, "header")];
+
+    /// The fill of `name` on the command line, if one.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Self::NAMED
+            .iter()
+            .find(|(_, named)| *named == name)
+            .map(|(fill, _)| *fill)
+    }
+}
+
+/// The settings of the head of the window in full screen (`system_ui.full_screen.*`, 16.7), set
+/// at the opening from the command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FullScreenSettings {
+    /// The head held whole in full screen (`hold_head`); off, the buttons and the bar of the
+    /// system, as before.
+    pub(crate) hold_head: bool,
+    /// The band of the menu bar kept free where the system leaves none (`reserve_menu_band`).
+    pub(crate) reserve_menu_band: bool,
+    /// Close and zoom show their signs while the pointer is over the group (`hover_signs`).
+    pub(crate) hover_signs: bool,
+    /// What the band is painted with (`band_fill`).
+    pub(crate) band_fill: BandFill,
+}
+
+impl FullScreenSettings {
+    /// The defaults of 16.7: the maintainer's ask, the head held, the band kept, the signs shown,
+    /// the band black.
+    pub(crate) const DEFAULT: Self = Self {
+        hold_head: true,
+        reserve_menu_band: true,
+        hover_signs: true,
+        band_fill: BandFill::Black,
+    };
+}
+
+/// Where the height of the band kept free at the top in full screen comes from (16.3 (c)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BandSource {
+    /// Out of full screen, or the setting off: nothing kept.
+    None,
+    /// The screen has a safe area at its top: the system leaves the band, nothing is kept by us.
+    System,
+    /// The menu bar seen on that screen out of full screen.
+    Seen,
+    /// The height the main menu reports.
+    Reported,
+    /// The last height found before.
+    Last,
+    /// No height found: nothing kept.
+    Unknown,
+}
+
+/// The band kept free at the top of the window in full screen: its height in points, where its
+/// height came from, and the height of the menu bar found, if one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Band {
+    pub(crate) pt: f64,
+    pub(crate) source: BandSource,
+    pub(crate) bar_pt: Option<f64>,
+}
+
+impl Band {
+    /// Nothing kept.
+    const NONE: Self = Self {
+        pt: 0.0,
+        source: BandSource::None,
+        bar_pt: None,
+    };
+}
+
+/// The band to keep free at the top of the window in full screen, `band` read (16.3 (c)): none
+/// where the screen's safe area at its top is not zero (the system leaves it); else the height of
+/// the menu bar, taken in order from (1) `seen`, the bar seen on that screen out of full screen,
+/// (2) the height the main menu reports (in points, as read on this machine), (3) `last`, the last
+/// height found, (4) none (unknown, nothing kept); less the band the system already leaves, never
+/// below zero; none if `reserve` is off.
+pub(crate) fn reserved_band(
+    band: &MenuBand,
+    (seen, last): (Option<f64>, Option<f64>),
+    reserve: bool,
+) -> Band {
+    if !reserve {
+        return Band::NONE;
+    }
+    if band.safe_top_pt > 0.0 {
+        return Band {
+            source: BandSource::System,
+            ..Band::NONE
+        };
+    }
+    let found = [
+        (seen, BandSource::Seen),
+        (Some(band.menu_bar_reported), BandSource::Reported),
+        (last, BandSource::Last),
+    ]
+    .into_iter()
+    .find_map(|(height, source)| height.filter(|height| *height > 0.0).map(|h| (h, source)));
+    match found {
+        Some((bar, source)) => Band {
+            pt: (bar - band.left_by_system_pt).max(0.0),
+            source,
+            bar_pt: Some(bar),
+        },
+        None => Band {
+            source: BandSource::Unknown,
+            ..Band::NONE
+        },
+    }
+}
+
+/// Fixed (rule of 16.6): the calls the pointer may make, crossing the top of the header while
+/// the detached bar is not hidden yet, before the full screen is left or a new row is asked: one
+/// going up, one coming down.
+const POINTER_RECALLS: u8 = 2;
+
+/// What the editor asks of the bridge for the head of its window: what [`Follow`] calls, the
+/// window's own in the editor, a double in the tests. Every code is that of a refusal.
+pub(crate) trait Bridge {
+    /// What the band of the menu bar is made of, if it can be read.
+    fn band(&mut self) -> Option<MenuBand>;
+    /// The screen the window is on, if one.
+    fn screen(&self) -> Option<u32>;
+    /// The buttons of the system placed on `row` (F35).
+    fn place(&mut self, row: &ButtonRow) -> Result<ButtonsPlacement, &'static str>;
+    /// The head held in full screen, the buttons on `row` (F36).
+    fn hold(&mut self, row: &ButtonRow) -> Result<HeadAnswer, &'static str>;
+    /// The head held given back, if one.
+    fn release(&mut self);
+    /// Close and zoom of the head held in relief, or out of it.
+    fn signs(&mut self, shown: bool);
+}
+
+/// What a call answered, as the journal tells it: told when it changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Answer {
     /// At the row: the rectangle of the three, and whether the call moved them.
     Placed([f64; 4], bool),
-    /// Where the system put them (full screen).
+    /// Where the system put them (full screen, the head not held).
     System,
     /// No buttons to place.
     None,
     /// Not placed; whether they are as before the call.
     Unplaced(bool),
+    /// In full screen, the head held: the rectangle of the three, the detached bar, the band.
+    Held([f64; 4], BarState, Band),
+    /// In full screen, the head not held: whatever the call wrote is undone.
+    Unheld,
     /// The call failed: the editor goes on, the buttons stay where they are.
-    Failed,
+    Failed(&'static str),
 }
 
-/// The placing of the buttons of the main window.
-#[derive(Debug, Default)]
-pub(crate) struct SystemButtons {
+/// The following of the head of the main window: what was asked and answered, in and out of the
+/// full screen.
+#[derive(Debug)]
+pub(crate) struct Follow {
+    settings: FullScreenSettings,
     /// The last answer told.
     told: Option<Answer>,
     /// Whether a failure was written on the error output: once in a run.
     failure_written: bool,
-    /// The margin of the first button from the window's starting side, once read: the room over
-    /// the buttons.
+    /// The margin of the first button from the window's starting side, once read out of full
+    /// screen: the room over the buttons.
     left_pt: Option<f64>,
+    /// Whether the window is in full screen, as last read.
+    full_screen: bool,
+    /// Whether a head is held, the rectangle of its buttons, and whether the pointer is over it
+    /// (its signs shown).
+    held: bool,
+    group_pt: [f64; 4],
+    inside: bool,
+    /// The scale of the row the head was refused or not held at: nothing is asked again at it
+    /// before the full screen is left or a new row comes.
+    held_out: Option<f64>,
+    /// The menu bar seen out of full screen, by screen; and the last height found.
+    seen: Vec<(u32, f64)>,
+    last_bar_pt: Option<f64>,
+    /// The band kept free at the top.
+    band: Band,
+    /// Whether the detached bar was found hidden by the last call; whether the pointer is over
+    /// the top of the header; the calls the pointer made for the bar.
+    bar_hidden: bool,
+    above: bool,
+    recalls: u8,
 }
 
-impl SystemButtons {
-    /// Places the buttons of `window` on the line of its header, the first one as far from the
-    /// side as they are from the top (asked again at once if the first answer shows it is not);
-    /// what the bridge answers is told in `events` when it changes, the first failure on the
-    /// error output too. Never fails: the buttons stay where they are.
-    pub(crate) fn place(&mut self, window: &Window, events: &mut EventsLog) {
-        let mut placed = self.ask(window);
+impl Follow {
+    /// Nothing asked yet, under `settings`.
+    pub(crate) fn new(settings: FullScreenSettings) -> Self {
+        Self {
+            settings,
+            told: None,
+            failure_written: false,
+            left_pt: None,
+            full_screen: false,
+            held: false,
+            group_pt: [0.0; 4],
+            inside: false,
+            held_out: None,
+            seen: Vec::new(),
+            last_bar_pt: None,
+            band: Band::NONE,
+            bar_hidden: false,
+            above: false,
+            recalls: 0,
+        }
+    }
+
+    /// The band kept free at the top of the window, in points: none out of full screen.
+    pub(crate) fn band(&self) -> Band {
+        self.band
+    }
+
+    /// At a moment the system may have moved the buttons (15.4), the window at `scale`: out of
+    /// full screen, the head given back first, then the buttons placed on the line of the header,
+    /// the first one as far from the side as they are from the top; in full screen, the head held
+    /// on the line moved down by the band (16.6), or, the setting off, the buttons left to the
+    /// system. What the bridge answers is told in `events` when it changes.
+    pub(crate) fn moment(&mut self, bridge: &mut impl Bridge, scale: f64, events: &mut EventsLog) {
+        let band = bridge.band().unwrap_or_default();
+        if !band.full_screen {
+            if band.menu_shown_pt > 0.0 {
+                self.keep_seen(bridge.screen(), band.menu_shown_pt);
+            }
+            if self.full_screen {
+                // The full screen left: the next one starts afresh.
+                (self.held_out, self.recalls, self.bar_hidden, self.above) =
+                    (None, 0, false, false);
+            }
+            self.full_screen = false;
+            self.give_back(bridge);
+            self.band = Band::NONE;
+            self.place(bridge, scale, events);
+            return;
+        }
+        self.full_screen = true;
+        if !self.settings.hold_head {
+            self.give_back(bridge);
+            self.band = Band::NONE;
+            self.place(bridge, scale, events);
+            return;
+        }
+        // Refused or not held at this row: the system's full screen, until a new row.
+        if self.held_out == Some(scale) {
+            return;
+        }
+        if self.held_out.is_some() {
+            (self.held_out, self.recalls) = (None, 0);
+        }
+        let seen = bridge.screen().and_then(|screen| {
+            self.seen
+                .iter()
+                .find(|(one, _)| *one == screen)
+                .map(|(_, height)| *height)
+        });
+        self.band = reserved_band(
+            &band,
+            (seen, self.last_bar_pt),
+            self.settings.reserve_menu_band,
+        );
+        self.last_bar_pt = self.band.bar_pt.or(self.last_bar_pt);
+        let line = row(scale, self.left_pt);
+        let moved = ButtonRow {
+            top_pt: line.top_pt + self.band.pt,
+            ..line
+        };
+        let answer = match bridge.hold(&moved) {
+            Ok(HeadAnswer::Held { group_pt, bar, .. }) => {
+                if !self.held {
+                    self.inside = false;
+                }
+                (self.held, self.group_pt) = (true, group_pt);
+                self.bar_hidden = bar == BarState::Hidden;
+                Answer::Held(group_pt, bar, self.band)
+            }
+            Ok(HeadAnswer::Unheld { .. }) => {
+                self.give_back(bridge);
+                self.held_out = Some(scale);
+                Answer::Unheld
+            }
+            Ok(HeadAnswer::NotFullScreen | HeadAnswer::NoButtons) => {
+                self.give_back(bridge);
+                Answer::None
+            }
+            Err(code) => {
+                self.give_back(bridge);
+                self.held_out = Some(scale);
+                self.write_failure(code);
+                Answer::Failed(code)
+            }
+        };
+        self.tell(answer, events);
+    }
+
+    /// The pointer of the main window at `at` (points from its top-left corner), or out of it:
+    /// over the group of a head held, the signs of close and zoom shown, else put out, called only
+    /// as it crosses the edge of the group; crossing the top of the header while the detached bar
+    /// is not hidden yet, the head asked again, twice at most (16.6). Nothing else: a comparison.
+    pub(crate) fn pointer(
+        &mut self,
+        bridge: &mut impl Bridge,
+        at: Option<(f64, f64)>,
+        (scale, events): (f64, &mut EventsLog),
+    ) {
+        if self.held {
+            let [left, top, width, height] = self.group_pt;
+            let over = self.settings.hover_signs
+                && at.is_some_and(|(x, y)| {
+                    x >= left && x < left + width && y >= top && y < top + height
+                });
+            if over != self.inside {
+                bridge.signs(over);
+                self.inside = over;
+            }
+        }
+        if self.full_screen
+            && self.settings.hold_head
+            && self.held_out.is_none()
+            && !self.bar_hidden
+            && self.recalls < POINTER_RECALLS
+        {
+            let above = at.is_none_or(|(_, y)| y < self.band.pt);
+            if above != self.above {
+                self.above = above;
+                self.recalls += 1;
+                self.moment(bridge, scale, events);
+            }
+        }
+    }
+
+    /// The signs put out if shown: the pointer gone, or the focus lost.
+    pub(crate) fn leave(&mut self, bridge: &mut impl Bridge) {
+        if self.inside {
+            bridge.signs(false);
+            self.inside = false;
+        }
+    }
+
+    /// The head held given back, if one: the window closes.
+    pub(crate) fn give_back(&mut self, bridge: &mut impl Bridge) {
+        if self.held {
+            bridge.release();
+            (self.held, self.inside) = (false, false);
+        }
+    }
+
+    /// The menu bar `height` seen on `screen` out of full screen, kept for it.
+    fn keep_seen(&mut self, screen: Option<u32>, height: f64) {
+        self.last_bar_pt = Some(height);
+        let Some(screen) = screen else {
+            return;
+        };
+        match self.seen.iter_mut().find(|(one, _)| *one == screen) {
+            Some(kept) => kept.1 = height,
+            None => self.seen.push((screen, height)),
+        }
+    }
+
+    /// The buttons placed on the line of the header by the system's own calls (F35), the corner
+    /// even (asked again at once if the first answer shows it is not).
+    fn place(&mut self, bridge: &mut impl Bridge, scale: f64, events: &mut EventsLog) {
+        let mut placed = bridge.place(&row(scale, self.left_pt));
         if let Ok(ButtonsPlacement::Placed { group_pt, .. }) = &placed
-            && let Some(left) = even_left(*group_pt, &row(window.scale_factor(), self.left_pt))
+            && let Some(left) = even_left(*group_pt, &row(scale, self.left_pt))
         {
             self.left_pt = Some(left);
-            placed = self.ask(window);
+            placed = bridge.place(&row(scale, self.left_pt));
         }
         let answer = match &placed {
             Ok(ButtonsPlacement::Placed {
@@ -94,29 +448,172 @@ impl SystemButtons {
             Ok(ButtonsPlacement::SystemPlaced) => Answer::System,
             Ok(ButtonsPlacement::NoButtons) => Answer::None,
             Ok(ButtonsPlacement::Unplaced { as_before }) => Answer::Unplaced(*as_before),
-            Err(_) => Answer::Failed,
+            Err(code) => {
+                self.write_failure(code);
+                Answer::Failed(code)
+            }
         };
-        if let Err(error) = &placed
-            && !self.failure_written
-        {
+        self.tell(answer, events);
+    }
+
+    /// The first failure of a run, on the error output.
+    fn write_failure(&mut self, code: &str) {
+        if !self.failure_written {
             self.failure_written = true;
-            eprintln!("p2-apercu: the buttons of the window left where they are: {error}");
+            eprintln!("p2-apercu: the buttons of the window left where they are: {code}");
         }
+    }
+
+    /// `answer` told in `events` if it changed.
+    fn tell(&mut self, answer: Answer, events: &mut EventsLog) {
         if self.told != Some(answer) {
             events.fact(format_args!("system buttons: {answer:?}"));
             self.told = Some(answer);
         }
     }
+}
 
-    /// One placing of the buttons of `window` at the row of its header.
-    fn ask(&self, window: &Window) -> Result<ButtonsPlacement, String> {
-        main_thread()
-            .map_err(|error| error.code().to_owned())
+/// The bridge of a window of the editor: its handle, on the main thread, and the head it holds.
+struct WindowBridge<'w> {
+    window: &'w Window,
+    handle: WindowHandle<'w>,
+    main: MainThreadMarker,
+    head: &'w mut Option<FullScreenHead>,
+}
+
+impl Bridge for WindowBridge<'_> {
+    fn band(&mut self) -> Option<MenuBand> {
+        read_menu_band(&self.handle, self.main).ok()
+    }
+
+    fn screen(&self) -> Option<u32> {
+        self.window
+            .current_monitor()
+            .map(|monitor| monitor.native_id())
+    }
+
+    fn place(&mut self, row: &ButtonRow) -> Result<ButtonsPlacement, &'static str> {
+        place_system_buttons(&self.handle, self.main, row).map_err(|error| error.code())
+    }
+
+    fn hold(&mut self, row: &ButtonRow) -> Result<HeadAnswer, &'static str> {
+        hold_full_screen_head(&self.handle, self.main, row, self.head).map_err(|error| error.code())
+    }
+
+    fn release(&mut self) {
+        if let Some(head) = self.head.take() {
+            // The head is given back whatever the answer: nothing else to do on a refusal.
+            let _ = release_full_screen_head(&self.handle, self.main, head);
+        }
+    }
+
+    fn signs(&mut self, shown: bool) {
+        if let Some(head) = self.head.as_ref() {
+            show_full_screen_signs(self.main, head, shown);
+        }
+    }
+}
+
+/// The buttons of the system of the main window and, in full screen, its head.
+#[derive(Debug)]
+pub(crate) struct SystemButtons {
+    follow: Follow,
+    /// The head held in full screen, if one: given back out of it, and when the window closes.
+    head: Option<FullScreenHead>,
+}
+
+impl SystemButtons {
+    /// Nothing asked yet, under `settings`.
+    pub(crate) fn new(settings: FullScreenSettings) -> Self {
+        Self {
+            follow: Follow::new(settings),
+            head: None,
+        }
+    }
+
+    /// The band kept free at the top of the window, as last found.
+    pub(crate) fn band(&self) -> Band {
+        self.follow.band()
+    }
+
+    /// The settings it follows.
+    pub(crate) fn settings(&self) -> FullScreenSettings {
+        self.follow.settings
+    }
+
+    /// At a moment the system may have moved the buttons of `window` (15.4): see
+    /// [`Follow::moment`]. Never fails: the buttons stay where they are.
+    pub(crate) fn place(&mut self, window: &Window, events: &mut EventsLog) {
+        let scale = window.scale_factor();
+        self.with_bridge(window, events, |follow, bridge, events| {
+            follow.moment(bridge, scale, events);
+        });
+    }
+
+    /// The pointer of `window` at `at` (pixels from its top-left corner), or out of it: see
+    /// [`Follow::pointer`]. Nothing asked of the system while no head is held nor asked again.
+    pub(crate) fn pointer(
+        &mut self,
+        window: &Window,
+        at: Option<(f64, f64)>,
+        events: &mut EventsLog,
+    ) {
+        let follow = &self.follow;
+        if !follow.held && !(follow.full_screen && follow.held_out.is_none() && !follow.bar_hidden)
+        {
+            return;
+        }
+        let scale = window.scale_factor();
+        let at = at.map(|(x, y)| (x / scale, y / scale));
+        self.with_bridge(window, events, |follow, bridge, events| {
+            follow.pointer(bridge, at, (scale, events));
+        });
+    }
+
+    /// The signs put out if shown: the focus of `window` lost.
+    pub(crate) fn leave(&mut self, window: &Window, events: &mut EventsLog) {
+        if self.follow.inside {
+            self.with_bridge(window, events, |follow, bridge, _| follow.leave(bridge));
+        }
+    }
+
+    /// The head held given back: `window` closes.
+    pub(crate) fn give_back(&mut self, window: &Window, events: &mut EventsLog) {
+        if self.head.is_some() {
+            self.with_bridge(window, events, |follow, bridge, _| follow.give_back(bridge));
+        }
+    }
+
+    /// `act` with the bridge of `window`, on the main thread; a failure to reach it is told once.
+    fn with_bridge(
+        &mut self,
+        window: &Window,
+        events: &mut EventsLog,
+        act: impl FnOnce(&mut Follow, &mut WindowBridge<'_>, &mut EventsLog),
+    ) {
+        let reached = main_thread()
+            .map_err(|error| error.code())
             .and_then(|main| {
-                let handle = window.window_handle().map_err(|error| error.to_string())?;
-                let row = row(window.scale_factor(), self.left_pt);
-                place_system_buttons(&handle, main, &row).map_err(|error| error.code().to_owned())
-            })
+                window
+                    .window_handle()
+                    .map(|handle| (main, handle))
+                    .map_err(|_| "window.handle_unavailable")
+            });
+        match reached {
+            Ok((main, handle)) => {
+                let mut bridge = WindowBridge {
+                    window,
+                    handle,
+                    main,
+                    head: &mut self.head,
+                };
+                act(&mut self.follow, &mut bridge, events);
+            }
+            Err(code) => {
+                self.follow.write_failure(code);
+                self.follow.tell(Answer::Failed(code), events);
+            }
+        }
     }
 }
 
@@ -171,5 +668,275 @@ mod tests {
         ] {
             assert!(!asks_placement(&event), "{event:?}");
         }
+    }
+
+    /// A band of a screen in full screen: no safe area, no band left by the system, the main menu
+    /// reporting 24.
+    fn full_screen_band() -> MenuBand {
+        MenuBand {
+            full_screen: true,
+            menu_bar_reported: 24.0,
+            scale: 2.0,
+            ..MenuBand::default()
+        }
+    }
+
+    #[test]
+    fn the_band_kept_comes_from_each_source_in_its_order() {
+        let band = full_screen_band();
+        // (1) the bar seen on that screen out of full screen comes first.
+        let seen = reserved_band(&band, (Some(37.0), Some(30.0)), true);
+        assert_eq!((seen.pt, seen.source), (37.0, BandSource::Seen));
+        // (2) then the height the main menu reports.
+        let reported = reserved_band(&band, (None, Some(30.0)), true);
+        assert_eq!((reported.pt, reported.source), (24.0, BandSource::Reported));
+        // (3) then the last height found.
+        let none_reported = MenuBand {
+            menu_bar_reported: 0.0,
+            ..band
+        };
+        let last = reserved_band(&none_reported, (None, Some(30.0)), true);
+        assert_eq!((last.pt, last.source), (30.0, BandSource::Last));
+        // (4) else nothing, said unknown.
+        let unknown = reserved_band(&none_reported, (None, None), true);
+        assert_eq!((unknown.pt, unknown.source), (0.0, BandSource::Unknown));
+        // The band the system already leaves is taken off, never below zero.
+        let left = MenuBand {
+            left_by_system_pt: 10.0,
+            ..band
+        };
+        assert_eq!(reserved_band(&left, (Some(37.0), None), true).pt, 27.0);
+        let wide = MenuBand {
+            left_by_system_pt: 50.0,
+            ..band
+        };
+        assert_eq!(reserved_band(&wide, (Some(37.0), None), true).pt, 0.0);
+        // A screen with a safe area at its top: the system's band, none kept by us.
+        let housed = MenuBand {
+            safe_top_pt: 32.0,
+            left_by_system_pt: 32.0,
+            ..band
+        };
+        let system = reserved_band(&housed, (Some(37.0), None), true);
+        assert_eq!((system.pt, system.source), (0.0, BandSource::System));
+        // The setting off: nothing.
+        let off = reserved_band(&band, (Some(37.0), None), false);
+        assert_eq!((off.pt, off.source), (0.0, BandSource::None));
+    }
+
+    /// The calls a double of the bridge gets.
+    #[derive(Debug, Default)]
+    struct Double {
+        band: MenuBand,
+        bar: Option<BarState>,
+        refuse: bool,
+        places: usize,
+        holds: Vec<ButtonRow>,
+        releases: usize,
+        signs: Vec<bool>,
+        holding: bool,
+    }
+
+    /// The group of the three buttons the double answers, in points.
+    const GROUP: [f64; 4] = [12.0, 30.0, 60.0, 14.0];
+
+    impl Bridge for Double {
+        fn band(&mut self) -> Option<MenuBand> {
+            Some(self.band)
+        }
+
+        fn screen(&self) -> Option<u32> {
+            Some(1)
+        }
+
+        fn place(&mut self, row: &ButtonRow) -> Result<ButtonsPlacement, &'static str> {
+            self.places += 1;
+            Ok(if self.band.full_screen {
+                ButtonsPlacement::SystemPlaced
+            } else {
+                ButtonsPlacement::Placed {
+                    group_pt: [row.left_pt, row.left_pt, 60.0, 14.0],
+                    moved: false,
+                    before: None,
+                }
+            })
+        }
+
+        fn hold(&mut self, row: &ButtonRow) -> Result<HeadAnswer, &'static str> {
+            self.holds.push(*row);
+            if self.refuse {
+                return Err("gpu.surface.button_row_invalid");
+            }
+            self.holding = true;
+            Ok(HeadAnswer::Held {
+                group_pt: GROUP,
+                bar: self.bar.unwrap_or(BarState::Hidden),
+                wrote: true,
+            })
+        }
+
+        fn release(&mut self) {
+            self.releases += 1;
+            self.holding = false;
+        }
+
+        fn signs(&mut self, shown: bool) {
+            self.signs.push(shown);
+        }
+    }
+
+    fn events() -> EventsLog {
+        EventsLog::off()
+    }
+
+    #[test]
+    fn in_full_screen_the_head_is_held_on_the_line_moved_down_by_the_band_and_given_back_out_of_it()
+    {
+        let mut follow = Follow::new(FullScreenSettings::DEFAULT);
+        let mut events = events();
+        // Out of full screen, the menu bar seen at 37: the buttons placed by the system's calls.
+        let mut bridge = Double {
+            band: MenuBand {
+                menu_shown_pt: 37.0,
+                ..MenuBand::default()
+            },
+            ..Double::default()
+        };
+        follow.moment(&mut bridge, 2.0, &mut events);
+        assert!(bridge.places > 0 && bridge.holds.is_empty());
+        assert_eq!(follow.band().pt, 0.0);
+        // In full screen: the head held on the line moved down by the bar seen, F35 not called.
+        bridge.band = full_screen_band();
+        let places = bridge.places;
+        follow.moment(&mut bridge, 2.0, &mut events);
+        assert_eq!(bridge.places, places, "F35 is not called in full screen");
+        let line = row(2.0, follow.left_pt);
+        assert_eq!(
+            bridge.holds.last().map(|row| row.top_pt),
+            Some(line.top_pt + 37.0)
+        );
+        assert_eq!(follow.band().source, BandSource::Seen);
+        // Out of it: the head given back first, then F35.
+        bridge.band = MenuBand::default();
+        follow.moment(&mut bridge, 2.0, &mut events);
+        assert_eq!(bridge.releases, 1);
+        assert!(bridge.places > places);
+        assert_eq!(follow.band(), Band::NONE);
+    }
+
+    #[test]
+    fn the_head_held_off_calls_nothing_of_the_full_screen() {
+        let settings = FullScreenSettings {
+            hold_head: false,
+            ..FullScreenSettings::DEFAULT
+        };
+        let mut follow = Follow::new(settings);
+        let mut events = events();
+        let mut bridge = Double {
+            band: full_screen_band(),
+            bar: Some(BarState::NotFound),
+            ..Double::default()
+        };
+        follow.moment(&mut bridge, 2.0, &mut events);
+        for y in [5.0, 100.0, 5.0, 100.0] {
+            follow.pointer(&mut bridge, Some((20.0, y)), (2.0, &mut events));
+        }
+        follow.pointer(&mut bridge, None, (2.0, &mut events));
+        assert!(bridge.holds.is_empty() && bridge.signs.is_empty() && bridge.releases == 0);
+        assert!(bridge.places > 0, "the system's buttons, as before");
+        assert_eq!(follow.band(), Band::NONE);
+    }
+
+    #[test]
+    fn the_signs_follow_the_pointer_over_the_group_and_a_move_inside_calls_nothing() {
+        let mut follow = Follow::new(FullScreenSettings::DEFAULT);
+        let mut events = events();
+        let mut bridge = Double {
+            band: full_screen_band(),
+            ..Double::default()
+        };
+        follow.moment(&mut bridge, 2.0, &mut events);
+        let inside = (GROUP[0] + 5.0, GROUP[1] + 5.0);
+        for at in [
+            Some((300.0, 300.0)),
+            Some(inside),
+            Some((inside.0 + 1.0, inside.1)),
+            Some((300.0, 300.0)),
+            Some(inside),
+            None,
+        ] {
+            follow.pointer(&mut bridge, at, (2.0, &mut events));
+        }
+        assert_eq!(bridge.signs, [true, false, true, false]);
+        // The focus lost while over the group: the signs put out.
+        follow.pointer(&mut bridge, Some(inside), (2.0, &mut events));
+        follow.leave(&mut bridge);
+        assert_eq!(bridge.signs.last(), Some(&false));
+        // The signs off by the setting: never shown.
+        let mut quiet = Follow::new(FullScreenSettings {
+            hover_signs: false,
+            ..FullScreenSettings::DEFAULT
+        });
+        let mut bridge = Double {
+            band: full_screen_band(),
+            ..Double::default()
+        };
+        quiet.moment(&mut bridge, 2.0, &mut events);
+        quiet.pointer(&mut bridge, Some(inside), (2.0, &mut events));
+        assert!(bridge.signs.is_empty());
+    }
+
+    #[test]
+    fn the_calls_for_a_bar_not_hidden_are_two_at_most_and_a_refusal_holds_out_until_a_new_row() {
+        let mut follow = Follow::new(FullScreenSettings::DEFAULT);
+        let mut events = events();
+        let mut bridge = Double {
+            band: full_screen_band(),
+            bar: Some(BarState::NotFound),
+            ..Double::default()
+        };
+        follow.moment(&mut bridge, 2.0, &mut events);
+        // Moves under the top of the header call nothing; up then down, once each; no more.
+        for y in [100.0, 120.0, 5.0, 100.0, 5.0, 100.0, 5.0] {
+            follow.pointer(&mut bridge, Some((300.0, y)), (2.0, &mut events));
+        }
+        assert_eq!(bridge.holds.len(), 1 + 2, "{:?}", bridge.holds.len());
+        // A refusal: the head given back, nothing asked again at that row, asked at a new one.
+        let mut refused = Follow::new(FullScreenSettings::DEFAULT);
+        let mut bridge = Double {
+            band: full_screen_band(),
+            refuse: true,
+            ..Double::default()
+        };
+        refused.moment(&mut bridge, 2.0, &mut events);
+        refused.moment(&mut bridge, 2.0, &mut events);
+        assert_eq!(bridge.holds.len(), 1);
+        refused.moment(&mut bridge, 1.0, &mut events);
+        assert_eq!(bridge.holds.len(), 2, "a new row");
+    }
+
+    #[test]
+    fn a_move_of_the_pointer_in_full_screen_allocates_nothing() {
+        let mut follow = Follow::new(FullScreenSettings::DEFAULT);
+        let mut events = events();
+        let mut bridge = Double {
+            band: full_screen_band(),
+            signs: Vec::with_capacity(1024),
+            ..Double::default()
+        };
+        follow.moment(&mut bridge, 2.0, &mut events);
+        let inside = (GROUP[0] + 5.0, GROUP[1] + 5.0);
+        let counted = allocation_counter::measure(|| {
+            for index in 0..400 {
+                let at = if index % 2 == 0 {
+                    inside
+                } else {
+                    (300.0, 300.0)
+                };
+                follow.pointer(&mut bridge, Some(at), (2.0, &mut events));
+            }
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(bridge.signs.len(), 400);
     }
 }
