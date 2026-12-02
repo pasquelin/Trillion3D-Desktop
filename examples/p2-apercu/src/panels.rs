@@ -1633,9 +1633,14 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
             );
         }
     }
+    // The button that generates fills the foot, as the web editor's.
     let words = paint.word(Label::Generate);
-    let width = Button::width(paint.text, &look, words);
-    let button = Rect::new(foot.right() - inset - width, foot.y + inset, width, control);
+    let button = Rect::new(
+        foot.x + inset,
+        foot.y + inset,
+        foot.width - 2 * inset,
+        control,
+    );
     paint.note_inert(button);
     let mut state = ButtonState::default();
     state.disabled = true;
@@ -5425,6 +5430,36 @@ mod tests {
         let hlod = &FoldBench::new().inputs.forms[usize::from(FORM_HLOD)];
         assert_eq!(hlod.value(1), Some(FormValue::Span(0.0, 256.0)));
         assert_eq!(hlod.value(5), Some(FormValue::Span(2048.0, 4096.0)));
+    }
+
+    /// The button that generates fills the foot of the panel of generation, from one inset of its
+    /// side to the other, as the web editor's.
+    #[test]
+    fn the_button_that_generates_fills_the_foot_of_its_panel() {
+        let mut bench = FoldBench::new();
+        bench.paint(PanelId::Generation);
+        let control = bench.inputs.look.control;
+        let inset = bench.inputs.look.field_padding;
+        // The foot: the last line of a control and its two insets of the panel.
+        let mut found = None;
+        for y in (0..i64::from(BENCH.1)).rev() {
+            let row: Vec<i64> = (0..i64::from(BENCH.0))
+                .filter(|x| matches!(bench.ui.at((*x as f64, y as f64)), Some(Hit::Inert(_))))
+                .collect();
+            if let (Some(first), Some(last)) = (row.first(), row.last()) {
+                found = Some((*first, *last + 1, y));
+                break;
+            }
+        }
+        let Some((left, right, _)) = found else {
+            panic!("the button that generates drawn");
+        };
+        let panel = bench.width;
+        assert!(
+            right - left >= panel - 2 * inset - control,
+            "{left}..{right} of {panel}"
+        );
+        assert!(left <= 2 * inset, "{left}");
     }
 
     /// Each part of the sky switched on ends on its groups, as the web editor's: each a head of
