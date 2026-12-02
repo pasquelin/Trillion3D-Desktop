@@ -1525,9 +1525,9 @@ impl Scheduler {
     }
 
     /// Stops the scheduler from the calling thread, whatever other handles of it live: writes
-    /// the stop if it is not written yet, then — when this thread may wait — waits as `stop`
-    /// does, even when another thread that did not wait wrote the stop before; then drops what
-    /// the stop drops. One thread waits at a time: a second call during a wait returns its
+    /// the stop — again, if another thread wrote it — then, when this thread may wait, waits as
+    /// `stop` does, even when another thread that did not wait wrote the stop before; then drops
+    /// what the stop drops. One thread waits at a time: a second call during a wait returns its
     /// report at once. The drop of the scheduler after it has nothing left to do.
     pub fn stop_here(&self) -> StopReport {
         let shared = &self.shared;
@@ -1540,9 +1540,13 @@ impl Scheduler {
         if waits {
             STOPS_THAT_WAITED.with(|count| count.set(count.get() + 1));
         }
+        // Each call writes the stop before its first look, not the first alone: a stop that
+        // waits behind a first one kept off the cores between its turn and its write would else
+        // leave a worker of service seen at rest, which goes back to work not seeing the stop.
+        // Written again, it changes nothing.
+        write_stop::<Hardware>(&shared.stopping);
         let first = !self.stopped.swap(true, Ordering::AcqRel);
         if first {
-            write_stop::<Hardware>(&shared.stopping);
             // After the stop and its barrier: the priming tasks leave the table.
             crate::priming::clear(shared);
             shared.gate_open.store(true, Ordering::Release);
@@ -2423,6 +2427,45 @@ mod tests {
             calls.load(Ordering::Acquire),
             0,
             "a worker of service the stop did not wait for called the sink"
+        );
+    }
+
+    /// The tasks a worker of service ran after a stop that waited behind a first stop: never
+    /// one.
+    static RAN_BEHIND_A_FIRST_STOP: AtomicU64 = AtomicU64::new(0);
+
+    fn count_behind_a_first_stop(_: &TaskContext<'_>, _: TaskPayload) {
+        RAN_BEHIND_A_FIRST_STOP.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static COUNT_BEHIND_A_FIRST_STOP: TaskKind = TaskKind {
+        name: "test.count_behind_a_first_stop",
+        run: count_behind_a_first_stop,
+    };
+
+    /// Two stops cross: the first — a task's, which waits for nobody — has taken its turn and
+    /// is kept off the cores before it writes the stop; the second, the host's, waits. The
+    /// second writes the stop itself before it looks: the worker of service it sees at rest,
+    /// and does not wait for, leaves without running the task that waits for it. The test
+    /// takes the turn of the first stop by hand, and never writes it.
+    #[test]
+    fn a_stop_behind_a_first_one_not_written_writes_it_before_it_looks() {
+        stopped_while_held_at_rest(|scheduler| {
+            assert!(
+                scheduler
+                    .spawn_fixed(
+                        &COUNT_BEHIND_A_FIRST_STOP,
+                        TaskPayload::default(),
+                        Band::Service
+                    )
+                    .is_ok()
+            );
+            scheduler.stopped.store(true, Ordering::Release);
+        });
+        assert_eq!(
+            RAN_BEHIND_A_FIRST_STOP.load(Ordering::Acquire),
+            0,
+            "a worker of service a second stop left ran a task"
         );
     }
 
