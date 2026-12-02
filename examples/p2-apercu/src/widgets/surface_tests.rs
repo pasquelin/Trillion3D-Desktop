@@ -7,9 +7,9 @@ use super::test_kit::{NONE, canvas, center, click, drag, text};
 use super::window::Grip;
 use super::{
     AssetField, AssetIntent, AssetSpec, BarIntent, BarLay, BarView, BarWords, BrowserBar,
-    ColorField, ColorIntent, Cursor, Event, Intent, Key, Level, Look, MenuButton, MenuEntry,
-    MenuItem, Rect, SYSTEM_BUTTONS, Select, StatusFlyout, StatusLine, WindowButton, WindowHead,
-    WindowPart, draw_status_task, status_task_width,
+    ChooserColumns, ColorField, ColorIntent, Cursor, Event, Intent, Key, Level, Look, MenuButton,
+    MenuEntry, MenuItem, Rect, SYSTEM_BUTTONS, Select, StatusFlyout, StatusLine, WindowButton,
+    WindowHead, WindowPart, draw_status_task, status_task_width,
 };
 use super::{ModelChoice, ModelIntent, Models, TileSpec};
 use crate::canvas::Canvas;
@@ -676,6 +676,50 @@ const FILE: AssetSpec<'static> = AssetSpec {
 
 const FILES: [&str; 4] = ["ciel.hdr", "sol.png", "sable.png", "eau.png"];
 
+/// In a section too narrow for its three tools, a field of a file keeps the room of one: one « ⋯ »
+/// in the frame of a field, which opens the three as the lines of a menu in a surface of its own
+/// under it, as the web editor's folded tools; a line chosen plays its tool, a line that cannot
+/// play is greyed and plays nothing.
+#[test]
+fn a_field_of_a_file_folds_its_tools_into_one_box_that_opens_them_in_a_menu() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let rect = Rect::new(20, 20, 260, look.control);
+    let mut asset = AssetField::new();
+    asset.set_tools(true, ["Prendre", "Montrer", "Ouvrir"]);
+    let one = ChooserColumns::keeping(&look, rect, 1);
+    assert_eq!(asset.field_in(&look, rect), one.control);
+    let more = one.tool(&look, 0);
+    assert_eq!(more.right(), rect.right(), "« ⋯ » ends the line");
+    let mut drawn = canvas(400, 400);
+    asset.draw(&mut drawn, &text, &look, rect, &FILE);
+    let top = (more.x + more.w / 2, more.y);
+    assert_eq!(drawn.pixel(top.0, top.1), Some(look.field_edge), "a box");
+    let play = |asset: &mut AssetField, event| {
+        asset.event_field(event, (&text, &look), (rect, &FILE), &FILES)
+    };
+    let [down, up] = click(center(more));
+    let opened = [play(&mut asset, down), play(&mut asset, up)];
+    assert!(opened.contains(&AssetIntent::Opened), "{opened:?}");
+    let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
+        panic!("its menu open");
+    };
+    assert_eq!(surface.anchor, more, "under « ⋯ »");
+    let size = (surface.size.0, surface.size.1);
+    let line = |index: i64| {
+        let y = look.menu_padding + index * (look.control + look.menu_gap) + look.control / 2;
+        ((size.0 / 2) as f32, y as f32)
+    };
+    let choose = |asset: &mut AssetField, index: i64| {
+        let [down, up] = click(line(index));
+        [down, up].map(|event| asset.event_surface(event, (&text, &look), &FILES, size))
+    };
+    // Take cannot play (nothing chosen in the browser): greyed, it plays nothing.
+    let taken = choose(&mut asset, 0);
+    assert!(!taken.contains(&AssetIntent::Take), "{taken:?}");
+    let shown = choose(&mut asset, 1);
+    assert!(shown.contains(&AssetIntent::Show), "{shown:?}");
+}
+
 #[test]
 fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
     let (text, look) = (text(1.0), Look::chart(1.0));
@@ -710,10 +754,7 @@ fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
     // Under the field itself, after the box of its glyph.
     assert_eq!(
         (placed.x, placed.y),
-        (
-            AssetField::field_in(&look, rect).x,
-            rect.bottom() + look.menu_gap
-        )
+        (asset.field_in(&look, rect).x, rect.bottom() + look.menu_gap)
     );
     let size = (placed.w, placed.h);
     // What is typed in its window searches; a line in its own pixels is chosen.

@@ -1102,6 +1102,11 @@ pub(crate) enum Label {
     // The line at the foot of the list of a field of a file that asks the box of files of the
     // system.
     BrowseFile,
+    // The tools of a field of a file as the lines of its « ⋯ »: take the file chosen in the
+    // browser, show it there, open it.
+    FileToolTake,
+    FileToolShow,
+    FileToolOpen,
     // The menu of the views of the engine, at the foot of the column of tools of the view: its
     // name, the family of views at an index of [`ENGINE_VIEW_FAMILIES`], the view at an index of
     // [`ENGINE_VIEWS`].
@@ -2014,6 +2019,9 @@ impl Label {
             L::CollectionNew => ["Nouvelle collection", "New collection", "Neue Sammlung", "Nueva colección", "नया कलेक्शन", "Koleksi baru", "Nuova collezione", "新規コレクション", "새 컬렉션", "Nova coleção", "Новая коллекция", "Yeni koleksiyon", "Bộ sưu tập mới", "新建集合", "مجموعة جديدة"],
             L::ShortcutTaken => ["Déjà employé par « {} »", "Already used by “{}”", "Bereits belegt durch „{}“", "Ya lo usa «{}»", "पहले से “{}” द्वारा उपयोग में", "Sudah dipakai oleh “{}”", "Già usata da «{}»", "「{}」で使用中", "“{}”에서 이미 사용 중", "Já usado por “{}”", "Уже занято: «{}»", "Zaten “{}” kullanıyor", "Đã được “{}” dùng", "已被“{}”使用", "مستخدم بالفعل في «{}»"],
             L::BrowseFile => ["Parcourir…", "Browse…", "Durchsuchen…", "Examinar…", "ब्राउज़ करें…", "Jelajahi…", "Sfoglia…", "参照…", "찾아보기…", "Procurar…", "Обзор…", "Gezin…", "Duyệt…", "浏览…", "استعراض…"],
+            L::FileToolTake => ["Utiliser la sélection", "Use selection", "Auswahl verwenden", "Usar la selección", "चयन का उपयोग करें", "Gunakan pilihan", "Usa la selezione", "選択を使用", "선택 항목 사용", "Usar a seleção", "Использовать выделение", "Seçimi kullan", "Dùng lựa chọn", "使用所选项", "استخدام التحديد"],
+            L::FileToolShow => ["Montrer dans le Navigateur de contenu", "Show in Content Browser", "Im Inhaltsbrowser anzeigen", "Mostrar en el Explorador de contenido", "कंटेंट ब्राउज़र में दिखाएं", "Tampilkan di Content Browser", "Mostra nel Content Browser", "コンテンツブラウザーで表示", "콘텐츠 브라우저에서 보기", "Mostrar no Navegador de conteúdo", "Показать в Браузере контента", "İçerik Tarayıcısı’nda göster", "Hiện trong Trình duyệt nội dung", "在内容浏览器中显示", "إظهار في متصفح المحتوى"],
+            L::FileToolOpen => ["Ouvrir", "Open", "Öffnen", "Abrir", "खोलें", "Buka", "Apri", "開く", "열기", "Abrir", "Открыть", "Aç", "Mở", "打开", "فتح"],
             L::ImportFiles => ["Importer des fichiers…", "Import files…", "Dateien importieren…", "Importar archivos…", "फ़ाइलें आयात करें…", "Impor berkas…", "Importa file…", "ファイルを読み込む…", "파일 가져오기…", "Importar arquivos…", "Импортировать файлы…", "Dosyaları içe aktar…", "Nhập tệp…", "导入文件…", "استيراد ملفات…"],
             L::SaveSceneAs => ["Enregistrer la scène sous…", "Save the scene as…", "Szene speichern unter…", "Guardar la escena como…", "दृश्य को इस रूप में सहेजें…", "Simpan adegan sebagai…", "Salva la scena come…", "シーンに名前を付けて保存…", "다른 이름으로 장면 저장…", "Salvar a cena como…", "Сохранить сцену как…", "Sahneyi farklı kaydet…", "Lưu cảnh thành…", "场景另存为…", "حفظ المشهد باسم…"],
             L::ShortcutReplace => ["Remplacer", "Replace", "Ersetzen", "Reemplazar", "बदलें", "Ganti", "Sostituisci", "置き換え", "바꾸기", "Substituir", "Заменить", "Değiştir", "Thay thế", "替换", "استبدال"],

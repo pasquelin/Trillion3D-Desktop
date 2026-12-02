@@ -423,6 +423,15 @@ pub(crate) const FIELD_TOOLS: i64 = 3;
 pub(crate) const FIELD_TOOL: f64 = CONTROL;
 /// The buttons the end of a line keeps room for (padlock and reset).
 pub(crate) const LINE_ACTIONS: i64 = 2;
+/// The width of the lines of a section, in points, at the normal and at the dense density, under
+/// which the fields of a file of the section keep the room of one tool and fold their three into
+/// one « ⋯ »: the name of a file keeps 60 points of text beside its glyph and three tools (the
+/// web editor's `@container` rule, worked out in `index-components.css`).
+pub(crate) const FIELD_FOLD_ROW: (f64, f64) = (419.0, 388.0);
+/// The width of the lines of a section, in points, at the normal and at the dense density, under
+/// which a plain list gives way of its glyph and fills its control: its choice keeps 60 points of
+/// text beside the box of the glyph (the same rule of the web editor's).
+pub(crate) const FIELD_YIELD_ROW: (f64, f64) = (282.0, 268.0);
 
 /// The band of an axis at the start of a field, in points.
 pub(crate) const AXIS_BAND: f64 = 2.0;

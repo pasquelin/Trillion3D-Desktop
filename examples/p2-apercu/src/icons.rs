@@ -94,6 +94,8 @@ pub(crate) enum Icon {
     Filter,
     /// A list.
     ListView,
+    /// A choice in a list: a rounded box with the point of its list at its end.
+    ListChoice,
     /// Tiles.
     GridView,
     /// Back.
@@ -241,7 +243,7 @@ pub(crate) enum Icon {
 impl Icon {
     /// Every icon, in order: the tests draw each.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 105] = [
+    pub(crate) const ALL: [Self; 106] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -276,6 +278,7 @@ impl Icon {
         Self::Log,
         Self::Filter,
         Self::ListView,
+        Self::ListChoice,
         Self::GridView,
         Self::ArrowLeft,
         Self::ArrowRight,
@@ -687,6 +690,10 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Dot([5.0, 6.0], 1.5),
             Dot([5.0, 12.0], 1.5),
             Dot([5.0, 18.0], 1.5),
+        ],
+        Icon::ListChoice => &[
+            Frame([2.5, 7.0, 21.5, 17.0], 5.0),
+            Fill(&[[14.0, 10.75], [19.0, 10.75], [16.5, 13.75]]),
         ],
         Icon::GridView => &[
             Frame([4.0, 4.0, 10.5, 10.5], 1.0),

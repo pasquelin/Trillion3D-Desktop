@@ -686,6 +686,9 @@ pub(crate) struct Look {
     /// glyph, the space between its columns and its tools, how many tools it keeps room for and
     /// the side of the slot of each.
     pub(crate) field_columns: (i64, i64, i64, i64),
+    /// The width of the lines of a section under which the fields of a file of the section fold
+    /// their tools into one « ⋯ », and under which a plain list gives way of its glyph.
+    pub(crate) field_narrow: (i64, i64),
     /// The space between the chevron or the glyph of the name of a line of property and the name.
     pub(crate) label_glyph_gap: i64,
     /// The width of a readout at the end of a line.
@@ -955,6 +958,8 @@ impl Look {
                 theme::FIELD_TOOLS,
                 px(theme::FIELD_TOOL),
             ),
+            // The preview draws at the normal density.
+            field_narrow: (px(theme::FIELD_FOLD_ROW.0), px(theme::FIELD_YIELD_ROW.0)),
             label_glyph_gap: px(theme::LABEL_GLYPH_GAP),
             readout_width: px(56.0),
             swatch: (px(32.0), px(2.0)),

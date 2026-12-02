@@ -1584,8 +1584,7 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
         title_holds: true,
         headed: false,
         section: Label::GmProject,
-        // Its project holds files: the scene it starts on, the avatar, the interface, the keys.
-        columns: true,
+        columns: false,
     };
     if !lines.head(paint, (0, Label::GmProject, ""), folds.open(panel, 0), None) {
         return;
@@ -2377,8 +2376,6 @@ pub(crate) fn details(
             text.clear();
             let _ = write!(text, "{count}");
         }
-        // The background holds a file, the sky.
-        lines.columns = true;
         for (section, (title, switch, form, about)) in (0..).zip(SCENE_SECTIONS) {
             let open = folds.open(PanelId::Properties, section);
             if !lines.head(paint, (section, title, ""), open, switch) {
@@ -2577,12 +2574,27 @@ struct Lines<'f> {
     headed: bool,
     /// The title of the section laid last.
     section: Label,
-    /// Whether a line of the panel holds a file: every chooser then keeps the columns of its glyph
-    /// and of its tools ([`crate::widgets::ChooserColumns`]).
+    /// Whether a line of the section laid last wears a glyph of its own (a file, a list of the
+    /// modes of play): every chooser of it then keeps the columns of its glyph
+    /// ([`crate::widgets::ChooserColumns`]). The section decides, each for itself.
     columns: bool,
 }
 
+/// The sections a line of which wears a glyph of its own (a field of a file, a list of the modes
+/// of play): each list of them keeps the column of the glyph, so that all start at the same place;
+/// in any other, a list fills its control.
+const GLYPH_SECTIONS: [Label; 3] = [
+    Label::SectionBackground,
+    Label::GmProject,
+    Label::GmThisScene,
+];
+
 impl Lines<'_> {
+    /// The width of a line of property: the room of a section.
+    fn row_width(&self) -> i64 {
+        self.area.width - 2 * self.inset
+    }
+
     /// The head of a section, `aside` its short value at its end, a rule above it but for the
     /// first; whether there was room.
     fn head(
@@ -2597,6 +2609,7 @@ impl Lines<'_> {
         }
         self.title_holds = holds(paint.word(title), self.filter);
         self.section = title;
+        self.columns = GLYPH_SECTIONS.contains(&title);
         let first = !self.headed;
         self.headed = true;
         // A head scrolled above the top of the panel is passed, not drawn.
@@ -2697,10 +2710,20 @@ impl Lines<'_> {
             .copied()
             .flatten();
         let spec = asset_spec(place, paint.language, chosen);
+        // A section too narrow for three tools beside the name of a file folds them into « ⋯ ».
+        let folded = self.row_width() < paint.inputs.look.field_narrow.0;
+        let language = paint.language;
+        let tools = [
+            Label::FileToolTake,
+            Label::FileToolShow,
+            Label::FileToolOpen,
+        ]
+        .map(|label| label.text(language));
         if let Some(field) = paint.inputs.assets.get_mut(usize::from(place)) {
             // The line at the foot of its list that asks the system's box of files, in the
             // language of the window.
-            field.set_browse(Some(Label::BrowseFile.text(paint.language)));
+            field.set_browse(Some(Label::BrowseFile.text(language)));
+            field.set_tools(folded, tools);
             field.draw(
                 paint.canvas,
                 paint.text,
@@ -2741,22 +2764,24 @@ impl Lines<'_> {
     }
 
     /// The list of place `place` showing `value` in the control `row` of its line: the whole
-    /// control, or, in a panel where a line holds a file, the columns of a chooser, the neutral
-    /// glyph of a list in its box, so that every list of the panel starts where its fields of a
-    /// file do; a list has no tools, so it ends where every other control ends.
+    /// control, or, in a section where a line wears a glyph of its own, the columns of a chooser,
+    /// so that every list of the section starts where its fields of a file do; a list has no
+    /// tools, so it ends where every other control ends. A list of the modes of play wears the
+    /// glyph of the mode held; any other, quiet, the glyph of a choice in a list, which it gives
+    /// way of in a section too narrow for its choice to be read beside it.
     fn chooser(&self, paint: &mut Paint<'_>, row: Rect, place: u8, value: &str) {
-        if !self.columns {
+        let look = paint.inputs.look;
+        let modes = matches!(place, LIST_GAME_VIEW | LIST_SCENE_VIEW);
+        let yields = !modes && self.row_width() < look.field_narrow.1;
+        if !self.columns || yields {
             paint.list(row, place, value);
             return;
         }
-        let look = paint.inputs.look;
         let columns = crate::widgets::ChooserColumns::of(&look, row.control()).without_tools();
-        // A list of the modes of play wears the glyph of the mode held; any other, quiet, that of
-        // a list.
         let chosen = paint.inputs.list_chosen.get(usize::from(place)).copied();
         let (glyph, ink) = match mode_glyph(place, chosen.unwrap_or(0)) {
             Some(glyph) => (glyph, look.text),
-            None => (Icon::ListView, look.muted),
+            None => (Icon::ListChoice, look.muted),
         };
         columns.draw_glyph(paint.canvas, (paint.text, &look), glyph, ink);
         let control = columns.control;
@@ -4391,6 +4416,8 @@ mod tests {
         texts: DetailTexts,
         scroll: Scroll,
         rows: TreeRows,
+        /// The width of the panel, in pixels (the room's, unless a test narrows it).
+        width: i64,
     }
 
     /// The room of the panel, in pixels.
@@ -4423,13 +4450,14 @@ mod tests {
                 texts: DetailTexts::new(),
                 scroll: Scroll::default(),
                 rows: TreeRows::new(),
+                width: i64::from(BENCH.0),
             }
         }
 
         /// Paints `panel` again, whole, as the window paints its layer: its pieces noted again.
         fn paint(&mut self, panel: PanelId) {
             self.ui.begin_under();
-            let rect = Rect::new(0, 0, i64::from(BENCH.0), i64::from(BENCH.1));
+            let rect = Rect::new(0, 0, self.width, i64::from(BENCH.1));
             let mut paint = Paint {
                 canvas: &mut self.canvas,
                 text: &self.text,
@@ -4811,7 +4839,7 @@ mod tests {
     /// every other control of the lines ends (a number, the last tool of a file), never short of it.
     #[test]
     fn every_chooser_of_a_panel_shares_its_edges_and_none_leaves_a_hole() {
-        use crate::widgets::{AssetField, ChooserColumns};
+        use crate::widgets::ChooserColumns;
         let panels = [
             (PanelId::Properties, true),
             (PanelId::GameMode, true),
@@ -4837,7 +4865,8 @@ mod tests {
                 assert_eq!(edges(*list), first, "{panel:?}: a list of another width");
             }
             for row in &fields {
-                let field = AssetField::field_in(&look, row.control());
+                // The field starts after the box of its glyph, its tools folded or not.
+                let field = ChooserColumns::of(&look, row.control()).control;
                 assert_eq!(field.x, first.0, "{panel:?}: a file starts with the lists");
                 // The control of every line (a number's, a file's with its tools) ends there.
                 assert_eq!(
@@ -4854,6 +4883,74 @@ mod tests {
                 assert!(drawn, "{panel:?}: a hole where a glyph goes");
             }
         }
+    }
+
+    /// The section decides the columns of its lists, as the web editor's: in Details, the list of
+    /// the background (whose section holds the sky, a file) keeps the box of a glyph and draws the
+    /// glyph of a choice in a list there, quiet; the curve of display of the grading (no glyph in
+    /// its section) fills its control. Narrow, the plain lists give way of their glyph and fill
+    /// their control, a list of the modes of play keeps its own, and each field of a file keeps
+    /// the room of one tool, « ⋯ ».
+    #[test]
+    fn the_section_decides_the_columns_of_its_lists_and_a_narrow_one_folds_and_gives_way() {
+        use crate::widgets::ChooserColumns;
+        let list = |bench: &FoldBench, place: u8| match bench.ui.rect_of(Hit::List(place)) {
+            Some(rect) => rect,
+            None => panic!("the list {place} shown"),
+        };
+        let file = |bench: &FoldBench, place: u8| {
+            let Some(row) = bench.ui.rect_of(Hit::Asset(place)) else {
+                panic!("the file {place} shown");
+            };
+            let look = bench.inputs.look;
+            let field = bench.inputs.assets[usize::from(place)].field_in(&look, row.control());
+            (field, row.control())
+        };
+        let mut bench = FoldBench::new();
+        let look = bench.inputs.look;
+        let (glyph, gap, ..) = look.field_columns;
+        // The scene and the world folded: the grading in view under the background.
+        for section in [0, 8] {
+            bench.folds.toggle(Fold {
+                panel: PanelId::Properties,
+                section,
+            });
+        }
+        bench.paint(PanelId::Properties);
+        let background = list(&bench, LIST_BACKGROUND);
+        let curve = list(&bench, LIST_TONE_MAPPING);
+        assert_eq!(
+            background.x - curve.x,
+            glyph + gap,
+            "only the background keeps a glyph"
+        );
+        assert_eq!(background.right(), curve.right());
+        let box_of = Rect::new(curve.x, background.y, glyph, background.height);
+        let ground = bench.canvas.pixel(box_of.x, box_of.y);
+        let quiet = (box_of.y..box_of.bottom())
+            .any(|y| (box_of.x..box_of.right()).any(|x| bench.canvas.pixel(x, y) != ground));
+        assert!(quiet, "the glyph of a choice in its box");
+        let (field, span) = file(&bench, ASSET_SKY);
+        assert_eq!(field, ChooserColumns::of(&look, span).control);
+        // A panel whose lines are under the two widths of the web editor's rules.
+        bench.width = 2 * 250;
+        bench.paint(PanelId::Properties);
+        let background = list(&bench, LIST_BACKGROUND);
+        let curve = list(&bench, LIST_TONE_MAPPING);
+        assert_eq!(
+            background.x, curve.x,
+            "the plain list gives way of its glyph"
+        );
+        let (field, span) = file(&bench, ASSET_SKY);
+        assert_eq!(field, ChooserColumns::keeping(&look, span, 1).control);
+        assert!(field.right() > ChooserColumns::of(&look, span).control.right());
+        bench.paint(PanelId::GameMode);
+        let (field, _) = file(&bench, ASSET_GAME_FIRST);
+        assert_eq!(
+            list(&bench, LIST_GAME_VIEW).x,
+            field.x,
+            "a list of the modes keeps its own"
+        );
     }
 
     /// Every field not developed yet is listed by its panel and its section, and a form of them
