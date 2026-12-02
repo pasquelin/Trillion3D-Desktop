@@ -1191,6 +1191,29 @@ pub(crate) enum Label {
     HlodMediumHelp,
     HlodFarHelp,
     HlodForeverHelp,
+    // The folded groups of the parts of the sky, as the web editor's names them
+    // (`details.settings.skyGroups.*`): the atmosphere's, the sun's, the light of the sky's, the
+    // fog's, the clouds'.
+    SkyGroupAir,
+    SkyGroupPlanet,
+    SkyGroupRender,
+    SkyGroupShafts,
+    SkyGroupSunClouds,
+    SkyGroupAdvanced,
+    SkyGroupSource,
+    SkyGroupOcclusion,
+    SkyGroupUnderClouds,
+    SkyGroupRays,
+    SkyGroupFogLight,
+    SkyGroupFogReach,
+    SkyGroupViews,
+    SkyGroupStorm,
+    SkyGroupLayout,
+    SkyGroupShape,
+    SkyGroupCloudLight,
+    SkyGroupCloudReach,
+    SkyGroupHaze,
+    SkyGroupVisibility,
 }
 
 impl Label {
@@ -2206,6 +2229,26 @@ impl Label {
                 "开启后，最后一个模型在任何距离都保持绘制：设为“始终”的对象永远不会消失，直至地平线。",
                 "عند التفعيل، يبقى النموذج الأخير مرسوماً على أي مسافة: الكائن المضبوط على «دائماً» لا يختفي أبداً، حتى الأفق.",
             ],
+            L::SkyGroupAir => ["Composition de l’air", "Air composition", "Zusammensetzung der Luft", "Composición del aire", "हवा की संरचना", "Komposisi udara", "Composizione dell’aria", "空気の組成", "공기 조성", "Composição do ar", "Состав воздуха", "Hava bileşimi", "Thành phần không khí", "空气成分", "تركيب الهواء"],
+            L::SkyGroupPlanet => ["Planète", "Planet", "Himmelskörper", "Planeta", "ग्रह", "Planet ini", "Pianeta", "惑星", "행성", "Planeta", "Планета", "Gezegen", "Hành tinh", "星球", "الكوكب"],
+            L::SkyGroupRender => ["Rendu", "Rendering", "Rendern", "Renderizado", "रेंडर", "Perenderan", "Rendering", "レンダリング", "렌더링", "Renderização", "Рендеринг", "Render", "Kết xuất", "渲染", "التصيير"],
+            L::SkyGroupShafts => ["Rayons de lumière", "Light shafts", "Lichtstrahlen", "Rayos de luz", "लाइट किरणें", "Sinar cahaya", "Raggi di luce", "ライトシャフト", "광선", "Raios de luz", "Лучи света", "Işık ışınları", "Tia sáng", "光束", "أشعة الضوء"],
+            L::SkyGroupSunClouds => ["Soleil et nuages", "Sun and clouds", "Sonne und Wolken", "Sol y nubes", "सूरज और बादल", "Matahari dan awan", "Sole e nuvole", "太陽と雲", "태양과 구름", "Sol e nuvens", "Солнце и облака", "Güneş ve bulutlar", "Mặt trời và mây", "太阳与云", "الشمس والسحب"],
+            L::SkyGroupAdvanced => ["Avancé", "Advanced", "Erweitert", "Avanzado", "उन्नत", "Lanjutan", "Avanzato", "上級", "고급", "Avançado", "Продвинутый", "Gelişmiş", "Nâng cao", "高级", "متقدّم"],
+            L::SkyGroupSource => ["Source de la lumière", "Light source", "Lichtquelle", "Fuente de la luz", "लाइट का स्रोत", "Sumber cahaya", "Sorgente della luce", "ライトのソース", "광원", "Fonte da luz", "Источник света", "Işık kaynağı", "Nguồn sáng", "光源", "مصدر الضوء"],
+            L::SkyGroupOcclusion => ["Objets qui cachent le ciel", "Objects hiding the sky", "Objekte, die den Himmel verdecken", "Objetos que tapan el cielo", "आकाश को छिपाने वाले ऑब्जेक्ट", "Objek yang menghalangi langit", "Oggetti che nascondono il cielo", "空を遮るオブジェクト", "하늘을 가리는 오브젝트", "Objetos que escondem o céu", "Объекты, закрывающие небо", "Gökyüzünü kapatan nesneler", "Vật thể che bầu trời", "遮挡天空的物体", "الأجسام التي تحجب السماء"],
+            L::SkyGroupUnderClouds => ["Sous les nuages", "Under the clouds", "Unter den Wolken", "Bajo las nubes", "बादलों के नीचे", "Di bawah awan", "Sotto le nuvole", "雲の下", "구름 아래", "Sob as nuvens", "Под облаками", "Bulutların altında", "Dưới mây", "云层之下", "تحت السحب"],
+            L::SkyGroupRays => ["Lancer de rayons", "Ray tracing", "Raytracing", "Trazado de rayos", "रे ट्रेसिंग", "Penelusuran sinar", "Tracciamento dei raggi", "レイトレーシング", "레이 트레이싱", "Traçado de raios", "Трассировка лучей", "Işın izleme", "Dò tia", "光线追踪", "تتبّع الأشعة"],
+            L::SkyGroupFogLight => ["Lumière", "Light", "Licht", "Luz", "लाइट", "Lampu", "Luce", "ライト", "조명", "Luz", "Свет", "Işık", "Đèn", "灯光", "ضوء"],
+            L::SkyGroupFogReach => ["Portée", "Reach", "Reichweite", "Alcance", "दूरी", "Jangkauan", "Portata", "範囲", "범위", "Alcance", "Дальность", "Menzil", "Phạm vi", "范围", "المدى"],
+            L::SkyGroupViews => ["Où il se dessine", "Where it is drawn", "Wo er gezeichnet wird", "Dónde se dibuja", "कहां बनता है", "Tempat digambarnya", "Dove viene disegnata", "描画される場所", "그려지는 위치", "Onde é desenhada", "Где рисуется", "Nerede çizilir", "Nơi nó được vẽ", "绘制位置", "أين يُرسم"],
+            L::SkyGroupStorm => ["Orage et éclairs", "Storm and lightning", "Gewitter und Blitze", "Tormenta y relámpagos", "आंधी-तूफ़ान और बिजली", "Badai dan kilat", "Temporale e fulmini", "雷雨と稲妻", "폭풍과 번개", "Tempestade e relâmpagos", "Гроза и молнии", "Fırtına ve şimşek", "Giông bão và sét", "风暴与闪电", "العاصفة والبرق"],
+            L::SkyGroupLayout => ["Disposition", "Layout", "Anordnung", "Disposición", "व्यवस्था", "Tata letak", "Disposizione", "配置", "배치", "Disposição", "Расположение", "Düzen", "Bố cục", "布局", "التوزيع"],
+            L::SkyGroupShape => ["Forme", "Shape", "Form", "Forma", "आकृति", "Bentuk", "Forma", "シェイプ", "도형", "Forma", "Форма", "Şekil", "Hình dạng", "形状", "شكل"],
+            L::SkyGroupCloudLight => ["Lumière", "Lighting", "Beleuchtung", "Luz", "लाइटिंग", "Pencahayaan", "Illuminazione", "ライティング", "조명", "Iluminação", "Освещение", "Aydınlatma", "Chiếu sáng", "光照", "الإضاءة"],
+            L::SkyGroupCloudReach => ["Portée et qualité", "Reach and quality", "Reichweite und Qualität", "Alcance y calidad", "दूरी और गुणवत्ता", "Jangkauan dan kualitas", "Portata e qualità", "範囲と品質", "범위와 품질", "Alcance e qualidade", "Дальность и качество", "Menzil ve kalite", "Phạm vi và chất lượng", "范围与质量", "المدى والجودة"],
+            L::SkyGroupHaze => ["Brume sur les nuages", "Haze on the clouds", "Dunst auf den Wolken", "Bruma sobre las nubes", "बादलों पर धुंध", "Kabut pada awan", "Foschia sulle nuvole", "雲のかすみ", "구름 위의 안개", "Névoa sobre as nuvens", "Дымка на облаках", "Bulutlar üzerindeki pus", "Sương mờ trên mây", "云上的薄雾", "الضباب على السحب"],
+            L::SkyGroupVisibility => ["Visibilité", "Visibility", "Sichtbarkeit", "Visibilidad", "दृश्यता", "Visibilitas", "Visibilità", "可視性", "가시성", "Visibilidade", "Видимость", "Görünürlük", "Hiển thị", "可见性", "الرؤية"],
         }
     }
 }

@@ -911,6 +911,24 @@ impl Paint<'_> {
         );
     }
 
+    /// The head of a group of lines the preview has none of yet (`unbuilt`) at `rect`, titled
+    /// `title`: folded, greyed whole and played by nothing, its tooltip saying so.
+    pub(crate) fn section_unbuilt(&mut self, rect: Rect, title: Label) {
+        let spec = widgets::SectionSpec {
+            title: self.word(title),
+            aside: "",
+            enable: None,
+        };
+        let look = self.inputs.look;
+        widgets::SectionHead::new(false).draw_greyed(
+            self.canvas,
+            (self.text, &look),
+            (rect.control(), look.panel),
+            &spec,
+        );
+        self.note_unbuilt(rect, None);
+    }
+
     /// The button that puts back the default at the end of the line of property at `line`,
     /// played only when the value `differs` from its default (inert until then).
     pub(crate) fn reset(&mut self, line: Rect, differs: bool) {

@@ -1122,6 +1122,66 @@ const FORM_SKY_LIGHT: u8 = 18;
 const FORM_FOG: u8 = 19;
 const FORM_CLOUDS: u8 = 20;
 const FORM_HLOD: u8 = 21;
+/// The groups of each part of the sky, after its lines, folded, in the web editor's order: the
+/// form of the part, the title of each of its groups. The preview has none of their lines yet:
+/// each is greyed and cannot open (`unbuilt`).
+const SKY_GROUPS: [(u8, &[Label]); 5] = [
+    (
+        FORM_ATMOSPHERE,
+        &[
+            Label::SkyGroupAir,
+            Label::SkyGroupPlanet,
+            Label::SkyGroupRender,
+        ],
+    ),
+    (
+        FORM_SUN,
+        &[
+            Label::SkyGroupShafts,
+            Label::SkyGroupSunClouds,
+            Label::SkyGroupAdvanced,
+        ],
+    ),
+    (
+        FORM_SKY_LIGHT,
+        &[
+            Label::SkyGroupSource,
+            Label::SkyGroupOcclusion,
+            Label::SkyGroupUnderClouds,
+            Label::SkyGroupRays,
+        ],
+    ),
+    (
+        FORM_FOG,
+        &[
+            Label::SkyGroupFogLight,
+            Label::SkyGroupFogReach,
+            Label::SkyGroupViews,
+        ],
+    ),
+    (
+        FORM_CLOUDS,
+        &[
+            Label::SkyGroupStorm,
+            Label::SkyGroupLayout,
+            Label::SkyGroupShape,
+            Label::SkyGroupCloudLight,
+            Label::SkyGroupCloudReach,
+            Label::SkyGroupHaze,
+            Label::SkyGroupVisibility,
+        ],
+    ),
+];
+
+/// The titles of the folded groups that follow the form of place `form`: none for a form that is
+/// not a part of the sky.
+fn sky_groups(form: u8) -> &'static [Label] {
+    SKY_GROUPS
+        .iter()
+        .find(|(place, _)| *place == form)
+        .map_or(&[], |(_, titles)| titles)
+}
+
 /// The fields of the HLOD: its switch « At any distance », and its last stage, whose far end that
 /// switch opens.
 const HLOD_FOREVER: usize = 6;
@@ -1313,7 +1373,14 @@ pub(crate) fn unbuilt_fields(
     let lines = UNBUILT_LINES.iter().map(move |(panel, section, name, _)| {
         (*panel, section.text(language), name.text(language))
     });
-    forms.chain(lines)
+    // The folded groups of the parts of the sky, under the title of their part.
+    let groups = SKY_GROUPS.iter().flat_map(move |(form, titles)| {
+        let part = form_section(*form).map_or("", |(_, title, _)| title.text(language));
+        titles
+            .iter()
+            .map(move |title| (PanelId::Properties, part, title.text(language)))
+    });
+    forms.chain(lines).chain(groups)
 }
 
 /// The fields of the form of example of place `place`, named in `language`, and their count: no
@@ -2405,7 +2472,7 @@ pub(crate) fn details(
                 continue;
             }
             if let Some(form) = form {
-                if !lines.form(paint, form) {
+                if !lines.form(paint, form) || !lines.groups(paint, sky_groups(form)) {
                     return;
                 }
                 // The curve of display of the grading follows its form.
@@ -2700,6 +2767,34 @@ impl Lines<'_> {
             form(paint, block, place, shown.0 - top);
         }
         bottom <= self.area.bottom()
+    }
+
+    /// The folded groups `titles` of the section laid last, after its lines: each a head standing
+    /// in its body, lined up with its lines, a rule between two. The preview has none of their
+    /// lines yet: each is greyed, cannot open, and says so in its tooltip (`unbuilt`). With words
+    /// searched, a group is kept when its title or its section's holds them. Whether they ended
+    /// within the panel.
+    fn groups(&mut self, paint: &mut Paint<'_>, titles: &[Label]) -> bool {
+        let mut first = true;
+        for title in titles {
+            if !(self.title_holds || holds(paint.word(*title), self.filter)) {
+                continue;
+            }
+            if self.y + self.control > self.area.bottom() {
+                return false;
+            }
+            // A head scrolled above the top of the panel is passed, not drawn.
+            if self.y >= self.area.y {
+                if !first {
+                    paint.rule(self.area.x + self.inset, self.y, self.row_width());
+                }
+                let row = Rect::new(self.area.x, self.y, self.area.width, self.control);
+                paint.section_unbuilt(row, *title);
+            }
+            first = false;
+            self.y += self.control;
+        }
+        true
     }
 
     /// A line whose value is a file of the project: its field, its three buttons; inert while
@@ -4977,7 +5072,8 @@ mod tests {
         let forms: usize = (0..u8::try_from(crate::ui::FORMS).unwrap_or(u8::MAX))
             .map(|place| form_rows(place).len())
             .sum();
-        assert_eq!(listed.len(), forms + UNBUILT_LINES.len());
+        let groups: usize = SKY_GROUPS.iter().map(|(_, titles)| titles.len()).sum();
+        assert_eq!(listed.len(), forms + UNBUILT_LINES.len() + groups);
         let resolution = Label::QualityResolution.text(Language::French);
         assert!(
             listed
@@ -5105,9 +5201,16 @@ mod tests {
             }
             lines.len()
         };
+        // A part of the sky: its lines, then its folded groups.
         for (section, rows) in [
-            (2, crate::sample_data::ATMOSPHERE_FIELDS.len()),
-            (4, crate::sample_data::SKY_LIGHT_FIELDS.len()),
+            (
+                2,
+                crate::sample_data::ATMOSPHERE_FIELDS.len() + sky_groups(FORM_ATMOSPHERE).len(),
+            ),
+            (
+                4,
+                crate::sample_data::SKY_LIGHT_FIELDS.len() + sky_groups(FORM_SKY_LIGHT).len(),
+            ),
             (7, crate::sample_data::HLOD_FIELDS.len()),
             (3, 0),
         ] {
@@ -5125,6 +5228,57 @@ mod tests {
         let hlod = &FoldBench::new().inputs.forms[usize::from(FORM_HLOD)];
         assert_eq!(hlod.value(1), Some(FormValue::Span(0.0, 256.0)));
         assert_eq!(hlod.value(5), Some(FormValue::Span(2048.0, 4096.0)));
+    }
+
+    /// Each part of the sky switched on ends on its groups, as the web editor's: each a head of
+    /// its own title under the last line of the part, folded, greyed, taking nothing (a click
+    /// opens none), a rule between two, none above the first.
+    #[test]
+    fn a_part_of_the_sky_ends_on_its_groups_folded_greyed_and_shut() {
+        let panel = PanelId::Properties;
+        let mut bench = FoldBench::new();
+        // The scene and its background folded, the atmosphere (on) opened alone.
+        for fold in [0, 1, 2] {
+            bench.folds.toggle(Fold {
+                panel,
+                section: fold,
+            });
+        }
+        bench.paint(panel);
+        let head = |bench: &FoldBench, section| {
+            bench
+                .ui
+                .rect_of(Hit::Fold(Fold { panel, section }))
+                .map(|rect| rect.y)
+        };
+        // Atmosphere open: its last line, then its three groups before the head of the sun.
+        let (Some(top), Some(bottom)) = (head(&bench, 2), head(&bench, 3)) else {
+            panic!("the atmosphere and the sun drawn");
+        };
+        let control = bench.inputs.look.control;
+        let groups = sky_groups(FORM_ATMOSPHERE);
+        let middle = f64::from(BENCH.0) / 2.0;
+        for (rank, _) in groups.iter().enumerate() {
+            let rank = i64::try_from(rank).unwrap_or(i64::MAX);
+            let count = i64::try_from(groups.len()).unwrap_or(i64::MAX);
+            let y = bottom - (count - rank) * control + control / 2;
+            assert!(y > top);
+            assert!(
+                matches!(bench.ui.at((middle, y as f64)), Some(Hit::Unbuilt(_, None))),
+                "group {rank} of the atmosphere greyed and shut"
+            );
+        }
+        // Each group's title in the language of the window, in the web editor's order.
+        let listed: Vec<_> = unbuilt_fields(Language::French)
+            .filter(|(_, part, _)| *part == Label::SectionAtmosphere.text(Language::French))
+            .map(|(_, _, name)| name)
+            .collect();
+        assert!(
+            listed.ends_with(&["Composition de l’air", "Planète", "Rendu"]),
+            "{listed:?}"
+        );
+        assert_eq!(sky_groups(FORM_CLOUDS).len(), 7);
+        assert!(sky_groups(FORM_WORLD).is_empty());
     }
 
     /// Each line of the HLOD, as the web editor's: its tooltip says what it does after « Not

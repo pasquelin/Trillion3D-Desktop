@@ -163,6 +163,19 @@ impl SectionHead {
         );
     }
 
+    /// Draws the head at `row` as one that cannot be played: drawn, then faded into `ground` as a
+    /// control that cannot be played is.
+    pub(crate) fn draw_greyed(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (row, ground): (Rect, crate::canvas::Pixel),
+        spec: &SectionSpec<'_>,
+    ) {
+        self.draw(canvas, text, look, row, spec);
+        super::paint::grey(canvas, look, row, ground);
+    }
+
     /// Draws the rule under a section that is not the last, at the bottom of `row`.
     pub(crate) fn draw_rule(canvas: &mut Canvas, look: &Look, row: Rect) {
         canvas.fill(
