@@ -3194,15 +3194,23 @@ impl Lines<'_> {
     }
 
     /// A quiet note across the panel, muted, wrapped on as many lines as it needs: what a section
-    /// says of itself. Whether it ended within the panel.
+    /// says of itself, the gap of a line under it wherever it lies. Scrolled partly above the top
+    /// of the panel, what is left of it is drawn. Whether it ended within the panel.
     fn note(&mut self, paint: &mut Paint<'_>, words: Label) -> bool {
         let words = paint.word(words);
-        let width = self.area.width - 2 * self.inset;
-        let height = crate::widgets::about_height(paint.text, width, words);
-        let Some(block) = self.block(height) else {
-            return self.y <= self.area.bottom();
-        };
-        self.y += self.gap;
+        let height = crate::widgets::about_height(paint.text, self.row_width(), words);
+        if !self.fits(height) {
+            return false;
+        }
+        let block = self.row_at(self.y, height);
+        self.y += height + self.gap;
+        if block.bottom() <= self.area.y {
+            return true;
+        }
+        let area = self.area;
+        let whole = paint
+            .canvas
+            .clip_to((area.x, area.y, area.width, area.height));
         let look = paint.inputs.look;
         crate::widgets::draw_about(
             paint.canvas,
@@ -3210,6 +3218,7 @@ impl Lines<'_> {
             ((block.x, block.y), block.width),
             words,
         );
+        paint.canvas.restore(whole);
         true
     }
 
@@ -6039,6 +6048,65 @@ mod tests {
                 assert_eq!(below, None, "{panel:?}, an actor {actor}: a line at {y}");
             }
         }
+    }
+
+    /// A panel scrolled moves each of its lines by as much: a note passing its top keeps the gap
+    /// under it, and nothing under it jumps.
+    #[test]
+    fn a_panel_scrolled_moves_every_line_by_as_much() {
+        let mut bench = FoldBench::new();
+        let panel = PanelId::Quality;
+        bench.paint(panel);
+        let lists: Vec<(u8, Rect)> = (0..u8::try_from(LISTS).unwrap_or(u8::MAX))
+            .filter_map(|place| Some((place, bench.ui.rect_of(Hit::List(place))?)))
+            .collect();
+        let lowest = lists.iter().map(|(_, at)| at.y).max();
+        assert!(lowest.is_some(), "lists in {panel:?}");
+        for offset in (1..lowest.unwrap_or(0)).step_by(7) {
+            bench.scroll.offset = offset;
+            bench.paint(panel);
+            for &(place, at) in &lists {
+                if let Some(now) = bench.ui.rect_of(Hit::List(place)) {
+                    assert_eq!(now.y, at.y - offset, "list {place} scrolled by {offset}");
+                }
+            }
+        }
+    }
+
+    /// A note passing the top of its panel is still drawn, what is left of it: no band left empty
+    /// while it leaves, and nothing of it over the head.
+    #[test]
+    fn a_note_passing_the_top_is_drawn_cut() {
+        let mut bench = FoldBench::new();
+        let panel = PanelId::Quality;
+        bench.paint(panel);
+        let look = bench.inputs.look;
+        let first = quality_settings(QUALITY_GROUPS).start;
+        let Some(line) = bench.ui.rect_of(Hit::List(first)) else {
+            panic!("the first line of the groups of {panel:?}");
+        };
+        // The note of the groups lies over their first line, the gap of a line between.
+        let words = Label::QualityGroupsHint.text(Language::French);
+        let inset = theme::px(theme::INSET, look.scale);
+        let height = crate::widgets::about_height(&bench.text, bench.width - 2 * inset, words);
+        let top = line.y - theme::px(theme::GAP, look.scale) - height;
+        let area = crate::widgets::PanelHead::height(&look);
+        // The head within its round corners, which blend over what the canvas held.
+        let across = bench.width - inset;
+        let head_of = |canvas: &crate::canvas::Canvas| -> Vec<_> {
+            (area / 2..area)
+                .flat_map(|y| (inset..across).map(move |x| canvas.pixel(x, y)))
+                .collect()
+        };
+        let head = head_of(&bench.canvas);
+        bench.scroll.offset = top + height / 2 - area;
+        bench.paint(panel);
+        let kept = head == head_of(&bench.canvas);
+        assert!(kept, "nothing of the note over the head");
+        let ground = bench.canvas.pixel(inset, area);
+        let inked = (area..area + height / 2)
+            .any(|y| (inset..bench.width - inset).any(|x| bench.canvas.pixel(x, y) != ground));
+        assert!(inked, "what is left of the note is drawn under the head");
     }
 
     #[test]
