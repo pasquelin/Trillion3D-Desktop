@@ -8,11 +8,11 @@
 
 use core::num::NonZeroU32;
 
-use t3dd_base::NanoDuration;
+use t3dd_base::{ErrorCode, NanoDuration};
 
 use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait};
 use crate::handle_table::HandleTable;
-use crate::model::error::GpuError;
+use crate::model::error::{GpuError, codes};
 use crate::tape::recorder::CommandTape;
 
 /// What a native batch is for: an image, or a submission outside an image. The layer sets it
@@ -197,6 +197,19 @@ impl SkipReason {
 
     /// Fixed (structure): the number of reasons.
     pub const COUNT: usize = Self::ALL.len();
+
+    /// The code a command skipped for this reason is refused by; `None` for `Faulty`, whose
+    /// code varies from one command to the next and is the one of its refusal
+    /// (`EncodeReport::first_skip`).
+    pub fn code(self) -> Option<ErrorCode> {
+        match self {
+            Self::StaleHandle => Some(codes::STALE_HANDLE),
+            Self::UseAfterDestroy => Some(codes::USE_AFTER_DESTROY),
+            Self::NotResidentYet => Some(codes::NOT_RESIDENT_YET),
+            Self::Faulty => None,
+            Self::PathBlocked => Some(codes::PATH_BLOCKED),
+        }
+    }
 }
 
 /// What an encoding did: on the stack, given by value.
@@ -457,6 +470,27 @@ mod tests {
         assert_eq!(batch.take(), Some((4, NonZeroU32::MIN, 1)));
         assert!(batch.is_empty());
         assert_eq!(batch.take(), None);
+    }
+
+    #[test]
+    fn a_skip_reason_names_its_code() {
+        use t3dd_base::HasErrorCode;
+        for reason in SkipReason::ALL {
+            let refusal = match reason {
+                SkipReason::StaleHandle => GpuError::StaleHandle { object: "resource" },
+                SkipReason::UseAfterDestroy => GpuError::UseAfterDestroy { object: "resource" },
+                SkipReason::NotResidentYet => GpuError::NotResidentYet,
+                SkipReason::PathBlocked => GpuError::PathBlocked {
+                    capability: "draw",
+                    reason: "not traced",
+                },
+                SkipReason::Faulty => {
+                    assert_eq!(reason.code(), None, "a fault is named by its refusal");
+                    continue;
+                }
+            };
+            assert_eq!(reason.code(), Some(refusal.code()), "{reason:?}");
+        }
     }
 
     #[test]
