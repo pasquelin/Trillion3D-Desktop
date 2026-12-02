@@ -36,6 +36,9 @@ pub(crate) struct AssetSpec<'a> {
     pub(crate) missing: bool,
     /// The word shown when no file is set.
     pub(crate) empty: &'a str,
+    /// The glyph of an empty that means something (the scene opened last): drawn in full ink in
+    /// place of the quiet glyph of the kind.
+    pub(crate) empty_glyph: Option<Icon>,
     /// The word added to the name of a file that is gone.
     pub(crate) missing_word: &'a str,
     /// Whether each button can play: take, show, open.
@@ -397,12 +400,13 @@ impl AssetField {
         paint::field_frame(canvas, look, field, disabled, None);
         // The glyph of its kind in its box, tinted while a file is set, quiet when none: never a
         // hole where the other choosers of the panel show a glyph.
-        let ink = if spec.name.is_some() {
-            spec.kind.1
-        } else {
-            look.muted
+        // An empty that means something wears its own glyph, in full ink.
+        let (glyph, ink) = match (spec.name, spec.empty_glyph) {
+            (Some(_), _) => spec.kind,
+            (None, Some(glyph)) => (glyph, look.text),
+            (None, None) => (spec.kind.0, look.muted),
         };
-        columns.draw_glyph(canvas, (text, look), spec.kind.0, look.faded(ink, disabled));
+        columns.draw_glyph(canvas, (text, look), glyph, look.faded(ink, disabled));
         let x = field.x + look.field_padding;
         let chevron = look.glyph_small;
         let chevron_x = field.right() - look.field_padding - chevron;

@@ -1451,6 +1451,7 @@ const ASSET: AssetSpec<'static> = AssetSpec {
     name: Some("ciel.hdr"),
     missing: false,
     empty: "Aucun",
+    empty_glyph: None,
     missing_word: "(introuvable)",
     playable: [false, true, true],
 };

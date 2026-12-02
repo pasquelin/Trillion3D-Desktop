@@ -858,6 +858,28 @@ const GAME_VIEWS: [Label; 5] = [
     Label::GmAircraft,
 ];
 
+/// The glyph of each mode of [`GAME_VIEWS`], in their order, worn wherever a mode is drawn: one
+/// glyph a mode, worn by no other control nor kind of file.
+const MODE_GLYPHS: [Icon; 5] = [
+    Icon::PersonEye,
+    Icon::CameraPerson,
+    Icon::MapFolded,
+    Icon::Car,
+    Icon::AirplaneTakeoff,
+];
+
+/// The glyph of the mode the list of place `place` holds at its choice `chosen`, when it is a list
+/// of the modes of play: the project's, or the scene's after its first choice (what the project
+/// plays, which names no mode of its own).
+fn mode_glyph(place: u8, chosen: usize) -> Option<Icon> {
+    let mode = match place {
+        LIST_GAME_VIEW => Some(chosen),
+        LIST_SCENE_VIEW => chosen.checked_sub(1),
+        _ => None,
+    }?;
+    MODE_GLYPHS.get(mode).copied()
+}
+
 /// The place of the list of a panel named `name` (`--open`): details.background,
 /// quality.<rank>, quality.scope, quality.mode, generation.family, generation.operation,
 /// game.view, scene.view or scene.interface.
@@ -965,31 +987,57 @@ pub(crate) fn list_choices(
     (words, options.len().min(LIST_CHOICES_MOST), chosen)
 }
 
-/// The glyph and tint of the kind of the file of each field of a file, the word it shows when
-/// empty, and the file of example it holds at the opening.
-const ASSET_KINDS: [((Icon, Pixel), Label, Option<usize>); crate::sample_data::ASSET_FIELDS] = [
-    ((Icon::Cloud, theme::TINT_DATA), Label::NoneChosen, None),
-    ((Icon::Scene, theme::TINT_SCENE), Label::NoneChosen, Some(0)),
+/// What a field of a file shows: the glyph and tint of the kind of its file, the word it shows
+/// when empty and the glyph of that empty when it means something, the file of example it holds
+/// at the opening.
+type AssetKind = ((Icon, Pixel), Label, Option<Icon>, Option<usize>);
+
+/// What each field of a file shows, by its place.
+const ASSET_KINDS: [AssetKind; crate::sample_data::ASSET_FIELDS] = [
+    (
+        (Icon::Cloud, theme::TINT_DATA),
+        Label::NoneChosen,
+        None,
+        None,
+    ),
+    (
+        (Icon::Scene, theme::TINT_SCENE),
+        Label::NoneChosen,
+        None,
+        Some(0),
+    ),
     (
         (Icon::Person, theme::TINT_PLAYER),
         Label::GmAvatarNone,
+        None,
         None,
     ),
     (
         (Icon::Square, theme::TINT_CONTROLS),
         Label::NoneChosen,
         None,
+        None,
     ),
     (
         (Icon::Controls, theme::TINT_CONTROLS),
         Label::GmBuiltInKeys,
         None,
+        None,
+    ),
+    // Left empty, the editor opens the scene opened last: a choice of its own, with its glyph.
+    (
+        (Icon::Scene, theme::TINT_SCENE),
+        Label::GmLastOpened,
+        Some(Icon::FileClock),
+        None,
     ),
 ];
 
-/// The place of the field of the sky of the scene, then those of the game mode.
+/// The place of the field of the sky of the scene, then those of the game mode: the scene the game
+/// starts on, the avatar, the interface, the keys, the scene the editor opens.
 const ASSET_SKY: u8 = 0;
 const ASSET_GAME_FIRST: u8 = 1;
+const ASSET_EDITOR_START: u8 = 5;
 
 /// What the field of a file of place `place` shows in `language`, `chosen` the file of example it
 /// was given (none: the one of the opening).
@@ -998,11 +1046,13 @@ pub(crate) fn asset_spec(
     language: Language,
     chosen: Option<usize>,
 ) -> crate::widgets::AssetSpec<'static> {
-    let (kind, empty, opening) = ASSET_KINDS.get(usize::from(place)).copied().unwrap_or((
-        (Icon::File, theme::TINT_GROUP),
-        Label::NoneChosen,
-        None,
-    ));
+    let (kind, empty, empty_glyph, opening) =
+        ASSET_KINDS.get(usize::from(place)).copied().unwrap_or((
+            (Icon::File, theme::TINT_GROUP),
+            Label::NoneChosen,
+            None,
+            None,
+        ));
     let files = crate::sample_data::ASSET_FILES
         .get(usize::from(place))
         .copied()
@@ -1014,6 +1064,7 @@ pub(crate) fn asset_spec(
             .and_then(|index| files.get(index).copied()),
         missing: false,
         empty: empty.text(language),
+        empty_glyph,
         missing_word: "",
         playable: [false; 3],
     }
@@ -1092,7 +1143,7 @@ type UnbuiltLine = (PanelId, Label, Label, Option<Label>);
 /// applied only when changing it has an effect in the preview today. A line of a list, a file or
 /// a colour here is drawn greyed at its place and played by nothing, its tooltip saying so first,
 /// then what the setting does; the others are greyed by their own control.
-const UNBUILT_LINES: [UnbuiltLine; 19] = [
+const UNBUILT_LINES: [UnbuiltLine; 20] = [
     (
         PanelId::Properties,
         Label::SectionScene,
@@ -1157,24 +1208,35 @@ const UNBUILT_LINES: [UnbuiltLine; 19] = [
         PanelId::GameMode,
         Label::GmProject,
         Label::GmStartScene,
-        None,
+        Some(Label::GmStartSceneHelp),
+    ),
+    (
+        PanelId::GameMode,
+        Label::GmProject,
+        Label::GmEditorStart,
+        Some(Label::GmEditorStartHelp),
+    ),
+    (
+        PanelId::GameMode,
+        Label::GmProject,
+        Label::GmPlayer,
+        Some(Label::GmPlayerHelp),
     ),
     (PanelId::GameMode, Label::GmProject, Label::GmAvatar, None),
-    (PanelId::GameMode, Label::GmProject, Label::GmView, None),
     (
         PanelId::GameMode,
         Label::GmProject,
         Label::GmInterface,
-        None,
+        Some(Label::GmInterfaceHelp),
     ),
     (
         PanelId::GameMode,
         Label::GmProject,
         Label::GmControls,
-        Some(Label::GameControlsHelp),
+        Some(Label::GmControlsHelp),
     ),
     (PanelId::GameMode, Label::GmProject, Label::GmSave, None),
-    (PanelId::GameMode, Label::GmThisScene, Label::GmView, None),
+    (PanelId::GameMode, Label::GmThisScene, Label::GmPlayer, None),
     (
         PanelId::GameMode,
         Label::GmThisScene,
@@ -1446,9 +1508,12 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
         return;
     }
     if folds.open(panel, 0) {
+        // In the web editor's order: the scenes the game and the editor open on, the player and
+        // its avatar, the interface and the keys, what the game saved.
         lines.asset(paint, Label::GmStartScene, ASSET_GAME_FIRST);
+        lines.asset(paint, Label::GmEditorStart, ASSET_EDITOR_START);
+        lines.choice(paint, Label::GmPlayer, LIST_GAME_VIEW);
         lines.asset(paint, Label::GmAvatar, ASSET_GAME_FIRST + 1);
-        lines.choice(paint, Label::GmView, LIST_GAME_VIEW);
         lines.asset(paint, Label::GmInterface, ASSET_GAME_FIRST + 2);
         lines.asset(paint, Label::GmControls, ASSET_GAME_FIRST + 3);
         // No game has saved anything yet: nothing to clear.
@@ -1459,7 +1524,7 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
         return;
     }
     if open {
-        lines.choice(paint, Label::GmView, LIST_SCENE_VIEW);
+        lines.choice(paint, Label::GmPlayer, LIST_SCENE_VIEW);
         lines.choice(paint, Label::GmInterface, LIST_SCENE_INTERFACE);
     }
     for (group, (title, _, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
@@ -2591,12 +2656,14 @@ impl Lines<'_> {
         }
         let look = paint.inputs.look;
         let columns = crate::widgets::ChooserColumns::of(&look, row.control());
-        columns.draw_glyph(
-            paint.canvas,
-            (paint.text, &look),
-            Icon::ListView,
-            look.muted,
-        );
+        // A list of the modes of play wears the glyph of the mode held; any other, quiet, that of
+        // a list.
+        let chosen = paint.inputs.list_chosen.get(usize::from(place)).copied();
+        let (glyph, ink) = match mode_glyph(place, chosen.unwrap_or(0)) {
+            Some(glyph) => (glyph, look.text),
+            None => (Icon::ListView, look.muted),
+        };
+        columns.draw_glyph(paint.canvas, (paint.text, &look), glyph, ink);
         let control = columns.control;
         paint.list(
             Rect::new(control.x, control.y, control.w, control.h),
@@ -3866,6 +3933,47 @@ mod tests {
         assert_eq!(under_auto - under_fine, note + bench.inputs.look.gap);
     }
 
+    /// The project's part of the game mode lays its lines in the web editor's order — the scene
+    /// the game starts on, the scene the editor opens (« Dernière ouverte », its own glyph in full
+    /// ink), the player, its avatar — the player wearing the glyph of its mode, each line its
+    /// explanation in its tooltip.
+    #[test]
+    fn the_game_mode_lays_its_project_as_the_web_editor_s_and_the_player_wears_its_mode() {
+        let mut bench = FoldBench::new();
+        bench.paint(PanelId::GameMode);
+        let top = |hit: Hit| match bench.ui.rect_of(hit) {
+            Some(rect) => rect.y,
+            None => panic!("{hit:?} drawn"),
+        };
+        let order = [
+            top(Hit::Asset(ASSET_GAME_FIRST)),
+            top(Hit::Asset(ASSET_EDITOR_START)),
+            top(Hit::List(LIST_GAME_VIEW)),
+            top(Hit::Asset(ASSET_GAME_FIRST + 1)),
+            top(Hit::Asset(ASSET_GAME_FIRST + 2)),
+        ];
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+        let spec = asset_spec(ASSET_EDITOR_START, Language::French, None);
+        assert_eq!(
+            (spec.name, spec.empty, spec.empty_glyph),
+            (None, "Dernière ouverte", Some(Icon::FileClock))
+        );
+        let Some(field) = bench.ui.rect_of(Hit::Asset(ASSET_EDITOR_START)) else {
+            panic!("the scene the editor opens drawn");
+        };
+        assert!(matches!(
+            bench.ui.at(field.middle()),
+            Some(Hit::Unbuilt(_, Some(Label::GmEditorStartHelp)))
+        ));
+        // Each mode its glyph, the scene's first choice (the project's) none of them.
+        assert_eq!(mode_glyph(LIST_GAME_VIEW, 0), Some(Icon::PersonEye));
+        assert_eq!(mode_glyph(LIST_GAME_VIEW, 4), Some(Icon::AirplaneTakeoff));
+        assert_eq!(mode_glyph(LIST_SCENE_VIEW, 0), None);
+        assert_eq!(mode_glyph(LIST_SCENE_VIEW, 2), Some(Icon::CameraPerson));
+        assert_eq!(mode_glyph(LIST_GEN_FAMILY, 0), None);
+        assert_eq!(MODE_GLYPHS.len(), GAME_VIEWS.len());
+    }
+
     #[test]
     fn a_light_wears_the_warning_s_ink_and_the_floor_the_tint_of_3d() {
         // `actorIcons.ts` of the web editor: a light `text-warning` (rgb(224,163,80)), a shape
@@ -4680,7 +4788,7 @@ mod tests {
         assert!(unbuilt(over(&bench, Hit::Asset(ASSET_GAME_FIRST))));
         assert!(matches!(
             over(&bench, Hit::Asset(ASSET_GAME_FIRST + 3)),
-            Some(Hit::Unbuilt(_, Some(Label::GameControlsHelp)))
+            Some(Hit::Unbuilt(_, Some(Label::GmControlsHelp)))
         ));
         bench.paint(PanelId::Quality);
         let preset = Hit::List(LIST_QUALITY_FIRST);
