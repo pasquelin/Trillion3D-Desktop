@@ -1631,7 +1631,9 @@ mod tests {
                 [c.is_some(), started, finished, rested]
             });
             turn.wait();
-            // A batch of the run, without a rest: the graph in W's cache.
+            // A batch of the run, without a rest: the graph in W's cache. A refusal cannot come
+            // (this thread runs no task) and reads as nothing ran: a panic here would hold the
+            // other threads behind their barriers.
             let ran = w.pump(NanoDuration(0)).map_or(0, |report| report.ran);
             turn.wait();
             turn.wait();
