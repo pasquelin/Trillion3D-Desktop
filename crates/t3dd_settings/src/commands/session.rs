@@ -405,7 +405,7 @@ fn before_and_after(
                 let before = registry.effective(key, address)?;
                 let after = match source {
                     // The registry poses no entry of a file of the author: resolved here.
-                    Source::Project | Source::Platform => {
+                    Source::Project => {
                         written_in_file(registry, (key, address), (given, value), source)
                     }
                     _ => write_request(registry, given, value, source)
