@@ -17,7 +17,8 @@
 //! from the arguments of the process (`docs/design/presentation.md` 15.9): the tests then read the
 //! buttons from the side the system started them from, the right edge. The context of a test
 //! is the session (the loop of events of winit and the marker of the main thread); without a
-//! screen, there is none, and every test says "skipped".
+//! screen, there is none, and every test of a window says "skipped" (the test of the arguments,
+//! which opens no window, runs all the same).
 //!
 //! **The windows are hidden by default**: never shown, made by an application of the background
 //! (no icon in the dock, no menu bar, never brought to the front), so that a run of the tests puts
@@ -139,85 +140,89 @@ mod apple {
         "-NSForceRightToLeftWritingDirection",
     ];
 
-    /// The body of a test of this binary: it receives the session.
-    type Body = fn(&mut Session) -> Ran;
+    /// The body of a test of this binary: one that receives the session (its windows), or one that
+    /// opens no window and runs without it, even where the system sees no screen.
+    enum Body {
+        WithSession(fn(&mut Session) -> Ran),
+        Alone(fn() -> Ran),
+    }
 
     /// Every test of the binary; none is a test of allocation.
     const TESTS: [Test<Body>; 15] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
-            body: own_flags_leave_the_defaults_of_the_system_to_appkit,
+            body: Body::Alone(own_flags_leave_the_defaults_of_the_system_to_appkit),
         },
         Test {
             name: "system_buttons_follow_the_row",
             allocation: false,
-            body: system_buttons_follow_the_row,
+            body: Body::WithSession(system_buttons_follow_the_row),
         },
         Test {
             name: "system_buttons_second_call_moves_nothing",
             allocation: false,
-            body: system_buttons_second_call_moves_nothing,
+            body: Body::WithSession(system_buttons_second_call_moves_nothing),
         },
         Test {
             name: "button_row_invalid_is_refused",
             allocation: false,
-            body: button_row_invalid_is_refused,
+            body: Body::WithSession(button_row_invalid_is_refused),
         },
         Test {
             name: "button_row_invalid_is_refused_on_a_bar_built_otherwise",
             allocation: false,
-            body: button_row_invalid_is_refused_on_a_bar_built_otherwise,
+            body: Body::WithSession(button_row_invalid_is_refused_on_a_bar_built_otherwise),
         },
         Test {
             name: "system_buttons_absent_without_title_bar",
             allocation: false,
-            body: system_buttons_absent_without_title_bar,
+            body: Body::WithSession(system_buttons_absent_without_title_bar),
         },
         Test {
             name: "system_buttons_clicks_reach_them_and_the_header_beside",
             allocation: false,
-            body: system_buttons_clicks_reach_them_and_the_header_beside,
+            body: Body::WithSession(system_buttons_clicks_reach_them_and_the_header_beside),
         },
         Test {
             name: "system_buttons_lower_row_after_restore_frees_the_header",
             allocation: false,
-            body: system_buttons_lower_row_after_restore_frees_the_header,
+            body: Body::WithSession(system_buttons_lower_row_after_restore_frees_the_header),
         },
         Test {
             name: "system_buttons_follow_after_resize",
             allocation: false,
-            body: system_buttons_follow_after_resize,
+            body: Body::WithSession(system_buttons_follow_after_resize),
         },
         Test {
             name: "system_buttons_restore_returns_the_system_place",
             allocation: false,
-            body: system_buttons_restore_returns_the_system_place,
+            body: Body::WithSession(system_buttons_restore_returns_the_system_place),
         },
         Test {
             name: "system_buttons_kept_across_focus_change",
             allocation: false,
-            body: system_buttons_kept_across_focus_change,
+            body: Body::WithSession(system_buttons_kept_across_focus_change),
         },
         Test {
             name: "system_buttons_back_after_sheet",
             allocation: false,
-            body: system_buttons_back_after_sheet,
+            body: Body::WithSession(system_buttons_back_after_sheet),
         },
         Test {
             name: "system_buttons_left_alone_in_full_screen",
             allocation: false,
-            body: system_buttons_left_alone_in_full_screen,
+            body: Body::WithSession(system_buttons_left_alone_in_full_screen),
         },
         Test {
             name: "system_buttons_back_after_full_screen",
             allocation: false,
-            body: system_buttons_back_after_full_screen,
+            body: Body::WithSession(system_buttons_back_after_full_screen),
         },
         Test {
             name: "system_buttons_restore_after_resize",
             allocation: false,
-            body: system_buttons_restore_after_resize,
+            body: Body::WithSession(system_buttons_restore_after_resize),
         },
     ];
 
@@ -1265,7 +1270,7 @@ mod apple {
     /// unknown stays refused, and a binary that does not declare them refuses them. Fails if the
     /// value of a default is taken as the filter (the run would then refuse the second value), or
     /// if an argument of one dash that the binary does not declare passes.
-    fn own_flags_leave_the_defaults_of_the_system_to_appkit(_session: &mut Session) -> Ran {
+    fn own_flags_leave_the_defaults_of_the_system_to_appkit() -> Ran {
         let right_to_left = [
             "-AppleTextDirection",
             "YES",
@@ -1318,16 +1323,18 @@ mod apple {
         }))
     }
 
-    /// Runs the tests the arguments choose, each with the session; the code of the process.
+    /// Runs the tests the arguments choose, each with the session if it needs one (without a
+    /// screen, those say "skipped"); the code of the process.
     pub(crate) fn run() -> i32 {
         main_thread_runner::run(
             "the tests of the buttons of a window",
             &TESTS,
             OWN_FLAGS,
             |main, [shown, _, _]| session(main, shown),
-            |session, body| match session {
-                Some(session) => body(session),
-                None => Ok(Outcome::Skipped(NO_SCREEN)),
+            |session, body| match (body, session) {
+                (Body::Alone(test), _) => test(),
+                (Body::WithSession(test), Some(session)) => test(session),
+                (Body::WithSession(_), None) => Ok(Outcome::Skipped(NO_SCREEN)),
             },
         )
     }
