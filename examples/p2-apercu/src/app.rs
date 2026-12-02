@@ -421,14 +421,8 @@ enum Drag {
     },
     /// The handle of the edge of a zone moves: which.
     Edge(Edge),
-    /// The icon of a panel on its rail is held: where the press was, whether it has gone far
-    /// enough to follow the pointer, and where it would land.
-    Rail {
-        panel: PanelId,
-        from: (f64, f64),
-        carried: bool,
-        aim: (PanelZone, usize),
-    },
+    /// The icon of a panel on its rail is held.
+    Rail(PanelId, crate::carry::Held),
 }
 
 /// What the properties show of the actor chosen: its position, its colour, whether it shows.
@@ -1058,42 +1052,39 @@ impl Running {
     /// the icon follows it (the press is no click any more) and aims at the place of the rails
     /// nearest it, or at its own place off the rails. Only the layer is drawn again.
     fn carry_rail(&mut self, at: (f64, f64)) {
-        let Some(Drag::Rail {
-            panel,
-            from,
-            carried,
-            ..
-        }) = self.drag
-        else {
+        let Some(Drag::Rail(panel, mut held)) = self.drag else {
             return;
         };
         let start = theme::px(theme::RAIL_DRAG_START, self.scale()) as f64;
-        let carried = carried || (at.0 - from.0).hypot(at.1 - from.1) > start;
-        if !carried {
+        let layout = &self.session.editor.layout;
+        let rails = (self.zones.left_rail, self.zones.right_rail);
+        let aimed = shell::rail_aim(layout, (rails, self.scale()), panel, at);
+        let origin = shell::rail_origin(layout, panel);
+        if held.moved(at, start, aimed, origin) == crate::carry::Step::Still {
             return;
         }
         // Carried, the release lands it: it plays no click.
         self.ui.pressed = None;
-        let layout = &self.session.editor.layout;
-        let rails = (self.zones.left_rail, self.zones.right_rail);
-        let aimed = shell::rail_aim(layout, (rails, self.scale()), panel, at)
-            .unwrap_or_else(|| shell::rail_origin(layout, panel));
-        self.drag = Some(Drag::Rail {
-            panel,
-            from,
-            carried,
-            aim: aimed,
-        });
+        self.drag = Some(Drag::Rail(panel, held));
         self.layer_stale = true;
         self.woken = true;
     }
 
-    /// The icon of `panel` carried is let go aimed at `aim`: its panel moves there by its
-    /// command, unless that is where it stands.
-    fn drop_rail(&mut self, panel: PanelId, aim: (PanelZone, usize)) {
-        if aim != shell::rail_origin(&self.session.editor.layout, panel) {
-            let rank = u32::try_from(aim.1).unwrap_or(u32::MAX);
-            self.call(Action::PanelMove(panel, aim.0, rank), Source::Mouse);
+    /// The icon of `panel` held is let go: carried, its panel moves where it is aimed by its
+    /// command, unless that is where it stands; short of the start, the click plays.
+    fn drop_rail(&mut self, panel: PanelId, held: crate::carry::Held) {
+        let origin = shell::rail_origin(&self.session.editor.layout, panel);
+        match held.released(origin) {
+            crate::carry::Step::Land((zone, rank)) => {
+                let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+                self.call(Action::PanelMove(panel, zone, rank), Source::Mouse);
+            }
+            crate::carry::Step::Click => {
+                if let Some(hit) = self.ui.release() {
+                    play(self, hit);
+                }
+            }
+            crate::carry::Step::Back | crate::carry::Step::Still | crate::carry::Step::Follows => {}
         }
         self.layer_stale = true;
         self.woken = true;
@@ -3027,7 +3018,7 @@ impl Running {
                 self.call(Action::Place(entity, from), Source::Mouse);
             }
             // An icon of a rail carried goes back where it was.
-            Some(Drag::Camera(_) | Drag::Rail { .. }) | None => {}
+            Some(Drag::Camera(_) | Drag::Rail(..)) | None => {}
         }
         self.pressed_at = None;
         if std::mem::take(&mut self.button_down) && self.focus.is_some() {
@@ -4729,12 +4720,10 @@ impl Running {
         };
         self.readout.place = shell::header(&mut paint, zones.header, &state);
         let carried = match self.drag {
-            Some(Drag::Rail {
+            Some(Drag::Rail(panel, held)) if held.carried => Some(shell::Carried {
                 panel,
-                aim,
-                carried: true,
-                ..
-            }) => Some(shell::Carried { panel, aim }),
+                aim: held.aim,
+            }),
             _ => None,
         };
         shell::rails(
@@ -5357,7 +5346,8 @@ impl App {
         }
         // Escape lets an icon of a rail carried go back where it was.
         if matches!(logical, Key::Named(winit::keyboard::NamedKey::Escape))
-            && matches!(running.drag, Some(Drag::Rail { carried: true, .. }))
+            && let Some(Drag::Rail(_, held)) = running.drag
+            && held.escape() == crate::carry::Step::Back
         {
             running.drag = None;
             running.layer_stale = true;
@@ -5730,12 +5720,8 @@ impl App {
                 // The icon of a rail held: a click, unless the pointer carries it away.
                 if let Some(Hit::Rail(panel)) = under {
                     running.ui.press(at);
-                    running.drag = Some(Drag::Rail {
-                        panel,
-                        from: at,
-                        carried: false,
-                        aim: shell::rail_origin(&running.session.editor.layout, panel),
-                    });
+                    let origin = shell::rail_origin(&running.session.editor.layout, panel);
+                    running.drag = Some(Drag::Rail(panel, crate::carry::Held::new(at, origin)));
                     running.layer_stale = true;
                     return;
                 }
@@ -5756,15 +5742,9 @@ impl App {
                     running.give_focused(widgets::Event::Up((at.0 as f32, at.1 as f32), mods));
                 }
                 let drag = running.drag.take();
-                // The icon carried lands where it is aimed: its panel moves there.
-                if let Some(Drag::Rail {
-                    panel,
-                    carried: true,
-                    aim,
-                    ..
-                }) = drag
-                {
-                    running.drop_rail(panel, aim);
+                // The icon held is let go: a click, or carried, it lands where it is aimed.
+                if let Some(Drag::Rail(panel, held)) = drag {
+                    running.drop_rail(panel, held);
                     return;
                 }
                 if let Some(Drag::Edge(edge)) = drag {

@@ -21,6 +21,9 @@ mod bands;
 mod bundle;
 #[cfg(target_os = "macos")]
 mod canvas;
+// The icon of a panel held on its rail: a click, carried, landed, or sent back.
+#[cfg(target_os = "macos")]
+mod carry;
 #[cfg(target_os = "macos")]
 mod command;
 #[cfg(target_os = "macos")]
