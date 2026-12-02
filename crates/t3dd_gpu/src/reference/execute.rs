@@ -4,7 +4,11 @@
 //! **The shapes.** One entry per rank of native object, reserved at the opening: the
 //! generation, the sort, the bytes and, for a texture, its extent, levels, layers, samples,
 //! format and usage, in atomic words, written by the creation before the layer publishes the
-//! handle, and its generation cleared when the object is released. The content of a buffer or
+//! handle, and its generation cleared when the object is released. The creation clears the
+//! generation first, writes the words, then publishes the new generation; a reading takes the
+//! generation, the words, a fence and the generation again, and serves only when both give the
+//! generation of the command. The execution reads the shape of an object whose content it
+//! touches under the lock of that content, never before. The content of a buffer or
 //! a texture is born, at zero, at the first command executed that touches it, in the place of
 //! its rank, and set back to zero at the first command of a new generation: neither the
 //! creation nor the release of an object allocates.
@@ -535,6 +539,12 @@ impl ReferenceExecution {
         let Some(cell) = self.shapes.get(widen(slot.rank())) else {
             return;
         };
+        // The rank is given back before its release clears the generation of its occupant: the
+        // generation cleared first, so that a reading of the words rewritten below never
+        // serves the occupant released (see `shape`).
+        cell.generation.store(0, Ordering::Relaxed);
+        // Release: the clearing above is seen before any word below.
+        fence(Ordering::Release);
         let (sort, bytes, usage) = match *request {
             CreateRequest::Buffer { desc, .. } => (Sort::Buffer, desc.bytes, desc.usage.bits()),
             CreateRequest::Texture { desc, .. } => {
@@ -698,10 +708,14 @@ impl ReferenceExecution {
             && cell.retiring.load(Ordering::Acquire) != word.generation
     }
 
-    /// The shape of the rank `rank` while its occupant is of `generation`.
+    /// The shape of the rank `rank` while its occupant is of `generation`, read in four steps:
+    /// the generation, the words, a fence, the generation again; it serves only when both
+    /// readings give `generation`. The execution reads it under the lock of the content of the
+    /// rank, so that a command whose object was released, and perhaps taken again by a new
+    /// occupant, before it took that lock is skipped, never written into the new content.
     fn shape(&self, rank: u32, generation: u32) -> Option<Shape> {
         let cell = self.shapes.get(widen(rank))?;
-        // Acquire: see `note_shape`.
+        // Acquire: the words `note_shape` wrote before it published this generation.
         if generation == 0 || cell.generation.load(Ordering::Acquire) != generation {
             return None;
         }
@@ -710,10 +724,8 @@ impl ReferenceExecution {
             2 => Sort::Texture,
             _ => Sort::None,
         };
-        let format = TextureFormat::ALL
-            .get(widen(cell.format.load(Ordering::Relaxed)))
-            .copied()?;
-        Some(Shape {
+        let format = cell.format.load(Ordering::Relaxed);
+        let shape = Shape {
             sort,
             bytes: cell.bytes.load(Ordering::Relaxed),
             usage: cell.usage.load(Ordering::Relaxed),
@@ -722,8 +734,12 @@ impl ReferenceExecution {
             mips: cell.mips.load(Ordering::Relaxed),
             layers: cell.layers.load(Ordering::Relaxed),
             samples: cell.samples.load(Ordering::Relaxed),
-            format,
-        })
+            format: TextureFormat::ALL.get(widen(format)).copied()?,
+        };
+        // Acquire: a creation that cleared the generation before rewriting these words is seen
+        // by the reading below.
+        fence(Ordering::Acquire);
+        (cell.generation.load(Ordering::Relaxed) == generation).then_some(shape)
     }
 
     /// The content of the rank `rank`, locked.
@@ -958,10 +974,10 @@ impl ReferenceDevice {
     /// called, for an object without a shape. A reading for the tests.
     pub fn read_content(&self, slot: NativeSlot, read: &mut dyn FnMut(&[u8])) -> bool {
         let execution = &self.execution;
-        let Some(shape) = execution.shape(slot.rank(), slot.generation()) else {
+        let Some(mut content) = execution.content(slot.rank()) else {
             return false;
         };
-        let Some(mut content) = execution.content(slot.rank()) else {
+        let Some(shape) = execution.shape(slot.rank(), slot.generation()) else {
             return false;
         };
         read(content.of(slot.generation(), shape.bytes));
@@ -1348,47 +1364,52 @@ impl ReferenceDevice {
         match ReadKind::of(words.word())? {
             ReadKind::Buffer => {
                 let (from, offset, bytes) = words.range()?;
-                self.copy_out(from, &ring, slot, core::iter::once((offset, 0, bytes)))
+                self.copy_out(from, &ring, slot, |_| core::iter::once((offset, 0, bytes)))
             }
             ReadKind::Texture => {
                 let place = read_place(&mut words)?;
                 let [width, height] = [words.word(), words.word()];
                 let row_bytes = words.wide();
-                let shape = self.live(place.texture)?;
-                let row = u64::from(width) * shape.texel();
                 let [mip, layer, x, y] = place.place;
-                let rows = (0..height).map(move |at| {
-                    (
-                        shape.texel_at(mip, layer, x, y + at),
-                        u64::from(at) * row_bytes,
-                        row,
-                    )
-                });
-                self.copy_out(place.texture, &ring, slot, rows)
+                self.copy_out(place.texture, &ring, slot, |shape| {
+                    let (shape, row) = (*shape, u64::from(width) * shape.texel());
+                    (0..height).map(move |at| {
+                        (
+                            shape.texel_at(mip, layer, x, y + at),
+                            u64::from(at) * row_bytes,
+                            row,
+                        )
+                    })
+                })
             }
         }
     }
 
-    /// Copies `rows`, each (source offset, case offset, bytes), from `from` into the case
-    /// `slot` of `ring`; the upload ring is read under its own lock.
-    fn copy_out(
+    /// Copies the rows `rows` gives from the shape of `from`, each (source offset, case
+    /// offset, bytes), into the case `slot` of `ring`; the shape is read under the lock of the
+    /// content of `from`, and the upload ring is named again under the lock of its bytes.
+    fn copy_out<I>(
         &self,
         from: HandleWord,
         ring: &ReadRing,
         slot: u32,
-        rows: impl Iterator<Item = (u64, u64, u64)> + Clone,
-    ) -> Option<()> {
+        rows: impl Fn(&Shape) -> I,
+    ) -> Option<()>
+    where
+        I: Iterator<Item = (u64, u64, u64)> + Clone,
+    {
         let span = |offset: u64, bytes: u64| -> Option<core::ops::Range<usize>> {
             Some(usize::try_from(offset).ok()?..usize::try_from(offset.checked_add(bytes)?).ok()?)
         };
-        let copy = |source: &[u8], case: &mut [u8], base: u64| {
-            for (at_source, at, bytes) in rows.clone() {
+        let copy = |rows: I, source: &[u8], case: &mut [u8], base: u64| {
+            for (at_source, at, bytes) in rows {
                 let source = source.get(span(at_source.checked_sub(base)?, bytes)?)?;
                 case.get_mut(span(at, bytes)?)?.copy_from_slice(source);
             }
             Some(())
         };
         if from.kind == HandleKind::Upload {
+            let rows = rows(&self.live(from)?);
             let first = rows.clone().map(|(source, ..)| source).min()?;
             let end = rows
                 .clone()
@@ -1396,14 +1417,22 @@ impl ReferenceDevice {
                 .max()?;
             let mut done = None;
             let read = self.ring.read(first, end - first, &mut |source| {
-                done = ring.write(slot, |case| copy(source, case, first));
+                // The ring named again under the lock of its bytes.
+                if self.live(from).is_some() {
+                    done = ring.write(slot, |case| copy(rows.clone(), source, case, first));
+                }
             });
             return read.ok().and(done);
         }
-        let shape = self.live(from)?;
-        let mut content = self.execution.content(from.index)?;
+        let (mut content, shape) = self.locked(from)?;
         let source = content.of(from.generation, shape.bytes);
-        ring.write(slot, |case| copy(source, case, 0))
+        ring.write(slot, |case| copy(rows(&shape), source, case, 0))
+    }
+
+    /// The content of the object `word` names, locked, and its shape read under that lock.
+    fn locked(&self, word: HandleWord) -> Option<(MutexGuard<'_, Content>, Shape)> {
+        let content = self.execution.content(word.index)?;
+        Some((content, self.live(word)?))
     }
 
     /// Executes the words of one batch, in order.
@@ -1437,13 +1466,14 @@ impl ReferenceDevice {
                 let (from, offset, bytes) = words.range()?;
                 let to = words.handle()?;
                 let to_offset = words.wide();
-                self.copy_rows(from, to, core::iter::once((offset, to_offset, bytes)))
+                self.copy_rows(from, to, |_, _| {
+                    core::iter::once((offset, to_offset, bytes))
+                })
             }
             Opcode::FillBuffer => {
                 let (to, offset, bytes) = words.range()?;
                 let value = words.word().to_le_bytes();
-                let shape = self.live(to)?;
-                let mut content = self.execution.content(to.index)?;
+                let (mut content, shape) = self.locked(to)?;
                 let target = content.of(to.generation, shape.bytes);
                 let span = usize::try_from(offset).ok()?..usize::try_from(offset + bytes).ok()?;
                 for word in target.get_mut(span)?.chunks_exact_mut(value.len()) {
@@ -1453,7 +1483,7 @@ impl ReferenceDevice {
             }
             Opcode::CopyTexture => {
                 let (copy, [width, height]) = read_texel_copy(&mut words)?;
-                let texel_rows = |shape: &Shape, place: Place| {
+                let texel_rows = move |shape: &Shape, place: Place| {
                     let [mip, layer, x, y] = place.place;
                     let shape = *shape;
                     (0..height).map(move |row| shape.texel_at(mip, layer, x, y + row))
@@ -1462,25 +1492,28 @@ impl ReferenceDevice {
                     (0..u64::from(height))
                         .map(move |row| rows.offset + row * u64::from(rows.row_bytes))
                 };
+                // The rows of texels follow the shapes read under the locks of the contents.
                 match copy {
                     TexelCopy::BufferToTexture(from, to) => {
-                        let shape = self.live(to.texture)?;
-                        let row = u64::from(width) * shape.texel();
-                        let rows = buffer_rows(from).zip(texel_rows(&shape, to));
-                        self.copy_rows(from.buffer, to.texture, rows.map(|(s, d)| (s, d, row)))
+                        self.copy_rows(from.buffer, to.texture, |_, shape| {
+                            let row = u64::from(width) * shape.texel();
+                            let rows = buffer_rows(from).zip(texel_rows(shape, to));
+                            rows.map(move |(s, d)| (s, d, row))
+                        })
                     }
                     TexelCopy::TextureToBuffer(from, to) => {
-                        let shape = self.live(from.texture)?;
-                        let row = u64::from(width) * shape.texel();
-                        let rows = texel_rows(&shape, from).zip(buffer_rows(to));
-                        self.copy_rows(from.texture, to.buffer, rows.map(|(s, d)| (s, d, row)))
+                        self.copy_rows(from.texture, to.buffer, |shape, _| {
+                            let row = u64::from(width) * shape.texel();
+                            let rows = texel_rows(shape, from).zip(buffer_rows(to));
+                            rows.map(move |(s, d)| (s, d, row))
+                        })
                     }
                     TexelCopy::TextureToTexture(from, to) => {
-                        let shape = self.live(from.texture)?;
-                        let target = self.live(to.texture)?;
-                        let row = u64::from(width) * shape.texel();
-                        let rows = texel_rows(&shape, from).zip(texel_rows(&target, to));
-                        self.copy_rows(from.texture, to.texture, rows.map(|(s, d)| (s, d, row)))
+                        self.copy_rows(from.texture, to.texture, |shape, target| {
+                            let row = u64::from(width) * shape.texel();
+                            let rows = texel_rows(shape, from).zip(texel_rows(target, to));
+                            rows.map(move |(s, d)| (s, d, row))
+                        })
                     }
                 }
             }
@@ -1501,8 +1534,7 @@ impl ReferenceDevice {
                 let (count, offset, _) = words.range()?;
                 let max_count = words.word();
                 self.live(args)?;
-                let shape = self.live(count)?;
-                let mut content = self.execution.content(count.index)?;
+                let (mut content, shape) = self.locked(count)?;
                 let start = usize::try_from(offset).ok()?;
                 let mut written = [0_u8; size_of::<u32>()];
                 let end = start + written.len();
@@ -1527,12 +1559,11 @@ impl ReferenceDevice {
         layer: u32,
         colour: [f32; CHANNELS],
     ) -> Option<()> {
-        let shape = self.live(target)?;
+        let (mut content, shape) = self.locked(target)?;
         let (width, height) = shape.level(mip);
         let (texel, used) = clear_texel(shape.format, colour);
         let start = usize::try_from(shape.texel_at(mip, layer, 0, 0)).ok()?;
         let bytes = usize::try_from(u64::from(width) * u64::from(height) * shape.texel()).ok()?;
-        let mut content = self.execution.content(target.index)?;
         let level = content
             .of(target.generation, shape.bytes)
             .get_mut(start..start + bytes)?;
@@ -1542,31 +1573,39 @@ impl ReferenceDevice {
         Some(())
     }
 
-    /// Copies `rows`, each (source offset, target offset, bytes), from `from` into `to`; the
-    /// upload ring is read under its own lock. Two contents are locked by their rank, the
-    /// lower first.
-    fn copy_rows(
+    /// Copies the rows `rows` gives from the shapes of `from` and `to`, each (source offset,
+    /// target offset, bytes), from `from` into `to`. The shapes are read under the locks of the
+    /// contents, two contents locked by their rank, the lower first; the upload ring is read
+    /// under its own lock and named again there.
+    fn copy_rows<I>(
         &self,
         from: HandleWord,
         to: HandleWord,
-        rows: impl Iterator<Item = (u64, u64, u64)> + Clone,
-    ) -> Option<()> {
-        let to_shape = self.live(to)?;
-        let from_shape = self.live(from)?;
+        rows: impl Fn(&Shape, &Shape) -> I,
+    ) -> Option<()>
+    where
+        I: Iterator<Item = (u64, u64, u64)> + Clone,
+    {
         let span = |offset: u64, bytes: u64| -> Option<core::ops::Range<usize>> {
             Some(usize::try_from(offset).ok()?..usize::try_from(offset.checked_add(bytes)?).ok()?)
         };
         let execution = &self.execution;
         if from.kind == HandleKind::Upload {
+            let (mut content, to_shape) = self.locked(to)?;
+            let rows = rows(&self.live(from)?, &to_shape);
             let first = rows.clone().map(|(source, ..)| source).min()?;
             let end = rows
                 .clone()
                 .map(|(source, _, bytes)| source + bytes)
                 .max()?;
-            let mut content = execution.content(to.index)?;
             let target = content.of(to.generation, to_shape.bytes);
             let mut done = Some(());
             let read = self.ring.read(first, end - first, &mut |ring| {
+                // The ring named again under the lock of its bytes.
+                if self.live(from).is_none() {
+                    done = None;
+                    return;
+                }
                 for (source, at, bytes) in rows.clone() {
                     let copied = span(source - first, bytes)
                         .and_then(|source| ring.get(source))
@@ -1578,7 +1617,8 @@ impl ReferenceDevice {
             return read.ok().and(done);
         }
         if from.index == to.index {
-            let mut content = execution.content(to.index)?;
+            let (mut content, to_shape) = self.locked(to)?;
+            let rows = rows(&self.live(from)?, &to_shape);
             let bytes = content.of(to.generation, to_shape.bytes);
             for (source, at, len) in rows {
                 let source = span(source, len)?;
@@ -1594,9 +1634,10 @@ impl ReferenceDevice {
             let target = execution.content(to.index)?;
             (execution.content(from.index)?, target)
         };
+        let (from_shape, to_shape) = (self.live(from)?, self.live(to)?);
         let source = source_content.of(from.generation, from_shape.bytes);
         let target = target_content.of(to.generation, to_shape.bytes);
-        for (at_source, at, len) in rows {
+        for (at_source, at, len) in rows(&from_shape, &to_shape) {
             target
                 .get_mut(span(at, len)?)?
                 .copy_from_slice(source.get(span(at_source, len)?)?);
