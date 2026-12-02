@@ -753,6 +753,10 @@ const LIST_TONE_MAPPING: u8 = 18;
 /// the scene. The title of the window of the picker of each too.
 pub(crate) const COLOUR_LABELS: [Label; 2] = [Label::FieldColour, Label::FieldBackgroundColour];
 
+/// The default of each field of a colour of the details, by the same places, when it has one: the
+/// colour of an actor is its own and has none; the background's is the ground of the view.
+const COLOUR_DEFAULTS: [Option<Pixel>; 2] = [None, Some(theme::VIEWPORT)];
+
 /// The count of the lists of the panels: the background, the preset and the eight groups of the
 /// quality, then the lists the engine does not hold yet.
 pub(crate) const LISTS: usize = 19;
@@ -2812,9 +2816,11 @@ impl Lines<'_> {
         );
         if let Some(row) = self.next(paint, name) {
             paint.colour(row, place, colour);
-            // The button that puts back the default, at the end of the line: played only when
-            // the colour is not its default.
-            paint.reset(line, colour != theme::VIEWPORT && place == 1);
+            // The button that puts back the default, at the end of the line, only where there is
+            // a default: played only when the colour is not it.
+            if let Some(default) = COLOUR_DEFAULTS.get(usize::from(place)).copied().flatten() {
+                paint.reset(line, colour != default);
+            }
             self.grey_unbuilt(paint, row, name);
         }
     }
@@ -4943,6 +4949,38 @@ mod tests {
         let hlod = &FoldBench::new().inputs.forms[usize::from(FORM_HLOD)];
         assert_eq!(hlod.value(1), Some(FormValue::Span(0.0, 256.0)));
         assert_eq!(hlod.value(5), Some(FormValue::Span(2048.0, 4096.0)));
+    }
+
+    /// The colour of an actor is its own, with no default: its line has no button that puts one
+    /// back, nothing at all past its field.
+    #[test]
+    fn a_value_with_no_default_has_no_button_that_puts_one_back() {
+        let mut bench = FoldBench::new();
+        let mut shaped = None;
+        let _ = bench.session.swarm.visit(|entity, seen| {
+            if shaped.is_none() && seen.kind.has_shape() {
+                shaped = Some(entity);
+            }
+        });
+        assert!(shaped.is_some(), "an actor with a shape");
+        bench.session.editor.chosen = shaped;
+        let panel = PanelId::Properties;
+        let look_section = ENTITY_FIRST + 1;
+        if !bench.folds.open(panel, look_section) {
+            bench.folds.toggle(Fold {
+                panel,
+                section: look_section,
+            });
+        }
+        bench.paint(panel);
+        let Some(field) = bench.ui.rect_of(Hit::Colour(0)) else {
+            panic!("the colour of the actor drawn");
+        };
+        let y = field.middle().1;
+        for x in field.right()..i64::from(BENCH.0) {
+            assert_eq!(bench.ui.at((x as f64, y)), None, "past the field at {x}");
+        }
+        assert_eq!(COLOUR_DEFAULTS[1], Some(theme::VIEWPORT));
     }
 
     #[test]
