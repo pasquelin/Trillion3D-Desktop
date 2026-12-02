@@ -345,6 +345,46 @@ fn the_table_of_the_lanes_refuses_when_full() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// A lane past its most capacity is refused before it takes a case: the only case of the
+/// table opens next for a lane within the bound; a bound raised while the scheduler runs
+/// takes effect for the lanes opened after.
+#[test]
+fn a_lane_past_its_most_capacity_is_refused_and_keeps_its_case() {
+    within(|| {
+        let mut config = workers(1, 1);
+        config.lanes.max_lanes = 1;
+        config.lanes.max_lane_capacity = 8;
+        let topology = one_level(4);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        assert_eq!(
+            scheduler
+                .open_lane(spec("test.too_large", 1, 9, Band::Deferred))
+                .map(drop),
+            Err(TaskError::LaneTooLarge {
+                capacity: 9,
+                most: 8
+            })
+        );
+        // A lane closed with nothing waiting nor running frees its case at once.
+        assert_eq!(
+            scheduler
+                .open_lane(spec("test.within", 1, 8, Band::Deferred))
+                .map(drop),
+            Ok(())
+        );
+        config.lanes.max_lane_capacity = 9;
+        scheduler.apply(&config, &topology)?;
+        assert_eq!(
+            scheduler
+                .open_lane(spec("test.raised", 1, 9, Band::Deferred))
+                .map(drop),
+            Ok(())
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
 /// The elements run by the drain that gives the hand back, in their order, and what the
 /// element of the other task saw.
 static YIELDED: Mutex<Vec<u64>> = Mutex::new(Vec::new());

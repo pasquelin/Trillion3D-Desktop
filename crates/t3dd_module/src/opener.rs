@@ -167,7 +167,7 @@ impl ModuleOpener {
     /// # Errors
     ///
     /// `task.owner_revoked` once the life of the handle ended; `task.lane_table_full`,
-    /// `task.stopping`.
+    /// `task.lane_too_large`, `task.stopping`.
     pub fn open_lane(&self, spec: LaneSpec) -> Result<Lane, TaskError> {
         self.open_for_life(|| self.opener.open_lane(spec), drop)
     }

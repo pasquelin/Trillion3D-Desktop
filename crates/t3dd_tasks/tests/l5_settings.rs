@@ -147,6 +147,7 @@ fn every_task_set_enters_the_registry() {
         "task.test.shuffle_seed",
         "task.job_slots",
         "task.max_lanes",
+        "task.max_lane_capacity",
         "task.boxed_task_slots",
     ] {
         assert!(declared(&registry, name), "{name} is declared");

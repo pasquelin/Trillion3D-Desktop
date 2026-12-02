@@ -76,6 +76,12 @@ pub mod codes {
         pub LANE_TABLE_FULL = "task.lane_table_full"
     );
     t3dd_base::error_code!(
+        /// A lane asked with a capacity past the most this scheduler admits
+        /// (`task.max_lane_capacity`, within the address space of the target): no case taken,
+        /// nothing allocated.
+        pub LANE_TOO_LARGE = "task.lane_too_large"
+    );
+    t3dd_base::error_code!(
         /// Every case of the table of the timers is taken (`task.max_timers`).
         pub TIMER_TABLE_FULL = "task.timer_table_full"
     );
@@ -141,6 +147,7 @@ pub mod codes {
         &WAIT_TAKEN,
         &LANE_FULL,
         &LANE_TABLE_FULL,
+        &LANE_TOO_LARGE,
         &TIMER_TABLE_FULL,
         &TIMER_PERIOD_INVALID,
         &JOB_TABLE_FULL,
@@ -204,6 +211,14 @@ pub enum TaskError {
     LaneFull,
     /// `task.lane_table_full`.
     LaneTableFull,
+    /// `task.lane_too_large`: the capacity asked of a lane, and the most admitted here.
+    LaneTooLarge {
+        /// The elements asked.
+        capacity: u32,
+        /// The most admitted: `task.max_lane_capacity`, or less where the address space of
+        /// the target holds less.
+        most: u32,
+    },
     /// `task.timer_table_full`.
     TimerTableFull,
     /// `task.timer_period_invalid`.
@@ -299,6 +314,7 @@ impl HasErrorCode for TaskError {
             Self::OutcomeLost => codes::OUTCOME_LOST,
             Self::LaneFull => codes::LANE_FULL,
             Self::LaneTableFull => codes::LANE_TABLE_FULL,
+            Self::LaneTooLarge { .. } => codes::LANE_TOO_LARGE,
             Self::TimerTableFull => codes::TIMER_TABLE_FULL,
             Self::TimerPeriodInvalid => codes::TIMER_PERIOD_INVALID,
             Self::JobTableFull => codes::JOB_TABLE_FULL,
@@ -369,6 +385,10 @@ impl fmt::Display for TaskError {
             ),
             Self::LaneTableFull => f.write_str(
                 "every case of the table of the lanes is taken (`task.max_lanes`): close a lane first",
+            ),
+            Self::LaneTooLarge { capacity, most } => write!(
+                f,
+                "a lane of {capacity} elements was asked, past the most admitted here, {most}: ask for fewer; raising `task.max_lane_capacity` helps only while it is that bound, for the address space of the target may bound lower",
             ),
             Self::TimerTableFull => f.write_str(
                 "every case of the table of the timers is taken (`task.max_timers`): disarm a timer first",

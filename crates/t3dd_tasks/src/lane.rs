@@ -28,6 +28,9 @@ use crate::queue::{Band, ParticipantMask, Shelf, TOKEN_GENERATION_MASK, TaskRef,
 pub struct LaneConfig {
     /// `task.max_lanes`: the cases of the table of the lanes, made at start.
     pub max_lanes: u32,
+    /// `task.max_lane_capacity`: the most elements the queue of a lane may hold, for the lanes
+    /// opened after it is applied; the address space of the target may bound lower.
+    pub max_lane_capacity: u32,
 }
 
 /// What a lane is.
@@ -37,7 +40,9 @@ pub struct LaneSpec {
     pub name: &'static str,
     /// The most of its elements that run together: 1 is a sequencer.
     pub max_concurrent: NonZeroU32,
-    /// The elements its queue holds.
+    /// The elements its queue holds, all reserved when the lane opens: at most
+    /// `task.max_lane_capacity`, and what the address space of the target holds, or the
+    /// opening is refused (`task.lane_too_large`).
     pub capacity: NonZeroU32,
     /// The band its elements run in.
     pub band: Band,
@@ -78,6 +83,18 @@ struct LaneItem {
     payload: TaskPayload,
     after: Option<RunTicket>,
 }
+
+/// Fixed (structure): the bytes a place of the queue of a lane holds beyond its element, at
+/// most: the 64-bit counter of a place of the bounded queue of `crossbeam-queue` 0.3.14 (read
+/// in its code, at the version of the lock file) and the padding of an element aligned on 8
+/// bytes at most.
+const QUEUE_SLOT_OVERHEAD_BYTES: usize = 16;
+
+// The padding `QUEUE_SLOT_OVERHEAD_BYTES` counts past the counter holds for the element: it is
+// aligned on 8 bytes at most.
+const _: () = assert!(
+    core::mem::align_of::<LaneItem>() <= QUEUE_SLOT_OVERHEAD_BYTES - core::mem::size_of::<u64>()
+);
 
 /// Fixed (structure): the bits of the phase in the word of a case.
 const PHASE_BITS: u32 = 2;
@@ -204,6 +221,9 @@ pub(crate) struct LaneTable {
     waiting: CacheAligned<AtomicU32>,
     /// Which lanes wait (amendment 24 point 5): a close of a run walks these only.
     stopped: ParticipantMask,
+    /// The most elements the queue of a lane opened now may hold (`most_lane_capacity`), read
+    /// relaxed at each opening, off the frame.
+    most_capacity: AtomicU32,
 }
 
 // The most lanes the settings admit hold in the place of a token: a drain never names
@@ -218,11 +238,25 @@ impl LaneTable {
     /// declaration, which `Scheduler::start` checked first.
     pub(crate) fn new(config: &LaneConfig) -> Self {
         let max_lanes = config.max_lanes;
-        Self {
+        let table = Self {
             cases: (0..max_lanes).map(|_| LaneCase::new()).collect(),
             waiting: CacheAligned(AtomicU32::new(0)),
             stopped: ParticipantMask::new(max_lanes as usize),
-        }
+            most_capacity: AtomicU32::new(0),
+        };
+        table.apply(config);
+        table
+    }
+
+    /// The settings that move while it runs: `task.max_lane_capacity`, within what the address
+    /// space of this target holds, for the lanes opened after; a lane open keeps its queue.
+    pub(crate) fn apply(&self, config: &LaneConfig) {
+        let most = most_lane_capacity(
+            config.max_lane_capacity,
+            isize::MAX.unsigned_abs(),
+            core::mem::size_of::<LaneItem>() + QUEUE_SLOT_OVERHEAD_BYTES,
+        );
+        self.most_capacity.store(most, Ordering::Relaxed);
     }
 
     /// The cases of the table: `task.max_lanes` held to its bounds.
@@ -234,6 +268,17 @@ impl LaneTable {
     fn case(&self, case: u32) -> Option<&LaneCase> {
         self.cases.get(usize::try_from(case).ok()?)
     }
+}
+
+/// The most elements the queue of a lane may hold: `setting`, within what `address_bytes` (the
+/// most bytes one allocation may take on the target) holds of places of `slot_bytes` each (an
+/// element and what its place holds beyond it). The same rule on every target: nothing is
+/// bridled where the address space is wide, nothing panics where it is narrow.
+fn most_lane_capacity(setting: u32, address_bytes: usize, slot_bytes: usize) -> u32 {
+    address_bytes
+        .checked_div(slot_bytes)
+        .and_then(|fits| u32::try_from(fits).ok())
+        .map_or(setting, |fits| setting.min(fits))
 }
 
 /// The words of a lane the protocol of its drains moves. Over the atomics `A`: the hardware's
@@ -754,12 +799,24 @@ pub(crate) fn runs_closed(shared: &Shared) {
         });
 }
 
-/// Opens a lane (`Scheduler::open_lane`): a free case, its queue allocated. Off the frame.
+/// Opens a lane (`Scheduler::open_lane`): its capacity within its bound, its queue allocated,
+/// then a free case. Off the frame.
 pub(crate) fn open_lane(shared: &Arc<Shared>, spec: LaneSpec) -> Result<Lane, TaskError> {
     if shared.stopping.load(Ordering::Acquire) {
         return Err(TaskError::Stopping);
     }
     let table = &shared.lanes;
+    let most = table.most_capacity.load(Ordering::Relaxed);
+    if spec.capacity.get() > most {
+        return Err(TaskError::LaneTooLarge {
+            capacity: spec.capacity.get(),
+            most,
+        });
+    }
+    // The queue made before a case is taken: whatever its allocation does, no case is left
+    // opening. A table full lets it go.
+    let capacity = NonZeroUsize::new(spec.capacity.get() as usize).unwrap_or(NonZeroUsize::MIN);
+    let queue = BoundedQueue::new(capacity);
     for (index, case) in table.cases.iter().enumerate() {
         let now = case.word.load(Ordering::Acquire);
         if now & PHASE_MASK != FREE {
@@ -778,12 +835,11 @@ pub(crate) fn open_lane(shared: &Arc<Shared>, spec: LaneSpec) -> Result<Lane, Ta
         {
             continue;
         }
-        let capacity = NonZeroUsize::new(spec.capacity.get() as usize).unwrap_or(NonZeroUsize::MIN);
         // A drain that just left, a deposit, a close or a listing may hold the old queue a
         // moment: the new one waits out those borrows. A visit of `runs_closed` holds none: a
         // late resume never touches the lane opened again, its stop and its places carrying its
         // generation.
-        drop(put_cell(&case.queue, Some(BoundedQueue::new(capacity))));
+        drop(put_cell(&case.queue, Some(queue)));
         put_cell(&case.name, Some(spec.name));
         while case.head.pop().is_some() {}
         case.max.store(spec.max_concurrent.get(), Ordering::Relaxed);
@@ -1418,5 +1474,35 @@ mod tests {
             let ran = lane.ran.lock().map(|ran| ran.clone()).unwrap_or_default();
             assert_eq!(ran, [0], "a head forgotten or resumed twice");
         });
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::{LaneItem, QUEUE_SLOT_OVERHEAD_BYTES, most_lane_capacity};
+
+    /// The bound of a lane holds its queue in the address space of the target: on a target of
+    /// 32 bits, the largest capacity whose places fit, the next one not; a smaller setting
+    /// wins; on a target of 64 bits, the setting alone bounds.
+    #[test]
+    fn a_lane_queue_fits_the_address_space() {
+        let narrow = i32::MAX.unsigned_abs() as usize;
+        let slot = 72;
+        let most = most_lane_capacity(u32::MAX, narrow, slot);
+        let bytes = |capacity: u32| u64::from(capacity) * slot as u64;
+        assert!(bytes(most) <= narrow as u64, "{most} places do not fit");
+        assert!(
+            bytes(most + 1) > narrow as u64,
+            "{} places fit, past the bound {most}",
+            most + 1
+        );
+        assert_eq!(most_lane_capacity(1_000, narrow, slot), 1_000);
+        if cfg!(target_pointer_width = "64") {
+            let here = core::mem::size_of::<LaneItem>() + QUEUE_SLOT_OVERHEAD_BYTES;
+            assert_eq!(
+                most_lane_capacity(u32::MAX, isize::MAX.unsigned_abs(), here),
+                u32::MAX
+            );
+        }
     }
 }

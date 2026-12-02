@@ -1064,6 +1064,7 @@ impl Scheduler {
         shared.throttle.configure(shared, config.throttle);
         shared.graphs.tunables.apply(&config.graph);
         shared.timers.apply(&config.timers);
+        shared.lanes.apply(&config.lanes);
         crate::job::JobTable::apply(shared, &config.jobs);
         let after = resolved.counts;
         // Each family is applied, even when the other fails; a growth that fails part way
@@ -1342,7 +1343,7 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `task.lane_table_full`, `task.stopping`.
+    /// `task.lane_table_full`, `task.lane_too_large`, `task.stopping`.
     pub fn open_lane(&self, spec: LaneSpec) -> Result<Lane, TaskError> {
         crate::lane::open_lane(&self.shared, spec)
     }

@@ -67,7 +67,7 @@ impl TaskOpener {
     ///
     /// # Errors
     ///
-    /// `task.lane_table_full`, `task.stopping`.
+    /// `task.lane_table_full`, `task.lane_too_large`, `task.stopping`.
     pub fn open_lane(&self, spec: LaneSpec) -> Result<Lane, TaskError> {
         crate::lane::open_lane(&self.shared()?, spec)
     }
