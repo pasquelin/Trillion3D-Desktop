@@ -45,6 +45,7 @@ use crate::module::GPU_CHANNEL;
 use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
+use crate::watch::image_thread;
 
 /// The node that submits the batches of an image (§3.11), exclusive, after the encoding. It
 /// holds its device weakly: the device closed, it does nothing.
@@ -677,6 +678,23 @@ impl GpuDevice {
         }
         deposits.resume.store(true, Ordering::SeqCst);
         self.drain(queue, deposits);
+    }
+
+    /// After a call that held the submission token of the queue of `role` outside this layer
+    /// (a gate of the frames of a runtime): rereads the deposits of its native queue and, when
+    /// there are any, leaves the mark of resumption and drains when the flag is free. Never
+    /// waits.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.background_in_frame` on a thread of the image, before anything else: nothing read
+    /// nor submitted.
+    pub fn after_queue_call(&self, role: QueueRole) -> Result<(), GpuError> {
+        if let Some(thread) = image_thread() {
+            return Err(GpuError::BackgroundInFrame { thread });
+        }
+        self.reread_after_token(self.queues().native(role));
+        Ok(())
     }
 
     /// Rereads the deposits of every native queue: the service point, after the realization
@@ -1625,7 +1643,20 @@ mod tests {
         }
         reference(&device).hold_token(main, true);
         run_image(&device, &mut images, 1, 2, (last, each));
-        assert!(submitted_value(&device, 1) > value);
+        let second = submitted_value(&device, 1);
+        assert!(second > value);
+        reference(&device).simulate_progress(main, second);
+        // The token held and given back outside the layer: the lots of the image leave at the
+        // call that says it, on a thread of a tool.
+        if let Ok(mut hook) = device.background.after_refusal.try_borrow_mut() {
+            *hook = None;
+        }
+        reference(&device).hold_token(main, true);
+        run_image(&device, &mut images, 2, 2, (last, each));
+        reference(&device).hold_token(main, false);
+        assert_eq!(device.image_case_word(main, 2), Some(PENDING));
+        assert_eq!(device.after_queue_call(QueueRole::Main), Ok(()));
+        assert!(submitted_value(&device, 2) > second);
         assert_eq!(refused_images(&device), 0);
     }
 }

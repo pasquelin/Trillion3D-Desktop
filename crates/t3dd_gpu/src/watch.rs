@@ -17,10 +17,12 @@
 //! watches holds a share of the realization from the start of the watcher: dropped on another
 //! thread than the watcher's, it cuts through it, and lets it go after the end of the watcher.
 
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
+use core::time::Duration;
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, Thread};
+use std::time::Instant;
 
 use t3dd_base::NanoDuration;
 use t3dd_collections::BoundedQueue;
@@ -28,6 +30,7 @@ use t3dd_frame::conductor::WakeHandle;
 use t3dd_module::ServiceRequester;
 use t3dd_tasks::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, TaskError,
+    calling_thread,
 };
 use t3dd_topology::ThreadClass;
 
@@ -35,6 +38,7 @@ use crate::backend::DeviceBackend;
 use crate::backend::objects::{NativeQueue, NativeWait};
 use crate::backend::submit::WaitOutcome;
 use crate::device::GpuDevice;
+use crate::model::error::GpuError;
 use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
 use crate::system::GpuSystem;
@@ -51,6 +55,37 @@ struct WakeArm {
     wake: WakeHandle,
 }
 
+/// A tool that waits for a value of the card (`wait_until`): the native value awaited, the
+/// deadline, the thread to wake. A `Thread` copies by its count, without allocation.
+pub(crate) struct ValueWaiter {
+    wait: NativeWait,
+    until: Instant,
+    thread: Thread,
+}
+
+/// The waits of the tools, apart from the arms of the image: a box of the waits for a value of
+/// the card and a box of the waits for a service point, each of `gpu.wait.max_waiters` places,
+/// reserved at the opening; the arms of the image never take a place of either.
+struct ToolWaits {
+    /// The waits for a value admitted: taken by a bounded compare-exchange, given back by the
+    /// watcher once it woke the thread.
+    admitted: AtomicU32,
+    /// `gpu.wait.max_waiters`.
+    places: u32,
+    /// The waits for a value the watcher has not taken yet.
+    values: BoundedQueue<ValueWaiter>,
+    /// The waits for a value refused because every place was taken.
+    values_refused: AtomicU64,
+    /// The service points ended since the opening.
+    service_points: AtomicU64,
+    /// The threads that wait for the end of a service point.
+    services: BoundedQueue<Thread>,
+    /// The waits for a service point refused because the box was full.
+    services_refused: AtomicU64,
+    /// `gpu.wait.max_ms`: the longest delay of a wait.
+    max_ms: AtomicU32,
+}
+
 /// What the device and its watcher share: atomics and a box, no lock.
 struct WatchShared {
     /// Per native queue, the highest value submitted on it through the layer: what the watcher
@@ -60,6 +95,8 @@ struct WatchShared {
     service: Box<[AtomicU64]>,
     /// The handles armed that the watcher has not taken yet.
     wakes: BoundedQueue<WakeArm>,
+    /// The waits of the tools.
+    tools: ToolWaits,
     /// `gpu.watch.hang_ms`: how long one wait of the watcher lasts at most.
     hang_ms: AtomicU32,
     /// The watcher sleeps without a deadline: an arm wakes it.
@@ -160,19 +197,37 @@ pub(crate) struct DeviceWatch {
 
 impl DeviceWatch {
     /// The part of a device of `natives` native queues, whose box takes `wakes` handles armed
-    /// at once, its watcher of class `class` waiting at most `hang_ms` each time. Everything is
-    /// reserved here.
-    pub(crate) fn new(natives: u32, wakes: NonZeroUsize, hang_ms: u32, class: ThreadClass) -> Self {
+    /// at once, its watcher of class `class` waiting at most `hang_ms` each time; each box of
+    /// the waits of the tools takes `waiters` threads, each wait at most `wait_max_ms` long.
+    /// Everything is reserved here.
+    pub(crate) fn new(
+        natives: u32,
+        wakes: NonZeroUsize,
+        hang_ms: u32,
+        class: ThreadClass,
+        (waiters, wait_max_ms): (NonZeroU32, u32),
+    ) -> Self {
         let atomics = || {
             (0..natives)
                 .map(|_| AtomicU64::new(0))
                 .collect::<Box<[AtomicU64]>>()
         };
+        let places = NonZeroUsize::new(widen(waiters.get())).unwrap_or(NonZeroUsize::MIN);
         Self {
             shared: Arc::new(WatchShared {
                 submitted: atomics(),
                 service: atomics(),
                 wakes: BoundedQueue::new(wakes),
+                tools: ToolWaits {
+                    admitted: AtomicU32::new(0),
+                    places: waiters.get(),
+                    values: BoundedQueue::new(places),
+                    values_refused: AtomicU64::new(0),
+                    service_points: AtomicU64::new(0),
+                    services: BoundedQueue::new(places),
+                    services_refused: AtomicU64::new(0),
+                    max_ms: AtomicU32::new(wait_max_ms),
+                },
                 hang_ms: AtomicU32::new(hang_ms),
                 idle: AtomicBool::new(false),
                 started: AtomicBool::new(false),
@@ -196,6 +251,20 @@ impl DeviceWatch {
         // Relaxed: a value of a setting, read alone by the watcher.
         self.shared.hang_ms.store(hang_ms, Ordering::Relaxed);
     }
+
+    /// Takes a change of `gpu.wait.max_ms`: the next wait of a tool reads it.
+    pub(crate) fn set_wait_max_ms(&self, max_ms: u32) {
+        // Relaxed: a value of a setting, read at the start of each wait.
+        self.shared.tools.max_ms.store(max_ms, Ordering::Relaxed);
+    }
+}
+
+/// What the calling thread is to the image, read once for the five calls that refuse a thread
+/// of the image (§3.11): `Some` of its name for a frame worker, the conductor, or a thread that
+/// runs a task of the frame bands; `None` for any other. Reads only, no lock, no allocation.
+pub(crate) fn image_thread() -> Option<&'static str> {
+    let thread = calling_thread();
+    thread.holds_an_image().then(|| thread.name())
 }
 
 impl Drop for DeviceWatch {
@@ -421,6 +490,202 @@ impl GpuDevice {
         }
         armed
     }
+
+    /// Waits, asleep, until the card reached `point`, at most `timeout`: for the tools, the
+    /// tests and the stop only. A value reached already returns at once. Otherwise the wait
+    /// takes a place of the box of the waits for a value, apart from the arms of the image, and
+    /// the watcher wakes it once the value is reached or its deadline passed, then gives its
+    /// place back; a wake without cause rereads the value. A device without a watcher arms
+    /// nothing: the wait gives the value reached, or its deadline. Never on the path of an image.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.wait_in_frame` on a thread of the image, before anything else; `gpu.out_of_bounds`
+    /// for a delay longer than `gpu.wait.max_ms`, nothing waited for; `gpu.unknown_queue`;
+    /// `gpu.wait_not_submitted` for a value past the last submitted on its queue;
+    /// `gpu.table_full` at once, counted, when every place of `gpu.wait.max_waiters` is taken;
+    /// `gpu.wait_timed_out` once the deadline passed without the value.
+    pub fn wait_until(&self, point: TimelinePoint, timeout: NanoDuration) -> Result<(), GpuError> {
+        if let Some(thread) = image_thread() {
+            return Err(GpuError::WaitInFrame { thread });
+        }
+        let shared = &*self.watch.shared;
+        let until = shared.deadline(timeout)?;
+        let queue = self.queues().native(point.role);
+        let Some(submitted) = shared.submitted.get(widen(queue.0)) else {
+            return Err(GpuError::UnknownQueue { queue: queue.0 });
+        };
+        let submitted = submitted.load(Ordering::SeqCst);
+        if point.value > submitted {
+            return Err(GpuError::WaitNotSubmitted {
+                value: point.value,
+                submitted,
+            });
+        }
+        let backend = self.backend_ref();
+        if backend.completed(queue) >= point.value {
+            return Ok(());
+        }
+        if shared.served() {
+            shared.admit_value_wait()?;
+            let waiter = ValueWaiter {
+                wait: NativeWait {
+                    queue,
+                    value: point.value,
+                },
+                until,
+                thread: thread::current(),
+            };
+            // Never full: the admitted waits bound what the box and the watcher's list hold.
+            let _ = shared.tools.values.push(waiter);
+            // SeqCst: the watcher writes `idle` before it reads the box again.
+            fence(Ordering::SeqCst);
+            shared.nudge();
+        }
+        loop {
+            let reached = backend.completed(queue);
+            if reached >= point.value {
+                return Ok(());
+            }
+            let Some(left) = until
+                .checked_duration_since(Instant::now())
+                .filter(|left| !left.is_zero())
+            else {
+                return Err(GpuError::WaitTimedOut {
+                    value: point.value,
+                    reached,
+                });
+            };
+            thread::park_timeout(left);
+        }
+    }
+
+    /// Asks the service of the module and waits, asleep, for the end of the next service
+    /// point, at most `timeout`: for a tool only. `true` once a service point ended since the
+    /// call, `false` at the deadline, which is not a failure, and `false` at once, counted, when
+    /// the box of the threads that wait is full. No lock, no allocation; nothing on the path of
+    /// an image: the service point alone touches the box.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.wait_in_frame` on a thread of the image, before anything else; `gpu.out_of_bounds`
+    /// for a delay longer than `gpu.wait.max_ms`, nothing waited for.
+    pub fn wait_service_point(&self, timeout: NanoDuration) -> Result<bool, GpuError> {
+        if let Some(thread) = image_thread() {
+            return Err(GpuError::WaitInFrame { thread });
+        }
+        let shared = &*self.watch.shared;
+        let until = shared.deadline(timeout)?;
+        let tools = &shared.tools;
+        let start = tools.service_points.load(Ordering::SeqCst);
+        self.objects.ask_service();
+        if tools.services.push(thread::current()).is_err() {
+            // Relaxed: a count read by the tests and the commands.
+            tools.services_refused.fetch_add(1, Ordering::Relaxed);
+            return Ok(false);
+        }
+        // SeqCst: the end of a service point raises the count before it empties the box.
+        fence(Ordering::SeqCst);
+        loop {
+            if tools.service_points.load(Ordering::SeqCst) != start {
+                return Ok(true);
+            }
+            let Some(left) = until
+                .checked_duration_since(Instant::now())
+                .filter(|left| !left.is_zero())
+            else {
+                return Ok(false);
+            };
+            thread::park_timeout(left);
+        }
+    }
+
+    /// The end of a service point: raises the count of the service points, then wakes each
+    /// thread that waits for it. At the service point only, off the image.
+    pub(crate) fn end_service_point(&self) {
+        let tools = &self.watch.shared.tools;
+        tools.service_points.fetch_add(1, Ordering::SeqCst);
+        // SeqCst: a waiter put its thread in the box before it reads the count again.
+        fence(Ordering::SeqCst);
+        while let Some(thread) = tools.services.pop() {
+            thread.unpark();
+        }
+    }
+
+    /// The waits for a value refused since the opening because every place was taken.
+    #[cfg(test)]
+    pub(crate) fn value_waits_refused(&self) -> u64 {
+        self.watch
+            .shared
+            .tools
+            .values_refused
+            .load(Ordering::Relaxed)
+    }
+
+    /// The waits for a service point refused since the opening because the box was full.
+    #[cfg(test)]
+    pub(crate) fn service_waits_refused(&self) -> u64 {
+        self.watch
+            .shared
+            .tools
+            .services_refused
+            .load(Ordering::Relaxed)
+    }
+}
+
+impl WatchShared {
+    /// The deadline of a wait of `timeout` from now, on the monotonic clock of the standard
+    /// library.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.out_of_bounds` for a delay longer than `gpu.wait.max_ms`: never brought back in
+    /// silence.
+    fn deadline(&self, timeout: NanoDuration) -> Result<Instant, GpuError> {
+        // Relaxed: a value of a setting, read once per wait.
+        let max_ms = u64::from(self.tools.max_ms.load(Ordering::Relaxed));
+        if timeout.0 > max_ms.saturating_mul(NANOS_PER_MS) {
+            return Err(GpuError::OutOfBounds {
+                what: "a GPU wait longer than gpu.wait.max_ms",
+            });
+        }
+        let now = Instant::now();
+        Ok(now
+            .checked_add(Duration::from_nanos(timeout.0))
+            .unwrap_or(now))
+    }
+
+    /// Takes a place of the box of the waits for a value: read the count; at
+    /// `gpu.wait.max_waiters`, refuse; else pass it from n to n + 1, again when another thread
+    /// changed it meanwhile. Never "add, then take back".
+    ///
+    /// # Errors
+    ///
+    /// `gpu.table_full` naming `gpu.wait.max_waiters`, counted, nothing taken.
+    fn admit_value_wait(&self) -> Result<(), GpuError> {
+        let tools = &self.tools;
+        let mut admitted = tools.admitted.load(Ordering::SeqCst);
+        loop {
+            if admitted >= tools.places {
+                // Relaxed: a count read by the tests and the commands.
+                tools.values_refused.fetch_add(1, Ordering::Relaxed);
+                return Err(GpuError::TableFull {
+                    table: "GPU value waits",
+                    capacity: tools.places,
+                    setting: "gpu.wait.max_waiters",
+                });
+            }
+            match tools.admitted.compare_exchange_weak(
+                admitted,
+                admitted + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(now) => admitted = now,
+            }
+        }
+    }
 }
 
 /// The body of the watcher, until the device drops.
@@ -441,6 +706,7 @@ fn watch(
     // Never taken: the body runs once.
     let _ = shared.watcher.set(thread::current());
     let mut wakes: Vec<WakeArm> = Vec::with_capacity(capacity);
+    let mut tools: Vec<ValueWaiter> = Vec::with_capacity(widen(shared.tools.places));
     let mut armed: Vec<NativeWait> = Vec::with_capacity(shared.submitted.len());
     while !shared.stop.load(Ordering::SeqCst) {
         while wakes.len() < capacity {
@@ -456,7 +722,8 @@ fn watch(
             }
             !reached
         });
-        if collect(shared, backend, &wakes, &mut armed)
+        let nearest = serve_tools(shared, backend, &mut tools);
+        if collect(shared, backend, (&wakes, &tools), &mut armed)
             && let Some(requester) = requester
         {
             requester.request();
@@ -471,13 +738,20 @@ fn watch(
         }
         // Relaxed: a value of a setting, read alone.
         let hang = u64::from(shared.hang_ms.load(Ordering::Relaxed));
-        let timeout = NanoDuration(hang.saturating_mul(NANOS_PER_MS));
+        let mut timeout = NanoDuration(hang.saturating_mul(NANOS_PER_MS));
+        // At most until the nearest deadline of a wait of a tool: its place is given back at
+        // its deadline, never later.
+        if let Some(nearest) = nearest {
+            let left = nearest.saturating_duration_since(Instant::now());
+            let left = u64::try_from(left.as_nanos()).unwrap_or(u64::MAX);
+            timeout = NanoDuration(timeout.0.min(left));
+        }
         // A deadline passed is a hang, which the diagnosis of the device reads (§3.21): the
         // watcher looks again, and waits again. A cut follows the stop and is final: the
         // watcher ends.
         match backend.wait_any(&armed, timeout) {
             WaitOutcome::Lost => {
-                lost(shared, &mut wakes, requester);
+                lost(shared, &mut wakes, &mut tools, requester);
                 return;
             }
             WaitOutcome::Cut => return,
@@ -486,13 +760,42 @@ fn watch(
     }
 }
 
+/// Takes the waits of the tools out of their box into `tools` (both hold at most the places
+/// admitted: neither overflows), then wakes and takes out each one whose value is reached or
+/// whose deadline passed, and gives its place back. The nearest deadline of those left.
+fn serve_tools(
+    shared: &WatchShared,
+    backend: &dyn DeviceBackend,
+    tools: &mut Vec<ValueWaiter>,
+) -> Option<Instant> {
+    while tools.len() < tools.capacity() {
+        let Some(waiter) = shared.tools.values.pop() else {
+            break;
+        };
+        tools.push(waiter);
+    }
+    let now = Instant::now();
+    let mut nearest: Option<Instant> = None;
+    tools.retain(|waiter| {
+        let done = backend.completed(waiter.wait.queue) >= waiter.wait.value || waiter.until <= now;
+        if done {
+            waiter.thread.unpark();
+            shared.tools.admitted.fetch_sub(1, Ordering::SeqCst);
+        } else {
+            nearest = Some(nearest.map_or(waiter.until, |nearest| nearest.min(waiter.until)));
+        }
+        !done
+    });
+    nearest
+}
+
 /// Asks the service once for each value armed by a service point that is reached, and writes
 /// into `armed`, per native queue, the lowest value still awaited: by a service point, by a
-/// handle, or submitted. Whether the service is to be asked.
+/// handle, by a tool, or submitted. Whether the service is to be asked.
 fn collect(
     shared: &WatchShared,
     backend: &dyn DeviceBackend,
-    wakes: &[WakeArm],
+    (wakes, tools): (&[WakeArm], &[ValueWaiter]),
     armed: &mut Vec<NativeWait>,
 ) -> bool {
     armed.clear();
@@ -515,6 +818,9 @@ fn collect(
         for arm in wakes.iter().filter(|arm| arm.wait.queue == queue) {
             lowest = lowest.min(arm.wait.value);
         }
+        for waiter in tools.iter().filter(|waiter| waiter.wait.queue == queue) {
+            lowest = lowest.min(waiter.wait.value);
+        }
         let submitted = submitted.load(Ordering::SeqCst);
         if submitted > completed {
             lowest = lowest.min(submitted);
@@ -534,6 +840,7 @@ fn collect(
 fn anything_armed(shared: &WatchShared, backend: &dyn DeviceBackend) -> bool {
     shared.stop.load(Ordering::SeqCst)
         || !shared.wakes.is_empty()
+        || !shared.tools.values.is_empty()
         || shared
             .submitted
             .iter()
@@ -546,24 +853,437 @@ fn anything_armed(shared: &WatchShared, backend: &dyn DeviceBackend) -> bool {
             })
 }
 
-/// The device is lost: every handle armed is woken and the service asked, once; then the
-/// watcher sleeps until the device drops, the counters never moving again.
-fn lost(shared: &WatchShared, wakes: &mut Vec<WakeArm>, requester: Option<&ServiceRequester>) {
+/// The device is lost: every handle armed and every tool that waits is woken, each place given
+/// back, and the service asked, once; then the watcher sleeps until the device drops, the
+/// counters never moving again.
+fn lost(
+    shared: &WatchShared,
+    wakes: &mut Vec<WakeArm>,
+    tools: &mut Vec<ValueWaiter>,
+    requester: Option<&ServiceRequester>,
+) {
     for arm in wakes.drain(..) {
         arm.wake.wake();
     }
-    while let Some(arm) = shared.wakes.pop() {
-        arm.wake.wake();
-    }
+    let free = |waiter: ValueWaiter| {
+        waiter.thread.unpark();
+        shared.tools.admitted.fetch_sub(1, Ordering::SeqCst);
+    };
+    tools.drain(..).for_each(free);
+    let empty_boxes = || {
+        while let Some(arm) = shared.wakes.pop() {
+            arm.wake.wake();
+        }
+        while let Some(waiter) = shared.tools.values.pop() {
+            free(waiter);
+        }
+    };
+    empty_boxes();
     if let Some(requester) = requester {
         requester.request();
     }
     // Idle from now on: each arm wakes it, and its handle is woken at once.
     shared.idle.store(true, Ordering::SeqCst);
     while !shared.stop.load(Ordering::SeqCst) {
-        while let Some(arm) = shared.wakes.pop() {
-            arm.wake.wake();
-        }
+        empty_boxes();
         thread::park();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+
+    use t3dd_base::{ErrorCode, HasErrorCode};
+    use t3dd_tasks::{
+        AttachedRole, Band, Choice, Count, NativeThreads, Scheduler, SchedulerConfig, TaskContext,
+        TaskKind, TaskPayload, TaskTraits,
+    };
+    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+    use super::*;
+    use crate::backend::DeviceOptions;
+    use crate::model::error::codes;
+    use crate::queue::QueueRole;
+    use crate::retire::tests::{device, reference};
+    use crate::settings::watch::{
+        GpuWaitSettings, GpuWatchSettings, HANG_MS_HIGHEST, WatchOptions,
+    };
+
+    type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    /// Fixed (structure): the bound of time of a step of a test.
+    const BOUND: Duration = Duration::from_secs(5);
+
+    /// Fixed (structure): the pause between two looks of a test.
+    const PAUSE: Duration = Duration::from_millis(1);
+
+    /// Fixed (structure): a short wait, which a test lets pass.
+    const SHORT: Duration = Duration::from_millis(50);
+
+    /// A scheduler of one frame worker and one worker of service, which never helps the frame:
+    /// a task of the frame band runs on the frame worker.
+    fn scheduler() -> Outcome<Scheduler> {
+        let description = TopologyDescription::of_levels(
+            vec![LevelDescription::cores("Performance", 4)],
+            128,
+            16_384,
+        );
+        let topology = CpuTopology::from_description(&description)?;
+        let config = SchedulerConfig {
+            frame_workers: Count::Set(1),
+            service_workers: Count::Set(1),
+            max_participants: Count::Set(4),
+            service_helps_frame: Choice::Off,
+            stack_bytes_frame: 256 << 10,
+            stack_bytes_service: 256 << 10,
+            arena_initial_bytes: Some(64 << 10),
+            ..SchedulerConfig::default()
+        };
+        Ok(Scheduler::start_with(
+            &config,
+            &topology,
+            Box::new(NativeThreads),
+        )?)
+    }
+
+    /// A device of `options` whose watcher runs on `scheduler`, as the module starts it.
+    fn watched(options: &DeviceOptions, scheduler: &Scheduler) -> Outcome<Arc<GpuDevice>> {
+        let device = Arc::new(device(options));
+        device.start_watch(0, |spec, _index, body| {
+            scheduler.spawn_dedicated(spec, body)
+        })?;
+        Ok(device)
+    }
+
+    /// Options whose boxes of the waits hold `max_waiters` threads, the watcher waiting at most
+    /// `hang_ms` each time.
+    fn options(max_waiters: u32, hang_ms: u32) -> DeviceOptions {
+        DeviceOptions {
+            watch: WatchOptions {
+                wait: GpuWaitSettings {
+                    max_waiters,
+                    ..GpuWaitSettings::default()
+                },
+                watch: GpuWatchSettings {
+                    hang_ms,
+                    ..GpuWatchSettings::default()
+                },
+                ..WatchOptions::default()
+            },
+            ..DeviceOptions::default()
+        }
+    }
+
+    /// A value submitted on the main queue as the layer submits one: the watcher watches it.
+    fn submitted(device: &GpuDevice) -> TimelinePoint {
+        let main = device.queues().native(QueueRole::Main);
+        let value = reference(device).simulate_submission(main);
+        device.arm_submitted(main, value);
+        TimelinePoint {
+            role: QueueRole::Main,
+            value,
+        }
+    }
+
+    /// The card reaches `point`.
+    fn reach(device: &GpuDevice, point: TimelinePoint) {
+        let main = device.queues().native(QueueRole::Main);
+        reference(device).simulate_progress(main, point.value);
+    }
+
+    /// Whether `done` holds within the bound of a step.
+    fn until(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + BOUND;
+        while !done() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(PAUSE);
+        }
+        true
+    }
+
+    /// The waits for a value admitted now.
+    fn admitted(device: &GpuDevice) -> u32 {
+        device.watch.shared.tools.admitted.load(Ordering::SeqCst)
+    }
+
+    fn nanos(duration: Duration) -> NanoDuration {
+        NanoDuration(u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
+    }
+
+    /// The code of a refusal, and its text.
+    fn refusal<T>(result: Result<T, GpuError>) -> Option<(ErrorCode, String)> {
+        result.err().map(|error| (error.code(), error.to_string()))
+    }
+
+    /// What `wait_until` and `wait_service_point` answer: the code of each refusal, and its text.
+    type Answers = [Option<(ErrorCode, String)>; 2];
+
+    /// What the two waits answer on the calling thread.
+    fn both_waits(device: &GpuDevice) -> Answers {
+        let point = TimelinePoint {
+            role: QueueRole::Main,
+            value: 1,
+        };
+        [
+            refusal(device.wait_until(point, nanos(PAUSE))),
+            refusal(device.wait_service_point(nanos(PAUSE))),
+        ]
+    }
+
+    /// The device a task of the frame band reads, and what it read.
+    static FRAME_DEVICE: Mutex<Option<Arc<GpuDevice>>> = Mutex::new(None);
+    static FRAME_READINGS: Mutex<Vec<Answers>> = Mutex::new(Vec::new());
+
+    fn read_in_frame_task(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+        let device = FRAME_DEVICE.lock().ok().and_then(|held| held.clone());
+        if let Some(device) = device
+            && let Ok(mut readings) = FRAME_READINGS.lock()
+        {
+            readings.push(both_waits(&device));
+        }
+    }
+
+    static READ_IN_FRAME_TASK: TaskKind = TaskKind {
+        name: "gpu.test.read_in_frame_task",
+        run: read_in_frame_task,
+    };
+
+    #[test]
+    fn no_gpu_wait_on_frame_threads() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&DeviceOptions::default(), &scheduler)?;
+        let point = submitted(&device);
+        let mut readings = Vec::new();
+        // A frame worker.
+        let (sender, receiver) = mpsc::channel();
+        let on_worker = Arc::clone(&device);
+        scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(move |_ctx| {
+                let _ = sender.send(both_waits(&on_worker));
+            }),
+        )?;
+        readings.push(("a frame worker", receiver.recv_timeout(BOUND)?));
+        // The conductor.
+        let conductor =
+            scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
+        readings.push(("the conductor", both_waits(&device)));
+        drop(conductor);
+        // A task of the frame band an attached participant plays at its pump.
+        *FRAME_DEVICE.lock().map_err(|_| "poisoned")? = Some(Arc::clone(&device));
+        let mut participant = scheduler.attach_current_thread(
+            AttachedRole::Participant("gpu.test"),
+            CoreOccupancy::Sleeping,
+        )?;
+        let to = participant.id().ok_or("the participant has no identity")?;
+        scheduler.spawn_fixed_to(to, &READ_IN_FRAME_TASK, TaskPayload([0; 4]), Band::Frame)?;
+        let mut taken = Vec::new();
+        let played = until(|| {
+            participant.pump(nanos(PAUSE));
+            if let Ok(mut held) = FRAME_READINGS.lock() {
+                taken.append(&mut held);
+            }
+            !taken.is_empty()
+        });
+        drop(participant);
+        *FRAME_DEVICE.lock().map_err(|_| "poisoned")? = None;
+        assert!(played, "the task of the frame band did not run");
+        for reading in taken {
+            readings.push(("a task of the frame bands", reading));
+        }
+        for (thread, answers) in readings {
+            for answer in answers {
+                let (code, text) = answer.ok_or_else(|| format!("a wait passed on {thread}"))?;
+                assert_eq!(code, codes::WAIT_IN_FRAME, "on {thread}");
+                assert!(text.contains(thread), "{text} names {thread}");
+            }
+        }
+        // On a thread of the standard library, a value reached returns at once.
+        reach(&device, point);
+        let on_plain = Arc::clone(&device);
+        let plain = thread::spawn(move || on_plain.wait_until(point, nanos(BOUND)))
+            .join()
+            .map_err(|_| "the thread of the standard library panicked")?;
+        assert_eq!(plain, Ok(()));
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_wait_until_times_out_only_at_its_deadline() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&DeviceOptions::default(), &scheduler)?;
+        // Reached on another thread before its deadline: it returns then.
+        let point = submitted(&device);
+        let tool = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || {
+                let start = Instant::now();
+                (device.wait_until(point, nanos(BOUND)), start.elapsed())
+            })
+        };
+        assert!(until(|| admitted(&device) == 1), "the wait is admitted");
+        reach(&device, point);
+        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        assert_eq!(result, Ok(()));
+        assert!(took < BOUND, "woken before its deadline: {took:?}");
+        // Never reached: at its deadline, never before, even with a wake given in advance.
+        let later = submitted(&device);
+        thread::current().unpark();
+        let start = Instant::now();
+        let result = device.wait_until(later, nanos(SHORT));
+        assert!(
+            start.elapsed() >= SHORT,
+            "{:?} before its deadline",
+            start.elapsed()
+        );
+        assert_eq!(
+            refusal(result).map(|(code, _)| code),
+            Some(codes::WAIT_TIMED_OUT)
+        );
+        // A delay past `gpu.wait.max_ms` is refused, nothing waited for.
+        let max_ms = WatchOptions::default().wait_max_ms()?;
+        let past = NanoDuration(u64::from(max_ms) * NANOS_PER_MS + 1);
+        assert_eq!(
+            refusal(device.wait_until(later, past)).map(|(code, _)| code),
+            Some(codes::OUT_OF_BOUNDS)
+        );
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_wait_box_refuses_at_once_and_the_image_still_arms() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&options(1, GpuWatchSettings::HANG_MS_DEFAULT), &scheduler)?;
+        let first = submitted(&device);
+        let tool = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || {
+                let start = Instant::now();
+                (device.wait_until(first, nanos(BOUND)), start.elapsed())
+            })
+        };
+        assert!(
+            until(|| admitted(&device) == 1),
+            "the first wait is admitted"
+        );
+        // The only place is taken: a second wait is refused at once, counted.
+        let start = Instant::now();
+        let second = device.wait_until(first, nanos(BOUND));
+        assert!(start.elapsed() < BOUND / 2, "refused at once");
+        let (code, text) = refusal(second).ok_or("the second wait was admitted")?;
+        assert_eq!(code, codes::TABLE_FULL);
+        assert!(text.contains("gpu.wait.max_waiters"), "{text}");
+        assert_eq!(device.value_waits_refused(), 1);
+        // An arm of the image takes no place of the box.
+        let armed = submitted(&device);
+        let woken = Arc::new(AtomicBool::new(false));
+        let (handle_out, handle_in) = mpsc::channel();
+        let sleeper = {
+            let woken = Arc::clone(&woken);
+            thread::spawn(move || {
+                let sent = handle_out.send(WakeHandle::of_current_thread());
+                thread::park();
+                woken.store(sent.is_ok(), Ordering::SeqCst);
+            })
+        };
+        device.arm_wake(armed, &handle_in.recv_timeout(BOUND)?);
+        reach(&device, armed);
+        assert!(
+            until(|| woken.load(Ordering::SeqCst)),
+            "the handle is woken"
+        );
+        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        assert_eq!(result, Ok(()));
+        assert!(took < BOUND, "woken before its deadline: {took:?}");
+        sleeper.join().map_err(|_| "the sleeper panicked")?;
+        // Its place given back: a third wait is admitted, and lapses at its deadline.
+        let third = submitted(&device);
+        let admitted_again = until(|| {
+            refusal(device.wait_until(third, nanos(PAUSE))).map(|(code, _)| code)
+                == Some(codes::WAIT_TIMED_OUT)
+        });
+        assert!(admitted_again, "the place of the first wait is given back");
+        drop(device);
+        // A wait lapsed without progress gives its place back at its deadline, before any
+        // progress, though the watcher waits for a hang far later.
+        let device = watched(&options(1, HANG_MS_HIGHEST), &scheduler)?;
+        let main = device.queues().native(QueueRole::Main);
+        let value = reference(&device).simulate_submission(main);
+        // Noted as submitted without arming the watcher: it sleeps until the wait arms it.
+        if let Some(noted) = device.watch.shared.submitted.get(widen(main.0)) {
+            noted.store(value, Ordering::SeqCst);
+        }
+        let lapsing = TimelinePoint {
+            role: QueueRole::Main,
+            value,
+        };
+        assert_eq!(
+            refusal(device.wait_until(lapsing, nanos(SHORT))).map(|(code, _)| code),
+            Some(codes::WAIT_TIMED_OUT)
+        );
+        let given_back = until(|| {
+            refusal(device.wait_until(lapsing, nanos(PAUSE))).map(|(code, _)| code)
+                == Some(codes::WAIT_TIMED_OUT)
+        });
+        assert!(given_back, "the place of the lapsed wait is given back");
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_tool_wakes_at_the_next_service_point() -> Outcome {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        // A service point ends: the thread that waits for it returns `true` before its deadline.
+        let tool = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || {
+                let start = Instant::now();
+                (device.wait_service_point(nanos(BOUND)), start.elapsed())
+            })
+        };
+        let services = || !device.watch.shared.tools.services.is_empty();
+        assert!(until(services), "the wait is in the box");
+        device.end_service_point();
+        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        assert_eq!(result, Ok(true));
+        assert!(took < BOUND, "woken before its deadline: {took:?}");
+        // No service point: `false` at its deadline, never before.
+        thread::current().unpark();
+        let start = Instant::now();
+        assert_eq!(device.wait_service_point(nanos(SHORT)), Ok(false));
+        assert!(
+            start.elapsed() >= SHORT,
+            "{:?} before its deadline",
+            start.elapsed()
+        );
+        // The box full: `false` at once, counted.
+        let device = Arc::new(device_of_one_waiter());
+        let tool = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || device.wait_service_point(nanos(BOUND)))
+        };
+        assert!(until(|| !device.watch.shared.tools.services.is_empty()));
+        let start = Instant::now();
+        assert_eq!(device.wait_service_point(nanos(BOUND)), Ok(false));
+        assert!(start.elapsed() < BOUND / 2, "refused at once");
+        assert_eq!(device.service_waits_refused(), 1);
+        device.end_service_point();
+        assert_eq!(tool.join().map_err(|_| "the tool panicked")?, Ok(true));
+        Ok(())
+    }
+
+    /// A device without a watcher whose boxes of the waits hold one thread.
+    fn device_of_one_waiter() -> GpuDevice {
+        device(&options(1, GpuWatchSettings::HANG_MS_DEFAULT))
     }
 }

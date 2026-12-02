@@ -102,6 +102,7 @@ impl ObjectService {
         }
         device.reread_every_queue();
         device.serve_kept_forms();
+        device.end_service_point();
         if let Some(budget) = report.budget.budget_bytes {
             let published = self
                 .facts

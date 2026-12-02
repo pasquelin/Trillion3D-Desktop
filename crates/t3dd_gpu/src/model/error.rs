@@ -196,6 +196,34 @@ pub mod codes {
         /// that reads that buffer.
         pub KEPT_TAPE_NAMES_UPLOAD_RING = "gpu.kept_tape_names_upload_ring"
     );
+    t3dd_base::error_code!(
+        /// A wait for the card asked on a thread of the image: a frame worker, the conductor,
+        /// or a thread that runs a task of the frame bands; nothing waited for. What to do: ask
+        /// it from a background job or a tool.
+        pub WAIT_IN_FRAME = "gpu.wait_in_frame"
+    );
+    t3dd_base::error_code!(
+        /// A submission outside an image, a lease of a background region or a reread after a
+        /// call that held a token, asked on a thread of the image; nothing encoded. What to do:
+        /// make it from a background job or a tool.
+        pub BACKGROUND_IN_FRAME = "gpu.background_in_frame"
+    );
+    t3dd_base::error_code!(
+        /// The value waited for is not reached at the deadline. It is not a hang, which
+        /// `gpu.watch.hang_ms` says. What to do: wait again, or ask a longer delay, up to
+        /// `gpu.wait.max_ms`.
+        pub WAIT_TIMED_OUT = "gpu.wait_timed_out"
+    );
+    t3dd_base::error_code!(
+        /// A rank of queue the device has not. What to do: name a queue of the device
+        /// (`gpu.queue.list`).
+        pub UNKNOWN_QUEUE = "gpu.unknown_queue"
+    );
+    t3dd_base::error_code!(
+        /// A wait for a value not submitted yet on its queue: it would never come. What to do:
+        /// wait for a value the queue was given (`gpu.queue.list` says the last).
+        pub WAIT_NOT_SUBMITTED = "gpu.wait_not_submitted"
+    );
 
     /// Every code of this list, in the order above.
     pub static ALL: &[&ErrorCode] = &[
@@ -230,6 +258,11 @@ pub mod codes {
         &KEPT_TAPE_WRITES_READBACK,
         &POOL_EXHAUSTED,
         &KEPT_TAPE_NAMES_UPLOAD_RING,
+        &WAIT_IN_FRAME,
+        &BACKGROUND_IN_FRAME,
+        &WAIT_TIMED_OUT,
+        &UNKNOWN_QUEUE,
+        &WAIT_NOT_SUBMITTED,
     ];
 }
 
@@ -396,6 +429,35 @@ pub enum GpuError {
     },
     /// `gpu.kept_tape_names_upload_ring`: a tape that reads the upload ring, never kept.
     KeptTapeNamesUploadRing,
+    /// `gpu.wait_in_frame`: a wait for the card asked on a thread of the image.
+    WaitInFrame {
+        /// What the thread is to the image.
+        thread: &'static str,
+    },
+    /// `gpu.background_in_frame`: a submission outside an image asked on a thread of the image.
+    BackgroundInFrame {
+        /// What the thread is to the image.
+        thread: &'static str,
+    },
+    /// `gpu.wait_timed_out`: the value waited for is not reached at the deadline.
+    WaitTimedOut {
+        /// The value waited for.
+        value: u64,
+        /// The value the queue reached at the deadline.
+        reached: u64,
+    },
+    /// `gpu.unknown_queue`: a rank of queue the device has not.
+    UnknownQueue {
+        /// The rank given.
+        queue: u32,
+    },
+    /// `gpu.wait_not_submitted`: a wait for a value not submitted yet on its queue.
+    WaitNotSubmitted {
+        /// The value waited for.
+        value: u64,
+        /// The last value submitted on the queue.
+        submitted: u64,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -432,6 +494,11 @@ impl HasErrorCode for GpuError {
             Self::KeptTapeWritesReadback => codes::KEPT_TAPE_WRITES_READBACK,
             Self::PoolExhausted { .. } => codes::POOL_EXHAUSTED,
             Self::KeptTapeNamesUploadRing => codes::KEPT_TAPE_NAMES_UPLOAD_RING,
+            Self::WaitInFrame { .. } => codes::WAIT_IN_FRAME,
+            Self::BackgroundInFrame { .. } => codes::BACKGROUND_IN_FRAME,
+            Self::WaitTimedOut { .. } => codes::WAIT_TIMED_OUT,
+            Self::UnknownQueue { .. } => codes::UNKNOWN_QUEUE,
+            Self::WaitNotSubmitted { .. } => codes::WAIT_NOT_SUBMITTED,
         }
     }
 }
@@ -568,6 +635,26 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: a tape that reads the upload ring is never kept; send the lasting bytes once into a buffer of your own and keep the tape that reads it"
             ),
+            Self::WaitInFrame { thread } => write!(
+                f,
+                "{code}: a GPU wait asked on {thread}; ask it from a background job or a tool"
+            ),
+            Self::BackgroundInFrame { thread } => write!(
+                f,
+                "{code}: a submission outside an image asked on {thread}; make it from a background job or a tool"
+            ),
+            Self::WaitTimedOut { value, reached } => write!(
+                f,
+                "{code}: the value {value} is not reached at the deadline ({reached} reached); not a hang, which gpu.watch.hang_ms says; wait again, or ask a longer delay, up to gpu.wait.max_ms"
+            ),
+            Self::UnknownQueue { queue } => write!(
+                f,
+                "{code}: the device has no queue of rank {queue}; name a queue of gpu.queue.list"
+            ),
+            Self::WaitNotSubmitted { value, submitted } => write!(
+                f,
+                "{code}: the value {value} is not submitted on its queue (the last is {submitted}); it would never come"
+            ),
         }
     }
 }
@@ -652,6 +739,21 @@ mod tests {
                 size: 3,
             },
             GpuError::KeptTapeNamesUploadRing,
+            GpuError::WaitInFrame {
+                thread: "a frame worker",
+            },
+            GpuError::BackgroundInFrame {
+                thread: "the conductor",
+            },
+            GpuError::WaitTimedOut {
+                value: 4,
+                reached: 3,
+            },
+            GpuError::UnknownQueue { queue: 9 },
+            GpuError::WaitNotSubmitted {
+                value: 5,
+                submitted: 4,
+            },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {

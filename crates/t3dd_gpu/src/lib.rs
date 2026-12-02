@@ -135,7 +135,9 @@ pub use settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
     PUSH_DATA_BYTES, PUSH_DATA_DEFAULT, PoolCounts, TapeOptions, TapeSizes,
 };
-pub use settings::watch::{GpuDeviceSettings, GpuReadbackSettings, GpuWatchSettings, WatchOptions};
+pub use settings::watch::{
+    GpuDeviceSettings, GpuReadbackSettings, GpuWaitSettings, GpuWatchSettings, WatchOptions,
+};
 pub use submit::SubmitTask;
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
 pub use tape::cut::{AccessMask, Layout, StageMask, SubresourceRange, SyncCut, read_cuts};
