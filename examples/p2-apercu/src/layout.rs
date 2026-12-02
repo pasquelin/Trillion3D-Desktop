@@ -61,12 +61,18 @@ impl Frame {
         let width = self.width.min(first.width);
         let height = self.height.min(first.height);
         Self {
-            x: self.x.clamp(first.x, first.x + first.width - width),
-            y: self.y.clamp(first.y, first.y + first.height - height),
+            x: within(self.x, first.x, first.x + first.width - width),
+            y: within(self.y, first.y, first.y + first.height - height),
             width,
             height,
         }
     }
+}
+
+/// `value` brought between `low` and `high`, `low` winning should the two cross: a frame as wide
+/// as its screen may find its last place a hair before its first, the sum rounded.
+fn within(value: f64, low: f64, high: f64) -> f64 {
+    value.min(high).max(low)
 }
 
 /// The panels in the order of the rails at the opening: the left column's, the right column's,
@@ -593,6 +599,19 @@ mod tests {
         assert_eq!(huge.on_screens(&screens, 40.0), main);
         // No screen known: it stays.
         assert_eq!(gone.on_screens(&[], 40.0), gone);
+        // As wide as a screen whose start and width add up rounded, a hair short: onto its start.
+        let scaled = Frame {
+            x: 2560.0,
+            y: 0.0,
+            width: 2_090.803_177_119_331_4,
+            height: 900.0,
+        };
+        assert!(scaled.x + scaled.width - scaled.width < scaled.x);
+        let wide = Frame {
+            x: -5000.0,
+            ..scaled
+        };
+        assert_eq!(wide.on_screens(&[scaled], 40.0), scaled);
     }
 
     #[test]
