@@ -848,7 +848,8 @@ impl Scheduler {
         } else {
             // Not waited for, the spinning may be calibrated now between two workers of frame:
             // the loop of the probe is calibrated after it, by one of them at rest, never with
-            // it, nor on this thread.
+            // it, nor on this thread. The probe off, nothing is asked: a probe turned on later
+            // is calibrated by the settings that turn it on.
             shared.throttle.ask_length();
         }
         shared.throttle.refresh_factor(shared);

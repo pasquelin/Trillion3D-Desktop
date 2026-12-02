@@ -197,7 +197,9 @@ it at start; you can give it yourself in the settings file of a platform,
 for instance, on Apple systems, a process kept on the slow cores from its launch looks like
 a healthy one.
 
-The probe costs nothing when it is off: `task.throttle.probe = "off"`. Setting
+The probe costs nothing when it is off: `task.throttle.probe = "off"`. Turned on later, it
+calibrates its loop as the setting is applied, off the frame — or, while the scheduler still
+calibrates its spinning at start, at the first rest of a frame worker after it. Setting
 `task.throttle.slowdown_factor` or `task.throttle.release_factor` to an empty value blocks
 it too, and `task.topology.get` says `value_posed_empty`: no rule gives it a number back. An
 empty `task.throttle.level_ratio` blocks it the same way, unless you set a slowdown factor
