@@ -366,6 +366,8 @@ trait BarFrames {
     /// The width of the window: where the margin is counted from in a language written from right
     /// to left.
     fn window_width(&self) -> f64;
+    /// The height of the window: the container never grows past it.
+    fn window_height(&self) -> f64;
     /// The frame of the container.
     fn bar(&self) -> Rect;
     /// The frames of close, minimize and zoom.
@@ -407,8 +409,10 @@ fn read_place(bar: &Rect, buttons: &[Rect; BUTTONS], side: Side) -> BarPlace {
     }
 }
 
-/// The target of `row`: the container grown to the row if it is lower (its top the window's),
-/// each button centred in the row, the first at the margin, the others at the gaps read.
+/// The target of `row`: the container grown to the row if it is lower (its top the window's), but
+/// never past the window's height; each button centred in the row, the first at the margin, the
+/// others at the gaps read. The window never refuses a row: a button whose place falls outside the
+/// window is cut by it, as the header is.
 #[cfg(target_os = "macos")]
 fn target_place(
     bar: &Rect,
@@ -416,6 +420,7 @@ fn target_place(
     side: Side,
     row: &ButtonRow,
     window_width: f64,
+    window_height: f64,
 ) -> BarPlace {
     let read = read_place(bar, buttons, side);
     let first = match side {
@@ -423,7 +428,9 @@ fn target_place(
         Side::Right => row.left_pt - (window_width - bar.right()),
     };
     let mut target = read;
-    target.height = bar.height.max(row.top_pt + row.height_pt);
+    target.height = bar
+        .height
+        .max((row.top_pt + row.height_pt).min(window_height));
     for (offset, (button, was)) in target
         .offsets
         .iter_mut()
@@ -569,7 +576,14 @@ fn place_on<F: BarFrames>(frames: &mut F, row: &ButtonRow) -> Answer<F::Bar> {
     let bar = frames.bar();
     let buttons = frames.buttons();
     let side = side_of(&buttons);
-    let target = target_place(&bar, &buttons, side, row, frames.window_width());
+    let target = target_place(
+        &bar,
+        &buttons,
+        side,
+        row,
+        frames.window_width(),
+        frames.window_height(),
+    );
     move_to(frames, &bar, &buttons, &target, row.tolerance_pt)
 }
 
@@ -718,6 +732,10 @@ impl BarFrames for TitleBar {
         self.window_size.width
     }
 
+    fn window_height(&self) -> f64 {
+        self.window_size.height
+    }
+
     fn bar(&self) -> Rect {
         self.top_left(self.container.frame())
     }
@@ -861,8 +879,9 @@ mod tests {
     mod on_a_double {
         use super::super::*;
 
-        /// The width of the window of the double, in points.
+        /// The width and the height of the window of the double, in points.
         const WIDTH: f64 = 800.0;
+        const HEIGHT: f64 = 500.0;
 
         /// The tolerance of the tests, in points.
         const TOLERANCE: f64 = 0.5;
@@ -916,6 +935,7 @@ mod tests {
         /// count of writes, it lays the bar and the buttons out itself, as AppKit may.
         struct Double {
             width: f64,
+            height: f64,
             bar: Rect,
             buttons: [Rect; BUTTONS],
             bar_id: u32,
@@ -928,6 +948,7 @@ mod tests {
             fn new(side: Side) -> Self {
                 Double {
                     width: WIDTH,
+                    height: HEIGHT,
                     bar: SYSTEM_BAR,
                     buttons: system_buttons(&SYSTEM_BAR, side),
                     bar_id: 1,
@@ -953,6 +974,10 @@ mod tests {
 
             fn window_width(&self) -> f64 {
                 self.width
+            }
+
+            fn window_height(&self) -> f64 {
+                self.height
             }
 
             fn bar(&self) -> Rect {
@@ -1054,6 +1079,49 @@ mod tests {
                     group_of(&double.buttons),
                     "{side:?}: the group read back"
                 );
+            }
+        }
+
+        /// A row whose bottom passes the bottom of the window, then a margin larger than its width:
+        /// neither is refused, both are placed; the container never grows past the window, the
+        /// buttons stay on the row. Red if a row is refused or not `Placed`, if the container is
+        /// written higher than the window, or if a button is off its place in the row.
+        #[test]
+        fn row_outside_the_window_is_placed_not_refused() {
+            let rows = [
+                ButtonRow {
+                    top_pt: HEIGHT - 20.0,
+                    ..ROW
+                },
+                ButtonRow {
+                    left_pt: WIDTH + 100.0,
+                    ..ROW
+                },
+            ];
+            for row in rows {
+                assert_eq!(check_row(&row), Ok(()), "{row:?} refused");
+                let mut double = Double::new(Side::Left);
+                let (_, moved, _) = placed(place_on(&mut double, &row));
+                assert!(moved, "{row:?}: the placement wrote nothing");
+                let wanted = (row.top_pt + row.height_pt).min(HEIGHT);
+                assert_near(double.bar.height, wanted, "the container's height");
+                for write in &double.writes {
+                    if let Write::Bar(frame) = write {
+                        assert!(
+                            frame.top + frame.height <= HEIGHT,
+                            "{row:?}: the container written past the window: {frame:?}"
+                        );
+                    }
+                }
+                let centre = row.top_pt + row.height_pt / 2.0;
+                for (index, button) in double.buttons.iter().enumerate() {
+                    assert_near(button.top + button.height / 2.0, centre, "centred");
+                    assert_near(
+                        button.left,
+                        row.left_pt + SYSTEM_ACROSS[index] - SYSTEM_ACROSS[0],
+                        "the margin and the gaps of the system",
+                    );
+                }
             }
         }
 
