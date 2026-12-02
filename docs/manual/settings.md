@@ -188,7 +188,10 @@ any source (`setting.set`, `setting.clear`, `setting.user.set`, `setting.user.cl
 `setting.platform.set`, `setting.platform.clear`), for a prefix or `all` that covers such a
 setting (the plan names the settings marked it covers: name the others, or give a narrower
 prefix, to leave them out), and for `setting.fact.simulate` or `setting.fact.clear` of a fact
-their defaults read. A dry run of such a call says, for each setting marked admin it covers,
+their defaults read. `setting.fact.clear` without names gives back every simulated fact, so it
+waits for a person whenever a setting marked admin has a default that reads a fact, whichever
+facts were simulated: name the facts to give back, and it waits only for those such a default
+reads. A dry run of such a call says, for each setting marked admin it covers,
 its value before and after (`name: before to after`, or `name: stays value`), whether the call
 writes it by name, clears it or moves the facts its default reads; nothing is written, and no
 person is asked for a dry run.
