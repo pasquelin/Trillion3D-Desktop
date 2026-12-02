@@ -640,6 +640,8 @@ struct Running {
     over_folders: bool,
     over_crumbs: bool,
     over_log_bar: bool,
+    /// Whether the pointer was over the chooser of the project.
+    over_project: bool,
     /// The piece of the documents the pointer was over: their band of tabs, or the welcome.
     over_documents: Option<Hit>,
     /// The line of a vector the pointer was over, by its place.
@@ -648,8 +650,8 @@ struct Running {
     /// scroll), and when the bars shown by a scroll are due to hide, if any are.
     started: Instant,
     bars_due: Option<Instant>,
-    /// When a list of a bar of tools waits for the clock, if one waits: the submenu the pointer
-    /// rests on to open, or the list the pointer left to close.
+    /// When a menu of a button waits for the clock, if one waits: the submenu the pointer rests
+    /// on to open, or the menu the pointer left to close.
     menu_due: Option<Instant>,
     gesture: Option<(EntityHandle, Vec3, Vec3)>,
     /// Whether the main button of the mouse is down.
@@ -1850,8 +1852,24 @@ impl Running {
     /// Gives `event`, in the pixels of the surface of `level` open, to the control that opened
     /// it, and plays what it asks.
     fn give_surface(&mut self, level: widgets::Level, event: widgets::Event<'_>) {
+        // The clock first: a submenu the pointer asks waits from now, a menu the pointer left
+        // closes from now.
+        self.clock_menus();
         let host = self.host(level);
         let (size, owner, host_placed) = (host.size(), host.owner(), host.placed());
+        // A menu of a button hears where the pointer is over the window of its surface, in the
+        // pixels of the main window: it stays while the pointer is on it or on its way to it.
+        if let (Some(owner), widgets::Event::Move(point, _), Some(placed)) =
+            (owner, event, host_placed)
+        {
+            let at = (point.0 + placed.x as f32, point.1 + placed.y as f32);
+            let grace = self.inputs.look.menu_grace;
+            self.visit_menus(Some(owner), &mut |menu| {
+                if menu.is_open() {
+                    menu.pointer_on_surface((level, placed), Some(at), grace);
+                }
+            });
+        }
         let setup = (&self.text, &self.inputs.look);
         match owner {
             Some(Owner::Settings) => {
@@ -1905,23 +1923,10 @@ impl Running {
             Some(Owner::Tools(bar)) => {
                 let state = (view_tools::Held::of(&self.session.editor), self.language);
                 let look = self.inputs.look;
-                // The clock first: a submenu the pointer asks waits from now, a list the pointer
-                // left closes from now.
-                let tick = self.tick();
-                self.tools
-                    .event_surface(bar, (level, tick), &look, (state, size));
-                // Where the pointer is over the window of the surface, in the pixels of the main
-                // window: the list stays while it is on it or on its way to it.
-                if let (widgets::Event::Move(point, _), Some(placed)) = (event, host_placed) {
-                    let at = (point.0 + placed.x as f32, point.1 + placed.y as f32);
-                    self.tools
-                        .pointer_on_surface(bar, (level, placed), Some(at), &look);
-                }
                 let ask = self
                     .tools
                     .event_surface(bar, (level, event), &look, (state, size));
                 self.play_tools(ask);
-                self.follow_menu_due();
             }
             Some(Owner::Project) => {
                 let (lines, count) = shell::project_lines(
@@ -2387,22 +2392,28 @@ impl Running {
     }
 
     /// Gives `event` to the chooser of the project at `rect`: its menu opens in a window of its
-    /// own; a line chosen plays its command. The focus goes back at the release when no menu is
-    /// open, so that the keys of the editor play again.
+    /// own as the pointer comes over it, or at a click; a line chosen plays its command. The focus
+    /// goes back at the release when no menu was asked, so that the keys of the editor play again
+    /// (a menu the pointer opened in passing takes none).
     fn give_project(&mut self, event: widgets::Event<'_>, rect: widgets::Rect) -> bool {
         let (lines, count) = shell::project_lines(
             self.language,
             (&self.project.name, &self.inputs.recent_projects),
         );
+        let grace = self.inputs.look.menu_grace;
         let menu = &mut self.inputs.project_menu;
-        let was_open = menu.is_open();
-        let intent = menu.event_button(event, rect, &lines[..count]);
-        let open = menu.is_open();
-        self.take_project(intent);
-        if !open && matches!(event, widgets::Event::Up(..)) {
+        let (was_asked, before) = (menu.asked(), *menu);
+        let intent = menu.event_hover(event, rect, &lines[..count], grace);
+        let (asked, changed) = (menu.asked(), *menu != before);
+        // Drawn again only when what it shows changed: a pointer moving over it at rest repaints
+        // nothing.
+        if changed || intent != Intent::None {
+            self.take_project(intent);
+        }
+        if !asked && matches!(event, widgets::Event::Up(..)) {
             self.focus = None;
         }
-        was_open || open || event.is_pointer()
+        was_asked || asked || event.is_pointer()
     }
 
     /// What the menu of the chooser of the project meant: a line chosen plays its command, or
@@ -2702,12 +2713,9 @@ impl Running {
         let state = (view_tools::Held::of(&self.session.editor), self.language);
         let setup = (&self.text, &self.inputs.look);
         let was_asked = self.tools.asked(bar);
-        let tick = self.tick();
-        let _ = self.tools.event(bar, tick, setup, state);
         let ask = self.tools.event(bar, event, setup, state);
         let asked = self.tools.asked(bar);
         self.play_tools(ask);
-        self.follow_menu_due();
         if !asked && matches!(event, widgets::Event::Up(..)) {
             self.focus = None;
         }
@@ -2715,14 +2723,63 @@ impl Running {
         was_asked || asked || event.is_pointer()
     }
 
-    /// When a list of a bar of tools waits for the clock next (a submenu to open, a list the
-    /// pointer left to close): the loop wakes then.
+    /// When a menu of a button waits for the clock next (a submenu to open, a menu the pointer
+    /// left to close): the loop wakes then.
     fn follow_menu_due(&mut self) {
-        let due = view_tools::Bar::ALL
-            .into_iter()
-            .filter_map(|bar| self.tools.due(bar))
-            .min();
+        let mut due = None;
+        self.visit_menus(None, &mut |menu| {
+            due = [due, menu.due()].into_iter().flatten().min();
+        });
         self.menu_due = due.map(|due| self.started + Duration::from_millis(due));
+    }
+
+    /// Visits each menu of a button of the main window, or those of `only`: the bars of tools
+    /// over the view, the bar of the log, the bars of the collections, the overflow of the tabs,
+    /// the chooser of the project. The one place the window reaches them all: the clock, the
+    /// pointer over the window of a surface, the one menu kept open.
+    fn visit_menus(
+        &mut self,
+        only: Option<Owner>,
+        visit: &mut dyn FnMut(&mut widgets::MenuButton),
+    ) {
+        let wanted = |owner: Owner| only.is_none_or(|only| only == owner);
+        for bar in view_tools::Bar::ALL {
+            if wanted(Owner::Tools(bar)) {
+                self.tools.menus_mut(bar).for_each(&mut *visit);
+            }
+        }
+        if wanted(Owner::LogBar) {
+            self.inputs.log_bar.menus_mut().for_each(&mut *visit);
+        }
+        for (place, bar) in (0..).zip(self.inputs.bars.iter_mut()) {
+            if wanted(Owner::Bar(place)) {
+                bar.menus_mut().for_each(&mut *visit);
+            }
+        }
+        if wanted(Owner::Tabs) {
+            visit(self.inputs.documents.menu_mut());
+        }
+        if wanted(Owner::Project) {
+            visit(&mut self.inputs.project_menu);
+        }
+    }
+
+    /// Gives the clock to each menu of a button, before an event of the pointer: a menu whose
+    /// instant came closes, or opens the submenu the pointer rested on; one the pointer leaves
+    /// closes from now.
+    fn clock_menus(&mut self) {
+        let now = self.now_ms();
+        self.visit_menus(None, &mut |menu| {
+            let _ = menu.tick(now);
+        });
+    }
+
+    /// One menu of a button open at a time, as one surface shows it: the one opened last closes
+    /// the others at once (one the keys walk stays, and the others close).
+    fn one_menu(&mut self) {
+        let mut one = widgets::OneMenu::default();
+        self.visit_menus(None, &mut |menu| one.see(menu));
+        self.visit_menus(None, &mut |menu| one.keep(menu));
     }
 
     /// The middle of the item `index` of the bar `bar`, where the bar lays it (the self-test).
@@ -4024,21 +4081,16 @@ impl Running {
         }
     }
 
-    /// When a list of a bar of tools waits for the clock and its instant came: the clock is given
-    /// to the bars, whose list the pointer left closes, and to the list open, which opens the
-    /// submenu the pointer rested on (or closes the one open); the surfaces follow it after.
+    /// Each turn of the loop, before the surfaces follow the controls: when a menu of a button
+    /// waits for the clock and its instant came, the clock is given to the menus (the one the
+    /// pointer left closes, the list open opens the submenu the pointer rested on, or closes the
+    /// one open); then one menu stays open, and the loop learns when to wake next.
     fn menu_turn(&mut self, now: Instant) {
-        if self.menu_due.is_none_or(|due| due > now) {
-            return;
+        if self.menu_due.is_some_and(|due| due <= now) {
+            self.give_surface(widgets::Level::List, self.tick());
+            self.layer_stale = true;
         }
-        self.menu_due = None;
-        let tick = self.tick();
-        let state = (view_tools::Held::of(&self.session.editor), self.language);
-        let setup = (&self.text, &self.inputs.look);
-        for bar in view_tools::Bar::ALL {
-            let _ = self.tools.event(bar, tick, setup, state);
-        }
-        self.give_surface(widgets::Level::List, tick);
+        self.one_menu();
         self.follow_menu_due();
     }
 
@@ -4135,6 +4187,11 @@ impl Running {
         if std::mem::take(&mut self.over_log_bar) {
             self.give_log_bar(lost);
         }
+        if std::mem::take(&mut self.over_project)
+            && let Some(rect) = self.ui.rect_of(Hit::Project)
+        {
+            self.give_project(lost, rect.control());
+        }
         if let Some(hit) = self.over_documents.take() {
             let rect = self.ui.rect_of(hit).unwrap_or_default().control();
             let setup = (&self.text, &self.inputs.look);
@@ -4154,13 +4211,8 @@ impl Running {
         if let Some(bar) = self.over_tools.take() {
             let state = (view_tools::Held::of(&self.session.editor), self.language);
             let setup = (&self.text, &self.inputs.look);
-            // The clock first: a list the pointer leaves for its own window closes from now
-            // unless the pointer comes onto it.
-            let tick = self.tick();
-            let _ = self.tools.event(bar, tick, setup, state);
             let _ = self.tools.event(bar, lost, setup, state);
             self.tool_tip = None;
-            self.follow_menu_due();
         }
         self.light_axis(None);
         self.layer_stale = true;
@@ -4688,6 +4740,7 @@ impl App {
             over_tools: None,
             over_bar: None,
             over_log_bar: false,
+            over_project: false,
             over_documents: None,
             over_vector: None,
             started: Instant::now(),
@@ -5085,6 +5138,8 @@ impl App {
             return;
         };
         running.cursor = cursor;
+        // The clock first: a menu the pointer leaves closes from now.
+        running.clock_menus();
         match (running.drag, cursor) {
             (Some(Drag::Camera(from)), Some(at)) => {
                 let (across, up) = space::drag_turn(from, at, running.scale());
@@ -5170,6 +5225,17 @@ impl App {
                     let mods = mods_of(running.modifiers);
                     running.give_log_bar(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
                 }
+                // The chooser of the project, the same: its menu opens as the pointer comes over
+                // it.
+                let over = running.ui.at(at) == Some(Hit::Project);
+                if (over || running.over_project)
+                    && let Some(rect) = running.ui.rect_of(Hit::Project)
+                {
+                    running.over_project = over;
+                    let mods = mods_of(running.modifiers);
+                    let event = widgets::Event::Move((at.0 as f32, at.1 as f32), mods);
+                    running.give_project(event, rect.control());
+                }
                 // The band of the tabs (the close of the tab under the pointer) and the welcome
                 // (the tile and the button under it), the same.
                 let documents = match running.ui.at(at) {
@@ -5214,7 +5280,6 @@ impl App {
                     _ => None,
                 };
                 let point = (at.0 as f32, at.1 as f32);
-                // The clock first: a list the pointer leaves closes from now.
                 let heard = view_tools::Bar::ALL
                     .into_iter()
                     .filter(|bar| [running.over_tools, tools].contains(&Some(*bar)));
@@ -5225,15 +5290,12 @@ impl App {
                         running.language,
                     );
                     let setup = (&running.text, &running.inputs.look);
-                    let tick = running.tick();
-                    let _ = running.tools.event(bar, tick, setup, state);
                     let _ =
                         running
                             .tools
                             .event(bar, widgets::Event::Move(point, mods), setup, state);
                     running.woken = true;
                 }
-                running.follow_menu_due();
                 running.over_tools = tools;
                 // The handle of the entity chosen under the pointer is lit.
                 running.light_axis(Some(at));
@@ -5651,9 +5713,9 @@ impl App {
             }
             WindowEvent::CursorLeft { .. } => {
                 running.host(level).pointer_at(None);
-                // A list of a bar of tools hears the pointer gone from its window: it closes
-                // unless the pointer is on its button or its submenu.
-                if matches!(running.host(level).owner(), Some(Owner::Tools(_))) {
+                // A menu of a button hears the pointer gone from its window: it closes unless the
+                // pointer is on its button or its submenu.
+                if running.host(level).owner().is_some_and(Owner::of_button) {
                     running.give_surface(level, widgets::pointer_gone(mods));
                 }
             }

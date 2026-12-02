@@ -311,12 +311,13 @@ impl LogBar {
                 facet,
                 all: words.all,
             };
-            match menu.event_button(event, parts.menus[index], &lines) {
+            match menu.event_hover(event, parts.menus[index], &lines, look.menu_grace) {
                 Intent::Chosen(line) => return LogIntent::Filtered(index, lines.chosen(line)),
                 Intent::None => {}
                 _ => return LogIntent::None,
             }
-            if menu.is_open() {
+            // A menu asked keeps what it takes; the pointer moves on to the other parts.
+            if menu.asked() && !matches!(event, Event::Move(..)) {
                 return LogIntent::None;
             }
         }
@@ -352,6 +353,11 @@ impl LogBar {
         }
         self.search
             .draw(canvas, text, look, parts.search, words.search);
+    }
+
+    /// Its menus: what the window gives the clock to, and the pointer over their surface.
+    pub(crate) fn menus_mut(&mut self) -> impl Iterator<Item = &mut MenuButton> {
+        self.menus.iter_mut()
     }
 
     /// The menu open, if one is: its family.
@@ -470,6 +476,41 @@ mod tests {
         let mut out = String::new();
         LogBar::summarise(&mut out, &levels(chosen), &WORDS);
         out
+    }
+
+    #[test]
+    fn a_menu_of_filters_opens_as_the_pointer_comes_over_its_button_and_a_click_asks_it() {
+        use super::super::test_kit::{NONE, center, click};
+        let (text, look) = (text(1.0), Look::chart(1.0));
+        let facets = [levels(0), levels(0)];
+        let rect = Rect::new(10, 0, 1000, 40);
+        let mut bar = LogBar::new(64);
+        let parts = bar.parts((&text, &look), rect, (&facets, &WORDS));
+        let play = |bar: &mut LogBar, event| {
+            bar.event_seen(event, (&text, &look), rect, (&facets, &WORDS))
+        };
+        let opened = |bar: &LogBar| {
+            bar.surface((&text, &look), (&facets, &WORDS))
+                .map(|surface| surface.anchor)
+        };
+        play(&mut bar, Event::Move(center(parts.menus[1]), NONE));
+        assert_eq!(
+            opened(&bar),
+            Some(parts.menus[1]),
+            "the menu of the button under the pointer, with no click"
+        );
+        assert!(bar.menus.iter().all(|menu| !menu.asked()));
+        // Crossed by the pointer, it leaves the keys to the search.
+        for event in click(center(parts.search)) {
+            play(&mut bar, event);
+        }
+        assert_eq!(opened(&bar), None, "a press away closes it");
+        play(&mut bar, Event::Move(center(parts.menus[0]), NONE));
+        for event in click(center(parts.menus[0])) {
+            play(&mut bar, event);
+        }
+        assert_eq!(opened(&bar), Some(parts.menus[0]));
+        assert!(bar.menus[0].asked(), "a click asks it and keeps it open");
     }
 
     #[test]

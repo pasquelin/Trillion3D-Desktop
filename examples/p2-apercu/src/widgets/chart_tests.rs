@@ -775,6 +775,31 @@ fn tabs_that_do_not_fit_stay_in_their_band_the_chosen_shown_the_rest_in_the_menu
 }
 
 #[test]
+fn the_menu_of_the_overflow_of_the_tabs_opens_as_the_pointer_comes_over_its_button() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let band = Rect::new(0, 0, 150, look.tab_band);
+    let mut strip = TabStrip::default();
+    let play = |strip: &mut TabStrip, event| strip.event(event, (&text, &look), band, (&TABS, 2));
+    let side = look.control_inline;
+    let button = (
+        (band.right() - look.tab_margin.1 - side / 2) as f32,
+        (band.h / 2) as f32,
+    );
+    let _ = strip.menu_mut().tick(1000);
+    play(&mut strip, Event::Move(button, NONE));
+    assert!(
+        strip.surface((&text, &look), (&TABS, 2)).is_some(),
+        "open with no click"
+    );
+    // The pointer off the button and not on the menu: it closes a moment after.
+    play(&mut strip, Event::Move((10.0, 10.0), NONE));
+    let grace = look.menu_grace;
+    assert_eq!(strip.menu_mut().due(), Some(1000 + grace));
+    assert_eq!(strip.menu_mut().tick(1000 + grace), Intent::Closed);
+    assert!(strip.surface((&text, &look), (&TABS, 2)).is_none());
+}
+
+#[test]
 fn the_pointer_is_the_hand_over_a_tab_and_the_open_hand_over_the_empty_band() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let band = Rect::new(0, 0, 900, look.title_bar);
@@ -2111,6 +2136,12 @@ fn a_menu_the_pointer_opened_stays_on_the_way_to_it_and_closes_a_moment_after_th
     let anchor = surface.anchor;
     assert!(placed.x > anchor.right(), "at the right of the column");
     let grace = look.menu_grace;
+    // Where the window says the pointer is over the window of the surface: to the menu open.
+    let on_surface = |bar: &mut Toolbar, point| {
+        for menu in bar.menus_mut().filter(|menu| menu.is_open()) {
+            menu.pointer_on_surface((Level::List, placed), Some(point), grace);
+        }
+    };
     // The pointer leaves the main window for the window of the menu: no list is lit there yet.
     play(&mut bar, Event::Tick(1010));
     play(&mut bar, pointer_gone(NONE));
@@ -2118,10 +2149,10 @@ fn a_menu_the_pointer_opened_stays_on_the_way_to_it_and_closes_a_moment_after_th
     // Over the gap between the button and the menu, in the margin of the shadow of its window.
     let gap = ((anchor.right() + placed.x) as f32 / 2.0, tool.1);
     play(&mut bar, Event::Tick(1012));
-    bar.pointer_on_surface((Level::List, placed), Some(gap), &look);
+    on_surface(&mut bar, gap);
     assert_eq!(bar.due(), None, "on its way to the menu it stays");
     let on_menu = ((placed.x + 10) as f32, (placed.y + 10) as f32);
-    bar.pointer_on_surface((Level::List, placed), Some(on_menu), &look);
+    on_surface(&mut bar, on_menu);
     play(&mut bar, Event::Tick(5000));
     assert!(
         bar.surface(list, (&text, &look), &items).is_some(),
@@ -2129,7 +2160,7 @@ fn a_menu_the_pointer_opened_stays_on_the_way_to_it_and_closes_a_moment_after_th
     );
     // The pointer in the margin of the shadow under the menu: off it.
     let under = (on_menu.0, (placed.bottom() + 4) as f32);
-    bar.pointer_on_surface((Level::List, placed), Some(under), &look);
+    on_surface(&mut bar, under);
     assert_eq!(bar.due(), Some(5000 + grace));
     assert_eq!(
         play(&mut bar, Event::Tick(5000 + grace - 1)),

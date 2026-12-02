@@ -51,6 +51,18 @@ pub(crate) enum Owner {
     Tip,
 }
 
+impl Owner {
+    /// Whether it is the menu of a button (of a bar of tools, of the bar of the log, of a bar of
+    /// a collection, of the overflow of the tabs, of the chooser of the project): it hears where
+    /// the pointer is over its window.
+    pub(crate) fn of_button(self) -> bool {
+        matches!(
+            self,
+            Self::Tools(_) | Self::LogBar | Self::Bar(_) | Self::Tabs | Self::Project
+        )
+    }
+}
+
 /// A surface shown: whose it is, the window it opened from, and where it lies, in the pixels of
 /// that window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

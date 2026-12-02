@@ -281,9 +281,15 @@ impl TabStrip {
         let lay = Self::lay(text, look, band, (tabs, chosen));
         let lines = TabLines { tabs, chosen };
         match lay.overflow {
-            Some(button) => match self.more.event_button(event, button, &lines) {
+            Some(button) => match self
+                .more
+                .event_hover(event, button, &lines, look.menu_grace)
+            {
                 Intent::Chosen(index) => return TabIntent::Choose(index),
-                _ if self.more.is_open() => return TabIntent::None,
+                // Asked, it keeps what it takes; the pointer moves on to the tabs.
+                _ if self.more.asked() && !matches!(event, Event::Move(..)) => {
+                    return TabIntent::None;
+                }
                 _ => {}
             },
             // All fit again: its menu has no button left to close it.
@@ -320,6 +326,12 @@ impl TabStrip {
             }
             _ => TabIntent::None,
         }
+    }
+
+    /// The menu of its overflow: what the window gives the clock to, and the pointer over its
+    /// surface.
+    pub(crate) fn menu_mut(&mut self) -> &mut MenuButton {
+        &mut self.more
     }
 
     /// What the open menu of its overflow (every tab, the one chosen ticked) opens over the

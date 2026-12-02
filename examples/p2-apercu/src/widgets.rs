@@ -45,7 +45,7 @@
 //! | `RadioList` | a question of a window: one answer out of a column of rounds, each with what it does under it | `event` → `Chosen`; `height`, `cursor_at` |
 //! | `BrowserBar` | the bar of a collection: the caller's tools, search, order, icons, list, tile size, « ⋯ » where each folds at its rank | `event_bar` → `BarIntent`; its menus: `surface`, `event_surface`, `draw_surface`; `search_tip_at` |
 //! | `ModelChoice` (with `Models`) | the model in use, and the list that floats to change it | `event_field` → `ModelIntent`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
-//! | `MenuButton` | a button that opens a menu | `event_button` → `Opened`, `Chosen`; its menu: `surface`, `event_surface`, `draw_surface` |
+//! | `MenuButton`, `OneMenu` | a button that opens a menu; the one menu of buttons a window keeps open | `event_button` (a click opens it), `event_hover` (the pointer over it opens it) → `Opened`, `Chosen`; its menu: `surface`, `event_surface`, `draw_surface`; `OneMenu::see`, `OneMenu::keep` |
 //! | `DialogWords` | what an alert of the system says: its title, its message, its buttons | given to the system's alert |
 //! | `Shelves` (with `Catalog`) | things to add by category: a search, the list of categories at its end, sections, lines, greyed lines | `event_listed` → `ShelfIntent` (`None` when nothing seen changed, `Changed` to draw again); `draw_listed`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
@@ -162,7 +162,7 @@ pub(crate) use marks::{
     Glyph, Ground, Rule, Tagged, Words, draw_page_title, draw_value, page_title_height,
 };
 pub(crate) use menu::{Level, Menu, MenuEntry, MenuItem};
-pub(crate) use menu_button::MenuButton;
+pub(crate) use menu_button::{MenuButton, OneMenu};
 pub(crate) use model::{ModelChoice, ModelIntent, Models};
 pub(crate) use module_line::{ModuleLine, ModuleWords};
 pub(crate) use name::draw_unsaved_mark;

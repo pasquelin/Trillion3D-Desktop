@@ -1313,6 +1313,56 @@ fn a_bar_in_a_title_that_shows_one_way_folds_only_its_order() {
 }
 
 #[test]
+fn the_menu_of_what_folded_opens_as_the_pointer_comes_over_it_and_the_order_waits_for_a_click() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let both = (&text, &look);
+    let view = tree_view();
+    // On its own line: the order, a list, at the end.
+    let inline = (Rect::new(20, 6, 408, look.control), BarLay::Inline);
+    let Some(order) = BrowserBar::part_rect(both, inline, &view, BarPart::Order) else {
+        panic!("the order is shown");
+    };
+    let mut bar = BrowserBar::new(64);
+    let opened = |bar: &BrowserBar, lay| {
+        bar.surface(both, lay, (&view, &BAR_WORDS))
+            .map(|surface| surface.anchor)
+    };
+    play_bar(
+        &mut bar,
+        both,
+        inline,
+        &view,
+        &[Event::Move(center(order), NONE)],
+    );
+    assert_eq!(
+        opened(&bar, inline),
+        None,
+        "the order opens at a click only"
+    );
+    // In a title with room for its search only: « ⋯ ».
+    let (_, least) = look.header_search;
+    let header = (
+        Rect::new(0, 0, least + look.control, look.control),
+        BarLay::Header,
+    );
+    let Some(more) = BrowserBar::part_rect(both, header, &view, BarPart::More) else {
+        panic!("« ⋯ » is shown");
+    };
+    play_bar(
+        &mut bar,
+        both,
+        header,
+        &view,
+        &[Event::Move(center(more), NONE)],
+    );
+    assert_eq!(
+        opened(&bar, header),
+        Some(more),
+        "« ⋯ » opens with no click"
+    );
+}
+
+#[test]
 fn in_a_title_the_search_keeps_its_width() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let both = (&text, &look);

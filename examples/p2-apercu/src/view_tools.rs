@@ -22,8 +22,8 @@ use crate::session::Editor;
 use crate::text::Text;
 use crate::theme;
 use crate::widgets::{
-    Event, Lay, Level, Look, MenuEntry, MenuItem, Rect, Surface, Tool, ToolHost, ToolIntent,
-    ToolItem, ToolList, Toolbar, write_number,
+    Event, Lay, Level, Look, MenuButton, MenuEntry, MenuItem, Rect, Surface, Tool, ToolHost,
+    ToolIntent, ToolItem, ToolList, Toolbar, write_number,
 };
 
 /// The two bars: the column of tools, and the bar beside it.
@@ -605,6 +605,7 @@ impl ViewTools {
 
     /// The instant of the clock a submenu of the list open of the bar `bar` waited for opens at,
     /// if one waits.
+    #[cfg(test)]
     pub(crate) fn due(&self, bar: Bar) -> Option<u64> {
         self.bars[bar.index()].due()
     }
@@ -615,17 +616,10 @@ impl ViewTools {
         self.bars[bar.index()].asked()
     }
 
-    /// The pointer moved over the window of the surface of `level` of the list open of the bar
-    /// `bar`, which lies at `placed`, to `at` (none: off it), both in the pixels of the main
-    /// window.
-    pub(crate) fn pointer_on_surface(
-        &mut self,
-        bar: Bar,
-        (level, placed): (Level, Rect),
-        at: Option<(f32, f32)>,
-        look: &Look,
-    ) {
-        self.bars[bar.index()].pointer_on_surface((level, placed), at, look);
+    /// The buttons of the items of the bar `bar` and their lists: what the window gives the clock
+    /// to, and the pointer over the surface of the list open.
+    pub(crate) fn menus_mut(&mut self, bar: Bar) -> impl Iterator<Item = &mut MenuButton> {
+        self.bars[bar.index()].menus_mut()
     }
 
     /// The frame of the bar `bar` where it was last drawn, if it was.

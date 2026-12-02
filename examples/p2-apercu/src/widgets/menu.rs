@@ -825,7 +825,7 @@ impl Menu {
     }
 
     /// The time that passed is `now`: the submenu waited for opens when its instant came.
-    fn ticked(&mut self, now: u64) {
+    pub(super) fn ticked(&mut self, now: u64) {
         self.clock = now;
         if let Some((asked, due)) = self.wanted
             && due <= now

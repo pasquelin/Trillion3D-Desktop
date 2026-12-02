@@ -1101,3 +1101,102 @@ fn down_at(rect: Rect) -> Event<'static> {
     let [down, _] = click(center(rect));
     down
 }
+
+#[test]
+fn a_menu_that_follows_the_pointer_opens_over_its_button_and_closes_a_moment_after_it_left() {
+    // The chooser of the project, as every button whose menu the pointer opens.
+    let look = Look::chart(1.0);
+    let rect = Rect::new(20, 20, 120, look.control);
+    let grace = look.menu_grace;
+    let mut menu = MenuButton::default();
+    let hover = |menu: &mut MenuButton, event| menu.event_hover(event, rect, &ENTRIES, grace);
+    let _ = menu.tick(1000);
+    assert_eq!(
+        hover(&mut menu, Event::Move(center(rect), NONE)),
+        Intent::Opened,
+        "open with no click and no wait"
+    );
+    assert!(!menu.asked(), "crossed by the pointer, not asked");
+    assert_eq!(
+        hover(&mut menu, Event::Key(Key::Escape, NONE)),
+        Intent::None
+    );
+    assert!(menu.is_open(), "the keys go to the editor, not to it");
+    // The pointer leaves the window for the window of the menu.
+    let _ = menu.tick(1010);
+    hover(&mut menu, super::pointer_gone(NONE));
+    assert_eq!(menu.due(), Some(1010 + grace), "it waits to close");
+    assert_eq!(menu.tick(1010 + grace - 1), Intent::None);
+    assert_eq!(menu.tick(1010 + grace), Intent::Closed, "then it closes");
+    // Back over it: open again; a click asks it, which it keeps.
+    hover(&mut menu, Event::Move(center(rect), NONE));
+    for event in click(center(rect)) {
+        hover(&mut menu, event);
+    }
+    assert!(
+        menu.is_open() && menu.asked(),
+        "a click asks it and does not close it"
+    );
+    assert_eq!(
+        hover(&mut menu, Event::Key(Key::Escape, NONE)),
+        Intent::Closed,
+        "asked, it takes the keys"
+    );
+    // Crossed by the pointer, a press away closes it and plays where it falls.
+    hover(&mut menu, Event::Move(center(rect), NONE));
+    assert_eq!(
+        hover(&mut menu, Event::Down((400.0, 400.0), NONE)),
+        Intent::None
+    );
+    assert!(!menu.is_open());
+    // Greyed: nothing opens.
+    menu.button_mut().disabled = true;
+    hover(&mut menu, Event::Move((0.0, 0.0), NONE));
+    assert_eq!(
+        hover(&mut menu, Event::Move(center(rect), NONE)),
+        Intent::None
+    );
+    assert!(!menu.is_open());
+}
+
+#[test]
+fn of_two_menus_open_the_one_opened_last_stays_and_one_the_keys_walk_keeps_the_screen() {
+    let look = Look::chart(1.0);
+    let (first, second) = (
+        Rect::new(20, 20, 80, look.control),
+        Rect::new(200, 20, 80, look.control),
+    );
+    let grace = look.menu_grace;
+    let keep_one = |menus: &mut [MenuButton; 2]| {
+        let mut one = super::OneMenu::default();
+        menus.iter().for_each(|menu| one.see(menu));
+        menus.iter_mut().for_each(|menu| one.keep(menu));
+    };
+    let mut menus = [MenuButton::default(); 2];
+    let _ = menus[0].tick(1000);
+    menus[0].event_hover(Event::Move(center(first), NONE), first, &ENTRIES, grace);
+    // The pointer goes on to the second button: the first waits out its grace, the second opens.
+    for menu in &mut menus {
+        let _ = menu.tick(1020);
+    }
+    menus[0].event_hover(Event::Move(center(second), NONE), first, &ENTRIES, grace);
+    menus[1].event_hover(Event::Move(center(second), NONE), second, &ENTRIES, grace);
+    assert!(menus[0].is_open() && menus[1].is_open());
+    keep_one(&mut menus);
+    assert!(!menus[0].is_open(), "the first closes at once");
+    assert!(menus[1].is_open(), "the one opened last stays");
+    // The second walked by the keys: a menu the pointer opens elsewhere does not take its place.
+    for event in [
+        Event::Down(center(second), NONE),
+        Event::Key(Key::Down, NONE),
+    ] {
+        menus[1].event_hover(event, second, &ENTRIES, grace);
+    }
+    let _ = menus[0].tick(1040);
+    menus[0].event_hover(Event::Move(center(first), NONE), first, &ENTRIES, grace);
+    keep_one(&mut menus);
+    assert!(
+        !menus[0].is_open() && menus[1].is_open(),
+        "the keys keep theirs"
+    );
+}

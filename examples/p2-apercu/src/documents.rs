@@ -178,6 +178,12 @@ impl Documents {
         TabStrip::tab_rect(setup, band, (&tabs[..count], self.chosen), self.chosen)?.1
     }
 
+    /// The menu of the overflow of the band: what the window gives the clock to, and the pointer
+    /// over its surface.
+    pub(crate) fn menu_mut(&mut self) -> &mut widgets::MenuButton {
+        self.strip.menu_mut()
+    }
+
     /// What the menu of the overflow of the band opens over the content, if open.
     pub(crate) fn surface(&self, setup: (&Text, &Look)) -> Option<Surface> {
         let (tabs, count) = self.tabs();

@@ -48,8 +48,41 @@ pub(crate) struct MenuButton {
     held: Held,
     /// The instant of the clock its menu closes at, the pointer gone from all that keeps it.
     leaves: Option<u64>,
+    /// The instant of the clock its menu opened at, while it is open.
+    since: u64,
     /// The time that passed, as the caller last gave it (`Tick`), in milliseconds.
     clock: u64,
+}
+
+/// Which of the menus of buttons open in a window stays, a window showing one menu at a time: the
+/// one opened last, which closes the others at once, unless the keys walk one, which keeps the
+/// screen. Every menu is seen ([`OneMenu::see`]), then each kept or closed ([`OneMenu::keep`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OneMenu {
+    /// Whether the keys walk a menu open.
+    keys: bool,
+    /// The instant the menu open last opened at.
+    last: Option<u64>,
+}
+
+impl OneMenu {
+    /// Sees `menu`, open or not.
+    pub(crate) fn see(&mut self, menu: &MenuButton) {
+        if let Some(at) = menu.opened_at() {
+            self.keys |= menu.kept_by_keys();
+            self.last = self.last.max(Some(at));
+        }
+    }
+
+    /// Closes `menu` if it is open and another one stays.
+    pub(crate) fn keep(&self, menu: &mut MenuButton) {
+        if let Some(at) = menu.opened_at()
+            && !menu.kept_by_keys()
+            && (self.keys || Some(at) < self.last)
+        {
+            let _ = menu.close();
+        }
+    }
 }
 
 /// What lies between `anchor`, the button a menu hangs from, and `frame`, where the menu lies:
@@ -121,10 +154,17 @@ impl MenuButton {
             ..Held::default()
         };
         self.leaves = None;
+        self.since = self.clock;
+    }
+
+    /// The instant of the clock its menu opened at, if it is open: of two menus open, the one
+    /// opened last is the one the person went to.
+    pub(crate) fn opened_at(&self) -> Option<u64> {
+        self.menu.is_open().then_some(self.since)
     }
 
     /// Closes its menu, giving [`Intent::Closed`] if it was open.
-    pub(super) fn close(&mut self) -> Intent {
+    pub(crate) fn close(&mut self) -> Intent {
         let intent = self.menu.close();
         self.forget_if_closed();
         intent
@@ -155,7 +195,7 @@ impl MenuButton {
     }
 
     /// Whether its menu open is walked by the keys: the pointer gone, it stays.
-    pub(super) fn kept_by_keys(&self) -> bool {
+    pub(crate) fn kept_by_keys(&self) -> bool {
         self.menu.is_open() && self.by == Some(Opening::Key)
     }
 
@@ -178,7 +218,7 @@ impl MenuButton {
     /// `placed`, to `at` (none: off it), both in the pixels of the window that opened it. On the
     /// list counts the list and the way to it from its button, never the margin of its shadow
     /// elsewhere; on the submenu, the submenu.
-    pub(super) fn pointer_on_surface(
+    pub(crate) fn pointer_on_surface(
         &mut self,
         (level, placed): (Level, Rect),
         at: Option<(f32, f32)>,
@@ -217,11 +257,12 @@ impl MenuButton {
 
     /// The time that passed is `now`: a menu whose instant to close came closes, giving
     /// [`Intent::Closed`]; a submenu waited for opens.
-    pub(super) fn tick(&mut self, now: u64) -> Intent {
+    pub(crate) fn tick(&mut self, now: u64) -> Intent {
         self.clock = now;
         if self.leaves.is_some_and(|due| due <= now) {
             return self.close();
         }
+        self.menu.ticked(now);
         Intent::None
     }
 
@@ -269,6 +310,47 @@ impl MenuButton {
             return intent;
         }
         self.open(event, rect)
+    }
+
+    /// Takes `event` as [`Self::event_button`] does, for a button whose menu follows the pointer:
+    /// the pointer coming over the button opens it at once (greyed: never); it stays while the
+    /// pointer is on the button, on the way to the menu, on the menu or on its submenu, and closes
+    /// `grace` milliseconds after the pointer left them all (the clock given by [`Self::tick`]
+    /// before the move). A press on the button asks it, as a click opens it: it stays, and takes
+    /// the keys. Crossed by the pointer only, it takes no key, and a press away closes it and
+    /// plays where it falls ([`Intent::None`]).
+    pub(crate) fn event_hover<L: Lines + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        rect: Rect,
+        lines: &L,
+        grace: u64,
+    ) -> Intent {
+        let open = self.menu.is_open();
+        match event {
+            Event::Move(point, _) => {
+                self.button.event(event, rect);
+                let over = rect.contains(point);
+                if open {
+                    self.pointer_on_button(over, grace);
+                } else if over && !self.button.disabled {
+                    self.menu.open_under(rect, None);
+                    self.opened(Opening::Pointer);
+                    return Intent::Opened;
+                }
+                Intent::None
+            }
+            Event::Down(point, _) if open && rect.contains(point) => {
+                self.ask();
+                Intent::None
+            }
+            Event::Key(..) if open && !self.asked() => Intent::None,
+            Event::Down(..) | Event::Secondary(..) if open && !self.asked() => {
+                let _ = self.close();
+                Intent::None
+            }
+            _ => self.event_button(event, rect, lines),
+        }
     }
 
     /// What its open menu of `lines` opens over the content (`Level::List`), or its submenu open

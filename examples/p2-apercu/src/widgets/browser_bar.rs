@@ -639,14 +639,15 @@ impl BrowserBar {
             && (self.more.is_open() || event.is_pointer())
         {
             let folded = Folded::new(view, words, parts.folded, look);
-            match self.more.event_button(event, at, &folded) {
+            match self.more.event_hover(event, at, &folded, look.menu_grace) {
                 Intent::Chosen(index) => {
                     return Self::folded_intent(look, view, &folded, index);
                 }
                 Intent::None => {}
                 _ => return BarIntent::None,
             }
-            if self.more.is_open() {
+            // Asked, it keeps what it takes; the pointer moves on to the other parts.
+            if self.more.asked() && !matches!(event, Event::Move(..)) {
                 return BarIntent::None;
             }
         }
@@ -731,6 +732,12 @@ impl BrowserBar {
                 (at.x, at.y),
             );
         }
+    }
+
+    /// Its menus, the order's (a list, opened by a click) and « ⋯ » (which follows the pointer):
+    /// what the window gives the clock to, and the pointer over their surface.
+    pub(crate) fn menus_mut(&mut self) -> impl Iterator<Item = &mut MenuButton> {
+        [&mut self.order, &mut self.more].into_iter()
     }
 
     /// What its open menu (the order, or « ⋯ ») opens over the content, if one is open.

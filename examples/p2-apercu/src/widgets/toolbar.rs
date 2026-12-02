@@ -287,7 +287,9 @@ impl Toolbar {
         self.items.iter().position(MenuButton::is_open)
     }
 
-    /// The instant of the clock a submenu of the list open waited for opens at, if one waits.
+    /// The instant of the clock the list open waits for, if it waits: a submenu to open, or itself
+    /// to close (the window reads it on each menu, [`MenuButton::due`]).
+    #[cfg(test)]
     pub(crate) fn due(&self) -> Option<u64> {
         self.items.get(self.open()?)?.due()
     }
@@ -298,18 +300,10 @@ impl Toolbar {
         self.items.iter().any(MenuButton::asked)
     }
 
-    /// The pointer moved over the window of the surface of `level` of the list open, which lies at
-    /// `placed`, to `at` (none: off it), both in the pixels of the window the bar is in: the list
-    /// stays while the pointer is on it, on its way to it or on its submenu.
-    pub(crate) fn pointer_on_surface(
-        &mut self,
-        (level, placed): (Level, Rect),
-        at: Option<(f32, f32)>,
-        look: &Look,
-    ) {
-        if let Some(open) = self.open() {
-            self.items[open].pointer_on_surface((level, placed), at, look.menu_grace);
-        }
+    /// The buttons of its items and their lists: what the window gives the clock to, and the
+    /// pointer over the surface of the list open.
+    pub(crate) fn menus_mut(&mut self) -> impl Iterator<Item = &mut MenuButton> {
+        self.items.iter_mut()
     }
 
     /// The item of `items` at `rect` whose list the pointer opens by coming over it: one that has
