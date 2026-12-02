@@ -24,11 +24,14 @@
 //!
 //! **The kept forms.** `gpu.kept.max_tapes` cases of words, reserved at the opening, named by
 //! native slots whose ranks follow those of the objects: `encode_kept` encodes a tape there as
-//! `encode` does, and notes every object it names; `resubmit_kept` reads the generation and
-//! the mark of retirement of each again, and refuses the form (`Stale`) before anything runs
-//! when one is released or retiring. `retire` and `release` of the device lead a slot of a kept
-//! form here: retired, it is given back once its queue reached the value of its last
-//! resubmission. The mark of retirement of an object is noted here when the device retires it.
+//! `encode` does, and notes every object it names; `verify_kept`, at the plan, reads the
+//! generation and the mark of retirement of each again, and refuses the form (`Stale`) when one
+//! is released or retiring. `submit` runs a kept entry among its batches, at its place, without
+//! checking it again, and notes the value on its case: a command whose object was released
+//! since is skipped and counted, as in a batch. `retire` and `release` of the device lead a
+//! slot of a kept form here: retired, it is given back once its queue reached the value of its
+//! last resubmission. The mark of retirement of an object is noted here when the device
+//! retires it.
 //!
 //! **The wait** of the watcher thread sleeps until a value it armed is reached or its
 //! deadline passed: the thread that waits is kept in a box of one place, and a value reached
@@ -1498,6 +1501,50 @@ impl ReferenceDevice {
         Some((content, self.live(word)?))
     }
 
+    /// Checks the kept entry `slot` of a submission on `queue` before anything executes: a
+    /// live form of this device, for this queue.
+    fn check_kept_entry(&self, queue: NativeQueue, slot: NativeSlot) -> Result<(), GpuError> {
+        let execution = &self.execution;
+        if slot.device() != execution.device {
+            return Err(GpuError::WrongDevice {
+                object: "kept form",
+            });
+        }
+        let stale = GpuError::StaleHandle {
+            object: "kept form",
+        };
+        let form = execution
+            .kept_index(slot)
+            .and_then(|case| execution.kept_case(case))
+            .ok_or(stale)?;
+        if form.generation != slot.generation() || form.state != KeptState::Live {
+            return Err(stale);
+        }
+        if form.queue != queue {
+            return Err(GpuError::UsageMismatch {
+                what: "a kept form of another queue",
+            });
+        }
+        Ok(())
+    }
+
+    /// Executes the words of the kept form `slot` and notes `value` on its case, the value of
+    /// its last resubmission.
+    fn run_kept(&self, slot: NativeSlot, value: u64) {
+        let execution = &self.execution;
+        let Some(mut form) = execution
+            .kept_index(slot)
+            .and_then(|case| execution.kept_case(case))
+        else {
+            return;
+        };
+        if form.generation != slot.generation() {
+            return;
+        }
+        self.execute(&form.words.words);
+        form.last = value;
+    }
+
     /// Executes the words of one batch, in order.
     fn execute(&self, words: &[AtomicU32]) {
         let mut at = 0;
@@ -1823,6 +1870,12 @@ impl SubmitBackend for ReferenceDevice {
                 })
             })
             .and_then(|()| {
+                batches
+                    .kept()
+                    .iter()
+                    .try_for_each(|entry| self.check_kept_entry(queue, entry.slot))
+            })
+            .and_then(|()| {
                 waits
                     .iter()
                     .try_for_each(|wait| self.objects.reached(*wait).map(drop))
@@ -1834,14 +1887,25 @@ impl SubmitBackend for ReferenceDevice {
         }
         // The value is noted on the cases of reading back before they pass to written.
         let value = self.simulate_submission(queue);
+        // The batches and the kept forms in their order, each form not checked again: a
+        // command whose object was released since is skipped and counted, as in a batch.
+        let mut entries = batches.kept().iter().peekable();
+        for (rank, batch) in batches.as_slice().iter().enumerate() {
+            while let Some(entry) = entries.next_if(|entry| widen(entry.before) <= rank) {
+                self.run_kept(entry.slot, value);
+            }
+            if let Some(held) = batch.named().and_then(|(case, ..)| execution.case(case)) {
+                self.execute(&held.words.words);
+            }
+        }
+        for entry in entries {
+            self.run_kept(entry.slot, value);
+        }
         for mut batch in batches.drain() {
             let kind = batch.kind();
             let Some((case, ..)) = batch.take() else {
                 continue;
             };
-            if let Some(held) = execution.case(case) {
-                self.execute(&held.words.words);
-            }
             let head = execution.chain_of(case);
             self.readback.end_chain(head, Some((queue, value)));
             execution.give_back(case, queue, kind);
@@ -1869,26 +1933,17 @@ impl SubmitBackend for ReferenceDevice {
         refused.map_or(Ok(()), Err)
     }
 
-    fn resubmit_kept(
-        &self,
-        queue: NativeQueue,
-        kept: &KeptBatch,
-        waits: &[NativeWait],
-    ) -> Result<u64, KeptStale> {
+    fn verify_kept(&self, queue: NativeQueue, kept: &KeptBatch) -> Result<(), KeptStale> {
         let execution = &self.execution;
         let slot = kept.slot();
         if slot.device() != execution.device {
             return Err(KeptStale::WrongDevice);
         }
         // Never pending: the reference makes a form whole in `encode_kept`.
-        let held = execution
-            .held_tokens
-            .get(widen(queue.0))
-            .ok_or(KeptStale::Refused(GpuError::OutOfBounds {
+        if widen(queue.0) >= execution.held_tokens.len() {
+            return Err(KeptStale::Refused(GpuError::OutOfBounds {
                 what: "a native queue",
-            }))?;
-        if held.load(Ordering::SeqCst) {
-            return Err(KeptStale::Refused(GpuError::QueueBusy));
+            }));
         }
         if kept.queue() != queue {
             return Err(KeptStale::Refused(GpuError::UsageMismatch {
@@ -1898,35 +1953,21 @@ impl SubmitBackend for ReferenceDevice {
         let stale = KeptStale::Refused(GpuError::StaleHandle {
             object: "kept form",
         });
-        let mut form = execution
+        let form = execution
             .kept_index(slot)
             .and_then(|case| execution.kept_case(case))
             .ok_or(stale)?;
         if form.generation != slot.generation() || form.state != KeptState::Live {
             return Err(stale);
         }
-        waits
-            .iter()
-            .try_for_each(|wait| self.objects.reached(*wait).map(drop))
-            .map_err(KeptStale::Refused)?;
-        // Each object it names read again before anything runs: one released or retiring,
-        // and nothing is submitted.
+        // Each object it names read again: one released or retiring, and it is refused. The
+        // reference holds no epoch per batch: the token it opens is nothing.
         let named = form.words.named.as_deref().unwrap_or(&[]);
-        if !named.iter().all(|word| execution.live_and_unmarked(*word)) {
-            return Err(KeptStale::Stale);
+        if named.iter().all(|word| execution.live_and_unmarked(*word)) {
+            Ok(())
+        } else {
+            Err(KeptStale::Stale)
         }
-        let value = self.simulate_submission(queue);
-        self.execute(&form.words.words);
-        form.last = value;
-        drop(form);
-        let holding = execution
-            .held_queues
-            .get(widen(queue.0))
-            .is_some_and(|held| held.load(Ordering::SeqCst));
-        if !holding {
-            self.simulate_progress(queue, value);
-        }
-        Ok(value)
     }
 
     fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome {

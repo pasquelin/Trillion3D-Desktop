@@ -125,6 +125,9 @@ pub(crate) struct EncodeStatus {
     /// The commands the images skipped at their encoding since the opening, by reason; those
     /// skipped for a resource not resident yet are counted with the residency.
     pub(crate) skipped: SkippedCommands,
+    /// The kept tapes encoded in an image instead of resubmitted since the opening (no part,
+    /// no form, a form refused, past the budget of closures): a still scene reads it unchanged.
+    pub(crate) kept_reencoded: u64,
 }
 
 /// The commands skipped at their encoding since the opening, by reason; 0 without a device.
@@ -160,6 +163,7 @@ pub(crate) fn encode_status_of(device: &GpuDevice) -> EncodeStatus {
             faulty,
             path_blocked,
         },
+        kept_reencoded: device.image.kept_reencoded(),
     }
 }
 

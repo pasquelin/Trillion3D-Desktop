@@ -29,7 +29,7 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 use crate::backend::objects::{NativeQueue, NativeWait};
 use crate::backend::submit::{BatchList, EncodeReport};
 use crate::device::GpuDevice;
-use crate::encode::add;
+use crate::encode::{KeptNote, add};
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
 use crate::queue::QueueRole;
@@ -72,12 +72,24 @@ const PENDING: u64 = u64::MAX;
 /// Fixed (structure): the word of a case of image whose submission was refused.
 const REFUSED: u64 = u64::MAX - 1;
 
-/// What a case of image holds while its image is deposited: the batches, exchanged against
-/// the list of the node, and the waits of their submission.
+/// What became of the list of one native queue for an image.
+enum Sent {
+    /// Submitted, at this value.
+    Value(u64),
+    /// Deposited behind a held token.
+    Deposited,
+    /// Refused: discarded, the image refused.
+    Refused,
+}
+
+/// What a case of image holds while its image is deposited: the batches and the kept entries,
+/// exchanged against the list of the node, the waits of their submission, and the parts of the
+/// kept forms its entries name, each held until the deposit is submitted.
 struct CaseLoad {
     list: BatchList,
     waits: [NativeWait; QueueRole::COUNT],
     count: usize,
+    parts: Vec<u32>,
 }
 
 /// A case of image of a native queue: the image that holds the region `r` of the upload ring
@@ -142,17 +154,19 @@ impl core::fmt::Debug for BackgroundWork {
 impl BackgroundWork {
     /// The deposits of a device of `natives` native queues: per queue, `images` cases of image
     /// (`gpu.images_in_flight_capacity`) with a list of `max_per_queue` places each
-    /// (`gpu.pools.max_per_queue`), and a queue of `max_per_queue` + `images` places.
-    pub(crate) fn new(natives: u32, max_per_queue: u32, images: u32) -> Self {
+    /// (`gpu.pools.max_per_queue`) and `kept_tapes` kept entries (`gpu.kept.max_tapes`), and a
+    /// queue of `max_per_queue` + `images` places.
+    pub(crate) fn new(natives: u32, max_per_queue: u32, kept_tapes: u32, images: u32) -> Self {
         let places = |count: u32| NonZeroUsize::new(widen(count)).unwrap_or(NonZeroUsize::MIN);
         let case = || ImageCase {
             load: AtomicRefCell::new(CaseLoad {
-                list: BatchList::with_capacity(widen(max_per_queue)),
+                list: BatchList::with_places(widen(max_per_queue), widen(kept_tapes)),
                 waits: [NativeWait {
                     queue: NativeQueue(0),
                     value: 0,
                 }; QueueRole::COUNT],
                 count: 0,
+                parts: Vec::with_capacity(widen(kept_tapes)),
             }),
             word: AtomicU64::new(0),
         };
@@ -222,62 +236,47 @@ impl GpuDevice {
         Ok(())
     }
 
-    /// Submits the batches of the image in progress: no wait, no allocation.
+    /// Submits the batches and the kept forms of the image in progress, one submission per
+    /// native queue: no wait, no allocation.
     pub(crate) fn submit_image(&self) {
         let work = &self.image;
+        let Ok(mut notes) = work.kept.try_borrow_mut() else {
+            work.refuse(codes::USAGE_MISMATCH);
+            return work.say_refused();
+        };
         // First every list of the node: one refused, nothing is taken nor submitted, the
-        // batches stay in their cases and the plan of the next image throws them.
+        // batches stay in their cases and the plan of the next image throws them; the kept
+        // forms noted go into the lists free, discarded with them, the others stay noted.
         let mut lists: [Option<AtomicRefMut<'_, BatchList>>; QueueRole::COUNT] =
             core::array::from_fn(|_| None);
+        let mut borrowed = true;
         for (held, cell) in lists.iter_mut().zip(work.lists.iter()) {
             match cell.try_borrow_mut() {
                 Ok(list) => *held = Some(list),
-                Err(_) => {
-                    work.refuse(codes::USAGE_MISMATCH);
-                    return work.say_refused();
-                }
+                Err(_) => borrowed = false,
             }
+        }
+        if !borrowed {
+            drop(lists);
+            work.refuse(codes::USAGE_MISMATCH);
+            work.throw_kept(self, &mut notes);
+            return work.say_refused();
         }
         // A list found filled: a panic between `push` and `submit`.
         for list in lists.iter_mut().flatten() {
             work.discard_list(self, list);
         }
-        // The batches of the blocks, in their order, each into the list of its queue.
         let mut report = EncodeReport::default();
-        for block in 0..work.blocks.cases() {
-            let taken = work.blocks.write(block, |case| case.take());
-            let (batch, encoded) = match taken {
-                Ok(taken) => taken,
-                Err(error) => {
-                    work.refuse(error.code());
-                    continue;
-                }
-            };
-            add(&mut report, &encoded);
-            if batch.is_empty() {
-                continue;
-            }
-            let Some(list) = lists
-                .get_mut(widen(batch.queue().0))
-                .and_then(Option::as_mut)
-            else {
-                work.refuse(codes::USAGE_MISMATCH);
-                continue;
-            };
-            if let Err(batch) = list.push(batch) {
-                work.refuse(codes::TABLE_FULL);
-                work.discard_list(self, list);
-                if let Err(batch) = list.push(batch) {
-                    drop(batch);
-                }
-            }
-        }
+        self.fill_lists(&mut lists, &notes, &mut report);
         if let Some(error) = report.refused {
             work.refuse(error.code());
         }
         say_skipped(&report);
         work.count_skipped(&report.skipped);
-        let Some(tapes) = work.lent_mut() else {
+        let tapes = work.lent_mut();
+        let Some(tapes) = tapes.filter(|_| !work.is_refused()) else {
+            // The kept forms are in the lists: discarded with them, their tokens given back.
+            notes.clear();
             for list in lists.iter_mut().flatten() {
                 work.discard_list(self, list);
             }
@@ -287,53 +286,227 @@ impl GpuDevice {
             }
             return;
         };
-        if work.is_refused() {
-            for list in lists.iter_mut().flatten() {
-                work.discard_list(self, list);
-            }
-            return work.say_refused();
-        }
         // Relaxed: written by `claim_image_cases` before the image, which the graph orders.
         let region = work.region.load(Ordering::Relaxed);
-        let mut submitted = false;
+        let main = self.queues().native(QueueRole::Main);
+        let mut values = [None; QueueRole::COUNT];
+        let (mut on_main, mut deposited) = (false, false);
         for (queue, list) in lists.iter_mut().enumerate() {
-            let Some(list) = list else {
+            let Some(list) = list.as_mut().filter(|list| !list.holds_nothing()) else {
                 continue;
             };
-            if list.as_slice().is_empty() {
-                continue;
-            }
             let queue = NativeQueue(u32::try_from(queue).unwrap_or(u32::MAX));
+            on_main |= queue == main;
             // What was deposited on the queue before goes first.
             self.drain_deposits(queue);
             let mut waits = [NativeWait { queue, value: 0 }; QueueRole::COUNT];
             let count = tapes.native_waits(self.queues(), queue, &mut waits);
             let waits = waits.get(..count).unwrap_or(&[]);
-            match self.backend_ref().submit(queue, list, waits) {
-                Ok(value) => {
-                    submitted = true;
-                    self.seal_image_region(queue, region, value);
-                    self.arm_submitted(queue, value);
-                }
-                // The token held: the batches wait behind it, never thrown.
-                Err(GpuError::QueueBusy) => {
-                    if !self.deposit_image(queue, region, list, waits) {
-                        work.discard_list(self, list);
-                        work.refuse(codes::USAGE_MISMATCH);
+            match self.send(queue, region, list, waits, &notes) {
+                Sent::Value(value) => {
+                    if let Some(sent) = values.get_mut(widen(queue.0)) {
+                        *sent = Some(value);
                     }
                 }
-                Err(error) => {
-                    work.discard_list(self, list);
-                    work.refuse(error.code());
-                }
+                Sent::Deposited => deposited = true,
+                Sent::Refused => {}
             }
+        }
+        notes.clear();
+        if !on_main && !work.is_refused() {
+            let list = lists.get_mut(widen(main.0)).and_then(Option::as_mut);
+            self.seal_without_main(region, list, &values, deposited);
         }
         if work.is_refused() {
             work.say_refused();
         }
-        if submitted {
+        if values.iter().any(Option::is_some) {
             self.objects.ask_service();
         }
+    }
+
+    /// Fills the list of each native queue in its order: the batches of its blocks and, at
+    /// their places, the kept forms of `notes`, each read under the guard of a borrow. What the
+    /// encodings did is added to `report`.
+    fn fill_lists(
+        &self,
+        lists: &mut [Option<AtomicRefMut<'_, BatchList>>; QueueRole::COUNT],
+        notes: &[KeptNote],
+        report: &mut EncodeReport,
+    ) {
+        let work = &self.image;
+        // Per native queue, the next note to look at.
+        let mut next = [0_usize; QueueRole::COUNT];
+        for block in 0..work.blocks.cases() {
+            let taken = work.blocks.write(block, |case| case.take());
+            let (batch, encoded) = match taken {
+                Ok(taken) => taken,
+                Err(error) => {
+                    work.refuse(error.code());
+                    continue;
+                }
+            };
+            add(report, &encoded);
+            let queue = batch.queue();
+            let rank = widen(queue.0);
+            let (Some(list), Some(cursor)) = (
+                lists.get_mut(rank).and_then(Option::as_mut),
+                next.get_mut(rank),
+            ) else {
+                if !batch.is_empty() {
+                    work.refuse(codes::USAGE_MISMATCH);
+                }
+                continue;
+            };
+            // Relaxed: written by the plan, which the graph orders before.
+            let first = work
+                .starts
+                .get(rank)
+                .map_or(0, |start| start.load(Ordering::Relaxed));
+            self.push_noted(
+                list,
+                notes,
+                (queue, cursor),
+                Some(block.saturating_sub(first)),
+            );
+            if batch.is_empty() {
+                continue;
+            }
+            if let Err(batch) = list.push(batch) {
+                work.refuse(codes::TABLE_FULL);
+                work.discard_list(self, list);
+                if let Err(batch) = list.push(batch) {
+                    drop(batch);
+                }
+            }
+        }
+        for (rank, (list, cursor)) in lists.iter_mut().zip(next.iter_mut()).enumerate() {
+            if let Some(list) = list.as_mut() {
+                let queue = NativeQueue(u32::try_from(rank).unwrap_or(u32::MAX));
+                self.push_noted(list, notes, (queue, cursor), None);
+            }
+        }
+    }
+
+    /// Pushes into `list`, from `cursor`, the kept forms of `notes` on `queue` that come before
+    /// the block `upto` of the queue (every one left for `None`), in their order.
+    fn push_noted(
+        &self,
+        list: &mut BatchList,
+        notes: &[KeptNote],
+        (queue, cursor): (NativeQueue, &mut usize),
+        upto: Option<u32>,
+    ) {
+        let work = &self.image;
+        while let Some(note) = notes.get(*cursor) {
+            if note.queue == queue && upto.is_some_and(|upto| note.before > upto) {
+                return;
+            }
+            *cursor += 1;
+            if note.queue != queue {
+                continue;
+            }
+            let Some(form) = self.kept_form_of(note.part) else {
+                // Its tape holds it until the image ends: a fault of the layer.
+                work.refuse(codes::USAGE_MISMATCH);
+                continue;
+            };
+            if list.push_kept(&form).is_err() {
+                work.refuse(codes::TABLE_FULL);
+                work.discard_list(self, list);
+                // An empty list takes it: its entries hold every part.
+                let _ = list.push_kept(&form);
+            }
+        }
+    }
+
+    /// Submits `list` on `queue` after `waits`, or deposits it behind a held token with the
+    /// parts of the kept forms `notes` names on `queue`; a refusal discards it and refuses the
+    /// image.
+    fn send(
+        &self,
+        queue: NativeQueue,
+        region: u32,
+        list: &mut BatchList,
+        waits: &[NativeWait],
+        notes: &[KeptNote],
+    ) -> Sent {
+        let work = &self.image;
+        match self.backend_ref().submit(queue, list, waits) {
+            Ok(value) => {
+                self.seal_image_region(queue, region, value);
+                self.arm_submitted(queue, value);
+                Sent::Value(value)
+            }
+            // The token held: the batches wait behind it, never thrown.
+            Err(GpuError::QueueBusy) => {
+                if self.deposit_image(queue, region, list, waits, notes) {
+                    Sent::Deposited
+                } else {
+                    work.discard_list(self, list);
+                    work.refuse(codes::USAGE_MISMATCH);
+                    Sent::Refused
+                }
+            }
+            Err(error) => {
+                work.discard_list(self, list);
+                work.refuse(error.code());
+                Sent::Refused
+            }
+        }
+    }
+
+    /// Seals the region `region` of an image that sent nothing on the main queue. When it sent
+    /// on another queue: an empty submission on the main queue, its deposits drained first,
+    /// after the value of the image on each other queue, the region sealed at its value (or
+    /// deposited behind a held token, the drainer sealing it). When it sent nothing: no native
+    /// call, the region sealed at the highest value submitted on the main queue.
+    fn seal_without_main(
+        &self,
+        region: u32,
+        list: Option<&mut AtomicRefMut<'_, BatchList>>,
+        values: &[Option<u64>; QueueRole::COUNT],
+        deposited: bool,
+    ) {
+        let main = self.queues().native(QueueRole::Main);
+        if !deposited && values.iter().all(Option::is_none) {
+            self.seal_image_region(main, region, self.last_submitted(main));
+            return;
+        }
+        if deposited {
+            // A list deposited on another queue has no value yet to wait for.
+            journal!(
+                warn,
+                GPU_CHANNEL,
+                "the region {} sealed by an empty submission that cannot wait for a list deposited on another queue",
+                region
+            );
+        }
+        let mut waits = [NativeWait {
+            queue: main,
+            value: 0,
+        }; QueueRole::COUNT];
+        let mut count = 0;
+        for (queue, value) in values.iter().enumerate() {
+            let queue = NativeQueue(u32::try_from(queue).unwrap_or(u32::MAX));
+            if queue == main {
+                continue;
+            }
+            if let (Some(value), Some(wait)) = (value, waits.get_mut(count)) {
+                *wait = NativeWait {
+                    queue,
+                    value: *value,
+                };
+                count += 1;
+            }
+        }
+        let Some(list) = list else {
+            self.image.refuse(codes::USAGE_MISMATCH);
+            return;
+        };
+        self.drain_deposits(main);
+        let waits = waits.get(..count).unwrap_or(&[]);
+        self.send(main, region, list, waits, &[]);
     }
 
     /// Seals the region of image `region` at `value` when `queue` is the main queue: the
@@ -357,17 +530,21 @@ impl GpuDevice {
         }
     }
 
-    /// Deposits the batches of `list` into the case of image `region` of `queue`, behind what
-    /// is deposited, with `waits`, then tries the flag. Never waits, never allocates: the list
-    /// of the node is exchanged against the empty list of the case. `false` when the case
-    /// cannot take them (a fault of whoever keeps the rhythm of the images, which
-    /// `claim_image_cases` refuses first): nothing deposited, `list` as it was.
+    /// Deposits the batches and the kept entries of `list` into the case of image `region` of
+    /// `queue`, behind what is deposited, with `waits`, then tries the flag. Each kept form
+    /// `notes` names on `queue` raises the count of the deposits of its part, so that neither
+    /// the form nor the chunks of its tape are given back before the deposit is submitted.
+    /// Never waits, never allocates: the list of the node is exchanged against the empty list
+    /// of the case. `false` when the case cannot take them (a fault of whoever keeps the rhythm
+    /// of the images, which `claim_image_cases` refuses first): nothing deposited, `list` as it
+    /// was.
     fn deposit_image(
         &self,
         queue: NativeQueue,
         region: u32,
         list: &mut BatchList,
         waits: &[NativeWait],
+        notes: &[KeptNote],
     ) -> bool {
         let Some(deposits) = self.background.queue(queue) else {
             return false;
@@ -383,7 +560,7 @@ impl GpuDevice {
             let Ok(mut load) = case.load.try_borrow_mut() else {
                 return false;
             };
-            if !load.list.as_slice().is_empty() || waits.len() > load.waits.len() {
+            if !load.list.holds_nothing() || waits.len() > load.waits.len() {
                 return false;
             }
             core::mem::swap(&mut load.list, list);
@@ -391,6 +568,14 @@ impl GpuDevice {
                 *kept = *wait;
             }
             load.count = waits.len();
+            load.parts.clear();
+            for note in notes.iter().filter(|note| note.queue == queue) {
+                // A place per part: never full.
+                if load.parts.len() < load.parts.capacity() {
+                    self.hold_for_deposit(note.part);
+                    load.parts.push(note.part);
+                }
+            }
         }
         // Relaxed: published to the drainer by the queue, to `claim_image_cases` by the order
         // of the graph.
@@ -404,6 +589,9 @@ impl GpuDevice {
             deposits.pending_images.fetch_sub(1, Ordering::SeqCst);
             if let Ok(mut load) = case.load.try_borrow_mut() {
                 core::mem::swap(&mut load.list, list);
+                for part in load.parts.drain(..) {
+                    self.end_deposit(part);
+                }
             }
             case.word.store(0, Ordering::Release);
             return false;
@@ -524,9 +712,21 @@ impl GpuDevice {
             // Never: the depositor gives the case back before its index enters the queue.
             return false;
         };
-        let CaseLoad { list, waits, count } = &mut *load;
+        let CaseLoad {
+            list,
+            waits,
+            count,
+            parts,
+        } = &mut *load;
         let waits = waits.get(..*count).unwrap_or(&[]);
         let submitted = self.backend_ref().submit(queue, list, waits);
+        // Submitted or discarded: the epoch holds the objects its forms name, and each part is
+        // let go.
+        if !matches!(submitted, Err(GpuError::QueueBusy)) {
+            for part in parts.drain(..) {
+                self.end_deposit(part);
+            }
+        }
         drop(load);
         let word = match submitted {
             Err(GpuError::QueueBusy) => return false,
@@ -640,6 +840,7 @@ mod tests {
     use crate::backend::DeviceOptions;
     use crate::backend::objects::RegionOutcome;
     use crate::backend::submit::{BatchKind, NativeBatch};
+    use crate::encode::ImageTapes;
     use crate::encode::tests::{Images, buffer, lend_ranked, refused_images, words};
     use crate::model::handles::BufferId;
     use crate::retire::tests::{device, reference};
@@ -914,6 +1115,148 @@ mod tests {
         let counted = allocation_counter::measure(|| device.drain_every_queue());
         assert_eq!(counted.count_total, 0, "the drain allocates nothing");
         assert_eq!(words(&device, each), [1, 2, 3, 4]);
+        assert_eq!(refused_images(&device), 0);
+        // A kept form between two recorded tapes: resubmitted, closing a block.
+        let scratch = buffer(&device, 1);
+        let mut kept = Some(crate::encode::tests::kept_copy_word(&device, last, scratch));
+        for round in 0..3 {
+            assert_eq!(device.claim_image_cases(region), Ok(()));
+            region = (region + 1) % 2;
+            let mut tapes = device.new_image_tapes();
+            let form = kept.take().unwrap_or_else(|| panic!("the kept tape"));
+            for tape in [
+                crate::encode::tests::ranked_tape(&device, QueueRole::Main, 0, last, each),
+                crate::encode::ImageTape::Kept(form),
+                crate::encode::tests::ranked_tape(&device, QueueRole::Main, 1, last, each),
+            ] {
+                assert!(tapes.push(tape).is_ok());
+            }
+            assert!(device.lend_image_tapes(tapes).is_ok());
+            encoding.run();
+            let counted = allocation_counter::measure(|| device.submit_image());
+            if round > 0 {
+                assert_eq!(
+                    counted.count_total, 0,
+                    "a form resubmitted allocates nothing"
+                );
+            }
+            let mut tapes = device
+                .take_back_image_tapes()
+                .unwrap_or_else(|| panic!("the tapes given back"));
+            kept = Some(kept_of(&mut tapes));
+        }
+        assert_eq!(device.image.kept_reencoded(), 0, "resubmitted each time");
+        assert_eq!(
+            words(&device, scratch),
+            [1],
+            "the form ran after the first tape"
+        );
+        let counted = allocation_counter::measure(|| drop(kept.take()));
+        assert_eq!(
+            counted.count_total, 0,
+            "a kept tape let go allocates nothing"
+        );
+        assert_eq!(refused_images(&device), 0);
+    }
+
+    /// Lends `tapes` for the image of `region` on `device` and runs it.
+    fn run_tapes(
+        device: &GpuDevice,
+        images: &mut Images,
+        region: u32,
+        tapes: Vec<crate::encode::ImageTape>,
+    ) -> ImageTapes {
+        assert_eq!(device.claim_image_cases(region), Ok(()));
+        let mut lent = device.new_image_tapes();
+        for tape in tapes {
+            assert!(lent.push(tape).is_ok());
+        }
+        assert!(device.lend_image_tapes(lent).is_ok());
+        images.run();
+        device
+            .take_back_image_tapes()
+            .unwrap_or_else(|| panic!("the tapes given back"))
+    }
+
+    /// The kept tape among `tapes`.
+    fn kept_of(tapes: &mut ImageTapes) -> crate::tape::kept::KeptTape {
+        use crate::encode::ImageTape;
+        tapes
+            .drain()
+            .find_map(|tape| match tape {
+                ImageTape::Kept(kept) => Some(kept),
+                ImageTape::Recorded(_) => None,
+            })
+            .unwrap_or_else(|| panic!("the kept tape"))
+    }
+
+    #[test]
+    fn a_held_token_deposits_its_forms() {
+        use crate::encode::ImageTape;
+        use crate::encode::tests::kept_copy_word;
+        use crate::memory::kinds::DeviceObject;
+
+        let (device, mut images) = opened();
+        let main = main_of(&device);
+        let (x, y, scratch) = (buffer(&device, 1), buffer(&device, 1), buffer(&device, 1));
+        run_image(&device, &mut images, 0, 1, (x, scratch));
+        assert_eq!(words(&device, x), [1]);
+        // The token held: the list deposited with its kept entry.
+        let kept = kept_copy_word(&device, x, y);
+        reference(&device).hold_token(main, true);
+        let mut tapes = run_tapes(&device, &mut images, 1, vec![ImageTape::Kept(kept)]);
+        assert_eq!(device.image_case_word(main, 1), Some(PENDING));
+        assert_eq!(device.image.kept_reencoded(), 0, "resubmitted");
+        // The object it names destroyed: the next plan finds the form stale, before the token
+        // comes back; it stays in its cell.
+        assert_eq!(device.destroy(DeviceObject::Buffer(x)), Ok(()));
+        let kept = kept_of(&mut tapes);
+        let mut tapes = run_tapes(&device, &mut images, 0, vec![ImageTape::Kept(kept)]);
+        let kept = kept_of(&mut tapes);
+        assert!(kept.form_guard().is_some(), "the form stays in its cell");
+        // The tape let go: its chunks stay with the deposit.
+        let free = device.tape_chunks().free;
+        drop(kept);
+        assert_eq!(device.tape_chunks().free, free, "nothing given back yet");
+        // The token back: the deposit submitted, the form ran, then went into retreat.
+        reference(&device).hold_token(main, false);
+        device.drain_every_queue();
+        assert_eq!(words(&device, y), [1], "the deposited form ran");
+        assert_eq!(device.kept_forms_in_retreat(), 1, "the form in retreat");
+        assert!(device.tape_chunks().free > free, "the chunks given back");
+        assert_eq!(refused_images(&device), 0);
+    }
+
+    #[test]
+    fn a_region_without_main_work_is_sealed() {
+        use crate::encode::tests::ranked_tape;
+
+        let (device, mut images) = opened();
+        let main = main_of(&device);
+        let (last, each) = (buffer(&device, 1), buffer(&device, 1));
+        reference(&device).hold_queue(main, true);
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        // The only tape on the copy queue: an empty submission on the main queue seals the
+        // region at its value.
+        let before = device.last_submitted(main);
+        let copy = ranked_tape(&device, QueueRole::Copy, 0, last, each);
+        drop(run_tapes(&device, &mut images, 0, vec![copy]));
+        assert_eq!(words(&device, each), [1]);
+        let sealed = device.last_submitted(main);
+        assert_eq!(sealed, before + 1, "one empty submission on the main queue");
+        assert_eq!(
+            device.begin_upload_region(0),
+            Ok(RegionOutcome::NotYet),
+            "sealed until the main queue reaches it"
+        );
+        reference(&device).hold_queue(main, false);
+        reference(&device).simulate_progress(main, sealed);
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        // An image without any tape: no native call, its region opens again.
+        assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
+        drop(run_tapes(&device, &mut images, 1, Vec::new()));
+        assert_eq!(device.last_submitted(main), sealed, "no native call");
+        assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
         assert_eq!(refused_images(&device), 0);
     }
 

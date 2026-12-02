@@ -116,13 +116,8 @@ impl SubmitBackend for WrappedDevice {
         self.0.discard(batches)
     }
 
-    fn resubmit_kept(
-        &self,
-        queue: NativeQueue,
-        kept: &KeptBatch,
-        waits: &[NativeWait],
-    ) -> Result<u64, KeptStale> {
-        self.0.resubmit_kept(queue, kept, waits)
+    fn verify_kept(&self, queue: NativeQueue, kept: &KeptBatch) -> Result<(), KeptStale> {
+        self.0.verify_kept(queue, kept)
     }
 
     fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome {

@@ -25,8 +25,8 @@ pub use objects::{
     NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc,
 };
 pub use submit::{
-    BatchKind, BatchList, EncodeReport, KeptBatch, KeptStale, NativeBatch, ReadRingId, SkipReason,
-    SlotRead, SubmitBackend, WaitOutcome,
+    BatchKind, BatchList, EncodeReport, KeptBatch, KeptEntry, KeptStale, NativeBatch, ReadRingId,
+    SkipReason, SlotRead, SubmitBackend, WaitOutcome,
 };
 
 /// What a runtime of a headset imposes on the device, as plain values read by the module

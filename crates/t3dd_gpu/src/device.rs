@@ -60,6 +60,7 @@ impl GpuDevice {
         let background = BackgroundWork::new(
             natives,
             options.tapes.max_per_queue()?.get(),
+            options.tapes.kept_tapes()?,
             options.objects.flight.images_in_flight_capacity,
         );
         // A handle armed per native queue and per image in flight: the rhythm of the images.

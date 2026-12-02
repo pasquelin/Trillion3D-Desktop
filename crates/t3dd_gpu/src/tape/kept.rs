@@ -30,20 +30,18 @@
 //! form never goes through the queue of the retirements of the objects.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-#[cfg(test)]
-use atomic_refcell::AtomicRef;
-use atomic_refcell::AtomicRefCell;
+use atomic_refcell::{AtomicRef, AtomicRefCell};
 use t3dd_base::HasErrorCode;
 use t3dd_collections::BoundedQueue;
 use t3dd_journal::journal;
 use t3dd_module::ServiceRequester;
 
-use crate::backend::objects::{NativeSlot, Released};
-use crate::backend::submit::KeptBatch;
+use crate::backend::objects::{NativeQueue, NativeSlot, Released};
+use crate::backend::submit::{KeptBatch, KeptStale};
 use crate::device::GpuDevice;
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
@@ -55,6 +53,11 @@ use crate::tape::recorder::{CommandTape, TapeShape};
 const HELD_BY_TAPE: u32 = 1;
 /// Fixed (structure): the mark of a request of its form in the word of the holders.
 const HELD_BY_ASK: u32 = 1 << 1;
+/// Fixed (structure): one deposit that names its form, counted in the high bits of the word of
+/// the holders.
+const HELD_BY_DEPOSIT: u32 = 1 << 2;
+/// Fixed (structure): the bits of the count of the deposits in the word of the holders.
+const DEPOSITS: u32 = !(HELD_BY_TAPE | HELD_BY_ASK);
 
 /// Fixed (format): the bits of the kind of a state of a form, the lowest of its word.
 const KIND_MASK: u64 = 0xFF;
@@ -76,6 +79,8 @@ const KIND_FAULTY: u64 = 3;
 const KIND_WANTS_ROOM: u64 = 4;
 /// Fixed (format): the kind of a form refused for want of residence.
 const KIND_WANTS_RESIDENCE: u64 = 5;
+/// Fixed (format): the kind of a form a plan found stale while a deposit names it.
+const KIND_STALE_HELD: u64 = 6;
 
 /// The state of the form of a part, in one atomic word.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -94,6 +99,9 @@ enum FormState {
     /// Refused for want of residence; `seen` the word of retry of residence read at the
     /// refusal, `refusals` its refusals in a row.
     WantsResidence { seen: u32, refusals: u32 },
+    /// Found stale by a plan while a deposit names it: kept in its cell until the last deposit
+    /// is submitted, then put in retreat and asked again.
+    StaleHeld,
 }
 
 impl FormState {
@@ -106,6 +114,7 @@ impl FormState {
             Self::Faulty => (KIND_FAULTY, 0, 0),
             Self::WantsRoom { seen } => (KIND_WANTS_ROOM, 0, seen),
             Self::WantsResidence { seen, refusals } => (KIND_WANTS_RESIDENCE, refusals, seen),
+            Self::StaleHeld => (KIND_STALE_HELD, 0, 0),
         };
         kind | (u64::from(refusals) & REFUSALS_MASK) << REFUSALS_SHIFT
             | u64::from(seen) << SEEN_SHIFT
@@ -121,6 +130,7 @@ impl FormState {
             KIND_FAULTY => Self::Faulty,
             KIND_WANTS_ROOM => Self::WantsRoom { seen },
             KIND_WANTS_RESIDENCE => Self::WantsResidence { seen, refusals },
+            KIND_STALE_HELD => Self::StaleHeld,
             _ => Self::Unasked,
         }
     }
@@ -131,13 +141,18 @@ fn refusals_capped(refusals: u32) -> u32 {
     refusals.min(u32::try_from(REFUSALS_MASK).unwrap_or(u32::MAX))
 }
 
-/// A part of the kept table: what a kept tape and the requests of its form share.
+/// A part of the kept table: what a kept tape, the requests of its form and the deposits that
+/// name it share.
 #[derive(Debug)]
 pub(crate) struct KeptPart {
-    /// The holders: the mark of the tape, the mark of a request.
+    /// The holders: the mark of the tape, the mark of a request, the count of the deposits.
     holders: AtomicU32,
     /// The state of its form (`FormState`).
     state: AtomicU64,
+    /// Whether the plan of the image in progress chose its form, written by the first pass of
+    /// the plan, read by the second and by the encoding: the state may change between the two,
+    /// the choice not.
+    chosen: AtomicBool,
     /// The shape of its tape, written by `keep`, taken by whoever ends the part.
     shape: AtomicRefCell<Option<TapeShape>>,
     /// Its form once made.
@@ -150,6 +165,7 @@ impl KeptPart {
         Self {
             holders: AtomicU32::new(0),
             state: AtomicU64::new(FormState::Unasked.pack()),
+            chosen: AtomicBool::new(false),
             shape: AtomicRefCell::new(None),
             form: AtomicRefCell::new(None),
         }
@@ -213,6 +229,7 @@ impl KeptParts {
         drop(held);
         part.state
             .store(FormState::Unasked.pack(), Ordering::Relaxed);
+        part.chosen.store(false, Ordering::Relaxed);
         // Release: the shape before the hold any later holder reads.
         part.holders.store(HELD_BY_TAPE, Ordering::Release);
         Some(index)
@@ -231,8 +248,70 @@ impl KeptParts {
                     .unwrap_or(u32::MAX);
                 self.residence.load(Ordering::Acquire).wrapping_sub(seen) >= wait
             }
-            FormState::Asked { .. } | FormState::Made | FormState::Faulty => false,
+            FormState::Asked { .. }
+            | FormState::Made
+            | FormState::Faulty
+            | FormState::StaleHeld => false,
         }
+    }
+
+    /// The form of the part `index`, read under the guard of a borrow, if it has one.
+    pub(crate) fn form_of(&self, index: u32) -> Option<AtomicRef<'_, KeptBatch>> {
+        let form = self.part(index)?.form.try_borrow().ok()?;
+        AtomicRef::filter_map(form, |form| form.as_ref().map(|form| &form.batch))
+    }
+
+    /// The form of the part `index`, refused `Stale` by the verification of a plan: put in
+    /// retreat and asked again; while a deposit names it, left in its cell, marked, for whoever
+    /// ends the last deposit. `true` when a request entered.
+    fn retreat_stale(&self, index: u32) -> bool {
+        let Some(part) = self.part(index) else {
+            return false;
+        };
+        let made = FormState::Made.pack();
+        if part.holders.load(Ordering::Acquire) & DEPOSITS != 0 {
+            // Lost to another change of state: that one leads the form.
+            let _ = part.state.compare_exchange(
+                made,
+                FormState::StaleHeld.pack(),
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            );
+            return false;
+        }
+        self.retreat_form(index, made)
+    }
+
+    /// Puts the form of the part `index`, in the state `from`, in retreat: one compare-exchange
+    /// from `from` to never asked, so that one thread alone leads it, the form taken out of its
+    /// cell, then asked again while its tape holds the part. `true` when a request entered.
+    fn retreat_form(&self, index: u32, from: u64) -> bool {
+        let Some(part) = self.part(index) else {
+            return false;
+        };
+        let unasked = FormState::Unasked.pack();
+        if part
+            .state
+            .compare_exchange(from, unasked, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return false;
+        }
+        let form = match part.form.try_borrow_mut() {
+            Ok(mut cell) => cell.take(),
+            Err(_) => {
+                // A form a plan reads is borrowed by nobody else: a fault of the layer, said;
+                // the tape is encoded in its block, and the next form replaces this one.
+                journal!(
+                    warn,
+                    GPU_CHANNEL,
+                    "a stale kept form found borrowed: left in its cell, its tape encoded"
+                );
+                None
+            }
+        };
+        drop(form);
+        part.holders.load(Ordering::Acquire) & HELD_BY_TAPE != 0 && self.ask(index)
     }
 
     /// Asks the form of the part `index` when it is to ask: a compare-exchange to asked, the
@@ -323,9 +402,9 @@ impl KeptTape {
         &self.tape
     }
 
-    /// Asks its native form, at the plan of an image of `device`, when it has a part and its
-    /// form is to ask. `true` when a request entered: the plan then asks the service of the
-    /// module once.
+    /// For the tests: asks its native form as the plan of an image of `device` does, when it
+    /// has a part and its form is to ask. `true` when a request entered.
+    #[cfg(test)]
     pub(crate) fn ask_form(&self, device: &GpuDevice) -> bool {
         let Some(index) = self.part else {
             return false;
@@ -333,13 +412,75 @@ impl KeptTape {
         self.tape.is_of(device) && self.tape.pool().kept.ask(index)
     }
 
-    /// Its native form, read under the guard of a borrow, if it has one.
-    // Its caller outside the tests is the submission of the layer, which comes with it.
+    /// For the tests: its native form, read under the guard of a borrow, if it has one.
     #[cfg(test)]
     pub(crate) fn form_guard(&self) -> Option<AtomicRef<'_, KeptBatch>> {
-        let part = self.tape.pool().kept.part(self.part?)?;
-        let form = part.form.try_borrow().ok()?;
-        AtomicRef::filter_map(form, |form| form.as_ref().map(|form| &form.batch))
+        self.tape.pool().kept.form_of(self.part?)
+    }
+
+    /// The first pass of the plan of an image of `device`, for this tape on the native queue
+    /// `queue`: asks its form when it is to ask (`asked` set when a request entered); its form
+    /// made, reserves first a closure of a block from `closures` when the form `closes` the
+    /// current block of its queue, then verifies the form (`SubmitBackend::verify_kept`), which
+    /// opens its epoch token. Received, the choice is written in the part, and the part and the
+    /// slot of the form returned; refused, the closure comes back to `closures`, a stale form is
+    /// put in retreat and asked again, and `None`: the tape is encoded in its block.
+    pub(crate) fn choose(
+        &self,
+        device: &GpuDevice,
+        queue: NativeQueue,
+        closes: bool,
+        closures: &mut u32,
+        asked: &mut bool,
+    ) -> Option<(u32, NativeSlot)> {
+        let index = self.part.filter(|_| self.tape.is_of(device))?;
+        let parts = &self.tape.pool().kept;
+        let part = parts.part(index)?;
+        part.chosen.store(false, Ordering::Relaxed);
+        *asked |= parts.ask(index);
+        // Acquire, once: the form in its cell before the state that says it made (release).
+        let state = part.state.load(Ordering::Acquire);
+        match FormState::unpack(state) {
+            FormState::Made => {}
+            FormState::StaleHeld => {
+                // Its last deposit ended before the mark was set: led here.
+                if part.holders.load(Ordering::Acquire) & DEPOSITS == 0 {
+                    *asked |= parts.retreat_form(index, state);
+                }
+                return None;
+            }
+            _ => return None,
+        }
+        if closes && *closures == 0 {
+            return None;
+        }
+        let (verified, slot) = {
+            let form = parts.form_of(index)?;
+            (device.backend_ref().verify_kept(queue, &form), form.slot())
+        };
+        match verified {
+            Ok(()) => {
+                if closes {
+                    *closures -= 1;
+                }
+                part.chosen.store(true, Ordering::Relaxed);
+                Some((index, slot))
+            }
+            Err(KeptStale::Stale) => {
+                *asked |= parts.retreat_stale(index);
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// Whether the plan of the image in progress on `device` chose its form: it enters no
+    /// block, its form is resubmitted.
+    pub(crate) fn is_chosen(&self, device: &GpuDevice) -> bool {
+        self.part
+            .filter(|_| self.tape.is_of(device))
+            .and_then(|index| self.tape.pool().kept.part(index))
+            .is_some_and(|part| part.chosen.load(Ordering::Relaxed))
     }
 }
 
@@ -441,6 +582,37 @@ impl GpuDevice {
     /// Asks the service of the module for the kept forms: after a plan that asked forms.
     pub(crate) fn ask_kept_service(&self) {
         self.tapes.retreat.ask_service();
+    }
+
+    /// The kept form of the part `index`, read under the guard of a borrow, if it has one: what
+    /// the submission puts in a list.
+    pub(crate) fn kept_form_of(&self, index: u32) -> Option<AtomicRef<'_, KeptBatch>> {
+        self.tapes.pool.kept.form_of(index)
+    }
+
+    /// A deposit names the form of the part `index`: its count raised, so that neither the
+    /// form nor the chunks of its tape are given back before the deposit is submitted.
+    pub(crate) fn hold_for_deposit(&self, index: u32) {
+        if let Some(part) = self.tapes.pool.kept.part(index) {
+            part.holders.fetch_add(HELD_BY_DEPOSIT, Ordering::AcqRel);
+        }
+    }
+
+    /// A deposit that named the form of the part `index` was submitted or refused: its count
+    /// lowered; the last deposit puts in retreat a form a plan found stale meanwhile, and asks
+    /// it again; the last hold gives the part back.
+    pub(crate) fn end_deposit(&self, index: u32) {
+        let pool = &self.tapes.pool;
+        let parts = &pool.kept;
+        let Some(part) = parts.part(index) else {
+            return;
+        };
+        if part.holders.load(Ordering::Acquire) & DEPOSITS == HELD_BY_DEPOSIT
+            && parts.retreat_form(index, FormState::StaleHeld.pack())
+        {
+            self.ask_kept_service();
+        }
+        pool.let_go(index, HELD_BY_DEPOSIT);
     }
 
     /// The service point of the kept forms, off the image: gives back the forms in retreat
@@ -594,11 +766,30 @@ impl GpuDevice {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
-    use crate::backend::submit::SubmitBackend;
+    use crate::backend::submit::{BatchList, SubmitBackend};
+    use crate::commands::status::encode_status_of;
+    use crate::encode::ImageTape;
+    use crate::encode::tests::Images;
     use crate::memory::kinds::DeviceObject;
+
+    /// Resubmits `form` alone on `queue` of the reference `device`, as an image does: verified,
+    /// then submitted as the entry of a list.
+    pub(crate) fn resubmit(
+        device: &GpuDevice,
+        queue: NativeQueue,
+        form: &KeptBatch,
+    ) -> Result<u64, KeptStale> {
+        let reference = reference(device);
+        reference.verify_kept(queue, form)?;
+        let mut list = BatchList::with_places(0, 1);
+        list.push_kept(form).map_err(KeptStale::Refused)?;
+        reference
+            .submit(queue, &mut list, &[])
+            .map_err(KeptStale::Refused)
+    }
     use crate::model::handles::BufferId;
     use crate::queue::QueueRole;
     use crate::readback::ReadSource;
@@ -669,7 +860,7 @@ mod tests {
         let main = device.objects.queues.native(QueueRole::Main);
         for _ in 0..3 {
             let form = kept.form_guard().unwrap_or_else(|| panic!("a native form"));
-            let submitted = reference(&device).resubmit_kept(main, &form, &[]);
+            let submitted = resubmit(&device, main, &form);
             assert!(submitted.is_ok(), "{submitted:?}");
             assert_eq!(
                 device.tape_chunks().free,
@@ -823,7 +1014,7 @@ mod tests {
     fn a_kept_form_with_a_skipped_command_is_refused() {
         let mut options = DeviceOptions::default();
         options.tapes.kept.max_tapes = 1;
-        let device = device(&options);
+        let device = Arc::new(device(&options));
         let source = buffer(&device, 16);
         let range = whole(source, 16);
         let kept = kept_fills(&device, range, 1);
@@ -839,7 +1030,15 @@ mod tests {
             !kept.ask_form(&device),
             "a fault of the tape is never asked again"
         );
-        drop(kept);
+        // The next image encodes it, skipping the command, and counts it.
+        let mut tapes = device.new_image_tapes();
+        assert!(tapes.push(ImageTape::Kept(kept)).is_ok());
+        assert!(device.lend_image_tapes(tapes).is_ok());
+        Images::new(&device, 1).run();
+        let skipped = encode_status_of(&device).skipped;
+        assert_eq!(skipped.use_after_destroy, 1, "the command skipped, counted");
+        assert_eq!(device.image.kept_reencoded(), 1, "the tape encoded");
+        drop(device.take_back_image_tapes());
         // No case of the realization taken: its only case makes the next form.
         let other = kept_fills(&device, whole(buffer(&device, 16), 16), 1);
         assert!(other.ask_form(&device));
@@ -863,9 +1062,7 @@ mod tests {
             assert!(kept.ask_form(&device));
             device.serve_kept_forms();
             let form = kept.form_guard().unwrap_or_else(|| panic!("a native form"));
-            last = reference
-                .resubmit_kept(main, &form, &[])
-                .unwrap_or_else(|stale| panic!("{stale:?}"));
+            last = resubmit(&device, main, &form).unwrap_or_else(|stale| panic!("{stale:?}"));
         }
         let kept = kept_fills(&device, range, 1);
         assert!(kept.ask_form(&device));

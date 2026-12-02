@@ -119,20 +119,70 @@ impl NativeBatch {
     }
 }
 
-/// The native batches of one submission, in their order, in a list whose capacity is reserved
-/// off the frame (`gpu.pools.max_per_queue` places) and that never grows. Two lists exchange
-/// by `core::mem::swap`, without allocation.
+/// A kept form in a list of batches: it runs after the `before` first batches of the list, in
+/// the same submission.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeptEntry {
+    /// The batches of the list that run before it.
+    pub before: u32,
+    /// Its native object.
+    pub slot: NativeSlot,
+}
+
+/// The native batches of one submission and the kept forms among them, in their order, in a
+/// list whose capacity is reserved off the frame (`gpu.pools.max_per_queue` batches,
+/// `gpu.kept.max_tapes` kept entries) and that never grows. Two lists exchange by
+/// `core::mem::swap`, without allocation.
 #[derive(Debug)]
 pub struct BatchList {
     batches: Vec<NativeBatch>,
+    kept: Vec<KeptEntry>,
 }
 
 impl BatchList {
-    /// A list of `places` places, reserved now: off the frame.
-    pub(crate) fn with_capacity(places: usize) -> Self {
+    /// A list of `places` batches and `kept_places` kept entries, reserved now: off the frame.
+    pub(crate) fn with_places(places: usize, kept_places: usize) -> Self {
         Self {
             batches: Vec::with_capacity(places),
+            kept: Vec::with_capacity(kept_places),
         }
+    }
+
+    /// For the tests: a list of `places` batches, without kept entries.
+    #[cfg(test)]
+    pub(crate) fn with_capacity(places: usize) -> Self {
+        Self::with_places(places, 0)
+    }
+
+    /// Adds the kept form `kept` at the end of the list, after the batches it holds now,
+    /// without allocation.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.table_full` when its kept entries are full: nothing added.
+    pub(crate) fn push_kept(&mut self, kept: &KeptBatch) -> Result<(), GpuError> {
+        if self.kept.len() >= self.kept.capacity() {
+            return Err(GpuError::TableFull {
+                table: "kept entries of a list",
+                capacity: u32::try_from(self.kept.capacity()).unwrap_or(u32::MAX),
+                setting: "gpu.kept.max_tapes",
+            });
+        }
+        self.kept.push(KeptEntry {
+            before: u32::try_from(self.batches.len()).unwrap_or(u32::MAX),
+            slot: kept.slot(),
+        });
+        Ok(())
+    }
+
+    /// Its kept entries, in their order: what the realization runs among the batches.
+    pub fn kept(&self) -> &[KeptEntry] {
+        &self.kept
+    }
+
+    /// Whether it holds neither a batch nor a kept entry.
+    pub(crate) fn holds_nothing(&self) -> bool {
+        self.batches.is_empty() && self.kept.is_empty()
     }
 
     /// Adds `batch` at its end, without allocation.
@@ -154,9 +204,10 @@ impl BatchList {
         &self.batches
     }
 
-    /// Takes its batches out, in their order. The realization takes them all: each submitted,
-    /// or discarded by it.
+    /// Takes its batches out, in their order, and empties its kept entries: the realization
+    /// reads them first (`kept`). It takes them all: each submitted, or discarded by it.
     pub fn drain(&mut self) -> std::vec::Drain<'_, NativeBatch> {
+        self.kept.clear();
         self.batches.drain(..)
     }
 }
@@ -253,9 +304,9 @@ impl KeptBatch {
     }
 }
 
-/// Why a kept form was not resubmitted, in the order of the checks: the device, its pending
-/// state, then the retirements. In each case nothing is submitted, and the layer encodes the
-/// tape in the batch of the image.
+/// Why a kept form was refused at its verification, in the order of the checks: the device, its
+/// pending state, the queue, then the retirements. In each case the layer encodes the tape in a
+/// batch of the image.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum KeptStale {
     /// Of another device (`gpu.wrong_device`).
@@ -354,11 +405,14 @@ pub trait SubmitBackend: Send + Sync {
         queue: NativeQueue,
     ) -> Result<KeptBatch, GpuError>;
 
-    /// Submits the batches of `batches` on `queue`, in their order, after `waits`, and drains
-    /// the list (reused, reserved: no allocation): each batch moved out once. The waits are
-    /// taken here, never when a batch opens, each checked against the value already submitted
-    /// on its queue. Its `read_back` cases pass from writing to written, with the queue and
-    /// the value noted.
+    /// Submits the batches of `batches` and its kept forms on `queue`, in their order, in one
+    /// native call, after `waits`, and drains the list (reused, reserved: no allocation): each
+    /// batch moved out once. A kept form is not checked again: its verification opened its
+    /// epoch, held until this submission; the value is noted on its case, the value of its last
+    /// resubmission. A list without batch nor entry signals the value after its waits. The waits
+    /// are taken here, never when a batch opens, each checked against the value already
+    /// submitted on its queue. Its `read_back` cases pass from writing to written, with the
+    /// queue and the value noted.
     ///
     /// # Errors
     ///
@@ -376,7 +430,7 @@ pub trait SubmitBackend: Send + Sync {
 
     /// Drains `batches`, each batch ended without being submitted: its native batch closed,
     /// its cases of reading back given back, its epoch closed, its pieces given back to their
-    /// pool. No wait, no allocation.
+    /// pool; the epoch token of each kept entry given back. No wait, no allocation.
     ///
     /// # Errors
     ///
@@ -384,19 +438,16 @@ pub trait SubmitBackend: Send + Sync {
     /// refusals returned once the list is empty (`gpu.wrong_device`, `gpu.stale_handle`).
     fn discard(&self, batches: &mut BatchList) -> Result<(), GpuError>;
 
-    /// Submits the kept form `kept` again on `queue`, after `waits`, and returns the value it
-    /// signals. The checks, in their order: the device, its pending state, then the
-    /// retirements of the objects it names; the realization never gives a form back here.
+    /// Verifies the kept form `kept` for a submission on `queue`, at the plan of an image, with
+    /// no native call nor signal. The checks, in their order: the device, its pending state,
+    /// the queue, then the retirements of the objects it names; the realization never gives a
+    /// form back here. Received, it opens the epoch token of the form, held until the
+    /// submission that carries it is submitted or discarded.
     ///
     /// # Errors
     ///
-    /// Why it was not submitted; nothing is submitted.
-    fn resubmit_kept(
-        &self,
-        queue: NativeQueue,
-        kept: &KeptBatch,
-        waits: &[NativeWait],
-    ) -> Result<u64, KeptStale>;
+    /// Why it was refused; no token is opened.
+    fn verify_kept(&self, queue: NativeQueue, kept: &KeptBatch) -> Result<(), KeptStale>;
 
     /// Waits, asleep, until one of the values of `armed` is reached, or until `timeout` passed
     /// from the call: the deadline is computed once, on the monotonic clock, and `TimedOut` is

@@ -76,10 +76,10 @@ mod watch;
 
 pub use backend::{
     BackendOptions, BatchKind, BatchList, CreateRequest, DeviceBackend, DeviceOptions,
-    EncodeReport, Footprint, GpuBackend, KeptBatch, KeptStale, MemoryReading, NativeBatch,
-    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, ReadRingId,
-    Realization, RegionOutcome, Released, ResourceDesc, RuntimeConstraints, SkipReason, SlotRead,
-    SubmitBackend, WaitOutcome,
+    EncodeReport, Footprint, GpuBackend, KeptBatch, KeptEntry, KeptStale, MemoryReading,
+    NativeBatch, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend,
+    ReadRingId, Realization, RegionOutcome, Released, ResourceDesc, RuntimeConstraints, SkipReason,
+    SlotRead, SubmitBackend, WaitOutcome,
 };
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,

@@ -11,6 +11,7 @@ use crate::tape::format::{
     RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
 };
 use crate::tape::kept::KeptTape;
+use crate::tape::kept::tests::resubmit;
 use crate::tape::recorder::{PassHeader, PassRegion};
 
 /// Fixed (test): the deadline of a wait that times out.
@@ -771,10 +772,10 @@ fn kept_copy(device: &GpuDevice, source: BufferId, target: BufferId) -> KeptTape
     kept
 }
 
-/// Resubmits the form of `kept` on the main queue.
+/// Resubmits the form of `kept` on the main queue: verified, then submitted alone in a list.
 fn resubmitted(device: &GpuDevice, kept: &KeptTape) -> Result<u64, KeptStale> {
     let form = kept.form_guard().unwrap_or_else(|| panic!("a native form"));
-    reference(device).resubmit_kept(MAIN, &form, &[])
+    resubmit(device, MAIN, &form)
 }
 
 /// Fixed (test): the buffers made at most until a rank given back is made again.
@@ -898,8 +899,8 @@ fn the_reference_carries_every_method() {
     let discarded = reference.discard(&mut list);
     assert!(discarded.is_ok(), "discard: {discarded:?}");
     if let Ok(kept) = &made {
-        let again = reference.resubmit_kept(main, kept, &[]);
-        assert!(again.is_ok(), "resubmit_kept: {again:?}");
+        let again = reference.verify_kept(main, kept);
+        assert!(again.is_ok(), "verify_kept: {again:?}");
     }
     let armed = [NativeWait {
         queue: MAIN,

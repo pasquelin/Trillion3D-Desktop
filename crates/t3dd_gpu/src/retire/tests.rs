@@ -392,13 +392,8 @@ impl SubmitBackend for ProbeDevice {
         self.inner.discard(batches)
     }
 
-    fn resubmit_kept(
-        &self,
-        queue: NativeQueue,
-        kept: &KeptBatch,
-        waits: &[NativeWait],
-    ) -> Result<u64, KeptStale> {
-        self.inner.resubmit_kept(queue, kept, waits)
+    fn verify_kept(&self, queue: NativeQueue, kept: &KeptBatch) -> Result<(), KeptStale> {
+        self.inner.verify_kept(queue, kept)
     }
 
     fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome {

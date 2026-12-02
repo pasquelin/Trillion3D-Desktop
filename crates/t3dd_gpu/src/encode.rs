@@ -22,8 +22,10 @@ use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_journal::journal;
 use t3dd_tasks::{BlockOutput, FrameTask, PlanInput, TaskContext, TaskFault, WorkPlan};
 
-use crate::backend::objects::{NativeQueue, NativeWait};
-use crate::backend::submit::{BatchKind, BatchList, EncodeReport, NativeBatch, SkipReason};
+use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait};
+use crate::backend::submit::{
+    BatchKind, BatchList, EncodeReport, KeptBatch, NativeBatch, SkipReason,
+};
 use crate::device::GpuDevice;
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
@@ -36,7 +38,8 @@ use crate::tape::kept::KeptTape;
 use crate::tape::recorder::CommandTape;
 
 /// A tape of an image, owned: recorded for this image, or kept from one image to the next. A
-/// kept tape counts for no word and enters no block; its native form is submitted again.
+/// kept tape whose form the plan chose counts for no word and enters no block: its native form
+/// is resubmitted at its place in the list of its queue.
 #[derive(Debug)]
 pub enum ImageTape {
     /// A tape recorded for this image.
@@ -117,6 +120,29 @@ impl ImageTape {
             Self::Kept(kept) => kept.tape(),
         }
     }
+
+    /// Whether the plan of the image in progress on `device` chose its kept form: it enters no
+    /// block.
+    fn resubmitted(&self, device: &GpuDevice) -> bool {
+        matches!(self, Self::Kept(kept) if kept.is_chosen(device))
+    }
+}
+
+/// A kept form the plan of the image in progress chose, noted at its verification: its native
+/// queue, its part, its native object, the rank of its tape, and the blocks of its queue before
+/// it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KeptNote {
+    /// Its native queue.
+    pub(crate) queue: NativeQueue,
+    /// Its part of the kept table.
+    pub(crate) part: u32,
+    /// Its native object: what a list discards when the form is gone from its cell.
+    slot: NativeSlot,
+    /// The rank of its tape in the image.
+    rank: u32,
+    /// The blocks of its queue before it, written by the second pass of the plan.
+    pub(crate) before: u32,
 }
 
 impl ImageTapes {
@@ -220,7 +246,7 @@ pub(crate) struct ImageWork {
     max_per_queue: u32,
     /// Per native queue, its first block in the round, then the end of the last one: the
     /// blocks of the queue `q` are `starts[q]` to `starts[q + 1]` − 1.
-    starts: Box<[AtomicU32]>,
+    pub(crate) starts: Box<[AtomicU32]>,
     /// `gpu.encode.min_block_words`, carried at each change.
     pub(crate) min_block_words: AtomicU32,
     /// The region of image of the image in progress, written by `claim_image_cases` once its
@@ -230,6 +256,13 @@ pub(crate) struct ImageWork {
     /// The commands the images skipped at their encoding since the opening, by reason, in the
     /// order of `SkipReason::ALL`: `encode.skipped` of `gpu.status`.
     skipped: [AtomicU64; SkipReason::COUNT],
+    /// The kept forms the plan of the image in progress chose, in the order of submission,
+    /// `gpu.kept.max_tapes` places reserved: one per part, never full. Emptied by the
+    /// submission, or thrown by the next plan.
+    pub(crate) kept: AtomicRefCell<Vec<KeptNote>>,
+    /// The kept tapes encoded in an image instead of resubmitted since the opening:
+    /// `encode.kept_reencoded` of `gpu.status`.
+    kept_reencoded: AtomicU64,
 }
 
 impl core::fmt::Debug for ImageWork {
@@ -256,6 +289,7 @@ impl ImageWork {
         let growth = options.sizes()?.growth_factor;
         let max_per_queue = options.max_per_queue()?.get();
         let places = widen(max_per_queue);
+        let kept_places = widen(options.kept_tapes()?);
         Ok(Self {
             tapes: AtomicRefCell::new(None),
             tape_places: usize::try_from(per_image.saturating_mul(growth)).unwrap_or(usize::MAX),
@@ -264,7 +298,7 @@ impl ImageWork {
                 ImageBlock::empty,
             ),
             lists: (0..natives)
-                .map(|_| AtomicRefCell::new(BatchList::with_capacity(places)))
+                .map(|_| AtomicRefCell::new(BatchList::with_places(places, kept_places)))
                 .collect(),
             refused: AtomicBool::new(false),
             refusal: AtomicRefCell::new(None),
@@ -274,7 +308,49 @@ impl ImageWork {
             min_block_words: AtomicU32::new(options.encode.min_block_words),
             region: AtomicU32::new(0),
             skipped: core::array::from_fn(|_| AtomicU64::new(0)),
+            kept: AtomicRefCell::new(Vec::with_capacity(kept_places)),
+            kept_reencoded: AtomicU64::new(0),
         })
+    }
+
+    /// The kept tapes encoded in an image instead of resubmitted since the opening.
+    pub(crate) fn kept_reencoded(&self) -> u64 {
+        // Relaxed: a count shown, never a proof.
+        self.kept_reencoded.load(Ordering::Relaxed)
+    }
+
+    /// Puts each kept form of `notes` into the list of its queue, then discards the lists:
+    /// each epoch token given back, as for a batch not submitted. A note whose list is
+    /// borrowed stays, for the next plan.
+    pub(crate) fn throw_kept(&self, device: &GpuDevice, notes: &mut Vec<KeptNote>) {
+        if notes.is_empty() {
+            return;
+        }
+        notes.retain(|note| !self.throw_note(device, note));
+        for cell in &self.lists {
+            if let Ok(mut list) = cell.try_borrow_mut() {
+                self.discard_list(device, &mut list);
+            }
+        }
+    }
+
+    /// Puts the kept form of `note` into the list of its queue, to be discarded with it; a
+    /// full list is discarded first. `false` when the list is borrowed: nothing done.
+    fn throw_note(&self, device: &GpuDevice, note: &KeptNote) -> bool {
+        let Some(cell) = self.lists.get(widen(note.queue.0)) else {
+            return true;
+        };
+        let Ok(mut list) = cell.try_borrow_mut() else {
+            return false;
+        };
+        // By its slot: a round that never reached its submission may have let its tape go.
+        let form = KeptBatch::new(note.slot, note.queue);
+        if list.push_kept(&form).is_err() {
+            self.discard_list(device, &mut list);
+            // An empty list takes it: its entries hold every part.
+            let _ = list.push_kept(&form);
+        }
+        true
     }
 
     /// Marks the image in progress refused by `code`: nothing of it is submitted.
@@ -365,7 +441,7 @@ impl ImageWork {
 
     /// Discards every batch of `list`, a fault of the device noted as the refusal of the image.
     pub(crate) fn discard_list(&self, device: &GpuDevice, list: &mut BatchList) {
-        if list.as_slice().is_empty() {
+        if list.holds_nothing() {
             return;
         }
         if let Err(error) = device.backend_ref().discard(list) {
@@ -418,6 +494,12 @@ impl ImageWork {
                 }
             }
         }
+        // The kept forms a round before noted and no list received: thrown the same way.
+        let Ok(mut notes) = self.kept.try_borrow_mut() else {
+            self.refuse(codes::USAGE_MISMATCH);
+            return 0;
+        };
+        self.throw_kept(device, &mut notes);
         if thrown {
             for cell in &self.lists {
                 if let Ok(mut list) = cell.try_borrow_mut() {
@@ -428,29 +510,26 @@ impl ImageWork {
         let Some(tapes) = self.lent() else {
             return 0;
         };
-        // The kept tapes whose native form is to ask: one load each, a request for those never
-        // asked or whose want may have passed, then the service of the module asked once.
-        let mut asked = false;
-        for tape in &tapes.tapes {
-            if let ImageTape::Kept(kept) = tape {
-                asked |= kept.ask_form(device);
-            }
-        }
-        if asked {
-            device.ask_kept_service();
-        }
         let workers = participants.clamp(1, self.max_per_queue.max(1));
+        let queues = device.queues();
+        let native_of = |tape: &CommandTape| queues.native(tape.header().queue).0;
+        self.choose_forms(device, &tapes.tapes, workers, &mut notes);
         // Relaxed: a value of a setting, read alone.
         let floor = self.min_block_words.load(Ordering::Relaxed);
-        let target = block_target(&tapes.tapes, workers, floor).unwrap_or(u64::MAX);
-        let queues = device.queues();
+        let target = block_target(&tapes.tapes, device, workers, floor).unwrap_or(u64::MAX);
         let natives = u32::try_from(self.lists.len()).unwrap_or(u32::MAX);
-        let native_of = |tape: &CommandTape| queues.native(tape.header().queue).0;
         // First pass: the blocks of each queue, summed into the starts.
         let mut total = 0_u32;
         let mut most = 0_u32;
         for queue in 0..natives {
-            let count = share(&tapes.tapes, native_of, queue, target, |_, _| {});
+            let count = share(
+                &tapes.tapes,
+                (device, native_of),
+                queue,
+                target,
+                |_, _| {},
+                |_, _| {},
+            );
             if let Some(start) = self.starts.get(widen(queue)) {
                 start.store(total, Ordering::Relaxed);
             }
@@ -464,22 +543,103 @@ impl ImageWork {
             self.refuse(error.code());
             return 0;
         }
-        // Second pass: each block's tapes and queue written into its case.
+        // Second pass: each block's tapes and queue written into its case, and each form chosen
+        // its blocks before it.
         let mut block = 0_u32;
         for queue in 0..natives {
-            share(&tapes.tapes, native_of, queue, target, |first, last| {
-                let written = self.blocks.write(block, |case| {
-                    case.batch = NativeBatch::empty(BatchKind::Image, NativeQueue(queue));
-                    case.first = first;
-                    case.last = last;
-                });
-                if let Err(error) = written {
-                    self.refuse(error.code());
-                }
-                block += 1;
-            });
+            let mut cursor = 0;
+            share(
+                &tapes.tapes,
+                (device, native_of),
+                queue,
+                target,
+                |first, last| {
+                    let written = self.blocks.write(block, |case| {
+                        case.batch = NativeBatch::empty(BatchKind::Image, NativeQueue(queue));
+                        case.first = first;
+                        case.last = last;
+                    });
+                    if let Err(error) = written {
+                        self.refuse(error.code());
+                    }
+                    block += 1;
+                },
+                |rank, before| {
+                    // The notes in the order of submission, as the forms of the queue come.
+                    while let Some(note) = notes.get_mut(cursor) {
+                        cursor += 1;
+                        if note.rank == rank {
+                            note.before = before;
+                            break;
+                        }
+                    }
+                },
+            );
         }
         if self.is_refused() { 0 } else { most }
+    }
+
+    /// The first pass of the plan over the kept tapes, in the order of submission: each asks its
+    /// form when it is to ask; a form made is chosen, a closure of a block reserved from the
+    /// budget (`gpu.pools.max_per_queue` − W') when it closes the current block of its queue
+    /// that holds tapes, then verified, and noted in `notes`; the others are encoded in their
+    /// block and counted. The service of the module asked once when a request entered.
+    fn choose_forms(
+        &self,
+        device: &GpuDevice,
+        tapes: &[ImageTape],
+        workers: u32,
+        notes: &mut Vec<KeptNote>,
+    ) {
+        let queues = device.queues();
+        let mut closures = self.max_per_queue.saturating_sub(workers);
+        // Per native queue, whether its current block holds a tape.
+        let mut open = [false; QueueRole::COUNT];
+        let mut asked = false;
+        let mut reencoded = 0_u64;
+        for (rank, tape) in tapes.iter().enumerate() {
+            let command = tape.command();
+            if command.words() == 0 {
+                continue;
+            }
+            let queue = queues.native(command.header().queue);
+            let Some(open) = open.get_mut(widen(queue.0)) else {
+                continue;
+            };
+            let ImageTape::Kept(kept) = tape else {
+                *open = true;
+                continue;
+            };
+            match kept.choose(device, queue, *open, &mut closures, &mut asked) {
+                Some((part, slot)) => {
+                    let note = KeptNote {
+                        queue,
+                        part,
+                        slot,
+                        rank: u32::try_from(rank).unwrap_or(u32::MAX),
+                        before: 0,
+                    };
+                    if notes.len() < notes.capacity() {
+                        notes.push(note);
+                    } else {
+                        // Never: a note per part, and the table has a place per part.
+                        self.refuse(codes::TABLE_FULL);
+                    }
+                    *open = false;
+                }
+                None => {
+                    reencoded += 1;
+                    *open = true;
+                }
+            }
+        }
+        if reencoded > 0 {
+            // Relaxed: a count shown, never a proof.
+            self.kept_reencoded.fetch_add(reencoded, Ordering::Relaxed);
+        }
+        if asked {
+            device.ask_kept_service();
+        }
     }
 
     /// Encodes, for each part of `parts`, the block of that rank of each native queue.
@@ -515,9 +675,12 @@ impl ImageWork {
                         }
                         add(&mut case.report, &report);
                     };
-                    for tape in tapes.tapes.get(first..=last).unwrap_or(&[]) {
-                        let tape = tape.command();
-                        if queues.native(tape.header().queue) == native && tape.words() > 0 {
+                    for image_tape in tapes.tapes.get(first..=last).unwrap_or(&[]) {
+                        let tape = image_tape.command();
+                        if queues.native(tape.header().queue) == native
+                            && tape.words() > 0
+                            && !image_tape.resubmitted(device)
+                        {
                             if tape.take_encoding() {
                                 run.push(tape);
                             } else {
@@ -568,9 +731,14 @@ pub(crate) fn add(sum: &mut EncodeReport, report: &EncodeReport) {
 }
 
 /// The words a block of `tapes` aims at (§3.10 point 2): the words of the image divided by
-/// `workers`, rounded up, never under `floor`; `None` when the image has no word to encode.
-fn block_target(tapes: &[ImageTape], workers: u32, floor: u32) -> Option<u64> {
-    let total: u64 = tapes.iter().map(|tape| tape.command().words()).sum();
+/// `workers`, rounded up, never under `floor`; `None` when the image has no word to encode. A
+/// kept form resubmitted on `device` counts for none.
+fn block_target(tapes: &[ImageTape], device: &GpuDevice, workers: u32, floor: u32) -> Option<u64> {
+    let total: u64 = tapes
+        .iter()
+        .filter(|tape| !tape.resubmitted(device))
+        .map(|tape| tape.command().words())
+        .sum();
     (total > 0).then(|| {
         total
             .div_ceil(u64::from(workers.max(1)))
@@ -581,23 +749,35 @@ fn block_target(tapes: &[ImageTape], workers: u32, floor: u32) -> Option<u64> {
 /// Shares the tapes of the native queue `queue` in blocks (§3.10 point 3): its tapes, in the
 /// order of submission, are added to its current block while it stays under `target`. Calls
 /// `block` with the ranks of the first and of the last tape of each block, in order; returns
-/// its blocks. A tape without a word enters no block. One pass, no allocation.
+/// its blocks. A tape without a word enters no block. A kept form resubmitted on the device
+/// enters none either: it closes the current block, and `form` is called with the rank of its
+/// tape and the blocks of the queue before it. One pass, no allocation.
 fn share(
     tapes: &[ImageTape],
-    native_of: impl Fn(&CommandTape) -> u32,
+    (device, native_of): (&GpuDevice, impl Fn(&CommandTape) -> u32),
     queue: u32,
     target: u64,
     mut block: impl FnMut(u32, u32),
+    mut form: impl FnMut(u32, u32),
 ) -> u32 {
     let mut count = 0;
     let mut words = 0_u64;
     let mut open: Option<(u32, u32)> = None;
-    for (rank, tape) in tapes.iter().enumerate() {
-        let tape = tape.command();
+    for (rank, image_tape) in tapes.iter().enumerate() {
+        let tape = image_tape.command();
         if tape.words() == 0 || native_of(tape) != queue {
             continue;
         }
         let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+        if image_tape.resubmitted(device) {
+            if let Some((first, last)) = open.take() {
+                block(first, last);
+                count += 1;
+                words = 0;
+            }
+            form(rank, count);
+            continue;
+        }
         let (first, _) = open.unwrap_or((rank, rank));
         open = Some((first, rank));
         words = words.saturating_add(tape.words());
@@ -982,6 +1162,33 @@ pub(crate) mod tests {
                 .read_in_order()
                 .all(|case| case.value().is_some_and(|block| block.batch.is_empty()))
         );
+        // A kept form of the copy queue, noted at the plan of an image whose main list is
+        // borrowed: put in the list of its queue and discarded, none left noted.
+        let ImageTape::Recorded(copy) = ranked_tape(&device, QueueRole::Copy, 0, last, each) else {
+            panic!("a recorded tape");
+        };
+        let kept = copy.keep().unwrap_or_else(|error| panic!("kept: {error}"));
+        assert!(kept.ask_form(&device));
+        device.serve_kept_forms();
+        lend_all(
+            &device,
+            vec![
+                ranked_tape(&device, QueueRole::Main, 1, last, each),
+                ImageTape::Kept(kept),
+            ],
+        );
+        let held = device
+            .image
+            .lists
+            .first()
+            .map(AtomicRefCell::try_borrow_mut);
+        assert!(matches!(held, Some(Ok(_))));
+        images.run();
+        drop(held);
+        assert_eq!(refused_images(&device), 2, "the fault counted");
+        let noted = device.image.kept.try_borrow().map(|notes| notes.len());
+        assert_eq!(noted.ok(), Some(0), "no kept form left noted");
+        drop(device.take_back_image_tapes());
     }
 
     #[test]
@@ -1109,10 +1316,182 @@ pub(crate) mod tests {
             })
         };
         assert!(!has_form(&tapes), "no form made in the image");
+        assert_eq!(device.image.kept_reencoded(), 1, "encoded, counted");
         // The service point makes it.
         device.serve_kept_forms();
         assert!(has_form(&tapes), "the form made at the service point");
-        drop(tapes.drain());
+        // Image 2: a recorded tape sets the target to 0, then the form runs after it.
+        let zero = copy_pass(&device, |pass| {
+            let whole = BufferRange {
+                buffer: BufferRef::Buffer(target),
+                offset: 0,
+                bytes: 4,
+            };
+            pass.fill_buffer(whole, 0);
+        });
+        let kept = tapes.drain().find_map(|tape| match tape {
+            ImageTape::Kept(kept) => Some(kept),
+            ImageTape::Recorded(_) => None,
+        });
+        let mut tapes = device.new_image_tapes();
+        assert!(tapes.push(ImageTape::Recorded(zero)).is_ok());
+        assert!(
+            tapes
+                .push(ImageTape::Kept(
+                    kept.unwrap_or_else(|| panic!("the kept tape"))
+                ))
+                .is_ok()
+        );
+        assert!(device.lend_image_tapes(tapes).is_ok());
+        images.run();
+        assert_eq!(words(&device, target), [1], "the form ran after the tape");
+        assert_eq!(blocks_of(&device), [(0, 0)], "no block carries the form");
+        assert_eq!(
+            device.image.kept_reencoded(),
+            1,
+            "resubmitted, not encoded again"
+        );
+        assert_eq!(refused_images(&device), 0);
+        drop(taken_back(&device));
+    }
+
+    /// A tape of the main queue that fills the word of `buffer` with `value`.
+    fn fill_word(device: &GpuDevice, buffer: BufferId, value: u32) -> CommandTape {
+        copy_pass(device, |pass| {
+            let whole = BufferRange {
+                buffer: BufferRef::Buffer(buffer),
+                offset: 0,
+                bytes: 4,
+            };
+            pass.fill_buffer(whole, value);
+        })
+    }
+
+    /// A kept tape of the main queue that copies the word of `from` into `to`, its form made.
+    pub(crate) fn kept_copy_word(device: &GpuDevice, from: BufferId, to: BufferId) -> KeptTape {
+        let copy = copy_pass(device, |pass| {
+            pass.copy_buffer(&crate::tape::format::BufferCopy {
+                from: BufferRange {
+                    buffer: BufferRef::Buffer(from),
+                    offset: 0,
+                    bytes: 4,
+                },
+                to,
+                to_offset: 0,
+            });
+        });
+        let kept = copy.keep().unwrap_or_else(|error| panic!("kept: {error}"));
+        assert!(kept.ask_form(device));
+        device.serve_kept_forms();
+        assert!(kept.form_guard().is_some(), "its form made");
+        kept
+    }
+
+    /// Lends `tapes` to `device`, in their order.
+    fn lend_all(device: &GpuDevice, tapes: Vec<ImageTape>) {
+        let mut lent = device.new_image_tapes();
+        for tape in tapes {
+            assert!(lent.push(tape).is_ok());
+        }
+        assert!(device.lend_image_tapes(lent).is_ok());
+    }
+
+    #[test]
+    fn a_kept_form_keeps_its_place_in_its_queue() {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let main = device.queues().native(QueueRole::Main);
+        let (x, y) = (buffer(&device, 1), buffer(&device, 1));
+        let kept = kept_copy_word(&device, x, y);
+        lend_all(
+            &device,
+            vec![
+                ImageTape::Recorded(fill_word(&device, x, 1)),
+                ImageTape::Kept(kept),
+                ImageTape::Recorded(fill_word(&device, x, 2)),
+            ],
+        );
+        let mut images = Images::new(&device, 2);
+        let before = device.last_submitted(main);
+        images.run();
+        assert_eq!(refused_images(&device), 0);
+        assert_eq!(words(&device, y), [1], "the form ran between the two fills");
+        assert_eq!(words(&device, x), [2]);
+        assert_eq!(device.image.kept_reencoded(), 0, "resubmitted");
+        assert_eq!(
+            device.last_submitted(main),
+            before + 1,
+            "one submission on the queue"
+        );
+        drop(taken_back(&device));
+    }
+
+    /// A kept tape of the main queue that fills the word of `buffer` with `value`, its form
+    /// made.
+    fn kept_fill_word(device: &GpuDevice, buffer: BufferId, value: u32) -> ImageTape {
+        let kept = fill_word(device, buffer, value)
+            .keep()
+            .unwrap_or_else(|error| panic!("kept: {error}"));
+        assert!(kept.ask_form(device));
+        device.serve_kept_forms();
+        assert!(kept.form_guard().is_some(), "its form made");
+        ImageTape::Kept(kept)
+    }
+
+    /// The kept forms the last plan noted.
+    fn noted(device: &GpuDevice) -> usize {
+        device
+            .image
+            .kept
+            .try_borrow()
+            .map_or(0, |notes| notes.len())
+    }
+
+    #[test]
+    fn kept_closures_stay_within_the_table() {
+        let workers = 2;
+        let mut options = DeviceOptions::default();
+        options.tapes.pools.max_per_queue = workers + 1;
+        options.tapes.kept.max_tapes = 64;
+        let device = device(&options);
+        let target = buffer(&device, 1);
+        // A still scene: forty forms and no recorded tape, all resubmitted, no block closed.
+        let tapes = (0..40)
+            .map(|value| kept_fill_word(&device, target, value))
+            .collect();
+        lend_all(&device, tapes);
+        assert_eq!(device.image.plan(&device, workers), 0, "nothing to encode");
+        assert!(!device.image.is_refused());
+        assert!(blocks_of(&device).is_empty(), "no block");
+        assert_eq!(noted(&device), 40, "every form chosen");
+        assert_eq!(device.image.kept_reencoded(), 0);
+        drop(device.take_back_image_tapes());
+        // Forms between recorded tapes: one closure in the budget, the others encoded.
+        let recorded = |value| ImageTape::Recorded(fill_word(&device, target, value));
+        lend_all(
+            &device,
+            vec![
+                recorded(1),
+                kept_fill_word(&device, target, 2),
+                recorded(3),
+                kept_fill_word(&device, target, 4),
+                recorded(5),
+                kept_fill_word(&device, target, 6),
+                recorded(7),
+            ],
+        );
+        let parts = device.image.plan(&device, workers);
+        assert!(!device.image.is_refused(), "no refusal of place");
+        assert!(parts > 0 && parts <= workers + 1, "{parts}");
+        let blocks = blocks_of(&device);
+        assert!(blocks.len() <= widen(workers + 1), "{blocks:?}");
+        assert_eq!(
+            blocks.first(),
+            Some(&(0, 0)),
+            "the first form closes its block"
+        );
+        assert_eq!(noted(&device), 1, "one closure in the budget");
+        assert_eq!(device.image.kept_reencoded(), 2, "the others encoded");
+        drop(device.take_back_image_tapes());
     }
 
     /// The word the reading of `ticket` gives, its copy done.

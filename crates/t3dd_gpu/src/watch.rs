@@ -243,6 +243,15 @@ impl GpuDevice {
         self.watch.shared.nudge();
     }
 
+    /// The highest value the layer submitted on `queue` since the opening; 0 for none.
+    pub(crate) fn last_submitted(&self, queue: NativeQueue) -> u64 {
+        self.watch
+            .shared
+            .submitted
+            .get(widen(queue.0))
+            .map_or(0, |submitted| submitted.load(Ordering::SeqCst))
+    }
+
     /// Arms on the watcher, for each native queue, the last value submitted that the GPU has
     /// not reached: once one is reached, the watcher asks the service of the module. What a
     /// service point calls when requests wait only for the card, so that the next service point
