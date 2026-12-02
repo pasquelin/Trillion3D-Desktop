@@ -157,7 +157,7 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 25] = [
+    const TESTS: [Test<Body>; 26] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
@@ -269,6 +269,11 @@ mod apple {
             body: Body::WithSession(full_screen_head_given_back_then_system_buttons_back),
         },
         Test {
+            name: "full_screen_head_given_back_after_close",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_given_back_after_close),
+        },
+        Test {
             name: "full_screen_head_buttons_act",
             allocation: false,
             body: Body::WithSession(full_screen_head_buttons_act),
@@ -285,20 +290,24 @@ mod apple {
         },
     ];
 
-    /// The windows the loop of events makes, and the changes of focus it saw.
+    /// The windows the loop of events makes, the changes of focus it saw, and the windows it saw
+    /// destroyed.
     #[derive(Default)]
     struct Windows {
         asked: Option<WindowAttributes>,
         made: Option<Result<Window, String>>,
         focus: Vec<(WindowId, bool)>,
+        destroyed: Vec<WindowId>,
     }
 
     impl ApplicationHandler for Windows {
         fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
 
         fn window_event(&mut self, _loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-            if let WindowEvent::Focused(focused) = event {
-                self.focus.push((id, focused));
+            match event {
+                WindowEvent::Focused(focused) => self.focus.push((id, focused)),
+                WindowEvent::Destroyed => self.destroyed.push(id),
+                _ => {}
             }
         }
 
@@ -480,10 +489,9 @@ mod apple {
                 .map_err(|error| format!("hold_full_screen_head refused: {error}"))
         }
 
-        /// The head of the window given back, by the function.
-        fn release(&self, made: &Made, head: FullScreenHead) -> Result<HeadGivenBack, String> {
-            release_full_screen_head(&handle_of(&made.window)?, self.main, head)
-                .map_err(|error| format!("release_full_screen_head refused: {error}"))
+        /// The head given back, by the function: it takes no window and cannot fail.
+        fn release(&self, head: FullScreenHead) -> HeadGivenBack {
+            release_full_screen_head(self.main, head)
         }
 
         /// The window taken to full screen, its head held, `inside` run with the head and the
@@ -499,14 +507,10 @@ mod apple {
                 let ran = session
                     .hold(made, &mut head)
                     .and_then(|answer| inside(session, &mut head, answer));
-                let released = match head.take() {
-                    Some(head) => session.release(made, head).map(|_| ()),
-                    None => Ok(()),
-                };
-                match (ran, released) {
-                    (Ok(value), Ok(())) => Ok(value),
-                    (Err(first), _) | (Ok(_), Err(first)) => Err(first),
+                if let Some(head) = head.take() {
+                    session.release(head);
                 }
+                ran
             })
         }
     }
@@ -1466,24 +1470,27 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// presentation.md 16.10: the band read out of full screen, then in it (shown windows). Red
-    /// if, out of full screen, the room left above the window is not zero, or the height of the
-    /// menu bar shown is zero while the system says the menu bar is visible; in full screen on a
-    /// screen with a housing of a camera (its safe area not zero), if the system leaves less room
-    /// above the window than the safe area (the band to reserve would not be zero). The values are
-    /// noted (the unit of the height the main menu reports among them); on a screen without a
-    /// housing, its part says "skipped" in a note.
+    /// presentation.md 16.10 and 16.15 (a): the band read out of full screen, then in it (shown
+    /// windows). Red if, out of full screen, the band says full screen, or the height of the menu
+    /// bar shown is zero while the system says the menu bar is visible; then, judging the margin,
+    /// first if the band does not say full screen, and on a screen with a housing of a camera (its
+    /// safe area not zero) if the system leaves less room above the window than the safe area. The
+    /// room left is raw in and out of full screen: out of it, it is noted, never expected zero.
+    /// The values are noted (the unit of the height the main menu reports among them); on a screen
+    /// without a housing, its part says "skipped" in a note. The reserved band itself is computed
+    /// and tested outside the bridge (`t3dd_platform`, `reserved_menu_band`).
     fn menu_band_read(session: &mut Session) -> Ran {
         let made = session.editor_window(SIZE)?;
         let handle = handle_of(&made.window)?;
         let band = read_menu_band(&handle, session.main)
             .map_err(|error| format!("read_menu_band refused: {error}"))?;
         println!(
-            "    note: {}, out of full screen: {band:?}",
-            session.windows_seen()
+            "    note: {}, out of full screen: {band:?}; the room left above the window, raw: {}",
+            session.windows_seen(),
+            band.left_by_system_pt
         );
-        check(!band.full_screen && band.left_by_system_pt == 0.0, || {
-            format!("out of full screen: {band:?}")
+        check(!band.full_screen, || {
+            format!("out of full screen, said full screen: {band:?}")
         })?;
         if band.scale == 0.0 {
             println!("    note: the window has no screen: the band reads zeros");
@@ -1505,7 +1512,7 @@ mod apple {
         })?;
         println!("    note: in full screen: {band:?}");
         check(band.full_screen, || {
-            "in full screen, not said so".to_owned()
+            format!("the margin judged on a band not in full screen: {band:?}")
         })?;
         if band.safe_top_pt > 0.0 {
             check(
@@ -1740,7 +1747,7 @@ mod apple {
                 None => "not found",
             }
         );
-        let given = session.release(&made, head)?;
+        let given = session.release(head);
         println!("    note: given back: {given:?}");
         for (index, button) in buttons.iter().enumerate() {
             check(button.window().is_none(), || {
@@ -1759,6 +1766,53 @@ mod apple {
         }
         let _ = placed(session.place(&made, &ROW)?)?;
         at_row(&seen(&made.appkit)?, &system)?;
+        Ok(Outcome::Passed)
+    }
+
+    /// presentation.md 16.15 (b): the head held in full screen, the window closed by winit until
+    /// `Destroyed`, then the head given back, which takes no window. Red if the giving back panics
+    /// (the runner says so) or brings the binary down. Notes say, just before the call, how many
+    /// buttons made are still in a window, and after it whether the bar was given back (a bar
+    /// already freed by AppKit is not given back). The head is given back whatever failed before;
+    /// then the loop runs while the system leaves the space of the window closed.
+    fn full_screen_head_given_back_after_close(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        let side = seen(&made.appkit)?.side();
+        let mut head = None;
+        let entered = session.full_screen(&made, true).and_then(|()| {
+            let answer = session.hold(&made, &mut head)?;
+            let buttons = made_buttons(&made.appkit, side)?;
+            held(answer).map(|_| buttons)
+        });
+        let Made { window, appkit } = made;
+        let id = window.id();
+        drop(window);
+        drop(appkit);
+        let closed = session.until("the window destroyed", |windows| {
+            windows.destroyed.contains(&id)
+        });
+        if let Some(head) = head.take() {
+            if let Ok(buttons) = &entered {
+                let in_a_window = buttons
+                    .iter()
+                    .filter(|button| button.window().is_some())
+                    .count();
+                println!(
+                    "    note: the window closed, before the giving back: {in_a_window} of the \
+                     three buttons made still in a window"
+                );
+            }
+            let given = session.release(head);
+            println!("    note: given back after the close: {given:?}");
+        }
+        for _ in 0..FULL_SCREEN_STILL_TURNS {
+            session.turn()?;
+        }
+        closed?;
+        let _ = entered?;
         Ok(Outcome::Passed)
     }
 

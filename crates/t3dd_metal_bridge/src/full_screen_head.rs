@@ -72,7 +72,8 @@ pub struct MenuBand {
     /// The window carries the style of the full screen.
     pub full_screen: bool,
     /// The top of the window's screen minus the top of the window: the band the system leaves
-    /// above it (0 outside full screen).
+    /// above it, raw, in and out of full screen (nothing is decided here: the reserved band is
+    /// computed by the caller, from these values).
     pub left_by_system_pt: f64,
     /// The top of the screen minus the top of its visible frame: the menu bar shown (0 when it is
     /// hidden).
@@ -244,33 +245,18 @@ pub fn hold_full_screen_head(
     }
 }
 
-/// Gives the head of `window` back: the three buttons removed from their view, the detached bar
-/// (if AppKit still keeps it) and its content view (even put back into our window by AppKit) given
-/// their two values from before. Reads and writes nothing else; called on a window closed too.
-///
-/// A handle of another kind than AppKit, or a view of another class, is refused
-/// (`gpu.surface.window_kind_unsupported`); the head, taken by value, is given back all the same,
-/// so that no button made by AppKit is left in a view.
-pub fn release_full_screen_head(
-    window: &WindowHandle<'_>,
-    main: MainThreadMarker,
-    head: FullScreenHead,
-) -> Result<HeadGivenBack, BridgeError> {
+/// Gives back what `head` holds, and only that: the three buttons removed from their view, the
+/// detached bar (if AppKit still keeps it) and its content view (even put back into our window by
+/// AppKit) given their two values from before. Takes no window: reads and writes nothing else, and
+/// is called on a window closed too. Cannot fail.
+pub fn release_full_screen_head(main: MainThreadMarker, head: FullScreenHead) -> HeadGivenBack {
+    let _ = main;
     #[cfg(target_os = "macos")]
     {
-        let _ = main;
-        let given = give_head_back(head);
-        match window.as_raw() {
-            RawWindowHandle::AppKit(handle) => {
-                appkit_view(view_of(handle.ns_view, window))?;
-                Ok(given)
-            }
-            _ => Err(BridgeError::WindowKindUnsupported),
-        }
+        give_head_back(head)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (window, main);
         match head.never {}
     }
 }
@@ -332,16 +318,12 @@ fn top_of(rect: &NSRect) -> f64 {
     rect.origin.y + rect.size.height
 }
 
-/// The band from the tops read: the room above the window counted only in full screen.
+/// The band from the tops read, as read: two differences of tops, no threshold, no choice.
 #[cfg(target_os = "macos")]
 fn band_of(tops: &Tops, reported: f64, safe_top_pt: f64, scale: f64) -> MenuBand {
     MenuBand {
         full_screen: tops.full_screen,
-        left_by_system_pt: if tops.full_screen {
-            tops.screen - tops.window
-        } else {
-            0.0
-        },
+        left_by_system_pt: tops.screen - tops.window,
         menu_shown_pt: tops.screen - tops.visible,
         menu_bar_reported: reported,
         safe_top_pt,
@@ -1278,9 +1260,10 @@ mod tests {
         }
     }
 
-    /// The band read: the room above the window counted only in full screen, the menu bar shown
-    /// from the visible frame. Red if outside full screen the room is not zero, or if a value is
-    /// not the difference of its tops.
+    /// The band read: the room above the window raw, in and out of full screen, the menu bar shown
+    /// from the visible frame. Red if outside full screen the room is not the gap of the tops
+    /// (set to zero there, a choice the bridge does not make), or if a value is not the difference
+    /// of its tops.
     #[test]
     fn menu_band_from_the_tops() {
         let tops = Tops {
@@ -1309,6 +1292,10 @@ mod tests {
             2.0,
         );
         assert!(!out.full_screen);
-        assert_near(out.left_by_system_pt, 0.0, "outside full screen");
+        assert_near(
+            out.left_by_system_pt,
+            32.0,
+            "the raw room outside full screen",
+        );
     }
 }
