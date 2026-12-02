@@ -952,9 +952,17 @@ impl Running {
             crate::carry::Step::Still => return,
             // Aimed anew: the zone it would open in, worked out once for that place.
             crate::carry::Step::Aims => {
-                let size = (self.frame.width(), self.frame.height());
+                let top = self.top_band();
+                let size = (self.frame.width(), self.frame.height().saturating_sub(top));
                 self.arrival = held.aim.and_then(|(zone, _)| {
-                    editor::arrival((size, self.scale()), editor, panel, zone)
+                    editor::arrival((size, self.scale()), editor, panel, zone).map(|rect| {
+                        crate::ui::Rect::new(
+                            rect.x,
+                            rect.y + i64::from(top),
+                            rect.width,
+                            rect.height,
+                        )
+                    })
                 });
             }
             _ => {}
@@ -4800,17 +4808,25 @@ impl Running {
         );
     }
 
-    /// Places the zones for an image of `width` by `height` pixels; the glyphs of the text are
-    /// made for the density if it changed.
+    /// The band kept free at the top of the window in pixels: the band of the menu bar in the
+    /// full screen of the system (none out of it).
+    fn top_band(&self) -> u32 {
+        (self.system_buttons.band().pt * self.scale()).round() as u32
+    }
+
+    /// Places the zones for an image of `width` by `height` pixels, under the band kept free at
+    /// the top; the glyphs of the text are made for the density if it changed.
     fn place(&mut self, width: u32, height: u32) {
         let scale = self.scale();
         self.text.prepare(scale);
+        let top = self.top_band();
         let zones = editor::arrange(
-            (width, height),
+            (width, height.saturating_sub(top)),
             scale,
             &self.session.editor,
             self.session.editor.layout.sizes,
-        );
+        )
+        .below(i64::from(top));
         if zones != self.zones {
             self.zones = zones;
             self.layer_stale = true;
@@ -4886,6 +4902,18 @@ impl Running {
             inputs: &mut self.inputs,
         };
         self.readout.place = shell::header(&mut paint, zones.header, &state);
+        // In full screen, the band kept free over the header, black or of its ground.
+        if zones.header.y > 0 {
+            let fill = match self.system_buttons.settings().band_fill {
+                system_buttons::BandFill::Black => theme::MENU_BAND,
+                system_buttons::BandFill::Header => paint.inputs.look.chassis,
+            };
+            widgets::Ground::flat(
+                paint.canvas,
+                widgets::Rect::new(0, 0, i64::from(width), zones.header.y),
+                fill,
+            );
+        }
         let carried = match self.drag {
             Some(Drag::Rail(panel, held)) if held.carried => Some(shell::Carried {
                 panel,
@@ -5145,7 +5173,7 @@ impl App {
         let system_menu = SystemMenu::install(language, &session.editor)?;
         let text_bytes = || String::with_capacity(TEXT_BYTES);
         // The buttons of the system on the line of the header from the start.
-        let mut system_buttons = SystemButtons::default();
+        let mut system_buttons = SystemButtons::new(self.options.full_screen_head);
         system_buttons.place(&window, &mut self.events);
         Ok(Running {
             presenter,
@@ -8248,6 +8276,26 @@ impl ApplicationHandler<Wake> for App {
             running
                 .system_buttons
                 .place(&running.window, &mut running.events);
+        }
+        // In full screen, the signs of the buttons follow the pointer over them, put out with the
+        // focus; the head held is given back as the window closes (16.6).
+        if let Some(running) = self.running.as_mut() {
+            let (buttons, window, events) = (
+                &mut running.system_buttons,
+                &running.window,
+                &mut running.events,
+            );
+            match &event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    buttons.pointer(window, Some((position.x, position.y)), events);
+                }
+                WindowEvent::CursorLeft { .. } => buttons.pointer(window, None, events),
+                WindowEvent::Focused(false) => buttons.leave(window, events),
+                WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                    buttons.give_back(window, events);
+                }
+                _ => {}
+            }
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),

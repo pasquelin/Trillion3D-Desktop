@@ -125,7 +125,19 @@ Options:
                      figures are smoothed over when a click on it asked so (by default each
                      figure is the last image's, no average); its memory is read again once a
                      period while images are drawn; a period after the last image of the
-                     view, a dash for the images a second
+                     view, the memory alone
+  --hold-head on|off in the full screen of the system, hold the head of the window whole: the
+                     band of the menu bar kept free at the top, the header under it with the
+                     three buttons of the window on its line, nothing coming down over it
+                     (default on; off: the buttons and the bar of the system, as before)
+  --reserve-menu-band on|off
+                     in that full screen, keep the band of the menu bar free where the system
+                     leaves none (default on)
+  --hover-signs on|off
+                     in that full screen, close and zoom show their signs while the pointer is
+                     over the three buttons (default on)
+  --band-fill black|header
+                     what that band is painted with (default black)
   --events-log <path>
                      write to <path> one line a fact, the milliseconds since the opening first:
                      each event a window gets from the system, each row of the bar of menus the
@@ -195,6 +207,8 @@ pub(crate) struct Options {
     /// The period of the readout of the header, in milliseconds: how often its memory is read,
     /// and the longest time between two images that is not a pause.
     pub(crate) readout_period_ms: f64,
+    /// The head of the window in the full screen of the system (`system_ui.full_screen.*`).
+    pub(crate) full_screen_head: crate::system_buttons::FullScreenSettings,
 }
 
 /// What the command line asks.
@@ -249,6 +263,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         panels: Vec::new(),
         events_log: None,
         readout_period_ms: DEFAULT_READOUT_PERIOD_MS,
+        full_screen_head: crate::system_buttons::FullScreenSettings::DEFAULT,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -366,6 +381,21 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             "--readout-period" => {
                 options.readout_period_ms = positive(&name, arguments.next())?;
             }
+            "--hold-head" => options.full_screen_head.hold_head = on_off(&name, arguments.next())?,
+            "--reserve-menu-band" => {
+                options.full_screen_head.reserve_menu_band = on_off(&name, arguments.next())?;
+            }
+            "--hover-signs" => {
+                options.full_screen_head.hover_signs = on_off(&name, arguments.next())?;
+            }
+            "--band-fill" => {
+                let value = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs black or header"))?;
+                let value = value.to_string_lossy();
+                options.full_screen_head.band_fill = crate::system_buttons::BandFill::named(&value)
+                    .ok_or_else(|| format!("{name} needs black or header, not {value}"))?;
+            }
             "--events-log" => {
                 let path = arguments
                     .next()
@@ -385,6 +415,16 @@ fn positive(name: &str, value: Option<OsString>) -> Result<f64, String> {
     match text.parse::<f64>() {
         Ok(number) if number.is_finite() && number > 0.0 => Ok(number),
         _ => Err(format!("{name} needs a number above zero, not {text}")),
+    }
+}
+
+/// The value of `name`: on or off.
+fn on_off(name: &str, value: Option<OsString>) -> Result<bool, String> {
+    let value = value.ok_or_else(|| format!("{name} needs on or off"))?;
+    match value.to_string_lossy().as_ref() {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(format!("{name} needs on or off, not {other}")),
     }
 }
 
@@ -412,6 +452,31 @@ mod tests {
         assert_eq!(options.icon_bounds, (64, 4096));
         assert!(parse(words("--icons 0")).is_err());
         assert!(parse(words("--history 1.5")).is_err());
+    }
+
+    #[test]
+    fn the_head_in_full_screen_is_held_by_default_and_each_of_its_settings_is_read() {
+        use crate::system_buttons::{BandFill, FullScreenSettings};
+        let Ok(Parsed::Run(options)) = parse(words("")) else {
+            panic!("the defaults");
+        };
+        assert_eq!(options.full_screen_head, FullScreenSettings::DEFAULT);
+        assert!(options.full_screen_head.hold_head);
+        let line = "--hold-head off --reserve-menu-band off --hover-signs off --band-fill header";
+        let Ok(Parsed::Run(options)) = parse(words(line)) else {
+            panic!("{line}");
+        };
+        assert_eq!(
+            options.full_screen_head,
+            FullScreenSettings {
+                hold_head: false,
+                reserve_menu_band: false,
+                hover_signs: false,
+                band_fill: BandFill::Header,
+            }
+        );
+        assert!(parse(words("--hold-head yes")).is_err());
+        assert!(parse(words("--band-fill grey")).is_err());
     }
 
     fn words(line: &str) -> Vec<OsString> {
