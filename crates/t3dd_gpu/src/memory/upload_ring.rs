@@ -33,9 +33,11 @@ use crate::settings::memory::ObjectSizes;
 /// Fixed (structure): a region not open yet.
 const IDLE: u8 = 0;
 /// Fixed (structure): a region open to the recorders of its image.
-const OPEN: u8 = 1;
+pub(crate) const OPEN: u8 = 1;
 /// Fixed (structure): a region whose image was submitted.
 const SEALED: u8 = 2;
+/// Fixed (structure): the state a pass without a region expects; no region is ever in it.
+pub(crate) const NO_REGION: u8 = u8::MAX;
 
 /// A slice taken from a region: where it lies in the ring's buffer, and exactly the bytes
 /// asked.
@@ -234,11 +236,39 @@ impl GpuDevice {
         bytes: u64,
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<UploadChunk, GpuError> {
+        self.take_upload_slice(region, OPEN, bytes, write)
+    }
+
+    /// The taking common to every pass: exactly `bytes` from `region`, once its state is
+    /// `expected`, the state the header of the pass says (an image region open, a background
+    /// region leased); the same load and the same comparison for every kind of region. A pass
+    /// without a region names an index outside the ring: the bounds check refuses it, and the
+    /// refusal says so, on the path of the refusal only.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`GpuDevice::take_upload_chunk`]; `gpu.usage_mismatch` for a pass without a
+    /// region.
+    pub(crate) fn take_upload_slice(
+        &self,
+        region: u32,
+        expected: u8,
+        bytes: u64,
+        write: &mut dyn FnMut(&mut UploadBytes<'_>),
+    ) -> Result<UploadChunk, GpuError> {
         let ring = &self.objects.upload;
-        let held = ring.region(region)?;
+        let held = ring.region(region).map_err(|error| {
+            if expected == NO_REGION {
+                GpuError::UsageMismatch {
+                    what: "an upload in a pass without a region",
+                }
+            } else {
+                error
+            }
+        })?;
         // Acquire: a region read open here is open in the realization too (its opening was
         // stored with release after the realization opened it).
-        if held.state.load(Ordering::Acquire) != OPEN {
+        if held.state.load(Ordering::Acquire) != expected {
             return Err(GpuError::UsageMismatch {
                 what: "a chunk of a region not open",
             });

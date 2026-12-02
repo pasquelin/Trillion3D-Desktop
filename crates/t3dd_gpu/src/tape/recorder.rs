@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use crate::device::GpuDevice;
 use crate::memory::upload_bytes::UploadBytes;
+use crate::memory::upload_ring::{NO_REGION, OPEN};
 use crate::model::error::GpuError;
 use crate::model::handles::PipelineId;
 use crate::queue::QueueRole;
@@ -44,7 +45,7 @@ pub enum PassKind {
 }
 
 /// What a tape says of its pass: the queue it is submitted on, the region of the upload ring
-/// of its image, and its name for the reports.
+/// its uploads take from, and its name for the reports.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PassHeader {
     /// The name of the pass, as the render graph numbers it: what a report of a skipped
@@ -52,8 +53,37 @@ pub struct PassHeader {
     pub pass: u32,
     /// The logical queue the tape is submitted on.
     pub queue: QueueRole,
-    /// The region of the upload ring of the image the pass records for.
-    pub region: u32,
+    /// The region of the upload ring the pass uploads into.
+    pub region: PassRegion,
+}
+
+/// The region of the upload ring a pass uploads into, and the state an upload expects it in:
+/// the region of an image, open; a background region, leased; or no region at all. The
+/// recorder keeps it on its own line of cache, so that an upload compares the state of the
+/// region to it with the same load and the same comparison for every kind of region.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PassRegion {
+    index: u32,
+    expected: u8,
+}
+
+impl PassRegion {
+    /// The region `region` of an image, expected open.
+    pub const fn image(region: u32) -> Self {
+        Self {
+            index: region,
+            expected: OPEN,
+        }
+    }
+
+    /// No region: a pass that uploads nothing. Its index lies outside every ring, so the
+    /// bounds check of an upload refuses it (`gpu.usage_mismatch`).
+    pub const fn without() -> Self {
+        Self {
+            index: u32::MAX,
+            expected: NO_REGION,
+        }
+    }
 }
 
 /// Fixed (format): the fewest words left at the end of a chunk: its link word.
@@ -274,23 +304,25 @@ impl<'d> PassRecorder<'d> {
         Ok(())
     }
 
-    /// Takes exactly `bytes` of the upload ring, in the region of the image of the pass, and
-    /// lends them to `write` for the time of the call, as an `UploadBytes`: the range to name
-    /// in the commands. No chunk is kept from one upload to the next.
+    /// Takes exactly `bytes` of the upload ring, in the region of the pass, and lends them to
+    /// `write` for the time of the call, as an `UploadBytes`: the range to name in the
+    /// commands. No chunk is kept from one upload to the next.
     ///
     /// # Errors
     ///
     /// `gpu.upload_full` with the bytes asked and those left, `write` not called; what the
-    /// region refused (`gpu.usage_mismatch` for a region not open).
+    /// region refused (`gpu.usage_mismatch` for a region not in the state the header expects,
+    /// or for a pass without a region).
     pub fn upload(
         &mut self,
         bytes: usize,
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<BufferRange, GpuError> {
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        let region = self.header.region;
         let chunk = self
             .device
-            .take_upload_chunk(self.header.region, bytes, write)?;
+            .take_upload_slice(region.index, region.expected, bytes, write)?;
         Ok(BufferRange {
             buffer: BufferRef::Upload,
             offset: chunk.offset,
@@ -683,7 +715,7 @@ mod tests {
     const HEADER: PassHeader = PassHeader {
         pass: 7,
         queue: QueueRole::Main,
-        region: 0,
+        region: PassRegion::image(0),
     };
 
     /// The fills a chunk of the smallest size holds: its words less its link, cut in fills of
@@ -883,7 +915,7 @@ mod tests {
         // A region not open refuses: the pass of another image.
         let mut other = device
             .begin_copy(&PassHeader {
-                region: 1,
+                region: PassRegion::image(1),
                 ..HEADER
             })
             .unwrap_or_else(|error| panic!("a pass: {error}"));
@@ -891,6 +923,21 @@ mod tests {
             other.upload(10, &mut |_| {}),
             Err(GpuError::UsageMismatch { .. })
         ));
+        // A pass without a region refuses any upload, and says why.
+        let mut without = device
+            .begin_copy(&PassHeader {
+                region: PassRegion::without(),
+                ..HEADER
+            })
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let mut lent = false;
+        assert_eq!(
+            without.upload(10, &mut |_| lent = true),
+            Err(GpuError::UsageMismatch {
+                what: "an upload in a pass without a region",
+            })
+        );
+        assert!(!lent);
     }
 
     /// Holds every free chunk of `device` in recorders that wrote nothing.

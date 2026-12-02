@@ -131,4 +131,6 @@ pub use tape::format::{
     HandleWord, IndirectBatch, LoadAction, Opcode, PLACE_FIELDS, RenderPassDesc, StoreAction,
     TextureCopy, TextureRegion, TimingLabel,
 };
-pub use tape::recorder::{CommandTape, PassHeader, PassKind, PassRecorder, TapeChunks, TapeReader};
+pub use tape::recorder::{
+    CommandTape, PassHeader, PassKind, PassRecorder, PassRegion, TapeChunks, TapeReader,
+};
