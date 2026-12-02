@@ -1,8 +1,8 @@
 //! The readout of the engine, what a developer reads to know where the editor stands. In the
-//! header, « 86 FPS (11,6 ms) · RAM 413 Mio », no glyph before it: the images shown a second
-//! (never more than the screen shows) and the time of the work of an image in brackets, each in
-//! the colour of a warning when the image nears the time the screen leaves between two images
-//! and of a refusal past it, then the memory; at rest (the editor draws only when something
+//! header, « 86 FPS · 11,6 ms · RAM 413 Mio », no glyph before it: the images shown a second
+//! (never more than the screen shows) and the time of the work of an image (a tenth always
+//! written), both in one colour, that of a warning when the time of an image nears the time the
+//! screen leaves between two images and of a refusal past it, then the memory; at rest (the editor draws only when something
 //! changed) no rate at all, the memory alone. Only an image that drew the view counts: one of the
 //! interface alone shows no rate. The images a second are counted two ways, switched by a click
 //! on it and kept from one launch to the next: image by image (one over the time since the image
@@ -85,7 +85,7 @@ const TENTHS: f64 = 10.0;
 const PERCENT: f64 = 100.0;
 
 /// Fixed (format): what stands between two figures of the header.
-const SEPARATOR: &str = " · ";
+pub(crate) const SEPARATOR: &str = " · ";
 
 /// The words of a size: those of `units` of the web editor.
 const UNITS: [Label; 4] = [
@@ -134,26 +134,22 @@ fn write_millis(out: &mut String, tenths: u32, unit: &str) -> Number {
 }
 
 /// Fixed (format): the unit of a time after its number; in the header, the time of an image is
-/// written in brackets after the images a second, between these two.
-const MILLIS_UNIT: &str = "\u{a0}ms";
-pub(crate) const WORK_OPEN: &str = " (";
-pub(crate) const WORK_CLOSE: &str = "\u{a0}ms)";
+/// written after the images a second, the separator of the figures before it.
+pub(crate) const MILLIS_UNIT: &str = "\u{a0}ms";
 
 /// Where a number lies in its words: its first byte and the byte after its last.
 pub(crate) type Number = (usize, usize);
 
-/// The room of a number of the header, as its widest value: so many digits before the decimal
-/// sign, so many after it (none: no sign). Its digits having one width, a number written in it,
-/// set at its end, never moves the words around it.
+/// The room of a number of the header, as the widest value of its usual size: so many digits
+/// before the decimal sign, so many after it (none: no sign). Its digits having one width, a
+/// number that fits in it, set at its end, never moves the words around it; a wider one widens it.
 pub(crate) type Cell = (u32, usize);
 
-/// Fixed (format): the digits the images a second have room for at least, whatever the rate of
-/// the screen (three: a hundred and more a second).
-const RATE_DIGITS_LEAST: u32 = 3;
-
-/// Fixed (format): the longest time of an image the header writes, in tenths of a millisecond
-/// (999,9 ms; a longer one is written so, in the colour of a refusal).
-const MOST_TENTHS: u32 = 9_999;
+/// The digits the images a second have room for at least, whatever the rate of the screen, and
+/// the longest time of an image the header writes, in tenths of a millisecond (a longer one is
+/// written so, in the colour of a refusal).
+const RATE_DIGITS_LEAST: u32 = theme::READOUT_RATE_DIGITS;
+const MOST_TENTHS: u32 = theme::READOUT_MOST_TENTHS;
 
 /// The digits of `value`, one at least.
 fn digits(value: u64) -> u32 {
@@ -197,13 +193,11 @@ fn rate_shown(images: f64, seconds: f64, period_ms: f32) -> Option<u32> {
 pub(crate) struct Figures {
     /// The way of counting, and its window in milliseconds.
     mode: (ReadoutMode, u32),
-    /// The images shown a second, and the share of the period of the screen in hundredths the
-    /// work of the images it counts took (its colour); none at rest, or for an image after a
-    /// pause.
-    rate: Option<(u32, u32)>,
+    /// The images shown a second; none at rest, or for an image after a pause.
+    rate: Option<u32>,
     /// The time of the work of an image in tenths of a millisecond, and its share of the period
-    /// of the screen in hundredths, means over the window; none at rest (an image of the
-    /// interface alone tells nothing of the view).
+    /// of the screen in hundredths (the colour of the two figures), means over the window; none at
+    /// rest (an image of the interface alone tells nothing of the view).
     work: Option<(u32, u32)>,
     /// The time of each part of that work, in tenths of a millisecond.
     parts: [u32; 4],
@@ -215,17 +209,17 @@ pub(crate) struct Figures {
     memory: Option<(usize, u64)>,
 }
 
-/// The words the readout writes: in the header its images a second, the time of an image in
-/// brackets right after them and the memory, each in its own colour (« 86 FPS (11,6 ms) · RAM
-/// 413 Mio »; the memory alone at rest); in its bubble, a sentence a figure; in the status bar.
+/// The words the readout writes: in the header its images a second, the time of an image right
+/// after them and the memory, each in its own colour (« 86 FPS · 11,6 ms · RAM 413 Mio »; the
+/// memory alone at rest); in its bubble, a sentence a figure; in the status bar.
 #[derive(Debug, Default)]
 pub(crate) struct Words {
     pub(crate) rate: String,
     pub(crate) work: String,
     pub(crate) memory: String,
     /// Where the number of each of `rate`, `work` and `memory` lies in it, and the room each
-    /// number has in the header: its widest value, from the bounds (the rate of the screen, the
-    /// longest time written, the largest size before the next unit).
+    /// number has in the header: the widest value of its usual size (the rate of the screen, three
+    /// digits at least; 99,9 ms; 999 of a unit of memory).
     pub(crate) numbers: [Number; 3],
     pub(crate) cells: [Cell; 3],
     pub(crate) bubble: String,
@@ -267,26 +261,26 @@ impl Words {
             words.clear();
         }
         *numbers = [(0, 0); 3];
-        // The room of each number: the rate of the screen (three digits at least), the longest
-        // time written, the largest size before the next unit.
+        // The room of each number: the rate of the screen (three digits at least), then the
+        // usual sizes of the time and of the memory (a wider number widens its room).
         *cells = [
             (
                 digits(u64::from(figures.screen.1)).max(RATE_DIGITS_LEAST),
                 0,
             ),
-            (digits(u64::from(MOST_TENTHS) / TENTHS as u64), 1),
-            (digits(KIBI as u64 - 1), 0),
+            (theme::READOUT_WORK_DIGITS, 1),
+            (theme::READOUT_MEMORY_DIGITS, 0),
         ];
         let per_second = Label::PerSecond.text(language);
         // At rest no rate at all, neither a dash nor its unit: the memory alone. The time of an
-        // image goes with the rate, in brackets right after it.
-        if let Some((images, _)) = figures.rate {
+        // image goes with the rate, right after it, a figure of its own.
+        if let Some(images) = figures.rate {
             let _ = write!(rate, "{images}");
             numbers[0] = (0, rate.len());
             let _ = write!(rate, " {per_second}");
             if let Some((tenths, _)) = figures.work {
-                work.push_str(WORK_OPEN);
-                numbers[1] = write_millis(work, tenths.min(MOST_TENTHS), WORK_CLOSE);
+                work.push_str(SEPARATOR);
+                numbers[1] = write_millis(work, tenths.min(MOST_TENTHS), MILLIS_UNIT);
             }
         }
         if let Some(size) = figures.memory {
@@ -376,8 +370,8 @@ pub(crate) struct Readout {
     last_image: Option<Instant>,
     last_view: Option<Instant>,
     asked: Option<Instant>,
-    /// The last image that drew the view, not yet written: its images a second and its work.
-    latest: Option<(Option<u32>, Duration)>,
+    /// The last image that drew the view, not yet written: its images a second.
+    latest: Option<Option<u32>>,
     /// Whether the readout says it rests: then nothing wakes the loop for it.
     resting: bool,
     /// When the memory was last read.
@@ -482,7 +476,7 @@ impl Readout {
             for (sum, part) in self.parts.iter_mut().zip(parts) {
                 *sum += part;
             }
-            self.latest = Some((rate, parts.iter().sum()));
+            self.latest = Some(rate);
             self.last_view = Some(at);
         }
     }
@@ -513,11 +507,11 @@ impl Readout {
             (MILLI / f64::from(period_ms)).round() as u32,
         );
         let since = |at: Option<Instant>| at.map(|at| now.saturating_duration_since(at));
-        // Image by image: the images a second of the last image, in the colour of its own work.
+        // Image by image: the images a second of the last image.
         if mode == ReadoutMode::Image
-            && let Some((rate, work)) = self.latest.take()
+            && let Some(rate) = self.latest.take()
         {
-            figures.rate = rate.map(|rate| (rate, work_shown(work, period_ms).1));
+            figures.rate = rate;
         }
         if let Some(elapsed) = since(self.window).filter(|elapsed| *elapsed >= self.period) {
             let seconds = elapsed.as_secs_f64();
@@ -531,8 +525,7 @@ impl Readout {
                     .parts
                     .map(|part| work_shown(part / self.measured, period_ms).0);
                 if mode == ReadoutMode::Period {
-                    figures.rate = rate_shown(f64::from(self.viewed), seconds, period_ms)
-                        .map(|rate| (rate, work.1));
+                    figures.rate = rate_shown(f64::from(self.viewed), seconds, period_ms);
                 }
             }
             figures.shown = (self.presented > 0).then(|| {
@@ -582,15 +575,12 @@ impl Readout {
         self.button
     }
 
-    /// The colours of the readout of the header, of its images a second and of its time of an image:
-    /// that of the text, of a warning once the work of an image takes
-    /// [`theme::READOUT_NEAR_BUDGET`] of the budget of the screen, of a refusal past
-    /// [`theme::READOUT_OVER_BUDGET`]; the images a second by the work of the images they count
-    /// (image by image, the last image alone), the others by their mean.
-    pub(crate) fn inks(&self, look: &widgets::Look) -> (Pixel, Pixel) {
-        let shown = self.shown;
-        let tint = |share: Option<(u32, u32)>| tint(look, share.map_or(0, |(_, share)| share));
-        (tint(shown.rate), tint(shown.work))
+    /// The colour of the images a second and of the time of an image of the header, one for both,
+    /// by the time of an image written: that of the text, of a warning once the work of an image
+    /// takes [`theme::READOUT_NEAR_BUDGET`] of the budget of the screen, of a refusal past
+    /// [`theme::READOUT_OVER_BUDGET`].
+    pub(crate) fn ink(&self, look: &widgets::Look) -> Pixel {
+        tint(look, self.shown.work.map_or(0, |(_, share)| share))
     }
 }
 
@@ -667,12 +657,14 @@ mod tests {
             (start, Duration::from_micros(8_333), 30),
             work,
         );
-        // « N FPS (X ms) · RAM … »: the time of an image in brackets, no share in the header.
+        // « N FPS · X ms · RAM … »: three figures side by side, no bracket, no share in the
+        // header.
         let written = line(&words);
         assert!(
-            written.starts_with("120 FPS (2,4\u{a0}ms) · RAM "),
+            written.starts_with("120 FPS · 2,4\u{a0}ms · RAM "),
             "{written}"
         );
+        assert!(!written.contains(['(', ')']), "{written}");
         assert!(!written.contains('%'), "{written}");
         assert!(!written.contains("possible"), "{written}");
         // The bubble: a sentence a figure, the time the screen leaves read on it, the share there.
@@ -717,9 +709,9 @@ mod tests {
             (Instant::now(), gap, 30),
             fast,
         );
-        // One image made in 12 ms, shown 14 ms after the one before: its rate, 71, in the
-        // colour of a refusal (its work past the time the screen leaves); the time and its share
-        // stay their mean, in the colour of text.
+        // One image made in 12 ms, shown 14 ms after the one before: its rate, 71; the time and
+        // its share stay their mean, and the two figures keep the one colour of that time, the
+        // colour of text.
         let slow = at + Duration::from_micros(5_667);
         readout.follow(&mut words, slow, (SCREEN_MS, mode), Language::French);
         readout.measure(
@@ -730,9 +722,9 @@ mod tests {
         );
         readout.follow(&mut words, slow + gap, (SCREEN_MS, mode), Language::French);
         assert_eq!(rate(&words), Some(71), "{}", words.rate);
-        assert_eq!(readout.inks(&look), (theme::DANGER, theme::TEXT));
+        assert_eq!(readout.ink(&look), theme::TEXT);
         assert!(!words.work.contains("12,0"), "{}", words.work);
-        // The next image, fast: its own rate, in the colour of text again.
+        // The next image, fast: its own rate.
         readout.measure(slow + gap, fast, (true, true), SCREEN_MS);
         readout.follow(
             &mut words,
@@ -741,7 +733,7 @@ mod tests {
             Language::French,
         );
         assert_eq!(rate(&words), Some(120), "{}", words.rate);
-        assert_eq!(readout.inks(&look).0, theme::TEXT);
+        assert_eq!(readout.ink(&look), theme::TEXT);
         // Over the window the slow image counts in the mean alone: never 12 ms written.
         let mut at = slow + gap * 2;
         for _ in 0..30 {
@@ -762,14 +754,10 @@ mod tests {
                 (Instant::now(), Duration::from_micros(11_600), 60),
                 [ms(116), ms(0), ms(0), ms(0)],
             );
-            assert_eq!(
-                readout.inks(&look),
-                (theme::DANGER, theme::DANGER),
-                "{mode:?}"
-            );
+            assert_eq!(readout.ink(&look), theme::DANGER, "{mode:?}");
             let written = line(&words);
             assert!(
-                written.starts_with("86 FPS (11,6\u{a0}ms) · RAM "),
+                written.starts_with("86 FPS · 11,6\u{a0}ms · RAM "),
                 "{mode:?} {written}"
             );
             assert!(!written.contains('%'), "{mode:?} {written}");
@@ -825,7 +813,7 @@ mod tests {
         }
         assert!(!works.is_empty());
         assert!(
-            works.iter().all(|work| work == " (2,5\u{a0}ms)"),
+            works.iter().all(|work| work == " · 2,5\u{a0}ms"),
             "{works:?}"
         );
         assert!(
