@@ -55,14 +55,11 @@ fn read_in_task(scheduler: &Scheduler, band: Band) -> Result<CallingThread, Task
 /// What `receiver` gives, within the bound of the test.
 fn received(receiver: &mpsc::Receiver<CallingThread>) -> Result<CallingThread, TaskError> {
     let mut reading = None;
-    let came = until(|| {
+    until(|| {
         reading = receiver.try_recv().ok();
         reading.is_some()
     });
-    match reading {
-        Some(reading) if came => Ok(reading),
-        _ => Err(TaskError::Stopping),
-    }
+    reading.ok_or(TaskError::Stopping)
 }
 
 #[test]

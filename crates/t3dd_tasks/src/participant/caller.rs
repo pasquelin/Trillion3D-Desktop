@@ -67,14 +67,14 @@ impl CallingThread {
 pub fn calling_thread() -> CallingThread {
     let worker = WORKER_AT
         .try_with(|at| {
-            at.try_borrow().ok().and_then(|at| {
-                at.as_ref().map(|at| match at.family {
-                    Family::Frame => CallingThread::FrameWorker,
-                    Family::Service if runs_band_of_image(&at.shared, at.place) => {
-                        CallingThread::FrameTask
-                    }
-                    Family::Service => CallingThread::Other,
-                })
+            let at = at.try_borrow().ok()?;
+            let at = at.as_ref()?;
+            Some(match at.family {
+                Family::Frame => CallingThread::FrameWorker,
+                Family::Service if runs_band_of_image(&at.shared, at.place) => {
+                    CallingThread::FrameTask
+                }
+                Family::Service => CallingThread::Other,
             })
         })
         .ok()
@@ -85,26 +85,25 @@ pub fn calling_thread() -> CallingThread {
     }
     ATTACHMENTS
         .try_with(|attachments| {
-            attachments
-                .try_borrow()
-                .ok()
-                .map_or(CallingThread::Other, |attachments| {
-                    let mut reading = CallingThread::Other;
-                    for at in attachments.iter() {
-                        if at.conductor {
-                            return CallingThread::Conductor;
-                        }
-                        if reading == CallingThread::Other
-                            && at
-                                .runs_at
-                                .as_ref()
-                                .is_some_and(|(shared, place)| runs_band_of_image(shared, *place))
-                        {
-                            reading = CallingThread::FrameTask;
-                        }
-                    }
-                    reading
-                })
+            let Ok(attachments) = attachments.try_borrow() else {
+                return CallingThread::Other;
+            };
+            let mut frame_task = false;
+            for at in attachments.iter() {
+                if at.conductor {
+                    return CallingThread::Conductor;
+                }
+                frame_task = frame_task
+                    || at
+                        .runs_at
+                        .as_ref()
+                        .is_some_and(|(shared, place)| runs_band_of_image(shared, *place));
+            }
+            if frame_task {
+                CallingThread::FrameTask
+            } else {
+                CallingThread::Other
+            }
         })
         .unwrap_or(CallingThread::Other)
 }
@@ -183,16 +182,11 @@ impl WorkerThread {
     /// its life anyway.
     pub(crate) fn mark(family: Family, shared: &Arc<Shared>, place: usize) -> Self {
         WORKER.set(WorkerMark::InTasks);
-        let worker = WorkerAt {
+        WORKER_AT.set(Some(WorkerAt {
             family,
             shared: Arc::clone(shared),
             place,
-        };
-        let _ = WORKER_AT.try_with(|at| {
-            if let Ok(mut at) = at.try_borrow_mut() {
-                *at = Some(worker);
-            }
-        });
+        }));
         Self(())
     }
 }
