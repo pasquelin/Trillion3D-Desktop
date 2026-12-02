@@ -1335,8 +1335,7 @@ fn demote_on_overruns(shared: &Shared, held: &JobPlace, name: &'static str, over
         held.overruns.store(0, Ordering::Relaxed);
         return;
     }
-    let row = held.overruns.load(Ordering::Relaxed) + 1;
-    held.overruns.store(row, Ordering::Relaxed);
+    let row = count_overrun(held);
     let most = shared.jobs.overruns_before_demotion.load(Ordering::Relaxed);
     if row >= most && !held.demoted.swap(true, Ordering::Relaxed) {
         shared.jobs.demotions.fetch_add(1, Ordering::Relaxed);
@@ -1348,6 +1347,14 @@ fn demote_on_overruns(shared: &Shared, held: &JobPlace, name: &'static str, over
             row
         );
     }
+}
+
+/// Counts one overrun more in the row of `held`, and gives the row: saturated, it stays at the
+/// most a `u32` holds while the overruns last.
+fn count_overrun(held: &JobPlace) -> u32 {
+    let row = held.overruns.load(Ordering::Relaxed).saturating_add(1);
+    held.overruns.store(row, Ordering::Relaxed);
+    row
 }
 
 /// The place of a job just started, or whose step answered `Continue`: queued, its token
@@ -1756,6 +1763,22 @@ mod bound_tests {
         assert!(stops.contains(&TaskError::Stopping.to_string()), "{stops}");
         assert!(full.contains("is full"), "{full}");
         assert_ne!(stops, full);
+    }
+}
+
+#[cfg(test)]
+mod overrun_tests {
+    use core::sync::atomic::Ordering;
+
+    use super::{JobPlace, count_overrun};
+
+    /// A row of overruns as long as a count holds stays there, and never panics.
+    #[test]
+    fn a_row_of_overruns_saturates() {
+        let held = JobPlace::new();
+        held.overruns.store(u32::MAX, Ordering::Relaxed);
+        assert_eq!(count_overrun(&held), u32::MAX);
+        assert_eq!(held.overruns.load(Ordering::Relaxed), u32::MAX);
     }
 }
 
