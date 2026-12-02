@@ -397,21 +397,31 @@ impl Editor {
         self.open(panel) && self.focused == Some(self.layout.zone(panel).part())
     }
 
-    /// The panel open in `zone`, if one is.
+    /// The panel open in `zone`, if one is (one in a window of its own is in none).
     pub(crate) fn open_in(&self, zone: PanelZone) -> Option<PanelId> {
-        PanelId::ALL
-            .into_iter()
-            .find(|panel| self.layout.zone(*panel) == zone && self.open(*panel))
+        PanelId::ALL.into_iter().find(|panel| {
+            self.layout.zone(*panel) == zone
+                && self.open(*panel)
+                && self.layout.window(*panel).is_none()
+        })
     }
 
     /// Opens `panel` in its zone, or closes it: the panels of one zone take it in turn, one
     /// opened closes the others; a panel opened takes the focus, the last of a part closed lets
-    /// it go.
+    /// it go. A panel in a window of its own stays open there; closed, it comes back to its
+    /// place on its rail, closed.
     pub(crate) fn set_open(&mut self, panel: PanelId, open: bool) {
+        if self.layout.window(panel).is_some() {
+            if open {
+                self.panels[panel.index()] = true;
+                return;
+            }
+            self.layout.attach(panel);
+        }
         let zone = self.layout.zone(panel);
         if open {
             for other in PanelId::ALL {
-                if self.layout.zone(other) == zone {
+                if self.layout.zone(other) == zone && self.layout.window(other).is_none() {
                     self.panels[other.index()] = false;
                 }
             }

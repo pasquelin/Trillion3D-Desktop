@@ -19,6 +19,46 @@ pub(crate) struct Layout {
     railed: [bool; PANEL_COUNT],
     /// The sizes of the zones.
     pub(crate) sizes: Sizes,
+    /// The window of its own each panel detached shows in, by [`PanelId::index`]: it keeps its
+    /// zone and its rank, where it comes back.
+    windows: [Option<Frame>; PANEL_COUNT],
+}
+
+/// Where a window lies on the screens and its size, in points: the left and the top of its
+/// content, its width and its height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Frame {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+}
+
+impl Frame {
+    /// The frame brought onto the screens `screens` (each a frame): one that shows less than
+    /// `least` points of width or of height on every screen goes onto the first, as near its
+    /// place as it fits there, no larger than it. None, it stays.
+    pub(crate) fn on_screens(self, screens: &[Frame], least: f64) -> Self {
+        let shows = |screen: &Frame| {
+            let across = (self.x + self.width).min(screen.x + screen.width) - self.x.max(screen.x);
+            let down = (self.y + self.height).min(screen.y + screen.height) - self.y.max(screen.y);
+            across >= least.min(self.width) && down >= least.min(self.height)
+        };
+        let Some(first) = screens.first() else {
+            return self;
+        };
+        if screens.iter().any(shows) {
+            return self;
+        }
+        let width = self.width.min(first.width);
+        let height = self.height.min(first.height);
+        Self {
+            x: self.x.clamp(first.x, first.x + first.width - width),
+            y: self.y.clamp(first.y, first.y + first.height - height),
+            width,
+            height,
+        }
+    }
 }
 
 /// The panels in the order of the rails at the opening: the left column's, the right column's,
@@ -51,8 +91,26 @@ impl Layout {
             order: OPENING_ORDER,
             railed: [true; PANEL_COUNT],
             sizes: Sizes::OPENING,
+            windows: [None; PANEL_COUNT],
         }
     };
+
+    /// The window `panel` shows in, if it is detached.
+    pub(crate) fn window(&self, panel: PanelId) -> Option<Frame> {
+        self.windows[panel.index()]
+    }
+
+    /// Detaches `panel` into a window at `frame`, or moves the window it shows in; its icon
+    /// stays on its rail, where it comes back.
+    pub(crate) fn detach(&mut self, panel: PanelId, frame: Frame) {
+        self.windows[panel.index()] = Some(frame);
+        self.railed[panel.index()] = true;
+    }
+
+    /// Puts `panel` back in its zone: its window closes.
+    pub(crate) fn attach(&mut self, panel: PanelId) {
+        self.windows[panel.index()] = None;
+    }
 
     /// The zone of `panel`.
     pub(crate) fn zone(&self, panel: PanelId) -> PanelZone {
@@ -105,17 +163,22 @@ impl Layout {
         self.order[at] = panel;
         self.zones[panel.index()] = zone;
         self.railed[panel.index()] = true;
+        self.windows[panel.index()] = None;
     }
 
-    /// Puts the icon of `panel` on its rail, or takes it off.
+    /// Puts the icon of `panel` on its rail, or takes it off (a panel detached comes back in its
+    /// zone first).
     pub(crate) fn set_railed(&mut self, panel: PanelId, on: bool) {
         self.railed[panel.index()] = on;
+        if !on {
+            self.attach(panel);
+        }
     }
 }
 
 /// The first line of the file of the layout: what it is and the version of its writing. A file
 /// of another version is not read.
-const FILE_HEAD: &str = "trillion3d-editor-layout 1";
+const FILE_HEAD: &str = "trillion3d-editor-layout 2";
 
 /// The name of the file of the layout, in the folder of the person's preferences of the program.
 pub(crate) const FILE_NAME: &str = "layout.txt";
@@ -124,8 +187,8 @@ pub(crate) const FILE_NAME: &str = "layout.txt";
 pub(crate) const PREFERENCES_FOLDER: &str = "Library/Application Support";
 
 /// The words of `layout` and of the panels `open` in the file of the layout: its head, a line a
-/// panel in the order of the rails (its name, its zone, on its rail or not, open or not), then
-/// the sizes of the zones.
+/// panel in the order of the rails (its name, its zone, on its rail or not, open or not), the
+/// sizes of the zones, then a line a panel detached (its name, its window's place and size).
 pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT]) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
@@ -147,6 +210,19 @@ pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT]) -> String {
         "sizes {} {} {} {} {} {}",
         sizes.left, sizes.right, sizes.low, sizes.split, sizes.low_split, sizes.left_split
     );
+    for panel in PanelId::ALL {
+        if let Some(frame) = layout.window(panel) {
+            let _ = writeln!(
+                out,
+                "window {} {} {} {} {}",
+                PanelId::NAMES[panel.index()],
+                frame.x,
+                frame.y,
+                frame.width,
+                frame.height
+            );
+        }
+    }
     out
 }
 
@@ -205,6 +281,30 @@ pub(crate) fn read(text: &str) -> Result<(Layout, [bool; PANEL_COUNT]), String> 
                 }
                 sized = true;
             }
+            Some("window") => {
+                let name = words.next().unwrap_or_default();
+                let panel = PanelId::named(name).ok_or_else(|| format!("no panel « {name} »"))?;
+                let mut number = || -> Result<f64, String> {
+                    words
+                        .next()
+                        .and_then(|word| word.parse::<f64>().ok())
+                        .filter(|value| value.is_finite())
+                        .ok_or_else(|| "a place of a window is no number".to_owned())
+                };
+                let (x, y, width, height) = (number()?, number()?, number()?, number()?);
+                if width <= 0.0 || height <= 0.0 {
+                    return Err("a window has no size".to_owned());
+                }
+                if layout.windows[panel.index()].is_some() {
+                    return Err(format!("the window of « {name} » twice"));
+                }
+                layout.windows[panel.index()] = Some(Frame {
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+            }
             Some(other) => return Err(format!("a line of « {other} »")),
             None => {}
         }
@@ -215,14 +315,21 @@ pub(crate) fn read(text: &str) -> Result<(Layout, [bool; PANEL_COUNT]), String> 
     if !sized {
         return Err("no sizes".to_owned());
     }
-    // The panels of one zone take it in turn: one open at most in each.
+    // The panels of one zone take it in turn: one open at most in each, those in a window of
+    // their own aside; a window shows its panel open.
     for zone in PanelZone::ALL {
-        let mut opened = PanelId::ALL
-            .into_iter()
-            .filter(|panel| layout.zone(*panel) == zone && open[panel.index()]);
+        let mut opened = PanelId::ALL.into_iter().filter(|panel| {
+            layout.zone(*panel) == zone && open[panel.index()] && layout.window(*panel).is_none()
+        });
         if opened.nth(1).is_some() {
             return Err("two panels open in one zone".to_owned());
         }
+    }
+    if PanelId::ALL
+        .into_iter()
+        .any(|panel| layout.window(panel).is_some() && !open[panel.index()])
+    {
+        return Err("a window of a panel closed".to_owned());
     }
     Ok((layout, open))
 }
@@ -295,13 +402,38 @@ mod tests {
         layout.set_railed(PanelId::History, false);
         layout.sizes.left = 412.5;
         layout.sizes.left_split = 0.3;
+        // The details in a window of their own, the game mode open in their zone meanwhile.
+        let frame = Frame {
+            x: -1200.5,
+            y: 40.0,
+            width: 360.0,
+            height: 520.25,
+        };
+        layout.detach(PanelId::Properties, frame);
         let mut open = crate::session::OPENING_PANELS;
         open[PanelId::Log.index()] = true;
+        open[PanelId::GameMode.index()] = true;
         let text = written(&layout, &open);
+        assert!(
+            text.contains("\nwindow details -1200.5 40 360 520.25\n"),
+            "{text}"
+        );
         assert_eq!(read(&text), Ok((layout, open)));
         // Another version, a panel missing, a zone unknown, a share too large, two open in one
-        // zone: refused, nothing half read.
-        let old = text.replacen("layout 1", "layout 0", 1);
+        // zone, a window twice or of a panel closed or with no size: refused, nothing half read.
+        assert!(
+            read(&format!("{text}window details 0 0 10 10\n")).is_err(),
+            "a window twice"
+        );
+        let flat = text.replace(" 360 520.25", " 360 0");
+        assert!(read(&flat).is_err(), "a window with no size");
+        let mut closed = open;
+        closed[PanelId::Properties.index()] = false;
+        assert!(
+            read(&written(&layout, &closed)).is_err(),
+            "a window of a panel closed"
+        );
+        let old = text.replacen("layout 2", "layout 1", 1);
         assert!(read(&old).is_err(), "another version");
         let missing: String = text
             .lines()
@@ -324,5 +456,79 @@ mod tests {
         assert!(read(&both).is_err(), "two open in one zone");
         assert!(read("not a layout").is_err());
         assert!(read("").is_err());
+    }
+
+    #[test]
+    fn a_window_off_every_screen_comes_onto_the_first_and_one_on_a_screen_stays() {
+        let main = Frame {
+            x: 0.0,
+            y: 0.0,
+            width: 1440.0,
+            height: 900.0,
+        };
+        let beside = Frame {
+            x: -1920.0,
+            y: -100.0,
+            width: 1920.0,
+            height: 1080.0,
+        };
+        let screens = [main, beside];
+        let on_beside = Frame {
+            x: -800.0,
+            y: 200.0,
+            width: 400.0,
+            height: 300.0,
+        };
+        assert_eq!(on_beside.on_screens(&screens, 40.0), on_beside);
+        // Half out of the main screen but showing enough of it: it stays.
+        let half = Frame {
+            x: 1300.0,
+            ..on_beside
+        };
+        assert_eq!(half.on_screens(&screens, 40.0), half);
+        // The screen it lay on unplugged: onto the first, as near as it fits.
+        let gone = Frame {
+            x: 3000.0,
+            ..on_beside
+        };
+        assert_eq!(gone.on_screens(&screens, 40.0), Frame { x: 1040.0, ..gone });
+        // Showing a sliver only: brought on whole; larger than the screen: its size.
+        let sliver = Frame { x: 1420.0, ..gone };
+        assert_eq!(sliver.on_screens(&screens[..1], 40.0).x, 1040.0);
+        let huge = Frame {
+            x: 5000.0,
+            y: 5000.0,
+            width: 3000.0,
+            height: 2000.0,
+        };
+        assert_eq!(huge.on_screens(&screens, 40.0), main);
+        // No screen known: it stays.
+        assert_eq!(gone.on_screens(&[], 40.0), gone);
+    }
+
+    #[test]
+    fn a_panel_detached_keeps_its_place_on_its_rail_and_a_move_or_its_icon_taken_off_attaches_it() {
+        let mut layout = Layout::OPENING;
+        let frame = Frame {
+            x: 10.0,
+            y: 20.0,
+            width: 300.0,
+            height: 400.0,
+        };
+        layout.detach(PanelId::Quality, frame);
+        assert_eq!(layout.window(PanelId::Quality), Some(frame));
+        assert_eq!(
+            railed(&layout, PanelZone::RightBottom),
+            [PanelId::Properties, PanelId::Quality, PanelId::GameMode],
+            "its icon stays where it comes back"
+        );
+        layout.attach(PanelId::Quality);
+        assert_eq!(layout, Layout::OPENING);
+        layout.detach(PanelId::Quality, frame);
+        layout.place(PanelId::Quality, PanelZone::LowStart, 0);
+        assert_eq!(layout.window(PanelId::Quality), None, "moved: attached");
+        layout.detach(PanelId::Log, frame);
+        layout.set_railed(PanelId::Log, false);
+        assert_eq!(layout.window(PanelId::Log), None, "off its rail: attached");
     }
 }

@@ -126,16 +126,22 @@ pub struct PanelArgs {
 }
 
 /// A panel, by its number, moved to a zone, by its number ([`crate::session::PanelZone::ALL`]),
-/// at a rank among the icons of that zone (past the last: last).
+/// at a rank among the icons of that zone (past the last: last); or, past the zones
+/// ([`crate::session::ZONE_COUNT`]), to a window of its own, its content at `x`, `y` on the
+/// screens and `width` by `height` large, in points (its icon stays where it stood).
 #[t3dd_command::command_args]
 #[reflect(name = "preview.panel_move_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PanelMoveArgs {
     #[reflect(range(0..=10))]
     pub panel: u32,
-    #[reflect(range(0..=5))]
+    #[reflect(range(0..=6))]
     pub zone: u32,
     pub rank: u32,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 /// A count of lines of a wheel (up for a positive count).
@@ -932,8 +938,10 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Move a panel to a zone, at a rank among the icons of that zone on its rail; open, it
-    /// opens there.
+    /// Move a panel to a zone, at a rank among the icons of that zone on its rail.
+    ///
+    /// Open, it opens there. Past the zones, the panel moves to a window of its own, open, at
+    /// the place and the size given; its icon stays where it comes back.
     #[command(name = "preview.panel.move", effect = control,
               example(args = r#"{"panel": 0, "zone": 3, "rank": 0}"#))]
     fn panel_move(
@@ -941,7 +949,27 @@ pub mod preview {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        if let (Some(panel), Some(zone)) = (PanelId::of(args.panel), PanelZone::of(args.zone)) {
+        let size = (f64::from(args.width), f64::from(args.height));
+        if let Some(panel) = PanelId::of(args.panel)
+            && usize::try_from(args.zone).is_ok_and(|zone| zone == crate::session::ZONE_COUNT)
+            && size.0 > 0.0
+            && size.1 > 0.0
+        {
+            let frame = crate::layout::Frame {
+                x: f64::from(args.x),
+                y: f64::from(args.y),
+                width: size.0,
+                height: size.1,
+            };
+            // Out of its zone first: the panel open there in turn, if it was, closes.
+            if editor.layout.window(panel).is_none() {
+                editor.set_open(panel, false);
+            }
+            editor.layout.detach(panel, frame);
+            editor.set_open(panel, true);
+        } else if let (Some(panel), Some(zone)) =
+            (PanelId::of(args.panel), PanelZone::of(args.zone))
+        {
             let open = editor.open(panel);
             editor.set_open(panel, false);
             let rank = usize::try_from(args.rank).unwrap_or(usize::MAX);
@@ -1401,6 +1429,8 @@ pub(crate) enum Action {
     PanelRail(PanelId, bool),
     /// A panel shown: back on its rail, open.
     PanelShow(PanelId),
+    /// A panel moved to a window of its own, at that place and size on the screens, in points.
+    PanelDetach(PanelId, crate::layout::Frame),
     /// Every panel back where it lay at the opening.
     ResetLayout,
     /// The tree scrolled by lines of a wheel.
@@ -1522,6 +1552,19 @@ impl Action {
                     panel: u32::try_from(panel.index()).unwrap_or_default(),
                     zone: u32::try_from(zone.index()).unwrap_or_default(),
                     rank,
+                    ..PanelMoveArgs::default()
+                }),
+            ),
+            Self::PanelDetach(panel, frame) => (
+                "preview.panel.move",
+                Box::new(PanelMoveArgs {
+                    panel: u32::try_from(panel.index()).unwrap_or_default(),
+                    zone: u32::try_from(crate::session::ZONE_COUNT).unwrap_or_default(),
+                    rank: 0,
+                    x: frame.x as f32,
+                    y: frame.y as f32,
+                    width: frame.width as f32,
+                    height: frame.height as f32,
                 }),
             ),
             Self::PanelRail(panel, open) => ("preview.panel_rail.set", panel_args(panel, open)),
@@ -1585,7 +1628,8 @@ impl Action {
             Self::Panel(panel, _)
             | Self::PanelMove(panel, ..)
             | Self::PanelRail(panel, _)
-            | Self::PanelShow(panel) => panel_title(panel),
+            | Self::PanelShow(panel)
+            | Self::PanelDetach(panel, _) => panel_title(panel),
             Self::ResetLayout => Label::MenuResetLayout,
             Self::Scroll(_) | Self::SceneOpen(_) => Label::PanelOutline,
             Self::Folder(_) | Self::FolderBranch(..) => Label::ChooseFolder,
@@ -2506,6 +2550,64 @@ mod tests {
         play(Action::ResetLayout, &mut session);
         assert_eq!(session.editor.layout, crate::layout::Layout::OPENING);
         assert_eq!(session.editor.panels, crate::session::OPENING_PANELS);
+        // Moved to a window of its own: open there, out of its zone (the panel next in turn may
+        // open there), its icon where it stood; moved again, its window follows.
+        let frame = crate::layout::Frame {
+            x: 120.0,
+            y: 90.0,
+            width: 320.0,
+            height: 480.0,
+        };
+        play(
+            Action::PanelDetach(PanelId::Properties, frame),
+            &mut session,
+        );
+        let editor = &session.editor;
+        assert_eq!(editor.layout.window(PanelId::Properties), Some(frame));
+        assert!(editor.open(PanelId::Properties));
+        assert_eq!(editor.open_in(PanelZone::RightBottom), None);
+        assert_eq!(
+            crate::shell::rail_origin(&editor.layout, PanelId::Properties),
+            (PanelZone::RightBottom, 0)
+        );
+        play(Action::Panel(PanelId::Quality, true), &mut session);
+        assert!(session.editor.open(PanelId::Properties), "its window stays");
+        let moved = crate::layout::Frame { x: 400.0, ..frame };
+        play(
+            Action::PanelDetach(PanelId::Properties, moved),
+            &mut session,
+        );
+        assert_eq!(
+            session.editor.layout.window(PanelId::Properties),
+            Some(moved)
+        );
+        // Its window closed: back on its rail, closed; detached again, then moved to a zone:
+        // back in that zone, open there.
+        play(Action::Panel(PanelId::Properties, false), &mut session);
+        assert_eq!(session.editor.layout.window(PanelId::Properties), None);
+        assert!(!session.editor.open(PanelId::Properties));
+        assert!(
+            session.editor.open(PanelId::Quality),
+            "the zone kept its own"
+        );
+        play(
+            Action::PanelDetach(PanelId::Properties, frame),
+            &mut session,
+        );
+        play(
+            Action::PanelMove(PanelId::Properties, PanelZone::RightBottom, 0),
+            &mut session,
+        );
+        let editor = &session.editor;
+        assert_eq!(editor.layout.window(PanelId::Properties), None);
+        assert_eq!(
+            editor.open_in(PanelZone::RightBottom),
+            Some(PanelId::Properties)
+        );
+        // The layout of the opening puts every window back.
+        play(Action::PanelDetach(PanelId::Log, frame), &mut session);
+        play(Action::ResetLayout, &mut session);
+        assert_eq!(session.editor.layout, crate::layout::Layout::OPENING);
     }
 
     #[test]
