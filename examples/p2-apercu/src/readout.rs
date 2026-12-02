@@ -184,12 +184,13 @@ fn share_of(work: Duration, budget_ms: f64) -> f64 {
 }
 
 /// The budget of an image shown, in milliseconds: the screen's period of `period_ms` times the
-/// periods an image is held on it, as the images shown `shown` a second over `seconds` say (one at
-/// least: the screen's rate, or fewer images, each shown for so many periods). The rule the web
-/// editor's readout follows too.
-fn budget_ms(period_ms: f32, (shown, seconds): (u32, f64)) -> f64 {
+/// periods an image is held on it, as the `gapped` times between two images of the view shown one
+/// after the other, `seconds` in all, say (one at least: the screen's rate, or fewer images, each
+/// shown for so many periods; none such, an image of the view alone after a pause: the screen's
+/// period). The rule the web editor's readout follows too.
+fn budget_ms(period_ms: f32, (gapped, seconds): (u32, f64)) -> f64 {
     let period = f64::from(period_ms).max(f64::MIN_POSITIVE);
-    let held = f64::from(shown) / seconds.max(f64::MIN_POSITIVE);
+    let held = f64::from(gapped) / seconds.max(f64::MIN_POSITIVE);
     let periods = if held > 0.0 {
         (MILLI / period / held).round().max(1.0)
     } else {
@@ -448,9 +449,13 @@ pub(crate) struct Readout {
     measured: u32,
     viewed: u32,
     parts: Parts,
-    /// The images of the window presented, of any kind, and those late.
+    /// The images of the window presented, of any kind, and those late; the times between two
+    /// images of the view presented one after the other (a pause left out), summed, and their
+    /// count: the cadence the view holds, which the budget of an image shown follows.
     presented: u32,
     late: u32,
+    gaps: Duration,
+    gapped: u32,
     /// When the last image was presented, the last image counted made, the last one that drew
     /// the view; and when the loop last asked an image after the last presented (the time
     /// between an image and the one before it is not a time of rest before it was asked).
@@ -458,6 +463,8 @@ pub(crate) struct Readout {
     last_image: Option<Instant>,
     last_view: Option<Instant>,
     asked: Option<Instant>,
+    /// When the last image that drew the view was presented.
+    view_shown: Option<Instant>,
     /// The last image that drew the view, not yet written: its images a second.
     latest: Option<Option<u32>>,
     /// Whether the readout says it rests: then nothing wakes the loop for it.
@@ -492,10 +499,13 @@ impl Readout {
             parts: [Duration::ZERO; 4],
             presented: 0,
             late: 0,
+            gaps: Duration::ZERO,
+            gapped: 0,
             last_presented: None,
             last_image: None,
             last_view: None,
             asked: None,
+            view_shown: None,
             latest: None,
             resting: true,
             memory_read: None,
@@ -590,14 +600,20 @@ impl Readout {
             .filter(|gap| from == asked || *gap <= self.period)
             .and_then(|gap| rate_shown(1.0, gap.as_secs_f64(), period_ms));
         let late = f64::from(period_ms) * theme::READOUT_LATE_PERIODS / MILLI;
-        if let Some(gap) = before
-            .map(|last| at.saturating_duration_since(last))
-            .filter(|gap| *gap <= self.period)
+        let since = |last: Option<Instant>| {
+            last.map(|last| at.saturating_duration_since(last))
+                .filter(|gap| *gap <= self.period)
+        };
+        if let Some(gap) = since(before)
             && gap.as_secs_f64() > late
         {
             self.late += 1;
         }
         if drew_view {
+            if let Some(gap) = since(self.view_shown.replace(at)) {
+                self.gaps += gap;
+                self.gapped += 1;
+            }
             self.viewed += 1;
             self.latest = Some(rate);
         }
@@ -644,7 +660,7 @@ impl Readout {
         if let Some(elapsed) = since(self.window).filter(|elapsed| *elapsed >= self.period) {
             let seconds = elapsed.as_secs_f64();
             if self.measured > 0 {
-                let budget = budget_ms(period_ms, (self.presented, seconds));
+                let budget = budget_ms(period_ms, (self.gapped, self.gaps.as_secs_f64()));
                 let mean = self.parts.iter().sum::<Duration>() / self.measured;
                 figures.work = Some(work_shown(mean, budget));
                 figures.standing = Budget::of(mean, budget);
@@ -667,10 +683,12 @@ impl Readout {
             });
             self.end_window();
         }
-        // A pause after the last image of the view: no figure of the view is the present one.
+        // A pause after the last image of the view: no figure of the view is the present one, nor
+        // its budget (the bubble says the screen's period again).
         if since(self.last_view).is_none_or(|rest| rest >= self.period) {
             figures.rate = None;
             figures.work = None;
+            figures.budget = (0, 0);
             self.latest = None;
         }
         // A pause after the last image: the readout rests, nothing wakes for it any more.
@@ -699,6 +717,7 @@ impl Readout {
     fn end_window(&mut self) {
         self.window = None;
         (self.measured, self.viewed, self.presented, self.late) = (0, 0, 0, 0);
+        (self.gaps, self.gapped) = (Duration::ZERO, 0);
         self.parts = [Duration::ZERO; 4];
     }
 
@@ -926,6 +945,43 @@ mod tests {
             assert!(words.bubble.contains(said), "{said}\n{}", words.bubble);
         }
         assert!(!words.bubble.contains("8,3"), "{}", words.bubble);
+    }
+
+    /// A click at rest, its one image of the view after a hover of the interface: its budget is
+    /// the screen's period (no cadence held, two images of any kind are none), its tint compared to
+    /// it; at rest after it, the bubble says the screen's period again, never the budget of the
+    /// window of that click.
+    #[test]
+    fn a_click_alone_is_held_to_the_period_of_the_screen_and_its_budget_leaves_at_rest() {
+        let mut readout = Readout::new(Duration::from_millis(200));
+        let mut words = Words::with_room(512);
+        let look = widgets::Look::chart(1.0);
+        let (image, french) = ((SCREEN_MS, ReadoutMode::Image), Language::French);
+        let hover = [ms(0), ms(10), ms(0), ms(0)];
+        let view = [ms(100), ms(0), ms(0), ms(0)];
+        let hovered = Instant::now();
+        readout.follow(&mut words, hovered, image, french);
+        readout.measure(hovered, hover, (false, true), SCREEN_MS);
+        // The click 50 ms later, its image of the view made in 10 ms, past 8,3.
+        let clicked = hovered + Duration::from_millis(50);
+        readout.ask(clicked);
+        readout.measure(clicked, view, (true, true), SCREEN_MS);
+        readout.follow(&mut words, hovered + readout.period, image, french);
+        assert_eq!(readout.ink(&look), theme::DANGER, "{}", words.bubble);
+        // Two clicks 50 ms apart: a budget of 50 ms while they show; at rest, the screen's period
+        // in the bubble.
+        let again = clicked + Duration::from_secs(1);
+        for at in [again, again + Duration::from_millis(50)] {
+            readout.follow(&mut words, at, image, french);
+            readout.measure(at, view, (true, true), SCREEN_MS);
+        }
+        readout.follow(&mut words, again + readout.period, image, french);
+        let held = "est de 50,0\u{a0}ms";
+        assert!(words.bubble.contains(held), "{}", words.bubble);
+        let rest = again + Duration::from_millis(50) + readout.period;
+        readout.follow(&mut words, rest, image, french);
+        let said = "le budget d'une image montrée est de 8,3\u{a0}ms (à 120 images par seconde)";
+        assert!(words.bubble.contains(said), "{}", words.bubble);
     }
 
     /// On fast screens the bubble says the images a second the budget allows from the budget
