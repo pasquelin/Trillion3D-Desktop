@@ -322,7 +322,8 @@ impl Words {
         })
     }
 
-    /// Writes `figures` in `language`; the bubble only if what it `explains` changed.
+    /// Writes `figures` in `language`; the usual readings and the bubble only if what they say
+    /// changed (`explains`: the screen, the way of counting, the time of an image, the language).
     fn write(&mut self, figures: &Figures, language: Language, explains: bool) {
         let Self {
             rate,
@@ -341,18 +342,21 @@ impl Words {
         let per_second = Label::PerSecond.text(language);
         let memory_name = Label::ReadoutMemory.text(language);
         // The usual reading of each figure: as many digits as the rate of the screen (three at
-        // least), then the usual sizes of the time and of the memory.
-        let rate_digits = digits(u64::from(figures.screen.1)).max(theme::READOUT_RATE_DIGITS);
-        for words in usual.iter_mut() {
-            words.clear();
+        // least), then the usual sizes of the time and of the memory; written again only with the
+        // bubble, since only the screen and the language change them.
+        if explains {
+            let rate_digits = digits(u64::from(figures.screen.1)).max(theme::READOUT_RATE_DIGITS);
+            for words in usual.iter_mut() {
+                words.clear();
+            }
+            usual_numbers[0] = write_widest(&mut usual[0], (rate_digits, 0));
+            let _ = write!(usual[0], " {per_second}");
+            usual_numbers[1] = write_widest(&mut usual[1], (theme::READOUT_WORK_DIGITS, 1));
+            usual[1].push_str(MILLIS_UNIT);
+            let _ = write!(usual[2], "{memory_name} ");
+            usual_numbers[2] = write_widest(&mut usual[2], (theme::READOUT_MEMORY_DIGITS, 0));
+            let _ = write!(usual[2], "\u{a0}{}", Label::UnitMebibyte.text(language));
         }
-        usual_numbers[0] = write_widest(&mut usual[0], (rate_digits, 0));
-        let _ = write!(usual[0], " {per_second}");
-        usual_numbers[1] = write_widest(&mut usual[1], (theme::READOUT_WORK_DIGITS, 1));
-        usual[1].push_str(MILLIS_UNIT);
-        let _ = write!(usual[2], "{memory_name} ");
-        usual_numbers[2] = write_widest(&mut usual[2], (theme::READOUT_MEMORY_DIGITS, 0));
-        let _ = write!(usual[2], "\u{a0}{}", Label::UnitMebibyte.text(language));
         // At rest no rate at all, neither a dash nor its unit: the memory alone. The time of an
         // image goes with the rate, a figure of its own, never written longer than its most (a
         // longer one shows in the colour of a refusal).
@@ -471,8 +475,9 @@ pub(crate) struct Readout {
     resting: bool,
     /// When the memory was last read.
     memory_read: Option<Instant>,
-    /// The figures shown.
+    /// The figures shown, and the language they were written in (none before the first).
     shown: Figures,
+    written_in: Option<Language>,
     /// The words changed since an image last drew them.
     pub(crate) changed: bool,
     /// The next image is asked only to write the figures at rest: it is not measured.
@@ -510,6 +515,7 @@ impl Readout {
             resting: true,
             memory_read: None,
             shown: Figures::default(),
+            written_in: None,
             changed: true,
             refresh: false,
             place: ReadoutPlace::default(),
@@ -704,9 +710,11 @@ impl Readout {
                 .resident_bytes
                 .map(size_shown);
         }
-        if figures != self.shown {
+        let new_language = self.written_in != Some(language);
+        if figures != self.shown || new_language {
             let before = std::mem::replace(&mut self.shown, figures);
-            let explains = figures.explained() != before.explained();
+            self.written_in = Some(language);
+            let explains = new_language || figures.explained() != before.explained();
             words.write(&figures, language, explains);
             self.changed = true;
         }
@@ -984,6 +992,30 @@ mod tests {
         assert!(words.bubble.contains(said), "{}", words.bubble);
     }
 
+    /// The language changed with the figures as they were: the bubble and the usual readings are
+    /// written again in it; a figure alone changing writes neither again.
+    #[test]
+    fn the_bubble_and_the_usual_readings_follow_the_language() {
+        let mut readout = Readout::new(Duration::from_millis(200));
+        let mut words = Words::with_room(512);
+        let at = images(
+            (&mut readout, &mut words, ReadoutMode::Image),
+            (Instant::now(), Duration::from_micros(8_333), 40),
+            [ms(30), ms(0), ms(0), ms(0)],
+        );
+        let french = (words.bubble.clone(), words.usual.clone());
+        readout.changed = false;
+        let counted = (SCREEN_MS, ReadoutMode::Image);
+        readout.follow(&mut words, at, counted, Language::English);
+        assert!(readout.changed);
+        assert_ne!(words.bubble, french.0, "the bubble in English");
+        let bubble = &words.bubble;
+        assert!(!bubble.contains("images montrées"), "{bubble}");
+        let unit = Label::UnitMebibyte.text(Language::English);
+        assert!(words.usual[2].ends_with(unit), "{}", words.usual[2]);
+        assert_ne!(words.usual, french.1);
+    }
+
     /// On fast screens the bubble says the images a second the budget allows from the budget
     /// unrounded: 144 on a screen of 144, 240 on one of 240, never 145 nor 238.
     #[test]
@@ -1074,14 +1106,17 @@ mod tests {
             (Instant::now(), Duration::from_micros(8_333), 40),
             [ms(30), ms(0), ms(0), ms(0)],
         );
-        words.bubble.clear();
-        words.bubble.push_str("kept");
+        for kept in [&mut words.bubble, &mut words.usual[0]] {
+            kept.clear();
+            kept.push_str("kept");
+        }
         // One image a little later: its rate changes, the means of the window do not.
         let next = at - Duration::from_micros(8_333) + Duration::from_micros(10_000);
         readout.measure(next, [ms(30), ms(0), ms(0), ms(0)], (true, true), SCREEN_MS);
         readout.follow(&mut words, next, (SCREEN_MS, mode), Language::French);
         assert_eq!(rate(&words), Some(100), "{}", line(&words));
         assert_eq!(words.bubble, "kept");
+        assert_eq!(words.usual[0], "kept", "nor the usual readings");
     }
 
     #[test]
