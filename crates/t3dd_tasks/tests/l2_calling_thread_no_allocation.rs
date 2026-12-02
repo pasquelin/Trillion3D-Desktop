@@ -5,18 +5,21 @@
 //! allocator of t3dd_alloc sees every allocation of the process; one test in this program, so
 //! that no other test allocates while its window is open.
 
+#[path = "l2_common/machine.rs"]
+mod machine;
+
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
 use std::sync::mpsc;
 use std::time::Instant;
 
+use machine::{one_level, quiet_config};
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, Band, CallingThread, Choice, CoreOccupancy, Count, Scheduler, SchedulerConfig,
-    TaskContext, TaskError, TaskKind, TaskPayload, calling_thread,
+    AttachedRole, Band, CallingThread, Choice, CoreOccupancy, Count, Scheduler, TaskContext,
+    TaskError, TaskKind, TaskPayload, calling_thread,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 t3dd_alloc::install_counting_allocator!();
 
@@ -133,7 +136,7 @@ fn run() -> Result<[(&'static str, Readings); 4], TaskError> {
     let mut config = quiet_config();
     config.frame_workers = Count::Set(1);
     config.service_helps_frame = Choice::Off;
-    let scheduler = Scheduler::start(&config, &machine()?)?;
+    let scheduler = Scheduler::start(&config, &one_level(4))?;
     read_on_a_worker(&scheduler, ON_FRAME_WORKER, started)?;
     drop(scheduler);
     // No frame worker: the worker of service runs the frame bands.
@@ -141,7 +144,7 @@ fn run() -> Result<[(&'static str, Readings); 4], TaskError> {
     config.frame_workers = Count::Set(0);
     config.service_workers = Count::Set(1);
     config.service_helps_frame = Choice::On;
-    let scheduler = Scheduler::start(&config, &machine()?)?;
+    let scheduler = Scheduler::start(&config, &one_level(4))?;
     read_on_a_worker(&scheduler, ON_HELPING_SERVICE, started)?;
     // A task of the frame bound to this thread, attached as a participant, run at its pump.
     let mut me = scheduler
@@ -200,21 +203,4 @@ fn wait_for(started: Instant, mut done: impl FnMut() -> bool) -> Result<(), Task
         std::thread::yield_now();
     }
     Ok(())
-}
-
-/// A machine of four cores of one level, given rather than read.
-fn machine() -> Result<CpuTopology, TaskError> {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", 4)],
-        128,
-        16_384,
-    );
-    Ok(CpuTopology::from_description(&description)?)
-}
-
-/// The settings of the test: the probe off.
-fn quiet_config() -> SchedulerConfig {
-    let mut config = SchedulerConfig::default();
-    config.throttle.probe = false;
-    config
 }
