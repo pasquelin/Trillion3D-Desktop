@@ -216,25 +216,27 @@ impl ToolButton {
         text.icon(canvas, icon, x, y, glyph, ink);
     }
 
-    /// The width of the button of a header that writes `label` in `style` after its glyph
-    /// ([`Self::draw_labelled`]).
+    /// The width of the button of a header that writes `label` in `style` after its glyph, if
+    /// `glyphed` ([`Self::draw_labelled`]).
     pub(crate) fn labelled_width(
         text: &Text,
         look: &Look,
         (style, label): (crate::text::Style, &str),
+        glyphed: bool,
     ) -> i64 {
         let (room, gap) = look.labelled_tool;
-        2 * room + look.glyph_row + gap + text.width(style, label)
+        let glyph = if glyphed { look.glyph_row + gap } else { 0 };
+        2 * room + glyph + text.width(style, label)
     }
 
-    /// Draws the button of a header that writes its words in `style` after its glyph at `rect`
-    /// (a menu of filters, the readout of the engine): clear and muted at rest; raised in the
-    /// color of text under the pointer or `raised`; `tone`, if any, colors its glyph and its
+    /// Draws the button of a header that writes its words in `style` after its glyph, if any, at
+    /// `rect` (a menu of filters, the readout of the engine): clear and muted at rest; raised in
+    /// the color of text under the pointer or `raised`; `tone`, if any, colors its glyph and its
     /// words (a state). Its words cut short with an ellipsis when the room is short.
     pub(crate) fn draw_labelled(
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
-        (icon, rect): (Icon, Rect),
+        (icon, rect): (Option<Icon>, Rect),
         (style, label): (crate::text::Style, &str),
         state: &ButtonState,
         (raised, tone): (bool, Option<Pixel>),
@@ -244,15 +246,20 @@ impl ToolButton {
             Self::ground_in(canvas, look, (rect, glyph), state, (raised, false, tone));
         let (room, gap) = look.labelled_tool;
         let left = rect.x + room;
-        text.icon(
-            canvas,
-            icon,
-            left,
-            rect.y + (rect.h - glyph) / 2,
-            glyph,
-            ink,
-        );
-        let start = left + glyph + gap;
+        let start = match icon {
+            Some(icon) => {
+                text.icon(
+                    canvas,
+                    icon,
+                    left,
+                    rect.y + (rect.h - glyph) / 2,
+                    glyph,
+                    ink,
+                );
+                left + glyph + gap
+            }
+            None => left,
+        };
         text.draw_within(
             canvas,
             (start, text.centred(style, rect.y, rect.h)),

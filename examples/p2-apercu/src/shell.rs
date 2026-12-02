@@ -582,15 +582,15 @@ pub(crate) struct ReadoutPlace {
 
 /// Writes the readout of the engine at its places of `canvas`, over the header and the status bar
 /// painted without it: in the header, the button of a header (the component) that writes
-/// `words.rate` in the first of `inks` after `glyph` (the mark of its way of counting), then
-/// `words.figures` in the second, ending at `header`, raised as `shown` says (under the pointer,
-/// held); `words.status` (muted) ending at `status`. Where the button lies. Cost: three lines of
-/// text and a glyph, drawn once already; no allocation.
+/// `words.rate` in the first of `inks`, no glyph before it (its figure starts the line: its width
+/// changes with its digits), then `words.figures` in the second, ending at `header`, raised as
+/// `shown` says (under the pointer, held); `words.status` (muted) ending at `status`. Where the
+/// button lies. Cost: three lines of text, drawn once already; no allocation.
 pub(crate) fn draw_readout(
     canvas: &mut crate::canvas::Canvas,
     (text, look): (&crate::text::Text, &crate::widgets::Look),
     (header, status): (ReadoutPlace, ReadoutPlace),
-    (words, inks, glyph): (&crate::readout::Words, (Pixel, Pixel), Icon),
+    (words, inks): (&crate::readout::Words, (Pixel, Pixel)),
     shown: crate::ui::Look,
 ) -> Rect {
     crate::widgets::Words::write_right(
@@ -604,6 +604,7 @@ pub(crate) fn draw_readout(
         text,
         look,
         (READOUT_STYLE, words.rate.as_str()),
+        false,
     );
     let width = lead + text.width(READOUT_STYLE, &words.figures);
     let rect = Rect::new(header.right - width, header.y, width, header.height);
@@ -622,7 +623,7 @@ pub(crate) fn draw_readout(
     crate::widgets::ToolButton::draw_labelled(
         canvas,
         (text, look),
-        (glyph, rect.control()),
+        (None, rect.control()),
         (READOUT_STYLE, &words.rate),
         &state,
         (shown == crate::ui::Look::Pressed, Some(inks.0)),
@@ -1840,5 +1841,49 @@ mod tests {
             played += 1;
         }
         assert!(played >= 10, "{played} rows played");
+    }
+
+    /// The readout of the header starts with its figure, no glyph before it, whatever its way of
+    /// counting: the button is as wide as its words and its margins, its first ink a margin in.
+    #[test]
+    fn the_readout_starts_with_its_figure_and_no_glyph_before_it() {
+        let (look, text) = (
+            crate::widgets::Look::chart(1.0),
+            crate::widgets::test_kit::text(1.0),
+        );
+        let place = ReadoutPlace {
+            right: 380,
+            y: 4,
+            height: look.control,
+        };
+        let room = look.labelled_tool.0;
+        // Moving, then at rest (the memory alone): the same button, no room for a glyph.
+        for (rate, figures) in [("120 FPS", " · RAM 235\u{a0}Mio"), ("", "RAM 235\u{a0}Mio")] {
+            let words = crate::readout::Words {
+                rate: rate.to_owned(),
+                figures: figures.to_owned(),
+                ..Default::default()
+            };
+            let mut canvas = crate::canvas::Canvas::with_capacity(400 * 40);
+            canvas.resize(400, 40);
+            let button = draw_readout(
+                &mut canvas,
+                (&text, &look),
+                (place, place),
+                (&words, (theme::DANGER, theme::DANGER)),
+                crate::ui::Look::Resting,
+            );
+            let words_wide = text.width(READOUT_STYLE, rate) + text.width(READOUT_STYLE, figures);
+            assert_eq!(button.width, 2 * room + words_wide, "{rate:?}");
+            assert_eq!(button.right(), place.right);
+            let first = (button.x..button.right()).find(|x| {
+                (button.y..button.y + button.height)
+                    .any(|y| canvas.pixel(*x, y) == Some(theme::DANGER))
+            });
+            assert!(
+                first.is_some_and(|x| x >= button.x + room),
+                "{rate:?}: nothing before the words, the first ink at {first:?}"
+            );
+        }
     }
 }

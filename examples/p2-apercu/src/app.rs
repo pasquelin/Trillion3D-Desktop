@@ -5337,12 +5337,11 @@ impl App {
         if std::mem::take(&mut running.readout.changed) {
             let look = &running.inputs.look;
             let inks = running.readout.inks(look);
-            let glyph = running.session.editor.readout.glyph();
             running.readout.button = shell::draw_readout(
                 &mut running.frame,
                 (&running.text, look),
                 (running.readout.place, running.readout.status_place),
-                (&running.texts.readout, inks, glyph),
+                (&running.texts.readout, inks),
                 running.ui.look(Hit::Readout),
             );
         }

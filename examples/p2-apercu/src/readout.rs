@@ -1,8 +1,10 @@
 //! The readout of the engine, what a developer reads to know where the editor stands. In the
-//! header, after its glyph: the images shown a second (never more than the screen shows), the
-//! time of the work of an image and its share of the time the screen leaves between two images,
-//! in the colour of a warning near it and of a refusal past it, and the memory; a dash for the
-//! images at rest (the editor draws only when something changed). The images a second are
+//! header, its figure first, no glyph before it: the images shown a second (never more than the
+//! screen shows), the time of the work of an image and its share of the time the screen leaves
+//! between two images, in the colour of a warning near it and of a refusal past it, and the
+//! memory; at rest (the editor draws only when something changed) no rate at all, the memory
+//! alone. Only an image that drew the view counts: one of the interface alone shows no rate. The
+//! images a second are
 //! counted two ways, switched by a click on it and kept from one launch to the next: image by
 //! image (one over the time since the image shown before, never an average: the default) or over
 //! a window of time (`--readout-period`); the time, its share and the memory are means over that
@@ -15,7 +17,6 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use crate::canvas::Pixel;
-use crate::icons::Icon;
 use crate::labels::{self, Label, Language};
 use crate::shell::ReadoutPlace;
 use crate::theme;
@@ -61,15 +62,6 @@ impl ReadoutMode {
             Self::Period => Self::Image,
         }
     }
-
-    /// The glyph before the figures, a short mark of the mode in force: a gauge image by image,
-    /// the hands of a clock over a window of time.
-    pub(crate) fn glyph(self) -> Icon {
-        match self {
-            Self::Image => Icon::Gauge,
-            Self::Period => Icon::History,
-        }
-    }
 }
 
 /// The time of each part of the work of an image: the view, the interface (the frame, the panels,
@@ -92,8 +84,8 @@ const MILLI: f64 = 1000.0;
 const TENTHS: f64 = 10.0;
 const PERCENT: f64 = 100.0;
 
-/// Fixed (format): what the readout writes for the images a second at rest, as the web editor.
-const AT_REST: &str = "–";
+/// Fixed (format): what stands between two figures of the header.
+const SEPARATOR: &str = " · ";
 
 /// The words of a size: those of `units` of the web editor.
 const UNITS: [Label; 4] = [
@@ -209,21 +201,24 @@ impl Words {
             words.clear();
         }
         let per_second = Label::PerSecond.text(language);
-        match figures.rate {
-            Some((images, _)) => {
-                let _ = write!(rate, "{images} {per_second}");
-            }
-            None => {
-                let _ = write!(rate, "{AT_REST} {per_second}");
-            }
+        // At rest no rate at all, neither a dash nor its unit: the memory alone.
+        if let Some((images, _)) = figures.rate {
+            let _ = write!(rate, "{images} {per_second}");
         }
+        // Each figure after the one before it, a separator between two, none before the first.
+        let apart = |others: &mut String, rate: &str| {
+            if !(rate.is_empty() && others.is_empty()) {
+                others.push_str(SEPARATOR);
+            }
+        };
         if let Some((tenths, share)) = figures.work {
-            others.push_str(" · ");
+            apart(others, rate.as_str());
             write_millis(others, tenths);
-            let _ = write!(others, " · {share}\u{a0}%");
+            let _ = write!(others, "{SEPARATOR}{share}\u{a0}%");
         }
         if let Some(size) = figures.memory {
-            let _ = write!(others, " · {} ", Label::ReadoutMemory.text(language));
+            apart(others, rate.as_str());
+            let _ = write!(others, "{} ", Label::ReadoutMemory.text(language));
             write_size(others, size, language);
         }
         // The bubble: how the images a second are counted, what a click does, that the other
@@ -559,6 +554,17 @@ mod tests {
         format!("{}{}", words.rate, words.figures)
     }
 
+    /// The line of the header at rest: the memory alone, no rate at all (neither a dash nor its
+    /// unit), no separator before it.
+    fn at_rest(words: &Words) -> bool {
+        let line = line(words);
+        words.rate.is_empty()
+            && !line.contains("FPS")
+            && !line.contains('–')
+            && line.starts_with("RAM ")
+            && !line.contains(SEPARATOR)
+    }
+
     #[test]
     fn image_by_image_the_header_writes_the_last_image_and_never_more_than_the_screen() {
         let mut readout = Readout::new(Duration::from_millis(200));
@@ -672,7 +678,14 @@ mod tests {
             }
             // The time, its share and the memory alike either way (the memory read at the same
             // moments); the rate alone counted otherwise.
-            let other = |words: &Words| words.figures.split(" · RAM").next().map(str::to_owned);
+            let other = |words: &Words| {
+                words
+                    .figures
+                    .split(SEPARATOR)
+                    .filter(|figure| !figure.is_empty() && !figure.starts_with("RAM"))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            };
             assert_eq!(other(&image_words), other(&window_words));
             differ |= image_words.rate != window_words.rate;
             at += Duration::from_millis(*gap);
@@ -713,14 +726,14 @@ mod tests {
     }
 
     #[test]
-    fn at_rest_the_header_writes_a_dash_after_one_wake_and_nothing_wakes_any_more() {
+    fn at_rest_the_header_writes_the_memory_alone_after_one_wake_and_nothing_wakes_any_more() {
         for mode in [ReadoutMode::Image, ReadoutMode::Period] {
             let mut readout = Readout::new(Duration::from_millis(200));
             let mut words = Words::with_room(512);
             let start = Instant::now();
-            // At rest from the start: a dash and the memory, nothing to wake for.
+            // At rest from the start: the memory alone, nothing to wake for.
             readout.follow(&mut words, start, (SCREEN_MS, mode), Language::French);
-            assert_eq!(words.rate, "– FPS");
+            assert!(at_rest(&words), "{mode:?} {}", line(&words));
             assert_eq!(readout.wake_at(), None);
             let at = images(
                 (&mut readout, &mut words, mode),
@@ -728,7 +741,8 @@ mod tests {
                 [ms(20), ms(0), ms(0), ms(0)],
             );
             assert!(rate(&words).is_some(), "{mode:?} {}", words.rate);
-            // One wake, a pause after the last image: a dash, the status bar empty, no more wake.
+            // One wake, a pause after the last image: the memory alone, the status bar empty, no
+            // more wake.
             let due = readout.wake_at().unwrap_or(at);
             assert_eq!(
                 due,
@@ -736,7 +750,7 @@ mod tests {
                 "{mode:?}"
             );
             readout.follow(&mut words, due, (SCREEN_MS, mode), Language::French);
-            assert_eq!(words.rate, "– FPS", "{mode:?}");
+            assert!(at_rest(&words), "{mode:?} {}", line(&words));
             assert!(!words.figures.contains("ms"), "{mode:?} {}", words.figures);
             assert!(words.status.is_empty(), "{mode:?} {}", words.status);
             assert_eq!(readout.wake_at(), None, "{mode:?}");
@@ -755,8 +769,8 @@ mod tests {
             at += Duration::from_millis(10);
             readout.follow(&mut words, at, (SCREEN_MS, mode), Language::French);
             readout.measure(at, [ms(0), ms(5), ms(1), ms(1)], (false, true), SCREEN_MS);
+            assert!(at_rest(&words), "{}", line(&words));
         }
-        assert_eq!(words.rate, "– FPS");
         // A rest of 150 ms, then the camera turned: the loop asked the image 3 ms before it was
         // presented; the rest is not its time (no 7 images a second).
         at += Duration::from_millis(150);
@@ -813,7 +827,6 @@ mod tests {
         }
         assert_eq!(ReadoutMode::default(), ReadoutMode::Image);
         assert_eq!(ReadoutMode::named("smoothed"), None);
-        assert_ne!(ReadoutMode::Image.glyph(), ReadoutMode::Period.glyph());
     }
 
     #[test]
