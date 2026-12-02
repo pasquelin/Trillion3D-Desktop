@@ -4,16 +4,17 @@
 
 use core::any::Any;
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Barrier, Mutex, OnceLock, PoisonError, Weak};
 
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
-use t3dd_base::HasErrorCode;
+use t3dd_base::{HasErrorCode, RawHandle};
 use t3dd_collections::{NameError, NameId, intern};
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
-    ObjectBackend, RegionOutcome, ResourceDesc,
+    ObjectBackend, RegionOutcome, Released, ResourceDesc,
 };
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
 use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
@@ -22,7 +23,7 @@ use crate::commands::memory::{
 };
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
-use crate::memory::heap::{TrimReport, named_part};
+use crate::memory::heap::{BLOCK_LOCKS, TrimReport, named_part};
 use crate::memory::kinds::{
     BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, ResourceState,
     TextureDesc, TextureFormat, TextureUsage,
@@ -38,7 +39,7 @@ use crate::queue::{QueueRole, QueueService};
 use crate::reference::{
     ALL_LINKS, CaseContent, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
 };
-use crate::retire::{ObjectSlots, widen};
+use crate::retire::{INFO_LOCKS, ObjectSlots, generation_of, widen};
 use crate::settings::base::{GpuPathSettings, GpuQueueSettings, PathSettingValues, QueueChoice};
 use crate::settings::memory::{
     GpuHandleSettings, GpuHeapSettings, GpuTableSettings, GpuUploadSettings, PERMILLE,
@@ -73,16 +74,163 @@ fn device(options: &DeviceOptions) -> GpuDevice {
 }
 
 /// A realization for the tests: the reference backend, whose footprints are padded and
-/// aligned to `align`, as an API may give them, and whose memory in use is left unread when
-/// `unread` says so, as an API may leave it.
-struct Probe {
+/// aligned to `align`, as an API may give them, whose memory in use is left unread when
+/// `unread` says so, as an API may leave it, and whose budget is read from `budget` when a
+/// test moves it from outside the device.
+pub(crate) struct Probe {
     inner: ReferenceBackend,
     align: u64,
     unread: bool,
+    budget: Option<&'static AtomicU64>,
     /// The calls of `open_upload_region` its devices received.
     openings: Arc<AtomicU32>,
     /// What its devices tell of their retirements, when a test watches them.
     watch: Option<Arc<Watch>>,
+    /// Where its devices stop a creation, when a test arms it.
+    stop: Option<&'static CreationStop>,
+    /// What notes its drop, when a test reads the ends of its devices and its own.
+    ends: Option<EndNote>,
+}
+
+/// Fixed (test): what an `EndLog` says of a device dropped.
+pub(crate) const DEVICE_ENDED: &str = "device";
+/// Fixed (test): what an `EndLog` says of a system dropped, through the backend it held.
+pub(crate) const SYSTEM_ENDED: &str = "system";
+
+/// What a test reads of the ends of the devices of a `Probe` and of the `Probe` itself, the
+/// backend its system holds: what dropped, in its order; and the service point of a device that
+/// panics when the test asks it.
+pub(crate) struct EndLog {
+    ended: Mutex<Vec<&'static str>>,
+    panic_at_service: AtomicBool,
+}
+
+impl EndLog {
+    /// A log with nothing ended.
+    pub(crate) const fn new() -> Self {
+        Self {
+            ended: Mutex::new(Vec::new()),
+            panic_at_service: AtomicBool::new(false),
+        }
+    }
+
+    /// What dropped since the last call, in its order.
+    pub(crate) fn taken(&self) -> Vec<&'static str> {
+        core::mem::take(&mut *self.ended.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The next service point of a device panics.
+    pub(crate) fn panic_at_next_service(&self) {
+        self.panic_at_service.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Notes in its log, as it drops, the end of what holds it.
+struct EndNote {
+    log: &'static EndLog,
+    what: &'static str,
+}
+
+impl Drop for EndNote {
+    fn drop(&mut self) {
+        self.log
+            .ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(self.what);
+    }
+}
+
+/// Where the next creation of a view or of a placed resource of a device of `Probe` stops, once
+/// a test arms it: at a rendezvous with the test's thread once the layer took its dependant,
+/// then at a second one, after which the realization refuses it. No timed wait.
+pub(crate) struct CreationStop {
+    armed: AtomicBool,
+    meeting: Barrier,
+}
+
+impl CreationStop {
+    /// A stop not armed.
+    pub(crate) const fn new() -> Self {
+        Self {
+            armed: AtomicBool::new(false),
+            meeting: Barrier::new(2),
+        }
+    }
+
+    /// Stops the next creation of a view or of a placed resource.
+    pub(crate) fn arm(&self) {
+        self.armed.store(true, Ordering::SeqCst);
+    }
+
+    /// Meets the creation stopped: the first time, its dependant is taken; the second, it is
+    /// let go, to be refused.
+    pub(crate) fn meet(&self) {
+        self.meeting.wait();
+    }
+
+    /// What the thread of a creation that may stop here holds while it creates: dropped, on a
+    /// return as on a panic, it meets the test twice in the place of a creation that ended
+    /// without the stop, so that the test sees a wrong result and fails, never waits.
+    pub(crate) fn creating(&self) -> OwedMeetings<'_> {
+        OwedMeetings {
+            stop: self,
+            by: Owing::Creation,
+        }
+    }
+
+    /// What the thread of the test holds between its two meetings: dropped, on a return as on
+    /// a panic, it makes the second, so that the creation is never left waiting.
+    pub(crate) fn between(&self) -> OwedMeetings<'_> {
+        OwedMeetings {
+            stop: self,
+            by: Owing::Test,
+        }
+    }
+
+    /// Whether `request` is the creation this stop waits for: then it meets the test twice.
+    fn stops(&self, request: &CreateRequest<'_>) -> bool {
+        let named = matches!(
+            request,
+            CreateRequest::View { .. }
+                | CreateRequest::Buffer { at: Some(_), .. }
+                | CreateRequest::Texture { at: Some(_), .. }
+        );
+        if !named || !self.armed.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        self.meet();
+        self.meet();
+        true
+    }
+}
+
+/// Which thread owes the meetings of an `OwedMeetings`.
+enum Owing {
+    /// The creation: both, when the stop was never served.
+    Creation,
+    /// The test: the second.
+    Test,
+}
+
+/// The meetings of a `CreationStop` a thread owes, made as it drops.
+pub(crate) struct OwedMeetings<'s> {
+    stop: &'s CreationStop,
+    by: Owing,
+}
+
+impl Drop for OwedMeetings<'_> {
+    fn drop(&mut self) {
+        match self.by {
+            Owing::Creation => {
+                if self.stop.armed.swap(false, Ordering::SeqCst) {
+                    self.stop.meet();
+                    self.stop.meet();
+                }
+            }
+            Owing::Test => self.stop.meet(),
+        }
+    }
 }
 
 /// What a test watches of the retirements of a device of `Probe`.
@@ -162,8 +310,14 @@ impl GpuBackend for Probe {
             inner: self.inner.open(adapter, capabilities, options)?,
             align: self.align,
             unread: self.unread,
+            budget: self.budget,
             openings: Arc::clone(&self.openings),
             watch: self.watch.clone(),
+            stop: self.stop,
+            ends: self.ends.as_ref().map(|note| EndNote {
+                log: note.log,
+                what: DEVICE_ENDED,
+            }),
         }))
     }
 
@@ -172,14 +326,17 @@ impl GpuBackend for Probe {
     }
 }
 
-/// A device of `Probe`: every call goes to the reference device it opened, but the two
+/// A device of `Probe`: every call goes to the reference device it opened, but the three
 /// readings `Probe` changes.
 struct ProbeDevice {
     inner: Box<dyn DeviceBackend>,
     align: u64,
     unread: bool,
+    budget: Option<&'static AtomicU64>,
     openings: Arc<AtomicU32>,
     watch: Option<Arc<Watch>>,
+    stop: Option<&'static CreationStop>,
+    ends: Option<EndNote>,
 }
 
 impl DeviceBackend for ProbeDevice {
@@ -190,6 +347,11 @@ impl DeviceBackend for ProbeDevice {
 
 impl ObjectBackend for ProbeDevice {
     fn create(&self, request: &CreateRequest<'_>) -> Result<NativeSlot, GpuError> {
+        if self.stop.is_some_and(|stop| stop.stops(request)) {
+            return Err(GpuError::NativeRefused {
+                object: "a creation the test stopped",
+            });
+        }
         let hooked = match (&self.watch, request) {
             (Some(watch), CreateRequest::View { desc, .. }) => watch
                 .view_hook
@@ -254,7 +416,7 @@ impl ObjectBackend for ProbeDevice {
         self.inner.retire(slot)
     }
 
-    fn release(&self, slot: NativeSlot) -> Result<(), NotYet> {
+    fn release(&self, slot: NativeSlot) -> Result<Released, NotYet> {
         if let Some(watch) = &self.watch {
             let announced = watch
                 .announced
@@ -269,6 +431,11 @@ impl ObjectBackend for ProbeDevice {
     }
 
     fn service(&self) {
+        if let Some(note) = &self.ends
+            && note.log.panic_at_service.swap(false, Ordering::SeqCst)
+        {
+            panic!("the service point of the device panics, as the test asks");
+        }
         self.inner.service();
     }
 
@@ -295,8 +462,10 @@ impl ObjectBackend for ProbeDevice {
     fn memory(&self) -> MemoryReading {
         let reading = self.inner.memory();
         MemoryReading {
+            budget_bytes: self.budget.map_or(reading.budget_bytes, |budget| {
+                budget.load(Ordering::Relaxed)
+            }),
             used_bytes: reading.used_bytes.filter(|_| !self.unread),
-            ..reading
         }
     }
 
@@ -329,14 +498,63 @@ fn probe_device(
 ) -> GpuDevice {
     device_on(
         Box::new(Probe {
-            inner: reference_backend(),
             align,
             unread,
             openings: Arc::clone(openings),
-            watch: None,
+            ..Probe::forwarding()
         }),
         options,
     )
+}
+
+impl Probe {
+    /// The reference backend over one simulated adapter of Vulkan's column, every call
+    /// forwarded as it is.
+    fn forwarding() -> Self {
+        Self {
+            inner: reference_backend(),
+            align: 1,
+            unread: false,
+            budget: None,
+            openings: Arc::default(),
+            watch: None,
+            stop: None,
+            ends: None,
+        }
+    }
+}
+
+/// The reference backend over one simulated adapter of Vulkan's column, whose devices read
+/// their budget from `budget`: what a module of the tests opens, for a test that moves the
+/// budget of a device it cannot reach.
+pub(crate) fn budget_read_from(budget: &'static AtomicU64) -> Probe {
+    Probe {
+        budget: Some(budget),
+        ..Probe::forwarding()
+    }
+}
+
+/// The reference backend over one simulated adapter of Vulkan's column, whose devices stop a
+/// creation at `stop` once a test arms it: what a module of the tests opens, for a test that
+/// refuses a creation while another thread destroys what it names.
+pub(crate) fn stopped_at(stop: &'static CreationStop) -> Probe {
+    Probe {
+        stop: Some(stop),
+        ..Probe::forwarding()
+    }
+}
+
+/// The reference backend over one simulated adapter of Vulkan's column, whose drop and those
+/// of its devices `log` notes: what a module of the tests opens, for a test that reads the
+/// order in which a device and its system end.
+pub(crate) fn ends_noted_in(log: &'static EndLog) -> Probe {
+    Probe {
+        ends: Some(EndNote {
+            log,
+            what: SYSTEM_ENDED,
+        }),
+        ..Probe::forwarding()
+    }
 }
 
 /// A device of `Probe` whose retirements `watch` sees: its `retire` runs a service point of
@@ -344,11 +562,8 @@ fn probe_device(
 fn watched_device(watch: &Arc<Watch>) -> Arc<GpuDevice> {
     let device = Arc::new(device_on(
         Box::new(Probe {
-            inner: reference_backend(),
-            align: 1,
-            unread: false,
-            openings: Arc::default(),
             watch: Some(Arc::clone(watch)),
+            ..Probe::forwarding()
         }),
         &DeviceOptions::default(),
     ));
@@ -380,7 +595,7 @@ fn every_queue_native() -> DeviceOptions {
 }
 
 /// The realization of `device`.
-fn reference(device: &GpuDevice) -> &ReferenceDevice {
+pub(crate) fn reference(device: &GpuDevice) -> &ReferenceDevice {
     device
         .realization()
         .downcast_ref()
@@ -399,7 +614,7 @@ fn test_name() -> NameId {
 
 /// The bytes of a buffer that takes an allocation of its own on `device`: twice its
 /// threshold, read from the device rather than from its rule.
-fn own_bytes(device: &GpuDevice) -> u64 {
+pub(crate) fn own_bytes(device: &GpuDevice) -> u64 {
     device.objects.dedicated_min_bytes() * 2
 }
 
@@ -429,8 +644,18 @@ fn length_of(bytes: &[u8]) -> u64 {
     u64::try_from(bytes.len()).unwrap_or(u64::MAX)
 }
 
+/// A heap of `bytes` in the memory of the device.
+pub(crate) fn heap_desc(bytes: u64) -> HeapDesc {
+    HeapDesc {
+        bytes,
+        kind: MemoryKind::Device,
+        account: test_account(),
+        name: test_name(),
+    }
+}
+
 /// A buffer of `bytes` of device memory, read and written by shaders.
-fn buffer_desc(bytes: u64) -> BufferDesc {
+pub(crate) fn buffer_desc(bytes: u64) -> BufferDesc {
     BufferDesc {
         bytes,
         kind: MemoryKind::Device,
@@ -629,12 +854,7 @@ fn table_update_needs_no_heap_copy() {
 fn view_keeps_its_resource_and_heap_its_placed_resources() {
     let device = device(&DeviceOptions::default());
     let heap = device
-        .create_heap(&HeapDesc {
-            bytes: 1 << 20,
-            kind: MemoryKind::Device,
-            account: test_account(),
-            name: test_name(),
-        })
+        .create_heap(&heap_desc(1 << 20))
         .unwrap_or_else(|error| panic!("a heap: {error}"));
     let placed = device
         .create_buffer(&buffer_desc(4_096), Some(Placement { heap, offset: 0 }))
@@ -659,7 +879,10 @@ fn view_keeps_its_resource_and_heap_its_placed_resources() {
         .unwrap_or_else(|| panic!("the buffer is kept by its view"));
     assert!(entry.retiring);
     assert_eq!(entry.held_by, 1);
-    assert_eq!(entry.placement, Some(Placement { heap, offset: 0 }));
+    assert_eq!(
+        device.placement(DeviceObject::Buffer(placed)),
+        Some(Placement { heap, offset: 0 })
+    );
     assert!(device.resource(DeviceObject::Heap(heap)).is_some());
     device
         .destroy(DeviceObject::View(view))
@@ -670,6 +893,24 @@ fn view_keeps_its_resource_and_heap_its_placed_resources() {
     }
     assert_eq!(released, 3, "the view, then the buffer, then the heap");
     assert_eq!(device.resource(DeviceObject::Heap(heap)), None);
+}
+
+#[test]
+fn the_resources_not_resident_are_counted_at_the_call() {
+    let watch = Arc::new(Watch::default());
+    let device = watched_device(&watch);
+    device
+        .create_buffer(&buffer_desc(4_096), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    device
+        .create_texture(&texture_desc(4), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    assert_eq!(device.awaiting_residency(), 0);
+    // Their memory not resident yet: both are counted, at the call, by a walk of their slots.
+    watch.unready.store(true, Ordering::Relaxed);
+    assert_eq!(device.awaiting_residency(), 2);
+    watch.unready.store(false, Ordering::Relaxed);
+    assert_eq!(device.awaiting_residency(), 0);
 }
 
 #[test]
@@ -737,7 +978,7 @@ fn small_resources_share_a_block_and_large_ones_have_their_own() {
     let large = device
         .create_buffer(&buffer_desc(own_bytes(&device)), None)
         .unwrap_or_else(|error| panic!("a large buffer: {error}"));
-    let placement = |object| device.resource(object).and_then(|entry| entry.placement);
+    let placement = |object| device.placement(object);
     let (Some(first), Some(second)) = (
         placement(DeviceObject::Buffer(first)),
         placement(DeviceObject::Texture(second)),
@@ -779,8 +1020,7 @@ fn a_range_given_back_is_taken_before_a_new_block() {
     assert_eq!(device.memory_report().blocks, 2, "no third block");
     let heap_of = |buffer| {
         device
-            .resource(DeviceObject::Buffer(buffer))
-            .and_then(|entry| entry.placement)
+            .placement(DeviceObject::Buffer(buffer))
             .map(|placement| placement.heap)
     };
     assert_eq!(heap_of(again), heap_of(first[0]));
@@ -864,8 +1104,7 @@ fn placed_resources_follow_the_footprint() {
         .iter()
         .map(|&(buffer, footprint)| {
             let placement = device
-                .resource(DeviceObject::Buffer(buffer))
-                .and_then(|entry| entry.placement)
+                .placement(DeviceObject::Buffer(buffer))
                 .unwrap_or_else(|| panic!("a small buffer is in a block"));
             (placement.offset, footprint.bytes)
         })
@@ -937,7 +1176,7 @@ fn budget_unread_is_said_unread() {
 }
 
 /// A view of `resource` on `device`, read by shaders.
-fn view_of(device: &GpuDevice, resource: ViewResource) -> ViewId {
+pub(crate) fn view_of(device: &GpuDevice, resource: ViewResource) -> ViewId {
     device
         .create_view(&ViewDesc {
             resource,
@@ -961,12 +1200,18 @@ fn views_destroyed_together_leave_in_two_service_points() {
             .destroy(DeviceObject::View(view))
             .unwrap_or_else(|error| panic!("destroyed: {error}"));
     }
-    // No queue holds them: the first service point writes every neutral value, the second
-    // releases them all.
+    // No queue holds them: the first service point writes every neutral value, and says so,
+    // the second releases them all.
     let first = device.serve_objects();
-    assert_eq!((first.released, first.waiting), (0, VIEWS_TOGETHER));
+    assert_eq!(
+        (first.released, first.nulled, first.waiting),
+        (0, VIEWS_TOGETHER, VIEWS_TOGETHER)
+    );
     let second = device.serve_objects();
-    assert_eq!((second.released, second.waiting), (VIEWS_TOGETHER, 0));
+    assert_eq!(
+        (second.released, second.nulled, second.waiting),
+        (VIEWS_TOGETHER, 0, 0)
+    );
 }
 
 #[test]
@@ -1085,7 +1330,7 @@ fn waiting_resource_returns_even_when_the_queue_is_full() {
 
 /// Takes every place of the queue of retirements of `device` by the views of a texture of its
 /// own, destroyed: two service points give them back.
-fn fill_the_retire_queue(device: &GpuDevice) {
+pub(crate) fn fill_the_retire_queue(device: &GpuDevice) {
     let texture = device
         .create_texture(&own_texture(device), None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
@@ -1211,12 +1456,7 @@ fn the_list_of_resources_pages_and_filters() {
         .create_texture(&texture_desc(16), None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     let heap = device
-        .create_heap(&HeapDesc {
-            bytes: 64 << 10,
-            kind: MemoryKind::Device,
-            account: test_account(),
-            name: test_name(),
-        })
+        .create_heap(&heap_desc(64 << 10))
         .unwrap_or_else(|error| panic!("a heap: {error}"));
     let mut out = Vec::new();
     // Every page of the walk, bounded by the resources there are: a cursor that does not move
@@ -2527,15 +2767,51 @@ fn a_slot_not_announced_is_never_released() {
 }
 
 #[test]
+fn a_neutral_case_is_said_by_release() {
+    let device = device(&DeviceOptions::default());
+    let named = device
+        .create_buffer(&buffer_desc(256), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let alone = device
+        .create_buffer(&buffer_desc(256), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let view = view_of(&device, ViewResource::Buffer(named));
+    let sampler = device
+        .create_sampler(&SamplerDesc::default())
+        .unwrap_or_else(|error| panic!("a sampler: {error}"));
+    let objects = &device.objects;
+    let native = |live: Result<(u32, NativeSlot), GpuError>| {
+        live.unwrap_or_else(|error| panic!("live: {error}")).1
+    };
+    let natives = [
+        native(objects.views.live(view.raw(), "view")),
+        native(objects.samplers.live(sampler.raw(), "sampler")),
+        native(objects.buffers.live(alone.raw(), "buffer")),
+    ];
+    for object in [
+        DeviceObject::View(view),
+        DeviceObject::Sampler(sampler),
+        DeviceObject::Buffer(alone),
+    ] {
+        device
+            .destroy(object)
+            .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    }
+    let release = |slot| ObjectBackend::release(reference(&device), slot);
+    // A view and a sampler: the neutral value in the case first, then the object.
+    for slot in &natives[..2] {
+        assert_eq!(release(*slot), Ok(Released::Nulled));
+        assert_eq!(release(*slot), Ok(Released::Gone));
+    }
+    // A buffer has no case: destroyed in one call.
+    assert_eq!(release(natives[2]), Ok(Released::Gone));
+}
+
+#[test]
 fn a_placed_resource_keeps_its_heap() {
     let device = device(&DeviceOptions::default());
     let heap = device
-        .create_heap(&HeapDesc {
-            bytes: 1 << 20,
-            kind: MemoryKind::Device,
-            account: test_account(),
-            name: test_name(),
-        })
+        .create_heap(&heap_desc(1 << 20))
         .unwrap_or_else(|error| panic!("a heap: {error}"));
     let placed = device
         .create_buffer(&buffer_desc(4_096), Some(Placement { heap, offset: 0 }))
@@ -2577,10 +2853,9 @@ fn a_resource_no_empty_block_holds_takes_its_own_allocation() {
         let buffer = device
             .create_buffer(&buffer_desc(bytes), None)
             .unwrap_or_else(|error| panic!("a buffer of its own: {error}"));
-        let entry = device
-            .resource(DeviceObject::Buffer(buffer))
-            .unwrap_or_else(|| panic!("the buffer is listed"));
-        assert_eq!(entry.placement, None, "an allocation of its own");
+        let object = DeviceObject::Buffer(buffer);
+        assert!(device.resource(object).is_some(), "the buffer is listed");
+        assert_eq!(device.placement(object), None, "an allocation of its own");
     }
     // No block was born.
     assert_eq!(device.memory_report().blocks, 0);
@@ -2593,8 +2868,7 @@ fn a_block_of_the_device_is_neither_placed_in_nor_destroyed() {
         .create_buffer(&buffer_desc(4_096), None)
         .unwrap_or_else(|error| panic!("a small buffer: {error}"));
     let block = device
-        .resource(DeviceObject::Buffer(small))
-        .and_then(|entry| entry.placement)
+        .placement(DeviceObject::Buffer(small))
         .unwrap_or_else(|| panic!("a small buffer lives in a block"));
     let placed = Placement {
         heap: block.heap,
@@ -2627,12 +2901,7 @@ fn a_heap_destroyed_twice_is_refused_by_its_name() {
     let mut options = DeviceOptions::default();
     options.objects.objects.max_heaps = Some(*GpuHandleSettings::MAX_HEAPS_RANGE.start());
     let device = device(&options);
-    let desc = HeapDesc {
-        bytes: 64 << 10,
-        kind: MemoryKind::Device,
-        account: test_account(),
-        name: test_name(),
-    };
+    let desc = heap_desc(64 << 10);
     let heap = device
         .create_heap(&desc)
         .unwrap_or_else(|error| panic!("a heap: {error}"));
@@ -2660,8 +2929,7 @@ fn a_heap_destroyed_twice_is_refused_by_its_name() {
                 .create_buffer(&buffer_desc(4_096), None)
                 .unwrap_or_else(|error| panic!("a small buffer: {error}"));
             let placed = device
-                .resource(DeviceObject::Buffer(small))
-                .and_then(|entry| entry.placement)
+                .placement(DeviceObject::Buffer(small))
                 .unwrap_or_else(|| panic!("a small buffer lives in a block"));
             assert_eq!(placed.heap.raw().index(), heap.raw().index());
             let _ = seen.set(placed.heap);
@@ -2726,8 +2994,7 @@ fn an_emptied_block(device: &GpuDevice) -> HeapId {
         .create_buffer(&buffer_desc(4_096), None)
         .unwrap_or_else(|error| panic!("a small buffer: {error}"));
     let block = device
-        .resource(DeviceObject::Buffer(small))
-        .and_then(|entry| entry.placement)
+        .placement(DeviceObject::Buffer(small))
         .unwrap_or_else(|| panic!("in a block"))
         .heap;
     device
@@ -2765,8 +3032,7 @@ fn a_refused_creation_leaves_the_blocks_as_they_were() {
         .create_buffer(&buffer_desc(4_096), None)
         .unwrap_or_else(|error| panic!("a buffer: {error}"));
     let placement = device
-        .resource(DeviceObject::Buffer(again))
-        .and_then(|entry| entry.placement)
+        .placement(DeviceObject::Buffer(again))
         .unwrap_or_else(|| panic!("in a block"));
     assert_eq!((placement.heap, placement.offset), (block, 0));
     device
@@ -2930,12 +3196,7 @@ fn every_table_fills_to_its_own_bound() {
     assert_eq!(made, textures_bound);
     full(refused, "gpu.objects.max_textures");
     let blocks = device.memory_report().blocks;
-    let heap = HeapDesc {
-        bytes: 64 << 10,
-        kind: MemoryKind::Device,
-        account: test_account(),
-        name: test_name(),
-    };
+    let heap = heap_desc(64 << 10);
     let (made, refused) = fill(heaps_bound, || device.create_heap(&heap).map(|_| ()));
     assert_eq!(made + blocks, heaps_bound);
     full(refused, "gpu.objects.max_heaps");
@@ -3182,8 +3443,7 @@ fn a_destruction_the_layer_refuses_gives_its_place_back() {
     let retiring = buffer();
     let live = [buffer(), buffer()];
     let block = device
-        .resource(DeviceObject::Buffer(live[0]))
-        .and_then(|entry| entry.placement)
+        .placement(DeviceObject::Buffer(live[0]))
         .unwrap_or_else(|| panic!("a small buffer lives in a block"))
         .heap;
     let texture = device
@@ -3231,4 +3491,182 @@ fn a_destruction_the_layer_refuses_gives_its_place_back() {
     // A full queue keeps nothing either: once a service point gave places back, it passes.
     assert_eq!(device.serve_objects().released, 2, "the two buffers");
     assert_eq!(device.destroy(DeviceObject::Buffer(live[1])), Ok(()));
+}
+
+/// The passes of the stop of `a_listed_entry_never_mixes_two_resources`.
+static ENTRY_STOP_PASSES: AtomicU32 = AtomicU32::new(0);
+
+/// The stop of `a_listed_entry_never_mixes_two_resources`, which `held_at` runs between its first
+/// read of the word of the slot `index` and the lock of the information: counted; then, only
+/// when it gets that lock by a try, given back at once (a fault that holds the lock there never
+/// makes it block), the slot is released and taken again by its next generation, whose
+/// information is that generation.
+fn take_the_slot_again(slots: &ObjectSlots<u32>, index: u32) {
+    ENTRY_STOP_PASSES.fetch_add(1, Ordering::Relaxed);
+    if slots.info.try_lock().is_err() {
+        return;
+    }
+    let generation = generation_of(slots.words[widen(index)].load(Ordering::Relaxed));
+    let Some(generation) = NonZeroU32::new(generation) else {
+        return;
+    };
+    slots.release(RawHandle::new(index, generation));
+    let taken = slots
+        .take()
+        .unwrap_or_else(|error| panic!("the slot given back: {error}"));
+    let next = generation.get().checked_add(1).unwrap_or(1);
+    slots.publish(taken, NativeSlot::new(0, next, 0), next);
+}
+
+/// Fixed (test): the entries `a_listed_entry_never_mixes_two_resources` reads.
+const ENTRIES_READ: u32 = 8;
+
+#[test]
+fn a_listed_entry_never_mixes_two_resources() {
+    // One slot, each information the generation it is published under.
+    let mut slots: ObjectSlots<u32> = ObjectSlots::new("tests", "none", 1);
+    slots.after_word = Some(take_the_slot_again);
+    let index = slots
+        .take()
+        .unwrap_or_else(|error| panic!("a slot: {error}"));
+    let first = slots.publish(index, NativeSlot::new(0, 1, 0), 1);
+    assert_eq!(first.generation().get(), 1);
+    let before = ENTRY_STOP_PASSES.load(Ordering::Relaxed);
+    let mut generation = first.generation().get();
+    for _ in 0..ENTRIES_READ {
+        let held = slots
+            .held_at(index)
+            .unwrap_or_else(|| panic!("the slot is held"));
+        // Read again under the lock, the word and the information are those of one occupant.
+        assert_eq!(
+            held.info,
+            held.handle.generation().get(),
+            "an entry mixes two occupants"
+        );
+        // That occupant took the slot again, before the lock: a stop that moves nothing proves
+        // nothing.
+        generation += 1;
+        assert_eq!(
+            held.info, generation,
+            "the slot is taken again at each reading"
+        );
+    }
+    // The stop was reached at each reading: a stop never run would prove nothing.
+    assert_eq!(
+        ENTRY_STOP_PASSES.load(Ordering::Relaxed) - before,
+        ENTRIES_READ
+    );
+}
+
+#[test]
+fn a_free_slot_is_skipped_without_the_lock() {
+    // Four slots: one published, one taken and never published, one published then released,
+    // one never taken.
+    let slots: ObjectSlots<u32> = ObjectSlots::new("tests", "none", 4);
+    let take = || {
+        slots
+            .take()
+            .unwrap_or_else(|error| panic!("a slot: {error}"))
+    };
+    let published = take();
+    slots.publish(published, NativeSlot::new(0, 1, 0), 1);
+    let _taken = take();
+    let released = take();
+    let gone = slots.publish(released, NativeSlot::new(1, 1, 0), 1);
+    assert_eq!(slots.release(gone), Some(1));
+    let locks = || INFO_LOCKS.with(core::cell::Cell::get);
+    // A count of the locks taken, and not a lock held by the test: taking again a lock this
+    // thread holds would never return, and the test would hang instead of failing.
+    let before = locks();
+    let entries = (0..slots.capacity())
+        .filter_map(|index| slots.held_at(index))
+        .count();
+    assert_eq!(entries, 1, "the slot published alone");
+    assert_eq!(
+        locks() - before,
+        1,
+        "the lock taken for the slot held alone"
+    );
+    let before = locks();
+    let natives = (0..slots.capacity())
+        .filter_map(|index| slots.native_held_at(index))
+        .count();
+    assert_eq!(natives, 1, "the slot published alone");
+    assert_eq!(
+        locks() - before,
+        1,
+        "the lock taken for the slot held alone"
+    );
+}
+
+/// Fixed (test): the small buffers `a_page_of_resources_takes_no_lock_of_the_blocks` makes, and
+/// the entries of its page, which holds them all.
+const SMALL_BUFFERS: usize = 3;
+
+#[test]
+fn a_page_of_resources_takes_no_lock_of_the_blocks() {
+    let device = device(&DeviceOptions::default());
+    let made: Vec<_> = (0..SMALL_BUFFERS)
+        .map(|_| {
+            let buffer = device
+                .create_buffer(&buffer_desc(4_096), None)
+                .unwrap_or_else(|error| panic!("a small buffer: {error}"));
+            DeviceObject::Buffer(buffer)
+        })
+        .collect();
+    let locks = || BLOCK_LOCKS.with(core::cell::Cell::get);
+    let before = locks();
+    let mut out = Vec::new();
+    let next = device.resource_list(Some(ResourceSort::Buffer), None, 0, SMALL_BUFFERS, &mut out);
+    assert_eq!(next, None, "one page holds them");
+    let listed: Vec<_> = out.iter().map(|entry| entry.object).collect();
+    assert_eq!(listed, made, "the page says the three buffers");
+    assert_eq!(locks(), before, "a page takes no lock of the blocks");
+    // The count is alive: the placement, read apart, takes it once for a block of the device.
+    let placement = device
+        .placement(made[0])
+        .unwrap_or_else(|| panic!("a small buffer lives in a block"));
+    assert_eq!(
+        locks() - before,
+        1,
+        "the placement takes the lock of the blocks"
+    );
+    assert!(
+        device
+            .resource(DeviceObject::Heap(placement.heap))
+            .is_some_and(|heap| heap.block),
+        "the heap of a block of the device"
+    );
+    assert!(
+        made.iter()
+            .all(|&object| device.placement(object).is_some()),
+        "each small buffer lives in a block"
+    );
+}
+
+/// Fixed (test): the most a slot of the table of buffers keeps beyond the common part, for its
+/// uses (`gpu.md` §9, the kept shape).
+const BUFFER_SHAPE_BYTES_AT_MOST: usize = 8;
+/// Fixed (test): the most a slot of the table of textures keeps beyond the common part, for its
+/// shape laid flat beside it.
+const TEXTURE_SHAPE_BYTES_AT_MOST: usize = 24;
+
+#[test]
+fn the_kept_shape_costs_what_its_line_says() {
+    use core::mem::size_of;
+
+    use crate::retire::{BufferInfo, ResourceInfo, TextureInfo};
+
+    // What the vector of the information of each table holds per slot.
+    let common = size_of::<Option<ResourceInfo>>();
+    let buffer = size_of::<Option<BufferInfo>>();
+    let texture = size_of::<Option<TextureInfo>>();
+    assert!(
+        buffer.saturating_sub(common) <= BUFFER_SHAPE_BYTES_AT_MOST,
+        "a slot of a buffer weighs {buffer} bytes, the common part {common}"
+    );
+    assert!(
+        texture.saturating_sub(common) <= TEXTURE_SHAPE_BYTES_AT_MOST,
+        "a slot of a texture weighs {texture} bytes, the common part {common}"
+    );
 }

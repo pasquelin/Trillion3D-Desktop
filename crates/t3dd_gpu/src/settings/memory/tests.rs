@@ -207,6 +207,7 @@ fn the_checks_of_the_sets_refuse_what_they_name() {
         thresholds_ordered(&GpuMemorySettings {
             warning_permille,
             critical_permille,
+            ..GpuMemorySettings::default()
         })
     };
     let lowest = *GpuMemorySettings::WARNING_PERMILLE_RANGE.start();

@@ -52,6 +52,7 @@ lecteur** : le design les pèse, il n'y est pas tenu.
 | Étude | Contenu | Designs qui la lisent |
 |-------|---------|-----------------------|
 | `trillion3d-geometrie-et-lod.md` | optimisation des triangles, LOD, HLOD, pages et résidence, format, journal des difficultés | `renderer.md`, `assets.md`, `monde.md`, `geometrie-virtualisee.md` |
+| `trillion3d-mires-et-niveaux-de-detail.md` | les mires du moteur web (scènes d'essai : traînées, lumière indirecte, mires dures, coût et cadence), comment elles sont mesurées et lancées, le compilateur d'assets et les couches du HLOD, une proposition de mires pour le moteur natif (DEC-285) | le design des mires (à écrire), `renderer.md`, `monde.md`, `geometrie-virtualisee.md` |
 | `trillion3d-lumiere-et-reflets.md` | passes d'une frame, ombres, lumière indirecte, reflets, post-traitement, journal des difficultés | `renderer.md`, `eclairage.md`, `upscaling.md`, `ombres.md`, `ciel-et-atmosphere.md`, `image-finale.md`, `ombres-virtuelles.md`, `illumination-globale.md` |
 | `trillion3d-niveaux-de-rendu.md` | niveaux de rendu, table des valeurs par niveau, choix et adaptation, budgets | `niveaux-de-rendu.md`, `reglages.md`, et tout design de rendu |
 | `trillion3d-interface.md` | charte visuelle, règles des panneaux, composants, interaction, langues, interface en jeu | `editeur.md`, `interface-de-jeu.md` |

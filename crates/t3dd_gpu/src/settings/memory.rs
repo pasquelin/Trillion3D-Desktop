@@ -266,8 +266,14 @@ fn neutral_buffer_valid(set: &dyn SettingSetValue) -> Result<(), CombinationErro
 pub(crate) const PRESSURE_PERMILLE_LOWEST: u32 = 100;
 /// Setting bound (gpu.memory.*): the whole budget.
 pub(crate) const PRESSURE_PERMILLE_HIGHEST: u32 = 1_000;
+/// Setting bound (gpu.memory.list_limit): one entry at least, so that a page moves forward.
+pub(crate) const LIST_LIMIT_LOWEST: u32 = 1;
+/// Setting bound (gpu.memory.list_limit): the default of `command.list_limit_max`, which a
+/// crate of a module does not read; a page of this many entries holds under 200 KiB in JSON.
+pub(crate) const LIST_LIMIT_HIGHEST: u32 = 1_000;
 
-/// The settings `gpu.memory.*`: the two thresholds of the pressure.
+/// The settings `gpu.memory.*`: the two thresholds of the pressure, and the page of the
+/// commands that list the resources.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
 #[reflect(name = "gpu.memory_settings", version = 1, default)]
 #[settings(domain = "gpu.memory", group = none, check = thresholds_ordered)]
@@ -286,6 +292,14 @@ pub struct GpuMemorySettings {
               origin = "to_measure: under simulated pressure (memory_pressure_trims); two margins under the budget the system gives, give the empty blocks back then",
               sources = "project, platform, user, session", writer = author)]
     pub critical_permille: u32,
+
+    /// The entries of a page of `gpu.resource.list` when its `limit` is absent or 0; a
+    /// `limit` asked is at most the highest bound of this setting.
+    #[reflect(range(LIST_LIMIT_LOWEST..=LIST_LIMIT_HIGHEST), unit = "count(entries)")]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: the page of command.list_limit, which a crate of a module does not read; an entry of gpu.resource.list holds under 200 bytes in JSON, a page under 20 KiB",
+              sources = "project, platform, user, session", writer = author)]
+    pub list_limit: u32,
 }
 
 /// The settings the order of the thresholds refuses.

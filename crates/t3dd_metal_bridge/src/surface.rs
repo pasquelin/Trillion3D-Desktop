@@ -176,6 +176,12 @@ pub struct LayerDesc {
     pub extended_range: bool,
     /// The color space of its images.
     pub color_space: LayerColorSpace,
+    /// Whether it is opaque (`setOpaque`), always set, so the default of the class never counts:
+    /// `true` is a layer the system shows without its alpha. `false` lets what lies under the
+    /// layer show through where its alpha is below one, for a floating window with a transparent
+    /// ground, rounded corners and a shadow; the system then composes the layer with a
+    /// **premultiplied** alpha, so the pass that writes its images writes premultiplied colors.
+    pub opaque: bool,
 }
 
 /// The size of the images of a layer, in pixels.
@@ -800,8 +806,12 @@ fn sweep(main: MainThreadMarker) {
     }
 }
 
-/// The view a handle names, for the length of the borrow of the handle.
-fn view_of<'h>(pointer: NonNull<c_void>, _handle: &'h WindowHandle<'_>) -> &'h AnyObject {
+/// The view a handle names, for the length of the borrow of the handle: the one conversion of the
+/// crate, shared by the surface and the buttons of the window (P169, P210).
+pub(crate) fn view_of<'h>(
+    pointer: NonNull<c_void>,
+    _handle: &'h WindowHandle<'_>,
+) -> &'h AnyObject {
     let object = pointer.cast::<AnyObject>();
     // SAFETY: P169 — the pointer comes from a `WindowHandle<'_>`, whose pointers
     // `raw-window-handle` 0.6.2 guarantees "valid, and not dangling, for the lifetime of the
@@ -809,6 +819,14 @@ fn view_of<'h>(pointer: NonNull<c_void>, _handle: &'h WindowHandle<'_>) -> &'h A
     // so it cannot outlive it. It names an object of Objective-C, a view of the kind of its
     // handle, whose class is checked before any message (P170).
     unsafe { object.as_ref() }
+}
+
+/// The view of an AppKit handle, checked by its class before any message (P170): shared by the
+/// surface and the buttons of the window (`gpu.surface.window_kind_unsupported`).
+#[cfg(target_os = "macos")]
+pub(crate) fn appkit_view(view: &AnyObject) -> Result<&NSView, BridgeError> {
+    view.downcast_ref::<NSView>()
+        .ok_or(BridgeError::WindowKindUnsupported)
 }
 
 /// Attaches `layer` to the view of `window`, on the main thread (P169, P170): the kind of the
@@ -845,9 +863,7 @@ fn attach_appkit(
     layer: &CAMetalLayer,
     main: MainThreadMarker,
 ) -> Result<Host, BridgeError> {
-    let view: &NSView = view
-        .downcast_ref::<NSView>()
-        .ok_or(BridgeError::WindowKindUnsupported)?;
+    let view = appkit_view(view)?;
     let child = NSView::initWithFrame(NSView::alloc(main), view.bounds());
     child.setLayer(Some(layer));
     child.setWantsLayer(true);
@@ -1126,14 +1142,15 @@ fn check_extent(extent: LayerExtent, largest_side: u32) -> Result<(), BridgeErro
 }
 
 /// Sets the layer to `desc`: its color space first (P191), then its format, `framebufferOnly` by
-/// the path (P84) and its range. A color space the system does not make is refused before anything
-/// is set (`gpu.path_blocked`): the layer is as it was. Off the image; the color space is made
-/// here, in the pool of the call (P181).
+/// the path (P84), its range and its opacity, either way. A color space the system does not make
+/// is refused before anything is set (`gpu.path_blocked`): the layer is as it was. Off the image;
+/// the color space is made here, in the pool of the call (P181).
 fn apply_desc(layer: &CAMetalLayer, desc: &LayerDesc) -> Result<(), BridgeError> {
     set_color_space(layer, desc.color_space)?;
     layer.setPixelFormat(desc.format.native());
     layer.setFramebufferOnly(desc.final_copy == FinalCopy::Compose);
     layer.setWantsExtendedDynamicRangeContent(desc.extended_range);
+    layer.setOpaque(desc.opaque);
     Ok(())
 }
 
@@ -1297,12 +1314,12 @@ impl BridgeSurface {
     }
 
     /// Sets the layer to `desc` (F21 `configure`; P84, P111, P191), from the thread that holds
-    /// the surface: its format, its path, its range and its color space; the images taken before
-    /// belong to the chain before, and are refused at their presentation (the generation moves
-    /// on). A change of the color space or of the range takes off the metadata of extended range
-    /// set before (P112): none stays on a space it does not describe. A color space the system
-    /// does not make is refused, nothing changed (`gpu.path_blocked`). Off the image: the color
-    /// space is made here, in a pool of its own (P181).
+    /// the surface: its format, its path, its range, its color space and its opacity; the images
+    /// taken before belong to the chain before, and are refused at their presentation (the
+    /// generation moves on). A change of the color space or of the range takes off the metadata of
+    /// extended range set before (P112): none stays on a space it does not describe. A color space
+    /// the system does not make is refused, nothing changed (`gpu.path_blocked`). Off the image:
+    /// the color space is made here, in a pool of its own (P181).
     pub fn configure(&mut self, desc: &LayerDesc) -> Result<(), BridgeError> {
         check_desc(desc)?;
         crate::autorelease::per_call(|| apply_desc(&self.layer.0, desc))?;
