@@ -69,7 +69,8 @@ impl ObjectService {
         })
     }
 
-    /// Serves the objects of `device` once: the service point of the device; then the budget
+    /// Serves the objects of `device` once: the service point of the device, then that of its
+    /// upload ring, back to the size of its setting when a trim asked it; then the budget
     /// it read published again when it changed; then, each at most once, the pressure it
     /// classed anew, the trim of a critical pressure it made, and what the trims of the command
     /// deposited in `state` since the last service point, taken. `state` is the state of the
@@ -86,7 +87,9 @@ impl ObjectService {
         if report.waiting != 0 && report.released.saturating_add(report.nulled) == 0 {
             device.arm_service_on_submitted();
         }
-        device.serve_upload_ring(false);
+        // Read, not taken: the state is marked written only when a deposit is taken.
+        let shrink = state.as_ref().is_some_and(|state| state.asked.ring_trim);
+        let shrink_left = device.serve_upload_ring(shrink);
         device.reread_every_queue();
         device.serve_kept_forms();
         if let Some(budget) = report.budget.budget_bytes {
@@ -112,6 +115,9 @@ impl ObjectService {
         let Some(state) = state else {
             return;
         };
+        if shrink && !shrink_left {
+            state.asked.ring_trim = false;
+        }
         // Read before it is taken: a service point the command deposited nothing for leaves
         // the state unwritten.
         if state.asked.trims == TrimReport::default() {

@@ -328,6 +328,9 @@ pub(crate) struct Asked {
     /// the sum of their bytes given back, and the blocks the last one saw refused (each trim
     /// takes again every block refused before it); nothing when there was none.
     pub(crate) trims: TrimReport,
+    /// Whether a trim asked the upload ring back to the size of its setting: the service point
+    /// takes it once the ring changed.
+    pub(crate) ring_trim: bool,
 }
 
 /// The state of the module `gpu`, as its commands read it: what the device and the adapters
@@ -415,6 +418,7 @@ impl GpuState {
                 reread: 0,
                 requester: Some(requester),
                 trims: TrimReport::default(),
+                ring_trim: false,
             },
             device: Some(Arc::downgrade(device)),
         }

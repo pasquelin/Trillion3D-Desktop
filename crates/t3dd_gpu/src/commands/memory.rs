@@ -1219,8 +1219,9 @@ mod set {
     /// destruction is taken (given back to the system once every queue passed them, at the
     /// next service point, which it asks), and the blocks whose destruction was refused (the
     /// queue of retirements full, or the realization): they stay open, and a later trim takes
-    /// them again. Its dry run says what would be given back, changing nothing; a refusal is
-    /// known only at the call.
+    /// them again. An upload ring grown past the size of its setting goes back to it at that
+    /// service point, its bytes given back as those of the blocks. Its dry run says what would
+    /// be given back, changing nothing; a refusal is known only at the call.
     #[command(
         name = "gpu.memory.trim",
         effect = control,
@@ -1235,7 +1236,18 @@ mod set {
     ) -> HandlerResult {
         *result = ctx
             .with_module_state::<GpuState, _>(|state| {
-                let report = on_device(state, |device| device.trim(false))?;
+                let (report, ring) = on_device(state, |device| {
+                    (device.trim(false), device.upload_ring().trimmable_bytes())
+                })?;
+                // The grown upload ring goes back to the size of its setting at the service
+                // point; its bytes are given back as those of the blocks.
+                let report = TrimReport {
+                    given_back_bytes: report.given_back_bytes.saturating_add(ring),
+                    ..report
+                };
+                if ring != 0 {
+                    state.asked.ring_trim = true;
+                }
                 // Deposited for the service point: the bytes added, the refusals replaced, each
                 // trim taking again the blocks refused before it.
                 let trims = &mut state.asked.trims;
@@ -1259,14 +1271,15 @@ mod set {
     /// call, never a promise.
     #[plan]
     fn gpu_memory_trim_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let (bytes, blocks) = observe_device(ctx, |device| {
+        let (bytes, blocks, ring) = observe_device(ctx, |device| {
             let bytes = device.trim(true).given_back_bytes;
             let block = device.objects.blocks.block_bytes();
-            Ok((bytes, bytes.checked_div(block).unwrap_or(0)))
+            let ring = device.upload_ring().trimmable_bytes();
+            Ok((bytes, bytes.checked_div(block).unwrap_or(0), ring))
         })?;
         Ok(Plan {
             summary: format!(
-                "{bytes} bytes in {blocks} empty blocks would be given back; a refusal is known only at the call"
+                "{bytes} bytes in {blocks} empty blocks and {ring} bytes of the grown upload ring would be given back; a refusal is known only at the call"
             ),
             ..Plan::default()
         })

@@ -2788,6 +2788,65 @@ mod objects_served {
         Ok(())
     }
 
+    #[test]
+    fn a_trim_gives_back_the_grown_ring() -> Outcome {
+        use crate::backend::objects::RegionOutcome;
+        use crate::queue::QueueRole;
+        use crate::queue::timeline::TimelinePoint;
+
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut gate = running.gate()?;
+        let device = Arc::clone(&running.device);
+        let reference = crate::retire::tests::reference(&device);
+        let main = device.queues().native(QueueRole::Main);
+        let ring = device.upload_ring();
+        let set = ring.region_bytes();
+        // An image takes half a region and is refused a whole one: the next service point grows
+        // the ring.
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        device.take_upload_chunk(0, set / 2, &mut |_| {})?;
+        assert!(device.take_upload_chunk(0, set, &mut |_| {}).is_err());
+        let value = reference.simulate_submission(main);
+        ring.seal(
+            0,
+            TimelinePoint {
+                role: QueueRole::Main,
+                value,
+            },
+        )?;
+        reference.simulate_progress(main, value);
+        device.objects.ask_service();
+        running.lot();
+        let grown = ring.region_bytes();
+        assert!(grown > set, "the ring grew");
+        let grown_buffer = ring.native();
+        let regions = u64::from(ring.regions() + ring.background_regions());
+        // The trim answers the bytes the ring gives back, and asks the lot that gives them.
+        let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        assert_eq!(
+            trimmed,
+            TrimReport {
+                given_back_bytes: (grown - set) * regions,
+                refused_blocks: 0,
+            }
+        );
+        assert!(running.asked());
+        running.lot();
+        assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
+        assert_eq!(ring.switched(), 2);
+        // Every queue passed the grown buffer: the next service point gives it back.
+        assert!(reference.read_content(grown_buffer, &mut |_| {}));
+        device.objects.ask_service();
+        running.lot();
+        assert!(!reference.read_content(grown_buffer, &mut |_| {}));
+        // Nothing left to give back: a second trim answers nothing of the ring.
+        let again: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        assert_eq!(again, TrimReport::default());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
     /// The five commands of the device, each with arguments it takes.
     const DEVICE_COMMANDS: [(&str, &str); 5] = [
         (TRIM, "{}"),
