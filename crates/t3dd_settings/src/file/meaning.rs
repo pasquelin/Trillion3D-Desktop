@@ -359,6 +359,23 @@ fn keyed_item<'s>(
     at.field_mut(slot)
 }
 
+/// The text of a list refused at the cap of every list, `max` items: the one writing of it,
+/// for a value read and for a write a command refuses.
+pub(crate) struct ListCapText {
+    /// The cap the list passed.
+    pub(crate) max: u32,
+}
+
+impl core::fmt::Display for ListCapText {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            out,
+            "a list past {} items (setting.max_list_items)",
+            self.max
+        )
+    }
+}
+
 /// The further errors the reader holds after one it gave.
 fn drain(
     reader: &mut ReflectReader<'_>,
@@ -410,10 +427,7 @@ fn value_error(
         && let Some(cap) = cap
         && matches!(error.admitted, Admitted::Length(length) if length.max == cap)
     {
-        let _ = write!(
-            message,
-            "; a list past {cap} items (setting.max_list_items)"
-        );
+        let _ = write!(message, "; {}", ListCapText { max: cap });
     }
     // A text that is no key says the form of a key (amendment 19, point 45 (b)).
     if code == codes::WRONG_TYPE && kind.is_some_and(|kind| kind.scalar == ScalarKind::NameKey) {

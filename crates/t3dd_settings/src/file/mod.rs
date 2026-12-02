@@ -76,7 +76,7 @@ pub use storage::{
 pub(crate) use command_line::{ASSIGN, read_fact};
 // The writer of a fact, next to its reader, for `setting.fact.list` in every build.
 pub(crate) use command_line::fact_text;
-pub(crate) use meaning::ValueReader;
+pub(crate) use meaning::{ListCapText, ValueReader};
 pub(crate) use text::json_value;
 
 /// The identifier of the format of every file of settings, in its first key `format`.

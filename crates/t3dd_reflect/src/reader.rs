@@ -2005,8 +2005,11 @@ impl<'a> ReflectReader<'a> {
         let past_fixed = fixed.is_some_and(|fixed| next >= fixed);
         let past = |max: u32| usize::try_from(max).is_ok_and(|max| count >= max);
         let past_length = length.is_some_and(|length| past(length.max));
-        // The cap of the reader bounds a list that grows, past what its field admits.
-        let cap = self.list_cap.filter(|&cap| fixed.is_none() && past(cap));
+        // The cap of the reader bounds a list that grows, past what its field admits. It counts
+        // the items given, refused ones too, so that a list of refused items stops there.
+        let cap = self
+            .list_cap
+            .filter(|&cap| fixed.is_none() && usize::try_from(cap).is_ok_and(|cap| next >= cap));
         if let Shape::Items {
             next, overflowed, ..
         } = &mut self.stacks.frames[top].shape
@@ -2740,5 +2743,44 @@ mod tests {
         let errors = read_capped(&mut array, 2, &events);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(array, [1, 2, 3]);
+        // A list that held nothing, refused at the cap, is empty again.
+        let mut empty = Vec::<u32>::new();
+        let events = [
+            E::ListStart,
+            E::Int(1),
+            E::Int(2),
+            E::Int(3),
+            E::Int(4),
+            E::ListEnd,
+        ];
+        let errors = read_capped(&mut empty, 2, &events);
+        let refused: Vec<_> = errors.iter().map(|error| error.error).collect();
+        assert_eq!(refused, [ReflectError::TooLong]);
+        assert!(empty.is_empty(), "{empty:?}");
+    }
+
+    #[test]
+    fn a_list_of_refused_items_is_cut_at_the_cap_too() {
+        use ValueEvent as E;
+        // Seven items, each past what a byte holds: the cap counts the items given, so two
+        // are refused one by one, then the third is the first too many, and nothing after.
+        let mut list = Vec::<u8>::new();
+        let mut events = vec![E::ListStart];
+        events.extend([E::Int(1_000); 7]);
+        events.push(E::ListEnd);
+        let errors = read_capped(&mut list, 2, &events);
+        let refused: Vec<_> = errors
+            .iter()
+            .map(|error| (error.error, error.span.start))
+            .collect();
+        assert_eq!(
+            refused,
+            [
+                (ReflectError::OutOfRange, 1),
+                (ReflectError::OutOfRange, 2),
+                (ReflectError::TooLong, 3),
+            ]
+        );
+        assert!(list.is_empty(), "{list:?}");
     }
 }

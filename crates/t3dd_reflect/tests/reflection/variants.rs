@@ -142,7 +142,7 @@ fn a_variant_named_in_a_list_is_made_from_its_name() {
     let errors = read_into(&mut tones, &events);
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(tones, [Tone::Weighted(7)]);
-    // An empty list stays empty.
+    // An empty list read empties it.
     let errors = read_into(&mut picks, &texts(&[]));
     assert!(errors.is_empty(), "{errors:?}");
     assert!(picks.0.is_empty());
@@ -180,13 +180,22 @@ fn a_refused_variant_name_adds_no_item() -> Outcome {
         .collect();
     assert_eq!(refused, [(ReflectError::NoSuchField, path(&[1])?)]);
     assert_eq!(picks.0, [Pick::B, Pick::C]);
-    // The name of a variant with a field: refused, nothing added.
-    let errors = read_into(&mut picks, &texts(&["weighted"]));
+    // The name of a variant with a field: refused, nothing added, the item before it kept; in
+    // a list that lends nothing, and in one that lends its items, of a choice with a starting
+    // value.
+    let errors = read_into(&mut picks, &texts(&["a", "weighted"]));
     assert_eq!(
         errors.iter().map(|error| error.error).collect::<Vec<_>>(),
         [ReflectError::TypeMismatch]
     );
-    assert!(picks.0.is_empty());
+    assert_eq!(picks.0, [Pick::A]);
+    let mut tones: Vec<Tone> = Vec::new();
+    let errors = read_into(&mut tones, &texts(&["a", "weighted"]));
+    assert_eq!(
+        errors.iter().map(|error| error.error).collect::<Vec<_>>(),
+        [ReflectError::TypeMismatch]
+    );
+    assert_eq!(tones, [Tone::A]);
     // A variant with fields is never made from its rank alone: neither by a derived
     // enumeration, with a starting value or not, nor by one written by hand.
     let weighted = ChosenVariant { rank: WEIGHTED };
