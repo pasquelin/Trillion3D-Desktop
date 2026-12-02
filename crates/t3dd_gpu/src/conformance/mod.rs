@@ -76,8 +76,8 @@ pub enum ConformanceCase {
     /// The count of an indirect batch written by the card before the batch: the batch reads it,
     /// never past its most; a batch whose records do not hold its most is skipped and counted.
     IndirectCount,
-    /// A buffer destroyed while a submission naming it may still run: it is never given back
-    /// before its queue reached that submission, and always after.
+    /// A buffer destroyed while submissions naming it on two queues may still run: it is never
+    /// given back before each queue reached its submission, and always after.
     RetiredOutlivesItsQueue,
     /// A tape naming a buffer destroyed: the command is skipped and counted, its target left.
     UseAfterDestroy,

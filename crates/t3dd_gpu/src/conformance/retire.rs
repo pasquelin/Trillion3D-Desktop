@@ -1,7 +1,7 @@
 //! The cases of retirement: an object destroyed outlives every submission that names it, a
 //! command naming it is skipped, and a kept form naming it is refused.
 
-use crate::backend::objects::{NotYet, Released};
+use crate::backend::objects::{NativeWait, NotYet, Released};
 use crate::backend::submit::{BatchList, KeptBatch, KeptStale, SkipReason};
 use crate::conformance::cuts::AFTER_COPY;
 use crate::conformance::{CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, whole};
@@ -11,6 +11,7 @@ use crate::model::handles::BufferId;
 use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
 use crate::readback::ReadSource;
+use crate::tape::cut::SyncCut;
 use crate::tape::format::{BufferCopy, BufferRef};
 
 /// Fixed (format): the bytes of the buffers of the cases of retirement.
@@ -31,23 +32,55 @@ fn resolved(stage: &Stage<'_>, buffer: BufferId) -> Resolved {
         .resolve(BufferRef::Buffer(buffer).handle())
 }
 
-/// A buffer filled by a submission, destroyed at once, then served until it is gone: never
-/// given back while its queue has not reached that submission (on the reference, whose queue is
-/// held, two service points find it retiring), and given back once it has.
+/// A buffer filled on the main queue, then copied from on the copy queue after a wait for the
+/// fill, destroyed at once, then served until it is gone: never given back while one of the two
+/// queues has not reached its use (on the reference, whose copy queue is held, the main queue
+/// having reached the fill, two service points find it retiring), and given back once both have.
 pub(super) fn retired_outlives_its_queue(
     stage: &mut Stage<'_>,
 ) -> Result<CaseOutcome, CaseFailure> {
-    let buffer = stage.copy_buffer(BUFFER_BYTES)?;
-    let tape = stage.copies(QueueRole::Main, |pass| {
+    let (buffer, copied) = (
+        stage.copy_buffer(BUFFER_BYTES)?,
+        stage.copy_buffer(BUFFER_BYTES)?,
+    );
+    let handoff = SyncCut::Handoff {
+        object: DeviceObject::Buffer(buffer),
+        from: QueueRole::Main,
+        to: QueueRole::Copy,
+    };
+    let fill = stage.copies(QueueRole::Main, |pass| {
         pass.fill_buffer(whole(buffer, BUFFER_BYTES), SOURCE_WORD);
+        pass.cuts(&[AFTER_COPY, handoff]);
         Ok(())
     })?;
-    let held = stage.hold(QueueRole::Main);
-    let value = stage.run(QueueRole::Main, &[&tape])?;
-    let point = TimelinePoint {
-        role: QueueRole::Main,
-        value,
+    let copy = stage.copies(QueueRole::Copy, |pass| {
+        pass.cuts(&[handoff, AFTER_COPY]);
+        pass.copy_buffer(&BufferCopy {
+            from: whole(buffer, BUFFER_BYTES),
+            to: copied,
+            to_offset: 0,
+        });
+        Ok(())
+    })?;
+    let filled = stage.run(QueueRole::Main, &[&fill])?;
+    stage.reach(QueueRole::Main, filled)?;
+    let held = stage.hold(QueueRole::Copy);
+    let batch = stage.encode_whole(QueueRole::Copy, &[&copy])?;
+    let wait = NativeWait {
+        queue: stage.native(QueueRole::Main),
+        value: filled,
     };
+    let read = stage.submit(QueueRole::Copy, batch, &[wait])?;
+    let points = [
+        TimelinePoint {
+            role: QueueRole::Main,
+            value: filled,
+        },
+        TimelinePoint {
+            role: QueueRole::Copy,
+            value: read,
+        },
+    ];
     stage
         .device
         .destroy(DeviceObject::Buffer(buffer))
@@ -59,7 +92,7 @@ pub(super) fn retired_outlives_its_queue(
         }
         holds(
             resolved(stage, buffer) == Resolved::Retiring,
-            "a buffer is never given back before its queue reached its last use",
+            "a buffer is never given back before every queue reached its last use",
         )?;
     }
     drop(held);
@@ -68,8 +101,8 @@ pub(super) fn retired_outlives_its_queue(
         match resolved(stage, buffer) {
             Resolved::Stale => {
                 holds(
-                    stage.device.reached(point),
-                    "a buffer is never given back before its queue reached its last use",
+                    points.iter().all(|point| stage.device.reached(*point)),
+                    "a buffer is never given back before every queue reached its last use",
                 )?;
                 break;
             }
@@ -80,7 +113,7 @@ pub(super) fn retired_outlives_its_queue(
         }
         if stage.late() {
             return Err(CaseFailure::because(
-                "a buffer is given back once its queue reached its last use",
+                "a buffer is given back once every queue reached its last use",
             ));
         }
         std::thread::yield_now();
