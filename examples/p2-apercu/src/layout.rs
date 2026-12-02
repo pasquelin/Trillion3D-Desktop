@@ -5,6 +5,7 @@
 //! icon, by its menu or by a command; put back as at the opening by one command.
 
 use crate::editor::Sizes;
+use crate::readout::ReadoutMode;
 use crate::session::{PANEL_COUNT, PanelId, PanelZone};
 
 /// Where the panels lie.
@@ -188,8 +189,9 @@ pub(crate) const PREFERENCES_FOLDER: &str = "Library/Application Support";
 
 /// The words of `layout` and of the panels `open` in the file of the layout: its head, a line a
 /// panel in the order of the rails (its name, its zone, on its rail or not, open or not), the
-/// sizes of the zones, then a line a panel detached (its name, its window's place and size).
-pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT]) -> String {
+/// sizes of the zones, then a line a panel detached (its name, its window's place and size), then
+/// how the readout of the header counts (`readout`).
+pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT], readout: ReadoutMode) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     let _ = writeln!(out, "{FILE_HEAD}");
@@ -223,13 +225,18 @@ pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT]) -> String {
             );
         }
     }
+    let _ = writeln!(out, "readout {}", readout.name());
     out
 }
 
-/// The layout and the panels open the file of the layout `text` says, or what is wrong with it:
-/// a head of another version, a panel unknown, missing or twice, a zone unknown, a size not a
-/// number, a share out of its range. Nothing is half read.
-pub(crate) fn read(text: &str) -> Result<(Layout, [bool; PANEL_COUNT]), String> {
+/// What the file of the layout keeps: where the panels lie, those open, how the readout counts.
+pub(crate) type Kept = (Layout, [bool; PANEL_COUNT], ReadoutMode);
+
+/// The layout, the panels open and the way of counting of the readout the file of the layout
+/// `text` says, or what is wrong with it: a head of another version, a panel unknown, missing or
+/// twice, a zone unknown, a size not a number, a share out of its range, a way of counting
+/// unknown. Nothing is half read; a file without a way of counting says the default one.
+pub(crate) fn read(text: &str) -> Result<Kept, String> {
     let mut lines = text.lines();
     if lines.next() != Some(FILE_HEAD) {
         return Err(format!("its first line is not « {FILE_HEAD} »"));
@@ -239,6 +246,7 @@ pub(crate) fn read(text: &str) -> Result<(Layout, [bool; PANEL_COUNT]), String> 
     let mut seen = [false; PANEL_COUNT];
     let mut placed = 0;
     let mut sized = false;
+    let mut readout = ReadoutMode::default();
     let flag = |word: Option<&str>| match word {
         Some("0") => Ok(false),
         Some("1") => Ok(true),
@@ -305,6 +313,11 @@ pub(crate) fn read(text: &str) -> Result<(Layout, [bool; PANEL_COUNT]), String> 
                     height,
                 });
             }
+            Some("readout") => {
+                let name = words.next().unwrap_or_default();
+                readout = ReadoutMode::named(name)
+                    .ok_or_else(|| format!("no way of counting « {name} »"))?;
+            }
             Some(other) => return Err(format!("a line of « {other} »")),
             None => {}
         }
@@ -331,7 +344,7 @@ pub(crate) fn read(text: &str) -> Result<(Layout, [bool; PANEL_COUNT]), String> 
     {
         return Err("a window of a panel closed".to_owned());
     }
-    Ok((layout, open))
+    Ok((layout, open, readout))
 }
 
 #[cfg(test)]
@@ -413,12 +426,20 @@ mod tests {
         let mut open = crate::session::OPENING_PANELS;
         open[PanelId::Log.index()] = true;
         open[PanelId::GameMode.index()] = true;
-        let text = written(&layout, &open);
+        let text = written(&layout, &open, ReadoutMode::Period);
         assert!(
             text.contains("\nwindow details -1200.5 40 360 520.25\n"),
             "{text}"
         );
-        assert_eq!(read(&text), Ok((layout, open)));
+        assert_eq!(read(&text), Ok((layout, open, ReadoutMode::Period)));
+        // The way of counting of the readout kept; a file without it says the default; one
+        // unknown is refused.
+        let without = text.replace("readout period\n", "");
+        assert_eq!(read(&without), Ok((layout, open, ReadoutMode::Image)));
+        assert!(
+            read(&text.replace("readout period", "readout smooth")).is_err(),
+            "a way of counting unknown"
+        );
         // Another version, a panel missing, a zone unknown, a share too large, two open in one
         // zone, a window twice or of a panel closed or with no size: refused, nothing half read.
         assert!(
@@ -430,7 +451,7 @@ mod tests {
         let mut closed = open;
         closed[PanelId::Properties.index()] = false;
         assert!(
-            read(&written(&layout, &closed)).is_err(),
+            read(&written(&layout, &closed, ReadoutMode::Image)).is_err(),
             "a window of a panel closed"
         );
         let old = text.replacen("layout 2", "layout 1", 1);

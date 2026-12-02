@@ -216,6 +216,54 @@ impl ToolButton {
         text.icon(canvas, icon, x, y, glyph, ink);
     }
 
+    /// The width of the button of a header that writes `label` in `style` after its glyph
+    /// ([`Self::draw_labelled`]).
+    pub(crate) fn labelled_width(
+        text: &Text,
+        look: &Look,
+        (style, label): (crate::text::Style, &str),
+    ) -> i64 {
+        let (room, gap) = look.labelled_tool;
+        2 * room + look.glyph_row + gap + text.width(style, label)
+    }
+
+    /// Draws the button of a header that writes its words in `style` after its glyph at `rect`
+    /// (a menu of filters, the readout of the engine): clear and muted at rest; raised in the
+    /// color of text under the pointer or `raised`; `tone`, if any, colors its glyph and its
+    /// words (a state). Its words cut short with an ellipsis when the room is short.
+    pub(crate) fn draw_labelled(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (icon, rect): (Icon, Rect),
+        (style, label): (crate::text::Style, &str),
+        state: &ButtonState,
+        (raised, tone): (bool, Option<Pixel>),
+    ) {
+        let glyph = look.glyph_row;
+        let (_, _, _, ink) =
+            Self::ground_in(canvas, look, (rect, glyph), state, (raised, false, tone));
+        let (room, gap) = look.labelled_tool;
+        let left = rect.x + room;
+        text.icon(
+            canvas,
+            icon,
+            left,
+            rect.y + (rect.h - glyph) / 2,
+            glyph,
+            ink,
+        );
+        let start = left + glyph + gap;
+        text.draw_within(
+            canvas,
+            (start, text.centred(style, rect.y, rect.h)),
+            style,
+            ink,
+            label,
+            (rect.right() - room - start).max(0),
+            Cut::End,
+        );
+    }
+
     /// Draws the ground of the button at `host` with its top left at `at`; gives where its glyph
     /// goes, its side and its ink.
     pub(super) fn draw_ground(

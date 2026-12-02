@@ -121,11 +121,11 @@ Options:
                      code 0 if every check passed); the mouse and keys of a person are ignored
                      meanwhile
   --readout-period <ms>
-                     the period of the readout of the header (default 200): its memory is
-                     read again once a period while images are drawn, its images a second
-                     written at each image (one second over the time since the image before
-                     it, no average); after a period without an image, or for an image after
-                     a pause longer than it, the memory alone
+                     the period of the readout of the header (default 200): the window its
+                     figures are smoothed over when a click on it asked so (by default each
+                     figure is the last image's, no average); its memory is read again once a
+                     period while images are drawn; a period after the last image of the
+                     view, a dash for the images a second
   --events-log <path>
                      write to <path> one line a fact, the milliseconds since the opening first:
                      each event a window gets from the system, each row of the bar of menus the

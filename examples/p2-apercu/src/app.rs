@@ -107,9 +107,9 @@ fn write_count(room: &mut [u8; COUNT_DIGITS], mut count: u64) -> &str {
     std::str::from_utf8(&room[at..]).unwrap_or_default()
 }
 
-/// The room of each of the words of the readout, in bytes: its bubble, the longest, says four
-/// parts and the budget in any of the languages.
-const READOUT_BYTES: usize = 4 * TEXT_BYTES;
+/// The room of each of the words of the readout, in bytes: its bubble, the longest, says its way
+/// of counting, four parts and the budget in any of the languages.
+const READOUT_BYTES: usize = 8 * TEXT_BYTES;
 
 /// Fixed (unit): millihertz in a hertz, and milliseconds in a second.
 const MILLI: f32 = 1000.0;
@@ -4727,8 +4727,9 @@ impl Running {
                 .map_or(Cursor::Default, widgets::Select::cursor),
             Hit::Inert(_) | Hit::Refused(_) => Cursor::NotAllowed,
             // A name read: the arrow, as the column of names of the web.
-            Hit::Name(_) | Hit::Scene | Hit::Readout | Hit::Head(_) => Cursor::Default,
+            Hit::Name(_) | Hit::Scene | Hit::Head(_) => Cursor::Default,
             Hit::Act(_)
+            | Hit::Readout
             | Hit::Rail(_)
             | Hit::Fold(_)
             | Hit::FoldAll(..)
@@ -4755,9 +4756,10 @@ impl Running {
                 &[panels::SCENE_FILE],
             );
         }
+        let counted = (self.period_ms, self.session.editor.readout);
         if self
             .readout
-            .follow(&mut texts.readout, now, self.period_ms, language)
+            .follow(&mut texts.readout, now, counted, language)
         {
             self.period_ms = screen_period_ms(&self.window);
         }
@@ -5333,12 +5335,15 @@ impl App {
         // it: a new figure costs two lines of text, never the layer painted again; none while its
         // figures stay, the image keeping them.
         if std::mem::take(&mut running.readout.changed) {
-            let ink = running.readout.ink(&running.inputs.look);
-            running.readout.start = shell::draw_readout(
+            let look = &running.inputs.look;
+            let ink = running.readout.ink(look);
+            let glyph = running.session.editor.readout.glyph();
+            running.readout.button = shell::draw_readout(
                 &mut running.frame,
-                &running.text,
+                (&running.text, look),
                 (running.readout.place, running.readout.status_place),
-                (&running.texts.readout, ink),
+                (&running.texts.readout, ink, glyph),
+                running.ui.look(Hit::Readout),
             );
         }
         let copied = Instant::now();
@@ -7569,7 +7574,7 @@ impl App {
         // The layout kept for the next session, where the person's preferences lie.
         if let Some(path) = self.layout_file() {
             let editor = &running.session.editor;
-            let words = crate::layout::written(&editor.layout, &editor.panels);
+            let words = crate::layout::written(&editor.layout, &editor.panels, editor.readout);
             let kept = path
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
@@ -7985,9 +7990,16 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Inert(_)
         | Hit::Refused(_)
         | Hit::Scene
-        | Hit::Readout
         | Hit::Head(_)
         | Hit::Name(_) => {}
+        // A click on the readout switches its way of counting, by its command.
+        Hit::Readout => {
+            let next = running.session.editor.readout.other();
+            running.call(
+                Action::ReadoutPerImage(next == crate::readout::ReadoutMode::Image),
+                Source::Button,
+            );
+        }
         Hit::LogShowAll => running.show_all_log(),
         Hit::Fold(fold) => {
             running.folds.toggle(fold);
@@ -8370,10 +8382,9 @@ impl ApplicationHandler<Wake> for App {
         }
         if let Some(running) = self.running.as_mut() {
             running.tell_floating();
-            // The readout's window of time under way ends: its figures are written, one image
-            // asked for that alone when none other is drawn; at rest, once a window without an
-            // image is written, nothing wakes. A window that shows nothing draws no image to
-            // write it in: no wake for it then.
+            // A pause after the last image the readout says it rests: one image asked for that
+            // alone when none other is drawn, once; at rest nothing wakes. A window that shows
+            // nothing draws no image to write it in: no wake for it then.
             if readout_wants_image(
                 running
                     .readout
@@ -8384,6 +8395,12 @@ impl ApplicationHandler<Wake> for App {
             ) {
                 running.woken = true;
                 running.readout.refresh = true;
+            }
+            // An image is asked now: the readout counts the time of the next one from here if
+            // none was presented since (a rest before it is not its time).
+            let live = running.live_reason().is_some() || testing;
+            if wants_image(running.woken, live, running.composes(testing)) {
+                running.readout.ask(now);
             }
         }
         let Some(running) = &self.running else {
@@ -8683,8 +8700,8 @@ fn route_of(
     }
 }
 
-/// Whether an image is asked only to write the readout again: its window of time ended at `now`
-/// (`due`, while it counts images) and no image is drawn anyway (`drawing`).
+/// Whether an image is asked only to write the readout at rest: a pause passed at `now` since the
+/// last image (`due`, while it does not rest yet) and no image is drawn anyway (`drawing`).
 fn readout_wants_image(due: Option<Instant>, now: Instant, drawing: bool) -> bool {
     !drawing && due.is_some_and(|due| now >= due)
 }
@@ -8786,9 +8803,10 @@ fn restore_layout(
         Err(error) => Err(error.to_string()),
     };
     match read {
-        Ok((layout, open)) => {
+        Ok((layout, open, readout)) => {
             editor.layout = layout;
             editor.panels = open;
+            editor.readout = readout;
             events.fact(format_args!("the layout read from {}", path.display()));
         }
         Err(why) => {
@@ -8897,11 +8915,22 @@ mod tests {
         moved
             .layout
             .place(PanelId::Log, crate::session::PanelZone::RightTop, 0);
-        let words = crate::layout::written(&moved.layout, &moved.panels);
+        // The readout switched to its window of time, by its command: kept for the next launch.
+        let swarm = Swarm::new(0, Some(120)).unwrap_or_else(|error| panic!("{error}"));
+        let (mut host, mut session) = crate::session::Host::open(swarm, 120, 64)
+            .unwrap_or_else(|error| panic!("the registry: {error}"));
+        session.editor = moved;
+        let (name, args) = Action::ReadoutPerImage(false).request(false);
+        assert!(host.call(name, args).is_none(), "refused at once");
+        assert_eq!(host.boundary(&mut session), 1);
+        let moved = session.editor;
+        assert_eq!(moved.readout, crate::readout::ReadoutMode::Period);
+        let words = crate::layout::written(&moved.layout, &moved.panels, moved.readout);
         let written = std::fs::write(&path, &words);
         assert!(written.is_ok(), "{written:?}");
         let mut log = Log::new();
         let mut editor = crate::session::Editor::new(crate::history::DEPTH);
+        assert_eq!(editor.readout, crate::readout::ReadoutMode::Image);
         restore_layout(
             &path,
             &mut editor,
@@ -8909,6 +8938,7 @@ mod tests {
             &mut events,
         );
         assert_eq!(editor.layout, moved.layout, "taken back");
+        assert_eq!(editor.readout, moved.readout, "the way of counting back");
         let quiet = log.version;
         // Unreadable: the opening's, and a line of the log.
         let written = std::fs::write(&path, words.replacen("layout 2", "layout 9", 1));
@@ -9117,29 +9147,32 @@ mod tests {
     }
 
     #[test]
-    fn the_readout_is_written_once_a_window_of_time_and_its_memory_read_as_often() {
-        // The camera dragged, images 8, 20 and 11 ms apart in turn for 3.1 seconds: the figures
-        // and the memory once a window of 200 ms, not at each of the 240 images.
+    fn by_default_the_readout_writes_each_image_and_reads_the_memory_once_a_pause() {
+        // The camera dragged, images 8, 20 and 11 ms apart in turn for 3.1 seconds, by default:
+        // each image writes its own images a second (120 at most, the screen's; 50; 91), never
+        // their mean (77); the memory read once 200 ms, not at each of the 240 images.
         let Ok(Parsed::Run(options)) = args::parse(std::iter::empty()) else {
             panic!("the default options");
         };
         let period = Duration::from_secs_f64(options.readout_period_ms / f64::from(MILLI));
         assert_eq!(period, Duration::from_millis(200));
+        let mode = crate::session::Editor::new(crate::history::DEPTH).readout;
         let mut readout = Readout::new(period);
         let mut words = readout::Words::with_room(READOUT_BYTES);
         let (mut at, mut reads) = (Instant::now(), 0);
         let parts = [Duration::from_millis(2); 4];
+        let mut rates = std::collections::BTreeSet::new();
         for gap in [8_u64, 20, 11].iter().cycle().take(240) {
-            reads += usize::from(readout.follow(&mut words, at, 8.3, Language::French));
+            reads += usize::from(readout.follow(&mut words, at, (8.3, mode), Language::French));
             readout.measure(at, parts, (true, true), 8.3);
+            rates.extend(words.header.split(' ').next().map(str::to_owned));
             at += Duration::from_millis(*gap);
         }
         assert!((14..=16).contains(&reads), "{reads}");
-        assert!(
-            words.header.starts_with("125 FPS possibles"),
-            "{}",
-            words.header
-        );
+        for rate in ["120", "50", "91"] {
+            assert!(rates.contains(rate), "{rate}: {rates:?}");
+        }
+        assert!(!rates.contains("77"), "{rates:?}");
     }
 
     #[test]
@@ -9207,11 +9240,12 @@ mod tests {
     }
 
     #[test]
-    fn the_end_of_a_window_of_the_readout_wakes_the_loop_unless_an_image_is_drawn_anyway() {
+    fn the_rest_of_the_readout_wakes_the_loop_unless_an_image_is_drawn_anyway() {
         let start = Instant::now();
         let mut readout = Readout::new(Duration::from_millis(200));
         let mut words = readout::Words::with_room(READOUT_BYTES);
-        readout.follow(&mut words, start, 8.3, Language::French);
+        let counted = (8.3, crate::readout::ReadoutMode::Image);
+        readout.follow(&mut words, start, counted, Language::French);
         assert_eq!(readout.wake_at(), None, "at rest from the start");
         readout.measure(start, [Duration::from_millis(1); 4], (true, true), 8.3);
         let due = readout.wake_at().unwrap_or(start);

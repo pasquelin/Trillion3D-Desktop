@@ -436,9 +436,11 @@ pub(crate) enum Label {
     // The readout of the engine in the header, and the units of a size (`units` of `common.json`).
     PerSecond,
     ReadoutMemory,
-    // The readout: the images a second the program could make, the parts of the time of an
-    // image (its bubble), the budget of the screen, the images late (the status bar).
-    ReadoutPossible,
+    // The readout: its two ways of counting and what a click on it does (its bubble), the parts
+    // of the time of an image, the budget of the screen, the images late (the status bar).
+    ReadoutPerImage,
+    ReadoutPerPeriod,
+    ReadoutSwitch,
     PartView,
     PartInterface,
     PartCopy,
@@ -1288,7 +1290,9 @@ impl Label {
             // The memory the program holds: the word the maintainer asked, the same in every
             // language, as the web writes « GPU » and « JS » in all of them.
             L::ReadoutMemory => ["RAM"; 15],
-            L::ReadoutPossible => ["possibles", "possible", "möglich", "posibles", "संभव", "mungkin", "possibili", "可能", "가능", "possíveis", "возможно", "mümkün", "khả dụng", "可达", "ممكنة"],
+            L::ReadoutPerImage => ["Par image : chaque chiffre est celui de la dernière image montrée", "Per image: each figure is the last image shown", "Pro Bild: jede Zahl ist die des zuletzt gezeigten Bildes", "Por imagen: cada cifra es la de la última imagen mostrada", "प्रति छवि: हर अंक अंतिम दिखाई गई छवि का है", "Per gambar: setiap angka milik gambar terakhir yang ditampilkan", "Per immagine: ogni cifra è quella dell'ultima immagine mostrata", "画像ごと：各数値は最後に表示された画像のもの", "이미지별: 각 수치는 마지막으로 표시된 이미지의 값", "Por imagem: cada número é o da última imagem mostrada", "По кадру: каждое число — последнего показанного кадра", "Görüntü başına: her sayı gösterilen son görüntüye ait", "Theo từng ảnh: mỗi số là của ảnh vừa hiển thị", "逐帧：每个数字都是最后显示的那一帧的", "لكل صورة: كل رقم هو رقم آخر صورة معروضة"],
+            L::ReadoutPerPeriod => ["Moyenne sur", "Mean over", "Mittel über", "Media de", "औसत, अवधि", "Rata-rata selama", "Media su", "平均の期間", "평균 구간", "Média de", "Среднее за", "Ortalama süresi", "Trung bình trong", "平均时长", "المتوسط خلال"],
+            L::ReadoutSwitch => ["un clic pour changer", "click to switch", "Klick zum Wechseln", "un clic para cambiar", "बदलने के लिए क्लिक करें", "klik untuk beralih", "un clic per cambiare", "クリックで切り替え", "클릭하여 전환", "um clique para mudar", "щелчок — переключить", "değiştirmek için tıklayın", "nhấp để chuyển", "点击切换", "انقر للتبديل"],
             L::PartView => ["Vue 3D", "3D view", "3D-Ansicht", "Vista 3D", "3D दृश्य", "Tampilan 3D", "Vista 3D", "3D ビュー", "3D 뷰", "Vista 3D", "3D-вид", "3B görünüm", "Khung nhìn 3D", "3D 视图", "العرض ثلاثي الأبعاد"],
             L::PartInterface => ["Interface", "Interface", "Oberfläche", "Interfaz", "इंटरफ़ेस", "Antarmuka", "Interfaccia", "インターフェース", "인터페이스", "Interface", "Интерфейс", "Arayüz", "Giao diện", "界面", "الواجهة"],
             L::PartCopy => ["Copie", "Copy", "Kopie", "Copia", "प्रति", "Salinan", "Copia", "コピー", "복사", "Cópia", "Копия", "Kopya", "Sao chép", "复制", "النسخ"],
