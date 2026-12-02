@@ -95,6 +95,9 @@ mod apple {
     const CONTROLS_FROM_RIGHT: [f64; 3] = [68.0, 209.0, 387.0];
     const BESIDE_THE_GROUP: f64 = 8.0;
 
+    /// How far above the bottom of the row a click is tried, in the band the container gained.
+    const INSIDE_THE_ROW: f64 = 1.0;
+
     /// The slice of time the loop of events runs for, between two looks at a condition.
     const SLICE: Duration = Duration::from_millis(10);
 
@@ -243,6 +246,16 @@ mod apple {
     }
 
     impl Session {
+        /// Whether the windows of the run are shown or hidden, for the notes: what AppKit does
+        /// with a hidden window may differ from what it does on the screen.
+        fn windows_seen(&self) -> &'static str {
+            if self.shown {
+                "shown windows"
+            } else {
+                "hidden windows"
+            }
+        }
+
         /// One slice of the loop of events.
         fn turn(&mut self) -> Result<(), String> {
             match self.events.pump_app_events(Some(SLICE), &mut self.windows) {
@@ -583,41 +596,56 @@ mod apple {
         }
     }
 
-    /// A window placed at the row, checked; the system's frames read before, and the place before.
-    fn placed_window(session: &mut Session) -> Result<(Made, Seen, TitleBarPlace), String> {
+    /// A window placed at the row by a first call, which wrote.
+    struct PlacedWindow {
+        made: Made,
+        /// The frames the system had, read before the placement.
+        system: Seen,
+        /// The group of the buttons the placement answered.
+        group: Frame,
+        /// The place before, the placement gave.
+        before: TitleBarPlace,
+    }
+
+    /// A window placed at the row, checked; the system's frames read before, the group answered,
+    /// and the place before.
+    fn placed_window(session: &mut Session) -> Result<PlacedWindow, String> {
         let made = session.editor_window(SIZE)?;
         let system = seen(&made.appkit)?;
-        let (_, moved, before) = placed(session.place(&made, &ROW)?)?;
+        let ([left, top, width, height], moved, before) = placed(session.place(&made, &ROW)?)?;
         check(moved, || "the first placement wrote nothing".to_owned())?;
         let before = before.ok_or("a placement that wrote gave no place")?;
         at_row(&seen(&made.appkit)?, &system)?;
-        Ok((made, system, before))
+        Ok(PlacedWindow {
+            made,
+            system,
+            group: Frame {
+                left,
+                top,
+                width,
+                height,
+            },
+            before,
+        })
     }
 
     /// The buttons follow the row: centred, the first at the margin, the gaps of the system kept;
     /// the group answered is the one read; the weak reference to the container holds (AppKit
     /// takes it).
     fn system_buttons_follow_the_row(session: &mut Session) -> Ran {
-        let made = session.editor_window(SIZE)?;
-        let system = seen(&made.appkit)?;
+        let PlacedWindow {
+            made,
+            system,
+            group,
+            before,
+        } = placed_window(session)?;
         println!("    note: the system place: {system:?}");
-        let (group, moved, before) = placed(session.place(&made, &ROW)?)?;
-        check(moved, || "the placement wrote nothing".to_owned())?;
         let now = seen(&made.appkit)?;
         println!("    note: placed: {now:?}");
-        at_row(&now, &system)?;
-        let [left, top, width, height] = group;
-        let group = Frame {
-            left,
-            top,
-            width,
-            height,
-        };
         let read = now.group();
         check(group.near(&read), || {
             format!("the group answered {group:?}, read {read:?}")
         })?;
-        let before = before.ok_or("a placement that wrote gave no place")?;
         check(before.bar_alive(), || {
             "the weak reference to the bar is empty".to_owned()
         })?;
@@ -627,7 +655,7 @@ mod apple {
     /// A second call finds the buttons in place: it answers `moved: false`, no place, and nothing
     /// moves.
     fn system_buttons_second_call_moves_nothing(session: &mut Session) -> Ran {
-        let (made, _, _) = placed_window(session)?;
+        let PlacedWindow { made, .. } = placed_window(session)?;
         let first = seen(&made.appkit)?;
         let (_, moved, before) = placed(session.place(&made, &ROW)?)?;
         check(!moved, || "the second call moved".to_owned())?;
@@ -677,34 +705,58 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// A row lower than a button is refused on a title bar not built as the function expects
-    /// (minimize moved out of the bar, into the content view, by a safe call of AppKit): the
-    /// refusal comes with the reading of the buttons, before the container is looked for, and no
-    /// frame moved. Red if the low row answers anything but the refusal (a refusal made after the
-    /// search of the container answers `Unplaced`), or if a frame moved.
+    /// Two title bars not built as the function expects, each made by a safe call of AppKit, no
+    /// frame moved on either.
+    ///
+    /// Minimize moved out of the bar, into the content view: the container is found, but the three
+    /// buttons are not the children of one view of it; a valid row, which would write, answers
+    /// `Unplaced { as_before: true }` (the parent checked before the first write).
+    ///
+    /// Close taken out of the bar: the container is not found; a row lower than a button is
+    /// refused all the same, the refusal coming with the reading of the buttons, before the
+    /// container is looked for (presentation.md 15.3 (4)); a valid row answers `Unplaced`.
+    ///
+    /// Red if a valid row answers anything but `Unplaced { as_before: true }`, if the low row
+    /// answers anything but the refusal (a refusal made after the search of the container answers
+    /// `Unplaced`), or if a frame moved.
     fn button_row_invalid_is_refused_on_a_bar_built_otherwise(session: &mut Session) -> Ran {
-        let made = session.editor_window(SIZE)?;
-        let [_, minimize, _] = buttons_of(&made.appkit)?;
-        let content = made.appkit.contentView().ok_or("no content view")?;
-        content.addSubview(&minimize);
-        let otherwise = seen(&made.appkit)?;
-        // The bar is not the one the function knows: a valid row is not placed, nothing written.
-        let answer = session.place(&made, &ROW)?;
-        check(
-            matches!(answer, ButtonsPlacement::Unplaced { as_before: true }),
-            || format!("a valid row on a bar built otherwise answered {answer:?}"),
-        )?;
-        let low = ButtonRow {
-            height_pt: otherwise.buttons[1].height - 1.0,
-            ..ROW
-        };
-        let answer = place_system_buttons(&handle_of(&made.window)?, session.main, &low);
-        check(matches!(answer, Err(BridgeError::ButtonRowInvalid)), || {
-            format!("{low:?} on a bar built otherwise answered {answer:?}")
-        })?;
-        check(seen(&made.appkit)?.same(&otherwise), || {
-            "a frame of a bar built otherwise moved".to_owned()
-        })?;
+        /// How the bar is built otherwise.
+        enum Otherwise {
+            MinimizeInTheContent,
+            CloseTakenOut,
+        }
+        for how in [Otherwise::MinimizeInTheContent, Otherwise::CloseTakenOut] {
+            let made = session.editor_window(SIZE)?;
+            let buttons = buttons_of(&made.appkit)?;
+            let (taken, out) = match how {
+                Otherwise::MinimizeInTheContent => {
+                    let content = made.appkit.contentView().ok_or("no content view")?;
+                    content.addSubview(&buttons[1]);
+                    (1, "minimize")
+                }
+                Otherwise::CloseTakenOut => {
+                    buttons[0].removeFromSuperview();
+                    (0, "close")
+                }
+            };
+            let otherwise = seen(&made.appkit)?;
+            let answer = session.place(&made, &ROW)?;
+            check(
+                matches!(answer, ButtonsPlacement::Unplaced { as_before: true }),
+                || format!("{out} out of the bar: a valid row answered {answer:?}"),
+            )?;
+            let low = ButtonRow {
+                height_pt: otherwise.buttons[taken].height - 1.0,
+                ..ROW
+            };
+            let answer = place_system_buttons(&handle_of(&made.window)?, session.main, &low);
+            check(matches!(answer, Err(BridgeError::ButtonRowInvalid)), || {
+                format!("{out} out of the bar: {low:?} answered {answer:?}")
+            })?;
+            check(seen(&made.appkit)?.same(&otherwise), || {
+                format!("{out} out of the bar: a frame moved")
+            })?;
+        }
         Ok(Outcome::Passed)
     }
 
@@ -741,9 +793,21 @@ mod apple {
 
     /// The hit test of the frame of the window: each button in its centre gives the button; points
     /// of the row right of the group, where the header has its controls, give the content view (or
-    /// a view in it): the grown container takes no click of the header.
+    /// a view in it), at the middle of the row and in the band the container gained by growing
+    /// (from the bottom of the system's bar to the bottom of the row: its middle, and one point
+    /// above the row's bottom): the grown container takes no click of the header. Red if a button
+    /// is not given at its centre, or if one of those points gives another view.
     fn system_buttons_clicks_reach_them_and_the_header_beside(session: &mut Session) -> Ran {
-        let (made, _, _) = placed_window(session)?;
+        let PlacedWindow { made, system, .. } = placed_window(session)?;
+        let system_bottom = system
+            .bar
+            .ok_or("the container of the system is not found")?
+            .height;
+        let downs = [
+            ROW_CENTRE,
+            (system_bottom + ROW_BOTTOM) / 2.0,
+            ROW_BOTTOM - INSIDE_THE_ROW,
+        ];
         let buttons = buttons_of(&made.appkit)?;
         let frame = frame_view(&made.appkit, &buttons[0])?;
         let content = made.appkit.contentView().ok_or("no content view")?;
@@ -762,12 +826,19 @@ mod apple {
             .iter()
             .map(|from_right| size.width - from_right);
         for left in core::iter::once(beside).chain(controls) {
-            let hit = at(left, ROW_CENTRE);
-            check(
-                hit.as_ref()
-                    .is_some_and(|view| view.isDescendantOf(&content)),
-                || format!("the row at {left} across gives {hit:?}, not the content view"),
-            )?;
+            for down in downs {
+                let hit = at(left, down);
+                check(
+                    hit.as_ref()
+                        .is_some_and(|view| view.isDescendantOf(&content)),
+                    || {
+                        format!(
+                            "the row at {left} across, {down} down gives {hit:?}, not the \
+                             content view"
+                        )
+                    },
+                )?;
+            }
         }
         Ok(Outcome::Passed)
     }
@@ -839,7 +910,7 @@ mod apple {
     /// and how many times AppKit had laid the buttons out again before the call; then whether a
     /// call once the window is laid out, without a resizing, wrote.
     fn system_buttons_follow_after_resize(session: &mut Session) -> Ran {
-        let (made, system, _) = placed_window(session)?;
+        let PlacedWindow { made, system, .. } = placed_window(session)?;
         let mut wrote = 0;
         let mut laid_out_again = 0;
         for step in 1..=RESIZE_STEPS {
@@ -864,9 +935,10 @@ mod apple {
         }
         session.still(&made.appkit)?;
         println!(
-            "    note: of {RESIZE_STEPS} calls after a resizing, {wrote} wrote (two copies of a \
-             list each) and {} only read (one); before the call, AppKit had laid the buttons out \
-             again {laid_out_again} times",
+            "    note: {}, resized by winit: of {RESIZE_STEPS} calls after a resizing, {wrote} \
+             wrote (two copies of a list each) and {} only read (one); before the call, AppKit \
+             had laid the buttons out again {laid_out_again} times",
+            session.windows_seen(),
             RESIZE_STEPS - wrote
         );
         at_row(&seen(&made.appkit)?, &system)
@@ -879,7 +951,12 @@ mod apple {
     /// A placement, then the putting back of its place: the frames are those read before any
     /// placement.
     fn system_buttons_restore_returns_the_system_place(session: &mut Session) -> Ran {
-        let (made, system, before) = placed_window(session)?;
+        let PlacedWindow {
+            made,
+            system,
+            before,
+            ..
+        } = placed_window(session)?;
         let (_, moved, _) = placed(session.restore(&made, &before)?)?;
         check(moved, || "the putting back wrote nothing".to_owned())?;
         let now = seen(&made.appkit)?;
@@ -895,7 +972,7 @@ mod apple {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
         }
-        let (made, system, _) = placed_window(session)?;
+        let PlacedWindow { made, system, .. } = placed_window(session)?;
         let id = made.window.id();
         session.windows.focus.clear();
         let other = session.editor_window(NARROWER)?;
@@ -932,7 +1009,7 @@ mod apple {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
         }
-        let (made, system, _) = placed_window(session)?;
+        let PlacedWindow { made, system, .. } = placed_window(session)?;
         let alert = NSAlert::new(session.main);
         alert.beginSheetModalForWindow_completionHandler(&made.appkit, None);
         session.until("the sheet shown", |_| made.appkit.attachedSheet().is_some())?;
@@ -946,17 +1023,19 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// In full screen, the function answers `SystemPlaced` and writes nothing.
+    /// In full screen, the function answers `SystemPlaced` and writes nothing. The window leaves
+    /// full screen before any failure is given back.
     fn system_buttons_left_alone_in_full_screen(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
         }
-        let (made, _, _) = placed_window(session)?;
-        session.full_screen(&made, true)?;
-        let before = seen(&made.appkit)?;
-        let answer = session.place(&made, &ROW)?;
-        let after = seen(&made.appkit)?;
+        let PlacedWindow { made, .. } = placed_window(session)?;
+        let entered = session.full_screen(&made, true);
+        let before = seen(&made.appkit);
+        let answer = session.place(&made, &ROW);
+        let after = seen(&made.appkit);
         session.full_screen(&made, false)?;
+        let (before, answer, after) = (entered.and(before)?, answer?, after?);
         check(matches!(answer, ButtonsPlacement::SystemPlaced), || {
             format!("in full screen the answer is {answer:?}")
         })?;
@@ -971,7 +1050,7 @@ mod apple {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
         }
-        let (made, system, _) = placed_window(session)?;
+        let PlacedWindow { made, system, .. } = placed_window(session)?;
         session.full_screen(&made, true)?;
         session.full_screen(&made, false)?;
         let kept = at_row(&seen(&made.appkit)?, &system).is_ok();
@@ -989,20 +1068,24 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// A window placed, resized larger, then narrower, then taken in and out of full screen, each
-    /// time put back with the place kept: the container and the buttons are those of a second
-    /// window of the same options and size, never placed. In the third round, `SystemPlaced` is
-    /// taken if AppKit rebuilt the bar; a note says which, and whether the weak reference of the
-    /// old container emptied.
+    /// Three rounds, each on a window of its own, placed, then put back with the place kept after
+    /// a change: resized larger; resized narrower; taken in and out of full screen (shown windows
+    /// only). Each time, the container and the buttons are those of a second window of the same
+    /// options and size, never placed. In the third round, `SystemPlaced` is taken if AppKit
+    /// rebuilt the bar; a note says which, and whether the weak reference of the old container
+    /// emptied. The notes say whether the windows were shown or hidden.
     fn system_buttons_restore_after_resize(session: &mut Session) -> Ran {
         for size in [LARGER, NARROWER] {
-            let (made, _, before) = placed_window(session)?;
+            let PlacedWindow { made, before, .. } = placed_window(session)?;
             // Put back right after the resizing, the container already at the new width, before
             // AppKit lays the bar out again for the next image.
             let _ = made.window.request_inner_size(size);
             let (_, moved, _) = placed(session.restore(&made, &before)?)?;
             session.still(&made.appkit)?;
-            println!("    note: {size:?}: the putting back moved: {moved}");
+            println!(
+                "    note: {}, {size:?}: the putting back moved: {moved}",
+                session.windows_seen()
+            );
             let now = seen(&made.appkit)?;
             drop(made);
             let fresh = session.editor_window(size)?;
@@ -1015,7 +1098,7 @@ mod apple {
             println!("    note: the third round, in and out of full screen: {NEEDS_SHOWN}");
             return Ok(Outcome::Passed);
         }
-        let (made, _, before) = placed_window(session)?;
+        let PlacedWindow { made, before, .. } = placed_window(session)?;
         session.full_screen(&made, true)?;
         session.full_screen(&made, false)?;
         let answer = session.restore(&made, &before)?;

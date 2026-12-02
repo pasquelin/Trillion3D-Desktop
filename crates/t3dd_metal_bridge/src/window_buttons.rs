@@ -3,9 +3,11 @@
 //!
 //! Under macOS, the close, minimize and zoom buttons of a window are moved into a row of the
 //! window's own header: the container of the title bar grows to the row, its top staying the
-//! window's, its width unchanged; the buttons are centred in the row, the first at the margin, the
-//! gaps the system put between them kept. Nothing of the engine lives here: the row, the tolerance,
-//! the moment of the call and the place kept between calls are the caller's.
+//! window's, its width unchanged, never past the window's height; the buttons are centred in the
+//! row, the first at the margin, the gaps the system put between them kept. The window never
+//! refuses a row: a row that ends below the window, or a margin wider than it, is placed, and what
+//! falls outside the window is cut by it, as the header is. Nothing of the engine lives here: the
+//! row, the tolerance, the moment of the call and the place kept between calls are the caller's.
 //!
 //! **All or nothing**: every read and every refusal comes before the first write; once written,
 //! the frames are read back, and a place off the target is put back as it was read before the
@@ -148,12 +150,16 @@ pub enum ButtonsPlacement {
 /// The view of the handle, its window, the window's style (full screen: [`SystemPlaced`]; no title
 /// bar: [`NoButtons`]), its three standard buttons (one missing, or close hidden: [`NoButtons`]),
 /// the container of its title bar; then the target, nothing written if the buttons are already at
-/// it; else the container grown to the row and the buttons centred in it, read back; off the
-/// target, the place read before is put back (rule R) and the answer is [`Unplaced`].
+/// it; else the parent of the buttons checked (a bar of another form: [`Unplaced`], nothing
+/// written), the container grown to the row but never past the window's height, and the buttons
+/// centred in it, read back; off the target, the place read before is put back (rule R) and the
+/// answer is [`Unplaced`].
 ///
-/// Refused, before anything is written: a row not finite, negative, of no height or lower than a
-/// button, or a tolerance of zero or less (`gpu.surface.button_row_invalid`); a handle of another
-/// kind than AppKit or UIKit, or a view of another class (`gpu.surface.window_kind_unsupported`).
+/// Refused, before anything is written: a row not finite, negative, of no height, whose bottom is
+/// not finite, or lower than a button, or a tolerance of zero or less
+/// (`gpu.surface.button_row_invalid`); a handle of another kind than AppKit or UIKit, or a view of
+/// another class (`gpu.surface.window_kind_unsupported`). Never refused for the size of the
+/// window: a row that ends below it, or a margin wider than it, is placed, cut by the window.
 ///
 /// [`SystemPlaced`]: ButtonsPlacement::SystemPlaced
 /// [`NoButtons`]: ButtonsPlacement::NoButtons
@@ -230,20 +236,16 @@ pub fn restore_system_buttons(
     }
 }
 
-/// A row every value of which is finite and not negative, its bottom (the height the container
-/// grows to) too, of some height, with a tolerance above zero; else
+/// A row every value of which is finite and not negative, of some height, its bottom (the height
+/// the container grows to) finite too, with a tolerance above zero; else
 /// `gpu.surface.button_row_invalid`.
 fn check_row(row: &ButtonRow) -> Result<(), BridgeError> {
-    let placed = [
-        row.top_pt,
-        row.height_pt,
-        row.left_pt,
-        row.top_pt + row.height_pt,
-    ];
+    let placed = [row.top_pt, row.height_pt, row.left_pt];
     if placed
         .iter()
         .any(|value| !value.is_finite() || *value < 0.0)
         || row.height_pt <= 0.0
+        || !(row.top_pt + row.height_pt).is_finite()
     {
         return Err(BridgeError::ButtonRowInvalid);
     }
@@ -371,7 +373,10 @@ trait BarFrames {
     fn window_width(&self) -> f64;
     /// The height of the window: the container never grows past it.
     fn window_height(&self) -> f64;
-    /// The frame of the container.
+    /// The frame of the container as the search of the title bar read it: the first read of the
+    /// call, nothing being written before it.
+    fn bar_as_found(&self) -> Rect;
+    /// The frame of the container, read again: after a write.
     fn bar(&self) -> Rect;
     /// The frames of close, minimize and zoom, each read by the button itself.
     fn buttons(&self) -> [Rect; BUTTONS];
@@ -503,9 +508,9 @@ fn group_of(buttons: &[Rect; BUTTONS]) -> Rect {
 
 /// Writes `place` into the container whose edges are `edges` (its frame with those edges and the
 /// height of `place`, then each button, as read in `buttons`, at its offsets, its size untouched),
-/// then reads back: the buttons read back, and whether the frames are at `place`, the container's
-/// edges at `edges`, to `tolerance`. The one write of the placement, of rule R and of the putting
-/// back.
+/// then reads back: the container and the buttons read back, and whether they are at `place`, the
+/// container's edges at `edges`, to `tolerance`. The one write of the placement, of rule R and of
+/// the putting back.
 #[cfg(target_os = "macos")]
 fn write_and_read_back<F: BarFrames>(
     frames: &mut F,
@@ -514,7 +519,7 @@ fn write_and_read_back<F: BarFrames>(
     buttons: &[Rect; BUTTONS],
     place: &BarPlace,
     tolerance: f64,
-) -> ([Rect; BUTTONS], bool) {
+) -> (Rect, [Rect; BUTTONS], bool) {
     frames.set_bar(Rect {
         height: place.height,
         ..*edges
@@ -535,8 +540,9 @@ fn write_and_read_back<F: BarFrames>(
         );
     }
     let read_back = frames.buttons();
-    let holds = at_place(&frames.bar(), &read_back, edges, place, tolerance);
-    (read_back, holds)
+    let bar = frames.bar();
+    let holds = at_place(&bar, &read_back, edges, place, tolerance);
+    (bar, read_back, holds)
 }
 
 /// Steps 7 to 10 of presentation.md 15.3, the same for the placement and the putting back, on the
@@ -565,7 +571,8 @@ fn move_to<F: BarFrames>(
         return Answer::Unplaced { as_before: true };
     };
     let before = read_place(bar, buttons, target.side);
-    let (read_back, holds) = write_and_read_back(frames, &parent, bar, buttons, target, tolerance);
+    let (bar_back, read_back, holds) =
+        write_and_read_back(frames, &parent, bar, buttons, target, tolerance);
     if holds {
         return Answer::Placed {
             group: group_of(&read_back),
@@ -576,19 +583,20 @@ fn move_to<F: BarFrames>(
             }),
         };
     }
-    // Rule R: AppKit may have laid the bar out since the write; its edges are read again.
-    let edges = frames.bar();
-    let now = frames.buttons();
-    let (_, holds) = write_and_read_back(frames, &parent, &edges, &now, &before, tolerance);
+    // Rule R: AppKit may have laid the bar out since the write; the read back, made after the
+    // write and with none since, is the container and the buttons as they are now
+    // (presentation.md 15.13 (h)).
+    let (_, _, holds) =
+        write_and_read_back(frames, &parent, &bar_back, &read_back, &before, tolerance);
     Answer::Unplaced {
-        as_before: holds && same_edges(&edges, bar, tolerance),
+        as_before: holds && same_edges(&bar_back, bar, tolerance),
     }
 }
 
 /// The placement of `row` (presentation.md 15.3, steps 6 to 10), on frames already found.
 #[cfg(target_os = "macos")]
 fn place_on<F: BarFrames>(frames: &mut F, row: &ButtonRow) -> Answer<F::Bar> {
-    let bar = frames.bar();
+    let bar = frames.bar_as_found();
     let buttons = frames.buttons();
     let side = side_of(&buttons);
     let target = target_place(
@@ -616,19 +624,21 @@ fn restore_on<F: BarFrames>(
     if !frames.holds(kept) {
         return Answer::SystemPlaced;
     }
-    let bar = frames.bar();
+    let bar = frames.bar_as_found();
     let buttons = frames.buttons();
     move_to(frames, &bar, &buttons, place, tolerance)
 }
 
 /// The title bar of a window, found: the frame of the window (whose coordinates are the window's)
-/// and its size, read once (nothing a call writes changes it), the container and the three
-/// buttons. The parent of the buttons is not part of it: only a call that writes takes it.
+/// and its size, read once (nothing a call writes changes it), the container and its frame as the
+/// search read it, and the three buttons. The parent of the buttons is not part of it: only a call
+/// that writes takes it.
 #[cfg(target_os = "macos")]
 struct TitleBar {
     frame_view: Retained<NSView>,
     window_size: NSSize,
     container: Retained<NSView>,
+    container_found: NSRect,
     buttons: [Retained<NSButton>; BUTTONS],
 }
 
@@ -699,6 +709,7 @@ impl TitleBar {
             window_size: frame_view.frame().size,
             frame_view,
             container,
+            container_found: frame,
             buttons: [close, minimize, zoom],
         }))
     }
@@ -733,6 +744,10 @@ impl BarFrames for TitleBar {
 
     fn window_height(&self) -> f64 {
         self.window_size.height
+    }
+
+    fn bar_as_found(&self) -> Rect {
+        self.top_left(self.container_found)
     }
 
     fn bar(&self) -> Rect {
@@ -985,6 +1000,10 @@ mod tests {
 
             fn window_height(&self) -> f64 {
                 self.height
+            }
+
+            fn bar_as_found(&self) -> Rect {
+                self.bar
             }
 
             fn bar(&self) -> Rect {

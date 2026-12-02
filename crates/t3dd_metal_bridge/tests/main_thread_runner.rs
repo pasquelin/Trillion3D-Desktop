@@ -59,7 +59,7 @@ impl<const N: usize> Choice<N> {
 
 /// The arguments, `own_flags` being the binary's; or the one refused.
 fn choice<const N: usize>(
-    arguments: impl Iterator<Item = String>,
+    mut arguments: impl Iterator<Item = String>,
     own_flags: [&str; N],
 ) -> Result<Choice<N>, String> {
     let mut choice = Choice {
@@ -70,7 +70,6 @@ fn choice<const N: usize>(
         filter: None,
         own: [false; N],
     };
-    let mut arguments = arguments.peekable();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--ignored" => choice.ignored = true,
