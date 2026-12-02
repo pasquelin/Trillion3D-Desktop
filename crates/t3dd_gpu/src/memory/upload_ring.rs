@@ -69,6 +69,8 @@ pub struct UploadRing {
     regions: Box<[Region]>,
     /// The slices refused for want of room.
     refused: AtomicU64,
+    /// The most bytes a region took in one turn since the opening, read before it reopens.
+    high: AtomicU64,
 }
 
 impl UploadRing {
@@ -110,6 +112,7 @@ impl UploadRing {
                 })
                 .collect(),
             refused: AtomicU64::new(0),
+            high: AtomicU64::new(0),
         })
     }
 
@@ -143,6 +146,12 @@ impl UploadRing {
     /// The slices refused for want of room since the opening.
     pub fn refused(&self) -> u64 {
         self.refused.load(Ordering::Relaxed)
+    }
+
+    /// The most bytes a region took in one turn since the opening, padding included: read at
+    /// the service point, before a sealed region opens again.
+    pub fn high_bytes(&self) -> u64 {
+        self.high.load(Ordering::Relaxed)
     }
 
     fn region(&self, region: u32) -> Result<&Region, GpuError> {
@@ -207,7 +216,8 @@ impl GpuDevice {
     /// region open for its image already is left as it is, its position and its slices kept,
     /// without calling the realization. At the service point only, by one thread: one atomic
     /// load; for a region never submitted or sealed, one indirect call (and, sealed, one load
-    /// of its seal), and one store once it opened.
+    /// of its seal and one indirect call that reads what its turn took, for
+    /// [`UploadRing::high_bytes`]), and one store once it opened.
     ///
     /// # Errors
     ///
@@ -223,17 +233,23 @@ impl GpuDevice {
             });
         }
         // Acquire: a seal read shows the value written before it (release).
+        let backend = self.backend_ref();
         let after = match held.state.load(Ordering::Acquire) {
             // Open for this image already: its position and its slices stay.
             OPEN => return Ok(RegionOutcome::Opened),
-            SEALED => Some(NativeWait {
-                queue: objects.queues.native(QueueRole::Main),
-                // Relaxed: read after the acquire load of the seal, written after it.
-                value: held.after.load(Ordering::Relaxed),
-            }),
+            SEALED => {
+                // What the image of its turn took, before the opening sets it back to zero.
+                let taken = backend.upload_taken(region)?;
+                objects.upload.high.fetch_max(taken, Ordering::Relaxed);
+                Some(NativeWait {
+                    queue: objects.queues.native(QueueRole::Main),
+                    // Relaxed: read after the acquire load of the seal, written after it.
+                    value: held.after.load(Ordering::Relaxed),
+                })
+            }
             _ => None,
         };
-        let outcome = self.backend_ref().open_upload_region(region, after)?;
+        let outcome = backend.open_upload_region(region, after)?;
         if outcome == RegionOutcome::Opened {
             // Release: a slice that reads the region open (acquire) finds it open in the
             // realization too.

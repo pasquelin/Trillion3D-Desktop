@@ -625,6 +625,8 @@ pub(crate) struct UploadResult {
     pub(crate) region_bytes: u64,
     /// The slices refused for want of room since the opening.
     pub(crate) refused: u32,
+    /// The most bytes a region took in one turn since the opening, read at the service point.
+    pub(crate) high_bytes: u64,
 }
 
 /// The bytes of one group of the resources held.
@@ -890,7 +892,10 @@ fn account_named(name: &str) -> Result<MemoryAccount, CommandError> {
 }
 
 /// What `gpu.memory.status` answers of `device`, its resources grouped `by` when given.
-fn memory_status_of(device: &GpuDevice, by: Option<MemoryGrouping>) -> MemoryStatusResult {
+pub(crate) fn memory_status_of(
+    device: &GpuDevice,
+    by: Option<MemoryGrouping>,
+) -> MemoryStatusResult {
     let report = device.memory_report();
     let ring = device.upload_ring();
     let groups = by.map(|by| {
@@ -917,6 +922,7 @@ fn memory_status_of(device: &GpuDevice, by: Option<MemoryGrouping>) -> MemorySta
             regions: ring.regions(),
             region_bytes: ring.region_bytes(),
             refused: u32::try_from(ring.refused()).unwrap_or(u32::MAX),
+            high_bytes: ring.high_bytes(),
         },
         awaiting_residency: device.awaiting_residency(),
         groups,

@@ -247,4 +247,42 @@ mod tests {
             Err(GpuError::UsageMismatch { .. })
         ));
     }
+
+    #[test]
+    fn the_ring_says_its_highest_level() {
+        use crate::backend::DeviceOptions;
+        use crate::backend::objects::RegionOutcome;
+        use crate::commands::memory::memory_status_of;
+        use crate::queue::QueueRole;
+        use crate::queue::timeline::TimelinePoint;
+        use crate::retire::tests::{device, reference};
+
+        let device = device(&DeviceOptions::default());
+        let ring = device.upload_ring();
+        let main = device.queues().native(QueueRole::Main);
+        let align = u64::from(device.capabilities().profile().limits.upload_align_bytes);
+        // One image takes three steps of the region, the next one only one.
+        let turn = |bytes: u64| {
+            assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+            device
+                .take_upload_chunk(0, bytes, &mut |_| {})
+                .unwrap_or_else(|error| panic!("a slice: {error}"));
+            let value = reference(&device).simulate_submission(main);
+            ring.seal(
+                0,
+                TimelinePoint {
+                    role: QueueRole::Main,
+                    value,
+                },
+            )
+            .unwrap_or_else(|error| panic!("sealed: {error}"));
+            reference(&device).simulate_progress(main, value);
+        };
+        turn(3 * align);
+        turn(align);
+        // The service point that opens the region again reads what its last turn took.
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        assert_eq!(ring.high_bytes(), 3 * align, "the highest, not the last");
+        assert_eq!(memory_status_of(&device, None).upload.high_bytes, 3 * align);
+    }
 }
