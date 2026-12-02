@@ -548,6 +548,7 @@ pub(crate) fn quality(
         section: QUALITY_SECTIONS[0],
         columns: false,
     };
+    let mut value = String::new();
     for (section, title) in (0..).zip(QUALITY_SECTIONS) {
         let open = folds.open(panel, section);
         if !lines.head(paint, (section, title, ""), open, None) {
@@ -556,6 +557,10 @@ pub(crate) fn quality(
         if !open {
             continue;
         }
+        // The groups say first what following the preset or not means.
+        if section == QUALITY_GROUPS && !lines.note(paint, Label::QualityGroupsHint) {
+            return;
+        }
         for place in quality_settings(section) {
             lines.setting(paint, place, samples);
         }
@@ -563,12 +568,20 @@ pub(crate) fn quality(
             QUALITY_PRESET => {
                 lines.choice(paint, Label::QualityScope, LIST_QUALITY_SCOPE);
                 lines.waiting_button(paint, Label::QualityBenchmark, Label::QualityMeasure);
-                lines.note(paint, Label::QualityMeasuredNone)
+                // Only « Auto » reads the measure kept for this card: under a preset named, none
+                // read does not mean none kept, and nothing is said.
+                let chosen = &paint.inputs.list_chosen;
+                let (words, _, preset) =
+                    list_choices(LIST_QUALITY_FIRST, paint.language, (samples, chosen));
+                let auto = words.get(preset) == Some(&Label::LevelAuto.text(paint.language));
+                !auto || lines.note(paint, Label::QualityMeasuredNone)
             }
             QUALITY_RESOLUTION => {
-                lines.choice(paint, Label::QualityMode, LIST_QUALITY_MODE);
+                value.clear();
+                mode_words(paint, &mut value);
+                lines.list(paint, Label::QualityMode, LIST_QUALITY_MODE, &value);
                 let ended = lines.form(paint, FORM_RESOLUTION);
-                let mut value = String::new();
+                value.clear();
                 match drawn {
                     Some((width, height)) => crate::labels::fill(
                         &mut value,
@@ -588,6 +601,45 @@ pub(crate) fn quality(
         }
     }
     scroll.end_seen = true;
+}
+
+/// Writes in `out` what the field of the mode of the resolution reads: the mode chosen and its
+/// share of the view per side (« Native · 100 % »), the mode alone when its share follows the view;
+/// « Custom · N % » when the scale of the line under it is not the mode's share.
+fn mode_words(paint: &Paint<'_>, out: &mut String) {
+    let scale = paint
+        .inputs
+        .forms
+        .get(usize::from(FORM_RESOLUTION))
+        .and_then(|form| form.value(0));
+    let scale = match scale {
+        Some(FormValue::Number(scale)) => Some(scale),
+        _ => None,
+    };
+    write_mode_words(paint.language, &paint.inputs.list_chosen, scale, out);
+}
+
+/// [`mode_words`] in `language`, the mode chosen read in `chosen`, the scale `scale` in percent.
+fn write_mode_words(
+    language: Language,
+    chosen: &[usize; LISTS],
+    scale: Option<f64>,
+    out: &mut String,
+) {
+    let (words, _, chosen) = kept_choices(LIST_QUALITY_MODE, language, chosen);
+    let mode = words.get(chosen).copied().unwrap_or("");
+    let share = RESOLUTION_SHARES.get(chosen).copied().flatten();
+    let scale = scale.map(|scale| scale.round() as i64);
+    let share_words = Label::QualityModeShare.text(language);
+    match (share, scale) {
+        (Some(share), Some(scale)) if scale != share => crate::labels::fill(
+            out,
+            share_words,
+            &[Label::QualityModeCustom.text(language), &scale.to_string()],
+        ),
+        (Some(share), _) => crate::labels::fill(out, share_words, &[mode, &share.to_string()]),
+        (None, _) => out.push_str(mode),
+    }
 }
 
 /// The tool of the head of the history, `empty` or not: it clears it, or, with nothing to clear,
@@ -788,6 +840,11 @@ const RESOLUTION_MODES: [Label; 6] = [
     Label::ModeFast,
     Label::ModeTurbo,
 ];
+
+/// The share of the view per side, in percent, each mode of [`RESOLUTION_MODES`] draws, in their
+/// order: none for the engine's own, which follows the size of the view.
+const RESOLUTION_SHARES: [Option<i64>; 6] =
+    [None, Some(100), Some(67), Some(59), Some(50), Some(33)];
 
 /// The curves of display of the grading of a scene, the engine's own first.
 const TONE_MAPPINGS: [Label; 2] = [Label::PostFilmic, Label::PostToneNone];
@@ -2571,20 +2628,22 @@ impl Lines<'_> {
         );
     }
 
-    /// A quiet note of a line across the panel, in the muted colour of the text: what a section
+    /// A quiet note across the panel, muted, wrapped on as many lines as it needs: what a section
     /// says of itself. Whether it ended within the panel.
     fn note(&mut self, paint: &mut Paint<'_>, words: Label) -> bool {
-        let Some(block) = self.block(self.control) else {
+        let words = paint.word(words);
+        let width = self.area.width - 2 * self.inset;
+        let height = crate::widgets::about_height(paint.text, width, words);
+        let Some(block) = self.block(height) else {
             return self.y <= self.area.bottom();
         };
         self.y += self.gap;
-        let words = paint.word(words);
-        paint.write(
-            (block.x, block.y, block.height),
-            Style::Label,
-            theme::MUTED,
+        let look = paint.inputs.look;
+        crate::widgets::draw_about(
+            paint.canvas,
+            (paint.text, &look),
+            ((block.x, block.y), block.width),
             words,
-            block.width,
         );
         true
     }
@@ -3743,6 +3802,68 @@ mod tests {
             Label::QualityDrawnValue.text(Language::English),
             "{} × {} drawn"
         );
+    }
+
+    /// The quality says as the web editor's: its groups what following the preset means, the
+    /// measure that nothing was measured only under « Auto », the mode its share of the view, and
+    /// « Personnalisée · N % » when the scale is not the mode's share.
+    #[test]
+    fn the_quality_says_its_groups_its_measure_under_auto_only_and_a_scale_of_its_own() {
+        let french = Language::French;
+        let mut chosen = [0; LISTS];
+        let mode = |chosen: &[usize; LISTS], scale| {
+            let mut out = String::new();
+            write_mode_words(french, chosen, scale, &mut out);
+            out
+        };
+        assert_eq!(mode(&chosen, Some(100.0)), "Selon la vue");
+        chosen[usize::from(LIST_QUALITY_MODE)] = 1;
+        assert_eq!(mode(&chosen, Some(100.0)), "Native · 100 %");
+        assert_eq!(mode(&chosen, Some(69.0)), "Personnalisée · 69 %");
+        chosen[usize::from(LIST_QUALITY_MODE)] = 2;
+        assert_eq!(mode(&chosen, Some(67.0)), "Qualité · 67 %");
+        // The sentence of the groups lies between their head and their first list.
+        let mut bench = FoldBench::new();
+        let panel = PanelId::Quality;
+        bench.paint(panel);
+        let place = |bench: &FoldBench, hit: Hit| match bench.ui.rect_of(hit) {
+            Some(rect) => rect,
+            None => panic!("{hit:?} drawn"),
+        };
+        let head = place(
+            &bench,
+            Hit::Fold(Fold {
+                panel,
+                section: QUALITY_GROUPS,
+            }),
+        );
+        let first = place(&bench, Hit::List(LIST_QUALITY_FIRST + 1));
+        let words = Label::QualityGroupsHint.text(french);
+        let width = head.width - 2 * theme::px(theme::INSET, 2.0);
+        let said = crate::widgets::about_height(&bench.text, width, words);
+        assert!(
+            said > bench.text.line_height(Style::Label),
+            "on two lines at least"
+        );
+        assert!(first.y - head.bottom() >= said, "{head:?} {first:?}");
+        // Under « Auto » the measure says nothing was measured; under « Fine », nothing.
+        let resolution = Hit::Fold(Fold {
+            panel,
+            section: QUALITY_RESOLUTION,
+        });
+        let under_auto = place(&bench, resolution).y;
+        let Some(rank) = crate::sample_data::Samples::rank("quality.preset") else {
+            panic!("the preset is a setting");
+        };
+        // « Fine », the fourth preset.
+        if let Err(error) = bench.session.samples.set(rank, "3") {
+            panic!("the preset set: {error}");
+        }
+        bench.paint(panel);
+        let under_fine = place(&bench, resolution).y;
+        let none = Label::QualityMeasuredNone.text(french);
+        let note = crate::widgets::about_height(&bench.text, width, none);
+        assert_eq!(under_auto - under_fine, note + bench.inputs.look.gap);
     }
 
     #[test]

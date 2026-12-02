@@ -77,6 +77,7 @@
 //! | `draw_readout`, `draw_help`, `draw_block` | words of a line | drawn only |
 //! | `draw_field_name` | the name over a field of a form | drawn only |
 //! | `draw_legend`, `legend_height` | the legend of a page, wrapped on its lines | drawn only |
+//! | `draw_about`, `about_height` | the sentence of a section, wrapped on its lines | drawn only |
 //! | `draw_page_title`, `page_title_height`, `draw_value` | the title of a page; a value read only | drawn only |
 //! | `Words`, `Glyph`, `Tagged` | a line of words; a glyph; a glyph with its words | drawn only |
 //! | `Rule`, `Ground` | a rule; the ground of a window, a bar, a card | drawn only |
@@ -177,8 +178,8 @@ pub(crate) use paint::floating;
 pub(crate) use panel_head::PanelHead;
 pub(crate) use progress::{draw_status_task, draw_task, status_task_width};
 pub(crate) use property::{
-    AlertLine, ChooserColumns, PropertyLine, ResetButton, draw_block, draw_field_name, draw_legend,
-    draw_readout, legend_height,
+    AlertLine, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about, draw_block,
+    draw_field_name, draw_legend, draw_readout, legend_height,
 };
 pub(crate) use rail_drag::RailDrag;
 pub(crate) use rename::{NameEdit, NameIntent};

@@ -377,6 +377,29 @@ pub(crate) fn legend_height(text: &Text, look: &Look, width: i64, words: &str) -
     lines_height(text, Style::Row, words, width.min(look.legend_width))
 }
 
+/// Draws the sentence a section says of itself from `at` within `width`, under its head and over
+/// its lines: muted, wrapped on as many lines as it needs, as the web editor's description of a
+/// section; gives the top under it.
+pub(crate) fn draw_about(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    (at, width): ((i64, i64), i64),
+    words: &str,
+) -> i64 {
+    draw_lines(
+        canvas,
+        text,
+        (at, width),
+        (Style::Label, look.muted, Align::Start),
+        words,
+    )
+}
+
+/// The height of the sentence `words` of a section within `width`, as [`draw_about`] draws it.
+pub(crate) fn about_height(text: &Text, width: i64, words: &str) -> i64 {
+    lines_height(text, Style::Label, words, width)
+}
+
 /// Draws a line of alert under a line of property, from `at` within `width`: in the color of
 /// danger.
 pub(crate) fn draw_alert(
