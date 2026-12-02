@@ -9,6 +9,7 @@ use crate::tape::format::{
     BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, IndirectBatch,
     RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
 };
+use crate::tape::kept::KeptTape;
 use crate::tape::recorder::{PassHeader, PassRegion};
 
 /// Fixed (test): the deadline of a wait that times out.
@@ -533,6 +534,147 @@ fn a_held_token_refuses_before_anything() {
         &content(&device, target),
         1_u32.to_le_bytes()
     ));
+}
+
+/// A kept copy of the whole of `source` into `target`, both of 16 bytes, its native form made.
+fn kept_copy(device: &GpuDevice, source: BufferId, target: BufferId) -> KeptTape {
+    let copy = tape(device, |pass| {
+        pass.copy_buffer(&BufferCopy {
+            from: whole(source, 16),
+            to: target,
+            to_offset: 0,
+        });
+    });
+    let mut kept = copy.keep().unwrap_or_else(|error| panic!("kept: {error}"));
+    let made = device.make_kept_form(&mut kept);
+    assert!(made.is_ok(), "{made:?}");
+    kept
+}
+
+/// Resubmits the form of `kept` on the main queue.
+fn resubmitted(device: &GpuDevice, kept: &KeptTape) -> Result<u64, KeptStale> {
+    let form = kept.form().unwrap_or_else(|| panic!("a native form"));
+    reference(device).resubmit_kept(MAIN, form, &[])
+}
+
+#[test]
+fn kept_tape_after_destroy_is_not_resubmitted() {
+    let device = device(&DeviceOptions::default());
+    let source = buffer(&device, 16);
+    let target = buffer(&device, 16);
+    run(
+        &device,
+        &[&tape(&device, |pass| {
+            pass.fill_buffer(whole(source, 16), 7)
+        })],
+    );
+    let kept = kept_copy(&device, source, target);
+    assert!(resubmitted(&device, &kept).is_ok());
+    assert!(every_word_is(
+        &content(&device, target),
+        7_u32.to_le_bytes()
+    ));
+    run(
+        &device,
+        &[&tape(&device, |pass| {
+            pass.fill_buffer(whole(target, 16), 2)
+        })],
+    );
+    // The source retiring, not released yet: the form is refused before anything runs.
+    assert!(device.destroy(DeviceObject::Buffer(source)).is_ok());
+    assert_eq!(resubmitted(&device, &kept), Err(KeptStale::Stale));
+    assert!(every_word_is(
+        &content(&device, target),
+        2_u32.to_le_bytes()
+    ));
+    // Its tape encoded anew: the command at fault is skipped and said.
+    let (batch, report) = encoded(&device, &[kept.tape()], BatchKind::Image);
+    assert_eq!(report.commands, 0);
+    assert_eq!(report.skipped[SkipReason::UseAfterDestroy as usize], 1);
+    assert!(submitted(&device, batch).is_ok());
+    assert!(every_word_is(
+        &content(&device, target),
+        2_u32.to_le_bytes()
+    ));
+}
+
+#[test]
+fn a_stale_kept_form_goes_through_retirement() {
+    let mut options = DeviceOptions::default();
+    options.tapes.kept.max_tapes = 1;
+    let device = device(&options);
+    let reference = reference(&device);
+    let source = buffer(&device, 16);
+    let target = buffer(&device, 16);
+    let mut kept = kept_copy(&device, source, target);
+    reference.hold_queue(MAIN, true);
+    let last = resubmitted(&device, &kept).unwrap_or_else(|stale| panic!("{stale:?}"));
+    assert!(reference.objects.completed(MAIN) < last);
+    assert!(device.destroy(DeviceObject::Buffer(source)).is_ok());
+    assert_eq!(resubmitted(&device, &kept), Err(KeptStale::Stale));
+    device.retreat_kept_form(&mut kept);
+    assert!(kept.form().is_none());
+    // Another form finds no case while the one in retreat waits for its last value.
+    let other = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 1));
+    let main = device.objects.queues.native(QueueRole::Main);
+    device.serve_kept_forms();
+    assert!(matches!(
+        reference.encode_kept(&other, &device.handles(), main),
+        Err(GpuError::TableFull { .. })
+    ));
+    reference.simulate_progress(MAIN, last);
+    device.serve_kept_forms();
+    let made = reference.encode_kept(&other, &device.handles(), main);
+    assert!(made.is_ok(), "{made:?}");
+}
+
+#[test]
+fn the_reference_carries_every_method() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let target = buffer(&device, 16);
+    let fill = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 4));
+    let main = device.objects.queues.native(QueueRole::Main);
+    let not_carried = |error: &GpuError| matches!(error, GpuError::PathBlocked { .. });
+    let (batch, report) = encoded(&device, &[&fill], BatchKind::Image);
+    assert!(report.refused.is_none(), "encode: {report:?}");
+    let made = reference.encode_kept(&fill, &device.handles(), main);
+    assert!(made.is_ok(), "encode_kept: {made:?}");
+    let value = submitted(&device, batch);
+    assert!(value.is_ok(), "submit: {value:?}");
+    let (batch, _) = encoded(&device, &[&fill], BatchKind::Image);
+    let mut list = BatchList::with_capacity(1);
+    assert!(list.push(batch).is_ok());
+    let discarded = reference.discard(&mut list);
+    assert!(discarded.is_ok(), "discard: {discarded:?}");
+    if let Ok(kept) = &made {
+        let again = reference.resubmit_kept(main, kept, &[]);
+        assert!(again.is_ok(), "resubmit_kept: {again:?}");
+    }
+    let armed = [NativeWait {
+        queue: MAIN,
+        value: reference.objects.completed(MAIN),
+    }];
+    assert_eq!(
+        reference.wait_any(&armed, NanoDuration(0)),
+        WaitOutcome::Reached
+    );
+    let ring = reference.create_readback_ring(1, 16);
+    assert!(ring.is_ok(), "create_readback_ring: {ring:?}");
+    if let Ok(ring) = ring {
+        let read = reference.read_slot(ring, 0, &mut |_| {});
+        assert!(
+            !read.as_ref().is_err_and(not_carried),
+            "read_slot: {read:?}"
+        );
+        let abandoned = reference.abandon_slot(ring, 0);
+        assert!(
+            !abandoned.as_ref().is_err_and(not_carried),
+            "abandon_slot: {abandoned:?}"
+        );
+        let released = reference.release_readback_ring(ring);
+        assert!(released.is_ok(), "release_readback_ring: {released:?}");
+    }
 }
 
 /// Whether `bytes` are whole words, each `word`.

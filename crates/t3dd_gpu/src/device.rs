@@ -44,7 +44,10 @@ impl GpuDevice {
             adapter,
             identity,
             objects: DeviceObjects::new(&capabilities, options, backend.as_ref())?,
-            tapes: Tapes::new(&options.tapes)?,
+            tapes: Tapes::new(
+                &options.tapes,
+                options.objects.flight.images_in_flight_capacity,
+            )?,
             capabilities,
             backend,
         })

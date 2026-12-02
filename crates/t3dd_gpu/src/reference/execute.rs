@@ -18,10 +18,17 @@
 //! object was released since its encoding, never an execution on an object released; the
 //! queue reaches the value at the end of `submit`, unless a test holds it.
 //!
+//! **The kept forms.** `gpu.kept.max_tapes` cases of words, reserved at the opening, named by
+//! native slots whose ranks follow those of the objects: `encode_kept` encodes a tape there as
+//! `encode` does, and notes every object it names; `resubmit_kept` reads the generation and
+//! the mark of retirement of each again, and refuses the form (`Stale`) before anything runs
+//! when one is released or retiring. `retire` and `release` of the device lead a slot of a kept
+//! form here: retired, it is given back once its queue reached the value of its last
+//! resubmission. The mark of retirement of an object is noted here when the device retires it.
+//!
 //! **The wait** of the watcher thread sleeps until a value it armed is reached or its
 //! deadline passed: the thread that waits is kept in a box of one place, and a value reached
-//! wakes it. A method whose part is not written yet refuses by its name (`gpu.path_blocked`),
-//! never a false answer.
+//! wakes it.
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
@@ -32,7 +39,9 @@ use std::time::{Duration, Instant};
 use t3dd_base::NanoDuration;
 use t3dd_collections::BoundedQueue;
 
-use crate::backend::objects::{CreateRequest, NativeQueue, NativeSlot, NativeWait, Released};
+use crate::backend::objects::{
+    CreateRequest, NativeQueue, NativeSlot, NativeWait, NotYet, Released,
+};
 use crate::backend::submit::{
     BatchKind, BatchList, EncodeReport, KeptBatch, KeptStale, NativeBatch, ReadRingId, SkipReason,
     SlotRead, SubmitBackend, WaitOutcome,
@@ -42,6 +51,7 @@ use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
 use crate::model::error::GpuError;
 use crate::reference::open::ReferenceDevice;
 use crate::reference::readback::{CHAIN_END, ReadRing, ReferenceReadback};
+use crate::reference::retire::ReferenceObjects;
 use crate::retire::widen;
 use crate::settings::memory::ObjectSizes;
 use crate::tape::format::{
@@ -50,8 +60,6 @@ use crate::tape::format::{
 };
 use crate::tape::recorder::CommandTape;
 
-/// Fixed (format): why the reference refuses a method whose part is not written yet.
-const NOT_CARRIED_YET: &str = "the reference does not carry it yet";
 /// Fixed (format): why the reference skips a command it does not execute.
 const NOT_TRACED: &str = "the reference traces nothing: it executes copies, fills and clears";
 /// Fixed (structure): the buffers of the upload ring of a device, one, that the table of the
@@ -70,14 +78,6 @@ const MAX_TEXEL_BYTES: usize = CHANNELS * size_of::<f32>();
 /// every native queue.
 const BATCH_KINDS: usize = 2;
 
-/// The refusal of `method`, named, while the reference does not carry it.
-const fn not_carried_yet(method: &'static str) -> GpuError {
-    GpuError::PathBlocked {
-        capability: method,
-        reason: NOT_CARRIED_YET,
-    }
-}
-
 /// The sort of a native object, as its shape says it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
@@ -93,6 +93,8 @@ enum Sort {
 struct ShapeCell {
     /// Its generation; 0 for none.
     generation: AtomicU32,
+    /// The generation of the occupant retired, its mark of retirement; 0 for none.
+    retiring: AtomicU32,
     sort: AtomicU32,
     bytes: AtomicU64,
     usage: AtomicU32,
@@ -185,17 +187,82 @@ impl Content {
 struct BatchCase {
     generation: NonZeroU32,
     filled: bool,
-    words: Vec<AtomicU32>,
+    words: CaseWords,
     readback: u64,
 }
 
-/// The words a batch records into its case.
-struct Recorded<'w>(&'w mut Vec<AtomicU32>);
+/// The words a case records, each keeping its capacity from one use to the next; for a kept
+/// form, the native objects they name too.
+#[derive(Debug, Default)]
+struct CaseWords {
+    words: Vec<AtomicU32>,
+    /// The objects named, noted for a kept form only: what its resubmission reads again.
+    named: Option<Vec<HandleWord>>,
+}
+
+impl CaseWords {
+    /// Empties it, its capacity kept.
+    fn clear(&mut self) {
+        self.words.clear();
+        if let Some(named) = &mut self.named {
+            named.clear();
+        }
+    }
+
+    /// Its words and its objects named, each cut back to `at`.
+    fn truncate(&mut self, at: (usize, usize)) {
+        self.words.truncate(at.0);
+        if let Some(named) = &mut self.named {
+            named.truncate(at.1);
+        }
+    }
+
+    /// Its words and its objects named, counted: where a pass refused is cut back to.
+    fn len(&self) -> (usize, usize) {
+        (self.words.len(), self.named.as_ref().map_or(0, Vec::len))
+    }
+}
+
+/// The words an encoding records into its case.
+struct Recorded<'w>(&'w mut CaseWords);
 
 impl WordSink for Recorded<'_> {
     fn word(&mut self, word: u32) {
-        self.0.push(AtomicU32::new(word));
+        self.0.words.push(AtomicU32::new(word));
     }
+
+    fn handle(&mut self, handle: HandleWord) {
+        if handle.kind != HandleKind::Upload
+            && let Some(named) = &mut self.0.named
+        {
+            named.push(handle);
+        }
+        for word in handle.words() {
+            self.word(word);
+        }
+    }
+}
+
+/// The state of a case of a kept form.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum KeptState {
+    /// No form holds it.
+    Free,
+    /// A form holds it, resubmitted image after image.
+    Live,
+    /// Its form is retired: given back once its queue reached its last value.
+    Retiring,
+}
+
+/// A case of a kept form: its generation, its state, its queue, its words and the objects they
+/// name, and the value of its last resubmission (0 for none).
+#[derive(Debug)]
+struct KeptCase {
+    generation: u32,
+    state: KeptState,
+    queue: NativeQueue,
+    words: CaseWords,
+    last: u64,
 }
 
 /// The rows of a buffer a copy of texels reads or writes.
@@ -350,6 +417,12 @@ pub(super) struct ReferenceExecution {
     background_cases: u32,
     held_queues: Box<[AtomicBool]>,
     held_tokens: Box<[AtomicBool]>,
+    /// The cases of the kept forms, `gpu.kept.max_tapes`.
+    kept: Box<[Mutex<KeptCase>]>,
+    /// The free cases of the kept forms.
+    kept_free: BoundedQueue<u32>,
+    /// The rank of the slot of the first kept form: the ranks of the objects come before.
+    kept_base: u32,
     /// The commands `submit` skipped because an object they name was released since their
     /// encoding.
     skipped_at_submit: AtomicU64,
@@ -363,9 +436,15 @@ static NEXT_EXECUTION: AtomicU32 = AtomicU32::new(1);
 
 impl ReferenceExecution {
     /// The execution of a device of `queues` native queues, sized by `sizes`, of
-    /// `max_per_queue` cases per kind of batch and image in flight: every shape, content and
-    /// case reserved now, off the frame, no content allocated.
-    pub(super) fn new(queues: u32, sizes: &ObjectSizes, max_per_queue: NonZeroU32) -> Self {
+    /// `max_per_queue` cases per kind of batch and image in flight, and of `kept_tapes` cases of
+    /// kept forms: every shape, content and case reserved now, off the frame, no content
+    /// allocated.
+    pub(super) fn new(
+        queues: u32,
+        sizes: &ObjectSizes,
+        max_per_queue: NonZeroU32,
+        kept_tapes: u32,
+    ) -> Self {
         // One rank per object every table of the layer holds, and the buffer of the upload
         // ring, as the table of the native objects counts them.
         let ranks = [
@@ -403,6 +482,13 @@ impl ReferenceExecution {
                 free
             })
             .collect();
+        let kept_free = BoundedQueue::new(
+            core::num::NonZeroUsize::new(widen(kept_tapes)).unwrap_or(core::num::NonZeroUsize::MIN),
+        );
+        for case in 0..kept_tapes {
+            // The queue holds `kept_tapes` cases: none is refused.
+            let _ = kept_free.push(case);
+        }
         Self {
             waiter: BoundedQueue::new(core::num::NonZeroUsize::MIN),
             device: NEXT_EXECUTION.fetch_add(1, Ordering::Relaxed),
@@ -413,7 +499,7 @@ impl ReferenceExecution {
                     Mutex::new(BatchCase {
                         generation: NonZeroU32::MIN,
                         filled: false,
-                        words: Vec::new(),
+                        words: CaseWords::default(),
                         readback: CHAIN_END,
                     })
                 })
@@ -423,6 +509,22 @@ impl ReferenceExecution {
             background_cases,
             held_queues: (0..queues).map(|_| AtomicBool::new(false)).collect(),
             held_tokens: (0..queues).map(|_| AtomicBool::new(false)).collect(),
+            kept: (0..kept_tapes)
+                .map(|_| {
+                    Mutex::new(KeptCase {
+                        generation: 1,
+                        state: KeptState::Free,
+                        queue: NativeQueue(0),
+                        words: CaseWords {
+                            words: Vec::new(),
+                            named: Some(Vec::new()),
+                        },
+                        last: 0,
+                    })
+                })
+                .collect(),
+            kept_free,
+            kept_base: ranks,
             skipped_at_submit: AtomicU64::new(0),
             indirect_draws: AtomicU64::new(0),
         }
@@ -460,12 +562,13 @@ impl ReferenceExecution {
         cell.sort.store(sort as u32, Ordering::Relaxed);
         cell.bytes.store(bytes, Ordering::Relaxed);
         cell.usage.store(usage, Ordering::Relaxed);
+        cell.retiring.store(0, Ordering::Relaxed);
         // Release: the words above are seen by whoever reads this generation (acquire).
         cell.generation.store(slot.generation(), Ordering::Release);
     }
 
     /// Forgets the shape of `slot` once released: a command that names it is skipped.
-    pub(super) fn note_released(&self, slot: NativeSlot, released: Released) {
+    fn note_released(&self, slot: NativeSlot, released: Released) {
         if released != Released::Gone {
             return;
         }
@@ -478,6 +581,121 @@ impl ReferenceExecution {
                 Ordering::Relaxed,
             );
         }
+    }
+
+    /// Retires `slot`: a kept form here, any other object by `objects`, its mark of retirement
+    /// noted once `objects` marked it. What `ObjectBackend::retire` of the device does.
+    pub(super) fn retire(
+        &self,
+        slot: NativeSlot,
+        objects: &ReferenceObjects,
+    ) -> Result<(), GpuError> {
+        if let Some(case) = self.kept_index(slot) {
+            return self.retire_kept(slot, case);
+        }
+        objects.retire(slot)?;
+        if let Some(cell) = self.shapes.get(widen(slot.rank()))
+            && cell.generation.load(Ordering::Acquire) == slot.generation()
+        {
+            // Release: a resubmission that reads the mark (acquire) sees the object retiring.
+            cell.retiring.store(slot.generation(), Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Releases `slot`: a kept form here, any other object by `objects`, its shape forgotten
+    /// once it is gone. What `ObjectBackend::release` of the device does.
+    pub(super) fn release(
+        &self,
+        slot: NativeSlot,
+        objects: &ReferenceObjects,
+    ) -> Result<Released, NotYet> {
+        if let Some(case) = self.kept_index(slot) {
+            return self.release_kept(slot, case, objects);
+        }
+        objects
+            .release(slot)
+            .inspect(|released| self.note_released(slot, *released))
+    }
+
+    /// The case of the kept form `slot` names, when its rank is one of a kept form.
+    fn kept_index(&self, slot: NativeSlot) -> Option<u32> {
+        slot.rank()
+            .checked_sub(self.kept_base)
+            .filter(|case| widen(*case) < self.kept.len())
+    }
+
+    /// The case `case` of a kept form, locked.
+    fn kept_case(&self, case: u32) -> Option<MutexGuard<'_, KeptCase>> {
+        Some(
+            self.kept
+                .get(widen(case))?
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    /// Marks the kept form `slot`, of the case `case`, retiring.
+    fn retire_kept(&self, slot: NativeSlot, case: u32) -> Result<(), GpuError> {
+        let stale = GpuError::StaleHandle {
+            object: "kept form",
+        };
+        let mut held = self.kept_case(case).ok_or(stale)?;
+        if slot.device() != self.device || held.generation != slot.generation() {
+            return Err(stale);
+        }
+        match held.state {
+            KeptState::Live => {
+                held.state = KeptState::Retiring;
+                Ok(())
+            }
+            KeptState::Retiring => Err(GpuError::AlreadyRetiring),
+            KeptState::Free => Err(stale),
+        }
+    }
+
+    /// Gives back the kept form `slot`, of the case `case`, retired, once its queue reached the
+    /// value of its last resubmission: its words kept reserved, its generation moved on.
+    fn release_kept(
+        &self,
+        slot: NativeSlot,
+        case: u32,
+        objects: &ReferenceObjects,
+    ) -> Result<Released, NotYet> {
+        let Some(mut held) = self.kept_case(case) else {
+            return Ok(Released::Gone);
+        };
+        if slot.device() != self.device || held.generation != slot.generation() {
+            // Of another generation: given back already.
+            return Ok(Released::Gone);
+        }
+        match held.state {
+            KeptState::Free => Ok(Released::Gone),
+            KeptState::Live => Err(NotYet),
+            KeptState::Retiring if objects.completed(held.queue) < held.last => Err(NotYet),
+            KeptState::Retiring => {
+                held.words.clear();
+                held.state = KeptState::Free;
+                held.last = 0;
+                held.generation = held.generation.wrapping_add(1).max(1);
+                drop(held);
+                // The queue holds every case of a kept form: none is refused.
+                let _ = self.kept_free.push(case);
+                Ok(Released::Gone)
+            }
+        }
+    }
+
+    /// Whether the object `word` names is live and not retiring: what a resubmission of a kept
+    /// form reads again of each object it names.
+    fn live_and_unmarked(&self, word: HandleWord) -> bool {
+        let Some(cell) = self.shapes.get(widen(word.index)) else {
+            return false;
+        };
+        // Acquire: see `retire` and `note_shape`.
+        word.generation != 0
+            && cell.generation.load(Ordering::Acquire) == word.generation
+            && cell.retiring.load(Ordering::Acquire) != word.generation
     }
 
     /// The shape of the rank `rank` while its occupant is of `generation`.
@@ -840,7 +1058,7 @@ impl ReferenceDevice {
         handles: &HandleTable<'_>,
         opcode: Opcode,
         mut words: CommandWords<'_>,
-        out: &mut Vec<AtomicU32>,
+        out: &mut CaseWords,
         head: &mut u64,
     ) -> Result<(), Skip> {
         let length = u32::try_from(words.len()).unwrap_or(u32::MAX);
@@ -977,6 +1195,39 @@ impl ReferenceDevice {
         }
     }
 
+    /// Encodes the commands of `tape` into `out`, each counted in `report`: a command that
+    /// cannot be encoded is skipped by its reason, and a render pass refused skips the rest of
+    /// its tape.
+    fn encode_tape(
+        &self,
+        tape: &CommandTape,
+        handles: &HandleTable<'_>,
+        out: &mut CaseWords,
+        head: &mut u64,
+        report: &mut EncodeReport,
+    ) {
+        let mut skipping = false;
+        for (opcode, words) in tape.read() {
+            let encoded = if skipping {
+                Err(faulty(GpuError::UsageMismatch {
+                    what: "a command of a render pass refused",
+                }))
+            } else {
+                self.encode_command(handles, opcode, words, out, head)
+            };
+            match encoded {
+                Ok(()) => report.commands += 1,
+                Err((reason, error)) => {
+                    skipping |= opcode == Opcode::BeginRender;
+                    if let Some(count) = report.skipped.get_mut(reason as usize) {
+                        *count += 1;
+                    }
+                    report.first_skip.get_or_insert(error);
+                }
+            }
+        }
+    }
+
     /// Encodes the start of a render pass: its attachments resolved, a transient one never
     /// loaded nor stored.
     fn encode_pass(
@@ -984,7 +1235,7 @@ impl ReferenceDevice {
         handles: &HandleTable<'_>,
         mut words: CommandWords<'_>,
         length: u32,
-        out: &mut Vec<AtomicU32>,
+        out: &mut CaseWords,
     ) -> Result<(), Skip> {
         let counts = words.word();
         let flags = words.word();
@@ -1031,7 +1282,7 @@ impl ReferenceDevice {
         handles: &HandleTable<'_>,
         mut words: CommandWords<'_>,
         length: u32,
-        out: &mut Vec<AtomicU32>,
+        out: &mut CaseWords,
         head: &mut u64,
     ) -> Result<(), Skip> {
         let ring = ReadRingId::new(words.word(), words.word());
@@ -1379,37 +1630,56 @@ impl SubmitBackend for ReferenceDevice {
             ..
         } = &mut *held;
         for tape in block {
-            let mut skipping = false;
-            for (opcode, words) in tape.read() {
-                let encoded = if skipping {
-                    Err(faulty(GpuError::UsageMismatch {
-                        what: "a command of a render pass refused",
-                    }))
-                } else {
-                    self.encode_command(handles, opcode, words, out, readback)
-                };
-                match encoded {
-                    Ok(()) => report.commands += 1,
-                    Err((reason, error)) => {
-                        skipping |= opcode == Opcode::BeginRender;
-                        if let Some(count) = report.skipped.get_mut(reason as usize) {
-                            *count += 1;
-                        }
-                        report.first_skip.get_or_insert(error);
-                    }
-                }
-            }
+            self.encode_tape(tape, handles, out, readback, &mut report);
         }
         report
     }
 
     fn encode_kept(
         &self,
-        _tape: &CommandTape,
-        _handles: &HandleTable<'_>,
-        _queue: NativeQueue,
+        tape: &CommandTape,
+        handles: &HandleTable<'_>,
+        queue: NativeQueue,
     ) -> Result<KeptBatch, GpuError> {
-        Err(not_carried_yet("encode_kept"))
+        let execution = &self.execution;
+        // A kept form writes no case of reading back: each resubmission would write it again.
+        if tape.writes_readback() {
+            return Err(GpuError::KeptTapeWritesReadback);
+        }
+        if widen(queue.0) >= execution.held_tokens.len() {
+            return Err(GpuError::OutOfBounds {
+                what: "a native queue",
+            });
+        }
+        let case = execution.kept_free.pop().ok_or(GpuError::TableFull {
+            table: "kept forms",
+            capacity: u32::try_from(execution.kept.len()).unwrap_or(u32::MAX),
+            setting: "gpu.kept.max_tapes",
+        })?;
+        let Some(mut held) = execution.kept_case(case) else {
+            return Err(GpuError::OutOfBounds {
+                what: "a case of a kept form",
+            });
+        };
+        held.words.clear();
+        let mut head = CHAIN_END;
+        // What it skips is left out of the form, as from a batch: the layer reads the tape.
+        self.encode_tape(
+            tape,
+            handles,
+            &mut held.words,
+            &mut head,
+            &mut EncodeReport::default(),
+        );
+        held.state = KeptState::Live;
+        held.queue = queue;
+        held.last = 0;
+        let slot = NativeSlot::new(
+            execution.kept_base.saturating_add(case),
+            held.generation,
+            execution.device,
+        );
+        Ok(KeptBatch::new(slot, queue))
     }
 
     fn submit(
@@ -1461,7 +1731,7 @@ impl SubmitBackend for ReferenceDevice {
                 continue;
             };
             if let Some(held) = execution.case(case) {
-                self.execute(&held.words);
+                self.execute(&held.words.words);
             }
             let head = execution.chain_of(case);
             self.readback.end_chain(head, Some((queue, value)));
@@ -1492,11 +1762,62 @@ impl SubmitBackend for ReferenceDevice {
 
     fn resubmit_kept(
         &self,
-        _queue: NativeQueue,
-        _kept: &KeptBatch,
-        _waits: &[NativeWait],
+        queue: NativeQueue,
+        kept: &KeptBatch,
+        waits: &[NativeWait],
     ) -> Result<u64, KeptStale> {
-        Err(KeptStale::Refused(not_carried_yet("resubmit_kept")))
+        let execution = &self.execution;
+        let slot = kept.slot();
+        if slot.device() != execution.device {
+            return Err(KeptStale::WrongDevice);
+        }
+        // Never pending: the reference makes a form whole in `encode_kept`.
+        let held = execution
+            .held_tokens
+            .get(widen(queue.0))
+            .ok_or(KeptStale::Refused(GpuError::OutOfBounds {
+                what: "a native queue",
+            }))?;
+        if held.load(Ordering::SeqCst) {
+            return Err(KeptStale::Refused(GpuError::QueueBusy));
+        }
+        if kept.queue() != queue {
+            return Err(KeptStale::Refused(GpuError::UsageMismatch {
+                what: "a kept form of another queue",
+            }));
+        }
+        let stale = KeptStale::Refused(GpuError::StaleHandle {
+            object: "kept form",
+        });
+        let mut form = execution
+            .kept_index(slot)
+            .and_then(|case| execution.kept_case(case))
+            .ok_or(stale)?;
+        if form.generation != slot.generation() || form.state != KeptState::Live {
+            return Err(stale);
+        }
+        waits
+            .iter()
+            .try_for_each(|wait| self.objects.reached(*wait).map(drop))
+            .map_err(KeptStale::Refused)?;
+        // Each object it names read again before anything runs: one released or retiring,
+        // and nothing is submitted.
+        let named = form.words.named.as_deref().unwrap_or(&[]);
+        if !named.iter().all(|word| execution.live_and_unmarked(*word)) {
+            return Err(KeptStale::Stale);
+        }
+        let value = self.simulate_submission(queue);
+        self.execute(&form.words.words);
+        form.last = value;
+        drop(form);
+        let holding = execution
+            .held_queues
+            .get(widen(queue.0))
+            .is_some_and(|held| held.load(Ordering::SeqCst));
+        if !holding {
+            self.simulate_progress(queue, value);
+        }
+        Ok(value)
     }
 
     fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome {

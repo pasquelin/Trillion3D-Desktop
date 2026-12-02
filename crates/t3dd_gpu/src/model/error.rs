@@ -177,6 +177,12 @@ pub mod codes {
         /// to do: drop the ticket.
         pub READBACK_ABANDONED = "gpu.readback_abandoned"
     );
+    t3dd_base::error_code!(
+        /// A tape that writes a case of a ring of reading back is never kept: each submission
+        /// again would write the case without asking it. What to do: record that pass anew at
+        /// each image, or keep it without its reading back.
+        pub KEPT_TAPE_WRITES_READBACK = "gpu.kept_tape_writes_readback"
+    );
 
     /// Every code of this list, in the order above.
     pub static ALL: &[&ErrorCode] = &[
@@ -208,6 +214,7 @@ pub mod codes {
         &READBACK_IN_USE,
         &READBACK_NOT_REQUESTED,
         &READBACK_ABANDONED,
+        &KEPT_TAPE_WRITES_READBACK,
     ];
 }
 
@@ -363,6 +370,8 @@ pub enum GpuError {
     ReadbackNotRequested,
     /// `gpu.readback_abandoned`: a case abandoned by its ticket.
     ReadbackAbandoned,
+    /// `gpu.kept_tape_writes_readback`: a tape that writes a case of reading back, never kept.
+    KeptTapeWritesReadback,
 }
 
 impl HasErrorCode for GpuError {
@@ -396,6 +405,7 @@ impl HasErrorCode for GpuError {
             Self::ReadbackInUse => codes::READBACK_IN_USE,
             Self::ReadbackNotRequested => codes::READBACK_NOT_REQUESTED,
             Self::ReadbackAbandoned => codes::READBACK_ABANDONED,
+            Self::KeptTapeWritesReadback => codes::KEPT_TAPE_WRITES_READBACK,
         }
     }
 }
@@ -520,6 +530,10 @@ impl fmt::Display for GpuError {
             Self::ReadbackAbandoned => {
                 write!(f, "{code}: the case was abandoned; drop the ticket")
             }
+            Self::KeptTapeWritesReadback => write!(
+                f,
+                "{code}: a tape that reads back to the processor is recorded at each image, never kept"
+            ),
         }
     }
 }
@@ -598,6 +612,7 @@ mod tests {
             GpuError::ReadbackInUse,
             GpuError::ReadbackNotRequested,
             GpuError::ReadbackAbandoned,
+            GpuError::KeptTapeWritesReadback,
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {

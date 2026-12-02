@@ -65,6 +65,7 @@ mod tape {
     pub(crate) mod chunk_pool;
     pub(crate) mod cut;
     pub(crate) mod format;
+    pub(crate) mod kept;
     pub(crate) mod recorder;
 }
 #[cfg(test)]
@@ -137,6 +138,7 @@ pub use tape::format::{
     HandleWord, IndirectBatch, LoadAction, Opcode, PLACE_FIELDS, ReadKind, RenderPassDesc,
     StoreAction, TextureCopy, TextureRegion, TimingLabel,
 };
+pub use tape::kept::KeptTape;
 pub use tape::recorder::{
     CommandTape, PassHeader, PassKind, PassRecorder, PassRegion, TapeChunks, TapeReader,
 };

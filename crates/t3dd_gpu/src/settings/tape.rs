@@ -616,6 +616,20 @@ impl TapeOptions {
         )
     }
 
+    /// The tapes kept, `gpu.kept.max_tapes`, checked against its range: the forms a device
+    /// holds and puts in retreat, reserved at its opening.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration.
+    pub fn kept_tapes(&self) -> Result<u32, GpuError> {
+        within(
+            GpuKeptSettings::MAX_TAPES,
+            GpuKeptSettings::MAX_TAPES_RANGE,
+            self.kept.max_tapes,
+        )
+    }
+
     /// The counts of the reservoirs of reserves, each checked against its range, then
     /// `gpu.pools.max_per_queue` against the starting sizes of the two reservoirs of a family,
     /// `spare` + `background`: what the preparation of the module reads, and a realization with

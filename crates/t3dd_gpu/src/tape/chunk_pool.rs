@@ -28,31 +28,37 @@ use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::retire::widen;
 use crate::settings::tape::{TapeOptions, TapeSizes};
+use crate::tape::kept::KeptRetreat;
 
 /// Fixed (format): the link word of a chunk that ends its tape.
 pub(crate) const NO_LINK: u32 = 0;
 
 /// The tapes of a device: its reservoir of chunks, which every tape it holds shares so that a
-/// tape thrown away gives its chunks back, and the sizes its recorders check.
+/// tape thrown away gives its chunks back, the sizes its recorders check, and the queue of its
+/// kept forms in retreat, which every kept form shares.
 #[derive(Debug)]
 pub(crate) struct Tapes {
     /// The reservoir.
     pub(crate) pool: Arc<ChunkPool>,
     /// The words of the largest block of pushed data.
     pub(crate) push_words: u32,
+    /// The kept forms in retreat.
+    pub(crate) retreat: Arc<KeptRetreat>,
 }
 
 impl Tapes {
-    /// The tapes of a device opened with `options`: the reservoir reserved now.
+    /// The tapes of a device opened with `options` for `images_in_flight` images in flight:
+    /// the reservoir and the queue of the forms in retreat reserved now.
     ///
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` for a value of `options` outside its range.
-    pub(crate) fn new(options: &TapeOptions) -> Result<Self, GpuError> {
+    pub(crate) fn new(options: &TapeOptions, images_in_flight: u32) -> Result<Self, GpuError> {
         let sizes = options.sizes()?;
         Ok(Self {
             pool: Arc::new(ChunkPool::new(&sizes)),
             push_words: sizes.push_words,
+            retreat: Arc::new(KeptRetreat::new(options.kept_tapes()?, images_in_flight)),
         })
     }
 }

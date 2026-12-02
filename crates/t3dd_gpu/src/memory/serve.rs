@@ -79,6 +79,7 @@ impl ObjectService {
         state: Option<&mut ResourceWrite<'_, GpuState>>,
     ) {
         let report = device.serve_objects();
+        device.serve_kept_forms();
         if let Some(budget) = report.budget.budget_bytes {
             let published = self
                 .facts

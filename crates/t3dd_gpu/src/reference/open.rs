@@ -68,6 +68,7 @@ pub(super) fn open(
         QueueMap::of(capabilities).native_count(),
         &options.objects.sizes(capabilities.profile())?,
         options.tapes.max_per_queue()?,
+        options.tapes.kept_tapes()?,
     );
     Ok(Box::new(ReferenceDevice {
         objects,

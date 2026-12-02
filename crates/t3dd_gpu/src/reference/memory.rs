@@ -382,13 +382,11 @@ impl ObjectBackend for ReferenceDevice {
     }
 
     fn retire(&self, slot: NativeSlot) -> Result<(), GpuError> {
-        self.objects.retire(slot)
+        self.execution.retire(slot, &self.objects)
     }
 
     fn release(&self, slot: NativeSlot) -> Result<Released, NotYet> {
-        self.objects
-            .release(slot)
-            .inspect(|released| self.execution.note_released(slot, *released))
+        self.execution.release(slot, &self.objects)
     }
 
     fn service(&self) {
