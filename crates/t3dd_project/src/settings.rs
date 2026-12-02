@@ -78,7 +78,7 @@ pub struct CargoSettings {
     #[setting(default = String::from("cargo"), machine = none,
               origin = "reasoning: the program of the system, found on the search path \
                         (docs/design/core.md, amendment 14, point 7)",
-              sources = "user, session", writer = author)]
+              sources = "user, session", writer = author, admin)]
     pub program: String,
 }
 
@@ -92,7 +92,7 @@ pub struct RustcSettings {
     #[setting(default = String::from("rustc"), machine = none,
               origin = "reasoning: the program of the system, found on the search path \
                         (docs/design/core.md, amendment 14, point 7)",
-              sources = "user, session", writer = author)]
+              sources = "user, session", writer = author, admin)]
     pub program: String,
 }
 
@@ -206,6 +206,24 @@ mod tests {
             "project.vcs.ignore_patterns",
         ] {
             assert!(names.contains(&name), "{name}");
+        }
+    }
+
+    /// The programs the engine runs (`project.create`, `project.vcs.*`, `project.module.*`): an
+    /// agent that chose one would have the machine run a program it wrote.
+    #[test]
+    fn the_programs_the_engine_runs_are_marked_admin() {
+        for setting in [
+            CargoSettings::PROGRAM,
+            RustcSettings::PROGRAM,
+            crate::vcs::VcsSettings::PROGRAM,
+        ] {
+            let decl = setting.decl();
+            assert!(
+                decl.is_some_and(|decl| decl.admin),
+                "{:?} is marked admin",
+                decl.map(|decl| decl.name)
+            );
         }
     }
 

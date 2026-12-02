@@ -115,6 +115,11 @@ t3dd_base::error_code!(
     pub PROFILE_OUTSIDE_GROUP = "setting.profile_outside_group"
 );
 t3dd_base::error_code!(
+    /// A profile sets a setting marked `admin`, which takes no value from a profile: it is
+    /// written in the player's file, the session, `--set`, or by a command.
+    pub PROFILE_ADMIN_SETTING = "setting.profile_admin_setting"
+);
+t3dd_base::error_code!(
     /// Two profiles of the same name for the same selector, in the same layer of files.
     pub PROFILE_EXISTS = "setting.profile_exists"
 );
@@ -200,6 +205,7 @@ pub static ALL: &[&ErrorCode] = &[
     &PROFILE_TOO_DEEP,
     &PROFILE_OVERLAP,
     &PROFILE_OUTSIDE_GROUP,
+    &PROFILE_ADMIN_SETTING,
     &PROFILE_EXISTS,
     &PROFILE_IN_USE,
     &PLATFORM_NOT_LISTED,

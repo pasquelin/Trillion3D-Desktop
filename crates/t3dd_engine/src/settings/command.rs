@@ -447,7 +447,7 @@ pub struct JobSettings {
     #[reflect(length(EMPTY_TEXT_BYTES..=PATH_BYTES_MOST))]
     #[setting(default = derived(checkpoint_dir, reads = ["os.user_data_dir"]),
               origin = "fact: os.user_data_dir: a folder of data, never a cache, so that a checkpoint outlives a cleaner",
-              sources = "project, user, session", writer = author)]
+              sources = "project, user, session", writer = author, admin)]
     pub checkpoint_dir: String,
 
     /// The checkpoints kept per job.
@@ -530,7 +530,7 @@ pub struct SessionSettings {
     #[reflect(length(EMPTY_TEXT_BYTES..=PATH_BYTES_MOST))]
     #[setting(default = String::new(), machine = none,
               origin = "reasoning: no copy on the disk unless asked",
-              sources = "user, session", writer = author)]
+              sources = "user, session", writer = author, admin)]
     pub calls_file: String,
 
     /// The arguments kept per source.
@@ -655,7 +655,7 @@ pub struct PersistSettings {
     #[reflect(length(EMPTY_TEXT_BYTES..=PATH_BYTES_MOST))]
     #[setting(default = derived(backup_dir, reads = ["os.user_data_dir"]),
               origin = "fact: os.user_data_dir: a folder of data, never a cache",
-              sources = "user", writer = author)]
+              sources = "user", writer = author, admin)]
     pub backup_dir: String,
 
     /// The files made aside before one is held, against a race between two writers.
@@ -809,5 +809,30 @@ mod tests {
             ..CommandSearchSettings::default()
         };
         assert!(search_valid(&search).is_err());
+    }
+
+    /// Whether `setting` is marked admin; the failure names it.
+    fn marked(setting: t3dd_settings::SettingRef) {
+        let decl = setting.decl();
+        assert!(
+            decl.is_some_and(|decl| decl.admin),
+            "{:?} is marked admin",
+            decl.map(|decl| decl.name)
+        );
+    }
+
+    /// The folders whose files the engine reads back and believes (the copies `backup.restore`
+    /// gives back, the lots `persist.pending.resume` ends, the points `job.resume` takes).
+    #[test]
+    fn the_folders_the_engine_trusts_are_marked_admin() {
+        marked(PersistSettings::BACKUP_DIR);
+        marked(JobSettings::CHECKPOINT_DIR);
+    }
+
+    /// The files the engine writes at a path a setting gives, which the gate never sees.
+    #[test]
+    fn the_files_the_engine_writes_by_a_setting_are_marked_admin() {
+        marked(crate::settings::foundation::JournalSettings::FILE);
+        marked(SessionSettings::CALLS_FILE);
     }
 }
